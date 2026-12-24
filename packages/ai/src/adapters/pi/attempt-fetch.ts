@@ -8,6 +8,7 @@ import { observeBounded } from '../../passive-observer.js'
 import { responseRetryPolicy } from '../../retry.js'
 import { observeBadRequest } from './bad-request-response.js'
 import type { physicalPrefixCapture } from './cache-breakpoint.js'
+import type { framePayload } from './computer-frames.js'
 import type { BadRequestBody } from './errors.js'
 import { networkFailure, watchResponse } from './network.js'
 import { sendRefused } from './physical-send.js'
@@ -18,7 +19,7 @@ import { responseMeta } from './translate.js'
 export function attemptTransport(
   opts: AdapterStreamOptions,
   transforms: Array<{ event: string; ext: string }>,
-  checkPayloadBytes: (size: number) => void,
+  checkPayloadBytes: (size: number, extraBytes: number) => void,
   send: typeof fetch,
   finishGraceMs: number | undefined,
   onMinimum: (retryCount: number, deadline: number) => void,
@@ -31,6 +32,7 @@ export function attemptTransport(
     drained: Promise<void>
     signal: AbortSignal
   }>,
+  frames: ReturnType<typeof framePayload>,
 ) {
   const missingUsage = new WeakSet<ResponseMeta>()
   const finishing = new WeakMap<ResponseMeta, () => void>()
@@ -49,29 +51,59 @@ export function attemptTransport(
     let fetches = 0
     return async (input, init) => {
       const attemptId = fetches++ === 0 ? observed.attemptId : randomUUID()
-      const request = new Request(input, init)
-      const bytes = new Uint8Array(await request.clone().arrayBuffer())
-      checkPayloadBytes(bytes.byteLength)
-      const body = decodedOutputBody(bytes, request.headers.get('content-encoding'), physical.localLimit)
-      const sentHash = sha256Hex(bytes)
-      opts.reportSent?.({ sentHash, transforms })
-      const reportRequest = opts.reportRequest
-      if (reportRequest) {
-        try {
-          await observeBounded(request.signal, () =>
-            reportRequest(JSON.parse(new TextDecoder().decode(body)), attemptId),
-          )
-        } catch {
-          /* JSON capture is passive and never includes transport headers. */
+      let request = new Request(input, init)
+      const encoding = request.headers.get('content-encoding')
+      let bytes: Uint8Array<ArrayBuffer>
+      let extraBytes = 0
+      if (frames) {
+        if (encoding && encoding !== 'identity') throw new Error('Encoded computer frame request')
+        const body = await request.text()
+        request.signal.throwIfAborted()
+        opts.signal.throwIfAborted()
+        const payload = frames(body)
+        extraBytes = payload.extraBytes
+        bytes = new TextEncoder().encode(payload.body)
+      } else bytes = new Uint8Array(await request.clone().arrayBuffer())
+      let sentHash: string
+      let limits: ReturnType<typeof physicalOutput>
+      try {
+        checkPayloadBytes(bytes.byteLength, extraBytes)
+        const body = decodedOutputBody(bytes, encoding, physical.localLimit)
+        sentHash = sha256Hex(bytes)
+        opts.reportSent?.({ sentHash, transforms })
+        if (frames) {
+          const headers = new Headers(request.headers)
+          headers.delete('content-length')
+          request = new Request(request.url, {
+            method: request.method,
+            headers,
+            signal: request.signal,
+            body: bytes,
+            redirect: 'error',
+            cache: 'no-store',
+          })
+        } else if (opts.reportRequest) {
+          const reportRequest = opts.reportRequest
+          try {
+            await observeBounded(request.signal, () =>
+              reportRequest(JSON.parse(new TextDecoder().decode(body)), attemptId),
+            )
+          } catch {
+            /* JSON capture is passive and never includes transport headers. */
+          }
         }
+        limits = physicalOutput(
+          physical.api,
+          body,
+          physical.req.sampling?.maxTokens,
+          !!opts.beforePhysicalSend,
+        )
+      } finally {
+        // Request copied the body. Clear the working buffer before asynchronous authorization.
+        if (frames) bytes.fill(0)
       }
       observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
-      const { uncovered, ...output } = physicalOutput(
-        physical.api,
-        body,
-        physical.req.sampling?.maxTokens,
-        !!opts.beforePhysicalSend,
-      )
+      const { uncovered, ...output } = limits
       if (opts.beforePhysicalSend || uncovered) {
         try {
           if (refused) throw new Error()
@@ -112,7 +144,7 @@ export function attemptTransport(
         )
           onMinimum(retryCount, policy.retryAt)
         Object.assign(wire, responseMeta(response))
-        if (response.status === 400) {
+        if (!frames && response.status === 400) {
           const observation: { verdict: BadRequestBody } = { verdict: 'conflict' }
           badRequests.set(wire, observation)
           observation.verdict = await observeBadRequest(response, model, request.signal)

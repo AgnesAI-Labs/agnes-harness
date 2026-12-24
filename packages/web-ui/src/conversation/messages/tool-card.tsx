@@ -2,9 +2,11 @@ import type { UITurn } from '@agnes/protocol'
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { Translate } from '../../locales/index.js'
+import { Icon } from '../../ui/icon.js'
 import { interactionToolPresentation } from '../interaction-result.js'
 import { useInteractionSnapshot } from '../markdown-snapshot.js'
 import { ActivityRow, type ActivityState } from './activity-row.js'
+import { computerStatus } from './computer-action.js'
 import { fallbackT, type ToolNode } from './context.js'
 import { DelegationCard } from './delegation-card.js'
 import { shellOutput } from './shell-output.js'
@@ -22,6 +24,8 @@ export function toolOutcome(
   node: ToolNode,
   t: Translate = fallbackT,
 ): { label: string; section: string; text: string | undefined } {
+  if (node.name === 'computer_use')
+    return { label: computerStatus(node, t).label, section: t('tool.detail.result'), text: undefined }
   const preview = node.resultPreview
   const exit =
     node.name === 'shell' && node.status === 'failed' && preview !== undefined
@@ -76,7 +80,8 @@ export function ConversationToolCard({
     if (article && (expanded || article.dataset.expanded !== undefined))
       article.dataset.expanded = String(expanded)
   }, [expanded])
-  const interaction = presentation ?? interactionToolPresentation(node, t)
+  const computer = node.name === 'computer_use' ? computerStatus(node, t, turnStatus) : undefined
+  const interaction = computer ? undefined : (presentation ?? interactionToolPresentation(node, t))
   const summary = interaction?.summary ?? node.summary.trim()
   const remainder = summary.startsWith(node.name) ? summary.slice(node.name.length).trim() : summary
   const meaningful =
@@ -118,27 +123,39 @@ export function ConversationToolCard({
       : node.permissionDecision
         ? t('timeline.reason.fullAccess')
         : undefined
-  const target = step.target || (meaningful && step.kind !== 'command' ? summary : '')
-  if (node.delegatedRole && node.delegatedTask)
+  const target = computer
+    ? step.target
+    : step.target || (meaningful && step.kind !== 'command' ? summary : '')
+  if (!computer && node.delegatedRole && node.delegatedTask)
     return <DelegationCard node={node} status={node.delegatedTask.status} t={t} />
   return (
     <div
       ref={cardHost}
       data-agnes-tool-card=""
-      data-status={node.status}
-      {...(notRun ? { 'data-not-run': 'true' } : {})}
+      data-status={computer?.state ?? node.status}
+      {...(notRun && !computer ? { 'data-not-run': 'true' } : {})}
       data-expanded={expanded ? 'true' : undefined}
     >
       <ActivityRow
         className="tool-detail"
         testId="tool-detail-toggle"
-        icon={icon}
+        icon={computer ? <Icon name="monitor" /> : icon}
+        label={computer ? [step.verb, target, computer.label].filter(Boolean).join(' · ') : undefined}
         verb={<span className="tool-name">{step.verb}</span>}
         target={target}
         tooltip={step.full || target || (expanded ? t('tool.detail.collapse') : t('tool.detail.expand'))}
         mono={step.mono ?? false}
-        state={state}
-        note={note}
+        state={computer ? computer.state : state}
+        note={
+          computer ? (
+            <>
+              <Icon name={computer.icon} />
+              {computer.label}
+            </>
+          ) : (
+            note
+          )
+        }
         expanded={expanded}
         onToggle={toggle}
       />
@@ -147,16 +164,28 @@ export function ConversationToolCard({
           {sources.length > 0 && expanded && (
             <WebSourceList sources={sources} label={t('activity.sources', { n: sources.length })} />
           )}
-          <ToolOutput
-            host={detailHost}
-            node={detail.node}
-            command={detail.command}
-            output={sources.length ? undefined : detail.output.text}
-            environment={'environment' in detail.output ? detail.output.environment : undefined}
-            appendix={detail.appendix}
-            section={outcome.section}
-            t={t}
-          />
+          {computer ? (
+            <div className="tool-detail-text">
+              {target && <p>{target}</p>}
+              <p>
+                {computer.label}
+                {node.computerAction?.durationMs !== undefined &&
+                  ` · ${t('turn.duration.ms', { n: node.computerAction.durationMs })}`}
+              </p>
+              {computer.reason && <p>{computer.reason}</p>}
+            </div>
+          ) : (
+            <ToolOutput
+              host={detailHost}
+              node={detail.node}
+              command={detail.command}
+              output={sources.length ? undefined : detail.output.text}
+              environment={'environment' in detail.output ? detail.output.environment : undefined}
+              appendix={detail.appendix}
+              section={outcome.section}
+              t={t}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -14,7 +14,6 @@
     "./locale-preference": "./src/locale-preference.ts",
     "./locales/app": "./src/locales/app.ts",
     "./locales/composer": "./src/locales/composer.ts",
-    "./locales/computer-use": "./src/locales/computer-use.ts",
     "./locales/goal": "./src/locales/goal.ts",
     "./locales/index-shell": "./src/locales/index-shell.ts",
     "./locales/server-errors": "./src/locales/server-errors.ts",

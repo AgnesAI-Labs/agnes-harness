@@ -91,77 +91,9 @@ import { registerWorkspaces } from './methods/workspaces.js'
 import { type Prompter, PrompterRouter } from './prompter.js'
 import { RegistryLister, SessionRegistry } from './sessions.js'
 
-type LockedPackageMutationStatusSource = Readonly<{ status(): unknown }>
-type ComputerUseStatusSource = Readonly<{
-  status(): unknown
-  doctor?(params: import('@agnes/protocol').ComputerUseDoctorParams): Promise<unknown>
-  permissionsStatus?(): Promise<unknown>
-  permissionsGrant?(): Promise<unknown>
-  operationStart?(kind: 'install' | 'update' | 'restart'): unknown
-  operationStatus?(operationId?: string): unknown
-  operationCancel?(operationId: string): unknown
-  setSessionYolo(session: Readonly<{ key: string; lane: string }>, enabled: boolean): Promise<void>
-}>
 const embeddedSessionOwnership = new WeakMap<Host, MemorySessionPrincipalOwnership>()
 const embeddedShares = new WeakMap<Host, { store: ShareStore; users: number }>()
 const embeddedSessionPreferences = new WeakMap<Host, SessionPreferencesStore>()
-
-function lockedPackageMutationStatusSource(host: Host): LockedPackageMutationStatusSource | undefined {
-  try {
-    host = hostInspectionSource(host)
-    if (utilTypes.isProxy(host)) return undefined
-    const descriptor = Object.getOwnPropertyDescriptor(host, 'lockedPackageMutations')
-    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined
-    const value = descriptor.value
-    return value !== null && typeof value === 'object'
-      ? (value as LockedPackageMutationStatusSource)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function computerUseStatusSource(host: Host): ComputerUseStatusSource | undefined {
-  try {
-    host = hostInspectionSource(host)
-    if (utilTypes.isProxy(host)) return undefined
-    const descriptor = Object.getOwnPropertyDescriptor(host, 'computerUse')
-    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined
-    const value = descriptor.value
-    if (value === null || typeof value !== 'object' || utilTypes.isProxy(value)) return undefined
-    const status = Object.getOwnPropertyDescriptor(value, 'status')
-    const doctor = Object.getOwnPropertyDescriptor(value, 'doctor')
-    const permissionsStatus = Object.getOwnPropertyDescriptor(value, 'permissionsStatus')
-    const permissionsGrant = Object.getOwnPropertyDescriptor(value, 'permissionsGrant')
-    const operationStart = Object.getOwnPropertyDescriptor(value, 'operationStart')
-    const operationStatus = Object.getOwnPropertyDescriptor(value, 'operationStatus')
-    const operationCancel = Object.getOwnPropertyDescriptor(value, 'operationCancel')
-    const setSessionYolo = Object.getOwnPropertyDescriptor(value, 'setSessionYolo')
-    if (
-      !status ||
-      !Object.hasOwn(status, 'value') ||
-      typeof status.value !== 'function' ||
-      (doctor !== undefined && (!Object.hasOwn(doctor, 'value') || typeof doctor.value !== 'function')) ||
-      (permissionsStatus !== undefined &&
-        (!Object.hasOwn(permissionsStatus, 'value') || typeof permissionsStatus.value !== 'function')) ||
-      (permissionsGrant !== undefined &&
-        (!Object.hasOwn(permissionsGrant, 'value') || typeof permissionsGrant.value !== 'function')) ||
-      (operationStart !== undefined &&
-        (!Object.hasOwn(operationStart, 'value') || typeof operationStart.value !== 'function')) ||
-      (operationStatus !== undefined &&
-        (!Object.hasOwn(operationStatus, 'value') || typeof operationStatus.value !== 'function')) ||
-      (operationCancel !== undefined &&
-        (!Object.hasOwn(operationCancel, 'value') || typeof operationCancel.value !== 'function')) ||
-      !setSessionYolo ||
-      !Object.hasOwn(setSessionYolo, 'value') ||
-      typeof setSessionYolo.value !== 'function'
-    )
-      return undefined
-    return value as ComputerUseStatusSource
-  } catch {
-    return undefined
-  }
-}
 
 export {
   AttachedFeed,
@@ -409,8 +341,6 @@ export function createLocalEndpoint(
   }
   const ownsCommandQueue = opts.commandQueue === undefined
   const journal = opts.journal ?? new MemoryJournal(clock)
-  const lockedPackageMutations = lockedPackageMutationStatusSource(host)
-  const computerUse = computerUseStatusSource(host)
   const packagesReadOnly = (context: import('@agnes/daemon-foundation/local/endpoint').CallContext) =>
     configurationReadOnly(async () =>
       opts.packageAdmin?.service.call(
@@ -560,8 +490,6 @@ export function createLocalEndpoint(
       authKind: identity.authKind,
       credentialKind: identity.credentialKind,
       artifactRead: artifactReadConfigured,
-      ...(lockedPackageMutations ? { lockedPackageMutations } : {}),
-      ...(computerUse ? { computerUse } : {}),
       forkSession: async (sessionId, at, childKey, credential, principalId, additionalDirectories) => {
         const denyFork = (): never => {
           throw rpcError('CAPABILITY_DENIED', {

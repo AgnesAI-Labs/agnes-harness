@@ -1,0 +1,129 @@
+@layer app {
+  #approval h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: 0.9375rem;
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.5rem;
+  }
+  /* A warning dot ties the title to the card's warning border without adding markup. */
+  #approval h2::before {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: var(--radius-full);
+    background: var(--agnes-status-warning-text);
+  }
+  #approval p {
+    margin: 0.375rem 0 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  #approval .approval-summary-text {
+    color: var(--agnes-text-primary);
+  }
+  #approval .approval-impact {
+    font-family: inherit;
+    color: var(--agnes-text-secondary);
+  }
+  #approval .approval-warning {
+    color: var(--agnes-status-warning-text);
+    font-family: inherit;
+  }
+  /* The arguments can be long: they scroll inside the card instead of pushing the choices off screen. */
+  #approval pre {
+    max-height: 14rem;
+    margin: var(--s8) 0 0;
+    padding: var(--s8) var(--s12);
+    overflow: auto;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: 0.5rem;
+    background: var(--agnes-bg-code);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-xs);
+    line-height: 1.125rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .approval-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--s8);
+    margin-top: 0.875rem;
+  }
+  #approval .approval-origin,
+  #approval .approval-stores {
+    font-size: var(--font-size-xs);
+  }
+  #approval .approval-stores {
+    text-align: right;
+  }
+  .approval-reason-input {
+    flex: 1 1 14rem;
+    min-width: 0;
+    padding: var(--s8) var(--s12);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-code);
+    color: var(--agnes-text-primary);
+    font: inherit;
+  }
+  .approval-reason-input:focus-visible {
+    outline: 2px solid var(--agnes-brand-focus-ring);
+    outline-offset: 1px;
+  }
+  .approval-actions button {
+    border-radius: var(--radius-control);
+    font-weight: var(--font-weight-medium);
+  }
+  /* One primary answer: approving once is the filled action; the other approvals stay outlined
+   and rejecting reads as the cautious choice. */
+  .approval-actions button[data-approval-action$="allow_once"]:not(:disabled) {
+    border-color: var(--agnes-button-primary-bg);
+    color: var(--agnes-button-primary-content);
+    background: var(--agnes-button-primary-bg);
+  }
+  .approval-actions button[data-approval-action$="allow_once"]:hover:not(:disabled) {
+    border-color: var(--agnes-button-primary-bg-hover);
+    background: var(--agnes-button-primary-bg-hover);
+  }
+  .approval-actions button[data-approval-action*="reject"]:not(:disabled) {
+    color: var(--agnes-status-danger-text);
+  }
+  .approval-actions button[data-approval-action*="reject"]:hover:not(:disabled) {
+    border-color: var(--agnes-status-danger-border);
+    background: var(--agnes-status-danger-bg);
+  }
+  /* Already answered, waiting for the Agent to take it up: a quiet status, not a request. */
+  [data-agnes-region="approval"]:has([data-kind="answered"]) {
+    border-color: var(--agnes-line-primary);
+    box-shadow: none;
+  }
+  #approval:has([data-kind="answered"]) h2::before {
+    background: var(--agnes-status-success-text);
+  }
+  /* «It did not run» is a fact, not a refusal: it keeps the neutral outline. */
+  #approval [data-kind="reconcile"] .approval-actions button[data-approval-action*="reject"]:not(:disabled) {
+    color: var(--agnes-text-primary);
+  }
+  #approval
+    [data-kind="reconcile"]
+    .approval-actions
+    button[data-approval-action*="reject"]:hover:not(:disabled) {
+    border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-hover);
+  }
+  @media (max-width: 30rem) {
+    .approval-actions button {
+      flex: 1 1 auto;
+      min-height: var(--control-height-touch);
+    }
+  }
+}

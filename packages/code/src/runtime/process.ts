@@ -12,7 +12,10 @@ export function processRuntime(
   let names = () =>
     initial?.tools
       .list()
-      .filter((t) => t.name !== 'run_code')
+      .filter(
+        (t) =>
+          t.name !== 'run_code' && !('executionDomain' in t && t.executionDomain === 'host-native-action'),
+      )
       .map((t) => t.name) ?? []
   let stopped = false
   const controller = new AbortController()

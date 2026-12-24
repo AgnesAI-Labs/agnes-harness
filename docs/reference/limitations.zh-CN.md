@@ -24,7 +24,7 @@
 | Hooks / 扩展迁移 | `ctx.hooks` 已开放 16 类事件；旧第三方 `agnes.extensions` 后端入口已收敛到 `agnes.plugins`。内置兼容路径不等于第三方可继续使用旧格式 |
 | 模型 | 提供方目录与合同决定能力；文档自动演示使用本地模型夹具，外部模型效果和工具选择能力需另行验证 |
 | 程序化工具 | 本地 macOS/Linux 支持 PTC，Windows 和远程执行不支持。独立 CPython 为实验功能，见[代码工作流](../guide/code-workflows.zh-CN.md) |
-| Computer Use | 固定驱动锁中的 Linux 准入关闭，安装桌面不能启用。Windows 驱动准入不代表 Windows 产品全链路或命令沙箱已验收 |
+| Computer Use | 仅在 macOS 本机开发构建上支持有人值守的应用配对和有限的辅助功能操作。Windows 和 Linux 尚未开放。 |
 | Desktop/系统集成 | 不包含桌面客户端、系统登录启动注册、自动更新 |
 | 行业/企业 | 业务接口、身份、数据与部署政策需要按[FDE 场景](../guide/why-agh.zh-CN.md)分别集成和验收 |
 | 性能/Eval | 不提供未经固定模型、预算、任务与测量验证的领先/提升数字 |

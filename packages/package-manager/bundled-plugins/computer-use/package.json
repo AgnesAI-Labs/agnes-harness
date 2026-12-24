@@ -1,0 +1,181 @@
+{
+  "name": "@agnes/computer-use",
+  "version": "1.3.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": "./index.mjs",
+  "agnes": {
+    "plugins": [
+      {
+        "id": "ext:agnes.computer-use/main",
+        "export": "main",
+        "apiRange": "^5.0.0",
+        "runtime": "in-process",
+        "inject": [
+          "tools",
+          "services",
+          "profileRuntime"
+        ],
+        "metadata": {
+          "displayName": "Computer Use",
+          "summary": "Control approved desktop applications.",
+          "description": "Operate approved applications with session records and user takeover.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "电脑控制",
+              "summary": "操作已授权的桌面应用。",
+              "description": "在会话中操作已授权应用、查看记录或随时接管。"
+            }
+          }
+        },
+        "capabilities": {
+          "tools": {
+            "prefix": "computer_"
+          },
+          "store": true,
+          "ui": true,
+          "wake": true,
+          "managedServices": [
+            {
+              "id": "aghdesktop",
+              "scope": "profile",
+              "artifact": {
+                "kind": "in-process"
+              },
+              "apiVersion": "1.0.0",
+              "healthPath": "/health",
+              "listeners": [],
+              "requires": [],
+              "startupTimeoutMs": 30000,
+              "shutdownTimeoutMs": 5000
+            }
+          ],
+          "services": [
+            {
+              "name": "aghdesktop.status",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "query"
+            },
+            {
+              "name": "aghdesktop.configuration",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "query"
+            },
+            {
+              "name": "aghdesktop.check",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "query"
+            },
+            {
+              "name": "aghdesktop.retry",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "effect",
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "aghdesktop.reconcile",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "effect",
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "aghdesktop.configure",
+              "scope": "profile",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "kind": "effect",
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "metadata": {
+      "displayName": "Computer Use",
+      "summary": "Control approved desktop applications.",
+      "description": "Operate approved applications with session records and user takeover.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "电脑控制",
+          "summary": "操作已授权的桌面应用。",
+          "description": "在会话中操作已授权应用、查看记录或随时接管。"
+        }
+      }
+    },
+    "provides": [
+      "tool",
+      "ui",
+      "service"
+    ],
+    "clientDescriptors": [
+      {
+        "rowId": "ext:agnes.computer-use/main",
+        "path": "./src/agnes.client.json"
+      }
+    ]
+  }
+}

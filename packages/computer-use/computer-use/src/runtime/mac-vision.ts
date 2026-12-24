@@ -1,0 +1,115 @@
+import { randomUUID } from 'node:crypto'
+import type { CuaScreenshot } from '@agnes/cua/protocol'
+import type { Call } from '@agnes/cua-contract'
+import type { ActionReviewPort } from '@agnes/extension-api/action-review'
+import type { macApproval } from './mac-approval.js'
+
+type Stage = Parameters<ReturnType<ActionReviewPort['invocation']>['invoke']>[3]
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error('STALE_TARGET')
+}
+
+// A screenshot may authorize pixel coordinates only after the exact frame
+// reached the model. The grant and the window must still match at dispatch.
+export function macVision(
+  desktop: ReturnType<typeof macApproval>,
+  current: () => boolean,
+  readable: () => boolean,
+  revision: () => number,
+) {
+  let imageOwner: string | undefined
+  let active: { windowId: string; valid(): boolean; delivered: boolean } | undefined
+  function clearImage() {
+    imageOwner = undefined
+  }
+  function retire() {
+    active = undefined
+  }
+  function delivered(windowId: string) {
+    return active?.windowId === windowId && active.delivered && active.valid()
+  }
+  const pixels = (call: Call) => current() && readable() && !!desktop && imageOwner === call.toolUseId
+
+  async function publish(
+    result: CuaScreenshot,
+    stage: Stage,
+    grantRevision: number,
+    started: number,
+    signal: AbortSignal,
+  ) {
+    check(stage && result.mimeType === 'image/png')
+    const bytes = Buffer.from(result.data, 'base64')
+    const { pixelWidth: width, pixelHeight: height, windowId } = result
+    check(
+      bytes.length >= 45 &&
+        bytes.length <= (stage.maxBytes ?? 4194304) &&
+        Math.max(width, height) <= stage.maxEdge &&
+        bytes.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
+        bytes.readUInt32BE(16) === width &&
+        bytes.readUInt32BE(20) === height,
+    )
+    const until = started + 7000
+    const valid = (): boolean =>
+      active === entry && performance.now() < until && current() && revision() === grantRevision && readable()
+    const entry = { windowId, valid, delivered: false }
+    active = entry
+    try {
+      check(valid())
+      await stage(
+        {
+          bytes,
+          frame: randomUUID(),
+          width,
+          height,
+          grantRevision,
+          until,
+          current: valid,
+          settle(ok) {
+            if (!valid()) return
+            if (ok) entry.delivered = true
+            else retire()
+          },
+        },
+        signal,
+      )
+      signal.throwIfAborted()
+      check(valid())
+    } catch (error) {
+      retire()
+      throw error
+    }
+  }
+  return {
+    retire,
+    delivered,
+    publish,
+    pixels,
+    clearImage,
+    async allowPixelWait(toolUseId: string, signal: AbortSignal) {
+      clearImage()
+      // The Desktop's existing consent permits exactly one masked read.
+      // Collect one per sample. No publishModel scope or image sink is used.
+      for (let i = 0; i < 2; i++) {
+        if (!desktop || !readable() || !(await desktop.confirm('readPixels', signal)) || !current())
+          return false
+      }
+      imageOwner = toolUseId
+      return true
+    },
+    async allowImage(toolUseId: string, signal: AbortSignal) {
+      retire()
+      clearImage()
+      if (
+        !desktop ||
+        !readable() ||
+        !(await desktop.confirm('readPixels', signal)) ||
+        !current() ||
+        !(await desktop.confirm('pixels', signal)) ||
+        !readable()
+      )
+        return false
+      imageOwner = toolUseId
+      return true
+    },
+  }
+}

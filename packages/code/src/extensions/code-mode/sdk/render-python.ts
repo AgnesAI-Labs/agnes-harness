@@ -13,6 +13,7 @@ export function renderPython(
     methods: string[] = [],
     taken = new Set<string>()
   for (const tool of [...snapshot.defs].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    if (snapshot.byName.get(tool.name)?.executionDomain === 'host-native-action') continue
     const binding = pythonBinding(tool.name)
     const reason: SkipReason | undefined =
       tool.name === 'run_code'

@@ -52,6 +52,7 @@ import {
   initialCacheHealthState,
 } from './cache-health.js'
 import { clipUtf16 as clip } from './clip.js'
+import { applyComputerPhase } from './computer-action.js'
 import { addCredits } from './credits-math.js'
 import { pendingCommandId } from './pending-command-id.js'
 import { createCostNode, SideCallDisplay } from './side-call-display.js'
@@ -627,6 +628,7 @@ export class UIProjectionCell {
     const data = event.data
     // An extension's durable tool state can change an inline card before its result exists.
     if (
+      event.type !== 'x/core/computer-action' &&
       event.type.startsWith('x/') &&
       data &&
       typeof data === 'object' &&
@@ -692,7 +694,7 @@ export class UIProjectionCell {
         if (intent.tool) {
           this.effectTools.set(intent.effectId, intent.tool.toolUseId)
           const tool = this.tools.get(intent.tool.toolUseId)
-          if (tool) {
+          if (tool && tool.resultSeq === undefined) {
             tool.status = 'running'
             changed.add(tool.id)
           }
@@ -784,6 +786,9 @@ export class UIProjectionCell {
         changed.add(id)
         break
       }
+      case 'x/core/computer-action':
+        applyComputerPhase(event, this.tools, changed)
+        break
       case 'x/core/tool-argument-recovery':
       case 'tool/result': {
         applyToolResultEvent(event, this.tools, this.completedResults, changed)
@@ -795,6 +800,7 @@ export class UIProjectionCell {
         const node = review.toolUseId ? this.tools.get(review.toolUseId) : undefined
         if (
           node &&
+          !node.computerAction &&
           event.sourceEventSeqs?.includes(node.seq) &&
           validateAgainst(ToolReviewFact, review.review).ok
         ) {
@@ -915,7 +921,12 @@ export class UIProjectionCell {
           tool.permissionDecision = automaticToolPermission(value.handle.id, result.answeredBy)
           changed.add(tool.id)
         }
-        if (tool && value.request.owner === 'core/tool-permission' && !value.consumption) {
+        if (
+          tool &&
+          tool.resultSeq === undefined &&
+          value.request.owner === 'core/tool-permission' &&
+          !value.consumption
+        ) {
           tool.status =
             node.state === 'pending'
               ? 'awaiting_approval'

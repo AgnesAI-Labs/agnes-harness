@@ -654,6 +654,11 @@ function finalize(draft: Draft, inputs: ProfileInputs, env: ResolveEnv): Resolve
     },
     reconcile: resolveReconcilePolicy(m.reconcile ?? { point: 'immediate' }, 'builtin'),
     approvals: { mode: m.approvals?.mode ?? 'manual' },
+    ...([inputs.user, inputs.workspaceOverlay, inputs.local, inputs.flags].some(
+      (layer) => layer?.computerUse !== undefined,
+    )
+      ? { explicitComputerUsePolicy: true as const }
+      : {}),
     computerUse: resolveComputerUse(m.computerUse, undefined, 'user'),
     ...(m.extensionIsolation ? { extensionIsolation: m.extensionIsolation } : {}),
     ...(m.commandHooks ? { commandHooks: structuredClone(m.commandHooks) } : {}),

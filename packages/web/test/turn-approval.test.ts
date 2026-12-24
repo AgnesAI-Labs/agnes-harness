@@ -154,6 +154,53 @@ it.each(['fusion-x', 'standard'])(
   },
 )
 
+it('keeps a full-access local review rejectable without exposing or allowing the payload', async () => {
+  const { context, controller, decide } = await harness()
+  context.sessionRows = [
+    {
+      sessionId: 's',
+      createdAt: expiresAt,
+      lastSeq: 1,
+      generation: 1,
+      preset: 'standard',
+      permission: 'full-access',
+    },
+  ]
+  context.projection = timeline([
+    {
+      ...approval,
+      category: 'permission',
+      summary: 'Local decision',
+      subjectText: JSON.stringify({ localPreview: true }),
+    },
+  ])
+  controller.renderApproval()
+  const allow = () =>
+    document.querySelector<HTMLButtonElement>('[data-approval-action="durable:allowed-once"]')
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  expect(document.querySelector('[data-testid="approval-card"]')?.textContent).not.toContain('localPreview')
+  allow()?.click()
+  expect(decide).not.toHaveBeenCalled()
+  const slot = document.querySelector('[data-local-review]')
+  if (!slot) throw Error('Missing local review slot')
+  slot.dispatchEvent(new Event('agh-preview-ready'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(false))
+  slot.dispatchEvent(new Event('agh-preview-clear'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  document.querySelector<HTMLButtonElement>('[data-approval-action="durable:rejected"]')?.click()
+  await vi.waitFor(() =>
+    expect(decide).toHaveBeenCalledWith({
+      ...ref,
+      commandId: 'pending:1:rejected',
+      response: { option: 'rejected', value: null },
+    }),
+  )
+  expect(decide).toHaveBeenCalledTimes(1)
+  context.sessionPending = true
+  controller.renderApproval()
+  await vi.waitFor(() => expect(allow()).toBeNull())
+})
+
 it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
   'keeps %s approval display from authorizing an answer',
   async (mode) => {
@@ -178,6 +225,17 @@ it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
     if (mode === 'full-plan' || mode === 'legacy-yolo')
       await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
     else expect(document.querySelector('[data-testid="approval-card"]')).toBeNull()
+    const region = document.querySelector('section')
+    if (!region) throw Error('Missing approval region')
+    region.dataset.computerPending = 's'
+    await vi.waitFor(() =>
+      expect(region.querySelectorAll('[data-computer-approval]')).toHaveLength(
+        mode === 'full-access' ? 1 : 0,
+      ),
+    )
+    context.stopping = true
+    controller.renderApproval()
+    expect(region.querySelector('[data-computer-approval]')).toBeNull()
     expect(decide).not.toHaveBeenCalled()
   },
 )
@@ -652,9 +710,14 @@ const reconcileSnapshot = {
   },
 } as unknown as DecisionSnapshot
 
-it.each(['empty', 'stale-permission', 'stale-automatic'])(
-  'review: full-access retains a live factual reconciliation with %s projection',
-  async (projection) => {
+it.each(
+  ['empty', 'stale-permission', 'stale-automatic'].flatMap((projection) => [
+    { projection, source: 'legacy' },
+    { projection, source: 'computer_use' },
+  ]),
+)(
+  'full-access retains a live $source question with $projection projection',
+  async ({ projection, source }) => {
     const { context, controller, decide } = await harness()
     context.sessionRows = [
       {
@@ -682,25 +745,51 @@ it.each(['empty', 'stale-permission', 'stale-automatic'])(
             },
           ],
     )
+    const computer = source === 'computer_use'
+    const finish = vi.fn()
     context.liveApproval = {
       request: {
         sessionId: 's',
         toolCall: {
           toolCallId: 'unknown-effect',
-          title: 'Did the operation happen?',
+          ...(computer
+            ? {
+                _meta: { 'ai.agnes.harness': { category: 'question', purpose: 'unknown-outcome' } },
+                title: 'did computer_use happen? allowed = it happened, rejected = it did not',
+              }
+            : { title: 'Did the operation happen?' }),
           kind: 'other',
           status: 'pending',
         },
-        options: [
-          { optionId: 'allow_once', kind: 'allow_once', name: 'Executed' },
-          { optionId: 'reject_once', kind: 'reject_once', name: 'Not executed' },
-        ],
+        options: computer
+          ? [
+              { optionId: 'ran', kind: 'allow_once', name: 'allow_once' },
+              { optionId: 'session', kind: 'allow_always', name: 'allow_always' },
+              { optionId: 'missed', kind: 'reject_once', name: 'reject_once' },
+            ]
+          : [
+              { optionId: 'allow_once', kind: 'allow_once', name: 'Executed' },
+              { optionId: 'reject_once', kind: 'reject_once', name: 'Not executed' },
+            ],
       },
-      finish: vi.fn(),
+      finish,
       afterSeq: 1,
     } as unknown as typeof context.liveApproval
     controller.renderApproval()
     await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
+    const card = document.querySelector('[data-testid="approval-card"]')
+    if (computer) {
+      expect(card?.getAttribute('data-kind')).toBe('reconcile')
+      expect(card?.textContent).not.toContain('did computer_use happen')
+    }
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-approval-action]')]
+    expect(buttons.map((button) => button.textContent)).toEqual(
+      computer ? ['执行了', '没执行'] : ['Executed', 'Not executed'],
+    )
+    buttons[1]?.click()
+    await vi.waitFor(() =>
+      expect(finish).toHaveBeenCalledWith({ optionId: computer ? 'missed' : 'reject_once' }),
+    )
     expect(decide).not.toHaveBeenCalled()
   },
 )

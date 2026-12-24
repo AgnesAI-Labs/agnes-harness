@@ -2228,866 +2228,6 @@
       "additionalProperties": false,
       "properties": {}
     },
-    "ComputerUseLockedPackageMutationStatus": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["activationReady", "recoveryReady", "blockers"],
-      "properties": {
-        "activationReady": { "type": "boolean" },
-        "recoveryReady": { "type": "boolean" },
-        "blockers": {
-          "type": "array",
-          "maxItems": 6,
-          "uniqueItems": true,
-          "items": {
-            "enum": [
-              "environment-unavailable",
-              "mutation-engine-unavailable",
-              "publisher-keyring-unavailable",
-              "safe-extraction-unavailable",
-              "store-directory-unavailable",
-              "trusted-directory-handle-unavailable"
-            ]
-          }
-        }
-      }
-    },
-    "ComputerUseStatusResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "runtime", "blockers"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "blocked" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "blocked" },
-                "reason": { "enum": ["p0-evidence-incomplete", "runtime-unavailable"] }
-              }
-            },
-            "runtime": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "startAttempted"],
-              "properties": {
-                "state": { "const": "not-started" },
-                "startAttempted": { "const": false }
-              }
-            },
-            "blockers": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": {
-                "enum": [
-                  "release-provenance-incomplete",
-                  "compatibility-evidence-incomplete",
-                  "platform-acceptance-incomplete",
-                  "feature-disabled",
-                  "platform-unsupported",
-                  "driver-not-prepared",
-                  "driver-preparing",
-                  "driver-prepare-failed"
-                ]
-              }
-            },
-            "lockedPackageMutations": { "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "runtime", "blockers", "driver"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "ready" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": {
-                  "enum": ["windows-verified-driver", "macos-verified-driver", "linux-verified-driver"]
-                }
-              }
-            },
-            "runtime": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "startAttempted", "activeSessions"],
-              "properties": {
-                "state": { "enum": ["idle", "running"] },
-                "startAttempted": { "type": "boolean" },
-                "activeSessions": { "type": "integer", "minimum": 0 }
-              }
-            },
-            "blockers": { "type": "array", "maxItems": 0 },
-            "driver": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["platform", "version", "publisher"],
-              "properties": {
-                "platform": { "enum": ["win32", "darwin", "linux"] },
-                "version": { "type": "string", "minLength": 1, "maxLength": 64 },
-                "publisher": { "type": "string", "minLength": 1, "maxLength": 256 }
-              }
-            },
-            "lockedPackageMutations": { "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus" }
-          }
-        }
-      ]
-    },
-    "ComputerUsePermissionsStatusResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "unavailable" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "blocked" },
-                "reason": { "const": "p0-evidence-incomplete" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "not-run" },
-                "reason": { "const": "production-driver-admission-disabled" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "linux-no-os-grant-required" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "windows-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "windows-no-os-grant-required" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "granted" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-granted" },
-                "accessibility": { "const": true },
-                "screenRecording": { "const": true }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-missing" },
-                "accessibility": { "const": false },
-                "screenRecording": { "type": "boolean" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-missing" },
-                "accessibility": { "const": true },
-                "screenRecording": { "const": false }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "unknown" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "failed" },
-                "reason": { "const": "macos-tcc-probe-failed" }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "ComputerUseDoctorParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "include": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
-        },
-        "skip": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
-        }
-      }
-    },
-    "ComputerUseDoctorResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "blocked"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "blocked"
-                },
-                "reason": {
-                  "const": "p0-evidence-incomplete"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "not-run"
-                },
-                "reason": {
-                  "const": "production-driver-admission-disabled"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "ready" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "linux-driver-health-and-identity-verified" }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "ready"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "windows-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "passed"
-                },
-                "reason": {
-                  "const": "windows-driver-health-and-identity-verified"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "failed" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "failed" },
-                "reason": { "const": "linux-driver-health-or-identity-failed" }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "ready"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "macos-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "passed"
-                },
-                "reason": {
-                  "const": "macos-driver-health-and-identity-verified"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "failed"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "windows-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "failed"
-                },
-                "reason": {
-                  "const": "windows-driver-health-or-identity-failed"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "failed"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "macos-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "failed"
-                },
-                "reason": {
-                  "const": "macos-driver-health-or-identity-failed"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "unreachable"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "enum": ["windows-verified-driver", "macos-verified-driver", "linux-verified-driver"]
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "unavailable"
-                },
-                "reason": {
-                  "const": "live-driver-doctor-unavailable"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        }
-      ]
-    },
-    "ComputerUseOperationStartParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["kind"],
-      "properties": {
-        "kind": { "enum": ["install", "update", "restart"] }
-      }
-    },
-    "ComputerUseOperationStatusParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" }
-      }
-    },
-    "ComputerUseOperationIdParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["operationId"],
-      "properties": {
-        "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" }
-      }
-    },
-    "ComputerUseOperationResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-found" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "queued" },
-            "phase": { "const": "queued" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update"] },
-            "state": { "enum": ["running", "cancelling"] },
-            "phase": { "enum": ["installing", "restarting"] },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "const": "restart" },
-            "state": { "enum": ["running", "cancelling"] },
-            "phase": { "const": "restarting" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "outcome"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update"] },
-            "state": { "const": "succeeded" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "outcome": { "enum": ["installed", "already-current", "repaired", "lkg-restored"] }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "outcome"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "const": "restart" },
-            "state": { "const": "succeeded" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "outcome": { "const": "restarted" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "failure"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "failed" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "failure": { "const": "operation-failed" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "cancelled" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        }
-      ]
-    },
     "AuthClaimParams": {
       "oneOf": [
         {
@@ -3713,6 +2853,216 @@
         }
       }
     },
+    "ComputerAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "enum": [
+            "invoke",
+            "paste",
+            "click",
+            "scroll",
+            "drag",
+            "wait",
+            "handoff",
+            "getCapabilities",
+            "listApps",
+            "findApps",
+            "getApp",
+            "launchApp",
+            "activate",
+            "show",
+            "listWindows",
+            "getState",
+            "screenshot",
+            "listActions",
+            "getActionSchema",
+            "performAction",
+            "setValue",
+            "selectText",
+            "typeText",
+            "pressKey",
+            "sendKeyEvent",
+            "toggleMouse",
+            "mouseMove",
+            "moveWindow",
+            "resizeWindow",
+            "minimizeWindow",
+            "restoreWindow",
+            "closeWindow",
+            "unknown"
+          ]
+        },
+        "phase": {
+          "enum": ["waiting", "verifying", "executing", "settled"]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "appLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": ["ax", "vision", "som"]
+            },
+            "direction": { "enum": ["down", "up"] },
+            "button": {
+              "enum": ["left", "right", "middle"]
+            },
+            "count": {
+              "enum": [1, 2]
+            },
+            "selection": {
+              "enum": ["text", "cursor_before", "cursor_after"]
+            },
+            "valueKind": {
+              "enum": ["text"]
+            },
+            "lines": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "deltaLinesX": {
+              "type": "integer",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "deltaLinesY": {
+              "type": "integer",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "key": {
+              "enum": [
+                "Space",
+                "Backspace",
+                "Delete",
+                "Home",
+                "End",
+                "PageUp",
+                "PageDown",
+                "Tab",
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Enter",
+                "Escape",
+                "meta+n",
+                "meta+a",
+                "shift+Tab",
+                "ctrl+b",
+                "ctrl+f",
+                "meta+ArrowUp",
+                "meta+ArrowDown",
+                "shift+meta+ArrowUp",
+                "shift+meta+ArrowDown",
+                "shift+ArrowLeft",
+                "shift+ArrowRight",
+                "meta",
+                "ctrl",
+                "alt",
+                "shift",
+                "b",
+                "f",
+                "shift+ArrowUp",
+                "shift+ArrowDown",
+                "alt+ArrowLeft",
+                "alt+ArrowRight",
+                "alt+shift+ArrowLeft",
+                "alt+shift+ArrowRight",
+                "meta+ArrowLeft",
+                "meta+ArrowRight",
+                "meta+shift+ArrowLeft",
+                "meta+shift+ArrowRight",
+                "meta+shift+ArrowUp",
+                "meta+shift+ArrowDown"
+              ]
+            },
+            "command": {
+              "enum": ["new_note", "new_document"]
+            },
+            "open": {
+              "enum": ["open", "select"]
+            }
+          }
+        },
+        "outcome": {
+          "enum": [
+            "confirmed",
+            "sent",
+            "unknown",
+            "not_sent",
+            "not_applied",
+            "already_satisfied",
+            "failed",
+            "waiting_for_user",
+            "paused",
+            "cancelled",
+            "expired",
+            "revoked"
+          ]
+        },
+        "errorCode": {
+          "enum": [
+            "DESKTOP_UNAVAILABLE",
+            "SESSION_LOCKED",
+            "INPUT_ISOLATED",
+            "NATIVE_UNAVAILABLE",
+            "UNVERIFIED_HELPER",
+            "HELPER_RUNNING",
+            "CATALOG_TIMEOUT",
+            "CATALOG_UNAVAILABLE",
+            "READ_FAILED",
+            "READ_TIMEOUT",
+            "PREPARE_FAILED",
+            "STALE_REVIEW",
+            "NOT_CURRENT",
+            "DIRECT_INPUT_REQUIRED",
+            "BLOCKED",
+            "NO_DRAFT",
+            "VERIFY_REQUIRED",
+            "INVALID_RESULT",
+            "DESKTOP_PEER_MISMATCH",
+            "DESKTOP_UPDATE_REQUIRED",
+            "PERMISSION_REQUIRED",
+            "APP_APPROVAL_UNAVAILABLE",
+            "APP_ACCESS_TIMED_OUT",
+            "ACCESS_CANCELLED",
+            "APP_ACCESS_REVOKED",
+            "AMBIGUOUS_APP",
+            "WINDOW_NOT_EXPOSED",
+            "NOT_RUNNING",
+            "STALE_TARGET",
+            "CONTROL_LOST",
+            "INVALID_REQUEST",
+            "USER_BUSY",
+            "RESOURCE_BUSY",
+            "DESKTOP_QUEUE_TIMEOUT",
+            "VISION_UNAVAILABLE",
+            "FRAME_EXPIRED",
+            "CLEANUP_FAILED",
+            "UNKNOWN_OUTCOME"
+          ]
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
     "UINode": {
       "oneOf": [
         {
@@ -4002,6 +3352,7 @@
               "type": "string",
               "maxLength": 512
             },
+            "computerAction": { "$ref": "#/$defs/ComputerAction" },
             "argsPreview": {
               "type": "string",
               "maxLength": 2048

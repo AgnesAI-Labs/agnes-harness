@@ -185,6 +185,19 @@ describe('package command', () => {
     },
   )
 
+  it('rejects a substituted preview before activating the reserved Computer Use bundle', async () => {
+    const fixture = client({ installed: [] })
+    await expect(
+      runPackageCommand(
+        parseArgs(['plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes']),
+        fixture.value,
+        { write: () => {}, confirm: async () => true },
+      ),
+    ).rejects.toThrow(/bundled Computer Use/)
+    expect(fixture.installs()).toBe(0)
+    expect(fixture.trusts).toEqual([])
+  })
+
   it('binds install to the preview and activates only the reviewed plugins add version', async () => {
     for (const argv of [
       ['install', source.ref],

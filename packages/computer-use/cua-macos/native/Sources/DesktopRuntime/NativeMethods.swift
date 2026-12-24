@@ -1,0 +1,57 @@
+import AppKit
+
+extension Desktop {
+  func operate(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    admission: WindowAdmission? = nil, tracker: ActivityTracker? = nil,
+    check: @escaping () throws -> Void
+  ) throws -> Any {
+    if call.kind == .listActions { listedAction = nil }
+    try check()
+    _ = try process.validate()
+    let p = call.params
+    if call.kind != .getApp && call.kind != .getActionSchema {
+      try demand(try p.string("appHandle") == instance)
+    }
+    #if DEBUG
+      if call.sample {
+        guard ownedSample, p["windowId"] != nil else { throw Refusal.forbidden }
+        if call.kind != .getState {
+          guard let tracker else { throw Refusal.forbidden }
+          return try submitFixture(call, lease: lease, deadline: deadline, tracker: tracker, check: check)
+        }
+      }
+    #else
+      try demand(!call.sample)
+    #endif
+    if call.kind != .getState, call.kind != .show, let token = p["windowId"] as? String,
+      windowStore.catalog.values.contains(token) { throw WindowDiscovery.NoExposedWindow() }
+    switch call.kind {
+    case .getCapabilities, .listApps, .findApps, .handoff, .launchApp:
+      throw Refusal.forbidden
+    case .getApp:
+      try demand(try p.string("selector") == app)
+      return ["appHandle": instance, "name": label, "bundleId": process.bundle, "running": true]
+        as Object
+    case .listWindows:
+      return try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+    case .getState, .screenshot, .wait:
+      return try observe(call, lease: lease, deadline: deadline, check: check)
+    case .activate, .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
+      return try operateWindow(call, lease: lease, deadline: deadline, admission: admission, check: check)
+    case .listActions, .getActionSchema, .performAction, .invoke, .toggleMouse, .mouseMove, .click,
+      .setValue, .selectText, .typeText, .paste, .pressKey, .sendKeyEvent, .scroll, .drag:
+      let pointer = [.toggleMouse, .mouseMove, .click, .scroll, .drag].contains(call.kind)
+      let verify = { [self] in
+        try check()
+        if pointer, !call.releasesInput, let id = p["windowId"] as? String,
+          let identity = windows[id] {
+          try tracker?.check(identity, focusing: false, scoped: authorizedDesktop, pointer: true)
+        }
+      }
+      return try access.guarding(activity: access.activity, verify) {
+        try operateInput(call, lease: lease, deadline: deadline, check: check)
+      }
+    }
+  }
+}

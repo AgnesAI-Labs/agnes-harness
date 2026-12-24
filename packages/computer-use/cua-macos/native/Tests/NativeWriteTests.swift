@@ -1,0 +1,219 @@
+import AppKit
+import XCTest
+
+@testable import CUAFeatures
+
+final class NativeWriteTests: XCTestCase {
+  func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
+    let prior = [1, 2]
+    XCTAssertTrue(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [1, 2], selected: [2]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [2]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3, 1]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2, 4], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 4], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 1], selected: [3]))
+    XCTAssertTrue(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2], selected: [3]) { $0 == 4 && $1 == 3 })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2], selected: [3]) { _, _ in false })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 1, 3, 2], selected: [3]) { _, _ in true })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [1, 3, 4, 2], selected: [3]) { _, _ in true })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2, 5], selected: [3]) { _, _ in true })
+    // An editor newly visible in a partial snapshot does not prove a new document.
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: nil))
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: "same", after: "same"))
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: "other"))
+    XCTAssertTrue(NewDocument.changed(newWindow: false, before: "first", after: "second"))
+    XCTAssertTrue(NewDocument.changed(newWindow: true, before: nil, after: nil))
+    XCTAssertFalse(NewDocument.unambiguous(newWindow: true, additions: 2))
+    XCTAssertFalse(NewDocument.unambiguous(newWindow: false, additions: 1))
+    XCTAssertTrue(NewDocument.unambiguous(newWindow: true, additions: 1))
+    for role in [kAXButtonRole, kAXMenuItemRole] {
+      for name in ["New Note", "新建备忘录", "New Document", "新建文稿"] {
+        XCTAssertTrue(NewDocument.matches(role: role, label: name))
+      }
+      for name in ["", "New Message", "New Note\nSend", "发送", "删除", "OK", "New Note and Share"] {
+        XCTAssertFalse(NewDocument.matches(role: role, label: name))
+      }
+    }
+    XCTAssertFalse(NewDocument.matches(role: "AXLink", label: "New Note"))
+    XCTAssertFalse(NewDocument.matches(role: kAXMenuItemRole, label: "New"))
+    XCTAssertTrue(
+      NewDocument.matches(role: kAXMenuItemRole, label: "New", identifier: "newDocument:"))
+    XCTAssertFalse(
+      NewDocument.matches(role: kAXMenuItemRole, label: "New", identifier: "newMessage:"))
+    XCTAssertFalse(
+      NewDocument.matches(role: kAXMenuItemRole, label: "Send", identifier: "newDocument:"))
+    let request: Object = ["appHandle": "a", "key": "n", "modifiers": ["command"]]
+    XCTAssertEqual(try Shortcut(params: request), .newDocument)
+    for patch: Object in [
+      ["key": "Return"], ["key": "v"], ["modifiers": ["command", "shift"]],
+      ["modifiers": []], ["interaction": "system_input"], ["point": [0, 0]],
+    ] {
+      XCTAssertNotEqual(try? Shortcut(params: request.merging(patch) { _, v in v }), .newDocument)
+    }
+  }
+
+  func testTextContextRejectsFocusSelectionAndDocumentDrift() throws {
+    // Opaque identities only. No AX reads, applications or permissions needed.
+    let a = AXUIElementCreateApplication(getpid())
+    let b = AXUIElementCreateApplication(pid_t.max)
+    func snapshot(
+      window: AXUIElement = a, focus: AXUIElement = b, document: String = "é",
+      offset: Int = 2, length: Int = 0, purpose: String? = "typeText"
+    ) -> TextContext {
+      TextContext(
+        window: window, focus: focus, document: Array(document.utf16),
+        selection: NSRange(location: offset, length: length), purpose: purpose)
+    }
+    let captured = snapshot()
+    try captured.check(snapshot())
+    XCTAssertEqual(captured.caret, 2)
+    XCTAssertNil(snapshot(length: 1).caret)
+    for changed: TextContext? in [
+      nil, snapshot(window: b), snapshot(focus: a), snapshot(document: "e\u{301}"),
+      snapshot(length: 1), snapshot(offset: 0), snapshot(purpose: nil),
+    ] {
+      XCTAssertThrowsError(try captured.check(changed))
+    }
+  }
+
+  func testTextWritesPreserveDraftsAndRequireLiteralUTF16Readback() throws {
+    let poem = "月光\n落在河上"
+    for role in [kAXTextAreaRole, kAXTextFieldRole] {
+      XCTAssertTrue(TextWrite.allowed(role: role, subrole: nil, value: "", action: "setValue"))
+      XCTAssertFalse(TextWrite.allowed(role: role, subrole: nil, value: " ", action: "setValue"))
+      XCTAssertFalse(
+        TextWrite.allowed(
+          role: role, subrole: kAXSecureTextFieldSubrole,
+          value: "", action: "typeText"))
+    }
+    XCTAssertFalse(
+      TextWrite.allowed(
+        role: kAXTextFieldRole, subrole: kAXSearchFieldSubrole,
+        value: "", action: "setValue"))
+    XCTAssertFalse(
+      TextWrite.allowed(role: kAXTextFieldRole, subrole: nil, value: "draft", action: "typeText"))
+    // Keep existing single-line drafts out of scope. Only an AX text area
+    // with a verified collapsed selection can accept an insertion into a draft.
+    XCTAssertTrue(
+      TextWrite.allowed(role: kAXTextAreaRole, subrole: nil, value: "draft", action: "typeText"))
+    XCTAssertFalse(
+      TextWrite.allowed(role: kAXTextAreaRole, subrole: nil, value: "draft", action: "setValue"))
+    try TextWrite.validate(poem, multiline: true)
+    let insertion = "月光👩🏽‍💻"
+    XCTAssertEqual(try TextWrite.inserting(insertion, into: "🥑!", at: 2), "🥑" + insertion + "!")
+    for lineBreak in ["\n", "\r", "\u{2028}", "\u{2029}", "\t"] {
+      XCTAssertThrowsError(try TextWrite.inserting("a" + lineBreak + "b", into: "🥑!", at: 2))
+      XCTAssertThrowsError(try TextWrite.validate(lineBreak, multiline: false))
+    }
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "🥑!", at: 1))
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "👩🏽‍💻", at: 2))
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "", at: Int.max))
+    for raw in [
+      CFRange(location: -1, length: 0), CFRange(location: 0, length: -1),
+      CFRange(location: 2, length: Int.max), CFRange(location: 2, length: 1),
+    ] {
+      XCTAssertThrowsError(try TextWrite.range(raw, in: "🥑e\u{301}"))
+    }
+    XCTAssertEqual(
+      try TextWrite.range(CFRange(location: 2, length: 2), in: "🥑e\u{301}"),
+      NSRange(location: 2, length: 2))
+    XCTAssertTrue(TextWrite.emptyEvidence(.noValue, count: 0, caret: 0))
+    for status: AXError in [.success, .cannotComplete, .attributeUnsupported, .apiDisabled] {
+      XCTAssertFalse(TextWrite.emptyEvidence(status, count: 0, caret: 0))
+    }
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: nil, caret: 0))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 1, caret: 0))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 0, caret: nil))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 0, caret: 1))
+    XCTAssertTrue(TextWrite.matches(poem, poem))
+    XCTAssertFalse(TextWrite.matches("é", "e\u{301}"))
+    XCTAssertFalse(TextWrite.matches(poem, "月光"))
+    try TextWrite.validate("👩🏽‍🔬\n世界")
+    try TextWrite.validate(String(repeating: "🥑", count: 1024))
+    for text in ["", "a\rb", "a\tb", "a\0b", String(repeating: "🥑", count: 1025)] {
+      XCTAssertThrowsError(try TextWrite.validate(text))
+    }
+  }
+
+  func testScrollRequiresBoundRelativePointSingleAxisAndDirectionalReadback() throws {
+    let request: Object = [
+      "appHandle": "a", "windowId": "w", "snapshotId": "o", "relative": true,
+      "x": 500, "y": 250, "deltaLinesX": 0, "deltaLinesY": -3,
+    ]
+    let scroll = try ScrollRequest(request)
+    XCTAssertEqual(
+      scroll.point(in: CGRect(x: -100, y: 10, width: 200, height: 80)),
+      CGPoint(x: 0, y: 30))
+    XCTAssertEqual(try scroll.destination(from: 0.4, increment: 0.1), 0.7, accuracy: 0.00001)
+    XCTAssertThrowsError(try scroll.destination(from: 1, increment: 0.1))
+    XCTAssertThrowsError(try scroll.destination(from: 0.1, increment: .nan))
+    XCTAssertTrue(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.7))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.4))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.2))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.8))
+    let horizontal = try ScrollRequest(
+      request.merging(["deltaLinesY": 0, "deltaLinesX": 2]) { _, v in v })
+    XCTAssertEqual(try horizontal.destination(from: 0.4, increment: 0.1), 0.2, accuracy: 0.00001)
+    for patch: Object in [
+      ["deltaLinesX": 1], ["deltaLinesY": 0], ["deltaLinesY": -11], ["deltaLinesY": true],
+      ["deltaLinesY": 1.5], ["point": [1000, 1]], ["point": [true, 0]], ["space": "pixel"],
+      ["interaction": "focus"], ["element": "e"],
+    ] {
+      XCTAssertThrowsError(try ScrollRequest(request.merging(patch) { _, v in v }))
+    }
+  }
+}
+
+extension NativeWriteTests {
+  func testClosedCommandsNeverAcceptArbitraryPressOrSubmittedButton() throws {
+    func command(_ role: String, _ state: Any?, press: Bool = true, writable: Bool = true)
+      -> AXCommand?
+    {
+      AXCommand.read(
+        role: role, pressed: press, value: state, read: { _ in state }, writable: { _ in writable })
+    }
+    for role in [kAXButtonRole, kAXMenuItemRole, "AXLink", kAXTextAreaRole] {
+      XCTAssertNil(command(role, true))
+    }
+    XCTAssertNil(command(kAXRadioButtonRole, true))
+    XCTAssertEqual(command(kAXRadioButtonRole, false)?.name, "AXPress")
+    XCTAssertNil(command(kAXCheckBoxRole, 2))
+    XCTAssertNil(command(kAXCheckBoxRole, false, press: false))
+    XCTAssertEqual(command(kAXCheckBoxRole, 0)?.name, "AXPress")
+    XCTAssertEqual(command(kAXDisclosureTriangleRole, 1)?.name, "collapse")
+    XCTAssertNil(command(kAXGroupRole, false, writable: false))
+    XCTAssertEqual(command(kAXRowRole, false)?.mechanism, kAXDisclosingAttribute)
+    XCTAssertEqual(command(kAXRowRole, false)?.name, "expand")
+    XCTAssertEqual(command(kAXGroupRole, true)?.name, "collapse")
+  }
+
+  func testClosedSettersCheckTypeRangeOrderingAndOptionIdentity() throws {
+    func read(_ role: String, _ value: Any, _ options: Any? = nil) -> AXSetting? {
+      AXSetting.read(role: role, value: value, allowed: options, min: -1, max: 3)
+    }
+    XCTAssertNil(read(kAXButtonRole, 0))
+    XCTAssertNil(read(kAXSliderRole, true))
+    XCTAssertNil(read(kAXSliderRole, 4))
+    XCTAssertNil(read(kAXSliderRole, 0, ["arbitrary"]))
+    let toggle = try XCTUnwrap(read(kAXCheckBoxRole, 0))
+    XCTAssertThrowsError(try toggle.resolve(["value": 1]))
+    XCTAssertThrowsError(try toggle.resolve(["value": false]))
+    XCTAssertEqual(try toggle.resolve(["value": true]) as? Bool, true)
+    let slider = try XCTUnwrap(read(kAXSliderRole, 0))
+    XCTAssertEqual(try slider.resolve(["value": 1.25]) as? Double, 1.25)
+    for value: Any in [false, 3.1, Double.infinity, "1"] {
+      XCTAssertThrowsError(try slider.resolve(["value": value]))
+    }
+    XCTAssertNil(read(kAXPopUpButtonRole, "x", ["x", "x"]))
+    let choices = try XCTUnwrap(read(kAXPopUpButtonRole, "x", ["x", "y"]))
+    XCTAssertNotEqual(choices, read(kAXPopUpButtonRole, "x", ["y", "x"]))
+    XCTAssertThrowsError(try choices.resolve(["optionRef": "old"]))
+    XCTAssertEqual(try choices.resolve(["value": "y"]) as? String, "y")
+  }
+}

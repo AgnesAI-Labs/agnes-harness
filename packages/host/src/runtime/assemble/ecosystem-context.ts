@@ -3,7 +3,6 @@ import { hasChildControl, type SeamImplementations, skillCatalogWindow } from '@
 import type { PackageModule, SeamInitContext } from '@agnes/host-extensions/assemble/packages'
 import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/skill-preload'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
-import type { ComputerUseHost } from '../computer-use/index.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
@@ -21,7 +20,6 @@ export function createEcosystemContexts(
   proc: ProcessServices,
   seamContexts: SeamContexts,
   skillState: SkillState,
-  computerUse: ComputerUseHost,
   seams: SeamImplementations,
   pkgs: PackageSet,
 ) {
@@ -98,7 +96,6 @@ export function createEcosystemContexts(
       ...(grant.privacyTrajectory && privacyTrajectory.current
         ? { privacyTrajectory: privacyTrajectory.current }
         : {}),
-      ...computerUse.extensionContext(grant),
     }
   }
   const ecosystemContext = (owner: string, extensionId: string): SeamInitContext =>

@@ -13,7 +13,7 @@ export type HostCapabilityGrant = Readonly<{
   refinementSettings?: true
   taskScope?: true
   workflowRuns?: true
-  computerUse?: true
+  nativeAction?: true
   privateArtifactStore?: true
   contextBlocking?: true
   isolatedHooks?: true
@@ -53,12 +53,17 @@ export const HOST_CAPABILITY_GRANTS: readonly HostGrantDeclaration[] = freezeDat
       },
       'agnes/mcp-search': { skillDiscovery: true },
       'agnes/privacy': { privacyTrajectory: true, governanceHooks: true },
-      'agnes/computer-use': { computerUse: true },
       'agnes/refine': { refinementSettings: true },
       'agnes/goal': { taskScope: true },
       'agnes/workflow': { workflowRuns: true },
     },
     seams: { artifacts: { privateArtifactStore: true } },
+  },
+  {
+    packageId: '@agnes/computer-use',
+    package: {},
+    extensions: { 'ext:agnes.computer-use/main': { nativeAction: true } },
+    seams: {},
   },
   {
     packageId: '@agnes/judgment',

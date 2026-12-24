@@ -1,0 +1,49 @@
+import Foundation
+import CUADomain
+import CUAProtocol
+import CryptoKit
+
+package struct MethodCall {
+  package let kind: CUAProtocol.Method
+  package let operation, toolUseId: String
+  package var method: String { kind.rawValue }
+  package let params: Object
+  package let grant, epoch: Int
+  package let history, sample: Bool
+
+  package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
+    try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"], ["destination"])
+    let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
+    history = destination == "history"
+    sample = destination == "sample"
+    try demand(payload["destination"] == nil || sample || history)
+    grant = try payload.number("grantRevision")
+    epoch = try payload.number("cancelEpoch")
+    toolUseId = try payload.string("toolUseId")
+    operation = try payload.string("operationId")
+    guard grant > 0, UUID(uuidString: operation) != nil,
+      let request = payload["request"] as? String,
+      let permit = Data(base64Encoded: try payload.string("permit"))
+    else { throw Refusal.forbidden }
+    let bytes = Data(request.utf8)
+    let fields = [
+      "agh-method-v2", destination, connection, lease, operation, toolUseId, String(grant), String(epoch), sha(bytes),
+    ]
+    try demand(
+      HMAC<SHA256>.isValidAuthenticationCode(
+        permit,
+        authenticating: Data(fields.joined(separator: "\u{0}").utf8), using: key))
+    let op = try Wire.object(bytes)
+    try op.fields(["method", "params"])
+    let method = try op.string("method")
+    params = try op.object("params")
+    guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(params), kind.validCombination(params) else { throw Refusal.forbidden }
+    try demand(!history || kind == .screenshot)
+    try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
+    self.kind = kind
+  }
+
+  package var releasesInput: Bool {
+    (kind == .sendKeyEvent || kind == .toggleMouse) && params["direction"] as? String == "up"
+  }
+}

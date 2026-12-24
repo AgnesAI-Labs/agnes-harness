@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { type ActionReviewPort, ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, fakeSeams, openSession, toolTurn } from '@agnes/core/testkit'
+import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import {
   BUNDLED_EXAMPLES,
   BUNDLED_PLUGIN_DIGESTS,
@@ -12,11 +15,15 @@ import {
   OPTIONAL_BUNDLED_PACKAGES,
   readBundleMainSkill,
 } from '@agnes/package-manager'
+import { validateAgainst } from '@agnes/protocol'
+import { Ajv2020 } from 'ajv/dist/2020.js'
+import { Ajv } from 'ajv/dist/ajv.js'
 import { build } from 'esbuild'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { verifyPresentation } from '../../../tools/presentation-build.mjs'
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { copyExamplePayload } from '../tools/example-payload.js'
+import { compileMacChat } from './fixtures/mac-chat-schema.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -32,7 +39,12 @@ it.each([
   roots.push(root)
   const output = join(root, 'runtime')
   await copyBundledPlugins(output)
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual([
+    'computer-use',
+    'jev-loop',
+    'judgment',
+    'knowledge',
+  ])
   // The release digest is the same formula boot would otherwise compute over the final payload.
   const payload = { root: output, path: `bundled-plugins/${helper.name}` }
   expect(bundledPluginDigest(payload)).toBe(hashDirectory(join(output, payload.path)))
@@ -89,6 +101,17 @@ it.each([
       windowsHide: true,
     }).trim(),
   ).toBe(`@agnes/${helper.name}`)
+  if (helper.name === 'plugin-helper') {
+    const dir = join(relocated, 'bundled-plugins', 'computer-use')
+    await verifyPresentation(dir)
+    const { main } = await import(pathToFileURL(join(dir, 'index.mjs')).href)
+    const names: string[] = []
+    main.apply({
+      profileRuntime: { register: ({ id }: { id: string }) => names.push(id) },
+      tools: { register: ({ name }: { name: string }) => names.push(name) },
+    })
+    expect(names).toEqual(['aghdesktop', 'computer_use'])
+  }
   // A missing sidecar must not fall back to a same-named folder in the user's cwd.
   const impostor = join(root, 'bundled-plugins', helper.name)
   await mkdir(impostor, { recursive: true })
@@ -106,6 +129,157 @@ it.each([
     expect.arrayContaining(['dist/local/bundled-plugins', 'dist/sea/bundled-plugins']),
   )
   expect(await readFile(new URL('../sea/build.mjs', import.meta.url), 'utf8')).toContain("'bundled-plugins'")
+})
+
+function checkMacSchemas(tool: ToolDef, legacy: ToolDef, pixels: boolean) {
+  const launch = { method: 'launchApp', params: { appHandle: 'a' } }
+  const surface = { appHandle: 'a', windowId: 'w' }
+  for (const field of ['modelParameters', 'parameters'] as const) {
+    const schema = tool[field]
+    if (!schema) throw Error('Missing schema')
+    const json = JSON.parse(JSON.stringify(schema))
+    const old = JSON.parse(JSON.stringify(legacy[field]))
+    const current = new Ajv2020({ strict: false }).compile(json)
+    const previous = new Ajv({ strict: false }).compile(old)
+    expect(
+      new Set(
+        json.anyOf.map(
+          (branch: { properties: { method: { const: string } } }) => branch.properties.method.const,
+        ),
+      ).size,
+    ).toBe(pixels ? 32 : 31)
+    const check = (args: unknown, expected: boolean) => {
+      const label = JSON.stringify(args)
+      expect(current(args), label).toBe(expected)
+      expect(previous(args), label).toBe(expected)
+      expect(validateAgainst(schema, args).ok, label).toBe(expected)
+    }
+    check(launch, true)
+    check({ request: launch }, false)
+    check({ action: 'launchApp', appHandle: 'a' }, false)
+    check({ method: 'getState', params: { ...surface, maxDepth: 2 } }, true)
+    check({ method: 'getState', params: { ...surface, maxElements: 0 } }, false)
+    check({ method: 'screenshot', params: surface }, pixels)
+    const wait = { ...surface, after: 'source-id', timeoutMs: 100 }
+    check({ method: 'wait', params: { ...wait, condition: 'tree' } }, true)
+    check({ method: 'wait', params: { ...wait, condition: 'pixels' } }, pixels)
+    check({ method: 'wait', params: { ...wait, condition: 'stable', source: 'pixels', quietMs: 20 } }, pixels)
+    check({ method: 'listWindows', params: { appHandle: 'a', layout: true } }, false)
+    check({ method: 'toggleMouse', params: { ...surface, direction: 'up', mouseButton: 'left' } }, true)
+    check({ method: 'sendKeyEvent', params: { ...surface, direction: 'down', key: 'shift' } }, true)
+    check({ method: 'click', params: { ...surface, x: 1000, y: 1, relative: true } }, false)
+  }
+  expect(tool.classify?.(launch)).toMatchObject({
+    isReadOnly: false,
+    requiresApproval: 'destructive',
+    replay: 'never',
+  })
+}
+
+it('registers one packaged computer tool for text and image models without a paired build flag', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-computer-delivery-'))
+  roots.push(root)
+  await copyBundledPlugins(root, '0.0.0')
+  const entry = join(root, 'bundled-plugins', 'computer-use', 'index.mjs')
+  const { main, createToolDefinition } = await import(pathToFileURL(entry).href)
+  const text: ToolDef = createToolDefinition('text')
+  const vision: ToolDef = createToolDefinition('vision')
+  const reviewed: unknown[] = []
+  const unexpected = vi.fn((): never => {
+    throw new Error('No approval or dispatch expected')
+  })
+  const actionReview: ActionReviewPort = {
+    generation: 'g',
+    instanceId: 'i',
+    integrity: 'digest',
+    textModelParameters: () => text.modelParameters ?? text.parameters,
+    textModelDescription: () => text.description,
+    async prepare(_, args) {
+      reviewed.push(args)
+      return { kind: 'deny', code: 'DENIED' }
+    },
+    recheck: unexpected,
+    commitCheck: unexpected,
+    issuePermit: unexpected,
+    invocation: unexpected,
+  }
+  function register(registry: ToolRegistry, tool: ToolDef) {
+    expect(checkToolDef(tool, { prefix: '' })).toEqual({ ok: true })
+    registry.add(tool, {
+      source: 'test/desktop',
+      packageIdentity: '@agnes/computer-use',
+      packageVersion: '1',
+      trust: 'trusted',
+      executionDomain: 'host-native-action',
+      actionReview,
+    })
+  }
+  const registry = new ToolRegistry()
+  const resources: string[] = []
+  await main.apply({
+    profileRuntime: { register: ({ id }: { id: string }) => resources.push(id) },
+    tools: { register: (tool: ToolDef) => register(registry, tool) },
+  })
+  expect(resources).toEqual(['aghdesktop'])
+  expect(registry.list().map((tool) => tool.name)).toEqual(['computer_use'])
+  for (const tool of [text, vision]) register(new ToolRegistry(), tool)
+  const read = { method: 'listApps', params: {} }
+  const registered = registry.resolve('computer_use')
+  if (!registered) throw new Error('Missing registered tool')
+  expect(registered.classify?.(read)).toMatchObject({ isReadOnly: true })
+  expect(() => registered.classify?.({ request: read })).toThrow('INVALID_REQUEST')
+  expect(text.description).not.toMatch(/\b(vision|som|pixels?|frame)\b/i)
+  expect(vision.description).toContain('screenshot')
+  checkMacSchemas(text, createToolDefinition('text', 'draft-07'), false)
+  const legacyVision = createToolDefinition('vision', 'draft-07')
+  checkMacSchemas(vision, legacyVision, true)
+  checkMacSchemas(registered, legacyVision, true)
+  const surface = { appHandle: 'a', windowId: 'w' }
+  for (const tool of [text, vision, registered]) {
+    expect(tool?.description).toContain('Never submit')
+    const key = (params: object) =>
+      tool?.classify?.({ method: 'pressKey', params: { ...surface, ...params } })
+    expect(key({ key: 'Tab', modifiers: ['shift'] })).toMatchObject({ isReadOnly: false, replay: 'never' })
+    expect(key({ key: 'ArrowUp', modifiers: ['command', 'shift'] })).toMatchObject({ isReadOnly: false })
+    for (const patch of [
+      { key: 'v', modifiers: ['command'] },
+      { key: 'Tab', holdMs: 1 },
+      { key: 'Tab', useSystemInput: true },
+    ])
+      expect(() => key(patch)).toThrow('INVALID_REQUEST')
+  }
+  const capture = { method: 'screenshot', params: surface }
+  expect(() => text.classify?.(capture)).toThrow('INVALID_REQUEST')
+  expect(vision.classify?.(capture)).toMatchObject({ isReadOnly: true })
+  expect(registered.classify?.(capture)).toMatchObject({ isReadOnly: true })
+  const provider = fakeProvider([toolTurn('computer_use', read)])
+  const { session } = await openSession({
+    registry,
+    provider,
+    seams: fakeSeams({ approval: { ask: unexpected } }),
+    hostToolDispatch: { dispatch: unexpected },
+  })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'List apps' }] })
+  await session.acceptInput()
+  expect(await session.runInference()).toEqual({ phase: 'tools' })
+  expect(provider.requests[0]?.tools.map((tool) => tool.name)).toEqual(['computer_use'])
+  // Only the JSON schema crosses the model boundary, without TypeBox symbols.
+  expect(provider.requests[0]?.tools[0]?.parameters).toEqual(structuredClone(text.modelParameters))
+  const disclosed = provider.requests[0]?.tools[0]
+  if (!disclosed) throw new Error('Missing chat tool')
+  expect(disclosed.description).toBe(text.description)
+  expect(registered.description).toBe(vision.description)
+  compileMacChat(JSON.parse(JSON.stringify(disclosed)))
+  const write = { method: 'invoke', params: { ...surface, snapshotId: 'o', elementId: 'e' } }
+  for (const args of [read, write]) {
+    await expect(session.invokeTool('computer_use', args, { depth: 1 })).rejects.toMatchObject({
+      code: 'TOOL_NOT_FOUND',
+    })
+  }
+  expect(reviewed).toEqual([])
+  await session.runToolsPhase()
+  expect(reviewed).toEqual([read])
+  expect(unexpected).not.toHaveBeenCalled()
 })
 
 it('ships the optional Jev loop payload with a bundle generated from loop-jev', async () => {

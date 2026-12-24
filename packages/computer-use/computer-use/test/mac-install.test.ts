@@ -1,0 +1,502 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { crc32 } from 'node:zlib'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { runMacCommand } from '../src/runtime/mac.js'
+import { withLease } from '../src/runtime/mac-device.js'
+import { executable, name } from '../src/runtime/mac-files.js'
+import { type MacPayload, macInstaller } from '../src/runtime/mac-install.js'
+import { ownerRef } from '../src/runtime/mac-registry.js'
+
+const system = vi.hoisted(() => ({ leaf: '', busy: false, healthy: true, trusted: true, interrupt: false }))
+const local = vi.hoisted(() => ({ home: '', execute: vi.fn() }))
+vi.mock('node:os', async (load) => {
+  const os = await load<typeof import('node:os')>()
+  return { ...os, userInfo: () => (local.home ? { ...os.userInfo(), homedir: local.home } : os.userInfo()) }
+})
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFileSync: local.execute,
+  spawnSync(command: string, args: string[]) {
+    const result = (status: number, stdout = '') => ({
+      status,
+      stdout: Buffer.from(stdout),
+      stderr: Buffer.alloc(0),
+    })
+    if (command === '/usr/bin/codesign' && args.includes('--display'))
+      return { ...result(0), stderr: Buffer.from(system.leaf ? 'Signature size=1234' : 'Signature=adhoc') }
+    if (
+      command === '/usr/bin/codesign' &&
+      system.leaf &&
+      !args.includes(`=identifier "ai.agnes.computer-use.debug" and certificate leaf = H"${system.leaf}"`)
+    )
+      return result(1)
+    if (command === '/usr/bin/codesign' || command === '/usr/sbin/spctl')
+      return result(system.trusted ? 0 : 1)
+    if (command === '/usr/sbin/lsof') return result(system.busy ? 0 : 1)
+    if (command.endsWith('/python3')) {
+      const [from, to] = args.slice(-3, -1) as [string, string]
+      if (args.at(-1) === '2') {
+        renameSync(from, `${from}.swap`)
+        renameSync(to, from)
+        renameSync(`${from}.swap`, to)
+        return result(0)
+      }
+      if (existsSync(to)) return result(1)
+      renameSync(from, to)
+      return result(0)
+    }
+    if (command.endsWith(executable) && args[0] === '--self-test') {
+      if (system.interrupt) {
+        system.busy = true
+        return result(1)
+      }
+      return result(0, system.healthy ? 'agh-cu-v2' : 'wrong')
+    }
+    throw new Error('unexpected native command')
+  },
+}))
+
+function temporaryHome() {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'agh-mac-owner-'))
+  mkdirSync(join(home, 'Library/Application Support'), { recursive: true, mode: 0o700 })
+  onTestFinished(() => {
+    Object.assign(system, { leaf: '', busy: false, healthy: true, trusted: true, interrupt: false })
+    rmSync(home, { recursive: true, force: true })
+  })
+  return home
+}
+
+const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+const key = generateKeyPairSync('ed25519')
+
+// Stored ZIP with the same explicit directory entries as the native packager.
+function fixture(
+  sequence: number,
+  build = sequence,
+  channel: 'debug' | 'release' = 'release',
+  debugIdentity?: string,
+): MacPayload {
+  const locals: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  let expandedBytes = 0
+  const paths = [
+    '',
+    'Contents/',
+    'Contents/MacOS/',
+    'Contents/Resources/',
+    'Contents/_CodeSignature/',
+    executable,
+    'Contents/Info.plist',
+    'Contents/Resources/Control.icns',
+    'Contents/_CodeSignature/CodeResources',
+  ]
+  if (channel === 'release') paths.push('Contents/CodeResources')
+  for (const path of paths) {
+    const file = Buffer.from(`${name}/${path}`)
+    const data = Buffer.from(!path || path.endsWith('/') ? '' : String(build))
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt32LE(crc32(data), 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(file.length, 26)
+    locals.push(local, file, data)
+    const header = Buffer.alloc(46)
+    header.writeUInt32LE(0x02014b50)
+    local.copy(header, 6, 4, 30)
+    header.writeUInt32LE(offset, 42)
+    central.push(header, file)
+    offset += local.length + file.length + data.length
+    expandedBytes += data.length
+  }
+  const directory = Buffer.concat(central)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(paths.length, 8)
+  end.writeUInt16LE(paths.length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  const archive = Buffer.concat([...locals, directory, end])
+  const contractSha256 = 'a'.repeat(64)
+  const release = channel === 'release'
+  const publisher = release ? 'ABCDE12345' : (debugIdentity ?? 'adhoc')
+  const keyId = release ? 'release-1' : 'debug-local'
+  const manifest = Buffer.from(
+    JSON.stringify({
+      schema: 1,
+      product: 'AGH Computer Use',
+      provider: '@agnes/cua-macos',
+      triple: `darwin-${process.arch}`,
+      channel,
+      helperBuild: `${build}.0.0+${channel}`,
+      releaseSequence: sequence,
+      protocol: { min: 2, max: 2 },
+      contractSha256,
+      bundle: 'helper.zip',
+      entry: name,
+      sha256: sha(archive),
+      sizeBytes: archive.length,
+      expandedBytes,
+      identity: { kind: 'apple', id: `ai.agnes.computer-use${release ? '' : '.debug'}`, publisher },
+      capabilitySet: release ? 'macos-ax-v1' : 'diagnostics-v1',
+      keyId,
+    }),
+  )
+  const signingKey = debugIdentity ? generateKeyPairSync('ed25519') : key
+  return {
+    ...(debugIdentity ? { debugIdentity, debugSequence: sequence } : {}),
+    manifest: manifest.toString('base64'),
+    signature: sign(null, manifest, signingKey.privateKey).toString('base64'),
+    archive: archive.toString('base64'),
+    contractSha256,
+    publicKey: Buffer.from(signingKey.publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
+    ...(release
+      ? {
+          channel: 'release' as const,
+          keyId: 'release-1' as const,
+          helperBuild: `${build}.0.0+release`,
+          teamId: publisher,
+          releaseSequence: sequence,
+          manifestSha256: sha(manifest),
+        }
+      : {}),
+  }
+}
+
+const mac = it.skipIf(process.platform !== 'darwin')
+const owner = { home: '/fixture/a', profile: 'local-dev' }
+
+mac('never starts a local application pairing without an interactive user or in release builds', async () => {
+  const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }
+  for (const command of [
+    { method: 'list', params: {} },
+    { method: 'quit', params: { query: 'Example' } },
+  ] as const) {
+    await expect(runMacCommand(command, fixture(1, 1, 'debug'), io, true)).rejects.toThrow('TTY_REQUIRED')
+    await expect(runMacCommand(command, fixture(1, 1, 'release'), io, true)).rejects.toThrow(
+      'DESKTOP_REQUIRED',
+    )
+  }
+  expect(io.stdout.read()).toBeNull()
+  expect(io.stderr.read()).toBeNull()
+})
+
+mac('stops through a verified local helper under an existing installation lease without a page', async () => {
+  const home = temporaryHome()
+  local.home = home
+  onTestFinished(() => {
+    local.home = ''
+    local.execute.mockReset()
+  })
+  const payload = fixture(1, 1, 'debug')
+  const installer = macInstaller(payload, home, { home, profile: 'fixture' })
+  installer.install()
+  const stdout = new PassThrough()
+  const run = () =>
+    runMacCommand(
+      'stop-all',
+      payload,
+      {
+        env: { AGH_HOME: home, AGNES_PROFILE: 'fixture' },
+        stdin: new PassThrough(),
+        stdout,
+      },
+      true,
+    )
+  await withLease(home, false, async () => {
+    for (const isolated of [false, true]) {
+      const receipt = {
+        stopped: true,
+        controlEpoch: 7,
+        inFlight: 'unknown',
+        outcome: 'unknown',
+        isolated,
+        cleanup: isolated ? 'unknown' : 'clear',
+      }
+      local.execute.mockReturnValueOnce(Buffer.from(JSON.stringify(receipt)))
+      expect(await run()).toBe(isolated ? 1 : 0)
+      expect(JSON.parse(stdout.read().toString())).toEqual(receipt)
+      expect(local.execute).toHaveBeenLastCalledWith(
+        join(installer.app, executable),
+        ['--stop-all'],
+        expect.objectContaining({ env: {}, timeout: 3000 }),
+      )
+    }
+    for (const reply of ['', '{}', '{"stopped":true,"cleanup":"clear"}']) {
+      local.execute.mockReturnValueOnce(Buffer.from(reply))
+      await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
+      expect(stdout.read()).toBeNull()
+    }
+    local.execute.mockClear()
+    system.trusted = false
+    await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
+    expect(local.execute).not.toHaveBeenCalled()
+  })
+})
+
+mac('retires only the verified history owner before releasing a shared app', () => {
+  const home = temporaryHome()
+  const payload = fixture(1, 1, 'debug')
+  const a = { home, profile: 'one' }
+  const b = { home, profile: 'two' }
+  const first = macInstaller(payload, home, a)
+  const second = macInstaller(payload, home, b)
+  const epoch = (scope: typeof a) => join(home, 'desktop-history-' + ownerRef(scope) + '.epoch')
+  for (const scope of [a, b]) writeFileSync(epoch(scope), Buffer.alloc(32), { mode: 0o600 })
+  first.install()
+  const stale = first.removal()
+  second.install()
+  expect(() => first.uninstall(stale)).toThrow('STALE_REVISION')
+  expect(existsSync(epoch(a))).toBe(true)
+  expect(first.uninstall()).toBe('retained')
+  expect(existsSync(epoch(a))).toBe(false)
+  expect(existsSync(epoch(b))).toBe(true)
+  expect(second.uninstall()).toBe('removed')
+  expect(existsSync(epoch(b))).toBe(false)
+})
+
+mac('binds removal to one owner and revision and defers changes under a session lease', async () => {
+  const home = temporaryHome()
+  const payload = fixture(1, 1, 'debug')
+  const a = macInstaller(payload, home, owner)
+  const b = macInstaller(payload, home, { ...owner, home: '/fixture/b' })
+  const c = macInstaller(payload, home, { ...owner, profile: 'other' })
+  a.install()
+  const proof = a.removal()
+  const aborted = new AbortController()
+  aborted.abort()
+  expect(() => b.install(aborted.signal)).toThrow()
+  expect(b.verify).toThrow('DENIED')
+  const inode = lstatSync(a.app).ino
+  b.install()
+  b.install()
+  expect(lstatSync(a.app).ino).toBe(inode)
+  expect(() => a.uninstall(proof)).toThrow('STALE_REVISION')
+  expect(c.uninstall).toThrow('DENIED')
+  const moved = join(home, 'moved.app')
+  renameSync(a.app, moved)
+  expect(a.verify).toThrow('NOT_INSTALLED')
+  expect(c.install).toThrow('DENIED')
+  expect(macInstaller(fixture(2, 2, 'debug'), home, owner).install).toThrow('UPDATE_DEFERRED')
+  system.interrupt = true
+  expect(a.install).toThrow('HELPER_RUNNING')
+  system.interrupt = false
+  system.busy = false
+  b.install()
+  expect(a.verify().manifestDigest).toBe(b.verify().manifestDigest)
+  expect(a.removal().otherOwners).toBe(1)
+  expect(lstatSync(moved).ino).toBe(inode)
+  expect(lstatSync(a.app).ino).not.toBe(inode)
+  expect(a.uninstall()).toBe('retained')
+  expect(a.verify).toThrow('DENIED')
+  await withLease(home, false, async () => {
+    expect(b.uninstall).toThrow('HELPER_RUNNING')
+    expect(a.install).toThrow('HELPER_RUNNING')
+  })
+  expect(() => b.uninstall({ ...b.removal(), expires: Date.now() - 1 })).toThrow('STALE_REVISION')
+  expect(b.uninstall()).toBe('removed')
+  expect(b.uninstall()).toBe('absent')
+  expect(existsSync(a.app)).toBe(false)
+})
+
+mac(
+  'requires an independent release pin, verifies the previous tree and restores an unhealthy switch',
+  () => {
+    const home = temporaryHome()
+    const one = fixture(1)
+    const two = fixture(2)
+    const old = macInstaller(one, home, owner)
+    const next = macInstaller(two, home, owner)
+    for (const change of [
+      { manifestSha256: '0'.repeat(64) },
+      { teamId: 'ABCDEF1234' },
+      { keyId: 'debug-local' },
+      { helperBuild: 'wrong+release' },
+      { releaseSequence: 2 },
+      { channel: undefined },
+      { channel: 'debug' },
+      {
+        publicKey: Buffer.from(
+          generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }),
+        ).toString('base64'),
+      },
+    ]) {
+      expect(macInstaller({ ...one, ...change } as MacPayload, home, owner).install).toThrow(
+        'UNTRUSTED_DISTRIBUTION',
+      )
+    }
+    system.healthy = false
+    expect(old.install).toThrow('HEALTH_CHECK_FAILED')
+    expect(existsSync(old.app)).toBe(false)
+    system.healthy = true
+    old.install()
+    expect(old.verify()).toMatchObject({ channel: 'release', teamId: 'ABCDE12345' })
+    const inode = lstatSync(old.app).ino
+    const extra = join(old.app, 'mine')
+    writeFileSync(extra, 'keep')
+    expect(next.install).toThrow('UNVERIFIED_HELPER')
+    expect(readFileSync(extra, 'utf8')).toBe('keep')
+    unlinkSync(extra)
+    system.busy = true
+    expect(next.install).toThrow('HELPER_RUNNING')
+    system.busy = false
+    system.trusted = false
+    expect(next.install).toThrow('UNVERIFIED_HELPER')
+    system.trusted = true
+    system.healthy = false
+    expect(next.install).toThrow('HEALTH_CHECK_FAILED')
+    expect(lstatSync(old.app).ino).toBe(inode)
+    expect(old.verify().helperBuild).toBe('1.0.0+release')
+    system.healthy = true
+    system.interrupt = true
+    expect(next.install).toThrow('HELPER_RUNNING')
+    expect(next.verify).toThrow('UPDATE_DEFERRED')
+    expect(readFileSync(join(next.app, executable), 'utf8')).toBe('2')
+    system.interrupt = false
+    system.busy = false
+    const resumed = macInstaller(one, home, owner)
+    resumed.install()
+    expect(lstatSync(resumed.app).ino).toBe(inode)
+    expect(resumed.verify().helperBuild).toBe('1.0.0+release')
+    const other = macInstaller(one, home, { ...owner, profile: 'other' })
+    other.install()
+    expect(next.install).toThrow('UPDATE_DEFERRED')
+    other.uninstall()
+    next.install()
+    expect(next.verify().helperBuild).toBe('2.0.0+release')
+    expect(old.install).toThrow('DOWNGRADE_REFUSED')
+    expect(macInstaller(fixture(2, 1), home, owner).install).toThrow('RELEASE_CONFLICT')
+    const rollback = macInstaller(fixture(3, 1), home, owner)
+    rollback.install()
+    expect(rollback.verify().helperBuild).toBe('1.0.0+release')
+    rollback.uninstall()
+    expect(next.install).toThrow('DOWNGRADE_REFUSED')
+  },
+)
+
+mac.each([
+  { channel: 'debug', leaf: undefined, allowed: true },
+  { channel: 'debug', leaf: 'B'.repeat(40), allowed: false },
+  { channel: 'release', leaf: undefined, allowed: false },
+] as const)(
+  'verifies only legacy ad hoc installs without a registry ($channel, allowed=$allowed)',
+  ({ channel, leaf, allowed }) => {
+    const home = temporaryHome()
+    system.leaf = leaf ?? ''
+    const installer = macInstaller(fixture(1, 1, channel, leaf), home, owner)
+    installer.install()
+    const verified = installer.verify()
+    const record = join(home, 'Library/Application Support/AGH Computer Use', `${channel}.json`)
+    unlinkSync(record)
+    if (allowed) expect(installer.verify()).toEqual(verified)
+    else expect(installer.verify).toThrow('UNVERIFIED_HELPER')
+    expect(existsSync(record)).toBe(false)
+  },
+)
+
+mac('never adopts a redirected registry or a changed debug build', () => {
+  const home = temporaryHome()
+  const old = macInstaller(fixture(1, 1, 'debug'), home, owner)
+  old.install()
+  expect(macInstaller(fixture(2, 2, 'debug'), home, owner).install).toThrow()
+  expect(macInstaller(fixture(1), home, owner).install).toThrow('UNVERIFIED_HELPER')
+  const registry = join(home, 'Library/Application Support/AGH Computer Use')
+  const record = join(registry, 'debug.json')
+  const bytes = readFileSync(record)
+  writeFileSync(record, '{}')
+  expect(old.uninstall).toThrow()
+  expect(old.verify).toThrow()
+  writeFileSync(record, bytes)
+  renameSync(registry, `${registry}-saved`)
+  symlinkSync(`${registry}-saved`, registry)
+  expect(old.uninstall).toThrow('UNVERIFIED_HELPER')
+  expect(readFileSync(join(old.app, executable), 'utf8')).toBe('1')
+})
+
+mac('pins the debug leaf across independent builds and restores the last healthy app', () => {
+  const home = temporaryHome()
+  const leaf = 'B'.repeat(40)
+  const one = fixture(1, 1, 'debug', leaf)
+  const two = fixture(2, 2, 'debug', leaf)
+  const old = macInstaller(one, home, owner)
+  const next = macInstaller(two, home, owner)
+  system.leaf = 'C'.repeat(40)
+  expect(old.install).toThrow('UNVERIFIED_HELPER')
+  system.leaf = leaf
+  for (const change of [
+    { debugIdentity: 'A'.repeat(40) },
+    { debugIdentity: undefined },
+    { debugSequence: 2 },
+    { archive: two.archive },
+    { signature: two.signature },
+    { manifest: two.manifest },
+  ])
+    expect(macInstaller({ ...one, ...change } as MacPayload, home, owner).install).toThrow(
+      'UNTRUSTED_DISTRIBUTION',
+    )
+  old.install()
+  const before = old.verify()
+  const journal = join(home, 'Library/Application Support/AGH Computer Use/debug.json')
+  const original = readFileSync(journal)
+  const damaged = JSON.parse(original.toString())
+  damaged.current.debug.files[executable].sha256 = 'a'.repeat(64)
+  writeFileSync(journal, JSON.stringify(damaged))
+  expect(old.verify).toThrow('UNVERIFIED_HELPER')
+  expect(next.install).toThrow('UNVERIFIED_HELPER')
+  writeFileSync(journal, original)
+  const other = macInstaller(one, home, { ...owner, profile: 'second' })
+  other.install()
+  expect(next.install).toThrow('UPDATE_DEFERRED')
+  other.uninstall()
+  system.leaf = 'D'.repeat(40)
+  expect(old.verify).toThrow('UNVERIFIED_HELPER')
+  expect(next.install).toThrow('UNVERIFIED_HELPER')
+  system.leaf = leaf
+  const bin = join(old.app, executable)
+  writeFileSync(bin, 'X')
+  expect(next.install).toThrow('UNVERIFIED_HELPER')
+  expect(readFileSync(bin, 'utf8')).toBe('X')
+  writeFileSync(bin, '1')
+  system.healthy = false
+  expect(next.install).toThrow('HEALTH_CHECK_FAILED')
+  expect(old.verify()).toEqual(before)
+  system.healthy = true
+  system.interrupt = true
+  expect(next.install).toThrow('HELPER_RUNNING')
+  system.interrupt = false
+  system.busy = false
+  old.install()
+  expect(old.verify()).toEqual(before)
+  next.install()
+  expect(readFileSync(bin, 'utf8')).toBe('2')
+  expect(old.install).toThrow('DOWNGRADE_REFUSED')
+  expect(macInstaller(fixture(2, 3, 'debug', leaf), home, owner).install).toThrow('RELEASE_CONFLICT')
+  expect(macInstaller(fixture(3, 3, 'debug'), home, owner).install).toThrow('SIGNING_IDENTITY_CHANGED')
+  expect(macInstaller(fixture(3, 3, 'debug', 'D'.repeat(40)), home, owner).install).toThrow(
+    'SIGNING_IDENTITY_CHANGED',
+  )
+  expect(next.verify().helperBuild).toBe('2.0.0+debug')
+  const rollback = macInstaller(fixture(3, 1, 'debug', leaf), home, owner)
+  rollback.install()
+  expect(readFileSync(bin, 'utf8')).toBe('1')
+  rollback.uninstall()
+  expect(next.install).toThrow('DOWNGRADE_REFUSED')
+})

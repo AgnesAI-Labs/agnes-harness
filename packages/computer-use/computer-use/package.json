@@ -1,0 +1,23 @@
+{
+  "name": "@agnes/computer-use",
+  "version": "1.3.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@agnes/cua-testkit": "workspace:*"
+  },
+  "dependencies": {
+    "@agnes/cua-contract": "workspace:*",
+    "@agnes/cua": "workspace:*",
+    "@agnes/extension-api": "workspace:*",
+    "@sinclair/typebox": "0.34.33",
+    "@agnes/protocol": "workspace:*",
+    "@agnes/cua-macos": "workspace:*",
+    "@agnes/cua-windows": "workspace:*"
+  }
+}

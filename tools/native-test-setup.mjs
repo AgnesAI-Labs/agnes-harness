@@ -16,7 +16,6 @@ export default function setup() {
   }
   if (process.platform === 'darwin') {
     executable('../packages/host-infrastructure/dist/native/macos-process-identity')
-    executable('../packages/host-computer-use/dist/native/macos-live-app-identity')
   }
   if (process.platform === 'darwin' || process.platform === 'linux')
     executable('../packages/host-infrastructure/dist/native/pty-relay')

@@ -114,6 +114,11 @@ describe('resolved tool-call policy protocol', () => {
         }),
       ).ok,
     ).toBe(true)
+    const native = { ...fullToolCall, executionDomain: 'host-native-action' }
+    expect(validateEvent(event('tool/call', native)).ok).toBe(true)
+    expect(
+      validateOpState(opState({ ...fullToolCallState, executionDomain: native.executionDomain })).ok,
+    ).toBe(true)
     expect(validateEvent(event('tool/call', fullToolCall)).ok).toBe(true)
     expect(validateOpState(opState(legacyToolCallState)).ok).toBe(true)
     expect(validateOpState(opState(fullToolCallState)).ok).toBe(true)

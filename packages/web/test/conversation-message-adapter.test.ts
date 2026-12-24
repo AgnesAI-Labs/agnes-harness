@@ -1166,3 +1166,85 @@ it('shows the read button only on a settled final reply when reading is visible'
   await render([user, answer(false)], [completed], undefined)
   expect(read()).toBeNull()
 })
+
+it('keeps the same computer action visible before approval and after refusal without exposing generic previews', async () => {
+  const node = {
+    ...tool('planned'),
+    name: 'computer_use',
+    summary: 'PRIVATE',
+    argsPreview: 'PRIVATE',
+    resultPreview: 'PRIVATE',
+    computerAction: { action: 'getApp', phase: 'waiting', revision: 1, appLabel: '备忘录' } as const,
+  }
+  const store = createConversationProjectionStore({ sessionId: 'session', nodes: [node] })
+  await mount(store)
+  const button = item('tool')?.querySelector('button')
+  expect(button?.textContent).toContain('选择应用')
+  expect(button?.textContent).toContain('等待授权')
+  await update(store, [
+    {
+      ...node,
+      status: 'running',
+      computerAction: { ...node.computerAction, phase: 'executing', revision: 2 },
+    },
+  ])
+  expect(button?.textContent).toContain('正在执行')
+  expect(button?.textContent).not.toMatch(/键盘|等待授权|核对|接管/)
+  await update(store, [
+    {
+      ...node,
+      status: 'running',
+      computerAction: {
+        ...node.computerAction,
+        phase: 'settled',
+        revision: 3,
+        outcome: 'not_sent',
+        errorCode: 'USER_BUSY',
+      },
+    },
+  ])
+  expect(item('tool')?.querySelector('button')).toBe(button)
+  expect(button?.textContent).toContain('未执行')
+  expect(item('tool')?.textContent).toContain('当前暂时无法操作')
+  await act(async () => button?.click())
+  await update(store, [
+    {
+      ...node,
+      status: 'failed',
+      resultSeq: 5,
+      computerAction: {
+        ...node.computerAction,
+        phase: 'settled',
+        revision: 4,
+        outcome: 'not_sent',
+        errorCode: 'ACCESS_CANCELLED',
+      },
+    },
+  ])
+  expect(item('tool')?.querySelector('button')).toBe(button)
+  expect(button?.textContent).toContain('未执行')
+  expect(item('tool')?.textContent).toContain('拒绝')
+  expect(host.innerHTML).not.toContain('PRIVATE')
+  await update(store, [
+    {
+      ...node,
+      status: 'failed',
+      resultSeq: 6,
+      computerAction: {
+        action: 'listWindows',
+        phase: 'settled',
+        revision: 5,
+        outcome: 'failed',
+        errorCode: 'WINDOW_NOT_EXPOSED',
+      },
+    },
+  ])
+  expect(item('tool')?.textContent).toContain('窗口控件')
+  expect(host.innerHTML).not.toContain('PRIVATE')
+  await update(store, [
+    { ...tool('completed'), name: 'computer_use', argsPreview: 'PRIVATE', resultPreview: 'PRIVATE' },
+  ])
+  expect(item('tool')?.textContent).toContain('操作电脑')
+  expect(item('tool')?.textContent).toContain('结果未知')
+  expect(host.innerHTML).not.toContain('PRIVATE')
+})

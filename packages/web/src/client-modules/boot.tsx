@@ -34,7 +34,6 @@ import {
   readLocalePreference,
   type UiLocale,
 } from '@agnes/web-foundation/locale-preference'
-import { COMPUTER_USE_LOCALE_NAMESPACE, computerUseCatalog } from '@agnes/web-foundation/locales/computer-use'
 import {
   SERVER_ERROR_LOCALE_NAMESPACE,
   serverErrorCatalog,
@@ -222,7 +221,6 @@ export async function startClientModules(options: {
   locale.register(WEB_LOCALE_NAMESPACE, webLocaleCatalog)
   locale.register(WEB_UNITS_LOCALE_NAMESPACE, webUnitsLocaleCatalog)
   locale.register(WEB_UI_LOCALE_NAMESPACE, webUiLocaleCatalog)
-  locale.register(COMPUTER_USE_LOCALE_NAMESPACE, computerUseCatalog)
   locale.register('@agnes/web-diagnostics', diagnosticsCatalog)
   locale.register('@agnes/web-trace', traceCatalog)
   locale.register(SERVER_ERROR_LOCALE_NAMESPACE, serverErrorCatalog)

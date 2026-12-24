@@ -30,7 +30,6 @@ import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
 import type { PrivacyTrajectoryCapability } from '@agnes/host-artifacts/trajectory-contract'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
-import type { ComputerUseBackendProvider } from '@agnes/host-computer-use/computer-use/windows-driver-backend'
 import type { AgnesPluginManifestEntry, RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PackageSnapshotCandidateRef, VerifiedRowEntry } from '@agnes/plugin-runtime/host'
 import type { JsonValue } from '@agnes/protocol'
@@ -121,16 +120,6 @@ export type SeamInitContext = {
   skillDiscovery?: SkillRuntimeDiscovery
   /** Host-owned fixed operation, populated only for the exact agnes/privacy factory. */
   privacyTrajectory?: PrivacyTrajectoryCapability
-  /** Exact trusted computer-use extension only; never supplied to another package or extension. */
-  computerUseBackendProvider?: ComputerUseBackendProvider
-  computerUseOptions?: Readonly<{
-    captureAfterMode?: 'som' | 'vision' | 'ax'
-    autoCaptureAfterActions?: boolean
-    maxImageDimension?: number
-    maxBytesPerImage?: number
-    maxCapturesPerHour?: number
-    maxRecentPerSession?: number
-  }>
   /** Primary-key child-control calls for subagent worktree binding, supplied only to `@agnes/base`. */
   childControl?: Readonly<{
     lookupByKey: ChildControlStore['lookupByKey']

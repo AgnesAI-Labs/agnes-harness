@@ -1,0 +1,381 @@
+import AppKit
+import ApplicationServices
+
+extension AXUIElement {
+  func applicationWindows(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> [AXUIElement] {
+    try WindowDiscovery.applicationWindows(deadline: deadline, check: check) {
+      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
+      var out: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(self, kAXWindowsAttribute as CFString, &out)
+      return (status, out as? [AXUIElement])
+    }
+  }
+
+  func checkedRead(_ attr: String, budget: AXReadBudget? = nil) throws -> CFTypeRef? {
+    try budget?.spend(2)
+    try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
+    var out: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
+    return try axValue((status, out))
+  }
+  func read(_ attr: String) -> CFTypeRef? {
+    try? checkedRead(attr)
+  }
+  func element(_ attr: String) -> AXUIElement? {
+    guard let value = read(attr), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  // A failed lookup must not make a password field look like an ordinary field.
+  func subrole() throws -> String? {
+    guard let result = try checkedRead(kAXSubroleAttribute) else { return nil }
+    guard let role = result as? String else { throw Refusal.stale }
+    return role
+  }
+
+  func enabled(for role: String) -> Bool {
+    var result: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(self, kAXEnabledAttribute as CFString, &result)
+    if status == .success { return result as? Bool == true }
+    // NSTextView can omit AXEnabled. Require positive writability evidence in that case.
+    guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
+      status == .attributeUnsupported || status == .noValue
+    else {
+      return false
+    }
+    var writable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(self, kAXValueAttribute as CFString, &writable)
+      == .success && writable.boolValue
+  }
+  func write(_ attr: String, _ value: CFTypeRef, beforeSend: () throws -> Void) throws {
+    var writable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(self, attr as CFString, &writable) == .success,
+      writable.boolValue
+    else { throw Refusal.forbidden }
+    try beforeSend()
+    guard AXUIElementSetAttributeValue(self, attr as CFString, value) == .success else {
+      throw Refusal.unconfirmed
+    }
+  }
+  func same(_ attr: String, _ element: AXUIElement) -> Bool {
+    guard let value = read(attr) else { return false }
+    return CFEqual(value, element)
+  }
+  func belongs(to pid: pid_t) -> Bool {
+    var owner: pid_t = 0
+    return AXUIElementGetPid(self, &owner) == .success && owner == pid
+  }
+  func actions() -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(self, &names) == .success else { return [] }
+    return names as? [String] ?? []
+  }
+}
+
+struct ProcessRef {
+  let pid: pid_t
+  // NSRunningApplication.launchDate is nil for some non-LaunchServices starts.
+  // Always bind the kernel process start time and uid, including for those apps.
+  static func started(_ pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout.size(ofValue: info))
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid(),
+      info.pbi_start_tvsec > 0
+    else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+  let launched: UInt64
+  let bundle: String
+  let location: URL
+
+  init?(_ app: NSRunningApplication) {
+    guard !app.isTerminated, app.activationPolicy == .regular,
+      let date = Self.started(app.processIdentifier), let id = app.bundleIdentifier,
+      let url = app.bundleURL
+    else { return nil }
+    pid = app.processIdentifier
+    launched = date
+    bundle = id
+    location = url.resolvingSymlinksInPath()
+  }
+  static func running() -> [ProcessRef] {
+    NSWorkspace.shared.runningApplications.compactMap(ProcessRef.init)
+  }
+  var isCurrent: Bool { Self.started(pid) == launched }
+  func validate() throws -> NSRunningApplication {
+    guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+      Self.started(pid) == launched, app.bundleIdentifier == bundle,
+      app.bundleURL?.resolvingSymlinksInPath() == location
+    else { throw Refusal.stale }
+    return app
+  }
+  func windows(budget: AXReadBudget? = nil) throws -> [WindowRef] {
+    guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
+    _ = try validate()
+    let app = AXUIElementCreateApplication(pid)
+    guard let list = try app.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]
+    else { throw Refusal.unavailable }
+    return try windowRefs(list, budget: budget)
+  }
+
+  func needsWindow(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> Bool {
+    func validate() throws {
+      try check()
+      guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
+      _ = try self.validate()
+    }
+    let app = AXUIElementCreateApplication(pid)
+    let list = try app.applicationWindows(deadline: deadline, check: validate)
+    let empty = try windowRefs(list, budget: AXReadBudget(deadline: deadline)).isEmpty
+    try validate()
+    guard .now < deadline else { throw Refusal.unavailable }
+    return empty
+  }
+
+  private func windowRefs(_ list: [AXUIElement], budget: AXReadBudget?) throws -> [WindowRef] {
+    return try list.prefix(128).filter {
+      try budget?.spend()
+      var owner: pid_t = 0
+      try requireAXSuccess(AXUIElementGetPid($0, &owner))
+      guard owner == pid else { return false }
+      return try $0.checkedRead(kAXRoleAttribute, budget: budget) as? String == kAXWindowRole
+    }
+    .map { WindowRef(owner: self, ax: $0) }
+  }
+}
+
+struct WindowRef {
+  let owner: ProcessRef
+  let ax: AXUIElement
+  // AppKit can temporarily report a miniaturized document as AXDialog.
+  // Only a previously validated, non-modal document may use this exception.
+  static func acceptsSubrole(
+    _ role: String?, minimized: Bool, knownStandard: Bool, modal: Bool?
+  ) -> Bool {
+    role == kAXStandardWindowSubrole
+      || (minimized && knownStandard && role == kAXDialogSubrole && modal == false)
+  }
+
+  func validate(
+    minimized: Bool = false, knownStandard: Bool = false, budget: AXReadBudget = AXReadBudget()
+  ) throws {
+    do {
+      try budget.spend(0)
+      guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) }),
+        let role = try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String,
+        Self.acceptsSubrole(
+          role, minimized: minimized, knownStandard: knownStandard,
+          modal: role == kAXDialogSubrole && minimized && knownStandard
+            ? try ax.checkedRead(kAXModalAttribute, budget: budget) as? Bool : nil),
+        try ax.checkedRead(kAXMinimizedAttribute, budget: budget) as? Bool == minimized
+      else { throw Refusal.stale }
+      // Partial reads cannot rule out a modal sheet.
+      for child in try reader.windowChildren(budget: budget) {
+        guard let role = try child.checkedRead(kAXRoleAttribute, budget: budget) as? String,
+          !role.isEmpty
+        else { throw Refusal.unavailable }
+        if role == kAXSheetRole { throw Refusal.stale }
+      }
+      try budget.spend(0)
+    } catch is AXReadBudget.Exhausted {
+      throw Refusal.unavailable
+    }
+  }
+  func snapshot(depth: Int, limit: Int) throws -> [Control] {
+    try snapshotResult(depth: depth, limit: limit).controls
+  }
+  func snapshotResult(depth: Int, limit: Int, check: @escaping () throws -> Void = {}) throws
+    -> AXSnapshot<Control>
+  {
+    guard (0...12).contains(depth), (1...200).contains(limit) else { throw Refusal.forbidden }
+    let budget = AXReadBudget(check: check)
+    let initial = budget.calls
+    try validate(budget: budget)
+    // Leave room for the same mandatory window checks after traversal.
+    budget.reserved = initial - budget.calls
+    let path = try focusPath(budget: budget)
+    let result = try reader.project(depth: depth, limit: limit, budget: budget, focusPath: path) {
+      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0)
+    }
+    budget.reserved = 0
+    try validate(budget: budget)
+    return result
+  }
+}
+
+struct Control {
+  let window: WindowRef
+  let node: AXUIElement
+  let role: String
+  let depth: Int
+  var identity: TreeIdentity<AXUIElement>?
+  private func validate() throws {
+    try window.validate()
+    guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax),
+      node.read(kAXRoleAttribute) as? String == role,
+      node.enabled(for: role),
+      try node.subrole() != kAXSecureTextFieldSubrole
+    else { throw Refusal.stale }
+  }
+
+  func invoke(beforeSend: () throws -> Void) throws {
+    try validate()
+    guard node.actions().contains(kAXPressAction) else { throw Refusal.forbidden }
+    try beforeSend()
+    guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
+      throw Refusal.unconfirmed
+    }
+    // AX acceptance is delivery only. The caller must independently observe the effect.
+  }
+
+  // An empty text view may report AXError.noValue. Require independent
+  // character and focus evidence before treating that specific reply as empty.
+  var textAreaValue: String? {
+    guard role == kAXTextAreaRole,
+      AXUIElementSetMessagingTimeout(node, 0.25) == .success
+    else { return nil }
+    var raw: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(node, kAXValueAttribute as CFString, &raw)
+    if status == .success { return raw as? String }
+    guard status == .noValue, raw == nil,
+      let count = node.read(kAXNumberOfCharactersAttribute) as? NSNumber,
+      CFGetTypeID(count) == CFNumberGetTypeID(),
+      TextWrite.emptyEvidence(status, count: Int(exactly: count), caret: insertionPoint)
+    else { return nil }
+    return ""
+  }
+
+  private func editableValue() throws -> String {
+    try validate()
+    guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
+      try plainTextField(label: ""),
+      let text = role == kAXTextAreaRole ? textAreaValue : node.read(kAXValueAttribute) as? String
+    else { throw Refusal.forbidden }
+    return text
+  }
+
+  func replace(expected: String, newValue: String, beforeSend: () throws -> Void) throws {
+    guard expected.isEmpty, try editableValue().isEmpty else { throw Refusal.stale }
+    let prior = try TextContext(self, value: expected)
+    try TextWrite.validateContent(newValue, action: "setValue", role: role, caret: prior.caret)
+    try node.write(kAXValueAttribute, newValue as CFString, beforeSend: beforeSend)
+    guard let result = try? editableValue(), TextWrite.matches(result, newValue),
+      let latest = try? TextContext(self, value: result),
+      latest.document == prior.document, latest.window == prior.window, latest.focus == prior.focus,
+      !newValue.contains("\n") || latest.caret != nil
+    else {
+      throw Refusal.unconfirmed
+    }
+  }
+
+  func select(expected: String, text: String, mode: Selection, beforeSend: () throws -> Void) throws
+  {
+    try select(
+      expected: expected, range: selectionRange(text, in: expected, selection: mode),
+      beforeSend: beforeSend)
+  }
+
+  func select(expected: String, range: NSRange, beforeSend: () throws -> Void) throws {
+    var location = CFRange(location: range.location, length: range.length)
+    guard try editableValue().utf16.elementsEqual(expected.utf16),
+      let payload = AXValueCreate(.cfRange, &location)
+    else { throw Refusal.stale }
+    try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
+    guard let result = try? editableValue(), result.utf16.elementsEqual(expected.utf16),
+      (try? selectedRange(in: result)) == range,
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
+    else { throw Refusal.unconfirmed }
+  }
+}
+
+extension Control {
+  var insertionPoint: Int? {
+    guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node),
+      let selected = node.read(kAXSelectedTextRangeAttribute),
+      CFGetTypeID(selected) == AXValueGetTypeID()
+    else { return nil }
+    var range = CFRange()
+    guard AXValueGetValue(selected as! AXValue, .cfRange, &range), range.length == 0,
+      range.location >= 0
+    else { return nil }
+    return range.location
+  }
+
+  func insert(expected: String, at location: Int, text: String, beforeSend: () throws -> Void)
+    throws
+  {
+    let result = try TextWrite.inserting(text, into: expected, at: location,
+      multiline: role == kAXTextAreaRole)
+    let prior = try TextContext(self, value: expected)
+    guard prior.purpose == "typeText", prior.caret == location,
+      TextWrite.matches(try editableValue(), expected), insertionPoint == location
+    else { throw Refusal.stale }
+    try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
+    let latest = try readEditor(
+      expected: result, selection: NSRange(location: location + text.utf16.count, length: 0))
+    guard latest.document == prior.document else { throw Refusal.unconfirmed }
+  }
+}
+
+enum TextWrite {
+  static func emptyEvidence(_ status: AXError, count: Int?, caret: Int?) -> Bool {
+    status == .noValue && count == 0 && caret == 0
+  }
+
+  static func allowed(role: String, subrole: String?, value: String, action: String) -> Bool {
+    guard subrole == nil, value.utf8.count <= 65536,
+      role == kAXTextAreaRole
+        || (role == kAXTextFieldRole && (value.isEmpty || action == "selectText"))
+    else { return false }
+    switch action {
+    case "setValue": return value.isEmpty
+    case "typeText": return true
+    case "selectText": return !value.isEmpty
+    default: return false
+    }
+  }
+
+  static func validateContent(_ text: String, action: String, role: String, caret: Int?) throws {
+    let multiline = role == kAXTextAreaRole && (action == "paste"
+      || (action == "setValue" && caret == 0) || (action == "typeText" && caret != nil))
+    try validate(text, multiline: multiline)
+  }
+
+  static func validate(_ text: String, multiline: Bool = true) throws {
+    try demand(
+      !text.isEmpty && text.utf8.count <= 4096
+        && !text.unicodeScalars.contains {
+          if $0 == "\n" { return !multiline }
+          return $0 != "\u{200D}"
+            && (CharacterSet.controlCharacters.contains($0)
+              || CharacterSet.newlines.contains($0))
+        })
+  }
+
+  static func matches(_ actual: String, _ expected: String) -> Bool {
+    actual.utf16.elementsEqual(expected.utf16)
+  }
+
+  static func range(_ raw: CFRange, in value: String) throws -> NSRange {
+    let count = value.utf16.count
+    guard (0...count).contains(raw.location), (0...(count - raw.location)).contains(raw.length)
+    else { throw Refusal.stale }
+    let range = NSRange(location: raw.location, length: raw.length)
+    guard let indices = Range(range, in: value),
+      [indices.lowerBound, indices.upperBound].allSatisfy({
+        $0 == value.endIndex || value.indices.contains($0)
+      })
+    else { throw Refusal.stale }
+    return range
+  }
+
+  static func inserting(_ text: String, into expected: String, at offset: Int, multiline: Bool = false) throws -> String {
+    try validate(text, multiline: multiline)
+    let location = try range(CFRange(location: offset, length: 0), in: expected)
+    let result = (expected as NSString).replacingCharacters(in: location, with: text)
+    try demand(result.utf8.count <= 65536)
+    _ = try range(CFRange(location: offset, length: text.utf16.count), in: result)
+    return result
+  }
+}

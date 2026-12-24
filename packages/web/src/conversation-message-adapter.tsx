@@ -33,12 +33,30 @@ import {
   type TurnErrorActions,
 } from '@agnes/web-ui/conversation'
 import { MessageFeedback } from '@agnes/web-units/message-feedback'
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+} from 'react'
 import type { ClaimResolver } from './client-modules/boot.js'
 import { openPlugins } from './pages/plugins/route.js'
 import { ReadAloudButton } from './voice/read-button.js'
 import { ApplicationAttribution, ApplicationWorkChip } from './workbench/application-actions.js'
 import { workflowStepRecord } from './workflow-step.js'
+
+const DesktopHandoff = lazy(() => import('./desktop-handoff.js'))
+const localDesktopTool = (node: UINode) =>
+  node.kind === 'tool' &&
+  node.name === 'computer_use' &&
+  node.resultSeq === undefined &&
+  node.status === 'running' &&
+  typeof window !== 'undefined' &&
+  'aghComputerUse' in window
 
 type SlotNode = Extract<UINode, { kind: 'slot' }>
 const noSessionSubscription = () => () => undefined
@@ -459,44 +477,56 @@ function ScopedConversationMessages({
           }
         />
       ),
-      renderTool: (node, turnStatus) => (
-        <SelectedContribution
-          select={(current) => current.echoTexts.get(node.id)?.join('\n\n')}
-          render={(appendix) => (
-            <RegisteredConversationCard
-              card={{
-                kind: conversationToolCardKind(node) ?? 'tool',
-                data: node,
-              }}
-              context={{
-                t: translate,
-                data: (
-                  <>
-                    <DefaultToolCards
-                      node={node}
-                      {...(locale ? { t: (key: string) => locale.t(key) } : {})}
-                      {...(session ? { session } : {})}
-                      {...(resources ? { resources } : {})}
-                    />
-                    <ConversationToolCard
-                      key={node.id}
-                      node={node}
-                      turnStatus={turnStatus}
-                      resultAppendix={appendix}
-                      icon={toolIconReact(node.name)}
-                      presentation={interactionToolPresentation(
-                        node,
-                        (key, vars) => locale?.t(key, vars) ?? key,
-                      )}
-                      t={translate}
-                    />
-                  </>
-                ),
-              }}
-            />
-          )}
-        />
-      ),
+      renderTool: (node, turnStatus) =>
+        node.name === 'computer_use' ? (
+          <>
+            {session && sessionScope && localDesktopTool(node) && (
+              <Suspense fallback={null}>
+                <DesktopHandoff key={node.id} session={session} node={node} t={translate} />
+              </Suspense>
+            )}
+            <ConversationToolCard node={node} turnStatus={turnStatus} t={translate} />
+          </>
+        ) : (
+          <SelectedContribution
+            select={(current) => current.echoTexts.get(node.id)?.join('\n\n')}
+            render={(appendix) => (
+              <>
+                <RegisteredConversationCard
+                  card={{
+                    kind: conversationToolCardKind(node) ?? 'tool',
+                    data: node,
+                  }}
+                  context={{
+                    t: translate,
+                    data: (
+                      <>
+                        <DefaultToolCards
+                          node={node}
+                          {...(locale ? { t: (key: string) => locale.t(key) } : {})}
+                          {...(session ? { session } : {})}
+                          {...(resources ? { resources } : {})}
+                        />
+                        <ConversationToolCard
+                          key={node.id}
+                          node={node}
+                          turnStatus={turnStatus}
+                          resultAppendix={appendix}
+                          icon={toolIconReact(node.name)}
+                          presentation={interactionToolPresentation(
+                            node,
+                            (key, vars) => locale?.t(key, vars) ?? key,
+                          )}
+                          t={translate}
+                        />
+                      </>
+                    ),
+                  }}
+                />
+              </>
+            )}
+          />
+        ),
       renderSlot: (node) => (
         <RegisteredConversationCard
           card={{ kind: 'plugin', data: node }}
@@ -518,6 +548,7 @@ function ScopedConversationMessages({
         <SelectedContribution
           select={(current) => current.answerIds.has(node.id)}
           render={(actionsInBar) => {
+            if (node.kind === 'tool' && node.name === 'computer_use') return native
             const base = (
               <RegisteredConversationCard
                 card={{ kind: 'conversation.node', data: node }}

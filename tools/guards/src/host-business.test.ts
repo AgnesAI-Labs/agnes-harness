@@ -21,7 +21,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 const cases = [
   [
     'spoofed CU',
-    `export function bind(trustedCommunity) { if (trustedCommunity.id === 'agnes/computer-use') return true }`,
+    `export function bind(trustedCommunity) { if (trustedCommunity.id === 'agnes/tools-web') return true }`,
   ],
   [
     'spoofed Base',
@@ -152,9 +152,9 @@ describe('Host excludes official business identities/implementations; reviewed l
     ).toHaveLength(1)
   })
   it('checks quoted/unquoted template identities while accepting generic declarations and host paths', () => {
-    expect(templateFindings('id: agnes/computer-use', 'template.yaml', catalogue)).toHaveLength(1)
+    expect(templateFindings('id: agnes/tools-web', 'template.yaml', catalogue)).toHaveLength(1)
     expect(
-      templateFindings('ids: [agnes/computer-use, agnes/computer-use]', 'template.yaml', catalogue),
+      templateFindings('ids: [agnes/tools-web, agnes/tools-web]', 'template.yaml', catalogue),
     ).toHaveLength(2)
     expect(templateFindings('package: "@agnes/base"', 'template.yaml', catalogue)).toHaveLength(1)
     expect(
@@ -188,7 +188,7 @@ describe('Host excludes official business identities/implementations; reviewed l
   })
   it.each([
     ['concatenated package', "if (owner === '@agnes/' + 'base') grant()"],
-    ['joined extension', "if (id === ['agnes', 'computer-use'].join('/')) grant()"],
+    ['joined extension', "if (id === ['agnes', 'tools-web'].join('/')) grant()"],
     [
       'computed default',
       "import * as api from '@agnes/core'; if (loop === api['DEFAULT_' + 'LOOP']) grant()",

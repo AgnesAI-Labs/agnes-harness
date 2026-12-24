@@ -285,6 +285,8 @@ export type ResolvedProfile = Readonly<{
   policy: { capabilityCeiling: Capability[]; workspacePackages: 'deny' | 'require-project-trust' }
   reconcile: ReconcilePolicy
   approvals: ApprovalProfile
+  /** A non-template layer explicitly constrained the legacy desktop capability. */
+  explicitComputerUsePolicy?: true
   computerUse: ResolvedComputerUseProfile
   compaction?: { engine: string }
   commandHooks?: CommandHooksPolicy

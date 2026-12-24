@@ -5,6 +5,7 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type Actor, type ContentBlock, MAX_FRAME_BYTES } from '@agnes/protocol'
 import { commitSessionAttachments } from '../request/attachment-admission.js'
+import { computerFrames } from '../request/transient-computer-frames.js'
 import { validateQueuedImages } from '../request/user-message-images.js'
 import { claimedInputEvents, inboxDeliveredBy } from '../step/delivery-marker.js'
 import { inboxEvent } from '../step/inbox.js'
@@ -285,6 +286,7 @@ export class SessionControls {
           this.s.ev(PAUSE, { paused: action === 'pause' }, { actor, origin: 'principal', ignorable: true }),
           this.fact(action, action === 'pause' ? 'requested' : 'applied', actor, { admissionId }),
         ])
+        if (action === 'pause') computerFrames(this.s).stopFeedback()
         return result.firstSeq
       })
       if (action === 'resume' && !this.s.turn) await this.s.resume()

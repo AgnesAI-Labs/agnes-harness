@@ -13,14 +13,7 @@ const walk = (d: string): void => {
   }
 }
 const ownerSrc = (owner: string): string => fileURLToPath(new URL(`../../${owner}/src/`, import.meta.url))
-const owners = [
-  'host-common',
-  'host-infrastructure',
-  'host-computer-use',
-  'host-artifacts',
-  'host-extensions',
-  'host-providers',
-]
+const owners = ['host-common', 'host-infrastructure', 'host-artifacts', 'host-extensions', 'host-providers']
 const roots = [src, ...owners.map(ownerSrc)]
 const modulePath = (file: string): string => {
   const root = roots.find((root) => file.startsWith(root))!
@@ -122,30 +115,6 @@ describe('host boundaries', () => {
       })),
     )
     expect(normalizations).toEqual([
-      {
-        file: 'host-computer-use/computer-use/locked-package-mutation-runtime.ts',
-        expression: ".normalize('NFC')",
-      },
-      {
-        file: 'host-computer-use/computer-use/locked-package-mutation-runtime.ts',
-        expression: ".normalize('NFC')",
-      },
-      {
-        file: 'host-computer-use/computer-use/locked-package-mutation-runtime.ts',
-        expression: ".normalize('NFC')",
-      },
-      {
-        file: 'host-computer-use/computer-use/locked-package-receipts-sqlite.ts',
-        expression: ".normalize('NFC')",
-      },
-      {
-        file: 'host-computer-use/computer-use/locked-package-receipts-sqlite.ts',
-        expression: ".normalize('NFC')",
-      },
-      {
-        file: 'host-computer-use/computer-use/locked-package-receipts-sqlite.ts',
-        expression: ".normalize('NFC')",
-      },
       { file: 'host-extensions/resources/skill-install-content.ts', expression: ".normalize('NFKC')" },
       { file: 'host-extensions/resources/skill-preload.ts', expression: ".normalize('NFKC')" },
       // isConfigPath folds only to widen a protective match (it can take always-allow away, never

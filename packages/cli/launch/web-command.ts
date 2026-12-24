@@ -192,6 +192,7 @@ export async function runWebCommand(
   let backend: LocalBackend | undefined
   let link: DaemonLink | undefined
   let web: WebServer | undefined
+  let history: ReturnType<typeof import('@agnes/computer-use').desktopHistoryRoute> | undefined
   let admin: ReturnType<typeof localPackageAdmin> | undefined
   let resourceAdmin: ReturnType<typeof localResourceAdmin> | undefined
   let oauthAdmin: ReturnType<typeof localOAuthAdmin> | undefined
@@ -273,6 +274,8 @@ export async function runWebCommand(
     // This creates the feed immediately; the first mount RPC runs in the background.
     mounts = await fetchSurfaceMountProxy(linked)
     if (desktopShutdown?.aborted) return
+    if (desktopShutdown && io.desktopRuntimeKey && attached.scope.profile === 'local-dev')
+      history = (await import('@agnes/computer-use')).desktopHistoryRoute(attached.scope, origin)
     web = await makeServer({
       root: resources.webRoot,
       cloudGateway: adminHandler.cloudGateway,
@@ -307,6 +310,7 @@ export async function runWebCommand(
       handleAdmin: async (request, response) =>
         // The generic admin router claims unknown `/api/*` requests. Check the fixed browser
         // service BFF first so its POST endpoint cannot be turned into an admin 405.
+        (await history?.handle(request, response)) ||
         handleLaunchHealth(request, response) ||
         (await adminHandler.handleClientService(request, response)) ||
         (await adminHandler.handleClientExamples(request, response)) ||
@@ -344,6 +348,7 @@ export async function runWebCommand(
     }
     throw error
   } finally {
+    history?.close()
     await publication?.close().catch(() => undefined)
     // First, so a reconnect in flight is cancelled and cannot hold shutdown open.
     await link?.close().catch(() => undefined)

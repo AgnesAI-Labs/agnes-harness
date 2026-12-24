@@ -76,7 +76,6 @@ it('keeps every exported frontend catalog paired across all frontend packages', 
     }
   expect([...discovered]).toEqual(
     expect.arrayContaining([
-      'computerUseCatalog',
       'serverErrorCatalog',
       'webLocaleCatalog',
       'diagnosticsCatalog',

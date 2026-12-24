@@ -1,0 +1,23 @@
+{
+  "name": "@agnes/cua",
+  "version": "1.2.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./tool": "./src/tool/index.ts",
+    "./native-client": "./src/native-client.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@agnes/cua-testkit": "workspace:*"
+  },
+  "dependencies": {
+    "@agnes/cua-contract": "workspace:*",
+    "@sinclair/typebox": "0.34.33"
+  }
+}

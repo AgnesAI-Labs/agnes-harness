@@ -7,7 +7,6 @@ export const HOST_PACKAGES = [
   'host',
   'host-common',
   'host-artifacts',
-  'host-computer-use',
   'host-extensions',
   'host-infrastructure',
   'host-providers',
@@ -95,7 +94,7 @@ export function businessCatalogue(root: string): BusinessCatalogue {
     const file = join(bundled, name, 'package.json')
     if (existsSync(file)) readManifest(file)
   }
-  if (visited.size < 30 || !tokens.has('agnes/computer-use') || !exports.has('codexChildAgentsPlugin'))
+  if (visited.size < 30 || !tokens.has('agnes/tools-web') || !exports.has('codexChildAgentsPlugin'))
     throw new Error('Incomplete official manifest catalogue')
   return { tokens, exports, manifests: visited.size }
 }

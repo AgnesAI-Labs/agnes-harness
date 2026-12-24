@@ -23,7 +23,7 @@ it.each([
   ['feedback', '?page=plugins&tab=review'],
   ['discover', '?page=plugins&tab=market'],
   ['examples', '?page=agents'],
-  ['computer-use', '?page=plugins&tab=plugins.computer-use'],
+  ['computer-use', '?page=plugins'],
   ['search', '?page=plugins&tab=plugins.search'],
   ['engines', '?page=plugins&tab=plugins.subagents'],
   ['subagents', '?page=plugins&tab=plugins.subagents'],

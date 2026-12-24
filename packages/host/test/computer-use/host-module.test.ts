@@ -1,12 +1,55 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { HostToolDispatchInput } from '@agnes/core'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { privateArtifactDeleteAvailable } from '@agnes/system-node'
 import { afterEach, describe, expect, it } from 'vitest'
-import { inspectComputerUseArtifacts, mountComputerUse } from '../../src/runtime/computer-use/index.js'
-import { computerUsePlatformAdmitted } from '../../src/runtime/computer-use/runtime.js'
-import { Rollback } from '../../src/runtime/lifecycle/lifecycle.js'
+import { inspectComputerUseArtifacts } from '../../src/runtime/computer-use/index.js'
+import {
+  authorizedNativeDispatch,
+  nativeDispatchCurrent,
+} from '../../src/runtime/sessions/native-action-dispatch.js'
+
+it.each(['current', 'revoked', 'cancelled'])(
+  'limits a delayed native action to live worker authority (%s)',
+  async (state) => {
+    const controller = new AbortController()
+    let late: (() => boolean) | undefined
+    let revoked = false
+    const dispatch = authorizedNativeDispatch({
+      async dispatch() {
+        expect(nativeDispatchCurrent()).toBe(true)
+        late = AsyncLocalStorage.bind(nativeDispatchCurrent)
+        await Promise.resolve()
+        revoked = state === 'revoked'
+        if (state === 'cancelled') controller.abort()
+        expect(nativeDispatchCurrent()).toBe(state === 'current')
+        return { phase: 'responded', result: { content: [] } }
+      },
+    })
+    const context: Pick<HostToolDispatchInput['context'], 'signal' | 'nativeActionInvocation'> = {
+      signal: controller.signal,
+      nativeActionInvocation: { invoke: async () => [] },
+    }
+    const input: HostToolDispatchInput = {
+      name: 'computer_use',
+      args: { method: 'listApps', params: {} },
+      attempt: 1,
+      context: context as HostToolDispatchInput['context'],
+      invoke: async () => ({ content: [] }),
+    }
+    const authorize = async () => () => {
+      if (revoked) throw new Error('workspace revoked')
+    }
+    await expect(dispatch({ ...input, attempt: 2 }, authorize)).resolves.toMatchObject({ phase: 'not_sent' })
+    await expect(dispatch(input, authorize)).resolves.toMatchObject({
+      phase: state === 'current' ? 'responded' : 'may_have_sent',
+    })
+    expect(late?.()).toBe(false)
+  },
+)
 
 const dirs: string[] = []
 afterEach(() => {
@@ -43,7 +86,6 @@ const inspect = (dir: string, enabled: boolean, os = process.platform) =>
 describe('Computer Use artifact retention', () => {
   it('keeps shared CAS writes private independently of screenshot capture', () => {
     const retention = inspect(dataDir(), false)
-    expect(retention.required).toBe(false)
     expect(retention.metadataPresent).toBe(false)
     expect('privateArtifactStore' in retention.contextFor({ privateArtifactStore: true })).toBe(
       privateArtifactDeleteAvailable(),
@@ -54,57 +96,17 @@ describe('Computer Use artifact retention', () => {
     const dir = dataDir()
     mkdirSync(join(dir, 'artifacts', 'computer-use-meta'), { recursive: true })
     const retention = inspect(dir, false)
-    expect(retention.required).toBe(true)
     expect(retention.metadataPresent).toBe(true)
   })
 
   it('hands the private artifact store only to the Host-granted artifacts seam', () => {
     const retention = inspect(dataDir(), true)
     expect(retention.contextFor({})).toEqual({})
-    expect(retention.contextFor({ computerUse: true })).toEqual({})
   })
 
   it('never retains for a platform other than the one the process runs on', () => {
     const retention = inspect(dataDir(), true, process.platform === 'linux' ? 'darwin' : 'linux')
     expect(retention.contextFor({ privateArtifactStore: true })).toEqual({})
     expect(retention.startCollector()).toBeUndefined()
-  })
-})
-
-describe('Computer Use mount', () => {
-  const mount = (enabled: boolean, os: string, arch?: string) => {
-    const dir = dataDir()
-    const rollback = new Rollback()
-    const host = mountComputerUse({
-      profile: profile(enabled),
-      dataDir: dir,
-      platform: platform(os, arch),
-      retention: inspect(dir, enabled),
-      artifacts: { put: () => Promise.reject(new Error('unused')) } as never,
-      rollback,
-    })
-    return { host, rollback }
-  }
-
-  it('offers no backend and no dispatch port when the profile disables it', async () => {
-    const { host, rollback } = mount(false, process.platform)
-    expect(host.backend).toBeUndefined()
-    expect(host.hostToolDispatch).toBeUndefined()
-    expect(host.extensionContext({ computerUse: true })).toEqual({})
-    expect(host.status.status()).toEqual({ availability: expect.anything() })
-    await rollback.unwind()
-  })
-
-  it('reports an unadmitted architecture as unsupported instead of failing the assembly', async () => {
-    const { host, rollback } = mount(true, process.platform, 'ia32')
-    expect(computerUsePlatformAdmitted(platform(process.platform, 'ia32'))).toBe(false)
-    expect(host.backend).toBeDefined()
-    expect(host.status.status()).toEqual({ availability: 'platform-unsupported' })
-    await rollback.unwind()
-  })
-
-  it('registers the collector and runtime teardown with the rollback stack', async () => {
-    const { rollback } = mount(false, process.platform)
-    expect(await rollback.unwind()).toEqual([])
   })
 })

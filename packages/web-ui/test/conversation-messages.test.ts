@@ -1543,3 +1543,255 @@ it('separates successful shell environment diagnostics, preserving real stderr a
   expect(item('noise')?.querySelector('[data-testid="tool-stderr"]')?.textContent).not.toContain('xcrun_db')
   expect(item('noise')?.querySelector('[data-open]')?.getAttribute('data-open')).toBe('false')
 })
+
+it('names all public computer actions in both locales and keeps adjacent captures separate', async () => {
+  const actions = [
+    ['getCapabilities', 'Check computer access', '检查电脑控制能力'],
+    ['listApps', 'List running apps', '列出运行中的应用'],
+    ['findApps', 'Find app', '查找应用'],
+    ['getApp', 'Select app', '选择应用'],
+    ['launchApp', 'Launch new instance', '新开应用实例'],
+    ['activate', 'Activate app', '切换到应用'],
+    ['show', 'Show window', '显示窗口'],
+    ['listWindows', 'List windows', '列出窗口'],
+    ['getState', 'Read window', '读取窗口内容'],
+    ['listActions', 'List actions', '列出控件操作'],
+    ['getActionSchema', 'Inspect action', '查看操作参数'],
+    ['performAction', 'Perform action', '执行控件操作'],
+    ['invoke', 'Invoke control', '触发控件'],
+    ['setValue', 'Set value', '设置控件值'],
+    ['selectText', 'Select text', '选中文字'],
+    ['typeText', 'Type text', '输入文本'],
+    ['paste', 'Paste', '粘贴内容'],
+    ['pressKey', 'Press key', '按键'],
+    ['mouseMove', 'Move pointer', '移动指针'],
+    ['click', 'Click', '点击'],
+    ['scroll', 'Scroll', '滚动'],
+    ['drag', 'Drag', '拖动'],
+    ['wait', 'Wait for window', '等待窗口变化'],
+    ['handoff', 'Hand over control', '交由你接管'],
+    ['moveWindow', 'Move window', '移动窗口'],
+    ['resizeWindow', 'Resize window', '调整窗口大小'],
+    ['minimizeWindow', 'Minimize window', '最小化窗口'],
+    ['restoreWindow', 'Restore window', '恢复窗口'],
+    ['closeWindow', 'Close window', '关闭窗口'],
+    ['screenshot', 'Capture window', '截取窗口'],
+    ['sendKeyEvent', 'Keyboard', '键盘操作'],
+    ['toggleMouse', 'Mouse button', '鼠标按钮'],
+    ['unknown', 'Use computer', '操作电脑'],
+  ] as const
+  const nodes = [...actions, actions[8], actions[8], actions[8]].map(
+    ([action], i): UINode => ({
+      kind: 'tool',
+      name: 'computer_use',
+      toolUseId: String(i),
+      id: String(i),
+      seq: i + 1,
+      status: 'completed',
+      presentation: { title: 'SECRET', description: 'SECRET', summary: 'SECRET' },
+      summary: 'SECRET',
+      argsPreview: 'SECRET',
+      resultPreview: 'SECRET',
+      computerAction: { action, outcome: 'unknown' },
+    }),
+  )
+  const turns: UITurn[] = [
+    {
+      id: 'turn:1',
+      turn: 1,
+      startSeq: 1,
+      startedAt: '2026-11-19T00:00:00.000Z',
+      status: 'completed',
+      nodeIds: nodes.map((n) => n.id),
+      inherited: false,
+      forkable: false,
+      usage: {
+        totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+        reasoningComplete: true,
+        billingComplete: true,
+        calls: [],
+      },
+    },
+  ]
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const translate: ConversationMessagesProps['t'] = (key, vars) =>
+      Object.entries(vars ?? {}).reduce(
+        (s, [k, v]) => s.replaceAll(`{${k}}`, String(v)),
+        webUiLocaleCatalog[locale][key] ?? key,
+      )
+    await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes, turns })))
+    const buttons = host.querySelectorAll<HTMLButtonElement>('[data-testid="tool-detail-toggle"]')
+    expect(buttons).toHaveLength(nodes.length)
+    for (const [i, button] of buttons.entries()) {
+      const name = (actions[i] ?? actions[8])[locale === 'en' ? 1 : 2]
+      expect(button.closest('[hidden]')).toBeNull()
+      expect(button.getAttribute('aria-label')).toContain(name)
+      expect(button.textContent).toContain(locale === 'en' ? 'Outcome unknown' : '结果未知')
+      expect(button.dataset.state).toBe('attention')
+    }
+    await act(async () => buttons[0]?.click())
+    expect(host.innerHTML).not.toMatch(/SECRET|computer_use/)
+  }
+  const pending: UINode[] = [
+    {
+      kind: 'tool',
+      name: 'computer_use',
+      id: 'get',
+      toolUseId: 'get',
+      seq: 1,
+      status: 'awaiting_approval',
+      summary: 'SECRET',
+      computerAction: { action: 'getApp', phase: 'waiting', revision: 1 },
+    },
+    {
+      kind: 'approval',
+      id: 'approve',
+      toolUseId: 'get',
+      toolName: 'computer_use',
+      seq: 2,
+      state: 'pending',
+      summary: 'SECRET',
+      risk: 'always',
+      options: ['allow_once'],
+    },
+  ]
+  const waiting: UITurn[] = turns.map((turn) => ({ ...turn, status: 'waiting', nodeIds: ['get', 'approve'] }))
+  await act(async () =>
+    root.render(createElement(ConversationMessages, { t, nodes: pending, turns: waiting })),
+  )
+  expect(host.querySelector('[data-node-id="get"] button')?.textContent).toContain('等待授权')
+  expect(host.innerHTML).not.toContain('SECRET')
+  expect(host.querySelectorAll('.activity-row')).toHaveLength(1)
+})
+
+it('renders the handoff state even when the tool prevents automatic continuation', async () => {
+  const cases = [
+    ['waiting_for_user', 'Waiting for you', '等待你操作'],
+    ['paused', 'Paused', '已暂停'],
+    ['cancelled', 'Cancelled', '已取消'],
+    ['expired', 'Handoff expired', '接管已过期'],
+    ['revoked', 'Handoff revoked', '接管已撤销'],
+  ] as const
+  const nodes = cases.map(
+    ([outcome], i): UINode => ({
+      kind: 'tool',
+      name: 'computer_use',
+      id: outcome,
+      toolUseId: outcome,
+      seq: i + 1,
+      summary: 'PRIVATE',
+      status: outcome === 'waiting_for_user' ? 'completed' : 'failed',
+      computerAction: { action: 'handoff', outcome },
+    }),
+  )
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const translate: ConversationMessagesProps['t'] = (key) => webUiLocaleCatalog[locale][key] ?? key
+    await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes })))
+    const buttons = host.querySelectorAll('[data-testid="tool-detail-toggle"]')
+    expect(buttons).toHaveLength(cases.length)
+    for (const [i, button] of buttons.entries())
+      expect(button.textContent).toContain(cases[i]?.[locale === 'en' ? 1 : 2])
+    expect(host.textContent).not.toMatch(/PRIVATE|结果未知|Outcome unknown/)
+  }
+})
+
+it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s', async (locale) => {
+  const translate: ConversationMessagesProps['t'] = (key) => webUiLocaleCatalog[locale][key] ?? key
+  const zh = locale === 'zh-CN'
+  const cases = [
+    ['not_sent', 'USER_BUSY', zh ? '当前暂时无法操作，本次未执行' : 'temporarily unavailable'],
+    ['sent', 'USER_BUSY', zh ? '已发送，待核对' : 'Sent, verify'],
+    ['unknown', 'USER_BUSY', zh ? '操作可能已执行，请核对结果' : 'may have run'],
+    ['unknown', 'CLEANUP_FAILED', zh ? '输入状态待确认' : 'input state'],
+    ['failed', 'WINDOW_NOT_EXPOSED', zh ? '窗口控件' : 'window controls'],
+    ['not_sent', 'INPUT_ISOLATED', zh ? '松开按键' : 'check again'],
+    ['sent', 'ACCESS_CANCELLED', zh ? '已拒绝或取消' : 'denied or cancelled'],
+    ['unknown', 'PERMISSION_REQUIRED', zh ? '系统设置' : 'System Settings'],
+    ['not_sent', 'DESKTOP_QUEUE_TIMEOUT', zh ? '操作排队超时' : 'timed out in the queue'],
+    ['not_sent', 'RESOURCE_BUSY', zh ? '正在执行其他操作' : 'Another operation'],
+    ['unknown', 'APP_ACCESS_REVOKED', zh ? '已撤销应用授权' : 'access was revoked'],
+    ['not_sent', 'STALE_TARGET', zh ? '请重新读取' : 'Refresh the target'],
+    ['not_sent', 'CONTROL_LOST', zh ? '控制连接已失效' : 'connection expired'],
+    ['not_sent', 'INVALID_REQUEST', zh ? '请求无效或重复' : 'invalid or duplicated'],
+    ['unknown', 'CONTROL_LOST', zh ? '操作可能已执行' : 'may have run'],
+    ['confirmed', undefined, zh ? '执行完成' : 'Completed'],
+  ] as const
+  for (const [outcome, errorCode, expected] of cases) {
+    const node: UINode = {
+      kind: 'tool',
+      id: 'action',
+      seq: 1,
+      toolUseId: 'cu',
+      name: 'computer_use',
+      summary: 'PRIVATE',
+      status: outcome === 'confirmed' ? 'completed' : 'failed',
+      computerAction: { action: 'getApp', phase: 'settled', outcome, ...(errorCode ? { errorCode } : {}) },
+    }
+    await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes: [node] })))
+    expect(host.querySelectorAll('[data-testid="tool-detail-toggle"]')).toHaveLength(1)
+    expect(host.textContent).toContain(expected)
+    expect(host.textContent).not.toMatch(/PRIVATE|took control|resume|keyboard|接管|键盘|正在重新检查/i)
+    if (outcome === 'sent' || outcome === 'unknown')
+      expect(host.textContent).not.toMatch(/未执行|执行完成|not run|completed|temporarily unavailable/i)
+    if (outcome === 'confirmed') {
+      await act(async () =>
+        root.render(
+          createElement(ConversationMessages, { t: translate, nodes: [{ ...node, status: 'running' }] }),
+        ),
+      )
+      expect(host.textContent).not.toMatch(/执行完成|completed|checking result|正在核对结果/i)
+    }
+  }
+})
+
+it('shows directed scrolling and supported shortcuts, and keeps uncertain delivery distinct from success', async () => {
+  const row = (
+    computerAction: NonNullable<Extract<UINode, { kind: 'tool' }>['computerAction']>,
+    status: 'completed' | 'cancelled' | 'failed' = 'completed',
+  ): UINode => ({
+    kind: 'tool',
+    id: computerAction.action,
+    seq: 1,
+    toolUseId: computerAction.action,
+    name: 'computer_use',
+    summary: 'PRIVATE',
+    computerAction,
+    status,
+  })
+  const nodes = [
+    row({ action: 'getCapabilities', outcome: 'confirmed' }),
+    row({ action: 'findApps', outcome: 'failed', errorCode: 'CATALOG_TIMEOUT' }, 'failed'),
+    row({ action: 'screenshot', outcome: 'confirmed' }),
+    row({ action: 'scroll', detail: { deltaLinesX: 2, deltaLinesY: -3 }, outcome: 'sent' }),
+    row({ action: 'pressKey', detail: { key: 'shift+Tab' }, outcome: 'confirmed' }),
+    row({ action: 'sendKeyEvent', detail: { key: 'shift', direction: 'down' }, outcome: 'confirmed' }),
+    row({ action: 'toggleMouse', detail: { button: 'left', direction: 'up' }, outcome: 'confirmed' }),
+    row({ action: 'click', detail: { command: 'new_note' }, outcome: 'unknown' }, 'cancelled'),
+    row({ action: 'getApp', detail: { open: 'open' }, outcome: 'confirmed' }, 'failed'),
+    row({ action: 'getState', outcome: 'confirmed' }),
+    row({ action: 'activate', outcome: 'already_satisfied' }),
+    row({ action: 'invoke', outcome: 'not_applied' }),
+    row({ action: 'handoff', outcome: 'paused' }, 'failed'),
+    row({ action: 'listWindows', outcome: 'failed' }, 'failed'),
+  ]
+  await act(async () => root.render(createElement(ConversationMessages, { t, nodes })))
+  const labels = Array.from(host.querySelectorAll('[data-testid="tool-detail-toggle"]'), (el) =>
+    el.getAttribute('aria-label'),
+  )
+  expect(labels).toEqual([
+    expect.stringMatching(/检查电脑控制能力.*执行完成/),
+    expect.stringMatching(/查找应用.*执行失败/),
+    expect.stringMatching(/截取窗口.*执行完成/),
+    expect.stringMatching(/向左滚动.*2 行.*向下滚动.*3 行.*已发送，待核对/),
+    expect.stringMatching(/按下快捷键.*⇧Tab.*执行完成/),
+    expect.stringMatching(/按住按键.*shift.*执行完成/),
+    expect.stringMatching(/松开鼠标.*执行完成/),
+    expect.stringMatching(/新建备忘录.*结果未知/),
+    expect.stringMatching(/打开应用.*执行失败/),
+    expect.stringMatching(/读取窗口内容.*执行完成/),
+    expect.stringMatching(/切换到应用.*已满足/),
+    expect.stringMatching(/未生效/),
+    expect.stringMatching(/已暂停/),
+    expect.stringMatching(/执行失败/),
+  ])
+})

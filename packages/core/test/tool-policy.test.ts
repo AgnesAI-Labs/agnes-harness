@@ -20,39 +20,39 @@ const meta = {
 
 function dynamic(classify: NonNullable<ToolDef['classify']>): ToolDef {
   return {
-    name: 'computer_use',
+    name: 'classified_workspace',
     description: 'd',
     parameters: { type: 'object', properties: { action: { type: 'string' } } } as never,
     meta,
-    policyVersion: 'computer-use-v1',
+    policyVersion: 'classified-v1',
     classify,
     execute: async () => ({ content: [] }),
   }
 }
 
 const provenance = {
-  source: 'agnes/computer-use',
+  source: 'test/classified',
   trust: 'builtin' as const,
   packageIdentity: '@agnes/base',
   packageVersion: '1.0.0',
-  executionDomain: 'host-computer-use' as const,
+  executionDomain: 'workspace' as const,
 }
 
 describe('resolved tool-call policy envelope', () => {
-  it('classifies once and binds a canonical hash, definition fingerprint, and Host domain', () => {
+  it('classifies once and binds a canonical hash, definition fingerprint, and execution domain', () => {
     const classify = vi.fn((args: { action?: string }) => ({
-      isReadOnly: args.action === 'capture',
-      isDestructive: args.action !== 'capture',
-      replay: args.action === 'capture' ? ('safe' as const) : ('never' as const),
-      requiresApproval: args.action === 'capture' ? ('never' as const) : ('destructive' as const),
-      approvalScopes: args.action === 'capture' ? [] : ['cua:input:background'],
+      isReadOnly: args.action === 'inspect',
+      isDestructive: args.action !== 'inspect',
+      replay: args.action === 'inspect' ? ('safe' as const) : ('never' as const),
+      requiresApproval: args.action === 'inspect' ? ('never' as const) : ('destructive' as const),
+      approvalScopes: args.action === 'inspect' ? [] : ['workspace:update'],
     }))
     const registry = new ToolRegistry()
     registry.add(dynamic(classify as NonNullable<ToolDef['classify']>), provenance)
-    const tool = registry.resolve('computer_use')
+    const tool = registry.resolve('classified_workspace')
     if (!tool) throw new Error('missing tool')
 
-    const envelope = resolveValidatedToolCallPolicy(tool, { action: 'click' })
+    const envelope = resolveValidatedToolCallPolicy(tool, { action: 'update' })
     expect(classify).toHaveBeenCalledTimes(1)
     expect(envelope).toEqual({
       resolvedPolicy: {
@@ -63,12 +63,12 @@ describe('resolved tool-call policy envelope', () => {
         isOpenWorld: false,
         replay: 'never',
         requiresApproval: 'destructive',
-        approvalScopes: ['cua:input:background'],
-        policyVersion: 'computer-use-v1',
+        approvalScopes: ['workspace:update'],
+        policyVersion: 'classified-v1',
       },
       policyHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       definitionFingerprint: tool.definitionFingerprint,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     expect(Object.isFrozen(envelope)).toBe(true)
     expect(Object.isFrozen(envelope.resolvedPolicy)).toBe(true)
@@ -147,7 +147,7 @@ describe('resolved tool-call policy envelope', () => {
         replay: 'safe',
         requiresApproval: 'never',
         approvalScopes: [],
-        executionDomain: 'host-computer-use',
+        executionDomain: 'host-native-action',
       })) as NonNullable<ToolDef['classify']>,
       ...(['isConcurrencySafe', 'isOpenWorld'] as const).map(
         (field) =>
@@ -163,7 +163,7 @@ describe('resolved tool-call policy envelope', () => {
     ]) {
       const registry = new ToolRegistry()
       registry.add(dynamic(classify), provenance)
-      const tool = registry.resolve('computer_use')
+      const tool = registry.resolve('classified_workspace')
       if (!tool) throw new Error('missing tool')
       expect(() => resolveValidatedToolCallPolicy(tool, {})).toThrow(/classify:/)
     }
@@ -190,8 +190,8 @@ describe('resolved tool-call policy envelope', () => {
         },
         provenance,
       )
-      expect(original.resolve('computer_use')?.definitionFingerprint).not.toBe(
-        changed.resolve('computer_use')?.definitionFingerprint,
+      expect(original.resolve('classified_workspace')?.definitionFingerprint).not.toBe(
+        changed.resolve('classified_workspace')?.definitionFingerprint,
       )
     },
   )
@@ -215,7 +215,7 @@ describe('resolved tool-call policy envelope', () => {
     }
     const registry = new ToolRegistry()
     registry.add(definition, provenance)
-    const registered = registry.resolve('computer_use')
+    const registered = registry.resolve('classified_workspace')
     if (!registered) throw new Error('missing tool')
     const fingerprint = registered.definitionFingerprint
     definition.meta.isConcurrencySafe = true
@@ -223,7 +223,7 @@ describe('resolved tool-call policy envelope', () => {
     definition.meta.costHint.credits = 999
     definition.meta.paths[0]!.arg = 'other'
     definition.meta.paths[0]!.nonWorkspaceSchemes.push('private')
-    const afterMutation = registry.resolve('computer_use')
+    const afterMutation = registry.resolve('classified_workspace')
     if (!afterMutation) throw new Error('missing tool')
     const envelope = resolveValidatedToolCallPolicy(afterMutation, {})
     expect(afterMutation.definitionFingerprint).toBe(fingerprint)
@@ -236,7 +236,7 @@ describe('resolved tool-call policy envelope', () => {
     expect(Object.isFrozen(afterMutation.meta.paths?.[0])).toBe(true)
     const changed = new ToolRegistry()
     changed.add(definition, provenance)
-    expect(changed.resolve('computer_use')?.definitionFingerprint).not.toBe(fingerprint)
+    expect(changed.resolve('classified_workspace')?.definitionFingerprint).not.toBe(fingerprint)
     expect(Object.isFrozen(afterMutation.meta)).toBe(true)
     expect(Object.isFrozen(afterMutation.meta.costHint)).toBe(true)
   })

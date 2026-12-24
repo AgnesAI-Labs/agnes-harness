@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
-import { type HostSession, hostInspectionSource } from '@agnes/host'
+import type { HostSession } from '@agnes/host'
 import { MAX_FRAME_BYTES, toAcpPrompt, UI_PROJECTION_MAX_BYTES, type UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { diffUITimeline } from '../src/local/methods/agnes.js'
@@ -949,14 +949,6 @@ describe('session extras: list, preset/model switching and durable fork', () => 
 
   it('setYolo updates live permissions and the UI projection even without node changes', async () => {
     const h = await openTestHost()
-    const setSessionYolo = vi.fn(async () => undefined)
-    Object.defineProperty(hostInspectionSource(h.host), 'computerUse', {
-      configurable: true,
-      value: Object.freeze({
-        status: () => ({ status: 'ready' }),
-        setSessionYolo,
-      }),
-    })
     const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5 })
     await ep.handle(init)
     const {
@@ -997,7 +989,6 @@ describe('session extras: list, preset/model switching and durable fork', () => 
       actor: { id: 'local', org: 'local', role: 'owner' },
       data: { operatorId: 'local', sessionKey: sessionId, lane: 'main' },
     })
-    expect(setSessionYolo).toHaveBeenCalledWith({ key: sessionId, lane: 'main' }, true)
     const off = await ep.handle({
       jsonrpc: '2.0',
       id: 4,
@@ -1005,7 +996,6 @@ describe('session extras: list, preset/model switching and durable fork', () => 
       params: { sessionId, enabled: false },
     })
     expect(off).toMatchObject({ result: { effectiveFromSeq: expect.any(Number) } })
-    expect(setSessionYolo).toHaveBeenLastCalledWith({ key: sessionId, lane: 'main' }, false)
     expect(
       await ep.handle({
         jsonrpc: '2.0',
@@ -1014,37 +1004,6 @@ describe('session extras: list, preset/model switching and durable fork', () => 
         params: { sessionId, surface: 'web' },
       }),
     ).toMatchObject({ result: { yolo: false } })
-    await ep.close()
-    await h.close()
-  })
-
-  it('rolls approval bypass back when the native Computer Use mode switch fails', async () => {
-    const h = await openTestHost()
-    const setSessionYolo = vi.fn(async (_session: unknown, enabled: boolean) => {
-      if (enabled) throw new Error('injected driver switch failure')
-    })
-    Object.defineProperty(hostInspectionSource(h.host), 'computerUse', {
-      configurable: true,
-      value: Object.freeze({ status: () => ({ status: 'ready' }), setSessionYolo }),
-    })
-    const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5 })
-    await ep.handle(init)
-    const opened = (await ep.handle({
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'session/new',
-      params: { cwd: h.dataDir, mcpServers: [] },
-    })) as { result: { sessionId: string } }
-    const response = await ep.handle({
-      jsonrpc: '2.0',
-      id: 3,
-      method: '_agnes/v1/session.setYolo',
-      params: { sessionId: opened.result.sessionId, enabled: true },
-    })
-    expect(response).toHaveProperty('error')
-    const live = h.host.kernel.sessions.get(opened.result.sessionId)
-    expect(live?.yolo).toBe(false)
-    expect(setSessionYolo.mock.calls.map((call) => call[1])).toEqual([true, false])
     await ep.close()
     await h.close()
   })

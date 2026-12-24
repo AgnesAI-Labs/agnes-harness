@@ -1,0 +1,1344 @@
+[
+  [
+    "allow",
+    {
+      "method": "getCapabilities",
+      "params": {}
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "listApps",
+      "params": {}
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "findApps",
+      "params": {
+        "query": "Editor"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "findApps",
+      "params": {
+        "query": null
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "getApp",
+      "params": {
+        "selector": "selected"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "launchApp",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "activate",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "show",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "show",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "listWindows",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "getState",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "getState",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "maxElements": 200,
+        "maxDepth": 12,
+        "showDiff": false,
+        "details": true
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "screenshot",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "listActions",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "getActionSchema",
+      "params": {
+        "action": "AXPress"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "performAction",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "action": "AXPress"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "invoke",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "value": true
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "value": false
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "value": 0
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "value": 0.5
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "value": "草稿"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "selectText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "text": "草稿",
+        "selectionType": "text"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "selectText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "text": "草稿",
+        "selectionType": "cursor_before"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "selectText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "text": "草稿",
+        "selectionType": "cursor_after"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "typeText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "text": "🌱"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "paste",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "text": "草稿",
+        "format": "text"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Space",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Backspace",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Delete",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Home",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "End",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "PageUp",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "PageDown",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Tab",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Tab",
+        "modifiers": ["shift"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "b",
+        "modifiers": ["ctrl"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "f",
+        "modifiers": ["ctrl"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "n",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowLeft",
+        "modifiers": ["shift"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowUp",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowUp",
+        "modifiers": ["command", "shift"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowDown",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowDown",
+        "modifiers": ["command", "shift"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowUp",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowUp",
+        "modifiers": ["shift"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowRight",
+        "modifiers": []
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "a",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowLeft",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "ArrowLeft",
+        "modifiers": ["option"]
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "sendKeyEvent",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "shift",
+        "direction": "down"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "toggleMouse",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "mouseButton": "left",
+        "direction": "down"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "sendKeyEvent",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "shift",
+        "direction": "up"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "toggleMouse",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "mouseButton": "left",
+        "direction": "up"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "mouseMove",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "mouseButton": "left",
+        "clickCount": 1
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "mouseMove",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 999
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 999,
+        "mouseButton": "left",
+        "clickCount": 1
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "mouseMove",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "x": 200,
+        "y": 110,
+        "snapshotId": "s"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "x": 200,
+        "y": 110,
+        "snapshotId": "s",
+        "mouseButton": "left",
+        "clickCount": 1
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "scroll",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 999,
+        "deltaLinesX": 0,
+        "deltaLinesY": -10
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "drag",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "fromX": 0,
+        "fromY": 100,
+        "toX": 800,
+        "toY": 999,
+        "relative": true
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "tree"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "state"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "focus"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "pixels"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "stable",
+        "source": "tree",
+        "quietMs": 250
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "stable",
+        "source": "pixels",
+        "quietMs": 250
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "after": "list-1",
+        "condition": "windows",
+        "timeoutMs": 500
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "handoff",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "reason": "login"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "moveWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "x": -10,
+        "y": 100
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "resizeWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "width": 800,
+        "height": 600
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "minimizeWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "restoreWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "allow",
+    {
+      "method": "closeWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "listApps",
+      "params": {
+        "query": "x"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "findApps",
+      "params": {}
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "getApp",
+      "params": {
+        "selector": ""
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "launchApp",
+      "params": {
+        "appHandle": "a",
+        "newInstance": true
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "listWindows",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "getState",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "maxDepth": 0
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "getState",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "maxElements": 0.5
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "screenshot",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "listActions",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "getActionSchema",
+      "params": {
+        "action": ""
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "performAction",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "invoke",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "setValue",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "selectText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "text": ""
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "typeText",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "text": "x"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "paste",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "text": "x",
+        "format": "binary"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "v",
+        "modifiers": ["command"]
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "KeyV",
+        "modifiers": ["ctrl"]
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "V",
+        "modifiers": ["control"]
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "pressKey",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "Insert",
+        "modifiers": ["shift"]
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "sendKeyEvent",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "key": "a",
+        "direction": "repeat"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "toggleMouse",
+      "params": {
+        "appHandle": "a",
+        "direction": "down",
+        "mouseButton": "left"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "mouseMove",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 1000,
+        "y": 999
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "mouseMove",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 0.5
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 999,
+        "elementId": "e"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "mouseButton": "right",
+        "clickCount": 2
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "click",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "snapshotId": "s",
+        "elementId": "e",
+        "clickCount": 3
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "scroll",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "relative": true,
+        "x": 0,
+        "y": 999,
+        "deltaLinesX": 11,
+        "deltaLinesY": 0
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "drag",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "fromX": 0,
+        "fromY": 100,
+        "toX": 0,
+        "toY": 100,
+        "relative": true
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "drag",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "fromX": 0,
+        "fromY": -1,
+        "toX": 800,
+        "toY": 999,
+        "relative": true
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5001
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "windows"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 100,
+        "condition": "stable",
+        "source": "tree",
+        "quietMs": 200
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "wait",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "after": "s",
+        "timeoutMs": 5000,
+        "condition": "tree",
+        "source": "tree"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "handoff",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "reason": "unknown"
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "moveWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "x": -65536,
+        "y": 0
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "resizeWindow",
+      "params": {
+        "appHandle": "a",
+        "windowId": "w",
+        "width": 1,
+        "height": 0
+      }
+    }
+  ],
+  [
+    "deny",
+    {
+      "method": "closeWindow",
+      "params": {
+        "appHandle": "a"
+      }
+    }
+  ]
+]

@@ -16,7 +16,7 @@ export function repoRoot(): string {
 
 export function listPackages(root: string): Package[] {
   const out: Package[] = []
-  for (const group of ['packages', 'tools']) {
+  for (const group of ['packages', 'packages/computer-use', 'tools']) {
     const groupDir = join(root, group)
     if (!existsSync(groupDir)) continue
     for (const entry of readdirSync(groupDir)) {
@@ -85,6 +85,7 @@ export function listSourceFiles(
 
 /** Handwritten presentation sources use the same fences as TS. Generated clients are byte-budgeted. */
 export const PRESENTATION_NAMES = [
+  'computer-use',
   'judgment',
   'superagent',
   'browser',
@@ -96,6 +97,7 @@ export const PRESENTATION_NAMES = [
 ] as const
 /** The presentations whose source package lives beside their backend; the others are written in their payload. */
 export const PRESENTATION_SOURCES = {
+  'computer-use': 'packages/computer-use/cua-ui/src',
   judgment: 'packages/judgment-ui/src',
   superagent: 'packages/superagent-ui/src',
 } as const

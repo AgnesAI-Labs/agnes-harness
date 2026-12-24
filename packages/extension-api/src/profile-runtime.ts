@@ -7,6 +7,12 @@ import type { PluginStreamsPort, StreamContext } from './streams.js'
 
 /** A trusted backend resource in the current profile worker. It is never session-owned. */
 export interface ProfileManagedInit {
+  /** Current release-pinned row only. No installer or OS input port is exposed. */
+  readonly nativeActionLifecycle?: {
+    open(signal: AbortSignal): Promise<void>
+    snapshot(): JsonValue
+    close(reason: 'disable' | 'upgrade' | 'exit'): Promise<{ state: 'settled' | 'unknown' }>
+  }
   readonly signal: AbortSignal
   readonly store: OwnedStore
   readonly wakes: BoundWakes

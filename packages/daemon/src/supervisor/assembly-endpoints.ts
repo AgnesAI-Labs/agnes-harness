@@ -246,8 +246,6 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     authKind: 'local',
     credentialKind: 'local',
     artifactRead: artifactRead !== undefined,
-    ...(o.lockedPackageMutations !== undefined ? { lockedPackageMutations: o.lockedPackageMutations } : {}),
-    ...(host.computerUse ? { computerUse: host.computerUse } : {}),
     forkSession: async (sessionId, at, childKey, credential, principalId, additionalDirectories) => {
       const denyFork = (): never => {
         throw rpcError('CAPABILITY_DENIED', {

@@ -18,7 +18,6 @@ import type {
 import type { SourceAuthCredential } from '@agnes/daemon-foundation/storage/source-auth-rotation'
 import type { TableHandle, Tables } from '@agnes/daemon-foundation/storage/table'
 import type { AuthConfig } from '@agnes/daemon-rpc/local/auth'
-import type { LockedPackageMutationStatusSource } from '@agnes/daemon-rpc/local/computer-use-control'
 import type { AgnesContext } from '@agnes/daemon-rpc/local/methods/agnes'
 import type { ArtifactReadRpcOptions } from '@agnes/daemon-rpc/local/methods/artifacts'
 import type {
@@ -102,8 +101,6 @@ export type StartSupervisorOptions = {
   artifactReadAuthority?: ProductionArtifactReadAuthority
   /** Complete durable writer/owner/read composition. Mutually exclusive with legacy/custom ports. */
   artifactAuthorityProjection?: ProductionArtifactAuthorityProjection
-  /** Read-only Host mutation readiness; omission is the production fail-closed default. */
-  lockedPackageMutations?: LockedPackageMutationStatusSource
   observability?: import('@agnes/observability').ObservabilityProvider
   telemetry?: import('./telemetry/service.js').Telemetry
   audit?: (rec: unknown) => void

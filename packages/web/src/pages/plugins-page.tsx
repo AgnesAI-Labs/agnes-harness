@@ -3,7 +3,6 @@ import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import { homeNavigation, type UiExtensionContext } from '@agnes/web-client'
-import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
 import {
   Banner,
   Button,
@@ -197,7 +196,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     if (rejected) exactRow?.onMissing()
     else if (exactRow) configBack.current?.focus({ preventScroll: true })
   }, [rejected, exactRow])
-  const summaries = useCapabilitySummaries(view?.api, data, t)
+  const summaries = useCapabilitySummaries(view?.api, t)
   usePageProgress(
     (route.tab === 'skills' && skillsWorkspace === null) ||
       (!!view && view.state.loading && view.state.connection === 'loading'),
@@ -243,8 +242,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     () => (channelsAvailable.available ? PLUGIN_TABS : PLUGIN_TABS.filter((id) => id !== 'channels')),
     [channelsAvailable.available],
   )
-  const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
-  useEffect(() => () => computerUse.dispose(), [computerUse])
   // Only the two package tabs change which filters and operations the controller exposes.
   const listed = view?.tab
   const wanted = route.tab === 'market' ? 'discover' : route.tab === 'plugins' ? 'installed' : undefined
@@ -467,7 +464,6 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             }}
             t={t}
             summaries={summaries}
-            computerUse={() => computerUse.renderCapability()}
           />
           {view && <PluginStatus view={view} t={t} data={data} />}
           <ScrollTabs

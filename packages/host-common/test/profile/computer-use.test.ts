@@ -39,10 +39,11 @@ async function refused(input: ProfileInputs) {
 }
 
 describe('resolved Computer Use profile', () => {
-  it('provides local first-use access with the reviewed hard caps by default', async () => {
+  it('defaults to disabled desktop access with the reviewed hard caps by default', async () => {
     const profile = await resolveProfile({ builtin: 'local-dev' }, env)
-    expect(profile.computerUse).toEqual({ ...DEFAULT_COMPUTER_USE, enabled: true, appAccess: 'all' })
-    expect(profile.computerUse.appAccess).toBe('all')
+    expect(profile.explicitComputerUsePolicy).toBeUndefined()
+    expect(profile.computerUse).toEqual(DEFAULT_COMPUTER_USE)
+    expect(profile.computerUse.appAccess).toBe('allowlist')
     expect(profile.computerUse.appAllowlist).toEqual([])
     expect(profile.computerUse.retention.maxRecentPerSession).toBe(100)
     expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(4)
@@ -50,17 +51,19 @@ describe('resolved Computer Use profile', () => {
     expect(Object.isFrozen(profile.computerUse.retention)).toBe(true)
   })
 
-  it('preserves an explicit user opt-out', async () => {
+  it.each(['user', 'workspaceOverlay'] as const)('preserves an explicit %s opt-out', async (layer) => {
     const profile = await resolveProfile(
       {
         builtin: 'local-dev',
-        user: {
-          name: 'local-dev',
+        ...(layer === 'workspaceOverlay' ? { lock: { packages: {}, workspace } } : {}),
+        [layer]: {
+          ...(layer === 'user' ? { name: 'local-dev' } : {}),
           computerUse: { enabled: false },
         },
       },
       env,
     )
+    expect(profile.explicitComputerUsePolicy).toBe(true)
     expect(profile.computerUse.enabled).toBe(false)
   })
 
@@ -128,6 +131,7 @@ describe('resolved Computer Use profile', () => {
       },
       env,
     )
+    expect(profile.explicitComputerUsePolicy).toBe(true)
     expect(profile.computerUse.enabled).toBe(false)
     expect(profile.computerUse.appAllowlist).toEqual([appA])
     expect(profile.computerUse.capture).toMatchObject({ allowFullDesktop: false, maxImageDimension: 1024 })

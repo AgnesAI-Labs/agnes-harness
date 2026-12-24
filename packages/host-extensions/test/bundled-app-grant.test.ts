@@ -41,6 +41,12 @@ const JUDGMENT = {
   row: 'ext:agnes.judgment/main',
   exportName: 'judgmentPlugin',
 }
+const COMPUTER_USE = {
+  id: '@agnes/computer-use',
+  ref: 'file:./bundled-plugins/computer-use',
+  row: 'ext:agnes.computer-use/main',
+  exportName: 'main',
+}
 type Identity = typeof SUPERAGENT
 const descriptor: ManagedServiceDescriptor = {
   id: 'app',
@@ -53,6 +59,8 @@ const descriptor: ManagedServiceDescriptor = {
   shutdownTimeoutMs: 5000,
   requires: [],
 }
+const serviceFor = (identity: Identity) =>
+  identity.id === COMPUTER_USE.id ? { ...descriptor, id: 'aghdesktop' } : descriptor
 const wakes: BoundWakes = {
   async enqueue() {
     throw new Error('unbound')
@@ -90,7 +98,7 @@ function release(identity: Identity, manifestExtra: Record<string, unknown> = {}
             apiRange: '^5.0.0',
             runtime: 'in-process',
             inject: ['profileRuntime'],
-            capabilities: { store: true, managedServices: [descriptor] },
+            capabilities: { store: true, managedServices: [serviceFor(identity)] },
           },
         ],
       },
@@ -111,6 +119,8 @@ async function harness(options: {
   declarations?: readonly HostGrantDeclaration[]
   source?: string
   current?: () => boolean
+  store?: Map<string, unknown>
+  nativeLifecycle?: ProfileManagedInit['nativeActionLifecycle']
   definition?: Partial<ProfileManagedDefinition<unknown>> & Record<string, unknown>
   /** Also run a channel package row whose channel runtime is `runtime`, sharing `hub` with the grant. */
   channel?: { hub: BundledAppChannelHub; runtime: ChannelRuntimeFactory }
@@ -171,7 +181,7 @@ async function harness(options: {
     () => current(),
   )
   closers.push(() => managed.close())
-  const data = new Map<string, unknown>()
+  const data = options.store ?? new Map<string, unknown>()
   const host = createRowServiceHost(() => ({ version: pkg.version, integrity }), {
     managed,
     streams: {} as ProfileStreams,
@@ -196,8 +206,9 @@ async function harness(options: {
               managedServices: [{ ...descriptor, id: 'channel' }],
             },
           }
-        : { integrity, declaredCapabilities: { store: true, managedServices: [descriptor] } },
+        : { integrity, declaredCapabilities: { store: true, managedServices: [serviceFor(identity)] } },
     hostGrants,
+    nativeLifecycle: () => options.nativeLifecycle,
     ...(options.channel
       ? {
           channelRuntime: options.channel.runtime,
@@ -231,7 +242,7 @@ async function harness(options: {
   const inits: ProfileManagedInit[] = []
   let handle: ProfileManagedHandle<unknown> | undefined
   const definition = {
-    id: 'app',
+    id: serviceFor(identity).id,
     configSchema: {
       type: 'object',
       properties: { bundledApp: { type: 'object' } },
@@ -296,6 +307,79 @@ const chatProvider = {
 
 const denied = (fn: () => unknown) =>
   expect(fn).toThrow(expect.objectContaining({ code: AGNES_ERRORS.CAPABILITY_DENIED }))
+
+it.each(['ungranted', 'missing lifecycle'])(
+  'keeps a native row out of managed startup when %s',
+  async (reason) => {
+    const fixture = release(COMPUTER_USE)
+    const installed = reason === 'ungranted' ? release(COMPUTER_USE).directory : fixture.directory
+    if (reason === 'ungranted')
+      writeFileSync(join(installed, 'index.mjs'), 'export const main = { apply() {} } // older build')
+    const store = new Map<string, unknown>()
+    let started = false
+    await expect(
+      harness({
+        identity: COMPUTER_USE,
+        fixture,
+        installed,
+        store,
+        ...(reason === 'ungranted'
+          ? {
+              nativeLifecycle: {
+                async open() {},
+                snapshot: () => ({}),
+                close: async () => ({ state: 'settled' as const }),
+              },
+            }
+          : {}),
+        definition: {
+          async start() {
+            started = true
+            throw new Error('missing lifecycle')
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: AGNES_ERRORS.CAPABILITY_DENIED })
+    expect(started).toBe(false)
+    expect(store.has('managed-process:aghdesktop')).toBe(false)
+    expect(store.has('managed-shutdown:aghdesktop')).toBe(false)
+  },
+)
+
+it('closes the reviewed native service as soon as its row is disabled', async () => {
+  let lifetime: AbortSignal | undefined
+  const stopped: string[] = []
+  const app = await harness({
+    identity: COMPUTER_USE,
+    nativeLifecycle: {
+      async open(signal) {
+        lifetime = signal
+      },
+      snapshot: () => ({}),
+      async close(reason) {
+        stopped.push(reason)
+        return { state: 'settled' }
+      },
+    },
+    definition: {
+      async start(init) {
+        const lifecycle = init.nativeActionLifecycle
+        if (!lifecycle) throw new Error('missing native lifecycle')
+        init.onShutdown((reason) => lifecycle.close(reason))
+        await lifecycle.open(init.signal)
+        init.ready()
+        return {}
+      },
+    },
+  })
+  expect(lifetime?.aborted).toBe(false)
+  await app.managed.retireDropped([{ id: COMPUTER_USE.row, disabled: true }])
+  expect(lifetime?.aborted).toBe(true)
+  expect(stopped).toEqual(['disable'])
+  await expect(app.handle.get()).rejects.toMatchObject({ code: AGNES_ERRORS.CAPABILITY_DENIED })
+  await app.managed.close()
+  expect(stopped).toEqual(['disable'])
+})
 
 it('package with the bundledApp host grant gets bundledApp with a platform-chosen stateDirectory', async () => {
   const app = await harness({})

@@ -110,6 +110,21 @@ export function ConversationMessages(props: ConversationMessagesProps) {
   const visible = props.visibleNodeIds ? new Set(props.visibleNodeIds) : undefined
   const nodes = conversationNodes(stable.nodes)
   if (visible) for (const id of [...nodes.keys()]) if (!visible.has(id)) nodes.delete(id)
+  // The approval region owns the decision controls. Its transcript link would repeat the
+  // computer action and could expose the generic prompt in text or a tooltip.
+  const computerCalls = new Set<string>()
+  for (const node of nodes.values())
+    if (node.kind === 'tool' && node.name === 'computer_use') computerCalls.add(node.toolUseId)
+  if (computerCalls.size)
+    for (const [id, node] of nodes)
+      if (
+        node.kind === 'approval' &&
+        !node.reconcile &&
+        node.toolName === 'computer_use' &&
+        node.toolUseId &&
+        computerCalls.has(node.toolUseId)
+      )
+        nodes.delete(id)
   // Receipt ownership follows projection order across turn members and unassigned nodes.
   const savesByRunId = new Map<string, RefinementSave[]>()
   let reviewSaves: RefinementSave[] | undefined

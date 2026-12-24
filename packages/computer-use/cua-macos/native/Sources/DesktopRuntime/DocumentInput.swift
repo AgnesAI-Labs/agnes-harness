@@ -1,0 +1,92 @@
+import AppKit
+
+extension Desktop {
+  @discardableResult
+  func confirmLocal(_ call: MethodCall, observation: Observation, element: ElementState,
+    deadline: ContinuousClock.Instant, message: String? = nil) throws -> Bool {
+    guard !authorizedDesktop && !ownedSample else { return false }
+    #if DEBUG || AGH_RELEASE
+      let before = access.activity
+      try access.checkInput(before)
+      let content = message ?? (call.params["text"] as? String) ??
+        call.params["value"].map { String(describing: $0) } ?? (call.params["action"] as? String)
+      switch LocalPairing.approve(call.method, observation: observation, element: element,
+        deadline: min(deadline, observation.expires), content: content) {
+      case .cancelled: throw CancellationError()
+      case .clicked:
+        try access.confirmLocalClick(before: before, after: access.activity)
+        return true
+      case .approved:
+        try access.checkInput(before)
+        return false
+      }
+    #else
+      throw Refusal.forbidden
+    #endif
+  }
+
+  func createDocument(_ call: MethodCall, observation obs: Observation, lease: String,
+    deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> Object {
+    let shortcut = call.kind == .pressKey
+    guard !needsCreatedEditor, !ownedSample || !shortcut,
+      let anchor = obs.elements.first(where: {
+        if shortcut { return $0.control.node == obs.context.focus || $0.control.node == obs.window.window.ax }
+        return $0.id == call.params["elementId"] as? String
+      }) else { throw Refusal.forbidden }
+    // A locally reviewed Notes window may truncate unrelated branches.
+    // Only an independently verified table and selected row can establish
+    // this narrower creation proof. Never extend it to shortcuts or a grant.
+    let rows: DocumentRows?
+    if obs.complete && !obs.restrictedWrite {
+      rows = nil
+    } else {
+      guard !authorizedDesktop, !ownedSample, !model, !shortcut, !obs.complete,
+        process.bundle == "com.apple.Notes", anchor.control.role == kAXButtonRole,
+        obs.elements.filter({ NewDocument.matches(role: $0.control.role, label: $0.label) }).count == 1,
+        let prior = DocumentRows.before(obs)
+      else { throw Refusal.forbidden }
+      rows = prior
+    }
+    func resolve() throws -> NewDocument {
+      try check()
+      try demand(.now < min(deadline, obs.expires))
+      try obs.window.check()
+      try obs.context.check(obs.window.window)
+      try obs.checkTreePath(anchor)
+      if let rows, !rows.current(in: obs.window.window) { throw Refusal.stale }
+      return try shortcut ? NewDocument.menuCommand(anchor, in: obs) : NewDocument(anchor, shortcut: false)
+    }
+    let command = try resolve()
+    try confirmLocal(call, observation: obs, element: anchor, deadline: deadline,
+      message: "新建空白文稿或备忘录。应用可能自动保存并同步。")
+    let activity = access.activity
+    try access.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
+      func verify() throws {
+        try check()
+        try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
+      }
+      let previous = windowStore
+      var dispatched = false
+      do {
+        let editor = try command.send(in: obs, activity: activity, beforeSend: {
+          try command.check(resolve())
+          try verify()
+          needsCreatedEditor = true
+          createdEditor = nil
+          access.windowActivity?.didDispatch(obs.target)
+          invalidateWindows()
+          dispatched = true
+        }, check: verify)
+        guard let editor else { throw Refusal.unconfirmed }
+        createdEditor = editor
+        // Token continuity is allowed only after confirmed creation. No prior
+        // window or observation is actionable until a fresh AX enumeration.
+        rememberDocumentWindows(previous)
+      } catch {
+        if dispatched { throw Refusal.unconfirmed }
+        throw error
+      }
+    }
+    return ["dispatched": true]
+  }
+}

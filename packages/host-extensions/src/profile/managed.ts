@@ -61,8 +61,8 @@ type Resource = ManagedPredecessor & {
     code?: string
     endpoints?: Record<string, { host: '127.0.0.1'; port: number }>
   }
-  /** Holds a release bundled-app grant: it is stopped as soon as its row is dropped (see `retireAbsent`). */
-  bundledApp?: true
+  /** A privileged resource that must stop before the replacement tree is built. */
+  retireOnDrop?: true
   /** Channel plugin also declared the 3 legacy session services (channel.session/bind/unbind). */
   legacyChannelServices?: true
   /** Host-recorded channel provider metadata populated only by `registerChannel`. */
@@ -152,6 +152,7 @@ export class ProfileManagedResources {
     legacyChannelServices?: boolean
     channelMeta?: Readonly<{ providerId: string; platformName: string }>
     bundledApp?: BundledAppProvision
+    nativeLifecycle?(): NonNullable<ProfileManagedInit['nativeActionLifecycle']>
     assert(): void
   }[] = []
   private closed = false
@@ -176,6 +177,7 @@ export class ProfileManagedResources {
     channelMeta?: Readonly<{ providerId: string; platformName: string }>
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
     bundledApp?: BundledAppProvision
+    nativeLifecycle?(): NonNullable<ProfileManagedInit['nativeActionLifecycle']>
     assert(): void
   }) {
     if (
@@ -391,6 +393,7 @@ export class ProfileManagedResources {
       ...(confirmation ? { shutdownConfirmation: confirmation } : {}),
       revision: input.revision,
       id: input.definition.id,
+      ...(input.bundledApp || input.nativeLifecycle ? { retireOnDrop: true as const } : {}),
       ...(input.legacyChannelServices ? { legacyChannelServices: true } : {}),
       ...(input.channelMeta ? { channelMeta: input.channelMeta } : {}),
       lifetime,
@@ -442,6 +445,8 @@ export class ProfileManagedResources {
       if (input.bundledApp) app = openBundledApp(input.bundledApp, appFence, input.integrity, r.incarnation)
       const owner = await managedProcessOwner(process.pid, this.processIdentity)
       lifetime.signal.throwIfAborted()
+      // Check the live grant after asynchronous setup and before claiming a process.
+      const nativeActionLifecycle = input.nativeLifecycle?.()
       input.store.transaction(() => {
         input.store.set(ownerKey, owner)
         input.store.set(`managed-incarnation:${r.id}`, r.incarnation)
@@ -456,7 +461,6 @@ export class ProfileManagedResources {
         current: input.store,
       }
       started = true
-      if (input.bundledApp) r.bundledApp = true
       const value = await input.definition.start({
         signal: lifetime.signal,
         listeners,
@@ -518,6 +522,7 @@ export class ProfileManagedResources {
           shutdown = handler
         },
         ...(app ? { bundledApp: app.grant } : {}),
+        ...(nativeActionLifecycle ? { nativeActionLifecycle } : {}),
         ready: () => {
           if (!shutdown) throw new Error('shutdown required')
           lifetime.signal.throwIfAborted()
@@ -711,15 +716,14 @@ export class ProfileManagedResources {
     return next.draining
   }
   /**
-   * Stops the bundled-app resources whose plugin row is not among `owners`, the rows of a runtime target
-   * about to be applied, without waiting for that target's generation to be built: a disabled, removed or
-   * untrusted bundled app stops its sessions as soon as the change reaches this process. A stopped
+   * Stops bundled apps and native actions whose row is absent from the incoming target. Disabling,
+   * removing or distrusting a package revokes its privilege before the next generation starts. A stopped
    * resource leaves the publication, so a later publication that still defines it starts it again.
    */
   async retireAbsent(owners: ReadonlySet<string>): Promise<void> {
     const profile = profiles.get(this.key)
     if (!profile || profile.manager !== this || this.closed) return
-    const retiring = profile.resources.filter((r) => r.bundledApp && !owners.has(r.owner))
+    const retiring = profile.resources.filter((r) => r.retireOnDrop && !owners.has(r.owner))
     if (!retiring.length) return
     profile.resources = profile.resources.filter((r) => !retiring.includes(r))
     profile.stamp = ''

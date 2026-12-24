@@ -5,6 +5,7 @@ import type { ApprovalAction } from '@agnes/web-conversation/approval'
 import {
   approvalIsDelegated,
   approvalIsPermission,
+  approvalIsReconciliation,
   approvalToolName,
   liveApprovalCard,
 } from '@agnes/web-conversation/approval-card'
@@ -28,6 +29,15 @@ import {
 } from '../view.js'
 import { type ApprovalNode, answeredApproval, approvalExpiry, pendingApproval } from './pending-approval.js'
 import { createSessionBookmarks } from './session-bookmarks.js'
+
+function requiresLocalReview(node: ApprovalNode) {
+  try {
+    if (node.subjectText && JSON.parse(node.subjectText)?.localPreview === true) return true
+  } catch {
+    // A clipped subject must not make the local decision actionable elsewhere.
+  }
+  return node.summary.startsWith('Mac · 外发消息 ·')
+}
 
 export function createTurnController(
   context: Pick<
@@ -243,12 +253,16 @@ export function createTurnController(
       context.approvalRuntime.render(undefined)
       return
     }
+    // Only an attached, writable session may offer its vacant approval region to Desktop.
+    const localSession =
+      context.connected && !context.stopping && !context.approvalBusy ? context.current.id : undefined
     const known =
       (context.projection ? webView(context.projection, undefined, context.t).approval : undefined) ??
       (cachedApproval?.session === context.live && cachedApproval?.ticket === parkedTicket()
         ? cachedApproval?.node
         : undefined)
     const durable = known?.state === 'pending' ? known : undefined
+    const localReview = !context.liveApproval && durable && requiresLocalReview(durable)
     const fullAccess =
       context.sessionRows.find((row) => row.sessionId === context.current?.id)?.permission === 'full-access'
     const live = context.liveApproval
@@ -256,11 +270,12 @@ export function createTurnController(
     if (
       (!live && known?.decision?.reason === 'full-access') ||
       (fullAccess &&
+        !localReview &&
         (live
           ? approvalIsPermission(live.request.toolCall)
           : !known?.reconcile && known?.purpose !== 'plan.exit' && known?.category === 'permission'))
     ) {
-      context.approvalRuntime.render(undefined)
+      context.approvalRuntime.render(undefined, localSession)
       return
     }
     // Answered, but the turn has not taken the answer up yet: say so, never that it failed to load.
@@ -322,24 +337,32 @@ export function createTurnController(
     // Keep bottom-pinned sessions pinned, or the latest steps leave the viewport and bottom following breaks.
     const stick = context.conversationRuntime.isTranscriptNearBottom()
     if (!key) {
-      context.approvalRuntime.render(undefined)
+      context.approvalRuntime.render(undefined, localSession)
       if (stick) context.renderer.pinToBottom()
       return
     }
 
-    const card = context.liveApproval
-      ? liveApprovalCard(context.liveApproval.request.toolCall, context.t)
-      : undefined
-    const liveTitle = card?.summary ?? context.liveApproval?.request.toolCall.title
-    const presentation = context.liveApproval ? undefined : decisionPresentation(durable?.presentation)
-    const reconcile = context.liveApproval ? undefined : durable?.reconcile
-    const summary =
-      typeof liveTitle === 'string'
-        ? liveTitle
-        : reconcile
-          ? context.t('app.reconcile.summary', { tool: reconcile.tool })
-          : (presentation?.title ??
-            (durable ? approvalSummary(durable, context.t) : context.t('app.approval.defaultSummary')))
+    const call = live?.request.toolCall
+    // A live question can arrive before its projection or while a previous approval is visible.
+    // Never borrow the other tool's name or classify by localized prompt text.
+    const reconcile = call
+      ? approvalIsReconciliation(call)
+        ? {
+            tool:
+              (durable?.toolUseId === call.toolCallId ? durable?.reconcile?.tool : undefined) ??
+              approvalToolName(call) ??
+              context.t('app.reconcile.action'),
+          }
+        : undefined
+      : durable?.reconcile
+    const card = call && !reconcile ? liveApprovalCard(call, context.t) : undefined
+    const presentation = live ? undefined : decisionPresentation(durable?.presentation)
+    const summary = reconcile
+      ? context.t('app.reconcile.summary', { tool: reconcile.tool })
+      : (card?.summary ??
+        (typeof call?.title === 'string' ? call.title : undefined) ??
+        presentation?.title ??
+        (durable ? approvalSummary(durable, context.t) : context.t('app.approval.defaultSummary')))
     const risks = {
       destructive: context.t('app.risk.destructive'),
       always: context.t('app.risk.always'),
@@ -402,6 +425,12 @@ export function createTurnController(
         ...(card?.sessionLabel === undefined ? {} : { allow_always: card.sessionLabel }),
       }
       for (const option of request.request.options) {
+        if (reconcile) {
+          if (option.kind !== 'allow_once' && option.kind !== 'reject_once') continue
+          const label = context.t(option.kind === 'allow_once' ? 'app.reconcile.ran' : 'app.reconcile.notRan')
+          decide(`live:${option.kind}`, label, async () => request.finish({ optionId: option.optionId }))
+          continue
+        }
         if (option.name === 'allow_always' && labels.allow_always === undefined) continue
         decide(`live:${option.name}`, labels[option.name] ?? option.name, async () =>
           request.finish({ optionId: option.optionId }),
@@ -416,10 +445,18 @@ export function createTurnController(
           response: { option: verdict, value },
         }))
       const offered = durableApprovalActions(durable, context.t)
-      for (const { label, verdict } of offered)
-        decide(`durable:${verdict}`, label, send(verdict, presentation?.responseValue ?? null))
+      for (const { label, verdict } of offered) {
+        const caption =
+          localReview && verdict === 'allowed-once'
+            ? document.documentElement.lang.startsWith('zh')
+              ? '仅提交一次'
+              : 'Submit once'
+            : label
+        decide(`durable:${verdict}`, caption, send(verdict, presentation?.responseValue ?? null))
+      }
       // A reason replaces the response value, so it is offered only where that value is unused.
       if (
+        !localReview &&
         !durable.reconcile &&
         presentation?.responseValue == null &&
         offered.some(({ verdict }) => verdict === 'rejected')
@@ -454,7 +491,7 @@ export function createTurnController(
         }
       : undefined
     // A reconciliation's subject is bookkeeping (ids, turn, step), not something to review.
-    const preview = reconcile ? undefined : (card?.preview ?? durable?.subjectText)
+    const preview = reconcile || localReview ? undefined : (card?.preview ?? durable?.subjectText)
     const planApproval = context.liveApproval
       ? approvalToolName(context.liveApproval.request.toolCall) === 'exit_plan_mode'
       : context.projection?.nodes.some(
@@ -463,10 +500,23 @@ export function createTurnController(
         )
     context.approvalRuntime.render({
       key,
+      ...(localReview && durable?.decisionRef
+        ? {
+            localReview: {
+              revision: durable.decisionRef.revision,
+              session: context.current.id,
+              summary: durable.summary,
+            },
+          }
+        : {}),
       ...(planApproval ? { kind: 'plan' as const } : {}),
       ...(reconcile ? { kind: 'reconcile' as const } : {}),
       title: context.t(reconcile ? 'app.reconcile.title' : 'app.approval.title'),
-      summary,
+      summary: localReview
+        ? document.documentElement.lang.startsWith('zh')
+          ? '外发消息 · 仅提交这一次'
+          : 'Send message · This time only'
+        : summary,
       ...(presentation ? { presentation } : {}),
       ...(rewritten === undefined ? {} : { rewritten }),
       impact: [
@@ -492,6 +542,7 @@ export function createTurnController(
       ...(stores === undefined ? {} : { stores }),
       ...(rejectWithReason ? { rejectWithReason } : {}),
       disabled:
+        (localReview && durable?.decisionRef?.sessionId !== context.current.id) ||
         context.approvalBusy ||
         context.stopping ||
         !context.connected ||

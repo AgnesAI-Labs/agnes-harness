@@ -62,8 +62,8 @@ export const SETTINGS_MOVED: Readonly<Record<string, SettingsMoveTarget>> = {
   skills: { kind: 'page', page: 'plugins', tab: 'skills' },
   feedback: { kind: 'page', page: 'plugins', tab: 'review' },
   mcp: { kind: 'page', page: 'plugins', tab: 'mcp' },
-  // Web search, computer use and child agents are built-ins on the plugins page.
-  'computer-use': { kind: 'page', page: 'plugins', tab: 'plugins.computer-use' },
+  // Retired driver links only return to the list. They cannot activate the native plugin.
+  'computer-use': { kind: 'page', page: 'plugins' },
   search: { kind: 'page', page: 'plugins', tab: 'plugins.search' },
   engines: { kind: 'page', page: 'plugins', tab: 'plugins.subagents' },
   subagents: { kind: 'page', page: 'plugins', tab: 'plugins.subagents' },

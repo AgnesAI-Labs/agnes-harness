@@ -30,7 +30,12 @@ const fixture = () => {
 }
 
 it('keeps the optional catalogue limited to shipped payloads without reserving ordinary workspace sources', () => {
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual([
+    'computer-use',
+    'jev-loop',
+    'judgment',
+    'knowledge',
+  ])
   expect(DEFAULT_ENABLED_BUNDLED_PACKAGES).toContainEqual(
     expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: true }),
   )
@@ -96,7 +101,7 @@ function offlineManager() {
     policySnapshot: {
       // Every category an optional bundled package declares, so each one previews without a blocker.
       capabilityCeiling: [
-        ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams'],
+        ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams', 'wake'],
         ...['autoTitle', 'events', 'filesystem.read', 'network.publicRead', 'projections', 'sessionWork'],
       ],
       workspacePackages: 'require-project-trust',

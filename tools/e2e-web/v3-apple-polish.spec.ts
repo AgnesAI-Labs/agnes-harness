@@ -266,11 +266,10 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     if (!toolbar || !browser) throw new Error('Expected plugin toolbar and browser rects')
     expect(Math.abs(toolbar.left - browser.left)).toBeLessThanOrEqual(1)
     expect(Math.abs(toolbar.right - browser.right)).toBeLessThanOrEqual(1)
-    expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'computer-use', 'subagents'])
-    const [capSearch, capComputerUse, capSubagents] = capabilityRows
-    if (!capSearch || !capComputerUse || !capSubagents) throw new Error('Expected 3 capability rows')
-    expect(capSearch.top).toBeLessThan(capComputerUse.top)
-    expect(capComputerUse.top).toBeLessThan(capSubagents.top)
+    expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'subagents'])
+    const [capSearch, capSubagents] = capabilityRows
+    if (!capSearch || !capSubagents) throw new Error('Expected 2 capability rows')
+    expect(capSearch.top).toBeLessThan(capSubagents.top)
     if (firstInstalledPlugin) {
       expect(capSubagents.top).toBeLessThan(firstInstalledPlugin.top)
       for (const row of capabilityRows) {

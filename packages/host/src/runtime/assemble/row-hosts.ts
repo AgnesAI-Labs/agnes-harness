@@ -10,6 +10,7 @@ import { BundledAppChannelHub } from '@agnes/host-extensions/profile/bundled-app
 import { ownedStore } from '@agnes/host-extensions/profile/owned-store'
 import { RuntimePluginCatalogue } from '@agnes/host-providers/runtime-plugin-catalogue'
 import { parseAgnesPluginEntries, readPluginCapabilities } from '@agnes/package-manager'
+import { nativeDispatchCurrent } from '../sessions/native-action-dispatch.js'
 import { createSessionWorkAuthority } from '../sessions/session-work-authority.js'
 import { channelState } from './channel-state.js'
 import type { AssemblyContext } from './context.js'
@@ -36,23 +37,9 @@ export function createRowHosts(
   channels.rememberSources(bootCatalogue)
   const pluginCatalogue = new RuntimePluginCatalogue(bootCatalogue)
   let sideModels: () => readonly SideModelEntry[] = () => []
-  const modelListeners = new Set<() => void>()
-  const subscribeSideModels = (listener: () => void) => {
-    modelListeners.add(listener)
-    return () => {
-      modelListeners.delete(listener)
-    }
-  }
-  let pendingModels = false
-  const notifySideModels = () => {
-    if (pendingModels) return
-    pendingModels = true
-    queueMicrotask(() => {
-      pendingModels = false
-      for (const listener of modelListeners) listener()
-    })
-  }
+  const { subscribeSideModels, notifySideModels } = modelSubscriptions()
   const hostGrants = optionalRowGrants(ctx, pluginCatalogue)
+  const nativeAction = nativeRow(ctx, hostGrants, pluginCatalogue)
   const extensionInfo = {
     agnesVersion: deps.agnesVersion ?? '0.0.0',
     apiVersion: API_VERSION,
@@ -66,6 +53,7 @@ export function createRowHosts(
   const requestSkillInstall = deps.skillInstall
   const rowExtensions = createRowExtensionHost({
     hostGrants,
+    nativeReview: (origin) => nativeAction(origin)?.review,
     sessionWorkAuthority: (origin, integrity) =>
       createSessionWorkAuthority({
         activations: proc.profileActivations,
@@ -169,6 +157,7 @@ export function createRowHosts(
     managed: proc.profileManaged,
     streams: proc.profileStreams,
     hostGrants,
+    nativeLifecycle: (origin) => nativeAction(origin)?.lifecycle,
     ...bundledAppBackend(ctx, scope),
     namespace: (owner, name) =>
       proc.adapters.storage.metadata.namespace(owner, `profile:${ctx.profile.name}:${name}`),
@@ -290,3 +279,41 @@ function channelAuthBackend(proc: ProcessServices) {
 }
 
 export type RowHosts = ReturnType<typeof createRowHosts>
+
+function modelSubscriptions() {
+  const modelListeners = new Set<() => void>()
+  const subscribeSideModels = (listener: () => void) => {
+    modelListeners.add(listener)
+    return () => {
+      modelListeners.delete(listener)
+    }
+  }
+  let pendingModels = false
+  const notifySideModels = () => {
+    if (pendingModels) return
+    pendingModels = true
+    queueMicrotask(() => {
+      pendingModels = false
+      for (const listener of modelListeners) listener()
+    })
+  }
+  return { subscribeSideModels, notifySideModels }
+}
+
+function nativeRow(
+  ctx: AssemblyContext,
+  grants: ReturnType<typeof optionalRowGrants>,
+  catalogue: RuntimePluginCatalogue,
+) {
+  return (origin: import('@agnes/plugin-runtime/host').RowOrigin) => {
+    if (!ctx.deps.nativeAction || !origin.mountIdentity || !origin.rowRevision) return
+    const integrity = catalogue.get(origin.packageId, origin.snapshotId)?.snapshot.integrity
+    const current = () =>
+      nativeDispatchCurrent() &&
+      !ctx.profile.computerUse.enabled &&
+      !ctx.profile.explicitComputerUsePolicy &&
+      catalogue.get(origin.packageId, origin.snapshotId)?.snapshot.integrity === integrity &&
+      grants(origin).nativeAction === true
+    if (integrity && current()) return ctx.deps.nativeAction(origin, { integrity, current })
+  }
+}

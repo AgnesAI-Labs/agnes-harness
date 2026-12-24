@@ -155,7 +155,7 @@ it('operates the React settings pane and account dialog without losing native fo
     { kind: 'page', page: 'plugins', tab: 'plugins.search' },
     { kind: 'page', page: 'plugins', tab: 'skills' },
     { kind: 'page', page: 'plugins', tab: 'review' },
-    { kind: 'page', page: 'plugins', tab: 'plugins.computer-use' },
+    { kind: 'page', page: 'plugins' },
     { kind: 'page', page: 'plugins' },
     { kind: 'page', page: 'automation', tab: 'schedules' },
   ])

@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import type { ToolDef } from '@agnes/extension-api'
 import { expect, it } from 'vitest'
+import { createSdkRenderer } from '../src/extensions/code-mode/sdk/memo.js'
+import { renderTypeScript } from '../src/extensions/code-mode/sdk/render-typescript.js'
 import { annotate, PY_RESERVED, pythonBinding, renderPython } from '../src/index.js'
 import { snapshot, tool } from './fixtures/sdk.js'
 
@@ -122,4 +124,16 @@ it('keeps Python 3.12 reserved names immutable and output deterministic', () => 
   const a = snapshot([tool('z'), tool('a')]),
     b = snapshot([tool('a'), tool('z')])
   expect(renderPython(a)).toBe(renderPython(b))
+})
+
+it('excludes Host actions even when a previous SDK exposed the same workspace name', () => {
+  const before = snapshot([tool('plain')])
+  const original = before.byName.get('plain')
+  if (!original) throw Error('missing fixture')
+  const native = { ...original, executionDomain: 'host-native-action' as const }
+  const after = { ...before, defs: [native], byName: new Map([[native.name, native]]) }
+  const sdk = createSdkRenderer({})
+  expect(sdk.render(before)).toContain('plain')
+  expect(sdk.render(after)).not.toContain('plain')
+  expect(renderTypeScript(after.defs)).not.toContain('plain')
 })

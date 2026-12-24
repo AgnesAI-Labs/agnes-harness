@@ -111,7 +111,8 @@ type Turn = NonNullable<SessionImpl['turn']>
 /** The tool a call names, refused when the turn does not have it or the primary model may not use it. */
 export function callableTool(s: SessionImpl, t: Turn, name: string) {
   const def = t.snapshot.byName.get(name)
-  if (!def) throw Object.assign(new Error(`unknown tool ${name}`), { code: 'TOOL_NOT_FOUND' })
+  if (!def || def.executionDomain === 'host-native-action')
+    throw Object.assign(new Error(`unknown tool ${name}`), { code: 'TOOL_NOT_FOUND' })
   // The turn's snapshot predates a filter set mid-turn; the live filter is what binds the next call.
   if (toolFilterRule(s.toolFilter, name))
     throw Object.assign(new Error(`tool ${name} is turned off for this session`), { code: 'TOOL_NOT_FOUND' })

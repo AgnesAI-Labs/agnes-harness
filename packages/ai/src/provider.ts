@@ -9,6 +9,7 @@ import type {
   RouteTable,
 } from '@agnes/protocol'
 import type { WireAdapter } from './adapter.js'
+import { describeFrameTransport, transferFrames } from './adapters/pi/computer-frames.js'
 import type { ContractStore } from './contract-store.js'
 import { resolveCredentials } from './credentials.js'
 import { createState, finish, step } from './decode/machine.js'
@@ -145,6 +146,19 @@ export async function* runInference(
     }
     return
   }
+  let transient: boolean
+  try {
+    transient = transferFrames(req, wireReq, hit.decl)
+  } catch {
+    yield {
+      type: 'error',
+      reason: 'error',
+      code: 'AUTH',
+      message: 'Computer frame request failed',
+      retryable: false,
+    }
+    return
+  }
   timing.prepared()
   let trace: ModelRequestTraceHandle | undefined
   try {
@@ -156,7 +170,7 @@ export async function* runInference(
       /* Non-HTTP adapters have no endpoint identifier. */
     }
     const traceStore = deps.trace
-    if (traceStore)
+    if (traceStore && !transient)
       trace = await observeBounded(
         opts.signal,
         () =>
@@ -252,8 +266,8 @@ export async function* runInference(
     signal: opts.signal,
     toolNames: opts.toolNames,
     ...(opts.inputTokens === undefined ? {} : { inputTokens: opts.inputTokens }),
-    ...(opts.retry === false ? { retry: false as const } : {}),
-    ...(opts.reportRetry ? { reportRetry: opts.reportRetry } : {}),
+    ...(transient || opts.retry === false ? { retry: false as const } : {}),
+    ...(!transient && opts.reportRetry ? { reportRetry: opts.reportRetry } : {}),
     sessionKey: req.sessionKey,
     timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT,
   }
@@ -280,7 +294,11 @@ export async function* runInference(
   let terminal = false
   let outcome: Extract<InferenceEvent, { type: 'done' | 'error' }> | undefined
   try {
-    for await (const ev of hit.adapter.stream(resolved.route, wireReq, streamOpts)) {
+    for await (const raw of hit.adapter.stream(resolved.route, wireReq, streamOpts)) {
+      const ev =
+        transient && raw.type === 'error'
+          ? { ...raw, message: 'Computer frame request failed', retryable: false }
+          : raw
       if (!sentEmitted && ev.type === 'error' && 'dispatched' in ev && ev.dispatched === false) {
         const { dispatched: _, ...refusal } = ev
         outcome = refusal
@@ -428,7 +446,7 @@ export async function* runInference(
         reason: 'error',
         code: 'TRANSPORT',
         message: 'stream ended without a terminal event',
-        retryable: true,
+        retryable: !transient,
       }
     }
   } catch (e) {
@@ -447,8 +465,8 @@ export async function* runInference(
         type: 'error',
         reason: opts.signal.aborted ? 'aborted' : 'error',
         code: opts.signal.aborted ? 'ABORTED' : 'TRANSPORT',
-        message: e instanceof Error ? e.name : 'adapter failed',
-        retryable: !opts.signal.aborted,
+        message: transient ? 'Computer frame request failed' : e instanceof Error ? e.name : 'adapter failed',
+        retryable: !transient && !opts.signal.aborted,
       }
     }
   } finally {
@@ -583,14 +601,18 @@ export function createProvider(opts: {
       } catch {
         /* A base URL that does not parse has no host to report. */
       }
-      return {
-        adapter,
-        api: hit.decl.api,
-        endpointHost,
-        routeDigest: sha256Hex(
-          canonicalJson({ baseUrl: hit.decl.baseUrl, api: hit.decl.api, adapter, model }),
-        ),
-      }
+      return describeFrameTransport(
+        {
+          adapter,
+          api: hit.decl.api,
+          endpointHost,
+          routeDigest: sha256Hex(
+            canonicalJson({ baseUrl: hit.decl.baseUrl, api: hit.decl.api, adapter, model }),
+          ),
+        },
+        hit.decl,
+        model,
+      )
     },
   }
   if (anyCounts) {

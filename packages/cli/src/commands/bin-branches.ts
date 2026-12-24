@@ -1,12 +1,6 @@
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import {
-  acquireDaemonOfflineMaintenance,
-  daemonStatus,
-  resolveDaemonScope,
-  runDaemonControl,
-  stopDaemon,
-} from '@agnes/daemon'
+import { daemonStatus, runDaemonControl, stopDaemon } from '@agnes/daemon'
 import type { MainIO } from '../bin.js'
 import { ensureLocalBackend, resolveLocalControlScope } from '../boot/backend.js'
 import { bootDefault } from '../boot/default.js'
@@ -319,115 +313,10 @@ export async function runConfigBranch(p: CommandArgs, ctx: BranchContext): Promi
 export async function runDoctorBranch(p: CommandArgs, ctx: BranchContext): Promise<number> {
   const { io, deps } = ctx
   if (p.connect !== undefined) throw new UsageError('doctor only runs in one-shot form')
-  if ((p.include !== undefined || p.skip !== undefined) && p.positional[0] !== 'computer-use')
-    throw new UsageError('--include and --skip are only supported by doctor computer-use')
-  if (p.positional[0] === 'computer-use') {
-    const { doctorComputerUseCommand, validateDoctorComputerUseArgs } = await import('./computer-use.js')
-    validateDoctorComputerUseArgs(p)
-    const booted = await bootDefault(p, deps, { useEmbedded: ctx.useEmbedded })
-    try {
-      const result = await doctorComputerUseCommand(p, booted.client)
-      io.stdout.write(`${result.text}\n`)
-      return result.exitCode
-    } finally {
-      await booted.close().catch(() => undefined)
-    }
-  }
   const { doctorCommand } = await import('./doctor.js')
   const result = await doctorCommand(p, deps)
   ;(result.exitCode === ExitCode.USAGE ? io.stderr : io.stdout).write(`${result.text}\n`)
   return result.exitCode
-}
-
-export async function runComputerUseBranch(p: CommandArgs, ctx: BranchContext): Promise<number> {
-  const { io, deps, home } = ctx
-  const {
-    computerUsePermissionsGrantCommand,
-    computerUsePermissionsStatusCommand,
-    computerUseOperationCommand,
-    computerUseStatusCommand,
-    isComputerUsePermissionsStatus,
-    validateComputerUsePermissionsStatusArgs,
-    validateComputerUsePermissionsGrantArgs,
-    validateComputerUseOperationArgs,
-    validateComputerUseRescueArgs,
-    validateComputerUseStatusArgs,
-    computerUseRescueCommand,
-  } = await import('./computer-use.js')
-  if (p.positional[0] === 'rescue') {
-    const rescueAction = validateComputerUseRescueArgs(p)
-    const scope = await resolveDaemonScope({
-      env: io.env,
-      cwd: p.cwd ?? io.cwd,
-      home,
-      ...(p.profile ? { profile: p.profile } : {}),
-      ...(p.dataDir ? { dataDir: p.dataDir } : {}),
-      agnesVersion: io.agnesVersion,
-      allowPackageRecovery: true,
-    })
-    const executeRescue = async () => {
-      const daemon = await daemonStatus(scope.home)
-      const { runComputerUseRescue } = await import('@agnes/host')
-      return computerUseRescueCommand(p, {
-        dataDir: scope.dataDir,
-        daemonRunning: daemon.running,
-        ...(deps.signal ? { signal: deps.signal } : {}),
-        run: runComputerUseRescue,
-      })
-    }
-    if (rescueAction === 'status') {
-      const result = await executeRescue()
-      io.stdout.write(`${result.text}\n`)
-      return result.exitCode
-    }
-    // Exclude both ordinary launchers and a directly started daemon across the liveness check
-    // and activation mutation. The startup lock alone does not exclude direct agnesd startup.
-    const maintenance = acquireDaemonOfflineMaintenance(scope)
-    try {
-      const result = await executeRescue()
-      io.stdout.write(`${result.text}\n`)
-      return result.exitCode
-    } finally {
-      maintenance.release()
-    }
-  }
-  // Grammar validation precedes daemon discovery/start so malformed lifecycle verbs cannot have
-  // side effects merely because their spelling resembles an installation command.
-  if (['install', 'restart', 'operation', 'cancel'].includes(p.positional[0] ?? '')) {
-    validateComputerUseOperationArgs(p)
-    const booted = await bootDefault(p, deps, { useEmbedded: ctx.useEmbedded })
-    try {
-      const result = await computerUseOperationCommand(p, booted.client)
-      io.stdout.write(`${result.text}\n`)
-      return result.exitCode
-    } finally {
-      await booted.close().catch(() => undefined)
-    }
-  }
-  if (isComputerUsePermissionsStatus(p)) {
-    const grant = p.positional[1] === 'grant'
-    if (grant) validateComputerUsePermissionsGrantArgs(p)
-    else validateComputerUsePermissionsStatusArgs(p)
-    const booted = await bootDefault(p, deps, { useEmbedded: ctx.useEmbedded })
-    try {
-      const result = grant
-        ? await computerUsePermissionsGrantCommand(p, booted.client)
-        : await computerUsePermissionsStatusCommand(p, booted.client)
-      io.stdout.write(`${result.text}\n`)
-      return result.exitCode
-    } finally {
-      await booted.close()
-    }
-  }
-  validateComputerUseStatusArgs(p)
-  const booted = await bootDefault(p, deps, { useEmbedded: ctx.useEmbedded })
-  try {
-    const result = await computerUseStatusCommand(p, booted.client)
-    io.stdout.write(`${result.text}\n`)
-    return result.exitCode
-  } finally {
-    await booted.close().catch(() => undefined)
-  }
 }
 
 export async function runPluginsPackBranch(p: CommandArgs, ctx: BranchContext): Promise<number> {

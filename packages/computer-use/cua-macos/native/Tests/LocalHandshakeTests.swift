@@ -1,0 +1,70 @@
+#if DEBUG || AGH_RELEASE
+  import XCTest
+  @testable import CUAFeatures
+
+  final class LocalHandshakeTests: XCTestCase {
+    private func pair(_ run: (Int32, Int32) throws -> Void) throws {
+      var sockets: [Int32] = [-1, -1]
+      try demand(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+      defer { close(sockets[0]); close(sockets[1]) }
+      try run(sockets[0], sockets[1])
+    }
+
+    func testRejectOtherUserRootAndChangedEffectiveUID() throws {
+      try LocalHandshake.checkUser(501, current: 501, effective: 501)
+      XCTAssertThrowsError(try LocalHandshake.checkUser(502, current: 501, effective: 501))
+      XCTAssertThrowsError(try LocalHandshake.checkUser(501, current: 501, effective: 502))
+      XCTAssertThrowsError(try LocalHandshake.checkUser(0, current: 0, effective: 0))
+    }
+
+    func testTimedOutAndDisconnectedPeersNeverQueryPermissions() throws {
+      try pair { client, worker in
+        let check = try LocalHandshake(worker, runtime: "build", command: "status", timeout: .milliseconds(30))
+        XCTAssertThrowsError(try check.respond { XCTFail("unexpected access"); return [:] }) {
+          XCTAssertEqual($0 as? LocalHandshake.Failure, .timeout)
+        }
+        shutdown(client, SHUT_RDWR)
+        let retry = try LocalHandshake(worker, runtime: "build", command: "status")
+        XCTAssertThrowsError(try retry.respond { XCTFail("unexpected access"); return [:] })
+      }
+    }
+
+    func testRejectOldReadyWrongProtocolBuildAndMode() throws {
+      let id = UUID()
+      for (version, runtime, connection, command) in [
+        (1, "current", UUID(), "status"), (2, "current", id, "status"),
+        (1, "previous", id, "status"), (1, "current", id, "work"),
+      ] {
+        try pair { client, worker in
+          let message = LocalHandshake.Message(kind: "ready", version: version,
+            runtime: runtime, connection: connection, command: command)
+          let body = try JSONEncoder().encode(message)
+          let frame = withUnsafeBytes(of: UInt16(body.count).bigEndian) { Data($0) } + body
+          try FileHandle(fileDescriptor: worker).write(contentsOf: frame)
+          let check = try LocalHandshake(client, runtime: "current", command: "status")
+          XCTAssertThrowsError(try check.expect("ready", id)) { error in
+            if version != 1 || runtime != "current" {
+              XCTAssertEqual(error as? LocalHandshake.Failure, .version)
+            }
+          }
+        }
+      }
+    }
+
+    func testRejectStaleQueryAfterSuccessfulHelloBeforeReadingPermissions() throws {
+      try pair { client, worker in
+        let file = FileHandle(fileDescriptor: client)
+        for kind in ["hello", "query"] {
+          let frame = LocalHandshake.Message(kind: kind, version: 1, runtime: "current",
+            connection: UUID(), command: "status")
+          let body = try JSONEncoder().encode(frame)
+          try file.write(contentsOf: withUnsafeBytes(of: UInt16(body.count).bigEndian) { Data($0) } + body)
+        }
+        let app = try LocalHandshake(worker, runtime: "current", command: "status")
+        XCTAssertThrowsError(try app.respond { XCTFail("stale request read permissions"); return [:] })
+        let host = try LocalHandshake(client, runtime: "current", command: "status")
+        _ = try host.expect("ready", nil)
+      }
+    }
+  }
+#endif

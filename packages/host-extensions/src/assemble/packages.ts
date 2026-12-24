@@ -30,7 +30,6 @@ import type { Lockfile } from '@agnes/host-common/packages/lockfile'
 import { packageDir } from '@agnes/host-common/packages/sources'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
-import type { ComputerUseBackendProvider } from '@agnes/host-computer-use/computer-use/windows-driver-backend'
 import {
   type AgnesPluginManifestEntry,
   loadPackagePlugins,

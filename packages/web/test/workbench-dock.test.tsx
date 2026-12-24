@@ -631,6 +631,22 @@ it('shows an approval dock without application tabs and focuses the sole convers
     )
     expect(document.activeElement).toBe(document.querySelector('[data-approval-action]'))
     expect(confirm).not.toHaveBeenCalled()
+    const region = document.createElement('section')
+    region.id = 'approval'
+    const slot = document.createElement('div')
+    slot.dataset.computerApproval = 'parent'
+    region.append(slot)
+    document.body.append(region)
+    const focus = vi.fn()
+    slot.addEventListener('agh-approval-focus', focus)
+    flushSync(() => workbenchApproval.set({ kind: 'computer-access' }))
+    expect(panel.textContent).toContain('Computer Use')
+    expect(panel.querySelector('[data-approval-action]')).toBeNull()
+    const goTo = [...panel.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Go to confirmation',
+    )
+    goTo?.click()
+    expect(focus).toHaveBeenCalled()
     flushSync(() => workbenchApproval.set(undefined))
     expect(document.getElementById('workbench-tab-approvals')).toBeNull()
   } finally {

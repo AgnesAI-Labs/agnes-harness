@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { toolPolicyPlugin } from '@agnes/base'
 import { applyPlanCommand } from '@agnes/base/plan-mode'
 import { Context } from '@agnes/cordis'
+import { isBuiltInDefault, withCommandFloor } from '@agnes/core/command-table'
 import { type ServiceDef, toolPolicyKind } from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 import { installToolProviders } from '@agnes/host-providers/assemble/tool-providers'
@@ -98,6 +99,7 @@ it('assembles the bundled default policy row before opening a real Host session'
     })
     const session = await host.createSession({ key: 'tool-policy', cwd: dataDir })
     expect(session.toolPolicy().id).toBe('default')
+    expect(isBuiltInDefault(session.toolPolicy())).toBe(true)
     expect(host.extensions().find((entry) => entry.id === 'agnes/plan-mode')).toMatchObject({ loaded: true })
     expect(host.providers.catalog().filter((entry) => entry.kind === 'workspace-state')).toHaveLength(1)
     const planInput = {
@@ -295,6 +297,11 @@ it('registers the Base default and custom policies through plugin fibers and fai
     )
     .toBe('allow')
   const selected = root.providers.resolve(toolPolicyKind, 'custom-read-only')
+  expect(isBuiltInDefault(withCommandFloor(selected, []))).toBe(false)
+  // An unverified registration gets no default-policy authority from its name.
+  expect(isBuiltInDefault(withCommandFloor(root.providers.resolve(toolPolicyKind, 'default'), []))).toBe(
+    false,
+  )
   expect(
     await selected.settings!(
       { policy: 'custom-read-only', profile: 'custom', dataDir: '/synthetic', approvalMode: 'manual' },

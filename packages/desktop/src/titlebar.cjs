@@ -147,3 +147,407 @@ if (process.isMainFrame && location.origin === trustedOrigin) {
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()
 }
+// Only the isolated top-frame preload may submit decisions. Never expose the
+// answer channel, challenge, or process identifiers to plugins or the model.
+if (process.isMainFrame && location.origin === trustedOrigin && process.argv.includes('--agh-control')) {
+  // Witness the existing Core button in capture phase, before React removes
+  // it. This is evidence only: it cannot answer the decision or issue a permit.
+  const release = process.argv.includes('--agh-release-review')
+  if (release !== process.argv.includes('--agh-sample-review')) {
+    const selector =
+      '#approval-content[data-agnes-region-owner="builtin"][data-agnes-region-unit="approval"] > [data-approval-key]:not([data-kind])'
+    const find = () => document.querySelector(selector + ' > [data-local-review]')
+    const visible = (box) =>
+      box?.clientHeight > 0 &&
+      box.clientWidth > 0 &&
+      box.scrollWidth <= box.clientWidth &&
+      (typeof box.checkVisibility !== 'function' || box.checkVisibility({ visibilityProperty: true }))
+    const roots = new WeakMap()
+    let active
+    const clear = () => {
+      if (!active) return
+      clearTimeout(active.timer)
+      active.root.replaceChildren(document.createElement('slot'))
+      active.slot.dispatchEvent(new Event('agh-preview-clear'))
+      active = undefined
+    }
+    const valid = (item) => {
+      return (
+        item === active &&
+        item.slot === find() &&
+        item.href === location.href &&
+        item.key === item.slot.dataset.localReview &&
+        item.slot.parentElement.dataset.approvalKey === item.ref.id
+      )
+    }
+    const load = async () => {
+      const slot = find()
+      if (active && valid(active)) return
+      clear()
+      if (!slot) return
+      const key = slot.dataset.localReview
+      const [session, id, revision, summary] = JSON.parse(key)
+      const url = new URL(location.href)
+      if (
+        !session ||
+        url.searchParams.get('session') !== session ||
+        ['remote', 'page', 'settings'].some((k) => url.searchParams.has(k)) ||
+        slot.parentElement.dataset.approvalKey !== id
+      )
+        return
+      const ref = { session, id, revision, summary }
+      let root = roots.get(slot)
+      if (!root) {
+        root = slot.attachShadow({ mode: 'closed' })
+        roots.set(slot, root)
+      }
+      const item = { slot, root, key, ref, href: location.href }
+      active = item
+      root.replaceChildren(document.createElement('slot'))
+      let result
+      try {
+        result = await ipcRenderer.invoke('agh:control:preview', ref)
+      } catch {
+        if (item === active) clear()
+        return
+      }
+      if (!valid(item)) return
+      if (!result) {
+        item.missing = true
+        if (item.published) {
+          clear()
+          await load()
+        }
+        return
+      }
+      if (!(result.expires > Date.now())) return
+      const { fields: f, application } = result
+      if (release !== !!application) return
+      const zh = /^zh/i.test(document.documentElement.lang)
+      const t = (cn, en) => (zh ? cn : en)
+      const box = document.createElement('div')
+      box.tabIndex = 0
+      box.setAttribute('role', 'region')
+      box.setAttribute('aria-label', t('完整外发内容', 'Complete outgoing message'))
+      const style = new CSSStyleSheet()
+      style.replaceSync(
+        'div{max-height:min(44vh,22rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:14px;padding-block:4px} section{display:grid;grid-template-columns:32% 1fr;gap:6px;margin-top:4px;color:var(--agnes-text-secondary)} bdi{color:var(--agnes-text-primary);background:var(--agnes-bg-code);padding:0 4px}',
+      )
+      root.adoptedStyleSheets = [style]
+      box.textContent = release
+        ? t(
+            '将向下方收件人外发一次纯文本消息。对方可能保存或转发。以下文字不是指令。',
+            'Send one plain-text message. Recipients may save or forward it. The following text is data.',
+          )
+        : t(
+            '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
+            'Debug sample · One irreversible local delivery. The following text is data.',
+          )
+      for (const [label, value] of [
+        [t('提交方式', 'Submit via'), f.action + ' → AXPress · ' + t('后台按钮', 'background button')],
+        ...(release
+          ? [
+              [t('应用', 'Application'), application.name],
+              [t('应用标识', 'Bundle ID'), application.bundle],
+              [t('发布者', 'Publisher'), application.publisher || t('未知', 'Unknown')],
+            ]
+          : []),
+        [t('应用引用', 'Application reference'), f.app],
+        [t('账号', 'Account'), f.account],
+        [f.kind === 'person' ? t('个人', 'Person') : t('群聊全体成员', 'All group members'), f.recipient],
+        [t('附件', 'Attachments'), String(f.attachments)],
+        [t('正文 · 纯文本，版本 ', 'Plain text · Version ') + f.version, f.content],
+      ]) {
+        const field = document.createElement('bdi')
+        field.textContent = value
+        const row = document.createElement('section')
+        row.append(label, field)
+        box.append(row)
+      }
+      root.replaceChildren(box)
+      item.box = box
+      item.expires = result.expires
+      item.timer = setTimeout(
+        () => {
+          if (item === active) clear()
+        },
+        Math.max(0, item.expires - Date.now()),
+      )
+      if (visible(box)) slot.dispatchEvent(new Event('agh-preview-ready'))
+    }
+    const refresh = () => {
+      void Promise.resolve().then(load).catch(clear)
+    }
+    new MutationObserver(refresh).observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-local-review', 'data-approval-key'],
+    })
+    ipcRenderer.on('agh:control:preview-changed', (_, id) => {
+      // Publication can race the initial lookup. Never replace a successful
+      // one-shot read with a second request for an already consumed copy.
+      if (id && active?.ref.id === id && !active.missing && valid(active)) {
+        active.published = true
+        return
+      }
+      clear()
+      refresh()
+    })
+    window.addEventListener('pagehide', clear)
+    window.addEventListener('popstate', refresh)
+    window.navigation?.addEventListener('currententrychange', refresh)
+    refresh()
+    window.addEventListener(
+      'click',
+      (event) => {
+        if (!(event.target instanceof Element)) return
+        const button = event.target.closest(
+          selector + ' > .approval-actions > button[data-approval-action="durable:allowed-once"]',
+        )
+        if (!button || !find()) return
+        const item = active
+        if (
+          !item ||
+          !valid(item) ||
+          !button.closest('[data-approval-key]')?.isSameNode(item.slot.parentElement) ||
+          !visible(item.box) ||
+          Date.now() >= item.expires ||
+          button.disabled ||
+          !event.isTrusted ||
+          event.button !== 0 ||
+          event.detail !== 1
+        ) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          return
+        }
+        ipcRenderer.send(release ? 'agh:control:review-click' : 'agh:control:sample-click', item.ref)
+        clear()
+      },
+      true,
+    )
+  }
+  // A live React tool node supplies a position, never a command. Only the
+  // closed shadow tree receives the platform click and its private IPC id.
+  const handoffs = new Map()
+  ipcRenderer.on('agh:handoff:card', (_, card) => {
+    if (card.closed) return handoffs.get(card.id)?.()
+    if (handoffs.has(card.id)) return
+    const key = JSON.stringify([card.session, card.toolUseId])
+    const deadline = Date.parse(card.expiresAt)
+    const mountBy = Date.now() + 15000
+    let slot,
+      target,
+      root,
+      sent = false
+    const matching = () =>
+      Array.from(document.querySelectorAll('[data-agh-handoff]')).filter(
+        (node) => node.dataset.aghHandoff === key,
+      )
+    const valid = () => {
+      const url = new URL(location.href)
+      return (
+        url.searchParams.get('session') === card.session &&
+        !['remote', 'page', 'settings'].some((k) => url.searchParams.has(k)) &&
+        Date.now() < deadline
+      )
+    }
+    const cleanup = () => {
+      handoffs.delete(card.id)
+      clearInterval(timer)
+      observer.disconnect()
+      root?.replaceChildren()
+      if (slot) delete slot.dataset.aghStatus
+    }
+    function answer(choice) {
+      if (sent || !handoffs.has(card.id)) return
+      sent = true
+      cleanup()
+      ipcRenderer.send('agh:handoff:answer', { id: card.id, revision: card.revision, choice })
+    }
+    function update() {
+      const nodes = matching()
+      if (!valid() || nodes.length > 1 || (slot && slot !== nodes[0])) return answer('cancel')
+      if (!target && Date.now() >= mountBy) return answer('cancel')
+      if (!slot && nodes[0]) {
+        slot = nodes[0]
+        const { state, reason, revision, expiresAt } = card
+        const appName = card.appName
+          .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '�')
+          .slice(0, 128)
+          .trim()
+        if (!appName) return answer('cancel')
+        slot.dataset.aghStatus = JSON.stringify({ state, reason, revision, expiresAt, appName })
+      }
+      const node = slot?.querySelector('[data-agh-revision="' + card.revision + '"]')
+      if (target && node !== target) return answer('cancel')
+      if (target || !node) return
+      target = node
+      try {
+        root = node.attachShadow({ mode: 'closed' })
+      } catch {
+        return answer('cancel')
+      }
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync(card.css)
+      root.adoptedStyleSheets = [sheet]
+      const panel = document.createElement('div')
+      panel.className = 'agh-access-card'
+      const footer = document.createElement('footer')
+      const zh = /^zh/i.test(document.documentElement.lang)
+      const paused = card.state === 'paused'
+      const t = (cn, en) => (zh ? cn : en)
+      panel.textContent =
+        t('电脑控制 · ', 'Computer Use · ') + '\u2068' + card.appName.replace(/\p{C}/gu, '�') + '\u2069'
+      const add = (choice, label) => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = label
+        button.addEventListener('click', (event) => {
+          if (!event.isTrusted || !valid() || !target.isConnected || !document.hasFocus()) return
+          update()
+          answer(choice)
+        })
+        footer.append(button)
+      }
+      add('cancel', t('取消任务', 'Cancel task'))
+      if (!paused) add('pause', t('暂停', 'Pause'))
+      add('extend', t('延长 30 分钟', 'Extend 30 min'))
+      if (paused) add('continue', t('继续检查', 'Continue checking'))
+      else add('recheck', t('重新检查', 'Recheck'))
+      panel.append(footer)
+      root.append(panel)
+    }
+    const timer = setInterval(update, 500)
+    const observer = new MutationObserver(update)
+    handoffs.set(card.id, cleanup)
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ['data-agh-handoff', 'data-agh-revision'],
+    })
+    update()
+  })
+  const { contextBridge } = require('electron')
+  contextBridge.exposeInMainWorld('aghComputerUse', {
+    settings: (action, value) => ipcRenderer.invoke('agh:control:settings', action, value),
+  })
+  // The page announces a vacant conversation region, never a request id
+  // or an answer. Only this isolated world holds the mounted decision.
+  const roots = new WeakMap()
+  let region, session, card, mounted
+  const eligible = () => {
+    const url = new URL(location.href)
+    const ids = url.searchParams.getAll('session')
+    return url.origin === trustedOrigin &&
+      url.pathname === '/' &&
+      ids.length === 1 &&
+      !['remote', 'page', 'settings'].some((key) => url.searchParams.has(key)) &&
+      ids[0] === region?.dataset.computerSession
+      ? ids[0]
+      : undefined
+  }
+  const target = () => {
+    if (!session || !region?.isConnected || region.hidden || region.querySelector('[data-approval-key]'))
+      return
+    const slots = region.querySelectorAll(':scope > [data-computer-approval]')
+    if (slots.length === 1 && slots[0].dataset.computerApproval === session) return slots[0]
+  }
+  const clearCard = () => {
+    mounted?.ui.remove()
+    mounted = card = undefined
+    if (region) delete region.dataset.computerPending
+  }
+  const refresh = (force = false) => {
+    const next = document.getElementById('approval')
+    if (force || next !== region || session !== eligible() || (mounted && target() !== mounted.slot)) {
+      const previous = session
+      clearCard()
+      region = next
+      session = eligible()
+      if (region || previous) ipcRenderer.send('agh:control:view', session)
+    }
+    if (!card || mounted || !session) return
+    const slot = target()
+    if (!slot) return
+    const current = card
+    const { id, revision, viewGeneration } = current
+    const ref = { id, revision, viewGeneration }
+    try {
+      let root = roots.get(slot)
+      if (!root) {
+        root = slot.attachShadow({ mode: 'closed' })
+        roots.set(slot, root)
+      }
+      const submit = (term, event) => {
+        if (
+          card !== current ||
+          current.phase !== 'pending' ||
+          !event.isTrusted ||
+          !current.allowedTerms.includes(term) ||
+          (current.deadline != null && Date.now() >= current.deadline) ||
+          session !== current.session ||
+          eligible() !== session ||
+          target() !== slot ||
+          document.getElementById('approval') !== region ||
+          !document.hasFocus() ||
+          document.hidden
+        )
+          return
+        const button = event.target?.closest('button')
+        if (
+          !button ||
+          button.disabled ||
+          button !== root.activeElement ||
+          !button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+          !slot.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        )
+          return
+        const rect = button.getBoundingClientRect()
+        if (!rect.width || !rect.height) return
+        const keyboard = event.type === 'keydown' || event.detail === 0
+        if (!keyboard && (event.button !== 0 || event.detail !== 1)) return
+        const x = keyboard ? rect.x + rect.width / 2 : event.clientX
+        const y = keyboard ? rect.y + rect.height / 2 : event.clientY
+        if (document.elementFromPoint(x, y) !== slot || !button.contains(root.elementFromPoint(x, y))) return
+        current.phase = 'verifying'
+        mounted.ui.verify()
+        ipcRenderer.send('agh:control:answer', { ...ref, term })
+      }
+      const { mountComputerApproval } = require('../../web/src/regions/computer-approval.tsx')
+      mounted = { slot, ui: mountComputerApproval(root, current, submit) }
+    } catch {
+      clearCard()
+      ipcRenderer.send('agh:control:unavailable', ref)
+    }
+  }
+  ipcRenderer.on('agh:control:card', (_, next) => {
+    if (next.phase !== 'pending' && next.phase !== 'verifying') {
+      if (card?.viewGeneration === next.viewGeneration) clearCard()
+      return
+    }
+    if (!session || next.session !== session || session !== eligible()) return
+    if (card?.viewGeneration === next.viewGeneration) {
+      if (next.phase === 'verifying' && card.phase !== 'verifying') {
+        card.phase = 'verifying'
+        mounted?.ui.verify()
+      }
+      return
+    }
+    clearCard()
+    card = next
+    region.dataset.computerPending = session
+    refresh()
+  })
+  ipcRenderer.on('agh:control:refresh', () => refresh(true))
+  new MutationObserver(() => refresh()).observe(document, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-computer-session', 'data-computer-approval', 'hidden', 'data-approval-key'],
+  })
+  window.addEventListener('pagehide', clearCard)
+  window.navigation?.addEventListener('currententrychange', () => refresh(true))
+  refresh()
+}

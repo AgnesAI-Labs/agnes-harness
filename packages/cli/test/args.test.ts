@@ -145,7 +145,6 @@ describe('parseArgs: the common forms', () => {
       html: false,
       raw: false,
       repair: false,
-      upgrade: false,
       resolved: false,
       archived: false,
       force: false,
@@ -244,28 +243,15 @@ describe('parseArgs: subcommands', () => {
       json: true,
       rest: [],
     })
-    expect(usage()).toContain('agh computer-use status [--json]')
+    expect(usage()).not.toContain('computer-use')
   })
 
-  it('collects repeated Computer Use doctor include and skip selectors without swallowing them', () => {
-    expect(
-      parseArgs([
-        'doctor',
-        'computer-use',
-        '--include',
-        'binary',
-        '--include',
-        'display',
-        '--skip',
-        'display',
-      ]),
-    ).toMatchObject({ include: ['binary', 'display'], skip: ['display'] })
-    expect(throws(['doctor', 'computer-use', '--include', '--json']).message).toBe('--include needs a value')
+  it('rejects retired doctor selectors without exposing values', () => {
+    expect(throws(['doctor', 'computer-use', '--include', 'binary']).message).toBe('unknown flag --include')
     expect(throws(['computer-use', 'status', '--include', 'binary']).message).toBe('unknown flag --include')
     expect(throws(['-p', 'hi', '--meta']).message).toBe('unknown flag --meta')
     expect(throws(['doctor', 'computer-use', '--token=S3CR3T_MARKER']).message).toBe('unknown flag --token')
     expect(throws(['doctor', 'computer-use', '-S3CR3T_MARKER']).message).toBe('unknown flag')
-    expect(usage()).toContain('permissions status|grant [--json]')
   })
 
   it('acp is an alias that presets the mode', () => {

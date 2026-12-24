@@ -1,0 +1,431 @@
+import ApplicationServices
+import CoreGraphics
+import XCTest
+
+@testable import CUAFeatures
+
+final class FrameTests: XCTestCase {
+  func testBlackFrameRejected() throws {
+    let context = try XCTUnwrap(
+      CGContext(
+        data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(gray: 0, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+    XCTAssertFalse(hasContent(try XCTUnwrap(context.makeImage())))
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(CGRect(x: 2, y: 2, width: 8, height: 8))
+    XCTAssertTrue(hasContent(try XCTUnwrap(context.makeImage())))
+  }
+}
+
+extension FrameTests {
+  func testPixelAccessCannotBeGrantedByTheCaller() {
+    let params: Object = ["appHandle": "a", "windowId": "w"]
+    XCTAssertNoThrow(try signedCall("screenshot", params))
+    for field in ["scopes", "readPixels", "publishModel", "historyScreenshots", "imageByteLimit"] {
+      XCTAssertThrowsError(try signedCall("screenshot", params.merging([field: true]) { $1 }))
+    }
+  }
+
+  func testVisibilityRequiresOneExactOwnerAndAnUnobstructedWindow() throws {
+    let bounds = CGRect(x: -600, y: 10, width: 400, height: 300)
+    let target = WindowLayer(id: 6, pid: 5, bounds: bounds, layer: 0, alpha: 1)
+    let covered = WindowLayer(
+      id: 7, pid: 5, bounds: bounds.insetBy(dx: 20, dy: 20), layer: 2, alpha: 0.1)
+    let other = WindowLayer(
+      id: 8, pid: 8, bounds: bounds.offsetBy(dx: 500, dy: 0), layer: 0, alpha: 1)
+    func visible(_ layers: [WindowLayer], id: CGWindowID = 6) -> Bool {
+      WindowLayer.visibility(layers, pid: 5, bounds: bounds, id: id) == .visible
+    }
+    XCTAssertTrue(visible([other, target, covered]))
+    XCTAssertFalse(visible([covered, target]))
+    XCTAssertFalse(visible([target, target]))
+    // A reused panel number must never hide a conflicting WindowServer row.
+    let conflict = WindowLayer(id: 6, pid: 9, bounds: other.bounds, layer: 3, alpha: 1)
+    XCTAssertFalse(visible([conflict, target]))
+    XCTAssertFalse(visible([target], id: 7))
+    XCTAssertFalse(visible([WindowLayer(id: 6, pid: 9, bounds: bounds, layer: 0, alpha: 1)]))
+    XCTAssertFalse(visible([WindowLayer(id: 6, pid: 5, bounds: bounds, layer: 0, alpha: 0.9)]))
+    XCTAssertFalse(visible([]))
+  }
+
+  func testSensitiveOrIncompleteAXDoesNotAuthorizePixels() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let box = CGRect(x: 10, y: 50, width: 120, height: 20)
+    let check = PixelControl(
+      role: "AXCheckBox", subrole: nil, frame: box, label: "Wrap", value: "1")
+    let root = PixelControl(
+      role: "AXWindow", subrole: "AXStandardWindow", frame: bounds, label: "Editor", value: nil)
+    let mask = try PixelControl.regions([root, check], in: bounds)
+    XCTAssertTrue(box.contains(mask[0].rect))
+    XCTAssertLessThan(mask[0].rect.width, box.width)
+    XCTAssertThrowsError(try PixelControl.regions([root], in: bounds))
+    let thumb = PixelControl(role: kAXValueIndicatorRole, subrole: nil, frame: box,
+      label: "Level", value: "2", slider: 1)
+    let slider = PixelControl(role: kAXSliderRole, subrole: nil, frame: box,
+      label: "Level", value: "2")
+    XCTAssertEqual(try PixelControl.regions([root, slider, thumb], in: bounds),
+      try PixelControl.regions([root, slider], in: bounds))
+    XCTAssertThrowsError(try PixelControl.regions([root, thumb], in: bounds))
+    XCTAssertThrowsError(try PixelControl.regions([root, check, thumb], in: bounds))
+    var sensitive = thumb
+    sensitive.metadata = ["Password"]
+    XCTAssertThrowsError(try PixelControl.regions([root, slider, sensitive], in: bounds))
+    for (role, subrole, label) in [
+      ("AXTextField", "AXSecureTextField", ""), ("AXWebArea", nil, ""),
+      ("AXUnknown", nil, ""), ("AXStaticText", nil, "验证码"), ("AXButton", nil, "Sign in"),
+      ("AXGroup", "AXSecureTextField", ""), ("AXSheet", nil, ""),
+    ] {
+      let node = PixelControl(role: role, subrole: subrole, frame: bounds, label: label, value: nil)
+      XCTAssertThrowsError(try PixelControl.regions([root, check, node], in: bounds))
+    }
+  }
+}
+
+extension FrameTests {
+  func testRestoreWaitsForDockAnimationButStopsOnLostControl() throws {
+    var states: [Bool?] = [nil, true, false]
+    try WindowOperation.awaitRestoration(
+      check: {},
+      minimized: {
+        guard let value = states.removeFirst() else { throw Refusal.unavailable }
+        return value
+      }, pause: {})
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(check: {}, minimized: { true }, pause: {}))
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(
+        check: { throw Refusal.stale },
+        minimized: {
+          XCTFail()
+          return false
+        }, pause: {}))
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(
+        check: {}, minimized: { throw AXPermissionDenied() }, pause: { XCTFail() }))
+  }
+
+  func testWindowActionDoesNotImplicitlyRestoreOrActivateAnotherWindow() throws {
+    func operation(
+      _ action: String, minimized: Bool = false, active: Bool = false,
+      focused: Bool = false, current: Bool = true
+    ) throws -> WindowOperation {
+      try WindowOperation.resolve(
+        action, minimized: minimized, active: active,
+        focused: focused, onCurrentSpace: current)
+    }
+    XCTAssertEqual(try operation("show", minimized: true), .restore)
+    XCTAssertEqual(try operation("activate", active: true), .raise)
+    XCTAssertEqual(try operation("activate", focused: true), .activate)
+    XCTAssertEqual(try operation("activate", active: true, focused: true), .satisfied)
+    XCTAssertThrowsError(try operation("activate"))
+    XCTAssertThrowsError(try operation("activate", minimized: true, active: true))
+    XCTAssertThrowsError(try operation("activate", active: true, current: false))
+    XCTAssertThrowsError(try operation("show", current: false))
+    XCTAssertThrowsError(try operation("launch_app"))
+  }
+}
+
+extension FrameTests {
+  func testScaledMarksAndMaskedTextOnSecondaryDisplay() throws {
+    let window = CGRect(x: -1280, y: -100, width: 640, height: 480)
+    func node(_ role: String, _ x: CGFloat, _ y: CGFloat, _ value: String?) -> PixelControl {
+      PixelControl(
+        role: role, subrole: nil, frame: CGRect(x: x, y: y, width: 120, height: 32),
+        label: "Field", value: value)
+    }
+    let nodes = [
+      PixelControl(
+        role: "AXWindow", subrole: "AXStandardWindow", frame: window, label: "Lab", value: nil),
+      node("AXCheckBox", -1270, -60, "0"), node("AXTextArea", -1270, -10, ""),
+      node("AXTextField", -1270, 45, "Private"), node("AXSlider", -1270, 100, "3"),
+    ]
+    let regions = try PixelControl.regions(nodes, in: window)
+    XCTAssertEqual(regions.map(\.index), [1, 2, 4])
+    XCTAssertThrowsError(try PixelControl.regions(nodes + [nodes[1]], in: window))
+    XCTAssertThrowsError(
+      try PixelControl.regions(nodes + [node("AXTextArea", -1270, 170, "OTP")], in: window))
+    for (width, height) in [(1280, 960), (640, 480), (511, 383)] {
+      let geometry = FrameGeometry(bounds: window, width: width, height: height)
+      let boxes = try regions.map { try geometry.pixels($0.rect, inset: 2) }
+      XCTAssertEqual(boxes[0].minX, ceil(10 * CGFloat(width) / 640) + 2)
+      XCTAssertEqual(boxes[0].minY, ceil(48 * CGFloat(height) / 480) + 2)
+      XCTAssertEqual(geometry.drawing(boxes[0]).maxY, CGFloat(height) - boxes[0].minY)
+      let canvas = try XCTUnwrap(
+        CGContext(
+          data: nil, width: width, height: height,
+          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      let image = try XCTUnwrap(canvas.makeImage())
+      let thumb = try XCTUnwrap(ObservationThumbnail(image))
+      XCTAssertEqual(thumb.width, 320)
+      XCTAssertFalse(try thumb.take().isEmpty)
+      XCTAssertThrowsError(try thumb.take())
+      if width < 640 {
+        XCTAssertThrowsError(try numberedWindow(image, geometry: geometry, boxes: boxes))
+        continue
+      }
+      let marked = try numberedWindow(image, geometry: geometry, boxes: boxes)
+      XCTAssertTrue(hasContent(marked))
+      XCTAssertFalse(hasContent(image))
+      XCTAssertThrowsError(try numberedWindow(image, geometry: geometry, boxes: [.zero]))
+      XCTAssertThrowsError(try geometry.pixels(window.offsetBy(dx: 0.5, dy: 0)))
+    }
+  }
+
+  func testTimeoutQuarantinesOnlyCaptureAndCancellationStopsWait() throws {
+    let gate = CaptureGate()
+    let (stream, release) = AsyncStream<Void>.makeStream()
+    let finished = expectation(description: "late capture returned")
+    defer { release.finish() }
+    XCTAssertThrowsError(
+      try gate.run(timeout: 0.15, check: {}) {
+        await withCheckedContinuation { continuation in
+          Task.detached {
+            for await _ in stream { break }
+            continuation.resume()
+          }
+        }
+        finished.fulfill()
+        throw Refusal.stale
+      })
+    XCTAssertThrowsError(
+      try gate.run(check: {}) {
+        XCTFail("overlapping capture")
+        throw Refusal.forbidden
+      })
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("next", 2)
+    try fence.check("next", 2)
+    release.finish()
+    wait(for: [finished], timeout: 2)
+    var polled = false
+    XCTAssertThrowsError(
+      try CaptureGate().run(check: {
+        if polled { throw Refusal.stale }
+        polled = true
+      }) {
+        try await Task.sleep(for: .seconds(3))
+        throw Refusal.unavailable
+      }
+    ) { XCTAssertEqual($0 as? Refusal, .stale) }
+  }
+}
+
+extension FrameTests {
+  func testFeedbackTracksTarget() throws {
+    var now = ContinuousClock.now
+    let coordinator = VisualCoordinator(now: { now })
+    let a = SessionFence(activity: { 0 })
+    let b = SessionFence(activity: { 0 })
+    let rect = CGRect(x: -600, y: -50, width: 400, height: 300)
+    let target = VisualTarget(pid: 5, window: 6, revision: 4, rect: rect, display: 8)
+    let point = CGPoint(x: -570, y: 45)
+    func acquire(_ name: String, _ fence: SessionFence) throws -> VisualSlot {
+      coordinator.beginTurn(connection: name, turn: "one")
+      coordinator.acquire(connection: name, turn: "one", fence: fence, lease: "lease",
+        epoch: 1, actionID: "action")
+      return try XCTUnwrap(coordinator.slot(fence, lease: "lease", epoch: 1))
+    }
+    func frame(_ reduced: Bool = false) -> VisualFrame? {
+      coordinator.frame(reducedMotion: reduced)
+    }
+    let first = try acquire("a", a)
+    XCTAssertNil(coordinator.slot(b, lease: "lease", epoch: 1))
+    XCTAssertNil(coordinator.slot(a, lease: "other", epoch: 1))
+    XCTAssertNil(coordinator.slot(a, lease: "lease", epoch: 2))
+    XCTAssertNil(coordinator.slot(a, lease: "lease", epoch: 1, actionID: "other"))
+    var visible = true
+    let stream = try XCTUnwrap(coordinator.track(first, target: target) { visible })
+    XCTAssertNil(frame())
+    coordinator.verify(stream)
+    XCTAssertEqual(frame()?.target, target)
+    XCTAssertNil(frame()?.pointer)
+    coordinator.post(stream, seq: 2, point: point, event: .click)
+    coordinator.post(stream, seq: 1, point: rect.origin, event: .move)
+    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
+    XCTAssertEqual(frame()?.target, target)
+    XCTAssertEqual(frame(true)?.rings, [14])
+    XCTAssertEqual(frame(true)?.opacity, 1)
+    // read() revalidates with a probe after observe. The wire probe has a
+    // lease but no cancelEpoch and must not erase or renew the observation.
+    coordinator.acquire(connection: "a", turn: "one", fence: a, lease: "lease",
+      epoch: -1, actionID: "post-read-probe")
+    XCTAssertEqual(frame()?.target, target)
+    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
+    now += .milliseconds(50)
+    // The second button-down must not erase the first acknowledged ring.
+    coordinator.post(stream, seq: 3, point: point, event: .drag)
+    coordinator.post(stream, seq: 4, point: point, event: .click)
+    XCTAssertEqual(frame()?.rings.count, 2)
+    now += .milliseconds(201)
+    coordinator.verify(stream)
+    XCTAssertEqual(frame()?.rings, [])
+    XCTAssertNotNil(frame()?.pointer)
+    now += .milliseconds(150)
+    coordinator.verify(stream)
+    XCTAssertNil(frame()?.pointer)
+    coordinator.post(stream, seq: 5, point: point, event: .drag)
+    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
+    visible = false
+    coordinator.verify(stream)
+    XCTAssertNil(frame())
+    coordinator.post(stream, seq: 6, point: point, event: .click)
+    visible = true
+    coordinator.verify(stream)
+    XCTAssertEqual(frame()?.target, target)
+    XCTAssertNil(frame()?.pointer)
+    coordinator.post(stream, seq: 7, point: point, event: .move)
+    let repeated = try acquire("a", a)
+    let repositioned = try XCTUnwrap(coordinator.track(repeated, target: target) { true })
+    coordinator.verify(repositioned)
+    XCTAssertNil(frame()?.pointer)
+    coordinator.post(repositioned, seq: 1, point: CGPoint(x: -470, y: 45), event: .move)
+    now += .milliseconds(50)
+    XCTAssertEqual(frame()?.pointer, CGPoint(x: 80, y: 95))
+    XCTAssertEqual(frame(true)?.pointer, CGPoint(x: 130, y: 95))
+    coordinator.keepAlive(connection: "a", turn: "one")
+    let second = try acquire("b", b)
+    XCTAssertNil(frame())
+    let other = try XCTUnwrap(coordinator.track(second, target: target) { true })
+    coordinator.verify(other)
+    coordinator.setEnabled(false, connection: "a", turn: "one")
+    coordinator.setEnabled(false, connection: "b", turn: "stale")
+    coordinator.clear(repeated)
+    coordinator.endTurn(connection: "a", turn: "one")
+    coordinator.disconnect(connection: "a")
+    coordinator.post(stream, seq: 5, point: point, event: .click)
+    XCTAssertEqual(frame()?.target, target)
+    XCTAssertNil(frame()?.pointer)
+    coordinator.setEnabled(false, connection: "b", turn: "one")
+    XCTAssertNil(frame())
+    coordinator.beginTurn(connection: "b", turn: "one")
+    coordinator.acquire(connection: "b", turn: "one", fence: b, lease: "lease",
+      epoch: 1, actionID: "still-disabled")
+    XCTAssertNil(coordinator.slot(b, lease: "lease", epoch: 1))
+    coordinator.setEnabled(true, connection: "b", turn: "one")
+    coordinator.keepAlive(connection: "b", turn: "one")
+    coordinator.verify(other)
+    XCTAssertNil(frame())
+    let next = try acquire("b", b)
+    let renewed = try XCTUnwrap(coordinator.track(next, target: target) { true })
+    now += .milliseconds(500)
+    coordinator.keepAlive(connection: "b", turn: "one")
+    coordinator.verify(renewed)
+    now += .milliseconds(200)
+    coordinator.verify(renewed)
+    XCTAssertNotNil(frame())
+    now += .milliseconds(450)
+    coordinator.keepAlive(connection: "b", turn: "one")
+    coordinator.verify(renewed)
+    XCTAssertNil(frame())
+    let last = try acquire("a", a)
+    let final = try XCTUnwrap(coordinator.track(last, target: target) { true })
+    coordinator.verify(final)
+    XCTAssertNotNil(frame())
+    coordinator.acquire(connection: "b", turn: "one", fence: b, lease: "lease",
+      epoch: -1, actionID: "other-probe")
+    XCTAssertNil(frame())
+    let returned = try acquire("a", a)
+    let resumed = try XCTUnwrap(coordinator.track(returned, target: target) { true })
+    coordinator.verify(resumed)
+    XCTAssertNotNil(frame())
+    coordinator.disconnect(connection: "a")
+    XCTAssertNil(frame())
+  }
+
+  func testFeedbackMapsLogicalPointsAndExcludesOnlyItsOwnPanel() {
+    let display = CGRect(x: -1440, y: -120, width: 1440, height: 900)
+    let cocoa = CGRect(x: -1440, y: 100, width: 1440, height: 900)
+    let rect = CGRect(x: -700, y: -60, width: 600, height: 400)
+    XCTAssertEqual(VisualTarget.panelFrame(rect, display: display, screen: cocoa),
+      CGRect(x: -700, y: 540, width: 600, height: 400))
+    XCTAssertEqual(VisualTarget.cocoaPoint(CGPoint(x: -650, y: -25), display: display, screen: cocoa),
+      CGPoint(x: -650, y: 905))
+    XCTAssertNil(VisualTarget.cocoaPoint(CGPoint(x: 10, y: -25), display: display, screen: cocoa))
+    XCTAssertNil(VisualTarget.cocoaPoint(rect.origin, display: display, screen: cocoa.insetBy(dx: 1, dy: 0)))
+    XCTAssertNil(VisualTarget.panelFrame(rect.offsetBy(dx: 200, dy: 0),
+      display: display, screen: cocoa))
+    let panel = WindowLayer(id: 7, pid: getpid(), bounds: rect, layer: 3, alpha: 1)
+    let cover = WindowLayer(id: 8, pid: getpid(), bounds: rect, layer: 3, alpha: 1)
+    let foreign = WindowLayer(id: 7, pid: getpid() + 1, bounds: rect, layer: 3, alpha: 1)
+    XCTAssertTrue(panel.isFeedback(7))
+    XCTAssertFalse(cover.isFeedback(7))
+    XCTAssertFalse(foreign.isFeedback(7))
+    XCTAssertFalse(panel.isFeedback(nil))
+  }
+
+  func testFeedbackCannotOutliveItsLastHostSignalBeforeFirstObservation() throws {
+    var now = ContinuousClock.now
+    let coordinator = VisualCoordinator(now: { now })
+    let fence = SessionFence(appMode: true, activity: { 0 })
+    let target = VisualTarget(pid: 2, window: 3, revision: 1,
+      rect: CGRect(x: 0, y: 0, width: 100, height: 100), display: 1)
+    func acquire() throws -> VisualSlot {
+      coordinator.acquire(connection: "c", turn: "t", fence: fence, lease: "l",
+        epoch: 1, actionID: "read")
+      return try XCTUnwrap(coordinator.slot(fence, lease: "l", epoch: 1))
+    }
+    coordinator.beginTurn(connection: "c", turn: "t")
+    let late = try acquire()
+    now += .milliseconds(651)
+    XCTAssertNil(coordinator.track(late, target: target) { true })
+    coordinator.keepAlive(connection: "c", turn: "t")
+    XCTAssertNil(coordinator.track(late, target: target) { true })
+    let current = try acquire()
+    now += .milliseconds(450)
+    coordinator.keepAlive(connection: "c", turn: "t")
+    now += .milliseconds(500)
+    let live = try XCTUnwrap(coordinator.track(current, target: target) { true })
+    coordinator.verify(live)
+    XCTAssertNotNil(coordinator.frame(reducedMotion: true))
+    now += .milliseconds(150)
+    coordinator.verify(live)
+    XCTAssertNil(coordinator.frame(reducedMotion: true))
+  }
+}
+
+extension FrameTests {
+  func testFeedbackWireRequiresTheLiveLeaseAndAllowsNoGeometry() throws {
+    let coordinator = VisualCoordinator.shared
+    let context = ConnectionContext(channels: [:], host: 1, scheduler: RequestScheduler())
+    defer {
+      context.cancelWork()
+      coordinator.setEnabled(true)
+    }
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("l", 2)
+    func send(_ method: String, _ payload: Object, lease: String = "l") throws {
+      let h: Object = ["v": 2, "seq": 1, "connection": "c", "requestId": "r", "timeoutMs": 500,
+        "method": method, "leaseId": lease]
+      let data = try JSONSerialization.data(withJSONObject: [
+        "kind": "request", "payload": payload, "header": h,
+      ] as Object)
+      let (header, body, _) = try Wire.request(data, 1)
+      try fence.check(header.string("leaseId"))
+      try context.feedback(header.string("method"), body)
+    }
+    let begin: Object = ["turn": "first", "animation": true]
+    XCTAssertThrowsError(try send("turn.begin", begin, lease: "wrong"))
+    XCTAssertThrowsError(try send("turn.begin", ["turn": "first", "animation": 1]))
+    XCTAssertThrowsError(try send("feedback.keepAlive", ["turn": "first", "point": [1, 2]]))
+    try send("turn.begin", begin)
+    func acquire() -> VisualSlot? {
+      context.acquireFeedback(["leaseId": "l"],
+        payload: ["cancelEpoch": 2, "operationId": "a"], fence: fence)
+      return coordinator.slot(fence, lease: "l", epoch: 2)
+    }
+    XCTAssertNotNil(acquire())
+    try send("feedback.preference", ["turn": "first", "animation": false])
+    XCTAssertNil(acquire())
+    try send("feedback.preference", begin)
+    XCTAssertNil(coordinator.slot(fence, lease: "l", epoch: 2))
+    XCTAssertNotNil(acquire())
+    try send("turn.end", ["turn": "other"])
+    XCTAssertNotNil(coordinator.slot(fence, lease: "l", epoch: 2))
+    try send("turn.end", ["turn": "first"])
+    XCTAssertNil(acquire())
+  }
+}

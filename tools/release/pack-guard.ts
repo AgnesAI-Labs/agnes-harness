@@ -89,7 +89,6 @@ export function guardPackedFiles(files: ReadonlyMap<string, Buffer>, triple: str
     `dist/ripgrep/${triple.startsWith('win32') ? 'rg.exe' : 'rg'}`,
     'dist/ripgrep/LICENSE',
     'dist/ripgrep/WRAPPER-LICENSE',
-    'dist/THIRD-PARTY-NOTICES/computer-use-hermes.txt',
     'dist/web/THIRD-PARTY-NOTICES/ant-design-x-markdown.txt',
     'dist/bundled-plugins/document-reader/LICENSE',
     'dist/bundled-plugins/skill-helper/LICENSE',
@@ -102,7 +101,6 @@ export function guardPackedFiles(files: ReadonlyMap<string, Buffer>, triple: str
   if (triple.startsWith('darwin') || triple.startsWith('linux')) required('dist/native/pty-relay')
   if (triple.startsWith('darwin')) {
     required('dist/native/macos-process-identity')
-    required('dist/native/macos-live-app-identity')
   }
   if (triple.startsWith('win32')) {
     required('dist/vendor/@agnes/system-node/runtime/process-broker.mjs')

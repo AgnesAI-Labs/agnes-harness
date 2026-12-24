@@ -31,6 +31,7 @@ import {
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
 import { mediaPng } from './helpers/request-media-png.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 async function copyLedger(opened: Awaited<ReturnType<typeof openSession>>) {
   const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
@@ -191,11 +192,11 @@ function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'imag
     } as never,
     toolName === 'computer_use'
       ? {
-          source: 'agnes/computer-use',
+          source: 'test/classified',
           trust: 'builtin',
           packageIdentity: '@agnes/base',
           packageVersion: '1.0.0',
-          executionDomain: 'host-computer-use',
+          executionDomain: 'workspace',
         }
       : { source: 'agnes/test-media', trust: 'builtin' },
   )
@@ -485,13 +486,17 @@ describe('Inference segment', () => {
     expect(provider.requests[0]?.tools.map((tool) => tool.name)).toContain('computer_use')
   })
 
-  it('offers no requiresUser tool in an unattended turn, refuses a call to one, and restores both in the next attended turn', async () => {
+  it('withholds native and requiresUser tools in unattended recovery, refuses user interaction and restores both when attended', async () => {
     const asked = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'shown' }] }))
     const registry = readRegistry()
     const read = readTool(asked) as ToolDef
     registry.add(
       { ...read, name: 'ask_user', meta: { ...read.meta, requiresUser: true } },
       { source: 'agnes/test-interaction', trust: 'builtin' },
+    )
+    registry.add(
+      { ...read, name: 'trusted_action', meta: { ...read.meta, isConcurrencySafe: false, replay: 'never' } },
+      reviewedAction(),
     )
     const provider = fakeProvider([toolTurn('ask_user', {}), textTurn('done'), textTurn('next')])
     const { session, log } = await openSession({ provider, registry })
@@ -504,10 +509,12 @@ describe('Inference segment', () => {
     // Recovery rebuilds the same catalog from the trigger message, not from process memory.
     await session.rehydrateTurn(session.op() as never)
     expect(session.turn?.snapshot.byName.has('ask_user')).toBe(false)
+    expect(session.turn?.snapshot.byName.has('trusted_action')).toBe(false)
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     const names = (i: number) => provider.requests[i]?.tools.map((tool) => tool.name)
     expect(names(0)).toContain('read')
     expect(names(0)).not.toContain('ask_user')
+    expect(names(0)).not.toContain('trusted_action')
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
       JSON.stringify(unattendedNote('English')).slice(1, -1),
     )
@@ -522,6 +529,7 @@ describe('Inference segment', () => {
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(names(2)).toContain('ask_user')
+    expect(names(2)).toContain('trusted_action')
     expect(provider.requests[2]?.system).toBe(provider.requests[0]?.system)
     const tail = JSON.stringify(provider.requests[2]?.messages.slice(-2))
     expect(tail).toContain('Unattended run\\nThis context item no longer applies.')
@@ -964,19 +972,19 @@ describe('Inference segment', () => {
   })
 
   it('classifies validated args once, persists the policy, and never reclassifies before execution', async () => {
-    const classify = vi.fn((args: { action: 'capture' | 'click' }) => ({
-      isReadOnly: args.action === 'capture',
-      isDestructive: args.action === 'click',
-      replay: args.action === 'capture' ? ('safe' as const) : ('never' as const),
-      requiresApproval: args.action === 'capture' ? ('never' as const) : ('destructive' as const),
-      approvalScopes: args.action === 'capture' ? [] : ['cua:input:background'],
+    const classify = vi.fn((args: { action: 'inspect' | 'update' }) => ({
+      isReadOnly: args.action === 'inspect',
+      isDestructive: args.action === 'update',
+      replay: args.action === 'inspect' ? ('safe' as const) : ('never' as const),
+      requiresApproval: args.action === 'inspect' ? ('never' as const) : ('destructive' as const),
+      approvalScopes: args.action === 'inspect' ? [] : ['workspace:update'],
     }))
     const execute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'captured' }] }))
     const def: ToolDef = {
-      name: 'computer_use',
-      description: 'computer use',
+      name: 'classified_workspace',
+      description: 'classified workspace tool',
       parameters: Type.Object(
-        { action: Type.Union([Type.Literal('capture'), Type.Literal('click')]) },
+        { action: Type.Union([Type.Literal('inspect'), Type.Literal('update')]) },
         { additionalProperties: false },
       ),
       meta: {
@@ -990,20 +998,20 @@ describe('Inference segment', () => {
         deferLoading: undefined,
         requiresApproval: 'destructive',
       },
-      policyVersion: 'computer-use-v1',
+      policyVersion: 'classified-v1',
       classify: classify as NonNullable<ToolDef['classify']>,
       execute,
     }
     const registry = new ToolRegistry()
     registry.add(def, {
-      source: 'agnes/computer-use',
+      source: 'test/classified',
       trust: 'builtin',
       packageIdentity: '@agnes/base',
       packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     const { session, log, provider } = await primed(
-      [toolTurn('computer_use', { action: 'capture' })],
+      [toolTurn('classified_workspace', { action: 'inspect' })],
       registry,
       {
         dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
@@ -1019,9 +1027,9 @@ describe('Inference segment', () => {
         isDestructive: false,
         replay: 'safe',
         requiresApproval: 'never',
-        policyVersion: 'computer-use-v1',
+        policyVersion: 'classified-v1',
       },
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     def.classify = () => {
       throw new Error('classifier was invoked twice')
@@ -1042,9 +1050,9 @@ describe('Inference segment', () => {
     const registry = new ToolRegistry()
     registry.add(
       {
-        name: 'computer_use',
-        description: 'computer use',
-        parameters: Type.Object({ action: Type.Literal('capture') }, { additionalProperties: false }),
+        name: 'classified_workspace',
+        description: 'classified workspace tool',
+        parameters: Type.Object({ action: Type.Literal('inspect') }, { additionalProperties: false }),
         meta: {
           requiresImageInput: true,
           isReadOnly: true,
@@ -1056,18 +1064,21 @@ describe('Inference segment', () => {
           deferLoading: undefined,
           requiresApproval: undefined,
         },
-        policyVersion: 'computer-use-v1',
+        policyVersion: 'classified-v1',
         classify: classify as NonNullable<ToolDef['classify']>,
         execute: async () => ({ content: [] }),
       },
       {
-        source: 'agnes/computer-use',
+        source: 'test/classified',
         trust: 'builtin',
         packageIdentity: '@agnes/base',
         packageVersion: '1.0.0',
       },
     )
-    const { session, log, provider } = await primed([toolTurn('computer_use', { action: 'click' })], registry)
+    const { session, log, provider } = await primed(
+      [toolTurn('classified_workspace', { action: 'update' })],
+      registry,
+    )
     Object.assign(provider, { models: () => [primaryModel(['text', 'image'])] })
     expect(await session.runInference()).toEqual({ phase: 'tools' })
     expect(classify).not.toHaveBeenCalled()

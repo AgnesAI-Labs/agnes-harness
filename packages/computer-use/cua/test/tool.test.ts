@@ -1,0 +1,86 @@
+import {
+  actionSchema,
+  createActionApi,
+  snapshotOperation,
+  validateActionResult,
+  validateOperation,
+} from '@agnes/cua/protocol'
+import { Check } from '@sinclair/typebox/value'
+import { expect, it, vi } from 'vitest'
+
+const window = { appHandle: 'app', windowId: 'window' }
+const text = actionSchema('text')
+it.each([
+  { method: 'screenshot', params: window },
+  { method: 'wait', params: { ...window, after: 'frame', condition: 'pixels', timeoutMs: 1 } },
+  {
+    method: 'wait',
+    params: { ...window, after: 'frame', condition: 'stable', source: 'pixels', quietMs: 1, timeoutMs: 5 },
+  },
+])('does not expose a pixel operation to a text-only model %j', (op) => {
+  expect(() => validateOperation(op, 'text')).toThrow('INVALID_REQUEST')
+  expect(Check(text, op)).toBe(false)
+  expect(validateOperation(op, 'vision')).toEqual(op)
+})
+it.each([
+  { request: { action: 'list_apps' } },
+  { action: 'list_apps' },
+  { method: 'listApps', params: {}, request: {} },
+  { method: 'listApps' },
+  { method: 'click', params: { ...window, x: 1, y: 1, clickCount: 2, mouseButton: 'right' } },
+  { method: 'drag', params: { ...window, fromX: 1, fromY: 1, toX: 1, toY: 1 } },
+  { method: 'pressKey', params: { ...window, key: 'v', modifiers: ['command'] } },
+  { method: 'pressKey', params: { ...window, key: 'insert', modifiers: ['shift'] } },
+  { method: 'mouseMove', params: { ...window, x: 1000, y: 1, relative: true } },
+  { method: 'pressKey', params: { ...window, key: 'A', useSystemInput: true } },
+])('refuses invalid or unauthorized calls %j', (op) =>
+  expect(() => validateOperation(op)).toThrow('INVALID_REQUEST'),
+)
+it('snapshots only inert JSON and rejects executable and hidden properties', () => {
+  const op = {
+    method: 'setValue',
+    params: { ...window, snapshotId: 'obs', elementId: 'item', value: { list: [1] } },
+  }
+  const frozen = snapshotOperation(op)
+  op.params.value.list[0] = 2
+  expect(frozen.params).toMatchObject({ value: { list: [1] } })
+  expect(Object.isFrozen(frozen.params)).toBe(true)
+  const getter = vi.fn(() => op.params)
+  for (const params of [
+    Object.create(window),
+    Object.defineProperty({ ...window }, 'extra', { value: 1 }),
+    { ...window, [Symbol()]: 1 },
+    {
+      ...window,
+      get x() {
+        return getter()
+      },
+    },
+  ])
+    expect(() => snapshotOperation({ method: 'getState', params })).toThrow('INVALID_REQUEST')
+  expect(getter).not.toHaveBeenCalled()
+})
+it('only accepts live window results scoped to the request', async () => {
+  const row = {
+    windowId: 'w',
+    bounds: { x: -1, y: 0, width: 1, height: 1 },
+    appName: 'Editor',
+    title: '',
+    onCurrentSpace: null,
+    isOnScreen: true,
+  }
+  const api = createActionApi(async () => [row, row])
+  await expect(api.listWindows({ appHandle: 'app' })).rejects.toThrow('INVALID_RESULT')
+  const state = { ...window, snapshotId: 'obs', tree: '', windows: [row], truncated: false }
+  for (const value of [
+    { ...state, appHandle: 'other' },
+    { ...state, windowId: 'wrong' },
+    { ...state, privateImage: 'raw' },
+  ])
+    expect(() => validateActionResult({ method: 'getState', params: window }, value)).toThrow(
+      'INVALID_RESULT',
+    )
+  const schema = actionSchema('vision')
+  schema.anyOf.length = 0
+  expect(actionSchema('vision').anyOf).toHaveLength(32)
+})

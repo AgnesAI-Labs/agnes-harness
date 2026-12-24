@@ -19,12 +19,13 @@ import {
 export interface ApprovalAction {
   id: string
   label: string
-  onSelect(): void
+  onSelect(event?: MouseEvent): void
 }
 
 export interface ApprovalView {
   key: string
   summary: string
+  localReview?: { revision: number; session: string; summary: string }
   presentation?: DecisionPresentation
   /** Says a plugin rewrote the summary and gives the original; read right after the summary. */
   rewritten?: string
@@ -54,7 +55,7 @@ export interface ApprovalView {
    * Presentation marker; the supplied actions remain authoritative. `reconcile`: Core asks whether a
    * call that lost its result ran. `answered`: already answered, waiting for the Agent to continue.
    */
-  kind?: 'plan' | 'reconcile' | 'answered'
+  kind?: 'plan' | 'reconcile' | 'answered' | 'computer-access'
 }
 
 export interface ApprovalHandle {
@@ -156,6 +157,22 @@ export const Approval = forwardRef<ApprovalHandle, ApprovalProps>(function Appro
 ) {
   const [view, setView] = useState<ApprovalView | undefined>(initialView)
   const content = useRef<HTMLDivElement>(null)
+  const [shown, setShown] = useState<string>()
+  const review = view?.localReview
+  const refKey = review && JSON.stringify([review.session, view?.key, review.revision, review.summary])
+  useLayoutEffect(() => {
+    if (!refKey) return
+    const slot = content.current?.querySelector('[data-local-review]')
+    const ready = () => setShown(refKey)
+    const clear = () => setShown(undefined)
+    slot?.addEventListener('agh-preview-ready', ready)
+    slot?.addEventListener('agh-preview-clear', clear)
+    return () => {
+      slot?.removeEventListener('agh-preview-ready', ready)
+      slot?.removeEventListener('agh-preview-clear', clear)
+      clear()
+    }
+  }, [refKey])
   const committedView = useRef(initialView)
   const pendingRender = useRef(false)
   const requestedFocus = useRef(false)
@@ -238,7 +255,15 @@ export const Approval = forwardRef<ApprovalHandle, ApprovalProps>(function Appro
             </p>
           )}
           <p className="approval-impact">{view.impact}</p>
-          {detail}
+          {review ? (
+            <div key={refKey} data-local-review={refKey}>
+              {document.documentElement.lang.startsWith('zh')
+                ? '请在本机核对完整内容。预览不可用时只能拒绝。'
+                : 'Review the complete message on this desktop. Without a preview you can only reject.'}
+            </div>
+          ) : (
+            detail
+          )}
           {view.warning !== undefined && <p className="approval-warning">{view.warning}</p>}
           {view.preview !== undefined && (
             <Disclosure variant="plain" summary={fallbackT('ui.technicalDetails')}>
@@ -255,8 +280,15 @@ export const Approval = forwardRef<ApprovalHandle, ApprovalProps>(function Appro
                 htmlType="button"
                 data-approval-action={action.id}
                 data-testid="approval-action"
-                disabled={view.disabled}
-                onClick={action.onSelect}
+                disabled={
+                  view.disabled ||
+                  (!!review &&
+                    action.id !== 'durable:rejected' &&
+                    (shown !== refKey || action.id !== 'durable:allowed-once'))
+                }
+                onClick={(event) =>
+                  view.kind === 'computer-access' ? action.onSelect(event.nativeEvent) : action.onSelect()
+                }
                 ref={(button: HTMLButtonElement | null) => {
                   if (button) actionButtons.current.set(action.id, button)
                   else actionButtons.current.delete(action.id)

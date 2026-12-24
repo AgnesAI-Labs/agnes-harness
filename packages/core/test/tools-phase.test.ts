@@ -8,6 +8,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, type Script, sent, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } from './helpers/open-session.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 /**
  * Mirrors the real subagent_collect tool's declared meta (packages/base/extensions/subagent/src/tools.ts):
@@ -238,7 +239,7 @@ describe('tools phase', () => {
     expect(liveInvocations).toBe(0)
   })
 
-  it('leases and revokes cached workspace capabilities for a host-computer-use tool', async () => {
+  it('does not open a workspace invocation for a native action', async () => {
     const seams = fakeSeams()
     let liveInvocations = 0
     const workspaceInvocation = createWorkspaceInvocationPort(() => {
@@ -286,13 +287,7 @@ describe('tools phase', () => {
       },
     } as unknown as ToolDef
     const registry = new ToolRegistry()
-    registry.add(tool, {
-      source: 'agnes/computer-use',
-      trust: 'builtin',
-      packageIdentity: '@agnes/base',
-      packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
-    })
+    registry.add(tool, reviewedAction())
     const opened = await openSession({
       provider: {
         ...fakeProvider([toolTurn('computer_use', {})]),

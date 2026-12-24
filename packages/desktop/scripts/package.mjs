@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import {
   chmod,
@@ -17,6 +18,9 @@ import { packager } from '@electron/packager'
 import checksums from 'electron/checksums.json' with { type: 'json' }
 import { assertRuntime, root as repositoryRoot } from '../../../tools/toolchain/check.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.ts'
+import { buildComputerPreload } from '../../web/tools/build-computer-preload.ts'
+
+import { desktopId, signDesktop, verifyRuntime } from './mac-release.mjs'
 
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliRuntime = fileURLToPath(new URL('../../cli/dist/local/', import.meta.url))
@@ -44,7 +48,8 @@ async function desktopRuntimeVersion(directory) {
   if (!appVersion || typeof runtime.runtimeId !== 'string' || !/^[a-f0-9]{64}$/u.test(runtime.runtimeId)) {
     throw new Error(`Invalid CLI desktop runtime manifest. ${rebuildRuntime}`)
   }
-  return { version: runtime.version, appVersion }
+  verifyRuntime(directory, runtime)
+  return { version: runtime.version, appVersion, runtimeManifest: runtime }
 }
 
 async function packageDesktop() {
@@ -66,7 +71,7 @@ async function packageDesktop() {
   }
   const sourceRuntime = await realpath(cliRuntime)
   const sourceIdentity = await stat(sourceRuntime)
-  const { version, appVersion } = await desktopRuntimeVersion(sourceRuntime)
+  const { version, appVersion, runtimeManifest } = await desktopRuntimeVersion(sourceRuntime)
 
   const nodeBin = await realpath(process.execPath)
   const nodeInstallRoot = windows ? dirname(nodeBin) : dirname(dirname(nodeBin))
@@ -91,12 +96,16 @@ async function packageDesktop() {
       const packagedManifest = `${JSON.stringify({ name, productName, version, type, main })}\n`
 
       await cp(join(desktopRoot, 'src'), join(app, 'src'), { recursive: true })
+      const preload = await buildComputerPreload()
+      await mkdir(join(app, 'dist'))
+      await copyFile(preload, join(app, 'dist/titlebar.cjs'))
       await writeFile(join(app, 'package.json'), packagedManifest)
       await cp(sourceRuntime, runtime, { recursive: true })
       const copiedIdentity = await stat(sourceRuntime)
       if (sourceIdentity.dev !== copiedIdentity.dev || sourceIdentity.ino !== copiedIdentity.ino) {
         throw new Error('The CLI runtime changed during packaging. Retry after its build finishes.')
       }
+      assert.deepEqual((await desktopRuntimeVersion(runtime)).runtimeManifest, runtimeManifest)
       await mkdir(node)
       await copyFile(nodeBin, nodeExecutable)
       if (!windows) await chmod(nodeExecutable, 0o755)
@@ -106,7 +115,7 @@ async function packageDesktop() {
 
       const [packagedApp] = await packager({
         name: productName,
-        appBundleId: 'com.agnesai.harness.desktop',
+        appBundleId: desktopId,
         appVersion,
         dir: app,
         out: output.staging,
@@ -124,6 +133,7 @@ async function packageDesktop() {
         win32metadata: { CompanyName: 'AgnesAI Labs' },
       })
       if (!packagedApp) throw new Error(`Electron Packager produced no application for ${platform}-${arch}.`)
+      if (runtimeManifest.macCua) signDesktop(join(packagedApp, `${productName}.app`), work, runtimeManifest)
       await output.commit()
       process.stdout.write(`Packaged Agnes Harness at ${join(outputRoot, basename(packagedApp))}\n`)
     } finally {

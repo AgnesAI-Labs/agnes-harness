@@ -74,18 +74,6 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   },
   { name: '/cost', descriptionKey: 'commands.cost', summaryKey: 'commands.costSummary' },
   { name: '/usage', descriptionKey: 'commands.usage', summaryKey: 'commands.usageSummary' },
-  {
-    name: '/computer-use',
-    args: 'status',
-    descriptionKey: 'commands.computerUse',
-    summaryKey: 'commands.computerUseSummary',
-  },
-  {
-    name: '/doctor',
-    args: 'computer-use',
-    descriptionKey: 'commands.doctor',
-    summaryKey: 'commands.doctorSummary',
-  },
   { name: '/rewind', args: '[seq]', descriptionKey: 'commands.rewind', summaryKey: 'commands.rewindSummary' },
   { name: '/fork', args: '[turn]', descriptionKey: 'commands.fork', summaryKey: 'commands.forkSummary' },
   {

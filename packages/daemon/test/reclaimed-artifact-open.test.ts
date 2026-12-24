@@ -271,7 +271,7 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
     async (tombstone, stripped) => {
       const store = await reclaimedStore({ tombstone })
       const ref = { sha256: store.sha256, size: store.size, mime: 'image/png' }
-      const rows = await baselineCapture(ref, stripped)
+      const rows = baselineCapture(ref, stripped)
       const compacted = await artifactHistoryReader(
         () => async (q) => (q.order === 'desc' ? [rows[4]!] : rows.filter((r) => q.type?.includes(r.type))),
       ).read('old', 'main', new AbortController().signal)

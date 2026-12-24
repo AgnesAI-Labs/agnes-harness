@@ -407,38 +407,46 @@ export async function resumeToolEffect(
     actions.push({ effectId: root.effectId, action: actionForDecision(decision, root.replay) })
     return
   }
+  // A verified native query can lose data on crash, but has no mutation to reconcile.
+  // Never rerun it, and preserve the normal refusal path on any binding drift.
+  const interruptedRead =
+    !recoveryRefusal &&
+    !hasMatchingResult &&
+    tool.name === 'computer_use' &&
+    registered?.packageIdentity === '@agnes/computer-use' &&
+    persisted?.executionDomain === 'host-native-action' &&
+    persisted.resolvedPolicy?.isReadOnly &&
+    !persisted.resolvedPolicy.isDestructive &&
+    persisted.resolvedPolicy.replay === 'never'
   const blocked = recoveryRefusal === 'decision-continuation-blocked'
-  const code = blocked ? 'DECISION_CONTINUATION_BLOCKED' : 'TOOL_OUTCOME_UNKNOWN'
-  const notes = await notesFor(code)
+  const code = interruptedRead
+    ? 'READ_FAILED'
+    : blocked
+      ? 'DECISION_CONTINUATION_BLOCKED'
+      : 'TOOL_OUTCOME_UNKNOWN'
+  const message = interruptedRead
+    ? 'The read was interrupted. No result is available.'
+    : `the outcome of ${tool.name} is unknown: the process died after the call went out`
+  const outcome = interruptedRead ? 'error' : 'unknown'
   await s.transition(
     [
       ...undispatchedNestedEvents,
-      ...toolResultRecords(
+      ...syntheticResult(
         s,
-        {
-          toolUseId: tool.toolUseId,
-          content: [
-            {
-              type: 'text',
-              text: `the outcome of ${tool.name} is unknown: the process died after the call went out`,
-            },
-          ],
-          isError: true,
-          code,
-          dispatchPhase: recoveryRefusal ? undefined : persisted?.dispatchPhase,
-          enforcement: s.d.runtime.enforcement(),
-          authz: { decisionId: 'n/a' },
-        },
-        { sourceEventSeqs: [root.argsSeq ?? root.intentSeq] },
+        tool.toolUseId,
+        code,
+        message,
+        callSeq,
+        recoveryRefusal ? undefined : dispatchPhase,
       ),
-      ...notes,
-      s.ev('effect/settled', { effectId: root.effectId, outcome: 'unknown' }),
+      ...(await notesFor(code)),
+      s.ev('effect/settled', { effectId: root.effectId, outcome }),
     ],
     setCallsCompleted(setCallCompleted(cur, tool.toolUseId), nestedCallIds),
   )
-  actions.push({ effectId: root.effectId, action: 'unknown' })
+  actions.push({ effectId: root.effectId, action: outcome })
   // Reentry refusal says nothing about effects that may already have occurred.
-  await askUnknownOutcome(s, tool.toolUseId, tool.name)
+  if (!interruptedRead) await askUnknownOutcome(s, tool.toolUseId, tool.name)
 }
 
 export function interruptedClosers(

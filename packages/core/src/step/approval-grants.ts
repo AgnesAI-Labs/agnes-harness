@@ -360,3 +360,12 @@ export async function revokeSessionGrant(s: SessionImpl, grantId: string): Promi
     s.sessionAllows.delete(target.key)
   return true
 }
+
+export async function matchingGrants(s: SessionImpl, binding: ApprovalGrantBinding, signal: AbortSignal) {
+  const { policyDigest, actor, toolId, scope, policyVersion } = binding
+  const grants = await s.d.runtime.approvalGrants(
+    { policyDigest, actorId: actor.id, actorOrg: actor.org, toolId, scope, policyVersion },
+    signal,
+  )
+  return grants.filter((grant) => permanentGrantMatches(grant, binding))
+}

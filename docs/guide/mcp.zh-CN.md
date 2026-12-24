@@ -92,7 +92,7 @@ MCP 目录保留最多 256 字符的远端原名。公开名最长 64 字符，�
 
 ## 浏览器自动化：Playwright MCP 与 Computer Use 如何选择？
 
-对于具有可访问页面控件的业务网站，例如 CRM 导航、表单填写、表格读取或流程检查，使用 **Playwright MCP**。它通过浏览器无障碍树操作页面，可以无头运行，不占用桌面。原生桌面应用、可视化或画布控件，以及需要真实屏幕截图和像素点击的流程，使用 **Computer Use**（`agnes/computer-use`，Cua 驱动）。根据目标界面选择；Playwright MCP 仍是普通的实时 MCP 资源。
+对于具有可访问页面控件的业务网站，例如 CRM 导航、表单填写、表格读取或流程检查，使用 **Playwright MCP**。它通过浏览器无障碍树操作页面，可以无头运行，不占用桌面。在 macOS 本机开发版中，可选的 **Computer Use** 原生插件可通过辅助功能操作用户选定的应用。每次写入都需确认。
 
 在 **插件 → 连接（MCP） → 添加预设** 中选择 **Playwright MCP**。AGH 在现有可编辑表单中预填 `npx --yes @playwright/mcp@0.0.83 --headless --isolated` 和 `network` 沙箱配置。包名、版本和参数已按 [npm 包](https://www.npmjs.com/package/@playwright/mcp/v/0.0.83) 与[上游文档](https://github.com/microsoft/playwright-mcp#configuration)核对。审核命令、工作区、沙箱和工具范围，再通过普通确认保存。资源仍为**未信任、禁用**。明确选择“启用”并确认，才会信任该修订并请求激活。选择或保存预设不会安装或启动任何程序。
 

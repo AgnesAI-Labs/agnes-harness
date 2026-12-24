@@ -13,8 +13,6 @@ import type { CompositionPatch, ResolvedComposition } from '@agnes/host-common/p
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { PublicationDispatch } from '@agnes/host-common/publication-dispatch'
 import type { WorkspaceBinding } from '@agnes/host-common/workspace-authority'
-import type { HostLockedPackageMutationRuntime } from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
-import type { HostComputerUseStatusSource } from '@agnes/host-computer-use/computer-use/status'
 import type { DynamicExtension } from '@agnes/host-extensions/assemble/ext-rows'
 import type { RuntimeFactory } from '@agnes/host-extensions/assemble/packages'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
@@ -38,10 +36,6 @@ import type { childAgentCatalog } from './child-agents.js'
 /** What `Assembled.extHost` and `Host.extensions()` actually are, named once for both call sites. */
 export type ManagedExtHost = ReturnType<typeof createManagedExtHost>
 
-export type {
-  HostComputerUseRuntimeStatus,
-  HostComputerUseStatusSource,
-} from '@agnes/host-computer-use/computer-use/status'
 export type OrdinaryReconciliationLifecycle = Readonly<{
   /** Refuses new target applications and settles only after every admitted one finishes. */
   close(): Promise<void>
@@ -103,9 +97,6 @@ export type Assembled = {
   retainedModelBootstrap?: boolean
   runtimes: Partial<Record<'python' | 'typescript', RuntimeFactory>>
   adapters: AdapterBundle
-  lockedPackageMutations: HostLockedPackageMutationRuntime
-  /** Present only after platform-scoped driver install, signature verification and health checks pass. */
-  computerUse: HostComputerUseStatusSource | undefined
   /** Native, reachability-checked screenshot collector; absent on unsupported platforms. */
   computerUseArtifactGc: ComputerUseArtifactGcRuntime | undefined
   /** Live ordinary Cordis tree containing preset rows and the eight dynamic runtime seams. */

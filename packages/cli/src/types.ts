@@ -82,8 +82,6 @@ export type ParsedArgs = {
   /** `--tools` / `--disallowed-tools`: narrows the session's tools; applied before anything is sent. */
   toolFilter?: { allow?: string[]; deny?: string[] }
   cwd?: string
-  /** Explicit Computer Use rescue store; bypasses profile/package resolution. */
-  dataDir?: string
   candidateHash?: string
   reviewHash?: string
   newSession?: boolean
@@ -102,7 +100,6 @@ export type ParsedArgs = {
   standalone?: boolean
   json: boolean
   repair: boolean
-  upgrade: boolean
   format?: 'agnes' | 'sharegpt' | 'claude-code'
   html: boolean
   raw: boolean
@@ -165,10 +162,6 @@ export type ParsedArgs = {
   limit?: string
   /** Explicitly permit provider doctor to issue its bounded minimal-inference probe. */
   probe: boolean
-  /** Repeated Computer Use doctor check selectors. Owned by that command's grammar. */
-  include?: string[]
-  /** Repeated Computer Use doctor exclusions. Owned by that command's grammar. */
-  skip?: string[]
 }
 
 /** The daemon-shaped half-duplex endpoint exposed only by a local ACP boot. */

@@ -68,12 +68,7 @@ function nativePaths(platform = process.platform) {
   return [
     'packages/system-node/dist/native/agnes-system.node',
     ...(['darwin', 'linux'].includes(platform) ? ['packages/host-infrastructure/dist/native/pty-relay'] : []),
-    ...(platform === 'darwin'
-      ? [
-          'packages/host-infrastructure/dist/native/macos-process-identity',
-          'packages/host-computer-use/dist/native/macos-live-app-identity',
-        ]
-      : []),
+    ...(platform === 'darwin' ? ['packages/host-infrastructure/dist/native/macos-process-identity'] : []),
   ]
 }
 
@@ -379,9 +374,7 @@ function validateFiles(manifest, required) {
       checkLocalPath(file.path)
       if (
         process.platform !== 'win32' &&
-        /\/(?:native\/(?:pty-relay|macos-process-identity|macos-live-app-identity)|ripgrep\/rg)$/.test(
-          file.path,
-        ) &&
+        /\/(?:native\/(?:pty-relay|macos-process-identity)|ripgrep\/rg)$/.test(file.path) &&
         !(file.mode & 0o111)
       )
         fail('local helper is not executable')

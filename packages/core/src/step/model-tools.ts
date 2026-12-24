@@ -82,6 +82,7 @@ export function toolsForAttendance(
 ): RegistrySnapshot {
   return unattended
     ? narrowSnapshot(snapshot, (definition) => {
+        if (snapshot.byName.get(definition.name)?.executionDomain === 'host-native-action') return false
         if (definition.meta.requiresUser !== true) return true
         const registered = snapshot.byName.get(definition.name)
         return (

@@ -147,7 +147,7 @@
 
 ## 管理契约
 
-包管理、资源控制、配置、调度、诊断与计算机使用。这些方法可能随版本演进；请通过 SDK 使用，而不是依赖其线上结构。
+包管理、资源控制、配置、调度与诊断。这些方法可能随版本演进；请通过 SDK 使用，而不是依赖其线上结构。
 
 ### 诊断
 
@@ -341,16 +341,6 @@
 - `_agnes/v1/config.childEngines.save`
 - `_agnes/v1/config.modelSlots.get`
 - `_agnes/v1/config.modelSlots.save`
-
-### 计算机使用
-
-- `_agnes/v1/computerUse.status`
-- `_agnes/v1/computerUse.permissions.status`
-- `_agnes/v1/computerUse.permissions.grant`
-- `_agnes/v1/computerUse.doctor`
-- `_agnes/v1/computerUse.operation.start`
-- `_agnes/v1/computerUse.operation.status`
-- `_agnes/v1/computerUse.operation.cancel`
 
 ### 审批授权
 

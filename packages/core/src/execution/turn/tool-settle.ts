@@ -10,12 +10,7 @@ import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { approveReceiptArtifacts } from './context-artifact-approval.js'
 import { contextReceipt } from './context-receipt.js'
-import {
-  captureRegistrations,
-  prepareResultImages,
-  recoverResultImages,
-  selectResultImages,
-} from './tool-artifacts.js'
+import { prepareResultImages, recoverResultImages, selectResultImages } from './tool-artifacts.js'
 import { reviewToolOutput } from './tool-result-approval.js'
 import {
   boundedDiagnostic,
@@ -312,7 +307,7 @@ export async function commitToolSettlement(
             result: recordedResult,
           }).data
       }
-      rows = [...rows, ...captureRegistrations(s, call, recordedResult), ...(images ? [images.row] : [])]
+      if (images) rows = [...rows, images.row]
     }
     if (state && receipt) {
       const deliveredBytes = historicalCost(

@@ -72,7 +72,6 @@ function resourceExtension(name: string, log: string[], options: { failOpen?: bo
 
 describe('dynamic ext: rows (stage 2b, D107)', () => {
   it.each([
-    'agnes/computer-use',
     'agnes/hooks-runner',
     'agnes/privacy',
     'agnes/mcp-search',

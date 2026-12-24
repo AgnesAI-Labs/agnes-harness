@@ -27,7 +27,13 @@ import {
   DecisionSpec as SpecSchema,
 } from '@agnes/protocol/gen/session-v1'
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
-import { automaticAnswer, humanDecisionActorAllowed, requestRefusal } from './decision-authority.js'
+import {
+  automaticAnswer,
+  clarificationWindow,
+  humanDecisionActorAllowed,
+  LocalPreviews,
+  requestRefusal,
+} from './decision-authority.js'
 import { decisionCheckpoints } from './decision-checkpoints.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
@@ -64,6 +70,7 @@ export interface DecisionAuthority {
 }
 
 export interface DecisionSource {
+  readonly expiresBy?: number
   readonly permission?: true
   readonly owner: string
   readonly operationId: string
@@ -77,21 +84,6 @@ export interface DecisionAnswerContext {
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
 }
-function clarificationWindow(
-  spec: DecisionSpec,
-  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
-): number | undefined {
-  if (
-    source.owner !== 'agnes/interaction' ||
-    source.sourcePackage !== '@agnes/base' ||
-    spec.purpose !== 'interaction.clarify'
-  )
-    return undefined
-  const subject = spec.subject
-  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
-  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
-}
-
 function decisionDeadline(value: DecisionSnapshot): number {
   const request = value.request
   const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
@@ -124,6 +116,7 @@ export class DecisionCommands {
     )
   }
   private readonly waiters = new Set<() => void>()
+  readonly previews = new LocalPreviews()
   /** Decision waits in flight; a run blocked on one is waiting on a person, not stuck. */
   get waiting(): number {
     return this.waiters.size
@@ -135,6 +128,7 @@ export class DecisionCommands {
     return !this.epoch.alive
   }
   revokeScope(): void {
+    this.previews.clear()
     this.epoch.alive = false
   }
   renewScope(): void {
@@ -401,7 +395,10 @@ export class DecisionCommands {
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
           expiresAt: new Date(
-            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            Math.min(
+              source.expiresBy ?? Infinity,
+              now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            ),
           ).toISOString(),
         },
         result: null,
@@ -618,6 +615,8 @@ export class DecisionCommands {
         compilePluginConfig(value.request.spec.responseSchema)(response.value).length
       )
         fail('RESPONSE_SCHEMA')
+      if (!(await this.previews.accepts(value, context.actor, response.option, () => this.s.clock())))
+        fail('PREVIEW_REQUIRED')
       const receipt = {
         commandId: command.commandId,
         digest,
@@ -652,6 +651,7 @@ export class DecisionCommands {
           this.execution(command.handle.id)
         },
       )
+      this.previews.delete(value.handle.id)
       return detached(receipt)
     })
   }

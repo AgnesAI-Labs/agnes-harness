@@ -154,7 +154,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ## Admin contract
 
-Package administration, resource control, configuration, scheduling, diagnostics and computer use. These methods may evolve between releases; use the SDK rather than depending on their wire shape.
+Package administration, resource control, configuration, scheduling and diagnostics. These methods may evolve between releases; use the SDK rather than depending on their wire shape.
 
 ### Diagnostics
 
@@ -348,16 +348,6 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/config.childEngines.save`
 - `_agnes/v1/config.modelSlots.get`
 - `_agnes/v1/config.modelSlots.save`
-
-### Computer use
-
-- `_agnes/v1/computerUse.status`
-- `_agnes/v1/computerUse.permissions.status`
-- `_agnes/v1/computerUse.permissions.grant`
-- `_agnes/v1/computerUse.doctor`
-- `_agnes/v1/computerUse.operation.start`
-- `_agnes/v1/computerUse.operation.status`
-- `_agnes/v1/computerUse.operation.cancel`
 
 ### Approval grants
 

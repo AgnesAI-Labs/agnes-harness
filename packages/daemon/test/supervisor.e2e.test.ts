@@ -873,7 +873,7 @@ it('restores one attached SDK session after its worker is replaced', async () =>
 // production consumer (`packages/cli/launch/surface-mounts.ts`'s `fetchSurfaceMountLookup`) always
 // connects over unix, like its siblings `registerPackageAdmin`/`registerResourceControl` restrict
 // themselves off ws. Over ws it must be genuinely unregistered, not merely unauthorized.
-it('serves Computer Use status, unix-only mounts, a local Web session and the activation barrier', async () => {
+it('refuses retired Computer Use RPCs and serves unix-only mounts, a Web session and the activation barrier', async () => {
   // Short prefix deliberately: on macOS the Unix domain socket path (this dir + '/daemon/agnesd.sock')
   // must stay under sun_path's ~104-byte limit alongside an already-long `tmpdir()`.
   const dir = mkdtempSync(join(tmpdir(), 'agnes-local-web-'))
@@ -912,15 +912,15 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
     },
   })
   try {
-    // No trusted source is configured, so locked-package mutation readiness stays unknown.
+    // Even a local client cannot reach the retired built-in controls.
     await rpc.call(1, 'initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-      _meta: { 'ai.agnes.harness': { clientId: 'mutation-status-unknown' } },
+      _meta: { 'ai.agnes.harness': { clientId: 'retired-status-probe' } },
     })
     const status = await rpc.call(2, '_agnes/v1/computerUse.status', {})
-    expect(status).toMatchObject({ result: { status: 'blocked' } })
-    expect(status).not.toHaveProperty('result.lockedPackageMutations')
+    expect(status).toMatchObject({ error: { code: -32601 } })
+    expect(status).not.toHaveProperty('result')
 
     await unixClient.initialize()
     await expect(unixClient.surfaces.mounts()).resolves.toEqual({ mounts: [] })

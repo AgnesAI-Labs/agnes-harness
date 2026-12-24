@@ -421,8 +421,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       // `host.extensions()` reports insertion order. Row-backed extensions load in the order
       // the Host lists its `ext:` rows, including the Skills row.
       // hooks-runner and privacy moved onto rows in stage 2a (D98); agnes/mcp-search took
-      // agnes/mcp-client's place in MCP rows step 4 as a builtin row of its own (D123). computer-use joined the
-      // rows after subagent when the local-dev profile enabled it by default.
+      // agnes/mcp-client's place in MCP rows step 4 as a builtin row of its own (D123).
       expect(status.map((s) => s.id)).toEqual([
         'agnes/tools-core',
         'agnes/tools-search',
@@ -437,7 +436,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
         'agnes/compaction',
         'agnes/refine',
         'agnes/subagent',
-        'agnes/computer-use',
         'agnes/hooks-runner',
         'agnes/privacy',
         'agnes/plugin-creator',
@@ -462,7 +460,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       const compaction = byId('agnes/compaction')
       const refine = byId('agnes/refine')
       const subagent = byId('agnes/subagent')
-      const computerUse = byId('agnes/computer-use')
       const hooksRunner = byId('agnes/hooks-runner')
       const privacy = byId('agnes/privacy')
       const mcpSearch = byId('agnes/mcp-search')
@@ -472,7 +469,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       expect(compaction?.loaded).toBe(true)
       expect(refine?.loaded).toBe(true)
       expect(subagent?.loaded).toBe(true)
-      expect(computerUse?.loaded).toBe(true)
       expect(mcpSearch?.loaded).toBe(true)
       expect(hooksRunner?.loaded).toBe(true)
       expect(privacy?.loaded).toBe(true)
@@ -1356,10 +1352,10 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     // snapshot, and this host does not load code-mode. Count: tools-core 8, tools-search 3,
     // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
     // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
-    // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
+    // mcp-search 2, plugin-creator 6, exit_plan_mode, and the three stable MCP
     // resource tools, workflow and workflow_status, session-query 7 (including session_ref_read),
     // two goal tools, and the four schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(76)
+    expect(host.kernel.tools.size).toBe(75)
     for (const name of [
       'lsp_diagnostics',
       'session_ref_read',
@@ -1382,7 +1378,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       'plugin_candidate_read',
     ])
       expect(host.kernel.tools.resolve(name)).toMatchObject({ name })
-    expect(host.kernel.tools.resolve('computer_use')).toMatchObject({ name: 'computer_use' })
+    expect(host.kernel.tools.resolve('computer_use')).toBeUndefined()
     expect(host.kernel.tools.resolve('subagent_cancel')).toMatchObject({ name: 'subagent_cancel' })
     await host.close()
     expect(host.kernel.tools.size).toBe(0)

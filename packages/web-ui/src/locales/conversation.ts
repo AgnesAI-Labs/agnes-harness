@@ -1,4 +1,5 @@
 import { accountsLocaleCatalog } from './accounts.js'
+import { computerActionCatalog } from './computer-action.js'
 import { decisionLocaleCatalog } from './decision.js'
 import { documentPreviewLocaleCatalog } from './document-preview.js'
 import type { LocaleCatalog } from './index.js'
@@ -14,6 +15,7 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     ...judgmentCostLocaleCatalog.en,
     ...documentPreviewLocaleCatalog.en,
     ...accountsLocaleCatalog.en,
+    ...computerActionCatalog.en,
     'conversation.references': 'Referenced sources',
     'conversation.referenceTruncated': 'Excerpt truncated',
     'brand.agent': 'Agnes',
@@ -397,6 +399,7 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     ...judgmentCostLocaleCatalog['zh-CN'],
     ...documentPreviewLocaleCatalog['zh-CN'],
     ...accountsLocaleCatalog['zh-CN'],
+    ...computerActionCatalog['zh-CN'],
     'conversation.references': '引用来源',
     'conversation.referenceTruncated': '摘录已截断',
     'brand.agent': 'Agnes',

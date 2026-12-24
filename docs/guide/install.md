@@ -109,7 +109,7 @@ The Docker sysroot builds addons and PTY helpers independently of the host libc.
 
 Linux L1 command isolation uses bubblewrap with a verified filesystem, process and network boundary. A version check or an available Landlock ABI does not prove that boundary: Landlock is currently diagnostic only, not an AGH command backend. Restricted user namespaces (including container seccomp or distribution security policies) may prevent bubblewrap from working. The default refuses commands when L1 is unavailable. Choosing **full-access** explicitly runs commands without OS confinement. Do not bypass locks or change system security policy merely to suppress a diagnostic.
 
-Credentials use private owned directories (`0700`) and files (`0600`); a desktop secret-service is not required. Computer Use is currently unsupported on Linux because the pinned driver has no admitted Linux platform evidence; a graphical session alone cannot enable it. PTY and the Web workbench do not require a desktop.
+Credentials use private owned directories (`0700`) and files (`0600`); a desktop secret-service is not required. Native Computer Use is unavailable on Linux. PTY and the Web workbench do not require a desktop.
 
 For the local Web gate, provision the pinned browser and libraries once, then run the offline fixture suite:
 
@@ -176,6 +176,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 ```
 
 Open the `.app` on macOS or run the `Agnes Harness.exe` (Windows) or `Agnes Harness` (Linux) executable inside the platform folder in `packages/desktop/dist/bundles/`. Keep the bundle together. It includes the matching Node runtime and the local CLI, daemon, worker and Web assets. The package command produces a standalone bundle for local use. Publisher signing, notarization and installer distribution are separate release steps.
+
+On macOS, builds with the matching Computer Use helper enable the bundled plugin by default. Open **Plugins → Installed → Computer Use** and grant Accessibility and Screen Recording to **AGH Computer Use.app** in System Settings. Check the Desktop connection separately. If the identity check fails, rebuild Desktop and its helper from the same checkout. Select an application in a local conversation to review its access request. The plugin settings list both session and persistent grants.
 
 To run the daemon stop command with the bundled CLI, enter the app's `Contents/Resources` folder on macOS or `resources` folder on Windows and Linux. Replace `agh` in the command above with `./node/node ./runtime/agnes.mjs` on macOS and Linux, or `.\node\node.exe .\runtime\agnes.mjs` in Windows PowerShell.
 

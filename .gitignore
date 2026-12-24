@@ -95,3 +95,9 @@ packages/package-manager/bundled-plugins/fusion-x/skills.*.tmp/
 
 # Cloud image tooling is maintained in the private CNB cloud plugin repository.
 /tools/cloud-image/
+
+# Local Swift build index and generated Computer Use plugin payload
+/.index-build/
+packages/package-manager/bundled-plugins/computer-use/index.mjs
+packages/package-manager/bundled-plugins/computer-use/src/
+packages/package-manager/bundled-plugins/computer-use/NOTICE

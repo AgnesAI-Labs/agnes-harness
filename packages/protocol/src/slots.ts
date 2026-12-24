@@ -33,5 +33,12 @@ export function validateSlotPayload(slot: UiSlotName, x: unknown): ValidationRes
   if (!row) throw new Error(`slots.json is missing the table row for ${slot}`)
   const schema = (Sl as unknown as Record<string, TSchema>)[row.payload] as TSchema | undefined
   if (!schema) throw new Error(`slots.json names a payload definition that does not exist: ${row.payload}`)
+  // The Host projects desktop references from its own execution records.
+  // An extension fill must never be able to mint one, even with a valid shape.
+  if (slot === 'tool.card.inline' && x && typeof x === 'object' && 'desktopRecord' in x)
+    return {
+      ok: false,
+      errors: [{ code: 'UNKNOWN_KEY', key: 'desktopRecord', path: '', message: 'Reserved Host projection' }],
+    }
   return validateAgainst(schema, x)
 }

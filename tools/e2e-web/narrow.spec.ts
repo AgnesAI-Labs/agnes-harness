@@ -55,7 +55,6 @@ const sections = [
   'application',
   'history',
   'archived',
-  'computer-use',
   'diagnostics',
   'general',
 ]

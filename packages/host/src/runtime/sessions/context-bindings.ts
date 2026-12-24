@@ -4,7 +4,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { type HostToolDispatchPort, Kernel, type SessionOptions, type StorageAdapter } from '@agnes/core'
 import { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 import { assertWorkspaceBinding, type WorkspaceBinding } from '@agnes/host-common/workspace-authority'
-import { authorizedComputerUseDispatch } from '@agnes/host-computer-use/computer-use/host-dispatch'
 import { ownerFile, sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import {
   createContextRefReaders,
@@ -14,6 +13,7 @@ import {
 } from '@agnes/host-providers/assemble/context-ref-reader'
 import { createHistoryAuthority, historyBinding } from '@agnes/host-providers/assemble/reference-history'
 import { contextTransportQuota } from './context-quota.js'
+import { authorizedNativeDispatch } from './native-action-dispatch.js'
 
 type AdmitView = Parameters<typeof createHistoryAuthority>[0]['admitView']
 
@@ -332,7 +332,7 @@ function scopedWorkerHistoryContext(
       let projection: ReturnType<typeof createSpillProjection> | undefined
       return {
         ...history,
-        ...(hostToolDispatch ? { dispatchContextTool: authorizedComputerUseDispatch(hostToolDispatch) } : {}),
+        ...(hostToolDispatch ? { dispatchContextTool: authorizedNativeDispatch(hostToolDispatch) } : {}),
         bindHistoryTool(log, lane, name, invocation) {
           if (log.key !== bound.sessionKey || invocation.aborted) return {}
           const binding = { ...history, log, lane }

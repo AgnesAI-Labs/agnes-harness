@@ -277,7 +277,6 @@ export async function importInto(
     ephemeral: false,
     json: false,
     repair: false,
-    upgrade: false,
     html: false,
     raw: false,
     resolved: false,

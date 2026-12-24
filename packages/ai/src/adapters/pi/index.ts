@@ -25,6 +25,7 @@ import {
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
+import { framePayload, registerFrameRoute } from './computer-frames.js'
 import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
@@ -215,7 +216,10 @@ export class PiAdapter extends WireAdapter {
   }
 
   routes(): RouteDecl[] {
-    return [...this.manual.values()].map(({ models: _models, keyless: _keyless, ...decl }) => decl)
+    return [...this.manual.values()].map(({ models: _models, keyless: _keyless, ...decl }) => {
+      if (this.streamImpl === streamOverApi) registerFrameRoute(decl, this)
+      return decl
+    })
   }
 
   models(route: string): ModelRecord[] {
@@ -296,8 +300,10 @@ export class PiAdapter extends WireAdapter {
     const requestHeaders = this.requestHeaders(route, req)
     const dropThinking = record.thinkingReplay === 'drop'
     let context: Context
+    let frames: ReturnType<typeof framePayload>
     try {
       context = renderedContext(decl, record, req, this.providerId)
+      frames = framePayload(req, this, context, record)
     } catch (error) {
       yield {
         type: 'error',
@@ -326,10 +332,11 @@ export class PiAdapter extends WireAdapter {
       yield sendRefused
       return
     }
-    const prefix = physicalPrefixCapture(opts.observeTerminal, req, route)
+    // Prefix comparisons retain the previous serialized body. Keep terminal usage independent.
+    const prefix = frames ? undefined : physicalPrefixCapture(opts.observeTerminal, req, route)
     const localLimit =
       opts.beforePhysicalSend || decl.api === 'openai-codex-responses'
-        ? this.localBounds(route, req)?.requestBytes
+        ? piLocalBounds(decl, req, this.providerId, context)?.requestBytes
         : undefined
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
@@ -378,9 +385,10 @@ export class PiAdapter extends WireAdapter {
       attemptTransport(
         opts,
         transforms,
-        (bytes) => {
+        (bytes, extraBytes) => {
           checkPayloadBytes(bytes)
-          if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit) {
+          // The local envelope includes the image markers. Only their exact Base64 delta is additional.
+          if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit + extraBytes) {
             payloadError = 'Request exceeded its local transport bound'
             throw new Error(payloadError)
           }
@@ -389,6 +397,7 @@ export class PiAdapter extends WireAdapter {
         isOpenAIStream ? idleMs : undefined,
         captureMinimum,
         { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+        frames,
       )
     try {
       const pending = this.ledger.read(ledgerKey)
@@ -553,9 +562,10 @@ export class PiAdapter extends WireAdapter {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
             ...output,
             ...producer.options,
+            ...(frames ? { cacheRetention: 'none' as const } : {}),
             onPayload: (payload) => {
               compatiblePayload(decl.api, payload, req, dropThinking)
-              keepCacheBreakpointOnHistory(decl.api, payload, req)
+              if (!frames) keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
               checkPayloadBytes(serializedPayloadBytes(payload))

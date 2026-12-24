@@ -6,7 +6,7 @@ import type {
   ProfileManagedDefinition,
 } from '@agnes/extension-api'
 import { CHANNEL_CONFIG_SCHEMA, channelKind, channelServiceCapabilities } from '@agnes/extension-api'
-import type { HostCapabilityGrant } from '@agnes/package-manager'
+import { type HostCapabilityGrant, RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { grantKey, type RowOrigin, type RowOriginLookup } from '@agnes/plugin-runtime/host'
 import type { JsonValue, PluginCapabilities } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
@@ -41,6 +41,9 @@ export function installProfileRuntime(
     managed: ProfileManagedResources
     streams: ProfileStreams
     /** Assembly-scoped release grants for verified rows; plugins never supply them. */
+    nativeLifecycle?(
+      origin: Readonly<RowOrigin>,
+    ): import('@agnes/extension-api').ProfileManagedInit['nativeActionLifecycle']
     hostGrants?(origin: Readonly<RowOrigin>): HostCapabilityGrant
     /** Backend inputs for rows whose release grant includes `bundledApp`. */
     bundledApp?: BundledAppHost
@@ -324,8 +327,22 @@ export function installProfileRuntime(
         )
       if (!descriptor || descriptor.artifact.kind !== 'in-process' || row.capabilities?.store !== true)
         throw rpcError('CAPABILITY_DENIED')
+      const grants = deps.hostGrants?.(row.origin)
+      // An installed snapshot can outlive its release grant during an upgrade.
+      // Keep it dormant before it can acquire the managed process marker. A
+      // failed start without a shutdown handler would fence the replacement.
+      const native = row.origin.rowId === RELEASE_DEFAULTS.nativeActionRow
+      if (
+        native &&
+        (grants?.nativeAction !== true || definition.id !== 'aghdesktop' || !deps.nativeLifecycle)
+      )
+        return {
+          async get(): Promise<never> {
+            throw rpcError('CAPABILITY_DENIED')
+          },
+        }
       const bundledApp =
-        deps.bundledApp && deps.hostGrants?.(row.origin).bundledApp === true
+        deps.bundledApp && grants?.bundledApp === true
           ? { host: deps.bundledApp, packageId: row.origin.packageId, service: definition.id }
           : undefined
       const legacyChannelServices =
@@ -341,6 +358,17 @@ export function installProfileRuntime(
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
+        ...(native
+          ? {
+              nativeLifecycle() {
+                row.assert()
+                if (deps.hostGrants?.(row.origin).nativeAction !== true) throw rpcError('CAPABILITY_DENIED')
+                const lifecycle = deps.nativeLifecycle?.(row.origin)
+                if (!lifecycle) throw rpcError('CAPABILITY_DENIED')
+                return lifecycle
+              },
+            }
+          : {}),
         definition,
         descriptor,
         store: ownedStore(deps.namespace(row.owner, `managed:${definition.id}`), () => {}, true),

@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
-import { resolveAutoDeferral } from '../../registry/tools.js'
+import { actionReviewFor, type RegistrySnapshot, resolveAutoDeferral } from '../../registry/tools.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import { computerFrameRoute } from '../../request/transient-computer-frames.js'
 import { modelVisibleTool, toolNamesForModel, toolsForModel } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
@@ -20,9 +21,33 @@ export function discloseTools(s: SessionImpl): string[] {
   return eager().filter((name) => !toolArgumentsDisabled(s, name) && !disclosureRestriction(s, { name }))
 }
 
+// Narrow the model view before either assembly path computes schema bytes.
+// Keep the private review, execution schema and authority on the original registration.
+function nativeModelView(s: SessionImpl, snapshot: RegistrySnapshot, images: boolean): RegistrySnapshot {
+  let byName: Map<string, import('../../registry/tools.js').RegisteredTool> | undefined
+  for (const [name, def] of snapshot.byName) {
+    if (def.executionDomain !== 'host-native-action') continue
+    if (
+      images &&
+      (name !== 'computer_use' || def.packageIdentity !== '@agnes/computer-use' || computerFrameRoute(s))
+    )
+      continue
+    const review = actionReviewFor(def)
+    const text = review?.textModelParameters?.()
+    if (!text) continue
+    byName ??= new Map(snapshot.byName)
+    byName.set(name, {
+      ...def,
+      modelParameters: text,
+      description: review?.textModelDescription?.() ?? def.description,
+    })
+  }
+  return byName ? { ...snapshot, byName, defs: [...byName.values()] } : snapshot
+}
+
 export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
   const t = s.turn!
-  let snapshot = toolsForModel(t.snapshot, computerUseAllowed)
+  let snapshot = nativeModelView(s, toolsForModel(t.snapshot, computerUseAllowed), computerUseAllowed)
   if (usesLayeredAssembly(s)) {
     const requested = tools && new Set(tools)
     const defs = resolveAutoDeferral(

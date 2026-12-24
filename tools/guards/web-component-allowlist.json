@@ -25,9 +25,6 @@
     "packages/web-admin/src/settings/session-tools.tsx": {
       "intrinsic": 2
     },
-    "packages/web-conversation/src/computer-use.ts": {
-      "dom": 1
-    },
     "packages/web-conversation/src/tool-icon.ts": {
       "dom": 2
     },

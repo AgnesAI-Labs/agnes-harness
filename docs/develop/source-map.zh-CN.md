@@ -2,7 +2,7 @@
 
 [English](source-map.md) | 简体中文
 
-[文档导航](../README.zh-CN.md) · [架构](architecture.zh-CN.md)
+[文档导航](../README.zh-CN.md) · [架构](architecture.zh-CN.md) · [Computer Use 统一技术设计与并行开发计划](computer-use-design.zh-CN.md)
 
 从你想改变的行为找代码，再沿同一行的测试检查现有合同。首次阅读可以按 CLI/Web → SDK → daemon/worker → Host/Core 的顺序跟踪一次请求；开发插件则先看 Cordis、包治理和前端槽位。
 
@@ -29,7 +29,7 @@
 | 执行循环/恢复 | [core-common](../../packages/core-common/src), [core-child-control](../../packages/core-child-control/src), [core-ledger](../../packages/core-ledger/src), [core-effects](../../packages/core-effects/src), [Core artifacts](../../packages/core/src/artifacts), [core](../../packages/core/src) | [core tests](../../packages/core/test) |
 | 状态权威、副本与恢复 | [状态归属](state-ownership.zh-CN.md) | [寄存器校验](../../packages/core-ledger/test/tracker.test.ts) |
 | provider 类型/统一生命周期/组合目录 | [类型合同](../../packages/extension-api/src/provider-kind.ts)、[服务合同](../../packages/extension-api/src/service-provider.ts)、[注册表](../../packages/host-common/src/assemble/provider-registry.ts)、[绑定](../../packages/host-common/src/assemble/service-binding.ts)、[选择](../../packages/host-providers/src/assemble/provider-selection.ts)、[provider 架构](architecture-plugins.zh-CN.md) | [注册与选择测试](../../packages/host/test/owners/host-common/test/assemble/provider-registry.test.ts)、[服务绑定](../../packages/host/test/service-bindings.test.ts)、[Host 装配](../../packages/host/test/assemble/tool-providers.test.ts) |
-| 配置/装配/凭据/平台 | [host-common](../../packages/host-common/src), [host-infrastructure](../../packages/host-infrastructure/src), [host-computer-use](../../packages/host-computer-use/src), [host-artifacts](../../packages/host-artifacts/src), [host-extensions](../../packages/host-extensions/src), [host-providers](../../packages/host-providers/src), [Host runtime](../../packages/host/src/runtime), [host](../../packages/host/src)、[system-node](../../packages/system-node/src) | [host tests](../../packages/host/test) |
+| 配置/装配/凭据/平台 | [host-common](../../packages/host-common/src), [host-infrastructure](../../packages/host-infrastructure/src), [Native Computer Use](../../packages/computer-use), [host-artifacts](../../packages/host-artifacts/src), [host-extensions](../../packages/host-extensions/src), [host-providers](../../packages/host-providers/src), [Host runtime](../../packages/host/src/runtime), [host](../../packages/host/src)、[system-node](../../packages/system-node/src) | [host tests](../../packages/host/test) |
 | 模型/流解析 | [ai](../../packages/ai/src) | [ai tests](../../packages/ai/test) |
 | 标准工具/接缝 | [base extensions](../../packages/base/extensions)、[base](../../packages/base/src) | [base tests](../../packages/base/test) |
 | Code 工作流 | [code](../../packages/code/src) | [code tests](../../packages/code/test) |

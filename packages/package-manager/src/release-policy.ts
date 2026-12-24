@@ -31,7 +31,6 @@ export const RELEASE_EXTENSION_IDS: ReadonlySet<string> = new Set([
   'agnes/compaction',
   'agnes/refine',
   'agnes/subagent',
-  'agnes/computer-use',
   'agnes/code-mode',
   'agnes/hooks-runner',
   'agnes/privacy',
@@ -55,7 +54,8 @@ export const RELEASE_HOOK_RANKS: ReadonlyMap<string, number> = new Map(
 export const RELEASE_DEFAULTS = freezeData({
   extensionOwner: '@agnes/base',
   skillExtension: 'agnes/skills',
-  computerUseExtension: 'agnes/computer-use',
+  nativeActionTool: 'computer_use',
+  nativeActionRow: 'ext:agnes.computer-use/main',
   modelAdapterPackage: '@agnes/ai',
   modelAdapterCompanion: '@agnes/model-adapters',
   childProvider: 'in-process',

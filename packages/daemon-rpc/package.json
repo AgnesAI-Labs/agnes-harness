@@ -11,7 +11,6 @@
     "./local/auth": "./src/local/auth.ts",
     "./local/command-binding": "./src/local/command-binding.ts",
     "./local/command-queue": "./src/local/command-queue.ts",
-    "./local/computer-use-control": "./src/local/computer-use-control.ts",
     "./local/follow-up-runner": "./src/local/follow-up-runner.ts",
     "./local/index": "./src/local/index.ts",
     "./local/methods/acp": "./src/local/methods/acp.ts",

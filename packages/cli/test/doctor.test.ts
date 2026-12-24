@@ -32,16 +32,6 @@ function deps(): DoctorCommandDeps {
 }
 
 describe('doctor command aggregation', () => {
-  it('fails Computer Use-only selectors closed before running ordinary doctor sections', async () => {
-    const d = deps()
-    const result = await doctorCommand(parseArgs(['doctor', 'storage', '--include', 'binary']), d)
-    expect(result).toEqual({
-      text: '--include and --skip are only supported by doctor computer-use',
-      json: [],
-      exitCode: 2,
-    })
-  })
-
   it('requires an explicit provider probe flag and keeps the ordinary doctor grammar closed', async () => {
     expect(parseArgs(['doctor', 'provider', '--probe']).probe).toBe(true)
     expect(parseArgs(['doctor', '--probe']).probe).toBe(true)

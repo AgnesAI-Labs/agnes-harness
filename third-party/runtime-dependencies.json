@@ -66,6 +66,7 @@
         "examples/community/deliverables-gallery",
         "examples/ui/interaction-renderer",
         "examples/ui/tool-result-card",
+        "packages/computer-use/cua-ui",
         "packages/judgment-ui",
         "packages/package-manager/bundled-plugins/browser",
         "packages/package-manager/bundled-plugins/conversation-ui",
@@ -133,11 +134,12 @@
         "packages/base",
         "packages/cli",
         "packages/code",
+        "packages/computer-use/computer-use",
+        "packages/computer-use/cua",
         "packages/core",
         "packages/extension-api",
         "packages/fusion-x",
         "packages/host",
-        "packages/host-computer-use",
         "packages/host-extensions",
         "packages/host-providers",
         "packages/loop-jev",
@@ -236,7 +238,7 @@
       "source": "https://github.com/nodejs/undici",
       "purpose": "Provides the explicit HTTP dispatcher used by bounded public retrieval.",
       "rationale": "Allows connection policy and redirect handling to stay under Host control instead of relying on ambient global fetch state. Undici 7 dispatchers are compatible with Node 24 built-in fetch; public-fetch retains its independent Undici 8 policy transport.",
-      "consumers": ["packages/host-computer-use", "packages/host-infrastructure", "packages/system-node"]
+      "consumers": ["packages/host-infrastructure", "packages/system-node"]
     },
     {
       "name": "ws",
@@ -275,7 +277,6 @@
         "packages/base",
         "packages/cli",
         "packages/host",
-        "packages/host-computer-use",
         "packages/host-extensions",
         "packages/protocol"
       ]
@@ -306,6 +307,7 @@
       "purpose": "DOM renderer for the web workbench and client module mount points; bundled into /vendor/* shared-singleton chunks.",
       "rationale": "Same pin line as react (WC5).",
       "consumers": [
+        "packages/computer-use/cua-ui",
         "packages/judgment-ui",
         "packages/superagent-ui",
         "packages/web",

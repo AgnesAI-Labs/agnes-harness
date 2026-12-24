@@ -127,13 +127,6 @@ export type MethodName =
   | '_agnes/v1/config.test'
   | '_agnes/v1/config.save'
   | '_agnes/v1/config.account'
-  | '_agnes/v1/computerUse.status'
-  | '_agnes/v1/computerUse.permissions.status'
-  | '_agnes/v1/computerUse.permissions.grant'
-  | '_agnes/v1/computerUse.doctor'
-  | '_agnes/v1/computerUse.operation.start'
-  | '_agnes/v1/computerUse.operation.status'
-  | '_agnes/v1/computerUse.operation.cancel'
   | '_agnes/v1/approvalGrants.list'
   | '_agnes/v1/approvalGrants.revoke'
   | '_agnes/v1/approvalGrants.forSession'
@@ -309,22 +302,6 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/config.childEngines.save': clientRequest(ChildEnginesSaveParams, ChildEnginesState),
   '_agnes/v1/config.modelSlots.get': clientRequest(RuntimeAdminEmpty, ModelSlotsSnapshot),
   '_agnes/v1/config.modelSlots.save': clientRequest(ModelSlotsSnapshot, ModelSlotsSnapshot),
-  '_agnes/v1/computerUse.status': clientRequest(A.Empty, A.ComputerUseStatusResult),
-  '_agnes/v1/computerUse.permissions.status': clientRequest(A.Empty, A.ComputerUsePermissionsStatusResult),
-  '_agnes/v1/computerUse.permissions.grant': clientRequest(A.Empty, A.ComputerUsePermissionsStatusResult),
-  '_agnes/v1/computerUse.doctor': clientRequest(A.ComputerUseDoctorParams, A.ComputerUseDoctorResult),
-  '_agnes/v1/computerUse.operation.start': clientRequest(
-    A.ComputerUseOperationStartParams,
-    A.ComputerUseOperationResult,
-  ),
-  '_agnes/v1/computerUse.operation.status': clientRequest(
-    A.ComputerUseOperationStatusParams,
-    A.ComputerUseOperationResult,
-  ),
-  '_agnes/v1/computerUse.operation.cancel': clientRequest(
-    A.ComputerUseOperationIdParams,
-    A.ComputerUseOperationResult,
-  ),
   '_agnes/v1/approvalGrants.list': clientRequest(A.ApprovalGrantListParams, A.ApprovalGrantListResult),
   '_agnes/v1/approvalGrants.revoke': clientRequest(A.ApprovalGrantRevokeParams, A.ApprovalGrantRecord),
   '_agnes/v1/approvalGrants.forSession': clientRequest(

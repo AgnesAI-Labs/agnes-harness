@@ -77,7 +77,6 @@
     "@agnes/extension-api": "workspace:*",
     "@agnes/host-artifacts": "workspace:*",
     "@agnes/host-common": "workspace:*",
-    "@agnes/host-computer-use": "workspace:*",
     "@agnes/host-infrastructure": "workspace:*",
     "@agnes/git-worktree-contract": "workspace:*",
     "@agnes/intelligent-ui-contract": "workspace:*",

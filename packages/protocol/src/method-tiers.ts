@@ -3,7 +3,7 @@ import type { MethodName } from './methods.js'
 /**
  * Stability tier of every protocol method.
  * - `client`: what third-party clients rely on (sessions, submit, decisions, events); promised stable.
- * - `admin`: package, resource, configuration, scheduling, diagnostics and computer-use control; may evolve.
+ * - `admin`: package, resource, configuration, scheduling and diagnostics; may evolve.
  * Every MethodName must be classified; docs/reference/protocol-tiers.md lists the same split.
  */
 export type MethodTier = 'client' | 'admin'
@@ -169,13 +169,6 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/config.childEngines.save': 'admin',
   '_agnes/v1/config.modelSlots.get': 'admin',
   '_agnes/v1/config.modelSlots.save': 'admin',
-  '_agnes/v1/computerUse.status': 'admin',
-  '_agnes/v1/computerUse.permissions.status': 'admin',
-  '_agnes/v1/computerUse.permissions.grant': 'admin',
-  '_agnes/v1/computerUse.doctor': 'admin',
-  '_agnes/v1/computerUse.operation.start': 'admin',
-  '_agnes/v1/computerUse.operation.status': 'admin',
-  '_agnes/v1/computerUse.operation.cancel': 'admin',
   '_agnes/v1/approvalGrants.list': 'admin',
   '_agnes/v1/approvalGrants.revoke': 'admin',
   '_agnes/v1/approvalGrants.forSession': 'admin',

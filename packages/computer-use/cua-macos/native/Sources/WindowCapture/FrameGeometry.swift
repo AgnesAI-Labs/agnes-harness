@@ -1,0 +1,132 @@
+import AppKit
+import CoreText
+
+struct FrameGeometry {
+  let bounds: CGRect
+  let width, height: Int
+
+  // AX and output coordinates start at the top left. Use the actual integer
+  // dimensions on both axes, including after downsampling on a Retina display.
+  func pixels(_ rect: CGRect, inset: CGFloat = 0) throws -> CGRect {
+    guard bounds.isFiniteRect, !bounds.isEmpty, rect.isFiniteRect, !rect.isEmpty,
+      bounds.contains(rect), (1...1456).contains(width), (1...1456).contains(height)
+    else { throw Refusal.forbidden }
+    let sx = CGFloat(width) / bounds.width
+    let sy = CGFloat(height) / bounds.height
+    let x = ceil((rect.minX - bounds.minX) * sx) + inset
+    let y = ceil((rect.minY - bounds.minY) * sy) + inset
+    let right = floor((rect.maxX - bounds.minX) * sx) - inset
+    let bottom = floor((rect.maxY - bounds.minY) * sy) - inset
+    guard right > x, bottom > y else { throw Refusal.unavailable }
+    return CGRect(x: x, y: y, width: right - x, height: bottom - y)
+  }
+
+  func drawing(_ rect: CGRect) -> CGRect {
+    CGRect(x: rect.minX, y: CGFloat(height) - rect.maxY, width: rect.width, height: rect.height)
+  }
+}
+
+struct FrameBinding {
+  let id = ref()
+  let window: CGWindowID
+  let geometry: FrameGeometry
+  let regions: [CGRect]
+  let focus: Focus?
+  let thumbnail: ObservationThumbnail?
+  // Local only. Do not publish AX references for a vision-only frame.
+  var inspection: PixelInspection? = nil
+  struct Focus {
+    let id = ref()
+    let element: AXUIElement
+  }
+
+  static func verifiedFocus(
+    _ identity: WindowIdentity, _ context: AXContext,
+    _ inspected: PixelInspection
+  ) -> Focus? {
+    let target = identity.window
+    guard context.window == target.ax, let focus = context.focus,
+      (try? context.check(target)) != nil,
+      NSRunningApplication(processIdentifier: target.owner.pid)?.isActive == true,
+      focus.same(kAXWindowAttribute, target.ax),
+      focus.read(kAXFocusedAttribute) as? Bool == true,
+      let index = inspected.controls.firstIndex(where: { CFEqual($0.node, focus) }),
+      inspected.regions.contains(where: { $0.index == index }),
+      [kAXTextFieldRole, kAXTextAreaRole].contains(inspected.facts[index].role),
+      ElementState(inspected.controls[index]).text?.purpose != nil
+    else { return nil }
+    return Focus(element: focus)
+  }
+}
+
+// Draw opaque numbers only on the model copy. A small or clipped label
+// invalidates fusion instead of shifting the number to a different control.
+func numberedWindow(_ image: CGImage, geometry: FrameGeometry, boxes: [CGRect]) throws -> CGImage {
+  guard !boxes.isEmpty, boxes.count <= 200,
+    let canvas = CGContext(
+      data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+  else { throw Refusal.unavailable }
+  canvas.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+  let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 10, nil)
+  for (offset, box) in boxes.enumerated() {
+    let label = NSAttributedString(
+      string: String(offset + 1),
+      attributes: [
+        .font: font, .foregroundColor: CGColor(gray: 1, alpha: 1),
+      ])
+    let line = CTLineCreateWithAttributedString(label)
+    let width = ceil(CTLineGetTypographicBounds(line, nil, nil, nil)) + 4
+    guard box.width >= width, box.height >= 12 else { throw Refusal.ambiguous }
+    let tag = geometry.drawing(CGRect(x: box.maxX - width, y: box.minY, width: width, height: 12))
+    canvas.setFillColor(red: 0, green: 0.2, blue: 0.7, alpha: 1)
+    canvas.fill(tag)
+    canvas.textPosition = CGPoint(x: tag.minX + 2, y: tag.minY + 2)
+    CTLineDraw(line, canvas)
+  }
+  guard let numbered = canvas.makeImage() else { throw Refusal.unavailable }
+  return numbered
+}
+
+extension WindowIdentity {
+  var screenCurrent: Bool {
+    guard let screenID, let layers = try? WindowLayer.current() else { return false }
+    return WindowLayer.visibility(layers, pid: window.owner.pid, bounds: rect, id: screenID)
+      != .unknown
+  }
+}
+
+// One short-lived, unnumbered derivative of the masked frame. It can only
+// travel on the private evidence read for the same live observation.
+final class ObservationThumbnail {
+  private let lock = NSLock()
+  private var bytes: Data?
+  let width, height: Int
+  let deadline = ContinuousClock.now + .seconds(5)
+
+  init?(_ masked: CGImage) {
+    let scale = min(1, 320.0 / Double(max(masked.width, masked.height)))
+    width = max(1, Int(Double(masked.width) * scale))
+    height = max(1, Int(Double(masked.height) * scale))
+    guard
+      let canvas = CGContext(
+        data: nil, width: width, height: height,
+        bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    canvas.draw(masked, in: CGRect(x: 0, y: 0, width: width, height: height))
+    guard let image = canvas.makeImage() else { return nil }
+    bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
+      self?.lock.withLock { self?.bytes = nil }
+    }
+  }
+
+  func take() throws -> Data {
+    try lock.withLock {
+      defer { bytes = nil }
+      guard .now < deadline, let bytes else { throw Refusal.stale }
+      return bytes
+    }
+  }
+}

@@ -16,7 +16,12 @@ function canonical(value: unknown): string {
 }
 export function snapshotKey(snapshot: RegistrySnapshot): string {
   const entries = snapshot.defs
-    .filter((t) => t.name !== 'run_code' && !t.meta.deferLoading)
+    .filter(
+      (t) =>
+        t.name !== 'run_code' &&
+        !t.meta.deferLoading &&
+        snapshot.byName.get(t.name)?.executionDomain !== 'host-native-action',
+    )
     .map((t) => [t.name, t.parameters] as const)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   return createHash('sha256').update(canonical(entries)).digest('hex')

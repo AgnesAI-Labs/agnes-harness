@@ -5016,25 +5016,14 @@ it.each([false, true])(
   },
 )
 
-it('renders Computer Use in the application and retires its late operation reply on pagehide', async () => {
+it('opens the plugins list for the retired Computer Use link without querying the legacy driver', async () => {
   installPublicFixture()
   history.replaceState(null, '', '/?page=plugins&tab=plugins.computer-use#test-launcher-token')
-  let finish!: (value: unknown) => void
-  const pending = new Promise<unknown>((resolvePromise) => {
-    finish = resolvePromise
-  })
   const listSkins = vi.fn(async () => ({ revision: 'fixture', skins: [] }))
   const call = vi.fn(async (method: string) => {
     if (method === '_agnes/v1/voice.settings.get')
       return { revision: '0'.repeat(64), settings: structuredClone(DEFAULT_VOICE_SETTINGS) }
-    if (method.endsWith('operation.start')) return pending
-    if (method.endsWith('operation.status')) return { status: 'not-found' }
-    if (method.endsWith('permissions.status')) return { status: 'granted' }
-    return {
-      status: 'ready',
-      driver: { platform: 'darwin', version: 'fixture' },
-      runtime: { state: 'idle', startAttempted: false },
-    }
+    return {}
   })
   sdk.createClient.mockReturnValue({
     call,
@@ -5051,37 +5040,13 @@ it('renders Computer Use in the application and retires its late operation reply
     session: { list: vi.fn(async () => ({ items: [] })) },
   })
   await bootApp()
-  // This page is lazy-loaded; cold module loading can outlast waitFor's one-second default.
-  await vi.waitFor(
-    () =>
-      expect(
-        document.querySelector('[data-testid=computer-use-capability]'),
-        `${location.href}\n${document.body.textContent?.slice(-3500)}`,
-      ).not.toBeNull(),
-    { timeout: 10_000 },
-  )
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-more-toggle]')?.click()
-  await vi.waitFor(() =>
-    expect(document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.disabled).toBe(
-      false,
-    ),
-  )
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.click()
-  await vi.waitFor(() =>
-    expect(call).toHaveBeenCalledWith('_agnes/v1/computerUse.operation.start', { kind: 'update' }),
-  )
-  window.dispatchEvent(new Event('pagehide'))
-  const pane = document.querySelector('[data-testid=computer-use-capability]')
-  const before = pane?.innerHTML
-  const requests = call.mock.calls.length
-  const skinReads = listSkins.mock.calls.length
-  window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
-  finish({ status: 'found', operationId: 'retired', kind: 'update', state: 'running', phase: 'installing' })
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
-  expect(pane?.innerHTML).toBe(before)
-  expect(call.mock.calls).toHaveLength(requests)
-  expect(listSkins.mock.calls).toHaveLength(skinReads)
-  expect(call.mock.calls.some(([method]) => method.endsWith('operation.cancel'))).toBe(false)
+  await vi.waitFor(() => expect(document.querySelector('[data-capability="search"]')).not.toBeNull(), {
+    timeout: 10000,
+  })
+  expect(
+    document.querySelector('[data-capability="computer-use"], [data-testid="computer-use-capability"]'),
+  ).toBeNull()
+  expect(call.mock.calls.filter(([method]) => method.startsWith('_agnes/v1/computerUse.'))).toEqual([])
 })
 
 // Opt-in synthetic sampling of the actual app entry; report files live outside the repository.

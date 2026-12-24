@@ -16,8 +16,6 @@ import type {
   TaskScopeSource,
   WorkflowRunSource,
 } from '@agnes/extension-api'
-import type { ComputerUseBackendProvider } from '../extensions/computer-use/src/backend.js'
-import type { ComputerUseToolOptions } from '../extensions/computer-use/src/tool.js'
 import type { EgressGate } from '../extensions/privacy/src/index.js'
 import type { ConnectRefinement } from '../extensions/refine/src/port.js'
 import type { SkillRuntimeDiscovery, SkillRuntimeInput } from '../extensions/skills/src/runtime.js'
@@ -218,9 +216,6 @@ export type SeamInitContext = {
       signal: AbortSignal,
     ): Promise<void>
   }
-  /** Supplied only to the exact trusted computer-use extension after platform driver admission. */
-  computerUseBackendProvider?: ComputerUseBackendProvider
-  computerUseOptions?: ComputerUseToolOptions
   /** Host-owned child-control port, supplied to every `@agnes/base`-owned context. Base strips it
    *  from every factory mounted through its `ecosystem` map except agnes/subagent (see
    *  `mountEcosystem`). The MCP server row context and the isolated hooks-runner preparation are

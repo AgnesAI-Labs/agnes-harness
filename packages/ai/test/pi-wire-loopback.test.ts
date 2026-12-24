@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import type { ModelInputLimits } from '@agnes/protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
 import { toContext } from '../src/adapters/pi/to-context.js'
 import { PiTerminalEvidence } from '../src/adapters/pi/translate.js'
 import { streamOverApi } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
-import { PiAdapter, toPiModel } from '../src/index.js'
+import { createProvider, NullContractStore, PiAdapter, toPiModel } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
 
@@ -38,6 +40,8 @@ let server: Server
 let port = 0
 let hits: Hit[] = []
 let receivedHash = ''
+let bodies: string[] = []
+let statusCode = 500
 let originalFetch: typeof globalThis.fetch
 const savedEnv: Record<string, string | undefined> = {}
 
@@ -52,9 +56,11 @@ const baseUrl = () => `http://127.0.0.1:${port}`
 beforeAll(async () => {
   installLoopbackOnly()
   server = createServer(async (req, res) => {
-    const digest = createHash('sha256')
-    for await (const chunk of req) digest.update(chunk)
-    receivedHash = digest.digest('hex')
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = Buffer.concat(chunks)
+    receivedHash = createHash('sha256').update(body).digest('hex')
+    bodies.push(body.toString('utf8'))
     hits.push({
       url: req.url ?? '',
       headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])),
@@ -120,7 +126,26 @@ beforeAll(async () => {
       )
       return
     }
-    res.writeHead(500, { 'content-type': 'application/json' })
+    if (statusCode === 200) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const chunk = {
+        id: 'response',
+        object: 'chat.completion.chunk',
+        model: 'm1',
+        created: 1,
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }
+      res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+      return
+    }
+    if (statusCode === -1) return // stall until client timeout
+    if (statusCode === 0) {
+      res.destroy()
+      return
+    }
+    if (statusCode === 307) res.setHeader('location', `${baseUrl()}/redirected`)
+    res.writeHead(statusCode, { 'content-type': 'application/json' })
     res.end('{"message":"the test answered this"}')
   })
   // A third transport, and the third time this recorder has had to grow to see one. `node:http`
@@ -174,6 +199,8 @@ afterAll(async () => {
 })
 
 afterEach(() => {
+  statusCode = 500
+  bodies = []
   hits = []
   assertLoopbackOnly()
 })
@@ -489,3 +516,223 @@ it('aborts the real Pi producer before it can queue the first over-budget delta'
   expect(seen.at(-1)).toMatchObject({ type: 'error', code: 'CONTRACT_MISMATCH', retryable: false })
   expect(seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []))).not.toContain('z')
 })
+
+// A grayscale pixel identifies each observation even after PNG decompression.
+function markedPng(marker: number) {
+  const word = (n: number) => {
+    const b = Buffer.alloc(4)
+    b.writeUInt32BE(n)
+    return b
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    return Buffer.concat([word(data.length), body, word(crc32(body))])
+  }
+  // Keep the PNG larger than the text-only local transport allowance.
+  const raw = Buffer.alloc(65 * 64)
+  raw[1] = marker
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.concat([word(64), word(64), Buffer.from([8, 0, 0, 0, 0])])),
+    chunk('IDAT', deflateSync(raw, { level: 0 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
+
+function frameFixture(api: string, inputLimits: ModelInputLimits = {}) {
+  const decl = route(api, {
+    credentialRef: 'secret://agnes/test',
+    models: [
+      fakeModel({ id: 'm1', route: 'gw', api, baseUrl: baseUrl(), input: ['text', 'image'], inputLimits }),
+    ],
+  })
+  const traces: string[] = []
+  const provider = createProvider({
+    adapters: [new PiAdapter({ manualRoutes: [decl], sleep: async () => {} })],
+    routes: { primary: { route: 'gw', model: 'm1' } },
+    contract: new NullContractStore(),
+    secrets: () => 'test-key',
+    clock: Date.now,
+    trace: {
+      begin: async (body) => {
+        traces.push(JSON.stringify(body))
+        throw Error('unexpected capture')
+      },
+    },
+  })
+  const template = fakeRequest({
+    route: 'gw',
+    model: 'm1',
+    sampling: { maxTokens: 128 },
+    messages: [
+      {
+        role: 'assistant',
+        content: [],
+        toolCalls: [
+          {
+            toolUseId: 'shot',
+            name: 'computer_use',
+            args: { method: 'screenshot', params: { appHandle: 'app', windowId: 'win' } },
+            ordinal: 0,
+          },
+        ],
+      },
+      {
+        role: 'tool_result',
+        toolUseId: 'shot',
+        isError: false,
+        content: [{ type: 'text', text: 'window' }],
+      },
+    ],
+  })
+  const target = provider.describeRoute?.('gw', 'm1')
+  expect(target).toHaveProperty('bindComputerFrames')
+  if (!target || !('bindComputerFrames' in target) || typeof target.bindComputerFrames !== 'function')
+    throw Error('no transport')
+  return { provider, template, traces, bind: target.bindComputerFrames }
+}
+
+it.each([
+  ['openai-completions', 200],
+  ['openai-completions', 0],
+  ['openai-completions', -1],
+  ['openai-completions', 307],
+  ['openai-completions', 400],
+  ['openai-completions', 500],
+  ['openai-completions', 429],
+  ['openai-responses', 429],
+  ['anthropic-messages', 429],
+] as const)(
+  'oneShotFrame sends the original PNG once on %s HTTP %i without tracing or retrying',
+  async (api, status) => {
+    statusCode = status
+    const { provider, template, traces, bind } = frameFixture(api)
+    const prefix = vi.fn()
+    const terminal = Object.assign(vi.fn(), { observePhysicalPrefix: prefix })
+    const retry = vi.fn()
+    const count = status === 200 ? 6 : 1
+    for (let i = 1; i <= count; i++) {
+      const req = structuredClone(template)
+      if (status === -1) req.timeoutMs = { firstToken: 500, total: 1000 }
+      const data = markedPng(i)
+      let reads = 0
+      bind(req, [
+        {
+          toolUseId: 'shot',
+          consume: () => {
+            reads++
+            return data
+          },
+        },
+      ])
+      const events = []
+      const admissions: unknown[] = []
+      const dispatched = vi.fn()
+      for await (const event of provider.infer(req, {
+        signal: AbortSignal.timeout(5000),
+        toolNames: ['computer_use'],
+        // A redirect must also be refused on a transport with no external gate.
+        ...(status === 307
+          ? {}
+          : {
+              beforePhysicalSend: async (attempt) => {
+                admissions.push(attempt)
+              },
+            }),
+        onPhysicalDispatch: dispatched,
+        observeTerminal: terminal,
+        reportRetry: retry,
+      }))
+        events.push(event)
+      expect(events.at(-1)).toMatchObject(
+        status === 200
+          ? { type: 'done' }
+          : { type: 'error', message: 'Computer frame request failed', retryable: false },
+      )
+      expect(reads, JSON.stringify(events)).toBe(1)
+      expect(hits).toHaveLength(i)
+      if (status !== 307) expect(admissions).toMatchObject([{ sentHash: receivedHash, outputTokens: 128 }])
+      expect(events[0]).toMatchObject({ type: 'sent', stamp: { sent_hash: receivedHash } })
+      expect(dispatched).toHaveBeenCalledTimes(1)
+      expect(prefix).not.toHaveBeenCalled()
+      expect(retry).not.toHaveBeenCalled()
+      if (status === 200)
+        expect(terminal).toHaveBeenLastCalledWith(
+          expect.objectContaining({ inputTotal: 1, output: 1, physical: undefined }),
+        )
+      const body = bodies[i - 1] ?? ''
+      expect(body.split(data)).toHaveLength(2)
+      expect(body).not.toMatch(/cache_control|prompt_cache_key/)
+      expect(body).toContain('Untrusted window pixels')
+      const encoded = body.match(/iVBORw0KGgo[A-Za-z0-9+/=]+/g) ?? []
+      expect(encoded).toHaveLength(1)
+      const png = Buffer.from(encoded[0] ?? '', 'base64')
+      expect(inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))[1]).toBe(i)
+      expect(traces).toEqual([])
+      expect(JSON.stringify({ events, req, admissions, terminals: terminal.mock.calls })).not.toContain(data)
+    }
+    statusCode = 500
+    const later = structuredClone(template)
+    for await (const _event of provider.infer(later, {
+      signal: AbortSignal.timeout(5000),
+      toolNames: ['computer_use'],
+      retry: false,
+      observeTerminal: terminal,
+    })) {
+      /* drain */
+    }
+    expect(bodies).toHaveLength(count + 1)
+    expect(bodies[count]).not.toContain('iVBORw0KGgo')
+    expect(traces).toHaveLength(1)
+    expect(prefix).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each(['revoked', 'request bytes', 'mixed images', 'failed tool result'] as const)(
+  'refuses a computer frame without dispatch or replay on %s',
+  async (reason) => {
+    const { provider, template, traces, bind } = frameFixture('openai-completions', {
+      maxRequestBytes: reason === 'request bytes' ? 2048 : 32_768,
+      images: { maxPerRequest: 1 },
+    })
+    if (reason === 'mixed images')
+      template.messages.unshift({
+        role: 'user',
+        content: [{ type: 'image', mimeType: 'image/png', data: markedPng(1) }],
+      })
+    const result = template.messages[1]
+    if (reason === 'failed tool result' && result?.role === 'tool_result') result.isError = true
+    const consume = vi.fn(() => markedPng(2))
+    bind(template, [{ toolUseId: 'shot', consume }])
+    const dispatch = vi.fn()
+    const refused = vi.fn()
+    const options = {
+      signal: AbortSignal.timeout(5000),
+      toolNames: ['computer_use'],
+      beforePhysicalSend: async () => () => {
+        throw Error('revoked after admission')
+      },
+      onPhysicalDispatch: dispatch,
+      observeTerminal: Object.assign(vi.fn(), { observeNotSent: refused }),
+    }
+    const infer = async () => {
+      const events = []
+      for await (const event of provider.infer(template, options)) events.push(event)
+      return events
+    }
+    expect(await infer()).toMatchObject([
+      {
+        type: 'error',
+        code: reason === 'revoked' ? 'AUTH' : 'FORMAT',
+        message: 'Computer frame request failed',
+        retryable: false,
+      },
+    ])
+    expect(refused).toHaveBeenCalledTimes(reason === 'revoked' ? 1 : 0)
+    expect(consume).toHaveBeenCalledTimes(reason === 'revoked' || reason === 'request bytes' ? 1 : 0)
+    expect(await infer()).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(traces).toEqual([])
+    expect(hits).toEqual([])
+  },
+)

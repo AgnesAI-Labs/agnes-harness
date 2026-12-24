@@ -91,6 +91,16 @@
       "required": ["title"],
       "properties": {
         "title": { "type": "string", "maxLength": 256 },
+        "desktopRecord": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "ref", "revision"],
+          "properties": {
+            "v": { "const": 1 },
+            "ref": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$" },
+            "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+          }
+        },
         "chart": {
           "type": "object",
           "additionalProperties": false,

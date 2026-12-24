@@ -7,13 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { resolveDaemonScope } from '@agnes/daemon'
-import {
-  type ComputerUseDriverArchitecture,
-  type ComputerUseDriverPlatform,
-  defaultProcessIdentity,
-  evaluateFixedComputerUsePlatformAdmission,
-  initializeHomeLocked,
-} from '@agnes/host'
+import { defaultProcessIdentity, initializeHomeLocked } from '@agnes/host'
 import { appendRowAsOlderBuild, createTestHost } from '@agnes/host/testkit'
 import { ResourceOperationFailure } from '@agnes/resource-control-cli'
 import { JsonRpcError, TransportClosed } from '@agnes/sdk'
@@ -31,15 +25,6 @@ import {
   safeResourceFailureLine,
 } from '../src/command-failure.js'
 import { say, stalledProvider, TEST_LOCK, testDeps } from './boot-host.js'
-
-// The lazy runtime reports first-use preparation only where the pinned driver is admitted for this
-// platform; everywhere else (Linux today) it reports the platform as unsupported instead.
-const runtimeBlocker = evaluateFixedComputerUsePlatformAdmission(
-  process.platform as ComputerUseDriverPlatform,
-  process.arch as ComputerUseDriverArchitecture,
-).allowed
-  ? 'driver-not-prepared'
-  : 'platform-unsupported'
 
 const tmp: string[] = []
 const cleanupRetries = process.platform === 'win32' ? 5 : 0 // guards-allow-platform: transient Windows handle release.
@@ -330,104 +315,20 @@ describe('main', () => {
     expect(h.err()).toBe('')
   })
 
-  it('routes both computer-use read-only entry points through the authenticated daemon RPC', async () => {
-    const lockedPackageMutations = {
-      activationReady: false,
-      recoveryReady: false,
-      blockers: [
-        'store-directory-unavailable',
-        'mutation-engine-unavailable',
-        'environment-unavailable',
-        'publisher-keyring-unavailable',
-        'safe-extraction-unavailable',
-        'trusted-directory-handle-unavailable',
-      ],
-    }
-    for (const argv of [
-      ['computer-use', 'status', '--json'],
-      ['doctor', 'computer-use', '--json'],
-    ]) {
-      const h = harness(scratch())
-      expect(await main(argv, h.io, h.boot)).toBe(1)
-      expect(JSON.parse(h.out())).toEqual(
-        argv[0] === 'doctor'
-          ? {
-              schemaVersion: 1,
-              status: 'blocked',
-              admission: { state: 'blocked', reason: 'p0-evidence-incomplete' },
-              checks: { state: 'not-run', reason: 'production-driver-admission-disabled' },
-              lockedPackageMutations,
-            }
-          : {
-              // The lazy computer-use runtime now reports its own not-yet-prepared availability
-              // before falling back to the fixed P0 driver-lock admission the doctor path still uses.
-              schemaVersion: 1,
-              status: 'blocked',
-              admission: { state: 'blocked', reason: 'runtime-unavailable' },
-              runtime: { state: 'not-started', startAttempted: false },
-              blockers: [runtimeBlocker],
-              lockedPackageMutations,
-            },
-      )
-      expect(h.err()).toBe('')
-    }
-  }, 30_000)
-
   it('rejects malformed lifecycle arguments before booting a daemon', async () => {
     for (const argv of [
       ['batch', 'start'],
       ['batch', 'status', 'invalid'],
-      ['computer-use', 'status', '--continue'],
-      ['computer-use', 'status', '--profile', 'other'],
-      ['computer-use', 'status', '--raw'],
-      ['computer-use', 'permissions', 'status', 'probe'],
-      ['computer-use', 'permissions', 'status', '--include', 'binary'],
-      ['doctor', 'computer-use', '--continue'],
-      ['doctor', 'computer-use', '--profile', 'other'],
-      ['doctor', 'computer-use', '--raw'],
+      ['computer-use', 'status'],
+      ['computer-use', 'install'],
+      ['computer-use', 'rescue', 'repair'],
+      ['computer-use', 'permissions', 'grant'],
+      ['doctor', 'computer-use'],
     ]) {
       const h = harness(scratch())
       const createHostImpl = vi.fn(h.boot.createHostImpl)
       expect(await main(argv, h.io, { ...h.boot, createHostImpl })).toBe(2)
       expect(createHostImpl).not.toHaveBeenCalled()
-    }
-  })
-
-  it.each([
-    // A real install intentionally polls an asynchronous native operation; its start/poll
-    // contract is tested in computer-use.test.ts. This integration test checks authenticated boot.
-    ['computer-use', 'operation'],
-    ['computer-use', 'permissions', 'grant'],
-  ])(
-    'boots authenticated local control for %s %s %s',
-    async (...argv) => {
-      const h = harness(scratch())
-      const createHostImpl = vi.fn(h.boot.createHostImpl)
-      const code = await main(
-        argv.filter((arg): arg is string => arg !== undefined),
-        h.io,
-        {
-          ...h.boot,
-          createHostImpl,
-        },
-      )
-      expect([1, 2]).toContain(code)
-      expect(createHostImpl).toHaveBeenCalledOnce()
-    },
-    30_000,
-  )
-
-  it('routes permissions and filtered doctor through authenticated blocked RPCs', async () => {
-    for (const argv of [
-      ['computer-use', 'permissions', 'status', '--json'],
-      ['doctor', 'computer-use', '--include', 'binary', '--skip', 'display', '--json'],
-    ]) {
-      const h = harness(scratch())
-      const createHostImpl = vi.fn(h.boot.createHostImpl)
-      expect(await main(argv, h.io, { ...h.boot, createHostImpl })).toBe(1)
-      expect(JSON.parse(h.out())).toMatchObject({ admission: { state: 'blocked' } })
-      expect(h.err()).toBe('')
-      expect(createHostImpl).toHaveBeenCalledOnce()
     }
   })
 

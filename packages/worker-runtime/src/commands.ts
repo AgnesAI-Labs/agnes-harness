@@ -577,30 +577,7 @@ export async function handleCommand(
       return refinementCommand(session, cmd.method, p)
     case 'setYolo': {
       if (typeof p.enabled !== 'boolean') throw new TypeError('invalid setYolo command')
-      const computerUseSession = { key: session.key, lane: session.lane }
-      if (!o.host.computerUse) return { effectiveFromSeq: await session.setYolo(p.enabled, p.actor as Actor) }
-      if (!p.enabled) {
-        await o.host.computerUse.setSessionYolo(computerUseSession, false)
-        return { effectiveFromSeq: await session.setYolo(false, p.actor as Actor) }
-      }
-      const effectiveFromSeq = await session.setYolo(true, p.actor as Actor)
-      try {
-        await o.host.computerUse.setSessionYolo(computerUseSession, true)
-        return { effectiveFromSeq }
-      } catch (error) {
-        const failures: unknown[] = [error]
-        try {
-          await o.host.computerUse.setSessionYolo(computerUseSession, false)
-        } catch (rollbackError) {
-          failures.push(rollbackError)
-        }
-        try {
-          await session.setYolo(false, p.actor as Actor)
-        } catch (rollbackError) {
-          failures.push(rollbackError)
-        }
-        throw new AggregateError(failures, 'Computer Use session YOLO mode switch failed')
-      }
+      return { effectiveFromSeq: await session.setYolo(p.enabled, p.actor as Actor) }
     }
     case 'listDecisions':
       return session.decisions.list()
@@ -931,30 +908,6 @@ export async function handleServiceCommand(
     case 'abortService':
       aborts.get(String(p.callId))?.abort()
       return {}
-    case 'computerUse.status':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      return host.computerUse.status()
-    case 'computerUse.doctor':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      return host.computerUse.doctor(p)
-    case 'computerUse.permissionsStatus':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      return host.computerUse.permissionsStatus()
-    case 'computerUse.permissionsGrant':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      return host.computerUse.permissionsGrant()
-    case 'computerUse.operationStart':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      if (p.kind !== 'install' && p.kind !== 'update' && p.kind !== 'restart')
-        throw new TypeError('invalid Computer Use operation kind')
-      return host.computerUse.operationStart(p.kind)
-    case 'computerUse.operationStatus':
-      if (!host?.computerUse) throw new Error('Computer Use runtime is unavailable')
-      return host.computerUse.operationStatus(typeof p.operationId === 'string' ? p.operationId : undefined)
-    case 'computerUse.operationCancel':
-      if (!host?.computerUse || typeof p.operationId !== 'string')
-        throw new TypeError('invalid Computer Use operation cancellation')
-      return host.computerUse.operationCancel(p.operationId)
     case 'resolveService':
     case 'inspectService':
     case 'callService':

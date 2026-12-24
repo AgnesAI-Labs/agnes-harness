@@ -14,13 +14,7 @@ const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-const ids = [
-  'agnes/tools-web',
-  'agnes/hooks-runner',
-  'agnes/computer-use',
-  'agnes/privacy',
-  'agnes/mcp-search',
-] as const
+const ids = ['agnes/tools-web', 'agnes/hooks-runner', 'agnes/privacy', 'agnes/mcp-search'] as const
 function fixture(override: Partial<ResolvedPackage> = {}) {
   const parent = join(tmpdir(), 'agh-real-eval')
   mkdirSync(parent, { recursive: true })
@@ -62,17 +56,16 @@ describe('verified ext: row privilege grants', () => {
         contextBlocking: true,
         isolatedHooks: true,
         governanceHooks: true,
-        hookRank: 16,
+        hookRank: 15,
       },
-      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 14 },
       {
         sessionTasks: true,
         childControl: true,
         privacyTrajectory: true,
         governanceHooks: true,
-        hookRank: 17,
+        hookRank: 16,
       },
-      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 19 },
+      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 18 },
     ])
     // The task scope goes to the goal plugin alone; the refine plugin gets the refinement switch.
     expect(h.authority.extension(h.pkg.id, 'agnes/goal', h.modules.get(h.pkg.id))).toMatchObject({
@@ -120,8 +113,9 @@ describe('verified ext: row privilege grants', () => {
     expect(other.extension(alternate.pkg.id, ids[2], alternate.module)).toEqual({
       sessionTasks: true,
       childControl: true,
-      computerUse: true,
-      hookRank: 14,
+      privacyTrajectory: true,
+      governanceHooks: true,
+      hookRank: 16,
     })
   })
   it.each([

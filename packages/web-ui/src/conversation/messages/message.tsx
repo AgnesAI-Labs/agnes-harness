@@ -9,6 +9,7 @@ import { ConversationCost } from '../cost.js'
 import { ActivityIcon, ActivityRow } from './activity-row.js'
 import { approvalStatus } from './approval-labels.js'
 import { AssistantMessage } from './assistant-message.js'
+import { computerStatus, computerStep } from './computer-action.js'
 import { type ApprovalNode, type ConversationMessagesProps, fallbackT } from './context.js'
 import { markdownState } from './markdown-state.js'
 import { RefinementRunNote } from './refinement-run.js'
@@ -245,6 +246,10 @@ function MessageView({
   turnStatus?: UITurn['status'] | undefined
   thinkingHost?: RefObject<HTMLDivElement> | undefined
 }) {
+  const computer =
+    node.kind === 'tool' && node.name === 'computer_use'
+      ? computerStatus(node, props.t, turnStatus)
+      : undefined
   const content = nativeContent(node, props, hideThinking, turnStatus, thinkingHost)
   const systemInput = isSystemInput(node)
   const referenceOnly =
@@ -262,11 +267,13 @@ function MessageView({
         : {})}
       {...(node.kind === 'tool'
         ? {
-            'data-status': node.status,
+            'data-status': computer?.state ?? node.status,
             // Include the tool name in the accessible label: status alone does not identify the call to screen-reader users.
             'aria-label': props.t('tool.card.aria', {
-              name: baseToolTitle(node.name, props.t) ?? node.presentation?.title ?? node.name,
-              status: toolOutcome(node, props.t).label,
+              name: computer
+                ? computerStep(node, props.t).verb
+                : (baseToolTitle(node.name, props.t) ?? node.presentation?.title ?? node.name),
+              status: computer?.label ?? toolOutcome(node, props.t).label,
             }),
           }
         : {})}

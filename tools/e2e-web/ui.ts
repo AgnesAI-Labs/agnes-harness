@@ -233,7 +233,6 @@ export function sectionSurface(page: Page, id: string) {
     triggers: 'automation',
     search: 'plugins-search',
     engines: 'plugins-subagents',
-    'computer-use': 'plugins-computer-use',
   }
   if (homes[id]) return page.getByTestId(`home-page-${homes[id]}`)
   if (id === 'memory') return page.getByTestId('personalization-memory')
@@ -287,7 +286,6 @@ export async function section(page: Page, id: string) {
     review: ['plugins', 'review'],
     search: ['plugins', 'plugins.search'],
     engines: ['plugins', 'plugins.subagents'],
-    'computer-use': ['plugins', 'plugins.computer-use'],
     schedules: ['automation', 'schedules'],
     triggers: ['automation', 'triggers'],
   }
@@ -300,7 +298,6 @@ export async function section(page: Page, id: string) {
       const labels: Record<string, RegExp> = {
         search: /^(Web browsing|Web search|网页浏览|网页搜索)/,
         subagents: /^(Subagents|子智能体|子代理)/,
-        'computer-use': /^(Computer use|电脑操控|电脑操作)/,
       }
       await page
         .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
@@ -648,11 +645,10 @@ export async function checkHomeLayouts(page: Page, info: TestInfo, locale: strin
       ).toBe(true)
       await accessible(page, info, `${tab}-${width}`)
     }
-    for (const capability of ['search', 'computer-use', 'subagents']) {
+    for (const capability of ['search', 'subagents']) {
       await homePage(page, 'plugins')
       const label = {
         search: /^(Web browsing|Web search|网页浏览)/,
-        'computer-use': /^(Computer use|电脑操控)/,
         subagents: /^(Subagents|子智能体)/,
       }[capability]!
       await page

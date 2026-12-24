@@ -1,10 +1,6 @@
 import { basename, dirname } from 'node:path'
 import { hasChildControl, recoverCreatingChildAttempts } from '@agnes/core'
 import { ownHomes, ownStateRoots, privateStateRoots } from '@agnes/host-common/paths'
-import {
-  createHostLockedPackageMutationRuntime,
-  type HostLockedPackageMutationRuntime,
-} from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
 import { ProfileActivations } from '@agnes/host-extensions/profile/activation'
 import {
   type ChannelAuthManager,
@@ -56,7 +52,6 @@ export type ProcessServices = Readonly<{
   /** Set once the Skill generation exists; the fs fence asks through it on every read. */
   skillReadRoots: { current: (sessionKey?: string) => readonly string[] }
   gitWorktrees: ReturnType<typeof createSessionGitWorktreeService>
-  lockedPackageMutations: HostLockedPackageMutationRuntime
   secrets(ref: string): string
   /** The OS this process runs on, which a remote adapter's platform may differ from. */
   nativePlatform: ReturnType<typeof createPlatform>['os']
@@ -181,11 +176,6 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     const now = clock()
     await recoverCreatingChildAttempts(adapters.storage, { staleBefore: now, now })
   }
-  const lockedPackageMutations = await createHostLockedPackageMutationRuntime(
-    adapters.storage,
-    deps.lockedPackageMutations,
-  )
-  rollback.push('computer-use-locked-package-mutations', () => lockedPackageMutations.close())
   const secrets = (ref: string): string => adapters.secrets.resolve(ref)
   const nativePlatform = createPlatform().os
   windowsAcl = await openWindowsAcl(ctx, adapters)
@@ -242,7 +232,6 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     sandboxProviderSlot,
     skillReadRoots,
     gitWorktrees,
-    lockedPackageMutations,
     secrets,
     nativePlatform,
     ...(windowsAcl ? { windowsAcl } : {}),

@@ -247,16 +247,9 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.list',
         '_agnes/v1/clientModules.read',
         '_agnes/v1/clientModules.uiEntries',
-        '_agnes/v1/computerUse.doctor',
         '_agnes/v1/runtime.version.get',
         '_agnes/v1/runtime.update.check',
         '_agnes/v1/doctor.run',
-        '_agnes/v1/computerUse.operation.cancel',
-        '_agnes/v1/computerUse.operation.start',
-        '_agnes/v1/computerUse.operation.status',
-        '_agnes/v1/computerUse.permissions.grant',
-        '_agnes/v1/computerUse.permissions.status',
-        '_agnes/v1/computerUse.status',
         '_agnes/v1/config.account',
         '_agnes/v1/config.childEngines.get',
         '_agnes/v1/config.childEngines.save',
@@ -654,167 +647,8 @@ describe('methods (I1 set)', () => {
     expect(JSON.stringify(errorsOf(leaked))).not.toContain('secret')
   })
 
-  it('keeps computer-use status read-only, closed, and explicitly P0-blocked', () => {
-    expect(METHODS['_agnes/v1/computerUse.status']).toMatchObject({
-      kind: 'request',
-      direction: 'c2s',
-    })
-    expect(validateMethod('_agnes/v1/computerUse.status', 'params', {}).ok).toBe(true)
-    expect(
-      errorsOf(validateMethod('_agnes/v1/computerUse.status', 'params', { start: true })),
-    ).toContainEqual(expect.objectContaining({ code: 'UNKNOWN_KEY', key: 'start' }))
-    const blocked = {
-      schemaVersion: 1,
-      status: 'blocked',
-      admission: { state: 'blocked', reason: 'p0-evidence-incomplete' },
-      runtime: { state: 'not-started', startAttempted: false },
-      blockers: [
-        'release-provenance-incomplete',
-        'compatibility-evidence-incomplete',
-        'platform-acceptance-incomplete',
-      ],
-    }
-    expect(validateMethod('_agnes/v1/computerUse.status', 'result', blocked).ok).toBe(true)
-    expect(
-      errorsOf(
-        validateMethod('_agnes/v1/computerUse.status', 'result', {
-          ...blocked,
-          runtime: { state: 'running', startAttempted: true },
-        }),
-      ),
-    ).toContainEqual(expect.objectContaining({ code: 'ENUM' }))
-    expect(
-      errorsOf(validateMethod('_agnes/v1/computerUse.status', 'result', { ...blocked, platform: 'darwin' })),
-    ).toContainEqual(expect.objectContaining({ path: '/platform', key: 'platform', code: 'UNKNOWN_KEY' }))
-    expect(
-      validateMethod('_agnes/v1/computerUse.status', 'result', {
-        schemaVersion: 1,
-        status: 'ready',
-        admission: { state: 'ready', reason: 'windows-verified-driver' },
-        runtime: { state: 'idle', startAttempted: false, activeSessions: 0 },
-        blockers: [],
-        driver: { platform: 'win32', version: '0.28.1', publisher: 'Cua AI, Inc.' },
-      }).ok,
-    ).toBe(true)
-  })
-
-  it('keeps computer-use permissions and doctor authenticated but driver-dormant while P0 is blocked', () => {
-    const admission = { state: 'blocked', reason: 'p0-evidence-incomplete' }
-    const notRun = { state: 'not-run', reason: 'production-driver-admission-disabled' }
-    expect(validateMethod('_agnes/v1/computerUse.permissions.status', 'params', {}).ok).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/computerUse.permissions.status', 'result', {
-        schemaVersion: 1,
-        status: 'unavailable',
-        admission,
-        probe: notRun,
-      }).ok,
-    ).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/computerUse.doctor', 'params', {
-        include: ['binary', 'display'],
-        skip: ['display'],
-      }).ok,
-    ).toBe(true)
-    expect(
-      errorsOf(
-        validateMethod('_agnes/v1/computerUse.doctor', 'params', {
-          include: ['binary=credential'],
-        }),
-      ),
-    ).toContainEqual(expect.objectContaining({ path: '/include/0', code: 'PATTERN' }))
-    expect(
-      validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-        schemaVersion: 1,
-        status: 'blocked',
-        admission,
-        checks: notRun,
-      }).ok,
-    ).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-        schemaVersion: 1,
-        status: 'failed',
-        admission: { state: 'ready', reason: 'windows-verified-driver' },
-        checks: { state: 'failed', reason: 'windows-driver-health-or-identity-failed' },
-      }).ok,
-    ).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-        schemaVersion: 1,
-        status: 'unreachable',
-        admission: { state: 'ready', reason: 'macos-verified-driver' },
-        checks: { state: 'unavailable', reason: 'live-driver-doctor-unavailable' },
-      }).ok,
-    ).toBe(true)
-    expect(
-      errorsOf(
-        validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-          schemaVersion: 1,
-          status: 'failed',
-          admission: { state: 'ready', reason: 'windows-verified-driver' },
-          checks: { state: 'failed', reason: 'driver-health-or-identity-failed' },
-        }),
-      ),
-    ).not.toHaveLength(0)
-    expect(
-      errorsOf(
-        validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-          schemaVersion: 1,
-          status: 'failed',
-          admission: { state: 'ready', reason: 'windows-verified-driver' },
-          checks: { state: 'failed', reason: 'macos-driver-health-or-identity-failed' },
-        }),
-      ),
-    ).not.toHaveLength(0)
-    expect(
-      errorsOf(
-        validateMethod('_agnes/v1/computerUse.doctor', 'result', {
-          schemaVersion: 1,
-          status: 'unreachable',
-          admission: { state: 'ready', reason: 'macos-verified-driver' },
-          checks: { state: 'failed', reason: 'live-driver-doctor-unavailable' },
-        }),
-      ),
-    ).not.toHaveLength(0)
-  })
-
-  it('binds computer-use operation kind, phase, and terminal outcome on the wire', () => {
-    const method = '_agnes/v1/computerUse.operation.status' as const
-    expect(validateMethod('_agnes/v1/computerUse.operation.start', 'params', { kind: 'update' }).ok).toBe(
-      true,
-    )
-    expect(validateMethod(method, 'params', {}).ok).toBe(true)
-    expect(validateMethod(method, 'params', { operationId: 'cu-update-1' }).ok).toBe(true)
-    expect(
-      validateMethod(method, 'result', {
-        schemaVersion: 1,
-        status: 'found',
-        operationId: 'cu-update-1',
-        kind: 'update',
-        state: 'succeeded',
-        phase: 'complete',
-        startedAtMs: 1,
-        updatedAtMs: 2,
-        outcome: 'repaired',
-      }).ok,
-    ).toBe(true)
-    for (const contradictory of [
-      { kind: 'restart', state: 'running', phase: 'installing' },
-      { kind: 'restart', state: 'succeeded', phase: 'complete', outcome: 'installed' },
-      { kind: 'install', state: 'succeeded', phase: 'complete', outcome: 'restarted' },
-      { kind: 'update', state: 'cancelled', phase: 'complete', failure: 'operation-failed' },
-    ])
-      expect(
-        validateMethod(method, 'result', {
-          schemaVersion: 1,
-          status: 'found',
-          operationId: 'cu-invalid-1',
-          startedAtMs: 1,
-          updatedAtMs: 2,
-          ...contradictory,
-        }).ok,
-      ).toBe(false)
+  it('does not route retired Computer Use RPCs to native tools', () => {
+    expect(Object.keys(METHODS).filter((method) => method.startsWith('_agnes/v1/computerUse.'))).toEqual([])
   })
 
   it('records only the primary MCP permission; SecretRef use remains a daemon payload check', () => {

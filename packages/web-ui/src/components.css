@@ -2406,19 +2406,6 @@
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
   }
-  /* Computer use states carry a sentence and a button: in a narrow host the button drops below. */
-  .agh-computer-use .agnes-settings-item {
-    flex-wrap: wrap;
-  }
-  .agh-computer-use .agnes-settings-item-copy {
-    flex: 1 1 14rem;
-  }
-  .agh-computer-use .agnes-settings-item-control {
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    max-width: 100%;
-    margin-inline-start: auto;
-  }
   /* A disclosure listed in a group is one of its rows; its content keeps the row's inset. */
   .agnes-settings-group > .agh-disclosure[data-variant] {
     padding-inline: var(--s16);

@@ -1,4 +1,5 @@
 import { BOOL_FLAGS, COMMANDS, ENUMS, VALUE_FLAGS } from './args.js'
+import { localMacBuild, releaseMacBuild } from './mac-build.js'
 
 export const SHELLS = ['bash', 'zsh', 'fish'] as const
 export type Shell = (typeof SHELLS)[number]
@@ -12,7 +13,20 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   app: ['clear', 'show', 'preview', 'adopt'],
   approvals: ['grants', 'revoke', 'suggest'],
   completion: [...SHELLS],
-  'computer-use': ['status', 'install', 'restart', 'rescue', 'operation', 'cancel', 'permissions'],
+  ...(localMacBuild
+    ? {
+        'computer-use': [
+          ...(releaseMacBuild ? [] : ['native', 'app']),
+          'install',
+          'status',
+          'stop-all',
+          ...(releaseMacBuild ? [] : ['demo']),
+          'permissions',
+          ...(releaseMacBuild ? [] : ['start']),
+          'uninstall',
+        ],
+      }
+    : {}),
   credentials: ['list', 'rename', 'delete'],
   daemon: ['start', 'stop', 'status'],
   doctor: [
@@ -26,7 +40,7 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
     'daemon',
     'binary',
     'code-runtime',
-    'computer-use',
+    ...(localMacBuild ? ['computer-use'] : []),
     'subagents',
   ],
   home: ['info'],
@@ -114,16 +128,7 @@ export const SESSION_KEY_VERBS = [
 /** Flags whose value is an existing session key, completed from the daemon. */
 export const SESSION_FLAGS = ['--resume', '--session'] as const
 /** Flags the parser reads before its flag tables, so the tables do not list them. */
-const SPECIAL_VALUE_FLAGS = [
-  '--agent',
-  '--loop',
-  '--model',
-  '--bundle',
-  '--include',
-  '--skip',
-  '--tools',
-  '--disallowed-tools',
-]
+const SPECIAL_VALUE_FLAGS = ['--agent', '--loop', '--model', '--bundle', '--tools', '--disallowed-tools']
 
 export type CompletionSpec = {
   commands: string[]

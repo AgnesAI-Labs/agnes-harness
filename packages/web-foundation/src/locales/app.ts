@@ -87,6 +87,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.approval.answeredTitle': 'Answered, waiting for the Agent to continue',
     'app.approval.answeredImpact':
       'The Agent reads your answer when it continues; there is nothing else to do.',
+    'app.reconcile.action': 'The action',
     'app.reconcile.title': 'Did this action run?',
     'app.reconcile.summary': '{tool} was sent, but no result came back.',
     'app.reconcile.impact': 'Tell the Agent what happened, so it neither repeats nor skips the step.',
@@ -279,6 +280,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.approval.title': '需要你的确认',
     'app.approval.answeredTitle': '已回答，等待 Agent 继续',
     'app.approval.answeredImpact': 'Agent 继续时会读取你的回答，无需再操作。',
+    'app.reconcile.action': '这个操作',
     'app.reconcile.title': '这个操作执行了吗？',
     'app.reconcile.summary': '{tool} 已经发出，但没收到结果',
     'app.reconcile.impact': '告诉 Agent 实际情况，它会据此决定是否重做这一步。',

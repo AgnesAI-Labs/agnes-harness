@@ -12,7 +12,7 @@ it('compacts 2049 settled captures selected by later requests with verification 
     const sha256 = i.toString(16).padStart(64, '0')
     const ref = { sha256, mime: 'image/png', size: 32 }
     identities.push({ ...ref, localCapture: true })
-    const capture = await baselineCapture(ref, true)
+    const capture = baselineCapture(ref, true)
     for (const row of capture) {
       row.seq += offset
       if (row.sourceEventSeqs) row.sourceEventSeqs = row.sourceEventSeqs.map((n) => n + offset)

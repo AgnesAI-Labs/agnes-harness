@@ -77,11 +77,11 @@ const imageModel: ModelRecord = {
   slot: 'primary',
 }
 
-/** A Host computer-use tool that always asks for approval, dispatched through `port`. */
-const computerUse = (): ToolDef =>
+/** A fixture tool that always asks for approval, dispatched through `port`. */
+const preflightTool = (): ToolDef =>
   ({
-    name: 'computer_use',
-    description: 'computer use',
+    name: 'fixture_write',
+    description: 'preflight fixture',
     parameters: Type.Object({}),
     meta: {
       requiresImageInput: true,
@@ -97,17 +97,16 @@ const computerUse = (): ToolDef =>
     execute: async () => ({ content: [{ type: 'text' as const, text: 'clicked' }] }),
   }) as never
 
-/** `outer` invokes `computer_use`, a Host call, which asks for approval. */
-const nestedComputerUse = (port: HostToolDispatchPort) => {
+/** `outer` invokes `fixture_write`, a workspace call, which asks for approval. */
+const nestedPreflight = (port: HostToolDispatchPort) => {
   const registry = new ToolRegistry()
-  registry.add(computerUse() as never, {
-    source: 'agnes/computer-use',
+  registry.add(preflightTool() as never, {
+    source: 'test/preflight',
     trust: 'builtin',
     packageIdentity: '@agnes/base',
     packageVersion: '1.0.0-test',
-    executionDomain: 'host-computer-use',
   })
-  registry.add(outer((ctx) => ctx.tools.invoke('computer_use', {})) as never, {
+  registry.add(outer((ctx) => ctx.tools.invoke('fixture_write', {})) as never, {
     source: 's',
     trust: 'builtin',
   })
@@ -480,13 +479,13 @@ describe('[nested result] notes', () => {
     expect(note?.seq).toBe((cancelled?.seq ?? 0) + 1)
   })
 
-  it('an approved nested Host call rejected before effect writes the not-run note', async () => {
+  it('an approved nested call rejected by Host preflight writes the not-run note', async () => {
     const h = await parkedOnNestedShell(
       undefined,
-      nestedComputerUse({
+      nestedPreflight({
         // The port sees every call; only the Host one is refused.
         preflight: async ({ name }) =>
-          name === 'computer_use'
+          name === 'fixture_write'
             ? {
                 code: 'INVALID_PARAMS',
                 message: 'invalid synthetic input',
@@ -502,95 +501,7 @@ describe('[nested result] notes', () => {
     expect((await h.log.scan({ type: 'tool/result', limit: 20 })).at(-1)?.data).toMatchObject({
       code: 'TOOL_REJECTED_BEFORE_EFFECT',
     })
-    expect(await ledgerNotes(h.log)).toEqual([notRun('TOOL_REJECTED_BEFORE_EFFECT', 'computer_use')])
-  })
-
-  it('an approved nested Host call the transport never accepts writes the not-run note', async () => {
-    const h = await parkedOnNestedShell(
-      undefined,
-      nestedComputerUse({ dispatch: async () => ({ phase: 'not_sent', error: new Error('refused') }) }),
-    )
-    await answerToolDecision(h.session, 1, 'allowed-once', approver)
-    await h.session.run({ until: 'turn-end', signal: signal() })
-    expect((await h.log.scan({ type: 'tool/result', limit: 20 })).at(-1)?.data).toMatchObject({
-      code: 'TOOL_DISPATCH_NOT_SENT',
-    })
-    expect(await ledgerNotes(h.log)).toEqual([notRun('TOOL_DISPATCH_NOT_SENT', 'computer_use')])
-  })
-
-  it.each([
-    // The stop lands as the first refused attempt is recorded: the retry is never made.
-    ['before its retry', '"dispatchPhase":"not_sent"', 'cancelled before dispatch retry'],
-    // The stop lands as the retry is recorded: the loop stops before dispatching it.
-    ['as its retry is recorded', '"dispatchAttempt":2', 'cancelled before dispatch'],
-  ] as const)(
-    'an approved nested Host call stopped %s writes the not-run note',
-    async (_case, row, message) => {
-      const held: { s?: SessionImpl } = {}
-      const storage = new MemoryStorage()
-      const stopping = new Proxy(storage, {
-        get(target, property, receiver) {
-          const value = Reflect.get(target, property, receiver) as unknown
-          if (property === 'commit')
-            return (key: string, tx: CommitTx) => {
-              if (JSON.stringify(tx.opState ?? null).includes(row)) held.s?.ac.abort()
-              return (value as MemoryStorage['commit']).call(target, key, tx)
-            }
-          return typeof value === 'function' ? value.bind(target) : value
-        },
-      })
-      const more = nestedComputerUse({
-        dispatch: async () => ({ phase: 'not_sent', error: new Error('refused') }),
-      })
-      const h = await parkedOnNestedShell(undefined, { ...more, open: { ...more.open, storage: stopping } })
-      held.s = h.session
-      await answerToolDecision(h.session, 1, 'allowed-once', approver)
-      await h.session.run({ until: 'turn-end', signal: signal() })
-      const cancelled = (await h.log.scan({ type: 'tool/result', limit: 20 })).at(-1)
-      expect(cancelled?.data).toMatchObject({ code: 'CANCELLED', content: [{ type: 'text', text: message }] })
-      expect(await settledOutcomes(h.log)).toContain('aborted')
-      expect(await ledgerNotes(h.log)).toEqual([notRun('CANCELLED', 'computer_use')])
-    },
-  )
-
-  it('an approved nested Host call retried after a crash with no Host port writes the not-run note', async () => {
-    const storage = new MemoryStorage()
-    // The process dies as it records the retry, after the first attempt was refused unsent.
-    const dying = new Proxy(storage, {
-      get(target, property, receiver) {
-        const value = Reflect.get(target, property, receiver) as unknown
-        if (property === 'commit')
-          return (key: string, tx: CommitTx) =>
-            JSON.stringify(tx.opState ?? null).includes('"dispatchAttempt":2')
-              ? Promise.reject(new Error('injected'))
-              : (value as MemoryStorage['commit']).call(target, key, tx)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
-    const more = nestedComputerUse({
-      dispatch: async () => ({ phase: 'not_sent', error: new Error('refused') }),
-    })
-    const h = await parkedOnNestedShell(undefined, { ...more, open: { ...more.open, storage: dying } })
-    await answerToolDecision(h.session, 1, 'allowed-once', approver)
-    await h.session.run({ until: 'turn-end', signal: signal() }).catch(() => undefined)
-    await h.log.close().catch(() => undefined)
-    const reopened = await openSession({
-      provider: fakeProvider([textTurn('done')]),
-      storage,
-      writerRunId: 'reopen',
-      registry: nestedComputerUse({ dispatch: async () => ({ phase: 'not_sent', error: new Error('x') }) })
-        .registry,
-    })
-    try {
-      expect((await reopened.session.resume()).actions.map((a) => a.action)).toEqual(['rerun'])
-      await reopened.session.run({ until: 'turn-end', signal: signal() })
-      expect((await reopened.log.scan({ type: 'tool/result', limit: 20 })).at(-1)?.data).toMatchObject({
-        code: 'TOOL_DISPATCH_NOT_SENT',
-      })
-      expect(await ledgerNotes(reopened.log)).toEqual([notRun('TOOL_DISPATCH_NOT_SENT', 'computer_use')])
-    } finally {
-      await reopened.session.close()
-    }
+    expect(await ledgerNotes(h.log)).toEqual([notRun('TOOL_REJECTED_BEFORE_EFFECT', 'fixture_write')])
   })
 
   it('an approved nested call the user stops while it runs writes the not-run note', async () => {

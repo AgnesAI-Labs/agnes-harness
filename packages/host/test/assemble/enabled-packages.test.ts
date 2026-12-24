@@ -218,13 +218,7 @@ it('never grants release capabilities to an installed snapshot shadowing the rel
   )
   const loaded = pkgs.modules.get('@agnes/base')
   expect(loaded?.ecosystem?.['agnes/tools-web']).toBeTypeOf('function')
-  for (const id of [
-    'agnes/tools-web',
-    'agnes/hooks-runner',
-    'agnes/computer-use',
-    'agnes/privacy',
-    'agnes/mcp-search',
-  ])
+  for (const id of ['agnes/tools-web', 'agnes/hooks-runner', 'agnes/privacy', 'agnes/mcp-search'])
     expect(pkgs.grants.extension('@agnes/base', id, loaded)).toEqual({})
   expect(pkgs.grants.seam('@agnes/base', 'artifacts', loaded)).toEqual({})
 })

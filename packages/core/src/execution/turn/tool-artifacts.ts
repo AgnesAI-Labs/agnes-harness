@@ -10,41 +10,6 @@ import type { PlannedCall } from './tools.js'
 
 type Stage = Map<string, { ref: ArtifactRef; bytes: Uint8Array }>
 const staged = new WeakMap<object, Map<string, Stage>>()
-const captures = new WeakMap<object, Map<string, ArtifactRef[]>>()
-
-export async function observeHostCapture(s: SessionImpl, call: PlannedCall, run: () => Promise<ToolResult>) {
-  const result = await run()
-  if (call.executionDomain === 'host-computer-use' && call.name === 'computer_use' && !result.isError) {
-    const owner = s.turn ?? s
-    const calls = captures.get(owner) ?? new Map<string, ArtifactRef[]>()
-    calls.set(
-      call.toolUseId,
-      result.content.flatMap((b) => (b.type === 'image' ? [{ ...b.ref }] : [])),
-    )
-    captures.set(owner, calls)
-  }
-  return result
-}
-export function captureRegistrations(s: SessionImpl, call: PlannedCall, result: ToolResult) {
-  return (captures.get(s.turn ?? s)?.get(call.toolUseId) ?? []).flatMap((ref) =>
-    result.content.some(
-      (b) =>
-        b.type !== 'text' &&
-        b.ref.sha256 === ref.sha256 &&
-        b.ref.size === ref.size &&
-        (b.mime ?? b.ref.mime) === ref.mime &&
-        b.ref.mime === ref.mime,
-    )
-      ? [
-          s.ev(
-            'x/core/artifact.registered',
-            { artifact: ref, source: 'host-computer-use' },
-            { ignorable: true, sourceEventSeqs: [call.argsSeq] },
-          ),
-        ]
-      : [],
-  )
-}
 
 export const refIdentity = (r: ArtifactRef) => JSON.stringify([r.sha256, r.size, r.mime])
 export function deliveredMediaKey(block: Exclude<ToolResult['content'][number], { type: 'text' }>) {
@@ -52,14 +17,11 @@ export function deliveredMediaKey(block: Exclude<ToolResult['content'][number], 
 }
 export function localDeliveryKeys(s: SessionImpl, call: PlannedCall) {
   const owner = s.turn ?? s
-  return new Set([
-    ...[...(staged.get(owner)?.get(call.toolUseId)?.values() ?? [])].map((i) => refIdentity(i.ref)),
-    ...(captures.get(owner)?.get(call.toolUseId) ?? []).map(refIdentity),
-  ])
+  const images = staged.get(owner)?.get(call.toolUseId)
+  return new Set(Array.from(images?.values() ?? [], (i) => refIdentity(i.ref)))
 }
 
 export function clearResultImages(s: SessionImpl, id: string) {
-  captures.get(s.turn ?? s)?.delete(id)
   staged.get(s.turn ?? s)?.delete(id)
 }
 export function selectResultImages(s: SessionImpl, id: string, result: ToolResult, approved: boolean) {

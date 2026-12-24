@@ -1,0 +1,266 @@
+import AppKit
+
+extension PointerRequest {
+  func singleEvent(at point: CGPoint) throws -> CGEvent {
+    let source = CGEventSource(stateID: .privateState)
+    guard let source else { throw Refusal.unavailable }
+    let event: CGEvent?
+    switch operation {
+    case .scroll(let dx, let dy):
+      event = CGEvent(
+        scrollWheelEvent2Source: source, units: .line, wheelCount: 2,
+        wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)
+    case .move:
+      event = CGEvent(
+        mouseEventSource: source, mouseType: .mouseMoved,
+        mouseCursorPosition: point, mouseButton: .left)
+    case .click, .drag: throw Refusal.forbidden
+    }
+    guard let event else { throw Refusal.unavailable }
+    event.location = point
+    event.flags = []
+    return event
+  }
+}
+
+extension PointerPlan {
+  func send(
+    _ plan: InputContext, action: String,
+    beforeSend: () throws -> Void
+  )
+    -> KeyGuardian.Result
+  {
+    guard plan.mechanism == (receiver.usesAX ? kAXPressAction : "CGEventToPid"),
+      !Thread.isMainThread, let marker = plan.fence.pressMarker,
+      let cursor = CGEvent(source: nil)?.location
+    else { return .refused }
+    let process = observation.window.window.owner
+    let feedback = VisualCoordinator.shared
+    let slot = feedback.slot(plan.fence, lease: plan.lease, epoch: plan.epoch, actionID: action)
+    let owner = KeyGuardian.Owner(lease: plan.lease, action: action, epoch: plan.epoch)
+    let activity = plan.activity
+    let stream = slot?.follow(observation, activity: activity)
+    var delivered = false
+    defer {
+      if let slot, !delivered { feedback.clear(slot) }
+    }
+    let live = { [self] in
+      guard plan.fence.holding(owner, activity: activity) else { return false }
+      guard CGEvent(source: nil)?.location == cursor, PointerPair.released,
+        (try? KeyboardPlan.released(nil)) != nil
+      else {
+        plan.fence.takeover()
+        return false
+      }
+      return desktopAvailable() && Permissions.probe().ready
+        && CGPreflightPostEventAccess() && CGPreflightListenEventAccess()
+        && process.isCurrent && plan.deadline > .now
+        && NSWorkspace.shared.frontmostApplication?.processIdentifier == process.pid
+        && observation.window.window.ax.bounds == observation.window.rect
+        && (try? observation.context.check(observation.window.window)) != nil
+        && plan.fence.holding(owner, activity: activity)
+    }
+    var sent = false
+    do {
+      if receiver.usesAX {
+        guard Self.pressable(start.element), let command = start.element.catalog.command
+        else { return .refused }
+        let confirmed = try start.element.executeCommand(command) {
+          try beforeSend()
+          try demand(live())
+          sent = true
+        }
+        guard confirmed else { return .interrupted }
+        delivered = true
+        if let stream, let box = start.element.frame, observation.window.rect.contains(box) {
+          feedback.post(stream, point: CGPoint(x: box.midX, y: box.midY), event: .click)
+        }
+      } else if let press = input.press {
+        // Arm both watchers before the first click. There is no recovery
+        // click on an ambiguous down, receipt, or changed target.
+        var watches = [KeyWatch]()
+        defer { for watch in watches { watch.end() } }
+        for index in 1...press.count {
+          let pair = PointerPair(
+            button: press.button, flags: press.flags.rawValue, clicks: index,
+            start: start.point, end: end?.point)
+          guard pair.acceptsAtomicHold(press.duration) else { return .refused }
+          let config = KeyWatch.Binding(
+            parent: getpid(), target: process.pid, launched: process.launched,
+            tag: .random(in: 1...Int64.max), code: 0, hold: press.duration,
+            pointer: pair)
+          watches.append(try KeyWatch(config, child: plan.fence.watchLauncher()))
+        }
+        var first: DispatchTime?
+        for watch in watches {
+          if first == nil {
+            try beforeSend()
+          } else {
+            // A first click may change a selection. Identity, path, value,
+            // focus, authority and activity must still match on click two.
+            try check(unchanged: false)
+            try start.element.validate()
+            try plan.fence.checkDispatch(
+              plan.lease, epoch: plan.epoch, action: action, activity: activity)
+          }
+          guard .now + .milliseconds(press.duration) < plan.deadline, watch.ready, live()
+          else { return sent ? .interrupted : .refused }
+          let motion = PointerMotion(from: start.point, to: end?.point, duration: press.duration)
+          let prior = first
+          let result = plan.fence.keys.gesture(
+            owner, hold: press.duration, marker: marker, dragging: end != nil,
+            alive: live,
+            ready: {
+              // Arming the durable press marker and scheduling a worker can
+              // outlive the previous hit test. Recheck before authorizing down.
+              watch.ready && (try? self.check(unchanged: prior == nil)) != nil
+                && (prior.map { DispatchTime.now() < $0 + .milliseconds(400) } ?? true)
+            },
+            down: {
+              motion.began = .now()
+              try watch.postPointer()
+              // Position only. A down alone is never click evidence.
+              if let stream { feedback.post(stream, point: self.start.point, event: .drag) }
+            },
+            heartbeat: {
+              if let point = motion.next() {
+                guard
+                  watch.drag(
+                    to: point,
+                    check: {
+                      (try? self.check(unchanged: false)) != nil
+                        && (try? self.observation.window.hit(point)) != nil && motion.inTime && live()
+                    })
+                else {
+                  plan.fence.keys.cancel(action)
+                  return
+                }
+                if let stream { feedback.post(stream, point: point, event: .drag) }
+              } else {
+                watch.heartbeat()
+              }
+            }, endHold: watch.end,
+            release: {
+              motion.ack = watch.pointerAck()
+              return motion.ack != .isolated
+            })
+          if result == .refused && sent { return .interrupted }
+          guard result == .completed else { return result }
+          sent = true
+          first = motion.began
+          guard motion.ack == .completed else { return .interrupted }
+          if let stream {
+            feedback.post(stream, point: end?.point ?? start.point, event: end == nil ? .click : .release)
+          }
+        }
+        delivered = true
+      } else {
+        let event = try input.singleEvent(at: start.point)
+        let received = try PointerDelivery(event).receive(process.pid) {
+          try beforeSend()
+          try demand(live())
+          sent = true
+          event.timestamp = DispatchTime.now().uptimeNanoseconds
+          event.postToPid(process.pid)
+        }
+        guard received else { return .interrupted }
+        delivered = true
+        if let stream { feedback.post(stream, point: start.point, event: .move) }
+      }
+      guard live(), try verified(delivered: delivered), live() else { return .interrupted }
+      return .completed
+    } catch { return sent ? .interrupted : .refused }
+  }
+}
+
+// Only the posting worker mutates the path. The guardian's condition
+// publishes its final state and the selected watcher acknowledges the end.
+final class PointerMotion {
+  let from: CGPoint
+  let to: CGPoint?
+  let duration: Int
+  var began = DispatchTime.now()
+  var ack = KeyGuardian.Result.refused
+  private var last = 0
+  init(from: CGPoint, to: CGPoint?, duration: Int) {
+    self.from = from
+    self.to = to
+    self.duration = duration
+  }
+  var inTime: Bool { DispatchTime.now() < began + .milliseconds(duration) }
+  func next(now: DispatchTime = .now()) -> CGPoint? {
+    guard let to, now >= began else { return nil }
+    let elapsed = Int((now.uptimeNanoseconds - began.uptimeNanoseconds) / 1_000_000)
+    let steps = min(32, max(1, duration / 16))
+    let step = min(steps, 1 + elapsed * steps / duration)
+    guard step > last, elapsed < duration else { return nil }
+    last = step
+    let t = CGFloat(step) / CGFloat(steps)
+    return step == steps
+      ? to : CGPoint(x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y))
+  }
+}
+
+// One PID-local, listen-only delivery acknowledgement. A matching event
+// cannot by itself prove a tooltip appeared or a scroll changed content.
+final class PointerDelivery {
+  private let tag = Int64.random(in: 1...Int64.max)
+  private let type: CGEventType
+  private let point: CGPoint
+  private let dx, dy: Int64
+  private var matches = 0
+  private var failed = false
+  private let ack = DispatchSemaphore(value: 0)
+
+  init(_ event: CGEvent) {
+    type = event.type
+    point = event.location
+    dx = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
+    dy = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+    event.setIntegerValueField(.eventSourceUserData, value: tag)
+  }
+
+  func observe(_ kind: CGEventType, _ event: CGEvent) {
+    if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput {
+      failed = true
+      ack.signal()
+      return
+    }
+    guard event.getIntegerValueField(.eventSourceUserData) == tag else { return }
+    if event.getIntegerValueField(.eventSourceUnixProcessID) == getpid(),
+      kind == type, event.type == type, event.location == point, event.flags.isEmpty,
+      type != .scrollWheel
+        || (event.getIntegerValueField(.scrollWheelEventDeltaAxis2) == dx
+          && event.getIntegerValueField(.scrollWheelEventDeltaAxis1) == dy)
+    {
+      matches += 1
+    } else {
+      failed = true
+    }
+    ack.signal()
+  }
+
+  var delivered: Bool { !failed && matches == 1 }
+
+  func receive(_ pid: pid_t, post: () throws -> Void) throws -> Bool {
+    guard !Thread.isMainThread,
+      let port = CGEvent.tapCreateForPid(
+        pid: pid, place: .tailAppendEventTap, options: .listenOnly,
+        eventsOfInterest: 1 << type.rawValue,
+        callback: { _, kind, event, context in
+          if let context {
+            Unmanaged<PointerDelivery>.fromOpaque(context).takeUnretainedValue().observe(
+              kind, event)
+          }
+          return Unmanaged.passUnretained(event)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+      let source = CFMachPortCreateRunLoopSource(nil, port, 0)
+    else { throw Refusal.unavailable }
+    DispatchQueue.main.sync { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+    defer { DispatchQueue.main.sync { CFMachPortInvalidate(port) } }
+    guard CGEvent.tapIsEnabled(tap: port) else { throw Refusal.unavailable }
+    try post()
+    guard ack.wait(timeout: .now() + .milliseconds(250)) == .success else { return false }
+    return DispatchQueue.main.sync { self.delivered }
+  }
+}

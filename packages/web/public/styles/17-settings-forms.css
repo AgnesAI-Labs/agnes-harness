@@ -62,23 +62,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  /* A status row states its result first, then explains it. */
-  #computer-use-settings-pane .agnes-settings-item-description > :is(span, strong) {
-    display: block;
-  }
-  #computer-use-settings-pane .agnes-settings-item-description > strong {
-    color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-medium);
-  }
-  #computer-use-blockers {
-    margin: 0.375rem 0 0;
-    padding-inline-start: 0;
-    list-style: none;
-  }
-  #computer-use-blockers:empty,
-  #computer-use-runtime:empty {
-    display: none;
-  }
   .config-accounts-section {
     margin: 0;
   }

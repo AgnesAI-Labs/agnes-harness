@@ -44,7 +44,12 @@ export function renderTypeScript(defs: readonly ToolDef[]): string {
   return (
     'declare const tools: {\n' +
     defs
-      .filter((t) => t.name !== 'run_code' && !t.meta.deferLoading)
+      .filter(
+        (t) =>
+          t.name !== 'run_code' &&
+          !t.meta.deferLoading &&
+          !('executionDomain' in t && t.executionDomain === 'host-native-action'),
+      )
       .map((t) => JSON.stringify(t.name) + ': (args: ' + annotation(t.parameters) + ') => Promise<unknown>;')
       .join('\n') +
     '\n};\n// Await every call. Each cell is a fresh process; top-level await and return are supported.'

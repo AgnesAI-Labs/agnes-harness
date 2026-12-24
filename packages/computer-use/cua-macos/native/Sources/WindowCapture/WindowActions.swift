@@ -1,0 +1,255 @@
+import AppKit
+
+extension WindowIdentity {
+  func checkState(minimized: Bool) throws {
+    if !minimized { return try check() }
+    try window.validate(minimized: true, knownStandard: knownStandard)
+    guard window.ax.bounds == rect, window.ax.read(kAXTitleAttribute) as? String == title else {
+      throw Refusal.stale
+    }
+  }
+}
+
+enum WindowOperation: String {
+  case unhide = "NSRunningApplication.unhide"
+  case reopen = "kAEReopenApplication"
+  case restore = "AXMinimized"
+  case move = "AXPosition"
+  case resize = "AXSize"
+  case minimize = "AXMinimized.true"
+  case restoreSelected = "AXMinimized.false"
+  case close = "AXCloseButton.AXPress"
+  case raise = "AXRaise"
+  case activate = "NSRunningApplication"
+  case satisfied = "already_satisfied"
+
+  var way: String {
+    switch self {
+    case .satisfied: return "background"
+    case .restore, .unhide, .reopen: return "restore"
+    case .raise, .activate, .move, .resize, .minimize, .restoreSelected, .close: return "focus"
+    }
+  }
+
+  // AppKit can stop servicing AX reads during the Dock animation. Only poll
+  // the original element after a successful send, then fully rebind below.
+  static func awaitRestoration(
+    check: () throws -> Void, minimized: () throws -> Bool?,
+    pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
+  ) throws {
+    let deadline = ContinuousClock.now + .seconds(1)
+    for attempt in 0..<8 {
+      try check()
+      guard .now < deadline else { break }
+      let state: Bool?
+      do { state = try minimized() } catch Refusal.unavailable { state = nil }
+      if state == false {
+        try check()
+        guard .now < deadline else { break }
+        return
+      }
+      if attempt < 7 { pause() }
+    }
+    throw Refusal.unconfirmed
+  }
+
+  static func resolve(
+    _ action: String, minimized: Bool, active: Bool, focused: Bool, onCurrentSpace: Bool
+  ) throws -> Self {
+    switch action {
+    case "show" where minimized && !active: return .restore
+    case "show" where !minimized && onCurrentSpace: return .satisfied
+    case "activate" where !minimized && onCurrentSpace:
+      if active { return focused ? .satisfied : .raise }
+      guard focused else { throw Refusal.ambiguous }
+      return .activate
+    default: throw Refusal.forbidden
+    }
+  }
+}
+
+extension Desktop {
+  // The selected AX element must remain unique. Never use an app activation
+  // to pick among siblings, or raise a document over a modal window.
+  func windowOperation(_ action: String, target: String) throws -> WindowOperation {
+    guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
+    else { throw Refusal.forbidden }
+    if target == instance && action == "show" {
+      guard let snapshot = windowSnapshot, snapshot.instance == instance,
+        snapshot.expires > .now, snapshot.rows.isEmpty,
+        try WindowRecovery.resolve(process, selected: nil) == .reopen
+      else { throw Refusal.stale }
+      return .reopen
+    }
+    guard let identity = windows[target] else { throw Refusal.stale }
+    let minimized = minimizedTargets.contains(target)
+    try identity.checkState(minimized: minimized)
+    let app = try process.validate()
+    guard let display = identity.pointerDisplay, display == PointerDisplay(identity.rect),
+      let listed = identity.placement, (listed.state == "hidden") == app.isHidden
+    else { throw Refusal.stale }
+    if action == "show" && app.isHidden && !minimized {
+      guard try WindowRecovery.resolve(process, selected: identity) == .unhide else { throw Refusal.stale }
+      return .unhide
+    }
+    try demand(!app.isHidden && !PixelControl.sensitive(identity.title))
+    let root = AXUIElementCreateApplication(process.pid)
+    guard let front = NSWorkspace.shared.frontmostApplication,
+      app.isActive == (front == app)
+    else { throw Refusal.unavailable }
+    let focused = root.element(kAXFocusedWindowAttribute)
+    if action == "activate" {
+      guard let focused, focused.belongs(to: process.pid) else { throw Refusal.ambiguous }
+      if !CFEqual(focused, identity.window.ax) {
+        try WindowRef(owner: process, ax: focused).validate()
+      }
+    }
+    var onCurrentSpace = false
+    if !minimized, identity.screenID != nil {
+      var current = identity
+      let activating = action == "activate" && !app.isActive
+      guard try current.locate(after: identity, single: activating), current.placement == listed
+      else { throw Refusal.stale }
+      onCurrentSpace = true
+    }
+    if let layout = WindowLayout(rawValue: action) {
+      try identity.checkPeers(root, activating: false, matchingScreen: true)
+      try layout.resolve(identity, minimized: minimized, onCurrentSpace: onCurrentSpace)
+      guard front == NSWorkspace.shared.frontmostApplication else { throw Refusal.stale }
+      return layout.mechanism
+    }
+    let operation = try WindowOperation.resolve(
+      action, minimized: minimized, active: app.isActive,
+      focused: focused.map { CFEqual($0, identity.window.ax) } == true,
+      onCurrentSpace: onCurrentSpace)
+    try identity.checkPeers(
+      root, activating: operation == .activate, matchingScreen: true)
+    if operation == .raise {
+      try demand(identity.window.ax.actions().contains(kAXRaiseAction))
+    }
+    guard front == NSWorkspace.shared.frontmostApplication else { throw Refusal.stale }
+    if action == "activate", let focused, !root.same(kAXFocusedWindowAttribute, focused) {
+      throw Refusal.stale
+    }
+    return operation
+  }
+
+  func performWindowAction(
+    _ plan: WindowCommand, actionID: String, activity: Int, attempt: WindowAttempt
+  ) throws {
+    if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
+      guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
+        throw Refusal.stale
+      }
+      let rebound = try recovery.perform(
+        desktop: self, target: plan.target, selected: windows[plan.target], lease: plan.lease, epoch: plan.epoch,
+        action: actionID, activity: activity, deadline: plan.deadline, attempt: attempt)
+      attempt.feedback = rebound.window
+      attempt.receiver = rebound.receiver
+      return
+    }
+    guard let identity = windows[plan.target] else { throw Refusal.stale }
+    let app = try process.validate()
+    guard let front = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
+    let root = AXUIElementCreateApplication(process.pid)
+    var priorFocus: AXUIElement?
+    func check() throws {
+      try Task.checkCancellation()
+      try access.checkDispatch(plan.lease, epoch: plan.epoch, action: actionID, activity: activity)
+      guard plan.deadline > .now, desktopAvailable(), Permissions.probe().ready,
+        process.isCurrent else { throw Refusal.stale }
+      if plan.mechanism == .restore {
+        guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
+        guard current == front, !app.isActive else {
+          attempt.focusChanged = true
+          throw Refusal.unconfirmed
+        }
+      }
+    }
+    func beforeSend() throws {
+      try check()
+      guard try windowOperation(plan.action, target: plan.target) == plan.mechanism,
+        front == NSWorkspace.shared.frontmostApplication
+      else { throw Refusal.stale }
+      if plan.mechanism == .raise {
+        guard let previous = root.element(kAXFocusedWindowAttribute),
+          previous.belongs(to: process.pid), !CFEqual(previous, identity.window.ax)
+        else { throw Refusal.stale }
+        priorFocus = previous
+      }
+      try check()
+      if access.windowActivity != nil, !InputAdmission(plan.mechanism).ready { throw InputYield() }
+      attempt.dispatch = .pending
+      access.windowActivity?.didDispatch(plan.target)
+    }
+    if let layout = WindowLayout(rawValue: plan.action) {
+      try performLayout(layout, plan: plan, identity: identity, root: root, front: front,
+        attempt: attempt, check: check, beforeSend: beforeSend)
+      return
+    }
+    // Even a lost reply can mean the layout changed. Require listWindows
+    // again, including for siblings whose observations may now be stale.
+    defer { if attempt.dispatch != .notSent { invalidateWindows() } }
+    switch plan.mechanism {
+    case .restore:
+      try identity.window.ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
+    case .raise:
+      try beforeSend()
+      guard AXUIElementPerformAction(identity.window.ax, kAXRaiseAction as CFString) == .success
+      else { throw Refusal.unconfirmed }
+    case .activate:
+      try beforeSend()
+      guard app.activate(options: []) else { throw Refusal.unconfirmed }
+    case .satisfied, .unhide, .reopen, .move, .resize, .minimize, .restoreSelected, .close:
+      throw Refusal.stale
+    }
+    attempt.dispatch = .sent
+    if plan.mechanism == .restore {
+      try WindowOperation.awaitRestoration(check: check) {
+        try identity.window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
+      }
+      let result: WindowRecovery.Readback = try WindowRecovery.landing(check: check, read: {
+        guard !app.isHidden else { throw Refusal.stale }
+        return try WindowRecovery.Readback.sample(identity.window, root: root,
+          previous: identity, single: false)
+      })
+      attempt.feedback = result.window
+      attempt.receiver = result.receiver
+      attempt.onCurrentSpace = true
+      attempt.focusChanged = false
+      return
+    }
+    // AppKit can acknowledge activation before focus moves. Wait only while
+    // the old receiver is unchanged. Never raise again or switch mechanism.
+    for _ in 0..<6 {
+      try check()
+      guard NSWorkspace.shared.frontmostApplication == front else { break }
+      if let priorFocus, !root.same(kAXFocusedWindowAttribute, priorFocus) { break }
+      Thread.sleep(forTimeInterval: 0.04)
+    }
+    try check()
+    guard let after = NSWorkspace.shared.frontmostApplication else { throw Refusal.unconfirmed }
+    // Only inspect the selected app's AX focus.
+    if front != after {
+      attempt.focusChanged = true
+    } else if let priorFocus, let focused = root.element(kAXFocusedWindowAttribute) {
+      attempt.focusChanged = !CFEqual(priorFocus, focused)
+    }
+    var rebound = try WindowIdentity(identity.window)
+    try rebound.check()
+    try rebound.checkPeers(root, activating: plan.mechanism == .activate, matchingScreen: true)
+    guard !app.isHidden, try rebound.locate(after: identity, single: plan.mechanism == .activate)
+    else { throw Refusal.unconfirmed }
+    attempt.onCurrentSpace = true
+    if let receiver = root.element(kAXFocusedWindowAttribute), receiver.belongs(to: process.pid) {
+      attempt.receiver = receiver == rebound.window.ax
+    }
+    guard after == NSWorkspace.shared.frontmostApplication, desktopAvailable(),
+      Permissions.probe().ready,
+      try process.validate().isActive == (after == app),
+      after == app && root.same(kAXFocusedWindowAttribute, rebound.window.ax)
+    else { throw Refusal.unconfirmed }
+    try check()
+    attempt.feedback = rebound
+  }
+}

@@ -1,6 +1,7 @@
 import { parseAgentRef, parseLoopSpecifier } from '@agnes/protocol/command-line'
 import { UsageError } from './errors.js'
 import { HOST_LIFETIME_FLAGS, refuseFlagConflicts } from './flag-conflicts.js'
+import { localMacBuild } from './mac-build.js'
 import { parseModel } from './model-flag.js'
 import { resolveSessionComposition, resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
 import { canBeFlag, unknownFlagMessage } from './suggest.js'
@@ -32,7 +33,7 @@ export const COMMANDS = new Set<string>([
   'import',
   'doctor',
   'diagnostics',
-  'computer-use',
+  ...(localMacBuild ? ['computer-use'] : []),
   'profile',
   'plugin',
   'plugins',
@@ -87,7 +88,6 @@ export const VALUE_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Objec
   '--append-system-prompt': 'appendSystemPrompt',
   '--append-system-prompt-file': 'appendSystemPromptFile',
   '--cwd': 'cwd',
-  '--data-dir': 'dataDir',
   '--candidate-hash': 'candidateHash',
   '--review-hash': 'reviewHash',
   '--resume': 'resume',
@@ -138,7 +138,6 @@ export const BOOL_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Object
   '--ignore-rules': 'ignoreRules',
   '--json': 'json',
   '--repair': 'repair',
-  '--upgrade': 'upgrade',
   '--html': 'html',
   '--raw': 'raw',
   '--resolved': 'resolved',
@@ -172,7 +171,6 @@ function defaults(): ParsedArgs {
     ephemeral: false,
     json: false,
     repair: false,
-    upgrade: false,
     html: false,
     raw: false,
     resolved: false,
@@ -186,7 +184,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const p = defaults()
   let i = 0
   const head = argv[0]
-  if (head !== undefined && COMMANDS.has(head)) {
+  // Reserve the retired name so old invocations never turn into chat prompts.
+  if (head !== undefined && (COMMANDS.has(head) || head === 'computer-use')) {
     p.command = head as Command
     i = 1
     if (FORWARDED.has(head)) {
@@ -244,15 +243,6 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (a === '--model') {
       p.model = parseModel(argv[++i])
-      continue
-    }
-    if ((a === '--include' || a === '--skip') && p.command === 'doctor') {
-      const v = argv[++i]
-      if (v === undefined || v.length === 0 || v.startsWith('-')) throw new UsageError(`${a} needs a value`)
-      const key = a === '--include' ? 'include' : 'skip'
-      const values = p[key] ?? []
-      values.push(v)
-      p[key] = values
       continue
     }
     if (Object.hasOwn(VALUE_FLAGS, a)) {

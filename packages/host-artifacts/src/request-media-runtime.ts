@@ -175,10 +175,7 @@ export function createToolMediaRuntime(
     {
       maxImageDimension: capture.maxImageDimension,
       maxBytesPerImage: capture.maxBytesPerImage,
-      maxImagesPerModelRequest: Math.min(
-        capture.maxImagesPerModelRequest,
-        computerUse.retention.maxRecentPerSession,
-      ),
+      maxImagesPerModelRequest: capture.maxImagesPerModelRequest,
     },
     ['maxImageDimension', 'maxBytesPerImage', 'maxImagesPerModelRequest'] as const,
   )

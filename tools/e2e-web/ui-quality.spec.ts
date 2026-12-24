@@ -155,19 +155,9 @@ for (const locale of ['zh-CN', 'en'])
         for (const [id, name] of [
           ['skills-tab', 'skills'],
           ['mcp-tab', 'mcp'],
-          ['computer-use-management', 'computer-use'],
           ['appearance-settings', 'general'],
         ]) {
-          await section(
-            page,
-            id === 'skills-tab'
-              ? 'skills'
-              : id === 'mcp-tab'
-                ? 'mcp'
-                : id === 'computer-use-management'
-                  ? 'computer-use'
-                  : 'general',
-          )
+          await section(page, name)
           if (id === 'skills-tab' || id === 'mcp-tab') {
             const tab = page
               .getByRole('tab')

@@ -98,36 +98,6 @@ export function workerServiceInspector(
     >
 }
 
-/** Routes daemon-level Computer Use controls into the profile-scoped service worker that owns a
- * fully assembled Host. The supervisor stays kernel-free and never handles native driver state. */
-export function workerComputerUseStatusSource(
-  pool: Pick<WorkerPool, 'acquireSharedWorker'>,
-  profile: () => ResolvedProfile,
-) {
-  const command = async (
-    method: `computerUse.${'status' | 'doctor' | 'permissionsStatus' | 'permissionsGrant' | 'operationStart' | 'operationStatus' | 'operationCancel'}`,
-    params: Record<string, unknown>,
-  ): Promise<unknown> => {
-    profile()
-    const link = await pool.acquireSharedWorker()
-    if (!link.alive) throw new Error('Computer Use service worker is unavailable')
-    return link.command(method, params, { timeoutMs: 31_000 })
-  }
-  return Object.freeze({
-    status: () => command('computerUse.status', {}),
-    doctor: (params: Record<string, unknown>) => command('computerUse.doctor', params),
-    permissionsStatus: () => command('computerUse.permissionsStatus', {}),
-    permissionsGrant: () => command('computerUse.permissionsGrant', {}),
-    operationStart: (kind: 'install' | 'update' | 'restart') =>
-      command('computerUse.operationStart', { kind }),
-    operationStatus: (operationId?: string) =>
-      command('computerUse.operationStatus', operationId ? { operationId } : {}),
-    operationCancel: (operationId: string) => command('computerUse.operationCancel', { operationId }),
-    // The session worker performs the real permission-mode switch in its setYolo command.
-    setSessionYolo: async () => undefined,
-  })
-}
-
 /** Current profile calls always use the shared worker, independent of any session pin. */
 export function workerProfileServices(
   pool: Pick<WorkerPool, 'acquireSharedWorker'>,

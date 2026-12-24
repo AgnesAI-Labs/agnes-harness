@@ -31,7 +31,7 @@ describe('templates', () => {
       default: 'workspace-write',
       allowed: ['read-only', 'workspace-write', 'full-access'],
     })
-    expect(t.computerUse).toMatchObject({ enabled: true, appAccess: 'all' })
+    expect(t.computerUse).toMatchObject({ enabled: false, appAccess: 'allowlist' })
     expect(t.policy?.capabilityCeiling).toEqual(expect.arrayContaining(['sessionWork', 'autoTitle']))
   })
   it('enterprise routes principals at the governance package and demands a sandbox', () => {

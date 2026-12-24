@@ -6,6 +6,7 @@ import {
   readBuiltinPluginDeclaration,
   readBundledExtensionDirs,
 } from '@agnes/host-extensions/ext-host/manifest'
+import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import type { AssemblyContext } from './context.js'
 import type { ExtensionHost } from './extension-host.js'
 import type { PackageSet } from './packages.js'
@@ -151,9 +152,12 @@ export function createBundledExtensions(
     const manifest = authorManifestOf(extensionId)
     // An unreadable manifest declares nothing to reserve: that extension fails to load on its own.
     if (manifest === 'unreadable') continue
+    const owner = `ext:${extensionId}`
     for (const name of manifest?.capabilities.tools?.names ?? [])
-      reservedTools.set(reservedToolName(name), `ext:${extensionId}`)
+      reservedTools.set(reservedToolName(name), owner)
   }
+  // Reserve the native tool even when its optional package is absent or disabled.
+  reservedTools.set(reservedToolName(RELEASE_DEFAULTS.nativeActionTool), RELEASE_DEFAULTS.nativeActionRow)
   rowExtensions.activate({
     ports: extPorts,
     platform: extensionPlatform,

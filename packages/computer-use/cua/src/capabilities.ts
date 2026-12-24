@@ -1,0 +1,194 @@
+import type {
+  Call,
+  Connection,
+  DeviceCapabilities,
+  DeviceFeature,
+  DeviceInspection,
+} from '@agnes/cua-contract'
+import {
+  type CuaCapabilities,
+  type CuaMethod,
+  type CuaOperation,
+  operationKind,
+  Request,
+} from './protocol.js'
+import { intersectCapabilities, localMethods, type SystemInputMethod, verifyInspection } from './provider.js'
+import type { TargetFacts } from './review.js'
+
+const local = new Set<CuaMethod>(localMethods)
+const methods = Request.anyOf.map((branch) => branch.properties.method.const)
+const systemMethods: readonly SystemInputMethod[] = [
+  'toggleMouse',
+  'mouseMove',
+  'click',
+  'pressKey',
+  'sendKeyEvent',
+  'drag',
+]
+const keyboard = (m: CuaMethod) => m === 'pressKey' || m === 'sendKeyEvent'
+const pointer = (m: CuaMethod) => ['click', 'mouseMove', 'toggleMouse', 'drag', 'scroll'].includes(m)
+const dynamic = (m: CuaMethod) => ['listActions', 'getActionSchema', 'performAction'].includes(m)
+
+export function readsPixels(op: CuaOperation) {
+  return (
+    op.method === 'screenshot' ||
+    (op.method === 'wait' &&
+      (op.params.condition === 'pixels' ||
+        (op.params.condition === 'stable' && op.params.source === 'pixels')))
+  )
+}
+
+type CapabilityPolicy = Pick<
+  TargetFacts,
+  | 'platform'
+  | 'locked'
+  | 'view'
+  | 'readModes'
+  | 'destinations'
+  | 'admitted'
+  | 'allowClipboard'
+  | 'allowSystemInput'
+  | 'maxWay'
+>
+type DeviceSnapshot = Pick<
+  Extract<DeviceInspection, { kind: 'execution' }>,
+  'permissions' | 'sessionLocked' | 'inputIsolated' | 'windows' | 'capabilities'
+>
+
+export function pixelAccess(facts: Pick<CapabilityPolicy, 'view' | 'readModes' | 'destinations'>) {
+  return (
+    facts.view === 'vision' &&
+    ['vision', 'readPixels', 'publishModel'].every((mode) => facts.readModes.includes(mode)) &&
+    facts.destinations.includes('model')
+  )
+}
+
+// A verified installation can report requestable methods before connecting to
+// an application. This projection cannot issue a lease or authorize a dispatch.
+export function summarizeCapabilities(
+  declared: DeviceCapabilities,
+  snapshot: DeviceSnapshot,
+  facts: CapabilityPolicy,
+) {
+  return available(declared, snapshot, facts).summary
+}
+
+function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefined, facts: CapabilityPolicy) {
+  const { platform } = facts
+  const supported = live && intersectCapabilities(declared, live.capabilities)
+  const desktop =
+    platform !== 'win32' || (live?.windows?.integrity === true && live.windows.interactiveDesktop === true)
+  const permissions = {
+    accessibility: desktop && live?.permissions.accessibility === true,
+    screenRecording: desktop && live?.permissions.screenRecording === true,
+  }
+  const sessionLocked = facts.locked ? true : (live?.sessionLocked ?? null)
+  const readable = sessionLocked === false && permissions.accessibility
+  const canWrite = readable && live?.inputIsolated === false
+  const has = (feature: DeviceFeature) => supported?.features.includes(feature) === true
+  const targets = (['app', 'window'] as const).filter((key) => supported?.keyboard.includes(key))
+  const pixels =
+    permissions.screenRecording &&
+    pixelAccess(facts) &&
+    supported?.methods.includes('screenshot') &&
+    facts.admitted.includes('screenshot')
+  const admitted = methods.filter((method) => {
+    if (!facts.admitted.includes(method)) return false
+    if (method === 'getCapabilities') return true
+    if (!readable) return false
+    if (local.has(method)) return true
+    if (!supported?.methods.includes(method)) return false
+    if (operationKind(method) === 'write' && !canWrite) return false
+    if (method === 'screenshot' && !pixels) return false
+    if (method === 'paste' && !facts.allowClipboard) return false
+    if (dynamic(method) && !has('dynamicActions')) return false
+    if ((method === 'sendKeyEvent' || method === 'toggleMouse') && !has('heldInput')) return false
+    if (keyboard(method) && !targets.length) return false
+    return true
+  })
+  const system = systemMethods.filter(
+    (method) =>
+      facts.allowSystemInput &&
+      facts.maxWay === 'system_input' &&
+      admitted.includes(method) &&
+      supported?.systemInput.includes(method),
+  )
+  const summary: CuaCapabilities = {
+    platform,
+    permissions,
+    appLevelAccessibility: admitted.includes('getState') && supported?.appLevelAccessibility === true,
+    keyboard: admitted.some(keyboard) ? targets : [],
+    systemInput: system.length > 0,
+    sessionLocked,
+    methods: admitted,
+    coordinateSpace: 'screenshot-pixels',
+    browser: false,
+  }
+  return { summary, has, system }
+}
+
+// Target-dependent variants are checked on the original request, never by
+// removing all variants of a method or silently changing parameters.
+function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof available>) {
+  const { method, params } = op
+  const { summary, has, system } = scope
+  if (!summary.methods.includes(method)) return false
+  if ('useSystemInput' in params && params.useSystemInput && !system.some((m) => m === method)) return false
+  if (method === 'paste' && params.format === 'html' && !has('html')) return false
+  if (
+    method === 'getState' &&
+    params.includeMenus &&
+    (!has('menus') || (!params.windowId && !summary.appLevelAccessibility))
+  )
+    return false
+  if (keyboard(method) && !summary.keyboard.includes('windowId' in params ? 'window' : 'app')) return false
+  if (readsPixels(op) && !summary.methods.includes('screenshot')) return false
+  if (
+    pointer(method) &&
+    ('x' in params || 'fromX' in params) &&
+    !('relative' in params && params.relative) &&
+    !summary.methods.includes('screenshot')
+  )
+    return false
+  if (facts.way === 'background') {
+    if (readsPixels(op) && !has('backgroundScreenshot')) return false
+    if (keyboard(method) && !has('backgroundKeyboard')) return false
+    if (pointer(method) && !has('backgroundPointer')) {
+      return (
+        method === 'click' &&
+        has('semanticClick') &&
+        'elementId' in params &&
+        (params.mouseButton ?? 'left') === 'left' &&
+        (params.clickCount ?? 1) === 1 &&
+        !params.holdMs &&
+        !params.modifiers?.length
+      )
+    }
+  }
+  return true
+}
+
+export async function inspectCapabilities(
+  conn: Connection,
+  call: Call,
+  op: CuaOperation,
+  facts: TargetFacts,
+  signal: AbortSignal,
+) {
+  const { device, peer } = conn
+  if (!device) throw Error('UNAVAILABLE')
+  const status = structuredClone(await device.inspect(signal))
+  signal.throwIfAborted()
+  verifyInspection(facts.platform, device.capabilities, status, peer)
+  if (
+    status.kind === 'execution' &&
+    (status.spec.device !== call.device ||
+      status.spec.desktop !== call.desktop ||
+      status.spec.helperBuild !== facts.helperBuild ||
+      status.capabilityRevision !== facts.capabilityRevision)
+  )
+    throw Error('STALE_REVIEW')
+  const scope = available(device.capabilities, status.kind === 'execution' ? status : undefined, facts)
+  if (!supports(op, facts, scope)) throw Error('UNSUPPORTED')
+  return { status, summary: scope.summary }
+}

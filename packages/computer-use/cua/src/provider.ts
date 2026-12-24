@@ -1,0 +1,209 @@
+import { isDeepStrictEqual as equal } from 'node:util'
+import type {
+  Connection,
+  ConnectionPeer,
+  DeviceCapabilities,
+  DeviceInspection,
+  DeviceSource,
+  LaunchSpec,
+  Provider,
+} from '@agnes/cua-contract'
+import { nativeProtocol } from '@agnes/cua-contract/manifest'
+import type { NativeDial } from './native-client.js'
+import type { CuaMethod, CuaParameters } from './protocol.js'
+
+export const localMethods = Object.freeze(['getCapabilities', 'listApps', 'findApps', 'handoff'] as const)
+export type DeviceMethod = Exclude<CuaMethod, (typeof localMethods)[number]>
+export type SystemInputMethod = {
+  [M in DeviceMethod]: 'useSystemInput' extends keyof CuaParameters<M> ? M : never
+}[DeviceMethod]
+export type ProviderCapabilities = DeviceCapabilities<DeviceMethod> & {
+  readonly systemInput: readonly SystemInputMethod[]
+}
+export interface CuaProvider extends Provider, DeviceSource<DeviceMethod> {
+  readonly capabilities: ProviderCapabilities
+}
+export type ProviderProbe = CuaProvider['inspect']
+
+export function bindDevice(
+  transport: Connection,
+  peer: ConnectionPeer,
+  device: DeviceSource,
+  onDispose?: () => void,
+): Connection {
+  return {
+    peer,
+    device,
+    open: (...args) => transport.open(...args),
+    operate: (...args) => transport.operate(...args),
+    interrupt: (...args) => transport.interrupt(...args),
+    close: (...args) => transport.close(...args),
+    ...(transport.feedback && { feedback: transport.feedback.bind(transport) }),
+    async dispose() {
+      onDispose?.()
+      await transport.dispose()
+    },
+  }
+}
+
+const fields = ['platform', 'arch', 'device', 'desktop', 'helperBuild', 'manifestDigest', 'protocol'] as const
+function validRef(value: unknown): boolean {
+  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:+@-]{0,255}$/.test(value)
+}
+
+export function validateLaunchSpec(input: LaunchSpec, platform: LaunchSpec['platform']): LaunchSpec {
+  if (
+    !input ||
+    Object.getPrototypeOf(input) !== Object.prototype ||
+    Reflect.ownKeys(input).length !== fields.length ||
+    fields.some((key) => {
+      const field = Object.getOwnPropertyDescriptor(input, key)
+      return !field?.enumerable || !Object.hasOwn(field, 'value')
+    })
+  )
+    throw Error('INVALID_LAUNCH_SPEC')
+  const spec = Object.freeze({ ...input })
+  const supported = platform === 'darwin' ? ['arm64', 'x64'] : platform === 'win32' ? ['x64'] : []
+  if (spec.platform !== platform || !supported.includes(spec.arch)) throw Error('UNSUPPORTED_PLATFORM')
+  if (
+    spec.protocol !== nativeProtocol ||
+    !validRef(spec.device) ||
+    !validRef(spec.desktop) ||
+    !validRef(spec.helperBuild) ||
+    typeof spec.manifestDigest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(spec.manifestDigest)
+  )
+    throw Error('INVALID_LAUNCH_SPEC')
+  return spec
+}
+
+export function declareCapabilities(input: ProviderCapabilities): ProviderCapabilities {
+  return Object.freeze({
+    ...input,
+    methods: Object.freeze([...input.methods]),
+    keyboard: Object.freeze([...input.keyboard]),
+    systemInput: Object.freeze([...input.systemInput]),
+    features: Object.freeze([...input.features]),
+  })
+}
+
+// A live probe can narrow a declaration. Never let a broader native reply
+// add a method, keyboard target, or interaction mode to the plugin surface.
+export function intersectCapabilities<M extends string>(
+  declared: DeviceCapabilities<M>,
+  live: DeviceCapabilities,
+): DeviceCapabilities<M> {
+  if (live.capabilitySet !== declared.capabilitySet) throw Error('UNVERIFIED_HELPER')
+  function common<T extends string>(a: readonly T[], b: readonly string[]) {
+    if (!Array.isArray(a) || !Array.isArray(b)) throw Error('UNVERIFIED_HELPER')
+    return a.filter((key) => b.includes(key))
+  }
+  const methods = common(declared.methods, live.methods)
+  return {
+    capabilitySet: declared.capabilitySet,
+    methods,
+    keyboard: common(declared.keyboard, live.keyboard),
+    features: common(declared.features, live.features),
+    systemInput: common(declared.systemInput, live.systemInput).filter((method) => methods.includes(method)),
+    appLevelAccessibility: declared.appLevelAccessibility === true && live.appLevelAccessibility === true,
+  }
+}
+
+export function verifyInspection(
+  platform: LaunchSpec['platform'],
+  declared: DeviceCapabilities,
+  status: DeviceInspection,
+  peer?: ConnectionPeer,
+) {
+  if (status.kind === 'diagnostics') {
+    if (status.platform !== platform) throw Error('UNVERIFIED_HELPER')
+    return
+  }
+  const known = (value: unknown) => value === null || typeof value === 'boolean'
+  if (
+    status.kind !== 'execution' ||
+    declared.capabilitySet === 'diagnostics-v1' ||
+    !validRef(declared.capabilitySet) ||
+    status.capabilities?.capabilitySet !== declared.capabilitySet ||
+    !Number.isSafeInteger(status.capabilityRevision) ||
+    status.capabilityRevision < 1 ||
+    !known(status.permissions?.accessibility) ||
+    !known(status.permissions?.screenRecording) ||
+    !known(status.sessionLocked) ||
+    !known(status.inputIsolated) ||
+    !Array.isArray(status.capabilities.methods) ||
+    !Array.isArray(status.capabilities.systemInput) ||
+    !Array.isArray(status.capabilities.keyboard) ||
+    !Array.isArray(status.capabilities.features) ||
+    typeof status.capabilities.appLevelAccessibility !== 'boolean' ||
+    !validRef(status.connection) ||
+    !peer ||
+    peer.closed.aborted ||
+    peer.connection !== status.connection ||
+    !equal(validateLaunchSpec(status.spec, platform), peer.spec)
+  )
+    throw Error('UNVERIFIED_HELPER')
+}
+
+// Dial belongs to the verified installation. No endpoint, executable or permission
+// is inferred from the caller's launch spec. A probe never opens an execution lease.
+export function createNativeProvider(
+  platform: 'darwin' | 'win32',
+  declaration: ProviderCapabilities,
+  dial?: NativeDial,
+  probe?: ProviderProbe,
+): CuaProvider {
+  const capabilities = declareCapabilities(declaration)
+  let current: Connection | undefined
+  async function inspect(signal: AbortSignal): Promise<DeviceInspection<DeviceMethod>> {
+    signal.throwIfAborted()
+    const active = current
+    if (active?.peer?.closed.aborted) throw Error('CONTROL_LOST')
+    const read = probe ?? active?.device?.inspect.bind(active.device)
+    if (capabilities.capabilitySet === 'diagnostics-v1' || !read)
+      return { kind: 'diagnostics', platform, capabilitySet: capabilities.capabilitySet }
+    const status = structuredClone(await read(signal))
+    signal.throwIfAborted()
+    if (active !== current || active?.peer?.closed.aborted) throw Error('CONTROL_LOST')
+    verifyInspection(platform, capabilities, status, active?.peer)
+    if (status.kind === 'diagnostics') return status
+    return { ...status, capabilities: intersectCapabilities(capabilities, status.capabilities) }
+  }
+  return Object.freeze<CuaProvider>({
+    platform,
+    capabilities,
+    inspect,
+    async connect(input, signal) {
+      signal.throwIfAborted()
+      const spec = validateLaunchSpec(input, platform)
+      if (typeof dial !== 'function') throw Error('UNVERIFIED_HELPER')
+      const conn = await dial(spec, signal)
+      try {
+        signal.throwIfAborted()
+        // Diagnostics can release a transport handle, never open a lease or operate.
+        if (
+          capabilities.capabilitySet === 'diagnostics-v1' &&
+          (conn.peer || 'open' in conn || 'operate' in conn)
+        )
+          throw Error('UNSUPPORTED')
+        if (!conn.peer && !conn.device && !probe) return conn
+        if (!conn.peer || !equal(conn.peer.spec, spec) || conn.peer.closed.aborted)
+          throw Error('UNVERIFIED_HELPER')
+        current = conn
+        const device = Object.freeze({
+          capabilities,
+          async inspect(signal: AbortSignal) {
+            if (current !== conn) throw Error('CONTROL_LOST')
+            return inspect(signal)
+          },
+        })
+        return bindDevice(conn, conn.peer, device, () => {
+          if (current === conn) current = undefined
+        })
+      } catch (error) {
+        await conn.dispose()
+        throw error
+      }
+    },
+  })
+}

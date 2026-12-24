@@ -84,7 +84,8 @@ function TurnView({
   const t = props.t
   const users = members.filter((node) => node.kind === 'user')
   const argumentFailures = members.filter(
-    (node): node is ToolNode => node.kind === 'tool' && !!node.argumentRecovery,
+    (node): node is ToolNode =>
+      node.kind === 'tool' && node.name !== 'computer_use' && !!node.argumentRecovery,
   )
   const unboundFailures = turn.argumentRecovery ?? []
   const recoveryFacts = [
@@ -93,10 +94,14 @@ function TurnView({
   ]
   const others = members.filter(
     (node) =>
-      node.kind !== 'user' && node.kind !== 'cost' && !(node.kind === 'tool' && node.argumentRecovery),
+      node.kind !== 'user' &&
+      node.kind !== 'cost' &&
+      !(node.kind === 'tool' && node.name !== 'computer_use' && node.argumentRecovery),
   )
   const attention = (node: UINode) =>
-    (node.kind === 'approval' && node.state === 'pending') || attentionIds.includes(node.id)
+    (node.kind === 'tool' && node.name === 'computer_use') ||
+    (node.kind === 'approval' && node.state === 'pending') ||
+    attentionIds.includes(node.id)
   const pendingApproval = others.findLast(
     (node): node is Extract<UINode, { kind: 'approval' }> =>
       node.kind === 'approval' && node.state === 'pending',
@@ -189,7 +194,13 @@ function TurnView({
   for (const node of ordered) {
     if (node.seq !== undefined) addRetriesBefore(node.seq)
     // The decision line points to the primary card; its waiting tool is the same pending action.
-    if (processActive && node.kind === 'tool' && node.toolUseId === pendingApproval?.toolUseId) continue
+    if (
+      processActive &&
+      node.kind === 'tool' &&
+      node.name !== 'computer_use' &&
+      node.toolUseId === pendingApproval?.toolUseId
+    )
+      continue
     if (stepOf(node)) addStep(node, false)
     else if (node.kind === 'assistant') {
       if (node.thinking?.trim() || shownThoughts.has(node.id)) addStep(node, true)

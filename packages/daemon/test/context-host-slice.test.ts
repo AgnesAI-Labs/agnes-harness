@@ -6,9 +6,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION } from '@agnes/ai'
-import { createComputerUseTool } from '@agnes/base/computer-use'
 import { operations as codeOperations } from '@agnes/code'
-import { CompactionRunner, sanitize, ToolRegistry } from '@agnes/core'
+import { type ActionReviewPort, CompactionRunner, sanitize } from '@agnes/core'
 import { fakeProvider, offlineBounds, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import { createAppServerAdmin } from '@agnes/daemon-admin/app-server'
 import { localPackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
@@ -25,6 +24,8 @@ import {
   configureContextQuota,
   createSpillProjection,
   createSqliteStorage,
+  createToolMediaRuntime,
+  DEFAULT_COMPUTER_USE,
   type HostSession,
   openHistoryBindings,
   workerHistoryContext,
@@ -34,6 +35,7 @@ import { collectContextSpills } from '@agnes/host-artifacts'
 import { type Provider, sessionArtifactRoots, sha256Hex } from '@agnes/protocol'
 import { HostedSessions, SharedSessionChannel } from '@agnes/worker-runtime'
 import { expect, it, vi } from 'vitest'
+import { createToolDefinition } from '../../computer-use/computer-use/src/index.js'
 import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
 import { createHistoryAuditResolver } from '../src/supervisor/assembly-client-services.js'
 import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
@@ -80,9 +82,29 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
     PARSER_VERSION,
   )
   let selected: ReturnType<typeof fakeProvider> | undefined
+  const frames: string[] = []
   let sends = 0
   let beforeDispatch: ((wire: Parameters<Provider['infer']>[0]) => void) | undefined
   const provider: Provider = {
+    ...(computerUse
+      ? {
+          describeRoute: () =>
+            Object.defineProperty(
+              {
+                adapter: { id: 'pi', version: '1' },
+                api: 'openai-completions',
+                endpointHost: null,
+                routeDigest: 'a'.repeat(64),
+              },
+              'bindComputerFrames',
+              {
+                value(_wire: unknown, batch: { consume(): string }[]) {
+                  for (const item of batch) frames.push(item.consume())
+                },
+              },
+            ),
+        }
+      : {}),
     models: () => [
       {
         id: 'm1',
@@ -172,6 +194,12 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
   const build = () =>
     createTestHost({
       dataDir: root,
+      ...(computerUse
+        ? {
+            nativeAction: () => undefined,
+            requestMedia: createToolMediaRuntime(DEFAULT_COMPUTER_USE, () => undefined, 'worker'),
+          }
+        : {}),
       ...(usePresetPins
         ? {
             allowed: ['standard', 'structured'],
@@ -183,7 +211,6 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
         user: {
           name: 'local-dev',
           dataDir: root,
-          ...(computerUse ? { computerUse: { enabled: true } } : {}),
         },
       },
       ...(historyTools
@@ -239,6 +266,7 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
     },
     workspaceId,
     historyTools,
+    frames,
     sessionPath: (key: string) => stores.workspaces.get(key)?.canonicalRoot,
     boot,
     bind,
@@ -532,8 +560,8 @@ it('opens a structured preset through the worker and resumes both ledger formats
   }
 }, 30_000)
 
-it.each(['allowed', 'host entry', 'before builtin'])(
-  'dispatches a bundled capture on the v2 worker at %s',
+it.each(['allowed', 'host entry', 'before tool'])(
+  'dispatches a reviewed native screenshot on the v2 worker at %s',
   async (stage) => {
     const revoked = stage !== 'allowed'
     const f = fixture(true, true)
@@ -541,56 +569,92 @@ it.each(['allowed', 'host entry', 'before builtin'])(
       await f.boot()
       expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
       const s = await f.open(key)
-      const ref = { sha256: sha256Hex('screenshot'), size: 10, mime: 'image/png' }
+      const request = { method: 'screenshot', params: { appHandle: 'fixture', windowId: 'window' } }
+      const ready = {
+        kind: 'read',
+        reviewId: 'review',
+        operationId: 'operation',
+        actionId: 'action',
+        subjectRevision: 'subject',
+        cancelEpoch: 0,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      } as const
+      // Synthetic 16×16 grayscale PNG, also used by the daemon channel fixtures.
+      const data =
+        'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
       const driver = vi.fn(async () => ({
-        mode: 'vision',
-        width: 100,
-        height: 100,
-        target: {},
-        elements: [],
-        image: { ref, mime: ref.mime, width: 100, height: 100, digest: ref.sha256 },
+        mimeType: 'image/png',
+        data,
+        pixelWidth: 16,
+        pixelHeight: 16,
+        windowId: request.params.windowId,
+        bounds: { x: 0, y: 0, width: 16, height: 16 },
+        coordinateSpace: 'screenshot-pixels',
       }))
-      const tool = createComputerUseTool({
-        acquire: async (session) => ({
-          profileHash: 'fixture',
-          generation: 1,
-          runtimePolicy: {
-            mode: 'standard',
-            authorization: 'driver-standard',
-            sessionKey: session.key,
-            lane: session.lane,
+      const actionReview: ActionReviewPort = {
+        generation: 'generation',
+        instanceId: 'instance',
+        integrity: 'digest',
+        prepare: async () => ready,
+        recheck: async () => ready,
+        commitCheck: () => true,
+        issuePermit: async () => 'permit',
+        invocation: () => ({
+          async invoke(_id, input, signal, stageFrame) {
+            expect(input).toEqual(request)
+            if (!stageFrame) throw Error('missing frame sink')
+            const result = await driver()
+            await stageFrame(
+              {
+                bytes: Uint8Array.from(Buffer.from(data, 'base64')),
+                frame: 'frame',
+                width: 16,
+                height: 16,
+                grantRevision: 1,
+                until: performance.now() + 10_000,
+                current: () => true,
+                settle() {},
+              },
+              signal,
+            )
+            return result
           },
-          modifierActions: [],
-          call: driver,
         }),
+      }
+      // Exercise the shipped tool and worker dispatch with an isolated review and device.
+      s.currentTools().add(createToolDefinition('vision'), {
+        source: 'plugin/fixture',
+        trust: 'trusted',
+        packageIdentity: '@agnes/computer-use',
+        packageVersion: '1.3.0',
+        executionDomain: 'host-native-action',
+        actionReview,
       })
-      // Preserve the mounted tool's attestation and disclosure policy while substituting the hardware.
-      const tools = s.currentTools()
-      const mounted = tools.resolve(tool.name)!
-      expect(mounted.executionDomain).toBe('host-computer-use')
-      const replacement = new ToolRegistry()
-      replacement.add(tool, {
-        ...mounted.source,
-        packageIdentity: mounted.packageIdentity!,
-        packageVersion: mounted.packageVersion!,
-        executionDomain: mounted.executionDomain,
-      })
-      const swap = tools.prepareOwnerReplacement(mounted.source.source, replacement)
-      swap.commit()
-      swap.finalize()
       const send = s.d.dispatchContextTool!
       expect(send).toBeTypeOf('function')
-      if (stage === 'before builtin') {
+      if (stage === 'before tool') {
+        let admitted = false
+        s.d.dispatchContextTool = (input, authorize, denied) =>
+          send(
+            input,
+            async () => {
+              const verify = await authorize()
+              return () => {
+                verify()
+                admitted = true
+              }
+            },
+            denied,
+          )
         const execute = s.executeTool.bind(s)
         vi.spyOn(s, 'executeTool').mockImplementation((name, args, context, started, builtin, dispatch) => {
-          let checks = 0
           return execute(name, args, context, started, builtin, {
             ...dispatch,
             authorize: async () => {
               const check = await dispatch.authorize!()
               return () => {
                 check()
-                if (++checks === 3) throw Error('workspace revoked before builtin')
+                if (admitted) throw Error('workspace revoked before tool')
               }
             },
           })
@@ -605,18 +669,20 @@ it.each(['allowed', 'host entry', 'before builtin'])(
               throw Error('workspace authority revoked')
             }
           })
-      f.selectTool('computer_use', { action: 'capture', mode: 'vision' })
+      f.selectTool('computer_use', request)
       await s.enqueue('next-turn', {
         content: [{ type: 'text', text: 'Capture the screen.' }],
         actor: s.d.actor,
       })
       const outcome = await s.run({ until: 'turn-end', signal: new AbortController().signal })
       const receipts = await s.scan({ type: 'tool/result', limit: 10 })
-      expect(outcome.reason).toBe('completed')
+      expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
       const receipt = receipts.at(-1)!
-      expect(receipt.data).toMatchObject({ isError: revoked })
+      expect(receipt.origin).toBe(revoked ? 'system' : 'tool:computer_use')
+      expect(receipt.data, JSON.stringify(receipt.data)).toMatchObject({ isError: revoked })
       expect(driver).toHaveBeenCalledTimes(revoked ? 0 : 1)
-      if (!revoked) expect(receipt.data).toMatchObject({ artifactRefs: [ref] })
+      expect(f.frames).toEqual(revoked ? [] : [data])
+      expect(JSON.stringify(receipts)).not.toContain(data)
       expect(await s.scan({ type: 'x/core/tool-dispatch', limit: 10 })).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -625,8 +691,7 @@ it.each(['allowed', 'host entry', 'before builtin'])(
         ]),
       )
       const registered = await s.scan({ type: 'x/core/artifact.registered', limit: 10 })
-      if (revoked) expect(registered).toEqual([])
-      else expect(registered).toMatchObject([{ data: { artifact: ref, source: 'host-computer-use' } }])
+      expect(registered).toEqual([])
     } finally {
       await f.close()
     }

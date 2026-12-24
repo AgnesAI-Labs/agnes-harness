@@ -5,6 +5,7 @@ import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import { type CountResult, type RequestBody, validateAgainst } from '@agnes/protocol'
 import { CountResult as CountResultSchema } from '@agnes/protocol/gen/model'
+import { isFrameBudgetWire } from '../request/to-provider.js'
 import { hookedAsk } from './approval-ask.js'
 import { domainDecisionEvents, requestDomainDecision } from './domain-decision.js'
 import { resolvedModelRecord } from './model-tools.js'
@@ -59,6 +60,8 @@ export async function attemptProviderCount(
   signal = s.ac.signal,
   reportFailures = true,
 ): Promise<ProviderCountAttempt> {
+  // Transient frame placeholders are valid only for local bounds, never remote counts.
+  if (isFrameBudgetWire(wire)) return { kind: 'unavailable', reason: 'unsupported' }
   if (!s.d.provider.count) return { kind: 'unavailable', reason: 'missing' }
   const wireStamp = calibrationFingerprint(s, wire)
   const failed = async (message: string): Promise<ProviderCountAttempt> => {

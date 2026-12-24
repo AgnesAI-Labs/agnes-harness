@@ -1,4 +1,5 @@
 import type { RequestBody } from '@agnes/protocol'
+import type { Context } from '@earendil-works/pi-ai'
 import type { ManualRoute } from './index.js'
 import { renderedContext } from './local-count.js'
 import { guardedApis } from './physical-send.js'
@@ -8,7 +9,12 @@ import { defaultOutputCap, piOutputBounds } from './request-output.js'
 /** Text wire formats can quote bytes offline. Measure after schema expansion and contract rendering.
  * The SDK may re-encode arguments as JSON strings and add role, tool and sampling framing.
  * The physical fetch enforces this envelope on the final serialization before admission. */
-export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, provider?: string) {
+export function piLocalBounds(
+  decl: ManualRoute | undefined,
+  req: RequestBody,
+  provider?: string,
+  rendered?: Context,
+) {
   const record = decl?.models.find((model) => model.id === req.model)
   if (!decl || !record || !guardedApis.has(decl.api)) return
   const cap =
@@ -17,8 +23,11 @@ export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, p
   const output = piOutputBounds(decl.api, record, cap)
   if (req.messages.some((m) => m.content.some((block) => block.type === 'file')))
     return { ...output, inputTokens: Infinity, requestBytes: Infinity }
-  const context = renderedContext(decl, record, req, provider)
-  const imageBlocks = req.messages.reduce((n, m) => n + m.content.filter((b) => b.type === 'image').length, 0)
+  const context = rendered ?? renderedContext(decl, record, req, provider)
+  const imageBlocks = context.messages.reduce(
+    (n, m) => n + (typeof m.content === 'string' ? 0 : m.content.filter((b) => b.type === 'image').length),
+    0,
+  )
   const fields = [
     context,
     req.model,

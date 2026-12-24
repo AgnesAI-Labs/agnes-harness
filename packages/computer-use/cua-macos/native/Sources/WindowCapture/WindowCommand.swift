@@ -1,0 +1,54 @@
+import Foundation
+
+struct WindowCommand {
+  let lease, operation, action, target: String
+  let epoch: Int
+  let mechanism: WindowOperation
+  var deadline: ContinuousClock.Instant
+  var argument: WindowLayout.Argument? = nil
+
+  func run(access: SessionFence, activity: Int, resolve: () throws -> WindowOperation,
+    send: (WindowAttempt) throws -> Void) throws -> WindowAttempt {
+    let attempt = WindowAttempt()
+    try access.check(lease, epoch)
+    try access.checkInput(activity)
+    try Task.checkCancellation()
+    guard try resolve() == mechanism, deadline > .now else { throw Refusal.stale }
+    if mechanism == .satisfied {
+      try access.check(lease, epoch)
+      try access.checkInput(activity)
+      attempt.focusChanged = false
+      attempt.onCurrentSpace = true
+      return attempt
+    }
+    try access.dispatch(lease, epoch: epoch, action: operation, activity: activity) {
+      do {
+        try send(attempt)
+        guard attempt.dispatch == .sent else { throw Refusal.unconfirmed }
+        if let layout = WindowLayout(rawValue: action) {
+          guard layout.mechanism == mechanism, attempt.verifiedLayout else { throw Refusal.unconfirmed }
+        } else {
+          guard attempt.onCurrentSpace == true, attempt.focusChanged == (mechanism.way == "focus")
+          else { throw Refusal.unconfirmed }
+        }
+      } catch {
+        guard attempt.dispatch == .notSent else { throw Refusal.unconfirmed }
+        throw error
+      }
+    }
+    return attempt
+  }
+}
+
+// The last pre-send check, the OS call and postcondition reads are distinct
+// boundaries. Never turn a lost acknowledgement into a reason to send again.
+final class WindowAttempt {
+  enum Dispatch { case notSent, pending, sent }
+  var dispatch = Dispatch.notSent
+  var feedback: WindowIdentity?
+  var verifiedLayout = false
+  var bounds: CGRect?
+  var receiver: Bool?
+  var focusChanged: Bool?
+  var onCurrentSpace: Bool?
+}

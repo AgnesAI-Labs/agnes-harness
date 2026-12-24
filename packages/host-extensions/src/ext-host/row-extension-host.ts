@@ -38,6 +38,7 @@ import {
 
 export type RowExtensionHostOptions = Readonly<{
   /** Called only for a live, verified installed RowOrigin. */
+  nativeReview?: (origin: Readonly<RowOrigin>) => import('@agnes/core').ActionReviewPort | undefined
   hostGrants?: (origin: Readonly<RowOrigin>) => import('@agnes/package-manager').HostCapabilityGrant
   sessionWorkAuthority?: (
     origin: Readonly<RowOrigin>,
@@ -351,7 +352,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
     const requestPluginManage = options.pluginManage
     const sourceIntegrity = info?.integrity
     const backgroundAuthority = options.sessionWorkAuthority
-    const { store: openStore, bindWake, projectionNames, hostGrants } = options
+    const { store: openStore, bindWake, projectionNames, hostGrants, nativeReview } = options
     record.api = buildRowExtensionAPI({
       assertCurrent() {
         if (
@@ -367,6 +368,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
         : {}),
       ...(projectionNames ? { projectionNames: () => projectionNames(origin) } : {}),
       ...(hostGrants ? { hostGrants: () => hostGrants(origin) } : {}),
+      ...(nativeReview ? { nativeReview: () => nativeReview(origin) } : {}),
       ...(options.sideModels ? { sideModels: options.sideModels } : {}),
       ...(options.subscribeSideModels ? { subscribeSideModels: options.subscribeSideModels } : {}),
       ...(info?.sessionWorkDeclared ? { sessionWorkDeclared: true } : {}),

@@ -75,7 +75,7 @@
 | `agh stats deviation --json` | 偏差统计 |
 | `agh conformance gateway --json` | 网关一致性检查入口 |
 
-`daemon/mcp/resources/skills/serve` 将剩余参数交给各自解析器，不可任意混用普通运行参数。`--data-dir` 在普通 parser 中只对 `computer-use rescue` 开放，不作为一般 daemon 选择捷径。
+`daemon/mcp/resources/skills/serve` 将剩余参数交给各自解析器，不可任意混用普通运行参数。
 
 ## 包、资源与 Computer Use
 
@@ -85,7 +85,15 @@
 
 当前源码包含的 Skills 永久删除/优先级动作使用 Web 或 Node SDK；shell/TUI 的 Skills 语法仍是 refresh/trust 等既有命令，不能执行猜测的 `skills remove` 或 `skills priority`。见[Skills 指南](../guide/skills.zh-CN.md)。
 
-Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`、`cancel ID`、`permissions status|grant`、`rescue status|install|repair`。诊断用 `doctor computer-use [--include CHECK] [--skip CHECK] --json`。有写入/安装/权限副作用的命令不能当作普通只读 doctor 自动运行。
+仅 macOS 本机开发构建提供 `agh computer-use install | status | permissions | start | demo | uninstall` 和 `agh doctor computer-use`。先用 `status` 检查本机状态。安装、卸载及权限设置均须由用户主动发起。旧驱动管理命令已移除。
+
+在带有配套组件的 macOS Desktop 中，打开「插件 → 已安装 → 电脑控制」。插件默认关闭。确认启用后，分别为 AGH Computer Use 开启「辅助功能」和「屏幕录制」。两项均显示已允许后才能使用，无需开启输入监控。若系统提示重启，按提示操作后再检查状态。
+
+首次使用时核对对话卡中的应用名称、标识和授权范围。选择「允许」仅在当前会话使用，选择「始终允许」会保存可验证的应用授权。可在插件详情中撤销。按步骤授权模式会另外确认需要审批的操作。启动尚未运行的应用和向模型提供窗口图片需要单独确认。授权前请关闭含敏感信息的窗口。
+
+建议先新建一份空白文档，试用“在文本编辑的新文档中输入「春风又绿江南岸」”。只有能够确定唯一空白输入框时才会尝试写入。若结果不确定，请先检查目标应用，避免重复执行。
+
+同一用户的多个配置可以共用相同构建的组件。移除配置时请核对提示，最后一个配置移除后才会删除组件，macOS 权限记录仍会保留。如果组件已被移走，可从原配置重新运行 `agh computer-use install` 恢复相同构建。安装器不会覆盖身份不符的同名应用。
 
 权威语法：[args/usage](../../packages/cli/src/args.ts)、[package](../../packages/cli/src/commands/package.ts)、[resources](../../packages/resource-control-cli/src/resources.ts)、[TUI package](../../packages/cli-tui/src/package-controller.ts)。
 

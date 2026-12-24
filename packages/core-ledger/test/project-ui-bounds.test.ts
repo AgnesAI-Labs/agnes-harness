@@ -2,8 +2,8 @@ import type { Event } from '@agnes/core-common/types'
 import { UI_PROJECTION_DEFAULT_MAX_BYTES, validateAgainst } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { expect, it } from 'vitest'
-import { projectUI } from '../src/project/ui.js'
-import { pendingDecision } from '../testkit/decision.js'
+import { projectUI, UIProjectionCell } from '../src/project/ui.js'
+import { answeredDecision, pendingDecision } from '../testkit/decision.js'
 
 const EMOJI = '\u{1F600}'
 
@@ -144,6 +144,12 @@ it('keeps tool previews of astral characters within the published limits', async
   expect(approval?.kind === 'approval' && JSON.parse(approval.subjectText!)).toEqual(subject)
   expect(approval?.kind === 'approval' && approval.toolName).toBe('shell')
   expect(approval?.kind === 'approval' && approval.toolUseId).toBe('tool-1')
+
+  // A review may itself contain an argument preview. Neither the action nor its trace span may expose it.
+  Object.assign(call, { name: 'computer_use', args: { method: 'paste', params: { text: 'PRIVATE' } } })
+  const computer = await projectUI(events.slice(0, -1), { sessionKey: 'bounds' })
+  expect(JSON.stringify(computer)).not.toMatch(/printf reviewed|PRIVATE|Review selected report/)
+  expect(computer.turns[0]?.nodeIds.filter((id) => id === tool?.id)).toHaveLength(1)
   expectPublishable(timeline)
 })
 
@@ -225,4 +231,304 @@ it('projects durable automatic permission evidence beside its tool without a pen
     decision: { reason: 'full-access' },
     options: [],
   })
+})
+
+it('projects one safe computer action live and on replay, accepting only bound Core phases', async () => {
+  const event = builder()
+  const cell = new UIProjectionCell('local')
+  const events: Event[] = []
+  const append = (...rows: Event[]) => {
+    events.push(...rows)
+    cell.apply(rows)
+  }
+  const privateMarkers = 'private@example.invalid https://secret.invalid clipboard-body query-word'
+  const input = {
+    key: 'PRIVATE_KEY',
+    text: 'PRIVATE_TEXT',
+    title: 'PRIVATE_TITLE',
+    point: [719283, 456789],
+  }
+  const call = {
+    toolUseId: 'cu',
+    name: 'computer_use',
+    ordinal: 0,
+    args: {
+      method: 'click',
+      params: {
+        ...input,
+        clickCount: 2,
+        appHandle: privateMarkers,
+        windowId: privateMarkers.repeat(70),
+        appLabel: privateMarkers,
+        command: 'new_note',
+      },
+    },
+  }
+  append(event('tool/call', call, { origin: 'model' }))
+  const initial = (await cell.view()).nodes[0]
+  expect(initial).toMatchObject({
+    status: 'planned',
+    computerAction: { action: 'click', detail: { count: 2 } },
+  })
+  const fact = {
+    v: 1,
+    toolUseId: 'cu',
+    callSeq: 1,
+    action: 'click',
+    revision: 1,
+    phase: 'waiting',
+    appLabel: 'No\u202etes',
+  }
+  const phase = (data = {}, extra: Partial<Event> = {}) =>
+    event('x/core/computer-action', { ...fact, ...data }, extra)
+  append(
+    phase({}, { origin: 'model' }),
+    phase({}, { lane: 'other' }),
+    phase({ phase: 'forged' }),
+    phase({}, { trust: 'untrusted' }),
+    phase({ callSeq: 2 }),
+    phase({ action: 'pressKey' }),
+    phase({ v: 2 }),
+    phase({ toolUseId: 'other' }),
+    phase({ revision: 0 }),
+  )
+  expect((await cell.view()).nodes).toEqual([initial])
+  append(phase(), phase({ revision: 1, phase: 'executing' }))
+  expect((await cell.view()).nodes).toMatchObject([
+    { id: initial?.id, computerAction: { phase: 'waiting', appLabel: 'Notes' } },
+  ])
+  append(
+    phase({ revision: 2, phase: 'verifying' }),
+    phase({ revision: 3, phase: 'waiting' }),
+    phase({ revision: 4, phase: 'executing' }),
+  )
+  append(
+    phase({
+      revision: 5,
+      phase: 'settled',
+      outcome: 'sent',
+      detail: { command: 'new_note', body: privateMarkers, ...input },
+    }),
+  )
+  expect((await cell.view()).nodes[0]).not.toMatchObject({ status: 'completed' })
+  append(
+    event('tool/result', {
+      toolUseId: 'cu',
+      isError: false,
+      content: [{ type: 'text', text: privateMarkers }],
+      structured: { outcome: 'confirmed', ...input },
+    }),
+  )
+  const end = await cell.view()
+  expect(end.nodes).toMatchObject([
+    {
+      id: initial?.id,
+      status: 'completed',
+      computerAction: { outcome: 'sent', durationMs: 1000, detail: { command: 'new_note' } },
+    },
+  ])
+  append(phase({ revision: 6, phase: 'settled', outcome: 'confirmed' }))
+  const replay = await projectUI(events, { sessionKey: 'local' })
+  expect(replay.nodes).toEqual(end.nodes)
+  expect(JSON.stringify(replay)).not.toMatch(
+    /private@|secret.invalid|clipboard-body|query-word|PRIVATE_|719283|456789/,
+  )
+  expectPublishable(replay)
+})
+
+it('does not trust computer labels from discovery, tool results or ordinary calls', async () => {
+  const event = builder()
+  const events = ['findApps', 'unknown_action', 'getState', 'getState', 'getState', 'pressKey'].flatMap(
+    (action, i) => {
+      const toolUseId = String(i)
+      const call = event('tool/call', {
+        toolUseId,
+        name: i === 5 ? 'other' : 'computer_use',
+        ordinal: i,
+        args: { method: action, params: { query: 'PRIVATE', key: 'PRIVATE' } },
+      })
+      return [
+        call,
+        event('x/core/computer-action', {
+          v: 1,
+          toolUseId,
+          callSeq: call.seq,
+          action,
+          revision: 1,
+          phase: 'settled',
+          appLabel: 'PRIVATE',
+          outcome: 'confirmed',
+        }),
+        event('tool/result', {
+          toolUseId,
+          isError: true,
+          code: 'CANCELLED',
+          dispatchPhase: i === 2 ? 'not_sent' : 'may_have_sent',
+          content: [],
+        }),
+      ]
+    },
+  )
+  const replay = await projectUI(events, { sessionKey: 'local' })
+  expect(replay.nodes).toHaveLength(6)
+  expect(replay.nodes[1]).toMatchObject({ computerAction: { action: 'unknown' } })
+  expect(replay.nodes[2]).toMatchObject({ status: 'cancelled', computerAction: { outcome: 'not_sent' } })
+  expect(replay.nodes[3]).toMatchObject({ status: 'cancelled', computerAction: { outcome: 'unknown' } })
+  expect(replay.nodes[5]).not.toHaveProperty('computerAction')
+  expect(JSON.stringify(replay.nodes.slice(0, 2))).not.toContain('PRIVATE')
+  const other = builder()
+  const sameName = await projectUI(
+    [
+      other('tool/call', {
+        name: 'computer_use',
+        toolUseId: 'fake',
+        ordinal: 0,
+        executionDomain: 'workspace',
+        args: { method: 'click', params: {} },
+      }),
+      other('x/core/computer-action', {
+        v: 1,
+        toolUseId: 'fake',
+        callSeq: 1,
+        revision: 1,
+        action: 'click',
+        phase: 'executing',
+        appLabel: 'PRIVATE',
+      }),
+    ],
+    { sessionKey: 'local' },
+  )
+  expect(JSON.stringify(sameName.nodes)).not.toContain('PRIVATE')
+})
+
+it.each([
+  'paused',
+  'cancelled',
+  'expired',
+  'revoked',
+  'not_applied',
+  'already_satisfied',
+  'failed',
+  'not_sent',
+  'sent',
+  'unknown',
+  'confirmed',
+])('preserves a bare native call and its %s fact in live and replay', async (outcome) => {
+  const event = builder()
+  const action =
+    outcome === 'already_satisfied'
+      ? 'activate'
+      : ['not_applied', 'not_sent', 'sent', 'unknown', 'confirmed'].includes(outcome)
+        ? 'click'
+        : outcome === 'failed'
+          ? 'getState'
+          : 'handoff'
+  const toolUseId = 'native'
+  const call = event('tool/call', {
+    toolUseId,
+    ordinal: 0,
+    name: 'computer_use',
+    args: { method: action, params: { windowId: 'PRIVATE' } },
+  })
+  const events = [
+    call,
+    event('x/core/computer-action', {
+      toolUseId,
+      v: 1,
+      callSeq: call.seq,
+      action,
+      revision: 1,
+      phase: 'settled',
+      outcome,
+      ...(['not_sent', 'sent', 'unknown'].includes(outcome) ? { errorCode: 'USER_BUSY' } : {}),
+    }),
+    event('tool/result', {
+      toolUseId,
+      content: [],
+      isError: !['already_satisfied', 'not_applied', 'confirmed'].includes(outcome),
+      dispatchPhase: 'responded',
+    }),
+  ]
+  const cell = new UIProjectionCell('local')
+  for (const row of events) cell.apply([row])
+  const live = await cell.view()
+  expect(live.nodes).toMatchObject([{ computerAction: { action, phase: 'settled', outcome } }])
+  if (['not_sent', 'sent', 'unknown'].includes(outcome))
+    expect(live.nodes[0]).toMatchObject({ computerAction: { errorCode: 'USER_BUSY' } })
+  expect(JSON.stringify(live.nodes)).not.toContain('PRIVATE')
+  expect((await projectUI(events, { sessionKey: 'local' })).nodes).toEqual(live.nodes)
+  expectPublishable(live)
+})
+
+it('retains the public action across a pending decision and a refusal without a dispatch', async () => {
+  const event = builder()
+  const call = event('tool/call', {
+    toolUseId: 'get',
+    ordinal: 0,
+    name: 'computer_use',
+    args: { method: 'getApp', params: { selector: 'SECRET' } },
+  })
+  const pending = pendingDecision('request', { operationId: 'get', sessionId: 'local' })
+  const events = [call, event('decision/state', pending, { register: 'decision/state' })]
+  const cell = new UIProjectionCell('local')
+  cell.apply(events)
+  expect((await cell.view()).nodes[0]).toMatchObject({
+    id: call.id,
+    status: 'awaiting_approval',
+    computerAction: { action: 'getApp' },
+  })
+  const rejected = [
+    event('decision/state', answeredDecision(pending, 3, 'rejected'), { register: 'decision/state' }),
+    event('tool/result', {
+      toolUseId: 'get',
+      code: 'APPROVAL_REJECTED',
+      isError: true,
+      content: [{ type: 'text', text: 'SECRET' }],
+    }),
+  ]
+  cell.apply(rejected)
+  const live = await cell.view()
+  expect(live.nodes[0]).toMatchObject({
+    id: call.id,
+    status: 'failed',
+    computerAction: { action: 'getApp', outcome: 'not_sent', errorCode: 'ACCESS_CANCELLED' },
+  })
+  expect((await projectUI([...events, ...rejected], { sessionKey: 'local' })).nodes).toEqual(live.nodes)
+  expect(JSON.stringify(live.nodes[0])).not.toContain('SECRET')
+})
+
+it('retains only supported shortcuts and never promotes a tool-supplied outcome', async () => {
+  const event = builder()
+  const keys: Array<[string, string[]]> = [
+    ['n', ['meta']],
+    ['x', []],
+    ['n', []],
+    ['meta+n', []],
+  ]
+  const events = keys.flatMap(([key, modifiers], i) => {
+    const toolUseId = String(i)
+    return [
+      event('tool/call', {
+        name: 'computer_use',
+        ordinal: i,
+        toolUseId,
+        args: { method: 'pressKey', params: { key, modifiers } },
+      }),
+      event(
+        'tool/result',
+        {
+          toolUseId,
+          isError: false,
+          content: [],
+          structured: { appLabel: 'SECRET', outcome: 'confirmed', command: 'new_note' },
+        },
+        { origin: 'tool:computer_use', trust: 'untrusted' },
+      ),
+    ]
+  })
+  const { nodes } = await projectUI(events, { sessionKey: 'local' })
+  expect(nodes[0]).toMatchObject({
+    computerAction: { action: 'pressKey', detail: { key: 'meta+n' }, outcome: 'unknown' },
+  })
+  expect(JSON.stringify(nodes.slice(1))).not.toMatch(/"key":|SECRET|new_note|confirmed/)
 })

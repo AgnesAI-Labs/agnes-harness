@@ -1,5 +1,6 @@
 import { HARD_BLOCK_RULES, hardBlockedCommand } from '@agnes/core-common/command-table/hard-block'
 import type { ToolMeta, ToolPolicy, ToolPolicyDecision, ToolPolicyInput } from '@agnes/extension-api'
+import { defaultToolPolicy } from '@agnes/extension-api'
 import { matchPolicy, matchResourcePolicy, normalizeArgument, type PolicyRule } from './normalize.js'
 import { commandText, outwardCall, outwardDecision, statefulShell } from './outward.js'
 
@@ -13,6 +14,15 @@ const STATEFUL_REFUSED: ToolPolicyDecision = {
 /** Whether the session a floor belongs to has outward command rules on (fixed when it opened). */
 export type CommandRulesOn = () => boolean
 /** Every policy a session floor built, with the switch of the session it serves. */
+const builtInDefaults = new WeakSet<ToolPolicy>()
+// Host-only. Bind the exact lifecycle wrapper, never a plugin-supplied flag or policy id.
+// Role ceilings create a different object and deliberately do not inherit this authority.
+const defaultProviders = new WeakSet<ToolPolicy>([defaultToolPolicy])
+export function bindDefaultProvider(wrapper: ToolPolicy): void {
+  defaultProviders.add(wrapper)
+}
+
+export const isBuiltInDefault = (policy: ToolPolicy) => builtInDefaults.has(policy)
 const FLOORS = new WeakMap<ToolPolicy, CommandRulesOn>()
 
 /**
@@ -160,6 +170,7 @@ export function withCommandFloor(
       }
     },
   }
+  if (defaultProviders.has(policy)) builtInDefaults.add(floored)
   FLOORS.set(floored, commandRulesOn)
   return floored
 }

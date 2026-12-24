@@ -208,10 +208,6 @@ export interface Host extends HostManagement {
   /** The implementation each seam kind was bound to in this container. */
   seamBindings: Assembled['seamBindings']
   readonly runtimes: Assembled['runtimes']
-  /** Read-only product status; mutation/session capabilities remain private to Host assembly. */
-  readonly lockedPackageMutations: Pick<Assembled['lockedPackageMutations'], 'status'>
-  /** Authenticated management port for platform-scoped Computer Use status and session YOLO mode. */
-  readonly computerUse: Assembled['computerUse']
   readonly presets: Record<string, PresetDoc>
   /** Resolve an inbound credential through the deployment's fitted principals seam. Consumers use
    *  this for approval/participant actors instead of constructing ledger identities themselves. */
@@ -325,7 +321,6 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       return runtime?.state === 'ready' ? runtime.policyDigest : undefined
     },
   })
-  const computerUse = a.computerUse
   const sessions = new Set<HostSession>()
   const workspaceBindings = new WorkspaceBindingAuthority()
   const cliWorkspaceAuthority = a.adapters.transport
@@ -438,20 +433,6 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     providers: Object.freeze({ catalog: () => a.providers.catalog() }),
     seamBindings: () => a.seamBindings(),
     runtimes: a.runtimes,
-    lockedPackageMutations: Object.freeze({ status: () => a.lockedPackageMutations.status() }),
-    computerUse: computerUse
-      ? Object.freeze({
-          status: () => computerUse.status(),
-          doctor: (params) => computerUse.doctor(params),
-          permissionsStatus: () => computerUse.permissionsStatus(),
-          permissionsGrant: () => computerUse.permissionsGrant(),
-          setSessionYolo: (session: Readonly<{ key: string; lane: string }>, enabled: boolean) =>
-            computerUse.setSessionYolo(session, enabled),
-          operationStart: (kind) => computerUse.operationStart(kind),
-          operationStatus: (operationId) => computerUse.operationStatus(operationId),
-          operationCancel: (operationId) => computerUse.operationCancel(operationId),
-        })
-      : undefined,
     securityStatus: () =>
       adminSecurityStatus(
         profile,
@@ -666,17 +647,6 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         let s: HostSession
         try {
           s = await openSession(profile, a, o, audit, workspace, settleRecoveryTools)
-          try {
-            await computerUse?.setSessionYolo({ key: s.key, lane: s.lane }, s.yolo)
-          } catch (error) {
-            await s.close().catch((cleanupError) => {
-              throw new AggregateError(
-                [error, cleanupError],
-                'Computer Use permission synchronization and session cleanup failed',
-              )
-            })
-            throw error
-          }
           if (pendingChildWorkspace && !pendingChildWorkspace.commit()) {
             await s.close().catch(bestEffort(opts.log, 'unpublished-session-close'))
             throw new HostError('E_WORKSPACE_CLOSED', 'fork workspace closed before publication', {

@@ -159,6 +159,7 @@ import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cac
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
+import { computerFrames } from '../request/transient-computer-frames.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -539,7 +540,7 @@ export interface SessionDeps
     signal: AbortSignal,
   ) => Promise<import('@agnes/extension-api').ToolPolicySelection>
   approvalMode?: ApprovalMode
-  /** Host-private attestation boundary for host-computer-use dispatches. */
+  /** Host-private attestation boundary for native dispatches. */
   hostToolDispatch?: HostToolDispatchPort
   logger: Logger
   onRunFailure?: RunFailureSink
@@ -771,6 +772,7 @@ export class SessionImpl {
   private revokeRunAuthority() {
     this.abortRevision++
     this.contextWriter.revoke()
+    computerFrames(this).reset()
     this.listeners.cancelled.emit()
   }
   abortRun(reason?: unknown) {
@@ -804,6 +806,7 @@ export class SessionImpl {
     return this.authorization.beforeChange(listener)
   }
   preparePermissionRevocation(): Promise<void> {
+    computerFrames(this).reset()
     return this.authorization.prepare()
   }
   revokeAutomaticPermissions(): Promise<void> {
@@ -1441,6 +1444,7 @@ export class SessionImpl {
         opState: { lane: this.lane, data: state },
         ...opts,
       })
+      computerFrames(this).committed(rows, r.seqs)
       return receipt(r.seqs)
     })
   }
@@ -1500,6 +1504,7 @@ export class SessionImpl {
       })
       this.committedTurnReason = reason
       turnClock.releaseTurnClock(this)
+      computerFrames(this).reset()
       this.turn = null
       return result.seqs
     }).catch((error: unknown) => finishStoppedAdmission(this, turnNumber, error))
@@ -1800,7 +1805,8 @@ export class SessionImpl {
           }
         }
         lifecycle.assertActive()
-        if (!this.d.segments?.ToolExecution) return builtin()
+        if (dispatch.executionDomain === 'host-native-action' || !this.d.segments?.ToolExecution)
+          return builtin()
         return runCoreReplacement(
           this,
           'ToolExecution',
@@ -1812,15 +1818,14 @@ export class SessionImpl {
     })
   }
 
-  /** Caller guard: host-computer-use must prove its private port exists before effect/intent. */
+  /** Caller guard: a native action must prove its private port exists before effect/intent. */
   assertToolDispatchAvailable(executionDomain: ExecutionDomain): void {
     if (
-      executionDomain === 'host-computer-use' &&
+      executionDomain === 'host-native-action' &&
       (this.d.log.contextIdentity || this.d.resolveAuthSnapshot)
     ) {
       if (!this.d.dispatchContextTool)
         throw new CoreError('E_SEAM_MISSING', 'context-authorized Host tool dispatch port')
-      return
     }
     assertToolDispatchAvailable(executionDomain, this.d.hostToolDispatch)
   }
@@ -1831,7 +1836,7 @@ export class SessionImpl {
   }
 
   runInference(): Promise<StepOutcome> {
-    return runInference(this)
+    return runInference(this).finally(() => computerFrames(this).clear())
   }
 
   /**
@@ -2249,6 +2254,7 @@ export class SessionImpl {
     thinking?: ThinkingLevel | null
     contextWindow?: number | null
   }): Promise<Seq> {
+    computerFrames(this).reset()
     return this.listeners.settings.after(setModel(this, sel))
   }
 

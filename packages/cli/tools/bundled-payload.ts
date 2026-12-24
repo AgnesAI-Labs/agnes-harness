@@ -9,6 +9,7 @@ import {
   OPTIONAL_BUNDLED_PACKAGES,
 } from '@agnes/package-manager'
 import { buildPresentations, verifyPresentation } from '../../../tools/presentation-build.mjs'
+import { buildComputerUsePayload } from '../../package-manager/tools/build-computer-use-payload.mjs'
 import {
   buildFusionXPayload,
   FUSION_X_RESOURCE_FOLDERS,
@@ -35,6 +36,7 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
     const destination = join(outputDirectory, 'bundled-plugins', helper)
     const source = join(repoPackages, 'package-manager', 'bundled-plugins', helper)
     await mkdir(destination, { recursive: true })
+    if (helper === 'computer-use') await buildComputerUsePayload({ buildClient: false })
     // The Jev payload entry is generated from packages/loop-jev and is not committed.
     if (helper === 'jev-loop') await buildJevPayload(source)
     if (helper === 'judgment') await buildJudgmentPayload(source)
