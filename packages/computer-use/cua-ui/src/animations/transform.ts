@@ -44,6 +44,8 @@ export function transform(bounds: Rect, view: Viewport): Rect | undefined {
   if (
     x < 0 ||
     y < 0 ||
+    x >= width ||
+    y >= height ||
     x + w > width ||
     y + h > height ||
     !(scale > 0) ||

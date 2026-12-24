@@ -18,16 +18,14 @@ export function createOverlay(options: OverlayOptions): Overlay {
   let disposed = false
   let last: VisualCue | undefined
   let closed = false
-  let path: Point[] = []
-  let pathView: string | undefined
+  let path: { points: Point[]; fingerprint: string; until: number } | undefined
   let generation = 0
   let unsubscribe: (() => void) | undefined
   function reset() {
     const id = ++generation
     clearTimeout(timer)
     timer = undefined
-    pathView = undefined
-    path = []
+    path = undefined
     try {
       renderer.clear()
     } catch {
@@ -85,7 +83,10 @@ export function createOverlay(options: OverlayOptions): Overlay {
       const { viewport: view, reducedMotion, fingerprint, mac, time: start, expiresAt } = display
       const bounds = transform(c.bounds, view)
       const point = transform([c.bounds[0], c.bounds[1], 0, 0], view)
-      const previous = continued && last?.kind === kind && pathView === fingerprint ? path : []
+      const previous =
+        continued && last?.kind === kind && path?.fingerprint === fingerprint && start < path.until
+          ? path.points
+          : []
       const id = reset()
       if (disposed || generation !== id) return
       closed = false
@@ -101,20 +102,20 @@ export function createOverlay(options: OverlayOptions): Overlay {
         )
           return
       } else if (!safeSegment(from, at, view)) return
-      pathView = fingerprint
-      path = kind === 'drag' ? [...previous.slice(-31), at] : [at]
-      if (kind === 'drag' && !isBox && path.length === 1) {
-        timer = setTimeout(reset, Math.min(c.ttlMs, durations.drag, expiresAt - start))
-        return
-      }
       const limit = mac ? { ...durations, pointer: 100, click: 200 } : durations
       const duration = Math.min(c.ttlMs, isBox ? limit.border : limit[kind], expiresAt - start)
+      const points = kind === 'drag' ? [...previous.slice(-31), at] : [at]
+      path = { points, fingerprint, until: start + duration }
+      if (kind === 'drag' && !isBox && points.length === 1) {
+        timer = setTimeout(reset, duration)
+        return
+      }
       const tick = () => {
         if (disposed || generation !== id) return
         try {
           const { display: active, disabled } = checkAdmission(options, c, now)
           if (generation !== id) return
-          if (!active) return mac && disabled ? stop() : reset()
+          if (!active) return disabled ? stop() : reset()
           const { time } = active
           const elapsed = time - start
           const remainingMs = duration - elapsed
@@ -123,7 +124,7 @@ export function createOverlay(options: OverlayOptions): Overlay {
           let marker: Marker
           if (isBox) marker = { kind: 'border', bounds }
           else if (kind === 'click') marker = { kind, at, radius: 4 + 16 * progress }
-          else if (kind === 'drag') marker = { kind, points: path }
+          else if (kind === 'drag') marker = { kind, points }
           else
             marker = {
               kind: 'pointer',

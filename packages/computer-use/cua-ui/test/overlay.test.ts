@@ -69,6 +69,9 @@ it('rotates the crop around its local origin and refuses masked or invalid geome
   expect(transform(cue.bounds, { ...viewport, rotation: 270 })).toEqual([50, 440, 20, 10])
   expect(transform(cue.bounds, { ...viewport, masks: [[62, 70, 1, 2]] })).toBeUndefined()
   expect(transform([NaN, 0, 1, 1], viewport)).toBeUndefined()
+  expect(transform([509, 319, 1, 1], viewport)).toEqual([499, 299, 1, 1])
+  expect(transform([510, 70, 0, 0], viewport)).toBeUndefined()
+  expect(transform([60, 320, 0, 0], { ...viewport, rotation: 180 })).toBeUndefined()
 })
 
 it('rejects wrong bindings, absent delivery, unsafe surfaces and late clears, then expires independently', () => {
@@ -131,6 +134,13 @@ it('requires current execution approval for the exact cue and every subsequent f
   vi.advanceTimersByTime(16)
   expect(frame()).toBeUndefined()
   expect(vi.getTimerCount()).toBe(0)
+  approved = true
+  overlay.show({ ...cue, seq: 2 })
+  expect(frame()).toBeUndefined()
+  Object.assign(state, { controlEpoch: 3 })
+  overlay.show({ ...cue, controlEpoch: state.controlEpoch })
+  expect(frame()).toBeDefined()
+  overlay.dispose()
 })
 
 it('drops stale frames on epoch change, takeover, and disposal and cannot resurrect a terminated action', () => {
@@ -165,7 +175,12 @@ it('drops stale frames on epoch change, takeover, and disposal and cannot resurr
 it('limits agent trails to 32 samples, breaks paths at masks and renders static bounds for reduced motion', () => {
   const { overlay, frame, state } = fixture()
   state.proof = 'executed_drag'
-  for (let seq = 1; seq <= 40; seq++)
+  overlay.show({ ...cue, kind: 'drag', ttlMs: 10, bounds: [51, 70, 0, 0] })
+  // The next sample can arrive before a throttled timer clears the expired point.
+  vi.setSystemTime(Date.now() + 10)
+  overlay.show({ ...cue, kind: 'drag', seq: 2, bounds: [52, 70, 0, 0] })
+  expect(frame()).toBeUndefined()
+  for (let seq = 3; seq <= 40; seq++)
     overlay.show({ ...cue, kind: 'drag', seq, bounds: [50 + seq, 70, 0, 0] })
   const marker = frame()?.marker
   expect(marker?.kind === 'drag' && marker.points.length).toBe(32)
