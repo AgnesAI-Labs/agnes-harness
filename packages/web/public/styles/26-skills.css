@@ -20,7 +20,7 @@
   }
   .skill-popup-header {
     display: flex;
-    gap: 0.625rem;
+    gap: var(--s8);
     align-items: flex-start;
     margin-bottom: 0.625rem;
     padding: 0.625rem 0.75rem;
@@ -30,13 +30,13 @@
   }
   .skill-popup-header > svg {
     flex: none;
-    margin-top: 0.125rem;
+    margin-top: var(--s2);
   }
   .skill-popup-header strong {
     font-size: var(--font-size-sm);
   }
   .skill-popup-header p {
-    margin: 0.2rem 0 0;
+    margin: var(--s4) 0 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
@@ -63,7 +63,7 @@
     width: 100%;
     min-height: 4.5rem;
     margin: 0.125rem 0;
-    gap: 0.5rem;
+    gap: var(--s8);
     padding: 0.625rem 0.75rem;
     border: 1px solid transparent;
     border-radius: 0.75rem;
@@ -96,16 +96,20 @@
   .skill-option-copy {
     display: grid;
     min-width: 0;
-    gap: 0.125rem;
+    gap: var(--s2);
   }
   .skill-option-name {
     justify-self: start;
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
     overflow-wrap: anywhere;
   }
   .skill-popup [role="option"][aria-selected="true"] .skill-option-name {
     color: var(--agnes-brand-primary);
+  }
+  .dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name {
+    color: var(--agnes-text-emphasis);
   }
   .skill-popup small,
   .skill-status {

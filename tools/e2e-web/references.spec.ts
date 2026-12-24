@@ -22,6 +22,39 @@ test('selects workspace file chips and versioned session references and links th
   const sourceId = new URL(page.url()).searchParams.get('session')!
   await fresh(page)
   const composer = page.locator('#prompt')
+  await composer.fill('@')
+  const layout = page.getByRole('radiogroup', { name: 'Reference menu layout' })
+  await layout.getByRole('radio', { name: 'Navigation' }).click()
+  await expect(composer).toBeFocused()
+  const sources = page.getByTestId('reference-options')
+  await expect(sources.getByRole('option')).toHaveCount(3)
+  await expect(sources.getByRole('option', { name: /All sources/ })).toBeVisible()
+  await sources.getByRole('option', { name: /Workspace files/ }).click()
+  await expect(sources.getByRole('option', { name: /All sources/ })).toHaveCount(0)
+  await layout.getByRole('radio', { name: 'Navigation' }).click()
+  await expect(sources.getByRole('option', { name: /All sources/ })).toBeVisible()
+
+  const desktop = page.viewportSize()
+  if (!desktop) throw new Error('Missing test viewport')
+  await page.setViewportSize({ width: 600, height: desktop.height })
+  await expect
+    .poll(() =>
+      layout.evaluate((control) => {
+        const header = control.parentElement
+        if (!header) return false
+        const style = getComputedStyle(header)
+        const contentWidth =
+          header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        return Math.abs(control.getBoundingClientRect().width - contentWidth) <= 1
+      }),
+    )
+    .toBe(true)
+  await page.setViewportSize(desktop)
+  await layout.getByRole('radio', { name: 'Categories' }).click()
+  const category = page.getByRole('radiogroup', { name: 'Reference source' })
+  await category.getByRole('radio', { name: 'Sessions' }).focus()
+  await category.getByRole('radio', { name: 'Sessions' }).press('End')
+  await expect(category.getByRole('radio', { name: 'All', exact: true })).toBeChecked()
   await composer.fill('@file reference')
   await expect(composer).toHaveAttribute('role', 'combobox')
   await expect(page.getByTestId('reference-option')).toHaveCount(1)

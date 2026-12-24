@@ -72,6 +72,8 @@ Open the pickers without scale or spring motion. Focus workspace search without 
 
 The composer permission menu uses the same surface. Apply `.composer-picker-popover` to an anchored picker to reuse its border, 16px round corners, and single shadow. Align the permission menu above the leading edge of its trigger with a 4px gap. Keep the rows compact and place the description tooltip to the right, with viewport collision handling. Expose the same description to assistive technology.
 
+The composer’s reference layout and category controls use `Segmented`. The reference and skill menus use 16px icons and the existing small type scale for titles and descriptions.
+
 ## Desktop workspace geometry
 
 **macOS desktop chrome.** The main window opens at 1280×880 with a minimum size of 900×600. The local workbench surface starts at the window’s top edge for new conversations, history and every sidebar page. Mount new pages in the shared workbench and let the shell reserve space for the caption above page controls. Avoid route-specific top offsets.
@@ -203,6 +205,7 @@ Review each inventory surface in en and zh-CN, light and dark, at desktop and 39
 `Button` additionally accepts `appearance="primary|secondary|ghost|danger|link"`;
 `dangerFilled` is reserved for destructive confirmations. Use `disabledReason` to
 explain unavailable actions. Icon actions require a label and shared tooltip.
+Filled settings buttons size to their content with a 40px minimum width and an 8px gap. Compact buttons are 26px high with an 8px radius and 4px × 12px padding. Regular buttons are 36px high with a 12px radius and 8px × 16px padding.
 Menus contain actions (`role="menu"`); value pickers use `role="listbox"`. Native `positionSubmenu`
 prefers the right/left side and falls back above/below the parent when neither side fits.
 Plain-text command menus such as Install or create, Add external tools, and New skill use the same surface and row sizing as `TextSelect`.

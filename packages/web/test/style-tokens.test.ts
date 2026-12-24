@@ -506,17 +506,39 @@ describe('style.css token 门禁', () => {
     }
   })
 
-  it('Agnes 色样在深浅主题中均为 #3248af，浅色 Agnes 主色也使用该值', () => {
-    const agnesBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+  it('各套配色共用深浅主题各自的品牌标识色', () => {
+    const lightBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+    const darkBlue: Color = { rgb: [105, 131, 252], alpha: 1 }
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
-        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(agnesBlue)
-        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(
-          theme === 'light' ? agnesBlue : { rgb: [170, 183, 255], alpha: 1 },
-        )
+        const blue = theme === 'light' ? lightBlue : darkBlue
+        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(blue)
+        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(blue)
       }
     }
-    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(agnesBlue)
+    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(lightBlue)
+    for (const palette of ['graphite', 'agnes'] as const) {
+      for (const role of ['brand-primary', 'brand-focus-ring', 'input-border-focus', 'menu-active-bg']) {
+        expect(resolveColor(`--agnes-${role}`, 'dark', palette), `${palette}/${role}`).toEqual(darkBlue)
+      }
+    }
+    expect(resolveColor('--agnes-button-primary-bg', 'dark', 'agnes')).toEqual(darkBlue)
+  })
+
+  it('keeps dark selected skill names readable in every palette', () => {
+    const selectedName = rules.find(
+      (rule) => rule.selector === '.dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name',
+    )
+    expect(selectedName).toBeDefined()
+    const foreground = declarationsOf(selectedName!).find((rule) => rule.property === 'color')?.value
+    const token = foreground?.match(/^var\((--[\w-]+)\)$/)?.[1]
+    expect(token).toBeDefined()
+    for (const palette of PALETTES) {
+      expect(
+        contrast(token!, '--agnes-brand-emphasis-soft', 'dark', 1, '--agnes-bg-popover', palette),
+        palette,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   it('Agnes 被选中的行保留可读的辅助文字', () => {
