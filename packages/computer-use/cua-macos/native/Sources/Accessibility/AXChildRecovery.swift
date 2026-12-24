@@ -29,8 +29,10 @@ func selectionAttribute(_ role: String) -> String? {
   }
 }
 
-struct AXSnapshot<Element> {
-  var controls = [Element]()
+typealias AXSnapshot<Element> = AXReadResult<[Element]>
+
+struct AXReadResult<Rows> {
+  var controls: Rows
   var hasUnreadableElements = false
   var limits = [String]()
   var complete: Bool { !hasUnreadableElements && limits.isEmpty }
@@ -278,7 +280,7 @@ struct AXTreeReader<Node: Hashable> {
     var visits = [Visit(node: root, parent: nil, depth: 0)]
     var seen: Set<Node> = [root]
     var queue = [0]
-    var result = AXSnapshot<Element>()
+    var result = AXSnapshot<Element>(controls: [])
     var index = 0
     while index < queue.count {
       let slot = queue[index]

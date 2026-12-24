@@ -9,6 +9,7 @@ extension Desktop {
     if call.kind == .listActions { listedAction = nil }
     try check()
     _ = try process.validate()
+    evidence.evictExpired(grant: call.grant, epoch: call.epoch)
     let p = call.params
     if call.kind != .getApp && call.kind != .getActionSchema {
       try demand(try p.string("appHandle") == instance)

@@ -204,9 +204,9 @@ struct PointerPlan {
       else { throw Refusal.stale }
       try inspection.verify(PixelInspection(identity, check: {}))
     }
-    let candidates =
-      obs.elements.isEmpty
-      ? visual?.inspection?.controls.map(ElementState.init) ?? [] : obs.elements
+    let candidates = obs.elements.isEmpty
+      ? try SnapshotRows(visual?.inspection?.controls ?? [], limit: PixelControl.nodeLimit, project: ElementState.init)
+      : obs.elements
     let geometry = visual?.geometry ?? FrameGeometry(bounds: identity.rect, width: 0, height: 0)
     let wheel: Bool
     if case .scroll = r.operation { wheel = true } else { wheel = false }

@@ -577,6 +577,32 @@ extension RuntimeTests {
     XCTAssertTrue(visited.limits.isEmpty)
   }
 
+  func testObservationStoragePreservesIndicesAndAbandonsPartialConstruction() throws {
+    for count in [0, 1, 255, 256, 257, 5000, 100_000] {
+      let rows = try SnapshotRows(0..<count, limit: max(1, count)) { $0 * 3 }
+      XCTAssertTrue(rows.elementsEqual((0..<count).lazy.map { $0 * 3 }))
+      XCTAssertEqual(rows.indices, 0..<count)
+      XCTAssertEqual(rows.last, count > 0 ? (count - 1) * 3 : nil)
+      XCTAssertGreaterThanOrEqual(rows.storageBytes, count * MemoryLayout<Int>.stride)
+      if count > 256 { XCTAssertEqual(rows[255...256].map { $0 }, [765, 768]) }
+    }
+    var visited = 0
+    XCTAssertThrowsError(try SnapshotRows(0..<100_001, limit: 100_000) { value in
+      visited += 1
+      return value
+    })
+    XCTAssertEqual(visited, 0)
+    final class Reference {}
+    weak var first: Reference?
+    XCTAssertThrowsError(try SnapshotRows(0..<5000, limit: 5000) { index in
+      if index == 257 { throw CancellationError() }
+      let ref = Reference()
+      if index == 0 { first = ref }
+      return ref
+    }) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertNil(first)
+  }
+
   func testAXInclusiveDepthAndRevalidationBeyondTheOldAncestorLimit() throws {
     for depth in [8, 50, 100, 512] {
       var children = Dictionary(uniqueKeysWithValues: (0..<depth).map { ($0, [$0 + 1]) })

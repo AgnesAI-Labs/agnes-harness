@@ -135,7 +135,7 @@ struct Observation {
   var id = ref()
   let target: String
   let window: WindowIdentity
-  let elements: [ElementState]
+  let elements: SnapshotRows<ElementState>
   let depth: Int
   let limit: Int
   let revision: [String: Int]

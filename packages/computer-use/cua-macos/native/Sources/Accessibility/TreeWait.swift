@@ -114,8 +114,10 @@ extension Observation {
       guard expires > .now else { throw Refusal.stale }
       guard ContinuousClock.now < until else { throw TreeTimeout() }
     }
-    let originals = elements.filter { $0.control.identity != nil }
-    let before = originals.compactMap { $0.control.identity }
+    // Keep only indices while comparing. Filtering out missing evidence must
+    // not materialize a full duplicate of the retained ElementState table.
+    let originals = elements.indices.filter { elements[$0].control.identity != nil }
+    let before = originals.compactMap { elements[$0].control.identity }
     var result = TreeDelta(partial: true)
     do {
       repeat {
@@ -125,15 +127,15 @@ extension Observation {
         try verify()
         let current = AXContext(window.window)
         let after = latest.controls.compactMap(\.identity)
-        let controls = latest.controls.filter { $0.identity != nil }
+        let controls = latest.controls.indices.filter { latest.controls[$0].identity != nil }
         let sample = try TreeIdentity.delta(
           before, after,
           complete: complete && latest.complete && before.count == elements.count
-            && after.count == latest.controls.count, reference: { originals[$0].id }
+            && after.count == latest.controls.count, reference: { elements[originals[$0]].id }
         ) { i, j in
           try verify()
-          let old = originals[i]
-          let new = ElementState(controls[j])
+          let old = elements[originals[i]]
+          let new = ElementState(latest.controls[controls[j]])
           guard new.control.node.belongs(to: window.window.owner.pid),
             try new.control.node.subrole() != kAXSecureTextFieldSubrole
           else { throw Refusal.stale }

@@ -97,7 +97,7 @@ struct Submission {
   let context: AXContext
   let revision: Int
 
-  static func capture(_ nodes: [ElementState], owned: Bool, context: AXContext, revision: Int) -> Submission? {
+  static func capture(_ nodes: SnapshotRows<ElementState>, owned: Bool, context: AXContext, revision: Int) -> Submission? {
     #if DEBUG
       guard owned else { return nil }
       let candidates = nodes.filter {

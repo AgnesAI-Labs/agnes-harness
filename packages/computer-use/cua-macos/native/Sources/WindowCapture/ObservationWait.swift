@@ -35,11 +35,11 @@ struct PixelBaseline {
 }
 
 private struct TreeSample: Equatable {
-  let elements: [ElementState]
+  let elements: SnapshotRows<ElementState>
   let focus: AXUIElement
   let receiver: AXUIElement
 
-  init(_ elements: [ElementState], _ context: AXContext, pid: pid_t) throws {
+  init(_ elements: SnapshotRows<ElementState>, _ context: AXContext, pid: pid_t) throws {
     guard !elements.isEmpty, let focus = context.focus, let receiver = context.window,
       focus.belongs(to: pid), receiver.belongs(to: pid)
     else { throw Refusal.unavailable }
@@ -111,7 +111,7 @@ extension Desktop {
         let tree = try identity.window.snapshotResult(
           depth: baseline.depth, limit: baseline.limit, check: validate)
         guard tree.complete else { throw Refusal.unavailable }
-        let nodes = try tree.controls.map { node in
+        let nodes = try SnapshotRows(tree.controls, limit: baseline.limit) { node in
           try validate()
           guard node.node.belongs(to: process.pid),
             try node.node.subrole() != kAXSecureTextFieldSubrole

@@ -106,14 +106,14 @@ extension Desktop {
     let document = screenshot ? nil : try identity.documentStamp()
     // Real screenshots always use the independent privacy traversal. The
     // isolated sample needs a private tree to locate its single safe checkbox.
-    let tree = screenshot && !ownedSample ? AXSnapshot<ElementState>() :
+    let tree = screenshot && !ownedSample ? AXReadResult(controls: SnapshotRows<ElementState>()) :
       try readTree(
         identity, context: context, options: options, deadline: readDeadline, check: checkLease,
         validate: validate)
     let frame: Frame?
     let inspection: PixelInspection?
     if screenshot {
-      (frame, inspection) = try screenshotFrame(identity, nodes: tree.controls, check: validate)
+      (frame, inspection) = try screenshotFrame(identity, nodes: Array(tree.controls), check: validate)
     } else {
       frame = nil
       inspection = nil
@@ -129,7 +129,7 @@ extension Desktop {
     } ?? false
     let duration = screenshot ? 8000 : (model ? 30000 : 15000)
     var observation = Observation(
-      target: target, window: identity, elements: screenshot ? [] : tree.controls,
+      target: target, window: identity, elements: screenshot ? SnapshotRows() : tree.controls,
       depth: options.depth, limit: options.limit, revision: revision,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       restrictedWrite: !complete || needsCreatedEditor, context: context, complete: complete)

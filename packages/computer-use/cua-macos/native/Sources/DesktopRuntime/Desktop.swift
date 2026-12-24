@@ -44,7 +44,7 @@ final class EvidenceStore {
   }
 
   private func clearInput(_ target: String) {
-    hover = nil
+    if hover?.scope.target == target { hover = nil }
     if listedAction?.target == target { listedAction = nil }
   }
 
@@ -63,6 +63,16 @@ final class EvidenceStore {
   func retain(_ windows: WindowStore) {
     let previous = Set(active.keys).union(comparisons.keys)
     for target in previous where windows.identities[target] == nil { discard(target) }
+  }
+
+  func evictExpired(grant: Int, epoch: Int, now: ContinuousClock.Instant = .now) {
+    for target in Set(active.keys).union(comparisons.keys) {
+      guard let entry = baseline(target) else { continue }
+      if entry.expires <= now || entry.revision["grantRevision"] != grant
+        || entry.revision["controlEpoch"] != epoch {
+        discard(target)
+      }
+    }
   }
 
   func consumeTree(_ target: String, sample: (Observation) throws -> TreeDelta) throws -> TreeDelta {
@@ -170,12 +180,12 @@ final class Desktop {
   func readTree(
     _ identity: WindowIdentity, context: AXContext, options: StateOptions,
     deadline: ContinuousClock.Instant, check: @escaping () throws -> Void, validate: () throws -> Void
-  ) throws -> AXSnapshot<ElementState> {
+  ) throws -> AXReadResult<SnapshotRows<ElementState>> {
     // AX checks cancellation and lease ownership at every attribute. Probe
     // desktop and screen access at the traversal boundaries and per control.
     let tree = try identity.window.snapshotResult(
       depth: options.depth, limit: options.limit, deadline: deadline, check: check)
-    let nodes = try tree.controls.map { control in
+    let nodes = try SnapshotRows(tree.controls, limit: options.limit) { control in
       try validate()
       if authorizedDesktop {
         try demand(
@@ -191,7 +201,7 @@ final class Desktop {
       if authorizedDesktop { try demand(!PixelControl.sensitive(state.label)) }
       return state
     }
-    return AXSnapshot(
+    return AXReadResult(
       controls: nodes, hasUnreadableElements: tree.hasUnreadableElements, limits: tree.limits)
   }
 }
