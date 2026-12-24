@@ -530,7 +530,8 @@ function CurrentFile({
     error?: string
   }>()
   const { file, error } = record?.authority === authority ? record : {}
-  useEffect(() => {
+  // Clear the previous error before starting a read. A fast result can precede passive effects.
+  useLayoutEffect(() => {
     if (confirmedRefresh > 0) setRecord((previous) => (previous?.error ? undefined : previous))
   }, [confirmedRefresh])
   useLayoutEffect(() => {

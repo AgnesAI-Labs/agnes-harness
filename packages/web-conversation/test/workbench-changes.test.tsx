@@ -177,9 +177,22 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     expect(preview()).not.toContain('now 2')
     expect(preview()).not.toContain('new line')
 
+    // The read resolves after layout but before passive effects when the frame budget runs out.
+    const clock = performance.now.bind(performance)
+    let drift = 0
+    const timer = vi.spyOn(performance, 'now').mockImplementation(() => clock() + drift)
+    workspaceRead.mockImplementationOnce(async () => {
+      drift = 30
+      return original
+    })
     currentRevision = hash('e')
-    refresh()
-    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.error')))
+    try {
+      refresh()
+      await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.error')))
+      expect(preview()).not.toContain(context.t('workbench.files.loading'))
+    } finally {
+      timer.mockRestore()
+    }
     expect(preview()).not.toContain('external edit')
     expect(preview()).not.toContain('now 2')
     workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'latest text' })
