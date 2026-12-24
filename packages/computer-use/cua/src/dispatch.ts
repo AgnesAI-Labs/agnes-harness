@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { Connection, Lease } from '@agnes/cua-contract'
+import type { Connection, Lease, MethodCall } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
 import { accessFor, verifySend } from './policy.js'
-import { validateActionResult } from './protocol.js'
+import { type CuaOperation, operationKind, validateActionResult } from './protocol.js'
 import { type Commit, check, isCatalog, type Pending, type RuntimePorts } from './review.js'
 
 const recovery = {
@@ -30,6 +30,12 @@ const recovery = {
   INVALID_RESULT: 'stop',
   NOT_RUNNING: 'stop',
   UNAVAILABLE: 'stop',
+  ACCESS_CANCELLED: 'stop',
+  INPUT_ISOLATED: 'stop',
+  NATIVE_UNAVAILABLE: 'stop',
+  APP_NOT_RUNNING: 'stop',
+  SESSION_LOCKED: 'stop',
+  DESKTOP_UNAVAILABLE: 'stop',
   UNSUPPORTED: 'stop',
   TIMEOUT: 'stop',
 } as const
@@ -96,6 +102,7 @@ export async function dispatch(
   signal: AbortSignal,
   open: () => Promise<Lease>,
   recheck: () => Promise<void>,
+  hot: boolean,
 ) {
   const { call, op, ready, grantRevision } = p
   const { operationId } = ready
@@ -112,7 +119,9 @@ export async function dispatch(
       (ready.kind !== 'write' || ready.approval === 'covered' || commit.decisionId),
   )
   await ports.verifyCommit(call, commit, signal)
-  await recheck()
+  // Revalidate before opening a cold lease or taking optional history. The hot
+  // path has no intervening work and needs only the final check below.
+  if (isCatalog(op) || op.method === 'handoff' || !hot || ports.record) await recheck()
   if (isCatalog(op)) {
     const value = op.method === 'getCapabilities' ? p.device.summary : await ports.catalog(call, op, signal)
     await permitted(p, ports, signal)
@@ -126,7 +135,7 @@ export async function dispatch(
 
   const lease = await open()
   check(
-    p.device.status.kind === 'execution' &&
+    p.device.status?.kind === 'execution' &&
       lease.connection === p.device.status.connection &&
       lease.epoch === call.cancelEpoch,
     'CONTROL_LOST',
@@ -142,29 +151,34 @@ export async function dispatch(
   }
   await record('before')
   await recheck()
-  check(conn.peer && !conn.peer.closed.aborted && conn.peer.connection === lease.connection, 'CONTROL_LOST')
-  if (ready.kind === 'write') check(!conn.peer.inputIsolation?.aborted, 'CLEANUP_FAILED')
-  const method = {
-    toolUseId: call.toolUseId,
-    request: JSON.stringify(op),
-    grantRevision,
-    cancelEpoch: call.cancelEpoch,
-    operationId,
-    permit: commit.permit,
+  check(conn.peer, 'CONTROL_LOST')
+  let sent = false
+  let receipt: Awaited<ReturnType<typeof dispatchMethod>> | undefined
+  async function send(destination?: 'sample') {
+    check(!sent)
+    sent = true
+    await permitted(p, ports, signal)
+    receipt = await dispatchMethod(
+      conn,
+      lease,
+      op,
+      {
+        toolUseId: call.toolUseId,
+        grantRevision,
+        cancelEpoch: call.cancelEpoch,
+        operationId,
+        permit: commit.permit,
+        ...(destination ? { destination } : {}),
+      },
+      signal,
+    )
+    return receipt
   }
-  let raw: unknown
+  if (ports.around) await ports.around(call, op, operationId, signal, send)
+  else await send()
+  const result = receipt
+  check(sent && result !== undefined, 'INVALID_RESULT')
   try {
-    raw = await conn.operate(lease, method, signal)
-  } catch (error) {
-    const refusal = failure(error, signal)
-    if (ready.kind !== 'write' || refusal.code === 'CLEANUP_FAILED') throw refusal
-    // A failed exchange, interrupted write or malformed reply is never proof of non-dispatch.
-    if (['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(refusal.code))
-      throw new MethodError('UNKNOWN_OUTCOME')
-    throw refusal
-  }
-  try {
-    const result = validateActionResult(op, raw)
     await permitted(p, ports, signal)
     if (readsPixels(op)) await recheck()
     if (ready.kind === 'write') {
@@ -183,5 +197,37 @@ export async function dispatch(
     if (ready.kind !== 'write' || err.code === 'CLEANUP_FAILED') throw err
     if (err.code === 'INVALID_RESULT') throw new MethodError('UNKNOWN_OUTCOME')
     throw new MethodError(err.code, 'verify')
+  }
+}
+
+// Both the runtime reviewer and an already admitted desktop row cross this
+// boundary. There is no second transport attempt after handing off a write.
+export async function dispatchMethod(
+  conn: Connection,
+  lease: Lease,
+  op: CuaOperation,
+  proof: Omit<MethodCall, 'request'>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  check(lease.epoch === proof.cancelEpoch && proof.permit && proof.operationId && proof.toolUseId)
+  const peer = conn.peer
+  if (peer) check(!peer.closed.aborted && peer.connection === lease.connection, 'CONTROL_LOST')
+  const write = operationKind(op.method) === 'write'
+  if (write) check(!peer?.inputIsolation?.aborted, 'CLEANUP_FAILED')
+  const call = Object.freeze({ ...proof, request: JSON.stringify(op) })
+  try {
+    const raw = await conn.operate(lease, call, signal)
+    signal.throwIfAborted()
+    check(!peer?.closed.aborted, 'CONTROL_LOST')
+    return validateActionResult(op, raw)
+  } catch (error) {
+    const refusal = failure(error, signal)
+    if (
+      write &&
+      ['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(refusal.code)
+    )
+      throw new MethodError('UNKNOWN_OUTCOME')
+    throw refusal
   }
 }

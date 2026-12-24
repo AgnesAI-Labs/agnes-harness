@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { macVision } from '../src/runtime/mac-vision.js'
+import { createVision } from '../src/runtime/vision.js'
 import { png } from './fixtures/mac-history.js'
 import { session, signal, window } from './fixtures/mac-windows.js'
 
@@ -30,7 +30,7 @@ it.each([
   let current = true,
     revision = 1
   const confirm = vi.fn(async () => true)
-  const vision = macVision(
+  const vision = createVision(
     { confirm } as never,
     () => true,
     () => current,

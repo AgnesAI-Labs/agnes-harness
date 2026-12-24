@@ -36,6 +36,34 @@ const op = {
   grantRevision: 2,
   cancelEpoch: 0,
 }
+const mac = { ...spec, platform: 'darwin' } as const
+const wait = {
+  ...op,
+  operationId: 'wait',
+  request: JSON.stringify({
+    method: 'wait',
+    params: { appHandle: 'a', condition: 'windows', after: 'observation', timeoutMs: 5000 },
+  }),
+}
+const expired = { matched: false, timedOut: true, changed: false }
+const write = {
+  ...op,
+  operationId: 'write',
+  request: JSON.stringify({ method: 'typeText', params: { appHandle: 'a', windowId: 'w', text: 'body' } }),
+}
+function multiplex(fault = '') {
+  return nativePeer(
+    mac,
+    ({ payload }, reply) => {
+      const { operationId } = payload as { operationId: string }
+      if (operationId === wait.operationId) reply({ result: expired })
+      else if (operationId === write.operationId)
+        reply({ result: fault === 'bad' ? {} : { dispatched: true } })
+      else reply({ result: [] })
+    },
+    fault,
+  )
+}
 function fixture(fault = '') {
   return nativePeer(
     spec,
@@ -78,7 +106,6 @@ describe('private native client', () => {
     expect(() => codec(key, salt, 'work', 'helper').open(Buffer.from(JSON.stringify(changed)))).toThrow()
   })
   it('carries method parameters and bare results on a live Mac lease', async () => {
-    const mac = { ...spec, platform: 'darwin' } as const
     const request = JSON.stringify({ method: 'listWindows', params: { appHandle: 'a' } })
     const call = {
       request,
@@ -106,7 +133,6 @@ describe('private native client', () => {
   })
 
   it('limits feedback controls to live Mac leases on the authenticated control lane', async () => {
-    const mac = { ...spec, platform: 'darwin' } as const
     const peer = nativePeer(mac, () => {
       throw Error('unexpected work')
     })
@@ -126,6 +152,173 @@ describe('private native client', () => {
       await conn.dispose()
     }
   })
+
+  it('lets another lease write once and clean up ahead of a wait and a pending control', async () => {
+    const peer = multiplex()
+    const c = await peer.dial(mac, signal)
+    try {
+      const a = await c.open(ctx, signal)
+      const b = await c.open({ ...ctx, session: 'other' }, signal)
+      const finishWait = peer.hold('operate')
+      const waiting = c.operate(a, wait, signal).catch((error) => error)
+      const finishFeedback = peer.hold('feedback.keepAlive')
+      if (!c.feedback) throw Error('missing feedback control')
+      const feedback = c.feedback(a, { method: 'feedback.keepAlive', turn: 'turn' }).catch((error) => error)
+      await expect(c.operate(b, write, signal)).resolves.toEqual({ dispatched: true })
+      await expect(c.interrupt({ leaseId: b.id, epoch: 1 }, 'revoke', signal)).resolves.toEqual(stop)
+      await expect(c.close(b, signal)).resolves.toEqual(stop)
+      expect(peer.requests.filter((x) => x.header.leaseId === b.id).map((x) => x.header.method)).toEqual([
+        'operate',
+        'revoke',
+        'close',
+      ])
+      finishFeedback()
+      finishWait()
+      await expect(feedback).resolves.toBeUndefined()
+      await expect(waiting).resolves.toEqual(expired)
+      await expect(c.close(a, signal)).resolves.toEqual({ ...stop, epoch: a.epoch })
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('reclaims a late open and keeps an aborted close local to its lease', async () => {
+    const peer = multiplex()
+    const c = await peer.dial(mac, signal)
+    try {
+      const finishOpen = peer.hold('open')
+      const opening = new AbortController()
+      const late = c.open(ctx, opening.signal)
+      opening.abort()
+      await expect(late).rejects.toThrow('CANCELLED')
+      await expect(c.open(ctx, signal)).rejects.toThrow('RESOURCE_BUSY')
+      const b = await c.open({ ...ctx, lane: 'other' }, signal)
+      const finishReclaim = peer.hold('close')
+      finishOpen()
+      await expect(c.operate(b, op, signal)).resolves.toEqual([])
+      expect(peer.requests.filter((x) => x.header.method === 'close').map((x) => x.header.leaseId)).toEqual([
+        'lease',
+      ])
+      await expect(c.open(ctx, signal)).rejects.toThrow('RESOURCE_BUSY')
+      finishReclaim()
+      // Wait for the control lane to consume the reclamation receipt before reusing its owner.
+      if (!c.feedback) throw Error('missing feedback control')
+      await c.feedback(b, { method: 'feedback.keepAlive', turn: 'turn' })
+      const finishClose = peer.hold('close')
+      const closing = new AbortController()
+      const done = c.close(b, closing.signal)
+      closing.abort()
+      await expect(done).rejects.toThrow('CANCELLED')
+      await expect(c.close({ ...b, epoch: 99 }, signal)).rejects.toThrow()
+      const a = await c.open(ctx, signal)
+      await expect(c.operate(a, write, signal)).resolves.toEqual({ dispatched: true })
+      finishClose()
+      await expect(c.close(b, signal)).resolves.toEqual({ ...stop, epoch: b.epoch })
+      expect(peer.seen.filter((method) => method === 'close')).toHaveLength(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it.each(['late', 'missing'])(
+    'drains a cancelled wait with a %s reply without expiring its sibling',
+    async (mode) => {
+      vi.useFakeTimers()
+      const peer = multiplex()
+      const c = await peer.dial(mac, signal)
+      try {
+        const a = await c.open(ctx, signal)
+        const b = await c.open({ ...ctx, session: 'other' }, signal)
+        const finish = peer.hold('operate')
+        const acknowledge = peer.hold('cancel')
+        const controller = new AbortController()
+        const pending = c.operate(a, wait, controller.signal)
+        controller.abort()
+        await expect(pending).rejects.toThrow('CANCELLED')
+        const scope = { leaseId: a.id, epoch: 1 }
+        const observer = new AbortController()
+        const interrupted = c.interrupt(scope, 'cancel', observer.signal)
+        observer.abort()
+        await expect(interrupted).rejects.toThrow('CANCELLED')
+        await expect(c.operate(b, op, signal)).resolves.toEqual([])
+        acknowledge()
+        await expect(c.interrupt(scope, 'cancel', signal)).resolves.toEqual(stop)
+        await expect(c.close(a, signal)).resolves.toEqual(stop)
+        expect(peer.requests.filter((x) => x.header.method === 'cancel').map((x) => x.payload)).toEqual([
+          scope,
+        ])
+        if (mode === 'late') finish()
+        await vi.advanceTimersByTimeAsync(10001)
+        await expect(c.operate(a, op, signal)).rejects.toThrow()
+        await expect(c.operate(b, write, signal)).resolves.toEqual({ dispatched: true })
+        expect(c.peer?.closed.aborted).toBe(false)
+      } finally {
+        await c.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each(['bad', 'eof', 'revoked-after-send', 'cancel', 'partial-send'])(
+    'never repeats an uncertain write (%s)',
+    async (fault) => {
+      const peer = multiplex(fault)
+      const c = await peer.dial(mac, signal)
+      try {
+        const lease = await c.open(ctx, signal)
+        const controller = new AbortController()
+        const finish = peer.hold('operate')
+        if (fault === 'partial-send') {
+          const { send } = peer.transport.work
+          peer.transport.work.send = (bytes) => {
+            send(bytes)
+            throw Error('BACKPRESSURE')
+          }
+        }
+        const pending = c.operate(lease, write, controller.signal)
+        if (fault === 'revoked-after-send') peer.transport.grantCurrent = () => false
+        if (fault === 'cancel') controller.abort()
+        if (fault !== 'eof' && fault !== 'partial-send') finish()
+        await expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
+        peer.transport.grantCurrent = () => true
+        await expect(c.operate(lease, write, signal)).rejects.toThrow()
+        expect(peer.seen.filter((method) => method === 'operate')).toHaveLength(1)
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it.each(['stale', 'unclean', 'in-flight', 'timeout'])(
+    'isolates input on %s cleanup while allowing independent cleanup',
+    async (fault) => {
+      vi.useFakeTimers()
+      const peer = multiplex(fault)
+      const c = await peer.dial(mac, signal)
+      try {
+        const a = await c.open({ ...ctx, cancelEpoch: fault === 'stale' ? 2 : 0 }, signal)
+        const b = await c.open({ ...ctx, session: 'other' }, signal)
+        if (fault === 'timeout') peer.hold('close')
+        const cleanup = c.close(a, signal)
+        if (fault === 'timeout') {
+          const failure = expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
+          await vi.advanceTimersByTimeAsync(5001)
+          await failure
+        } else if (fault === 'stale') await expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
+        else if (fault === 'in-flight')
+          await expect(cleanup).resolves.toMatchObject({ inFlight: ['pending'] })
+        else await expect(cleanup).resolves.toMatchObject({ cleanup: 'unknown' })
+        expect(c.peer?.inputIsolation?.aborted).toBe(true)
+        await expect(c.operate(b, write, signal)).rejects.toThrow('CLEANUP_FAILED')
+        expect(peer.seen).not.toContain('operate')
+        await expect(c.operate(b, op, signal)).resolves.toEqual([])
+        await expect(c.close(b, signal)).resolves.toEqual({ ...stop, epoch: b.epoch })
+      } finally {
+        await c.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('binds leases, rejects old requests and validates method results', async () => {
     for (const fault of ['', 'bad', 'revoked']) {
@@ -148,7 +341,7 @@ describe('private native client', () => {
     }
   })
   it('uses independent cancellation while work is stalled and treats partial EOF as failure', async () => {
-    for (const fault of ['hang', 'eof', 'gap']) {
+    for (const fault of ['hang', 'eof', 'gap', 'sequence']) {
       const f = fixture(fault)
       const snapshot = vi.fn()
       f.transport.requestSnapshot = snapshot
@@ -158,6 +351,7 @@ describe('private native client', () => {
       if (fault === 'hang')
         expect(await c.interrupt({ leaseId: lease.id, epoch: 1 }, 'cancel', signal)).toEqual(stop)
       await read
+      expect(c.peer?.closed.aborted).toBe(fault !== 'hang')
       if (fault === 'gap') expect(snapshot).toHaveBeenCalled()
       await c.dispose()
     }

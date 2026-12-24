@@ -11,14 +11,14 @@ import type {
   ActionReviewPort,
 } from '@agnes/extension-api/action-review'
 import type { JsonValue } from '@agnes/protocol'
-import { type NativePublication, pluginGate, type ViewBinding } from '../service.js'
+import type { ViewBinding } from '../service.js'
 
 export interface DesktopAdmissionOptions {
   integrity: string
   generation: string
   instanceId: string
   service: ComputerUseService
-  publication(): NativePublication
+  published(view: ViewBinding): boolean
   bind(identity: ActionReviewCall): { call: Call; view: ViewBinding }
   requestAccess(
     call: Call,
@@ -43,19 +43,7 @@ function requireCurrent(ok: unknown): asserts ok {
 
 /** Per published profile instance. Core's opaque handle never crosses the plugin boundary. */
 export function createDesktopAdmission(options: DesktopAdmissionOptions): ActionReviewPort {
-  const { integrity, generation, instanceId, service } = options
-  const reviews = new WeakMap<ActionReviewCall, Entry>()
-  // An application grant may span calls, but resuming a paused call must
-  // preserve the exact operation. Retain only digests and the pending card.
-  type Access = {
-    identity: string
-    operation: string
-    review: Extract<Review, { kind: 'access' }>
-    state: 'waiting' | 'asking' | 'approved'
-    clear(): void
-  }
-  const accesses = new Map<string, Access>()
-  const permits = new Map<string, { identity: ActionReviewCall; entry: Entry; commit: Commit }>()
+  const { generation, instanceId } = options
   function binding(id: ActionReviewCall) {
     const { call, view } = options.bind(id)
     requireCurrent(
@@ -74,10 +62,23 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
         view.session === id.session &&
         view.lane === id.lane &&
         view.generation === generation &&
-        pluginGate(options.publication(), view) === 'eligible',
+        options.published(view),
     )
     return structuredClone({ call, view })
   }
+  const { integrity, service } = options
+  const reviews = new WeakMap<ActionReviewCall, Entry>()
+  // An application grant may span calls, but resuming a paused call must
+  // preserve the exact operation. Retain only digests and the pending card.
+  type Access = {
+    identity: string
+    operation: string
+    review: Extract<Review, { kind: 'access' }>
+    state: 'waiting' | 'asking' | 'approved'
+    clear(): void
+  }
+  const accesses = new Map<string, Access>()
+  const permits = new Map<string, { identity: ActionReviewCall; entry: Entry; commit: Commit }>()
   function get(id: ActionReviewCall) {
     const entry = reviews.get(id)
     requireCurrent(entry && Date.parse(entry.ready.expiresAt) > Date.now())

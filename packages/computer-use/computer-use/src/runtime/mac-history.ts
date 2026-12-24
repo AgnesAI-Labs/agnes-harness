@@ -8,16 +8,6 @@ import { historyIndex } from './history-index.js'
 import { directory, present, requireSafe } from './mac-files.js'
 import { ownerRef } from './mac-registry.js'
 
-export function samePrincipal(p: Principal, owner: Principal) {
-  return (
-    p.actor === owner.actor &&
-    p.session === owner.session &&
-    p.lane === owner.lane &&
-    p.profile === owner.profile &&
-    p.generation === owner.generation
-  )
-}
-
 function privateFile(path: string) {
   const file = lstatSync(path)
   requireSafe(file.isFile() && file.nlink === 1 && file.uid === process.getuid?.() && !(file.mode & 0o7077))

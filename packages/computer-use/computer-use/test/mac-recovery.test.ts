@@ -49,7 +49,7 @@ it.each(['moveWindow', 'resizeWindow', 'restoreWindow', 'minimizeWindow', 'close
         : { bounds: { x: 0, y: 0, width: 500, height: 300 } }),
     }
     invoke.mockResolvedValue(result)
-    await expect(op.run(undefined, signal)).rejects.toThrow('INVALID_RESULT')
+    await expect(op.run(undefined, signal)).rejects.toThrow('UNKNOWN_OUTCOME')
     expect((await prepare(method, params)).ready).toMatchObject({ code: 'VERIFY_REQUIRED' })
     expect((await prepare('listWindows', { appHandle: window.appHandle })).ready).toMatchObject({
       kind: 'read',

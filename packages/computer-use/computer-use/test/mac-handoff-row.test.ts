@@ -15,6 +15,7 @@ import { readCatalog } from '../src/runtime/mac-catalog.js'
 import { chooseHandoff } from '../src/runtime/mac-handoff-control.js'
 import { macNativeAction } from '../src/runtime/mac-row.js'
 import { setup } from './fixtures/desktop.js'
+import { activeMacPermissions, mockMacConnection } from './fixtures/mac-connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
@@ -38,7 +39,7 @@ vi.mock('../src/runtime/mac-device.js', async (load) => ({
       helperBuild: 'fixture',
       manifestDigest: 'a'.repeat(64),
     },
-    inspect: () => ({ accessibility: true, screen: true, locked: false }),
+    inspect: activeMacPermissions,
     release() {},
   }),
 }))
@@ -248,7 +249,7 @@ it
     if (scenario === 'stopped-app') return [{ ...editor, running: false }]
     return [editor]
   })
-  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (_, signal) => {
+  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec, signal) => {
     if (target?.kind !== 'desktop' || !(original || otherRef)) throw Error('Selection before discovery')
     // Connection zero, when present, already holds a grant for an identically named installation.
     const n = ++connection - Number(withOther)
@@ -288,9 +289,10 @@ it
     channel.destroy()
     await (await paired)()
     const { helper } = syntheticDesktop()
+    const connectionId = `connection${scenario === 'old-connection' ? 1 : n}`
     helper.open = async (call) => ({
       id: `lease${scenario === 'old-lease' ? 1 : n}`,
-      connection: `connection${scenario === 'old-connection' ? 1 : n}`,
+      connection: connectionId,
       epoch: n === 2 && scenario === 'old-epoch' ? call.cancelEpoch - 1 : call.cancelEpoch,
       ttlMs: n === 2 && scenario === 'expired-lease' ? 0 : 15000,
     })
@@ -373,7 +375,7 @@ it
       trace.push('exit')
       target.onExit()
     }
-    return helper
+    return mockMacConnection(spec, helper, connectionId)
   })
   vi.mocked(chooseHandoff).mockImplementation(async (_app, _inspect, h) => {
     trace.push(h.state)

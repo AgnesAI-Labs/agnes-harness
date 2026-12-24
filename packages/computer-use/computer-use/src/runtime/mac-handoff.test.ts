@@ -1,11 +1,12 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished } from 'vitest'
+import { controlHandoff, type HandoffViewer, parkSession, viewerChoice } from './handoff-control.js'
 import { createMacHandoffs } from './mac-handoff.js'
-import { controlHandoff, type HandoffViewer, viewerChoice } from './mac-handoff-control.js'
 
 const signal = new AbortController().signal
 async function fixture() {
@@ -128,6 +129,71 @@ it('stops a claimed read on concurrent pause and rejects the old control epoch',
   expect(await resolve(id, 1, 'continue', signal)).toEqual({ revision: 3, state: 'paused' })
   expect(await resolve(id, 3, 'continue', signal)).toEqual({ revision: 3, state: 'paused' })
 })
+
+it.each(['lost-exit', 'wrong-app', 'lost-initial-view', 'lost-choice-view', 'lost-recheck-view', 'manual'])(
+  'requires the old session to exit and the original view to stay current through handoff (%s)',
+  async (scenario) => {
+    const { store, id } = await fixture()
+    const { appIdentity } = await store.loadHandoff(call, id)
+    let released = false
+    let exited = false
+    let visible = scenario !== 'lost-initial-view'
+    const parked = parkSession(store, call, id, signal, {
+      org: 'org',
+      toolUseId: call.toolUseId,
+      appIdentity: scenario === 'wrong-app' ? 'other' : appIdentity,
+      viewer: undefined,
+      async release() {
+        released = true
+      },
+      exited: setImmediate().then(() => {
+        expect(released).toBe(true)
+        if (scenario === 'lost-exit') throw Error('exit lost')
+        exited = true
+      }),
+      async requireView() {
+        if (!visible) throw Error('STALE_HANDOFF')
+      },
+      async choose() {
+        expect(exited).toBe(true)
+        expect(visible).toBe(true)
+        expect(scenario).not.toBe('wrong-app')
+        if (scenario === 'lost-choice-view') visible = false
+        return 'recheck'
+      },
+      async confirm() {
+        expect(visible).toBe(true)
+        return true
+      },
+      async recheck() {
+        if (scenario === 'lost-recheck-view') visible = false
+        return 'manual'
+      },
+    })
+    if (scenario === 'lost-exit') {
+      await expect(parked).rejects.toThrow('CLEANUP_FAILED')
+      expect((await store.loadHandoff(call, id)).state).toBe('cancelled')
+      return
+    }
+    if (scenario === 'manual') {
+      expect(await parked).toEqual({
+        state: 'paused',
+        next: 'manual',
+        verification: {
+          target: 'rebound',
+          page: 'unknown',
+          login: 'unknown',
+          account: 'unknown',
+          conversation: 'unknown',
+          recipientKind: 'unknown',
+          canSend: false,
+        },
+      })
+    } else {
+      expect(await parked).toEqual({ state: 'cancelled', next: 'stop' })
+    }
+  },
+)
 
 it('scopes a live viewer to one tool and allows exactly one response per revision', async () => {
   const { store, id } = await fixture()

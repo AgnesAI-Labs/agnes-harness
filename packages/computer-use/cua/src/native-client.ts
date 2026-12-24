@@ -4,7 +4,7 @@ import type { Connection, LaunchSpec, Lease, Method, StopResult, WireFrame } fro
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
-import { validateActionResult, validateOperation } from './tool/actions.js'
+import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
 export type NativeEvent = Extract<WireFrame, { kind: 'event' }>
@@ -102,6 +102,37 @@ type Pending = {
   abandon: () => void
   fail: (error: Error) => void
 }
+type Scope = Parameters<Connection['interrupt']>[0]
+type LeaseState = {
+  lease: Lease
+  until: number
+  epoch: number
+  owner: string
+  busy: boolean
+  stopped: boolean
+  cancellation?: { scope: Scope; done: Promise<StopResult> }
+}
+
+// A caller can stop waiting for a control receipt without cancelling the cleanup itself.
+function observe<T>(pending: Promise<T>, signal: AbortSignal, late?: (value: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error('CANCELLED'))
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    pending.then(
+      (value) => {
+        signal.removeEventListener('abort', abort)
+        if (signal.aborted) late?.(value)
+        else resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      },
+    )
+  })
+}
+
 function session(
   t: TrustedTransport,
   spec: LaunchSpec,
@@ -114,15 +145,13 @@ function session(
     control: codec(t.pairingKey, transcript, 'control', 'host'),
   }
   const pending = new Map<string, Pending>()
-  const leases = new Map<
-    string,
-    { lease: Lease; until: number; epoch: number; owner: string; busy: boolean; stopped: boolean }
-  >()
-  const closing = new Map<string, Promise<StopResult>>()
+  const leases = new Map<string, LeaseState>()
+  const owners = new Set<string>()
+  const closing = new Map<string, { lease: Lease; done: Promise<StopResult> }>()
+  const writes = new Set<string>()
   const lifetime = new AbortController()
   const inputIsolation = new AbortController()
   const seq = { work: 0, control: 0 }
-  const received = { work: 0, control: 0 }
   let disposed = false
   let streamSeq = 0,
     epoch = -1
@@ -131,7 +160,7 @@ function session(
     if (pinging || disposed) return
     const sent = performance.now()
     pinging = true
-    void rpc('ping', {}, AbortSignal.timeout(10000), undefined, 10000).then(() => {
+    void rpc('ping', {}, { timeoutMs: 10000 }).then(() => {
       const now = performance.now()
       for (const state of leases.values()) {
         if (state.until <= now) return dispose()
@@ -150,7 +179,9 @@ function session(
     keys.control.destroy()
     for (const p of pending.values()) p.fail(new Error('CONTROL_LOST'))
     leases.clear()
+    owners.clear()
     closing.clear()
+    writes.clear()
     shutdown(t)
   }
 
@@ -179,11 +210,8 @@ function session(
         const p = pending.get(x.requestId)
         requireWire(p && p.channel === channel && performance.now() < p.deadline)
         assertWireFrame(x, p.method)
-        requireWire(
-          (x.kind === 'response' || x.kind === 'cancelAck') &&
-            x.seq === p.sequence &&
-            x.seq === ++received[channel],
-        )
+        // The codec enforces packet order. RPC sequences echo requests, which can finish out of order.
+        requireWire((x.kind === 'response' || x.kind === 'cancelAck') && x.seq === p.sequence)
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           p.fail(new Error(x.code))
@@ -208,14 +236,18 @@ function session(
   async function rpc<T = unknown>(
     method: Method,
     payload: unknown,
-    signal: AbortSignal,
-    leaseId?: string,
-    timeoutMs = 5000,
-    actionId?: string,
-    decode?: (data: unknown) => T,
+    options: {
+      signal?: AbortSignal
+      leaseId?: string
+      timeoutMs?: number
+      actionId?: string
+      writeId?: string
+      decode?: (data: unknown) => T
+    },
   ): Promise<T> {
+    const { signal, leaseId, timeoutMs = 5000, actionId, writeId, decode } = options
     const deadline = performance.now() + timeoutMs
-    requireWire(!disposed && !signal.aborted && timeoutMs > 0)
+    requireWire(!disposed && !signal?.aborted && timeoutMs > 0)
     const channel = method === 'open' || method === 'operate' ? 'work' : 'control'
     requireWire(pending.size < (channel === 'work' ? 128 : 160))
     const requestId = randomUUID()
@@ -234,38 +266,46 @@ function session(
     // Check the serialized representation too (including non-finite values and toJSON).
     const clean = parseJson(Buffer.from(JSON.stringify(request)))
     requireWire(equal(request, clean))
-    requireWire(performance.now() < deadline && !signal.aborted)
+    requireWire(performance.now() < deadline && !signal?.aborted)
+    if (writeId !== undefined) {
+      if (inputIsolation.signal.aborted) throw new Error('CLEANUP_FAILED')
+      requireWire(!writes.has(writeId))
+    }
     const bytes = keys[channel].seal(clean as WireFrame)
     seq[channel]++
+    // Even a throwing send can have delivered input. Never reuse its operation ID on this connection.
+    if (writeId !== undefined) writes.add(writeId)
     return new Promise<T>((resolve, reject) => {
-      const timeout = setTimeout(dispose, Math.max(0, deadline - performance.now()))
       let abandoned = false
-      const abort = () => {
+      const timeout = setTimeout(
+        () => {
+          // A stopped lease may never produce a work reply. Its independent stop receipt owns cleanup.
+          if (abandoned) clear()
+          else if (method === 'cancel' || method === 'revoke' || method === 'close') {
+            inputIsolation.abort()
+            clear()
+            reject(new Error('CLEANUP_FAILED'))
+          } else dispose()
+        },
+        Math.max(0, deadline - performance.now()),
+      )
+      const abandon = () => {
         if (abandoned) return
         abandoned = true
         reject(new Error('CANCELLED'))
-        // The work lane can be blocked in a device call. Only a local abort needs
-        // a new control exchange. Explicit interrupt/close already stop the lease.
-        if (method === 'operate' && leaseId && signal.aborted) {
-          const state = leases.get(leaseId)
-          if (state && !state.stopped) {
-            state.stopped = true
-            const epoch = ++state.epoch
-            invalidate(leaseId)
-            void rpc<StopResult>('cancel', { leaseId, epoch }, AbortSignal.timeout(3000), leaseId, 3000).then(
-              (result) => {
-                if (result.epoch < epoch || result.cleanup !== 'clear' || result.inFlight.length) dispose()
-              },
-              dispose,
-            )
-          }
+      }
+      const abort = () => {
+        abandon()
+        const state = leaseId && leases.get(leaseId)
+        if (state && !state.stopped) {
+          const epoch = ++state.epoch
+          void cancel(state, { leaseId: state.lease.id, epoch }, 3000).catch(() => inputIsolation.abort())
         }
-        if (method === 'open' || channel === 'control') dispose()
       }
       const clear = () => {
         clearTimeout(timeout)
         pending.delete(requestId)
-        signal.removeEventListener('abort', abort)
+        signal?.removeEventListener('abort', abort)
       }
       pending.set(requestId, {
         method,
@@ -273,7 +313,7 @@ function session(
         sequence: header.seq,
         deadline,
         ...(leaseId !== undefined ? { leaseId } : {}),
-        abandon: abort,
+        abandon,
         fail(error) {
           clear()
           reject(error)
@@ -285,7 +325,7 @@ function session(
           resolve(value)
         },
       })
-      signal.addEventListener('abort', abort, { once: true })
+      signal?.addEventListener('abort', abort, { once: true })
       try {
         t[channel].send(bytes)
       } catch {
@@ -305,8 +345,53 @@ function session(
     )
     return state
   }
-  function invalidate(id: string) {
-    for (const p of pending.values()) if (p.leaseId === id && p.channel === 'work') p.abandon()
+  async function stop(
+    state: LeaseState,
+    method: 'cancel' | 'revoke' | 'close',
+    scope?: Scope,
+    timeoutMs = 5000,
+  ) {
+    const leaseId = state.lease.id
+    const epoch = state.epoch
+    state.stopped = true
+    for (const p of pending.values()) if (p.leaseId === leaseId && p.channel === 'work') p.abandon()
+    try {
+      const result = await rpc<StopResult>(method, scope ?? {}, {
+        leaseId,
+        timeoutMs,
+        ...(scope?.actionId !== undefined ? { actionId: scope.actionId } : {}),
+      })
+      if (result.epoch !== epoch) throw new Error('CLEANUP_FAILED')
+      // Cancel and close can have multiple observers. Preserve the authenticated receipt for all of them.
+      return Object.freeze({ ...result, inFlight: Object.freeze(result.inFlight) })
+    } catch (error) {
+      inputIsolation.abort()
+      throw error
+    }
+  }
+  // Aborting operate and draining its session can request the same stop on two different signals.
+  function cancel(state: LeaseState, scope: Scope, timeoutMs?: number) {
+    if (state.cancellation && equal(state.cancellation.scope, scope)) return state.cancellation.done
+    const done = stop(state, 'cancel', scope, timeoutMs)
+    state.cancellation = { scope, done }
+    return done
+  }
+  function close(lease: Lease) {
+    const existing = closing.get(lease.id)
+    if (existing) {
+      requireWire(equal(existing.lease, lease))
+      return existing.done
+    }
+    const state = leases.get(lease.id)
+    requireWire(state && equal(state.lease, lease))
+    const done = stop(state, 'close')
+      .then((result) => {
+        if (result.cleanup === 'clear' && !result.inFlight.length) owners.delete(state.owner)
+        return result
+      })
+      .finally(() => leases.delete(state.lease.id))
+    closing.set(lease.id, { lease: state.lease, done })
+    return done
   }
   return {
     peer: Object.freeze({ spec, connection, closed: lifetime.signal, inputIsolation: inputIsolation.signal }),
@@ -315,32 +400,41 @@ function session(
       active(lease)
       const { method, ...payload } = control
       requireWire(['turn.begin', 'turn.end', 'feedback.keepAlive', 'feedback.preference'].includes(method))
-      await rpc(method, payload, AbortSignal.timeout(5000), lease.id)
+      await rpc(method, payload, { leaseId: lease.id })
     },
     async open(ctx, signal) {
-      requireWire(ctx.device === spec.device && ctx.desktop === spec.desktop)
+      requireWire(!signal.aborted && ctx.device === spec.device && ctx.desktop === spec.desktop)
       ctx = structuredClone(ctx)
       const owner = JSON.stringify([ctx.profile, ctx.session, ctx.lane])
+      if (owners.has(owner)) throw new Error('RESOURCE_BUSY')
+      owners.add(owner)
       const start = performance.now()
-      return rpc<Lease>('open', ctx, signal, undefined, 5000, undefined, (value) => {
-        const lease = Object.freeze(value as Lease)
-        requireWire(
-          lease.connection === connection &&
-            lease.epoch === ctx.cancelEpoch &&
-            !leases.has(lease.id) &&
-            !closing.has(lease.id) &&
-            ![...leases.values()].some((s) => s.owner === owner) &&
-            start + lease.ttlMs > performance.now(),
-        )
-        leases.set(lease.id, {
-          lease,
-          until: start + lease.ttlMs,
-          epoch: ctx.cancelEpoch,
-          owner,
-          busy: false,
-          stopped: false,
-        })
-        return lease
+      const opening = rpc<Lease>('open', ctx, {
+        decode(value) {
+          const lease = Object.freeze(value as Lease)
+          requireWire(
+            lease.connection === connection &&
+              lease.epoch === ctx.cancelEpoch &&
+              !leases.has(lease.id) &&
+              !closing.has(lease.id) &&
+              start + lease.ttlMs > performance.now(),
+          )
+          leases.set(lease.id, {
+            lease,
+            until: start + lease.ttlMs,
+            epoch: ctx.cancelEpoch,
+            owner,
+            busy: false,
+            stopped: false,
+          })
+          return lease
+        },
+      }).catch((error) => {
+        owners.delete(owner)
+        throw error
+      })
+      return observe(opening, signal, (lease) => {
+        if (!disposed) void close(lease).catch(() => inputIsolation.abort())
       })
     },
     async operate(lease, input, signal) {
@@ -356,9 +450,17 @@ function session(
       if (op.destination === 'history') requireWire(operation.method === 'screenshot')
       if (op.destination === 'sample')
         requireWire(['getState', 'invoke', 'performAction', 'click'].includes(operation.method))
+      const write = operationKind(operation.method) === 'write'
       state.busy = true
+      let received = false
       try {
-        const reply = await rpc<{ result: unknown }>('operate', op, signal, lease.id, 10000)
+        const reply = await rpc<{ result: unknown }>('operate', op, {
+          signal,
+          leaseId: lease.id,
+          timeoutMs: 10000,
+          ...(write ? { writeId: op.operationId } : {}),
+        })
+        received = true
         requireWire(
           active(lease) === state &&
             state.epoch === op.cancelEpoch &&
@@ -366,6 +468,12 @@ function session(
             t.grantCurrent(state.lease, op.grantRevision) === true,
         )
         return validateActionResult(operation, reply.result)
+      } catch (error) {
+        const lost =
+          error instanceof Error &&
+          ['CONTROL_LOST', 'TIMEOUT', 'UNAVAILABLE', 'CANCELLED'].includes(error.message)
+        if (write && (received || lost)) throw new Error('UNKNOWN_OUTCOME')
+        throw error
       } finally {
         state.busy = false
       }
@@ -373,26 +481,19 @@ function session(
     async interrupt(scope, reason, signal) {
       scope = structuredClone(scope)
       const state = leases.get(scope.leaseId)
-      requireWire(state && scope.epoch >= state.epoch && (reason === 'cancel' || reason === 'revoke'))
-      state.stopped = true
+      requireWire(
+        !signal.aborted &&
+          state &&
+          !closing.has(scope.leaseId) &&
+          scope.epoch >= state.epoch &&
+          (reason === 'cancel' || reason === 'revoke'),
+      )
       state.epoch = scope.epoch
-      invalidate(scope.leaseId)
-      return rpc<StopResult>(reason, scope, signal, scope.leaseId, 5000, scope.actionId, (value) => {
-        const result = value as StopResult
-        requireWire(result.epoch >= scope.epoch)
-        state.epoch = Math.max(state.epoch, result.epoch)
-        return result
-      })
+      return observe(reason === 'cancel' ? cancel(state, scope) : stop(state, reason, scope), signal)
     },
     async close(lease, signal) {
-      requireWire(lease.connection === connection)
-      const existing = closing.get(lease.id)
-      if (existing) return existing
-      requireWire(equal(leases.get(lease.id)?.lease, lease))
-      invalidate(lease.id)
-      const done = rpc<StopResult>('close', {}, signal, lease.id).finally(() => leases.delete(lease.id))
-      closing.set(lease.id, done)
-      return done
+      requireWire(!signal.aborted && lease.connection === connection)
+      return observe(close(lease), signal)
     },
     async dispose() {
       dispose()

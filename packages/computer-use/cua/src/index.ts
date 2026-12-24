@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call, Connection, Lease, Overlay, StopResult } from '@agnes/cua-contract'
+import { isRetiring } from './channel.js'
 import { dispatch, failure } from './dispatch.js'
 import { snapshotOperation } from './protocol.js'
 import { bindDevice } from './provider.js'
@@ -15,7 +16,8 @@ import {
   type RuntimePorts,
 } from './review.js'
 
-export { summarizeCapabilities } from './capabilities.js'
+export { desktopVerified, readsPixels, summarizeCapabilities } from './capabilities.js'
+export { type NativeAuthority, type NativeChannel, openNativeChannel } from './channel.js'
 export { MethodError } from './dispatch.js'
 export { createCuaApi } from './operations/api.js'
 export * from './policy.js'
@@ -40,6 +42,7 @@ export type {
   TargetFacts,
 } from './review.js'
 export { digest } from './review.js'
+export { createWindowTargets } from './targets.js'
 
 export interface ComputerUseService {
   prepare(call: Call, input: unknown, signal: AbortSignal): Promise<Review>
@@ -102,8 +105,7 @@ export function createRuntime(
     check(s.state === 'active' && call.cancelEpoch === s.epoch)
     return { s, combined: AbortSignal.any([signal, s.abort.signal]) }
   }
-  function open(s: Session, call: Call) {
-    const key = digest({ ...call, toolUseId: null })
+  function open(s: Session, call: Call, key: string) {
     let lease = s.leases.get(key)
     if (!lease) {
       lease = conn.open(call, s.abort.signal)
@@ -125,7 +127,8 @@ export function createRuntime(
     s.leases.clear()
     const inFlight = new Set<string>()
     let cleanup: StopResult['cleanup'] = 'clear'
-    const record = (res: StopResult) => {
+    const record = (res: StopResult, expected: number) => {
+      if (res.epoch !== expected || !Array.isArray(res.inFlight)) cleanup = 'unknown'
       if (res.cleanup !== 'clear') cleanup = res.cleanup
       for (const id of res.inFlight) inFlight.add(id)
     }
@@ -134,9 +137,12 @@ export function createRuntime(
         try {
           const lease = await opening
           try {
-            record(await conn.interrupt({ leaseId: lease.id, epoch }, 'cancel', controlSignal))
+            if (!isRetiring(conn))
+              record(await conn.interrupt({ leaseId: lease.id, epoch }, 'cancel', controlSignal), epoch)
           } finally {
-            record(await conn.close(lease, AbortSignal.timeout(3000)))
+            const closed = await conn.close(lease, AbortSignal.timeout(3000))
+            // Some providers echo the original lease on close, others the cancellation epoch.
+            record(closed, closed.epoch === lease.epoch ? lease.epoch : epoch)
           }
         } catch {
           cleanup = 'unknown'
@@ -211,17 +217,19 @@ export function createRuntime(
       pending.delete(proof.reviewId)
       const { s, combined } = active(call, signal)
       try {
+        const key = digest({ ...p.call, toolUseId: null })
         return await dispatch(
           p,
           structuredClone(proof),
           conn,
           ports,
           combined,
-          () => open(s, p.call),
+          () => open(s, p.call, key),
           async () => {
             await reviewer.recheck(p, combined)
             check(!isolated && !closing)
           },
+          s.leases.has(key),
         )
       } catch (error) {
         const reason = failure(error, combined)

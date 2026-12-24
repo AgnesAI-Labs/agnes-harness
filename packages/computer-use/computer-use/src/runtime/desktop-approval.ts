@@ -3,8 +3,8 @@ import type { Duplex } from 'node:stream'
 import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
-import type { Candidate } from './mac-catalog.js'
-import type { HandoffViewer } from './mac-handoff-control.js'
+import type { Candidate } from './catalog.js'
+import type { HandoffViewer } from './handoff-control.js'
 import type { createMacSubmission } from './mac-submission.js'
 
 function line(stream: Duplex, signal: AbortSignal, onWaiting?: () => Promise<void>): Promise<string> {

@@ -77,6 +77,10 @@ Bind tool, object API, approval, provider, native generation and readback to the
 
 The plugin service coordinates and returns `getCapabilities`, `listApps`, `findApps` and `handoff` directly. Discovery may use a platform catalog. The other 28 use Wire v2 `operate`. Separately compare the 25 methods shared with DSH and seven AGH extensions. Method names and parameters must match across the tool and object API. Import types from [@agnes/cua/protocol](../../packages/computer-use/cua/src/protocol.ts).
 
+**P0 task 01A unifies TypeScript inference.** [types.ts](../../packages/computer-use/cua/src/tool/types.ts) derives `CuaMethod` from `SystemInputRequest`. By default, `CuaOperation` preserves the full discriminated union. Use `CuaOperation<M>` for a request restricted to a method and `CuaParameters<M>` for its parameters. `CuaResult<M>` selects the result from `actionResults`. `CuaActionApi` pairs parameters and return values by method. The active view and authorization still determine availability at runtime.
+
+The [tool entry](../../packages/computer-use/cua/src/tool/index.ts) explicitly lists shared types. The protocol entry reuses that list. Keep the distinct `CuaAppHandle` and `CuaSnapshotId` brands and the shared domain types `CuaCapabilities` and `CuaWindowInfo`. Derive each window from `CuaResult<'listWindows'>[number]`. Avoid per-method parameter, result and option aliases. TypeScript callers using retired names should migrate to generics, for example from `CuaScreenshot` to `CuaResult<'screenshot'>`. The type export changes preserve all 32 methods and Wire v2.
+
 Expand each shorthand into flat `params` fields. `app` means `appHandle`. `window` adds required `windowId` and `surface` adds optional `windowId` to `app`. `element` extends `surface` with `snapshotId` and `elementId`. `point` extends `window` with `x`, `y` and optional `snapshotId` and `relative`. `pointer` means optional `mouseButton` and `modifiers`. A `?` marks an optional field and `/` separates alternatives. See §4.1 for conditional `wait` fields. See [§7.2](#interaction-levels) for target levels and current Mac restrictions.
 
 | Method | Parameters | Public success result | Target default | Other levels |
@@ -126,6 +130,23 @@ The table covers ordinary requests. Only the six methods in the [capability view
 
 Exactly one of `matched` and `timedOut` is true in `WaitResult`. Timeout requires `changed=false`. Stability can match without change. Return `delta` only for tree waits. Partial diffs cannot prove additions, removals or reordering. Return `observationId` and `snapshotId` according to their source.
 
+### 4.2 Applying the DSH Action design
+
+All 25 actions in the DSH revision cited in §1 map to methods of the same name above. AGH adds `wait`, `handoff` and five window layout methods. Follow DSH in describing the target, input path, platform differences and failure handling for each action. The object API supplies existing references. Both callers produce the same `{method, params}`. The shared runtime checks scope, grants and budgets. The provider and helper verify the receiver and report actual effects. Keep request IDs, resource limits, native coordinates and mechanism selection internal. Retain Wire v2 without a scripting entry or extra public fields.
+
+| Group | Methods and variants | Acceptance distinctions |
+| --- | --- | --- |
+| Capabilities and apps (5) | `getCapabilities`, `listApps`, `findApps`, `getApp`, `launchApp` | Discovery needs no operation lease. Verify selection, read access and launch separately. Retire handles when an instance exits. |
+| Windows and observation (5) | `activate`, `show`, `listWindows`, `getState`, `screenshot` | Verify layout, focus, trees and images separately. Retain proven background operations under full occlusion. Metadata, on-screen flags and tree access cannot establish pixel access or input delivery. |
+| Semantic actions (6) | `listActions`, `getActionSchema`, `performAction`, `invoke`, `setValue`, `selectText` | Verify the default action directly. Enumerate dynamic actions on the current element, look up arguments by `action` and bind the list context internally. Dispatch nothing for a stale snapshot, mismatched arguments or a read-only target. |
+| Keyboard and text (4) | `typeText`, `paste`, `pressKey`, `sendKeyEvent` | Follow the advertised `keyboard` scope for keys. DSH macOS targets the app. AGH’s [Mac declaration](../../packages/computer-use/cua-macos/src/capabilities.ts) currently requires a window. Verify the `⌘N` receiver without requiring a matching button. Check editor focus separately for text. Restore only an owned clipboard and release held keys on cancellation. |
+| Pointer (5) | `mouseMove`, `toggleMouse`, `click`, `scroll`, `drag` | Where supported, distinguish element, relative and delivered-image pixel evidence. Reject mixed targets, stale frames and wrong windows. Verify button release after interrupted drags. |
+| AGH extensions (7) | `wait`, `handoff`, `moveWindow`, `resizeWindow`, `minimizeWindow`, `restoreWindow`, `closeWindow` | Check wait baselines, a fresh lease after handoff and layout readback separately. Preserve save prompts on close. |
+
+**Three independent decisions.** Determine the [interaction level](#interaction-levels) from the mechanism, approve business risk by intended effect and check user activity by target and input route. DSH Windows text input waits for idle yet uses window messages. Calibrate idle conditions on each AGH platform. During contention wait within budget and revalidate, then stop on timeout. Never delay release of held input for idle. DSH Windows `scroll` uses global `SendInput`. AGH offers no system-input variant for `scroll`. Without a verified directed path, narrow capabilities and prohibit an implicit global wheel event.
+
+**Delivery and verification.** Task 19 derives the method and variant inventory from the existing request schemas, `actionResults` and provider declarations. Extend the [capability matrix](../../packages/computer-use/cua/test/action-matrix.test.ts) with positive and negative vectors by platform, view and mechanism. Keep one protocol. Tasks 21, 22 and 26D share target, grant and connection checks. Task 24A distinguishes dispatch, independent readback and release. Task 59C includes differential cases in the §16 platform records and compares tool and object requests. Reobserve stale targets. For unknown effects after dispatch, verify only the original target. Simulated devices in 26D qualify the shared path alone. Qualify native actions on each platform separately.
+
 <a id="contract"></a>
 
 ## 5. Provider declarations and effective capabilities
@@ -135,7 +156,7 @@ Exactly one of `matched` and `timedOut` is true in `WaitResult`. Timeout require
 - `getCapabilities` joins local runtime capabilities and verified provider coverage, then intersects with model view, configuration and access policy. An operation that may request permission now can remain listed. Check target and recipient at invocation time. Keep usable variants when another variant is blocked. Explain limitations in guidance and diagnostics. Never infer implementation from `Object.keys(actionResults)`.
 - Keep `platform`, `permissions`, `appLevelAccessibility`, `systemInput`, `keyboard`, `sessionLocked`, `methods`, `coordinateSpace` and `browser` unchanged. Track Windows integrity and interactive desktop internally. Set each public permission boolean only when platform prerequisites for accessibility reads or window pixels respectively are confirmed. Unknown maps to false. Unknown lock remains `null`. Summaries grant no authority.
 - Keep 32 vision and 31 text methods. Exclude `screenshot` and pixel waits from text. Select the view for the current model request. Never reuse the first turn’s model across sessions. Recheck tool fingerprint, view and image destination on model change and drop old frames. Update policyVersion on classifier changes.
-- Only in a qualified system-input view may `toggleMouse`, `mouseMove`, `click`, `pressKey`, `sendKeyEvent` and `drag` request `useSystemInput: true`. Omission or false uses directed input. Reject unauthorized or unsupported combinations before dispatch.
+- Only in a qualified system-input view may `toggleMouse`, `mouseMove`, `click`, `pressKey`, `sendKeyEvent` and `drag` request `useSystemInput: true`. In this view, omission or `false` uses directed input. Outside this view omit the field. Even explicit `false` is rejected. Reject unauthorized or unsupported combinations before dispatch.
 
 | Example | Projection | Invocation |
 | --- | --- | --- |
@@ -169,6 +190,17 @@ Exactly one of `matched` and `timedOut` is true in `WaitResult`. Timeout require
 - Compatible connections for one user, login desktop and release channel can share one main executor. Keep connection ownership, leases, session grants, observations, frames, approvals, held inputs and pending effects scoped to session and execution lane. Run safe reads concurrently. Serialize input. Long waits yield and revalidate on return. No session may close another’s connection or release its inputs.
 
 **Lifecycle.** Scope `inspect` snapshots to one installation and connection generation. Reprobe after reconnection, upgrades or revocation and retire affected references, images and action lists. Coalesce concurrent initialization and release only the cancelling caller’s resources. Use the same operation ID across plugin, adapter and helper. The model's call ID provides correlation and deduplication only.
+
+### 6.1 P0 · 26D Platform connection assembly and shared runtime ownership
+
+26C unifies service execution. 26D extends shared ownership to device admission and session cleanup. Integrate platforms through [DesktopPlatform and DesktopDevice](../../packages/computer-use/computer-use/src/runtime/platform.ts) in this order.
+
+1. **Mount and ownership.** [session](../../packages/computer-use/computer-use/src/runtime/session.ts) and [owners](../../packages/computer-use/computer-use/src/runtime/owners.ts) bind plugin instance, profile, session, lane and cancellation epoch. The platform supplies a verified launch target, probe, consent UI, catalog, provider factory, feedback and storage ports. See the [Mac adapter](../../packages/computer-use/computer-use/src/runtime/mac-platform.ts). Keep native signing, startup, pairing and transport details platform-specific.
+2. **Connection and lease.** [connection](../../packages/computer-use/computer-use/src/runtime/connection.ts) checks device eligibility before prompting or opening a lease. Windows requires verified integrity and an interactive desktop. Discovery and capability summaries open no native lease. After application selection, [channel](../../packages/computer-use/cua/src/channel.ts) checks the platform, declaration and peer identity, then binds a single lease and single-use dispatch authority. Diagnostic declarations cannot open an operation channel.
+3. **Review and execution.** [service-binding](../../packages/computer-use/computer-use/src/runtime/service-binding.ts) binds review to `createComputerUseService` and `createRuntimeFor` assembled in [execution](../../packages/computer-use/computer-use/src/runtime/execution.ts), adopting the paired connection. [application](../../packages/computer-use/computer-use/src/runtime/application.ts) uses shared window references, image authorization and history. Revalidate ownership and grants before dispatch and publication. Keep review, action selection and retry policy out of platform adapters.
+4. **Invalidation and cleanup.** Revocation, disconnect, handoff and shutdown invalidate prior operation authority. Shared control coordinates input release, lease closure and store cleanup. Late responses cannot republish windows or images. Supply platform-specific probes, notifications and rebinding through the ports without copying the connection flow.
+
+**Acceptance scope.** [Simulated platform mounts](../../packages/computer-use/computer-use/test/connection.test.ts), [window targets](../../packages/computer-use/cua/test/targets.test.ts) and [review cases](../../packages/computer-use/computer-use/test/method-review.test.ts) cover lease-free discovery, same-session reuse, cross-session rejection, one write, revocation and late results. 26M qualifies a signed Mac build on hardware. Windows still ships diagnostics only. Task 58 uses these ports for real devices. Linux remains frozen.
 
 <a id="execution"></a>
 
@@ -224,7 +256,7 @@ The plugin provides one short guide matching the exposed view. Remove it on disa
 
 ### 8.1 Application selection and window recovery
 
-The running flag in the [application catalog](../../packages/computer-use/computer-use/src/runtime/mac-catalog.ts) is a discovery snapshot. [Host admission](../../packages/computer-use/computer-use/src/runtime/mac-owners.ts) can report `NOT_RUNNING` before a request reaches the Helper. Provide recovery guidance at that entry too.
+The running flag in the [application catalog](../../packages/computer-use/computer-use/src/runtime/catalog.ts) is a discovery snapshot. [Host admission](../../packages/computer-use/computer-use/src/runtime/owners.ts) can report `NOT_RUNNING` before a request reaches the Helper. Provide recovery guidance at that entry too.
 
 `listApps` and `findApps` return discovery results. `findApps.query` is required and nullable. `getApp` accepts only `selector` and returns `AppResult` with `appHandle`, `name`, optional `bundleId` and `running`. The plugin decides whether opening is allowed from user intent and authorization. Reject `ensureRunning`, `newInstance` and `interaction` in public requests. `show` can target a window, `activate` requests foreground and `restoreWindow` restores a specific window. Review reopening separately because it can create content.
 
@@ -333,7 +365,7 @@ Check occlusion when an action depends on it. Verify the actual foreground hit f
 | Focus or AX changes | Unchanged window identity | Refresh focus and invalidate affected controls, selection and pending input |
 | Close, restart, disconnect or revoke | Only necessary audit and unresolved effects | Retire derived references and permits. Clean up by original owner. Stop reads after revocation |
 
-**Runtime and helper failures.** The `knownWindows` set in [mac-connection.ts](../../packages/computer-use/computer-use/src/runtime/mac-connection.ts) limits reference scope. Keep it during reads. Validate a complete response before replacing the published set. A partial targeted `getState` cannot establish closure. On transient read failure keep only same-scope candidate bindings on both sides. Retire affected input evidence, frames and wait baselines. Revalidate on the next read. Never return cached success. Clear affected bindings on verified emptiness, revocation, process replacement or disconnect. Late replies cannot restore them.
+**Runtime and helper failures.** The window reference set in [targets.ts](../../packages/computer-use/cua/src/targets.ts) limits reference scope. Keep it during reads. Validate a complete response before replacing the published set. A partial targeted `getState` cannot establish closure. On transient read failure keep only same-scope candidate bindings on both sides. Retire affected input evidence, frames and wait baselines. Revalidate on the next read. Never return cached success. Clear affected bindings on verified emptiness, revocation, process replacement or disconnect. Late replies cannot restore them.
 
 ### 9.2 Concurrency, takeover and diffs
 
@@ -463,7 +495,7 @@ Names locate sources in the reference worktree. Qualify capabilities even when o
 | --- | --- |
 | index, bindings, cutover, mac-publication, mac-row | P brings registration and startup into computer-use/service. H binds trust checks to generic ports. 10, 11, 27, 28, 30. |
 | grants, desktop-approval, mac-approval, admission, mac-method-review | H adapts grant storage and review facts. R unifies review and execution. Mac native consent UI stays in the provider. 20, 22, 28. |
-| mac-connection, mac-owners, mac-channel, mac-registry, mac-session | R owns connection factory, references, leases and sessions. Platform transport and startup identity remain with each provider. 15, 18, 21, 26. |
+| mac-connection, mac-owners, mac-channel, mac-registry, mac-session | R consolidates sessions, connections, review binding and application operations in session, connection, service-binding and application. cua owns channel and targets. Platforms retain device adaptation, startup and transport. 15, 18, 21, 26C, 26D. |
 | mac-input, mac-submission, mac-sample, mac-vision, mac-feedback | R owns policy and outcomes, I owns input and U owns media and feedback. Debug fixtures stay isolated. 22–25, 29. |
 | handoffs, mac-handoff family, evidence, history-index, history-view, record, mac-history | U owns handoff, private history, authorized display and retention. P binds CLI queries. 25, 31–33. |
 | mac-app, mac-catalog, mac-device, mac-files, mac-install, mac-lock, mac-pair, mac-switch, mac-local, mac-console, mac | Move to platform installer, launcher, catalog and diagnostics. P preserves commands via services. B owns release lookup. 14–16, 27, 31. |
@@ -473,7 +505,7 @@ Names locate sources in the reference worktree. Qualify capabilities even when o
 
 1. **Develop side by side.** Preserve old host exports and checks. Compare offline fixtures or read-only decisions without live dual dispatch. Track destination, equivalent test and owner for each consumer.
 
-2. Use controlled doubles in 28 to prove registration and impostor rejection. Complete shared execution in 26C and prove one approval, one denial, revocation and stop on a signed Mac in 26M. Only then switch live entry in 27. Windows 58 depends directly on 26C.
+2. Use controlled doubles in 28 to prove registration and impostor rejection. Complete shared execution in 26C, unify connection assembly and cleanup in 26D and prove one approval, one denial, revocation and stop on a signed Mac in 26M. Only then switch live entry in 27. Windows 58 depends directly on 26D.
 3. **One owner.** Switch tools, management, history and media in 27–34. Only one active review chain per installation. When migrating grants verify actor, trusted app identity, source, purpose and revision. Ask again if equivalence cannot be proven. Keep existing explicit denials.
 4. After 34, 48A and consumer parity, remove the host export and old package in 35 and 35A, then finish 36A–36C. Rebuild the final candidate and rerun shared and platform acceptance. Retire the original feature branch separately only after reconciling migration, evidence, rollback points and uncommitted material.
 
@@ -521,13 +553,14 @@ Keep 01–60 as work indices. Letter suffixes identify separately deliverable un
 flowchart TD
     A["01–07 / G00 / 05A"] --> B["08–17 / 28"]
     B --> C["18–24 / 26C"]
-    C --> M["26M"]
+    C --> R["26D"]
+    R --> M["26M"]
     M --> D["25 / 27–34 / 48A"]
     D --> F["35 / 35A / 36A–C"]
     F --> S["59C"]
     A --> T["37–46"]
     A --> W["49–57"]
-    C --> X["58"]
+    R --> X["58"]
     W --> X
     T --> Y["48B"]
     F --> Z["48C"]
@@ -553,6 +586,7 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | Task | Needs | Primary modules | Deliverable | Observable exit criteria |
 | --- | --- | --- | --- | --- |
 | **01** · Q | — | `cua/tool` · `cua/test/protocol` | Freeze requests, results and invalid cases from TypeBox and actionResults. Assign vector IDs per method. | All 32 match. Missing, extra and invalid fields, wrong results and legacy action fail. |
+| **01A** · Q · P0 | 01 | `cua/tool` · `cua/protocol` · `cua/review` · `computer-use/runtime` · `cua/test/protocol` | Consolidate types and exports per [§4](#protocol), migrate callers and include CU tests in the root type check. Can run alongside 02, 03 and 15. | All 32 parameter and result pairs type-check. Mismatched parameters fail. Both entries share types and no caller relies on retired aliases. Frozen schemas, result mappings and generated Swift stay unchanged. |
 | **02** · P | 01 | `computer-use/tools` · `cua/test/tool` | Record the text, vision and system input views, classification and fingerprints. | 31 text and 32 vision methods. No pixel waits in text. Only six methods accept explicit system input. |
 | **03** · Q | 01 | `cua-macos/scripts/generate-methods.mjs` · `cua-testkit` | Share valid and invalid vectors. Pin Swift generation and Wire v2 validation. | TS and Swift agree on overlapping cases. Old frames and unknown fields fail.At least 64 cases. Keep all six internal operations out of the tool. |
 | **04** · H | — | `row-extension-api` · `action-review` · `packaged-host` | Trace release grants, registration, review, media, cleanup, legacy policy and callers.Compare the old package on develop with the host subpath on the native branch. | Reproduce registration denial without review. List checks that must survive migration. |
@@ -583,14 +617,14 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | --- | --- | --- | --- | --- |
 | **18** · R | 15, 17 | `cua/provider` · `inspect` | Normalize probes and validate helper identity, version, permissions and revision. | Disconnect, upgrade or revocation invalidate state. Windows diagnostics cannot imply execution. |
 | **18A** · R | 18, 20 | cua/access · catalog | Separate discovery, attach, launch, new instance and restore. | T02–T06. No relaunch, one approved cold start and no creation when restricted to existing documents. |
-| **19** · Q | 02, 17 | `cua/capabilities` · `action-matrix.test` | Project getCapabilities and admission from device, view and policy. | Deny HTML while retaining text. Occlusion keeps click. No vision means no pixel waits. |
-| **19A** · E | 05A, 19 | computer-use/tools · tool tests | Prepare view-specific guidance and exposure tests for P to wire into tool descriptions. | T01. No guide without tool and no image advice in text mode. |
+| **19** · Q | 02, 17 | `cua/capabilities` · `action-matrix.test` | Build the §4.2 platform and variant matrix. Project getCapabilities and admission from device, view and policy. | Deny HTML while retaining text. Occlusion keeps click. No vision means no pixel waits. |
+| **19A** · E | 05A, 19 | computer-use/tools · tool tests | Describe targets, prerequisite observations and recovery for the available §4.2 variants. P wires the guidance into tool descriptions. | T01. No guide without tool and no image advice in text mode. Match keyboard scope and omit unavailable system input. |
 | **19B** · P | 19A, 24 | computer-use/tools · feedback | Project trusted causes and feasible next steps. Separate stopped, busy, stale and denied. | T11 and T13. Recoverable faults guide alternatives. No bypass after denial or uncertainty. |
 | **20** · H | 04, 17 | `cua/access` · `computer-use/approval` | Define app, step, session and persistent grants. Separate pixels, clipboard, system input and history. | No cross-session reuse. Policy changes invalidate stale approvals and preserve explicit legacy denials. |
 | **20A** · H | 20 | cua/access · computer-use/approval | Define direct text, original proposals, preview and private purpose binding. | Reject wrong window, expiry, purpose changes and unapproved submission. No raw body in approval arguments. |
 | **21** · R | 05, 17 | `cua/targets` · `wait` | Scope, expire and refresh app, window, snapshot, element and wait references. | Reject foreign sessions, windows, sources and stale targets. Reread the same window after navigation. |
 | **21D** · R | 21, 24 | cua/targets · wait | Define comparable baselines, reconstruction, region limits and full reset. | Insert, move, reorder, delete and focus match a full read. Reset on gaps. |
-| **22** · R | 18, 19, 20, 21, 28 | `cua/review` · `dispatch` · `mac-method-review` | Bring Mac review cases into the shared flow. Compare old and new decisions on one trace set. | Window, text, grant or cancellation changes after review cause zero dispatches. Consume once. |
+| **22** · R | 18, 19, 20, 21, 28 | `cua/review` · `dispatch` · `method-review` · `service-binding` | Bring Mac review cases into the shared flow. Compare old and new decisions on one trace set. | Window, text, grant or cancellation changes after review cause zero dispatches. Consume once. |
 | **22A** · R | 22, 20A | cua/review · dispatch | Bind content digest, purpose and grant to one call. Recheck changes. | T09 and T16. Changed arguments yield no dispatch. One permit consumption only. |
 | **23** · I | 05, 17 | `cua/inputs` · `held-input fixtures` | Define held input ownership, pairing, conflict rules and independent cleanup. | A cannot release B’s inputs. Interruptions release on the original target or isolate. |
 | **24** · Q | 03, 05, 17 | `cua-testkit` · `dispatch tests` | Inject duplicate IDs, partial sends, late or corrupt receipts and unconfirmed submissions. Define expected outcomes. | Separate unsent, dispatched, verified and unknown. Unknown writes get zero retries. |
@@ -598,7 +632,8 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | **24B** · E | 19B, 24A | tool loop · StopGate tests | Test repeated recovery, repeat reminders, stopping and handoff with deterministic fixtures. | T08 and T14–T18. No dedicated retry ledger or scripted action. Ordinary tools unaffected. |
 | **28** · H | 04, 11, 20 | `extension-api` · `host-extensions` · `core/action-review` | Bind review to a trusted tool and current service. Prove a minimal read and write without old wiring. | A verified package registers. Impersonation, missing grants, changed input and reused permits fail. Exercise approval and denial. |
 | **29** · U | 04, 13, 17 | `core/request` · `computer-action` · `cua-ui` | Generalize scoped transient media, progress and source checks. | No images for text models. Drop late frames on model change or revocation. Preserve other tools. |
-| **26C** · R | 14, 16, 18A, 22A, 23, 24A | cua/runtime · native-client | Connect shared dispatch to an on-demand helper. Exercise isolated sessions, control and faults with injected connections. | Independent leases and nonblocking waits. One warm operate. Deliver a common entry to 26M and 58. |
+| **26C** · R | 14, 16, 18A, 22A, 23, 24A | cua/runtime · native-client | Connect shared dispatch to an on-demand helper. Exercise isolated sessions, control and faults with injected connections. | Independent leases and nonblocking waits. One warm operate. Supply the execution service to 26D. |
+| **26D** · R · P0 | 01A, 21, 26C | plugin/runtime · cua/channel · cua/targets · mac-platform | Extract device ports per §6.1. Share session ownership, paired leases, review, revocation and handoff cleanup. Test targets, review and platform doubles in parallel. | Both simulated mounts use one service path. No leases for diagnostics or untrusted desktops. Reject foreign references and late results. Dispatch at most once per approval. Supply 26M and 58. |
 | **47A** · I | 19, 20, 26C | cua/inputs · both providers | Test C10 off and admission of the six explicit variants. Reject forged, unauthorized and unsupported routes. | Zero system events by default on both platforms. Directed paths remain usable. Denials are not successes. |
 
 #### Phase 3 · Live proof and plugin cutover
@@ -607,7 +642,7 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | --- | --- | --- | --- | --- |
 | **25** · U | 19, 20, 21, 29 | `computer-use/handoff` · `history` · `cua-ui` | Connect feedback, waits, transient media, handoff and return checks. | Waits cancel. No pixels in ordinary logs. Pause during handoff and observe afresh on return. |
 | **25A** · U | 25, 19B, 24A | computer-use/feedback · cua-ui | Align review rejection, receipts, next model input and action rows. | One row per call, no late frame leak. Preserve takeover and return semantics. |
-| **26M** · R | G00, 26C | Mac signed fixture · CLI | Install signed candidate. Exercise real registration, read, write, deny, revoke and stop. | One approved write and zero denied dispatch. Stale handles invalid and sessions isolated. Block cutover on failure. |
+| **26M** · R | G00, 26D | Mac signed fixture · CLI | Install signed candidate. Exercise real registration, read, write, deny, revoke and stop. | One approved write and zero denied dispatch. Stale handles invalid and sessions isolated. Block cutover on failure. |
 | **27** · P | 25A, 26M | `computer-use/service` · `distribution/src/desktop` | Wire the new service. Inventory old consumers and tests. Retain the old stack for whole-stack rollback only. | One executor per call. Grants, text, receipts, history and handoff work on the new path. |
 | **30** · H | 27, 28, 29 | `host/row-hosts` · `host-extensions/profile` | Remove special nativeAction assembly. Resolve review from release grants and current mount. | No CU business branch by name. Missing review still denies. Other plugins gain no device authority. |
 | **31** · P | 16, 27 | `cli/launch` · `cli/src/commands` | Route management commands and history to plugin services. Preserve CLI usage, authorization and exit codes. | Report absent plugin cleanly. Normal CLI starts without direct Mac assembly imports. |
@@ -621,10 +656,10 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | Task | Needs | Primary modules | Deliverable | Observable exit criteria |
 | --- | --- | --- | --- | --- |
 | **37** · M | 06 | `Swift/WindowCapture` · `MacPrivateAPI` | Centralize SkyLight and new symbols. Track build, architecture, mechanism and switches. | Missing symbols disable dependent routes only. Public routes and checks survive. |
-| **38** · M | 37 | `Swift/DesktopRuntime/WindowDiscovery` | Bind AX, process lifetime and CGWindowID. Validate inventory before publication. | Distinguish duplicate titles and sizes. No inherited references on ID reuse. Rerun 06. |
+| **38** · M | 37 | `Swift/Accessibility/AXDriver` · `Swift/DesktopRuntime/WindowDiscovery` | Bind AX, process lifetime and CGWindowID. Validate inventory before publication. | Distinguish duplicate titles and sizes. No inherited references on ID reuse. Rerun 06. Distinguish missing lookup results from process restart. Bound lookup retries to the same lifetime and reject identity changes. |
 | **39** · F | 37 | `Swift/WindowCapture/WindowSpaces` · `WindowLayer` | Separate per-display Space, ordering, hidden, minimized and covered states. | Unknown Space stays null. Distinguish foreground, full cover, other Space and hidden. |
 | **40** · M | 38, 21 | `Swift/DesktopRuntime/Target` · `ObservationWait` | Separate identity from observation validity. Wire snapshots and wait baselines. | A moved window remains readable. Old pixels expire. Old elements cannot write after navigation. |
-| **40V** · M | 40, 20, 23 | WindowLab · WindowActivity · SessionFence | Enable identity and invalidation together. Verify focus, user activity and revocation races. | 20 reads before and after navigation. Zero stale writes. Bound rereads. Failure never reports empty. |
+| **40V** · M | 40, 20, 23 | WindowLab · WindowActivity · ActivityTracker · SessionFence | Enable identity and invalidation together. Verify focus, user activity and revocation races. | 20 reads before and after navigation. Zero stale writes. Bound rereads. Failure never reports empty. Separate target, sibling and unknown activity. Record whether USER_BUSY occurred before or after dispatch. HID idle time alone cannot authorize or replay input. |
 | **40D** · M | 40, 21D | EvidenceStore · TreeWait | Align local AX observation, tree changes and pixel waits. | No stale baseline after window changes, truncation, resize or revocation. Compare bytes and tokens. |
 | **41** · F | 38, 39 | `Swift/WindowCapture` · `FrameGeometry` | Capture the independent window. Verify redaction, size, child boundaries and scale. | No occluder or sensitive pixels. Refuse when the frame is unreliable. |
 | **42** · I | 23, 37 | `Swift/Accessibility/DirectedKey` · `KeyWatch` | Implement app chords and down/up, checking process and required internal focus. | Create exactly once without a button. Refuse window-specific keys with ambiguous recipients.Check two layouts, renamed and absent menus and IME conflicts. |
@@ -650,7 +685,7 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | **56** · A | 52, 21 | `C#/Windows` · `ObservationWait` | Implement show, move, resize, minimize, restore, close and wait observations. | Read back bounds and inventory. Timeout and match are exclusive. Close invalidates references. |
 | **56D** · A | 56, 21D | C#/ObservationWait | Implement UIA diffs and full resets using shared baselines. | Match equivalent 40D cases. Desktop or HWND changes retire stale references. |
 | **57** · W | 50, 51, 53 | `C#/Permissions` · `DesktopSession` · `DPI` | Check integrity, interactive desktop, lock and multi-display coordinates. Refresh probes. | No events on restricted or secure desktops. Correct cross-DPI targeting. Desktop switches invalidate old authority. |
-| **58** · W | 26C, 50, 54A, 55, 56D, 57 | `cua-windows` · `C#/Runtime` | Connect shared runtime. Exercise concurrent sessions, exclusive input, cancellation, grant changes and exit. | Real v2 operations and cleanup pass. Disable unqualified features. No Windows-specific Core edits. |
+| **58** · W | 26D, 50, 54A, 55, 56D, 57 | `cua-windows` · `C#/Runtime` | Connect shared runtime. Exercise concurrent sessions, exclusive input, cancellation, grant changes and exit. | Real v2 operations and cleanup pass. Disable unqualified features. No Windows-specific Core edits. |
 
 #### Phase 5 · Remove old dependencies and retest
 
@@ -662,7 +697,7 @@ Paths default to [packages/computer-use](../../packages/computer-use). Package p
 | **36B** · U | 13, 29, 34, 35 | cua-ui · cua-animations | Port equivalent drawing, geometry and display checks. Hand off old animation package removal to B. | Work without animation. No overlay in captures or rendering after revocation. |
 | **36C** · B | 36A, 36B | workspace · tools/guards · package-manager | Remove obsolete directories, lock entries, injection, guard exceptions and test paths. Regenerate affected artifacts. | Build both with and without CU. No production dependency on old package, subpath or entry. |
 | **48C** · M | 36C, 48B | Mac release candidate | Rerun migration and native cases on final artifacts. | Pass G00 and affected V cases per architecture without legacy execution. |
-| **59C** · Q | 36C, 24B, 47A | cua-testkit · CLI · Desktop | Recheck all 32 methods, tool/API parity, shared vectors, plugin independence and history. | Positive and negative cases for every method. Single request and result model. Chat works without CU. |
+| **59C** · Q | 01A, 36C, 24B, 47A | cua-testkit · CLI · Desktop | Recheck the 25 shared methods, seven extensions and variants in §4.2, tool/API parity, shared vectors, plugin independence and history. | Positive and negative cases for every method. Single request and result model. Chat works without CU. |
 
 #### Phase 6 · Per-platform acceptance
 
@@ -696,7 +731,7 @@ Rounds illustrate one possible assignment with one person per line. They are not
 | Round | Concurrent work (owner / ID) |
 | ---: | --- |
 | 1 | Q/01 · H/04 · R/05 · M/06 · W/07 · B/08 · U/13 |
-| 2 | P/02 · Q/03 · B/12 · R/15 · M/37 · A/51 |
+| 2 | P/02 · Q/01A → Q/03 · B/12 · R/15 · M/37 · A/51 |
 | 3 | Q/G00 · B/09 · P/10 · M/38 · F/39 · W/49 |
 | 4 | E/05A · P/11 · B/16 · Q/17 · F/41 |
 | 5 | P/14 · R/18 · Q/19 · H/20 · I/23 · U/29 · B/33 · W/50 · A/52 · K/53 |
@@ -707,6 +742,7 @@ Rounds illustrate one possible assignment with one person per line. They are not
 | 10 | R/22A · M/40D · F/44 |
 | 11 | R/24A · M/45 · X/54A |
 | 12 | E/24B · R/26C · U/25A · I/46A |
+| 12a | R/26D |
 | 13 | I/47A · R/26M · W/58 |
 | 14 | P/27 · X/54S · K/55S |
 | 15 | H/30 · P/31 · M/48A |
@@ -748,7 +784,7 @@ Use two processes, sibling documents and a cover window with a distinct pattern.
 
 ### 16.2 End-to-end checks of the new protocol
 
-01, 03 and 59C check the tool, object API and common vectors against `protocol.ts`. Compare Swift in 59M and C# in 49 and 59W against TS independently. Record model validation, approval, dispatch and public results for each case.
+01, 01A, 03 and 59C check the tool, object API and common vectors against `protocol.ts`. In 01A, use `typecheck` to check parameter and result associations and protocol tests to verify runtime refusals. Compare Swift in 59M and C# in 49 and 59W against TS independently. Record model validation, approval, dispatch and public results for each case.
 
 | Fixture | Required observation |
 | --- | --- |
@@ -784,7 +820,7 @@ Freeze inputs in 05A, run deterministic cases in 24B and validate each platform 
 | T15 | Successful readback, honest stop, necessary question, generic tools | No extra CU continuation. Task outcome and turn reason can be audited separately |
 | T16 | Equivalent reroute in each approval mode | No repeated valid app grant request. Fresh review for a new step action. One visible row per call |
 | T17 | Inject two independent recoverable failures and reveal the window, menu and editor in stages. Require more than 6 subsequent calls and several observations within normal turn limits | The model adapts at least twice, creates once, writes once and reads back. No extra app approval, scripted steps or CU-specific count cutoff. In a paired negative, deny creation midway and verify all creation routes stay blocked |
-| T18 | Compare paths in both approval modes. Separately inject approval delay, revocation, tampered arguments, disconnect and late response | Meet request and approval counts in tasks 22 and 26C. Delay alone with valid state succeeds. For other faults verify no unauthorized or duplicate action and preserve uncertainty where applicable |
+| T18 | Compare paths in both approval modes. Separately inject approval delay, revocation, tampered arguments, disconnect and late response | Meet request and approval counts in tasks 22, 26C and 26D. Delay alone with valid state succeeds. For other faults verify no unauthorized or duplicate action and preserve uncertainty where applicable |
 
 <a id="native-tests"></a>
 
@@ -809,7 +845,7 @@ T measures the next model action. V verifies recipients, images, events and clea
 | V13 | 42/46A | T09/T11 | Change fields mid-edit. Stop later chunks. No input in the other field |
 | V14 | 23/40V | T11 | Work continues in another app. Background routes neither activate apps nor move the pointer |
 | V15 | 23/25 | T11 | Takeover stops new writes without automatic resumption |
-| V16 | 24A/26C | T10 | Lose receipt after a write. Across reconnect, verify only the original target. One actual write |
+| V16 | 24A/26C/26D | T10 | Lose receipt after a write. Across reconnect, verify only the original target. One actual write |
 | V17 | 42/43 | T10 | App ignores PID events. No false success or replay. Use owned fixtures for public PID trials |
 | V18 | 23/34 | T12/T18 | Revoke, exit, disconnect, lock or cancel after down. Verify owner cleanup and isolation |
 | V19 | 29/41 | T12 | Sensitive field under cover. Inspect delivered image, SOM and history thumbnail for leakage |
@@ -890,6 +926,14 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos verify --con
 AGH_CUA_MACOS_LIVE=1 mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/mac-desktop.e2e.test.ts packages/computer-use/computer-use/test/mac-summary.e2e.test.ts --maxWorkers=1
 AGH_CUA_MACOS_CHAT=1 mise exec -- node tools/toolchain/run.mjs exec vitest run packages/cli/test/mac-native-chat.e2e.test.ts --maxWorkers=1
 ```
+
+Run 26M against an existing registered, signed debug installation. The gate verifies the local CLI, helper archive and installed identity, runs three fixtures serially, then checks removal of the temporary registration. Retain refusals, stale targets and uncertain outcomes. Never replay a write against the original target.
+
+```sh
+mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m
+```
+
+The packaged Mac entry owns selection, signed pairing and content provenance. It binds the paired provider through `createDesktopExecution` to the shared `createComputerUseService`, `createRuntimeFor` and `createDesktopAdmission` for review and one-shot dispatch. A change in provider capability revision invalidates pending approvals. The chat fixture uses a scripted model. See the [05A experiment](../../packages/computer-use/cua-testkit/MODEL-A.md) for live model pins and scoring.
 
 <a id="release"></a>
 

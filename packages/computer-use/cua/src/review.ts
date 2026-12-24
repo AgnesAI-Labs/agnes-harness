@@ -22,7 +22,14 @@ import {
   type Risk,
   type SendFacts,
 } from './policy.js'
-import { type CuaMethod, type CuaOperation, operationKind, validateOperation } from './protocol.js'
+import {
+  type CuaCapabilities,
+  type CuaMethod,
+  type CuaOperation,
+  type CuaResult,
+  operationKind,
+  validateOperation,
+} from './protocol.js'
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -45,7 +52,7 @@ export function check(ok: unknown, code = 'STALE_REVIEW'): asserts ok {
 }
 
 export type Profile = { platform: Platform; backends: readonly Backend[] }
-export type CatalogOperation = Extract<CuaOperation, { method: 'getCapabilities' | 'listApps' | 'findApps' }>
+export type CatalogOperation = CuaOperation<'getCapabilities' | 'listApps' | 'findApps'>
 export function isCatalog(op: CuaOperation): op is CatalogOperation {
   return op.method === 'getCapabilities' || op.method === 'listApps' || op.method === 'findApps'
 }
@@ -58,12 +65,16 @@ export type TargetFacts = Readonly<{
   view: 'text' | 'vision'
   base: 'allow' | 'default_ask' | 'ask' | 'deny'
   identity?: string
+  alreadySelected?: boolean
+  /** The paired launcher itself requires a dedicated once-only approval. */
+  signedLaunch?: boolean
   strong: boolean
   mayPersist: boolean
   readModes: readonly string[]
   destinations: readonly string[]
   admitted: readonly string[]
-  capabilityRevision: number
+  /** A paired provider may own the revision. Its verified status is pinned on prepare and rechecked. */
+  capabilityRevision: number | 'provider'
   helperBuild: string
   targetDigest: string
   way: Way
@@ -110,6 +121,8 @@ export interface RuntimePorts {
   /** For a separately injected transport, bind inspection to that exact object.
    * A provider-owned connection always supplies its own peer and declarations. */
   readonly binding?: Required<Pick<Connection, 'peer' | 'device'>> & { readonly transport: Connection }
+  /** Verified installation metadata only. It cannot be used as execution evidence. */
+  discovery?(call: Call, signal: AbortSignal): CuaCapabilities
   /** Resolve session-owned handles, baselines, focus and the allowed interaction for this exact call. */
   resolveTarget(call: Call, op: CuaOperation, signal: AbortSignal): Promise<TargetFacts>
   readGrant(call: Call, identity: string, signal: AbortSignal): Promise<GrantState>
@@ -124,6 +137,14 @@ export interface RuntimePorts {
     operationId: string,
     signal: AbortSignal,
   ): Promise<SendFacts>
+  /** Scoped platform preparation, publication and readback around the one permitted send. */
+  around?(
+    call: Call,
+    op: CuaOperation,
+    operationId: string,
+    signal: AbortSignal,
+    send: (destination?: 'sample') => Promise<CuaResult<CuaMethod>>,
+  ): Promise<unknown>
   /** Optional consent-checked Host evidence. This may never issue another device operation. */
   record?(call: Call, operationId: string, phase: 'before' | 'after', signal: AbortSignal): Promise<void>
 }
@@ -147,7 +168,7 @@ export type Pending = {
   call: Call
   op: CuaOperation
   facts: TargetFacts
-  device: Awaited<ReturnType<typeof inspectCapabilities>>
+  device: Awaited<ReturnType<typeof inspectCapabilities>> | { status: undefined; summary: CuaCapabilities }
   grantRevision: number
   ready: Ready
   deadline: number
@@ -164,15 +185,21 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
         ['allow', 'default_ask', 'ask'].includes(facts.base) &&
         facts.targetDigest &&
         facts.helperBuild &&
-        Number.isSafeInteger(facts.capabilityRevision) &&
-        facts.capabilityRevision >= 0,
+        ((facts.capabilityRevision === 'provider' && conn.peer && conn.device) ||
+          (typeof facts.capabilityRevision === 'number' &&
+            Number.isSafeInteger(facts.capabilityRevision) &&
+            facts.capabilityRevision >= 0)),
       'BLOCKED',
     )
     check(facts.admitted.includes(op.method), 'UNSUPPORTED')
     validateOperation(op, facts.view, facts.allowSystemInput)
     check(permitsInteraction(op, facts), 'BLOCKED')
     if (readsPixels(op)) check(pixelAccess(facts), 'BLOCKED')
-    const device = await inspectCapabilities(conn, call, op, facts, signal)
+    const device =
+      isCatalog(op) && ports.discovery
+        ? { status: undefined, summary: ports.discovery(call, signal) }
+        : await inspectCapabilities(conn, call, op, facts, signal)
+    check(device.summary.methods.includes(op.method), 'UNSUPPORTED')
     if (facts.validUntilTick !== undefined) check(now() < facts.validUntilTick, 'STALE_TARGET')
     if (!facts.identity) {
       check(isCatalog(op) && facts.base !== 'ask', 'BLOCKED')
@@ -239,13 +266,14 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
         'UNVERIFIED',
       )
     }
-    const approval = approvalFor(call.permissionMode, subject.risk, op)
+    const approval = approvalFor(call.permissionMode, subject.risk, op, facts)
     check(facts.base !== 'ask' || approval !== 'covered', 'BLOCKED')
     return { kind, subject, approval } as const
   }
   async function review(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Access | Pending> {
-    const deadline = now() + 30000
+    const limit = now() + 30000
     const { facts, device, grantRevision, accessReview } = await inspect(call, op, signal)
+    const deadline = Math.min(limit, facts.validUntilTick ?? limit)
     if (accessReview) return accessReview
     const decision = await assess(call, op, facts, signal)
     const remaining = deadline - now()

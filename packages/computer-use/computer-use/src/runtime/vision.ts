@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { CuaScreenshot } from '@agnes/cua/protocol'
+import type { CuaResult } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
-import type { macApproval } from './mac-approval.js'
+import type { desktopApproval } from './desktop-approval.js'
 
 type Stage = Parameters<ReturnType<ActionReviewPort['invocation']>['invoke']>[3]
 function check(ok: unknown): asserts ok {
@@ -11,8 +11,8 @@ function check(ok: unknown): asserts ok {
 
 // A screenshot may authorize pixel coordinates only after the exact frame
 // reached the model. The grant and the window must still match at dispatch.
-export function macVision(
-  desktop: ReturnType<typeof macApproval>,
+export function createVision(
+  desktop: Pick<ReturnType<typeof desktopApproval>, 'confirm'> | undefined,
   current: () => boolean,
   readable: () => boolean,
   revision: () => number,
@@ -31,7 +31,7 @@ export function macVision(
   const pixels = (call: Call) => current() && readable() && !!desktop && imageOwner === call.toolUseId
 
   async function publish(
-    result: CuaScreenshot,
+    result: CuaResult<'screenshot'>,
     stage: Stage,
     grantRevision: number,
     started: number,

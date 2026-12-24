@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { CuaOperation } from '@agnes/cua/protocol'
 import type { ActionReviewCall } from '@agnes/extension-api/action-review'
 import { macApproval } from './mac-approval.js'
-import { openMacChannel } from './mac-channel.js'
+import { macTarget, openMacChannel } from './mac-channel.js'
 import { acquireMacDevice } from './mac-device.js'
 import type { MacPayload } from './mac-install.js'
-import type { MethodDevice } from './mac-method-review.js'
 import { sampleReview } from './mac-sample.js'
+import type { MethodDevice } from './method-review.js'
 
 // A debug CLI connection has no Desktop application catalog. The native picker
 // or sample bootstrap selects exactly one process before opening the lease.
@@ -33,8 +33,9 @@ export async function connectLocal(
       stop()
     }
   }
+  const valid = () => live && current() && (!route || route.current())
   const readable = () => {
-    if (!live || !current() || (route && !route.current())) return false
+    if (!valid()) return false
     const p = inspect()
     return p.accessibility === true && p.screen === true && p.locked === false
   }
@@ -73,14 +74,19 @@ export async function connectLocal(
     )
     if (!('running' in app) || !app.running) throw Error('PAIRING_REQUIRED')
     const methods: MethodDevice = {
+      owner: channel.owner,
+      target: macTarget(verified, channel.owner),
+      identity: app.appHandle,
+      connection: channel.connection,
       mode: 'step',
-      ...(route ? { sample: sampleReview(route, channel.operate) } : {}),
+      ...(route ? { sample: sampleReview(route) } : {}),
       epoch,
       revision: () => 1,
-      current: readable,
+      current: valid,
       label: app.name,
       selected: true,
       async authorize(op) {
+        if (!readable()) throw Error('PERMISSION_REQUIRED')
         if (op.method === 'listApps' || op.method === 'findApps') return
         if (op.method === 'getApp' && op.params.selector === selector) return
         if (!('appHandle' in op.params) || op.params.appHandle !== app.appHandle) throw Error('STALE_TARGET')
@@ -88,8 +94,9 @@ export async function connectLocal(
         if (!['listWindows', 'getState', 'invoke', 'selectText', 'typeText', 'setValue'].includes(op.method))
           throw Error('BLOCKED')
       },
-      async invoke(op, call, operationId, abort) {
+      async invoke(op, _call, _operationId, _abort, send) {
         if (op.method === 'listApps' || op.method === 'findApps') {
+          if (!readable()) throw Error('PERMISSION_REQUIRED')
           const query = op.method === 'findApps' ? op.params.query?.trim().toLowerCase() : undefined
           if (
             query &&
@@ -100,7 +107,8 @@ export async function connectLocal(
             return []
           return [{ id: selector, identity: app.bundleId ?? null, isRunning: true, displayName: app.name }]
         }
-        return channel.operate(op, call.toolUseId, operationId, abort)
+        if (!send) throw Error('STALE_REVIEW')
+        return send()
       },
     }
     return {

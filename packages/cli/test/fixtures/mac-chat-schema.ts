@@ -24,7 +24,7 @@ export const poem = '月光照在窗前\n风过一池星影\n山间起微雾 �
 
 // The tool returns its method's value directly. In particular, app and window
 // lists are arrays. Only this fixture's own calls determine the next step.
-export function macChatSample() {
+export function macChatSample(calibration?: { method: 'setValue'; value: string }) {
   const methods: string[] = []
   let appHandle: string
   let windowId: string
@@ -45,16 +45,28 @@ export function macChatSample() {
           !Object.hasOwn(data[0], 'identity')
         )
           throw Error('Missing selected sample')
+        if (calibration && (data[0].id !== 'selected' || data[0].identity !== 'ai.agnes.computer-use.debug'))
+          throw Error('Unexpected sample identity')
         return { method: 'getApp', params: { selector: data[0].id } }
       }
       case 'getApp': {
         if (!data.running || !data.appHandle) throw Error('Sample is not running')
+        if (calibration && data.bundleId !== 'ai.agnes.computer-use.debug') throw Error('Wrong bundle')
         appHandle = data.appHandle
         return { method: 'listWindows', params: { appHandle } }
       }
       case 'listWindows': {
         const matches = data.filter((row: { title: string }) => row.title === 'Sample A')
         if (matches.length !== 1 || !matches[0].windowId) throw Error('Ambiguous sample window')
+        if (
+          calibration &&
+          (data.length !== 2 ||
+            !data.some(
+              (row: { title: string; windowId: string }) =>
+                row.title === 'Sample B' && row.windowId && row.windowId !== matches[0].windowId,
+            ))
+        )
+          throw Error('Unexpected sample windows')
         windowId = matches[0].windowId
         return { method: 'getState', params: { appHandle, windowId } }
       }
@@ -74,13 +86,13 @@ export function macChatSample() {
         if (!fields[0].editable) throw Error('Protected sample editor')
         firstSnapshot = data.snapshotId
         return {
-          method: 'setValue',
+          method: calibration?.method ?? 'setValue',
           params: {
             appHandle,
             windowId,
             snapshotId: firstSnapshot,
             elementId: fields[0].elementId,
-            value: poem,
+            value: calibration?.value ?? poem,
           },
         }
       }

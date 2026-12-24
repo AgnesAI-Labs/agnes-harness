@@ -1,5 +1,6 @@
 import { createCuaApi } from '@agnes/cua'
 import * as P from '@agnes/cua/protocol'
+import type * as Tool from '@agnes/cua/tool'
 import { Check } from '@sinclair/typebox/value'
 import { expect, expectTypeOf, it } from 'vitest'
 
@@ -48,7 +49,7 @@ const examples = {
   minimizeWindow: window,
   restoreWindow: window,
   closeWindow: window,
-} satisfies { [M in P.CuaOperation['method']]: P.CuaParameters<M> }
+} satisfies { [M in P.CuaMethod]: P.CuaParameters<M> }
 
 it('separates portable, system-input and native-only methods', () => {
   const system = new Set(['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag'])
@@ -251,12 +252,18 @@ it('executes every method with its own parameters and exact native result', asyn
     },
     listApps: [],
     findApps: [],
-    getApp: { ...app, name: 'Editor', running: true },
+    getApp: P.parseResult(P.AppResult, { ...app, name: 'Editor', running: true }),
     launchApp: action,
     activate: action,
     show: { ...action, windowId: 'w', foregroundChanged: false },
     listWindows: [],
-    getState: { ...window, snapshotId: 's', tree: '', truncated: false, windows: [] },
+    getState: P.parseResult(P.StateResult, {
+      ...window,
+      snapshotId: 's',
+      tree: '',
+      truncated: false,
+      windows: [],
+    }),
     listActions: ['expand'],
     getActionSchema: {
       type: 'object',
@@ -293,11 +300,16 @@ it('executes every method with its own parameters and exact native result', asyn
     minimizeWindow: layout,
     restoreWindow: withBounds,
     closeWindow: layout,
-  } satisfies Record<P.CuaMethod, unknown>
+  } satisfies { [M in P.CuaMethod]: P.CuaResult<M> }
   const api = createCuaApi(async (op) => {
     expect(op).toEqual({ method: op.method, params: examples[op.method] })
     return result[op.method]
   })
+  expectTypeOf(api).toEqualTypeOf<Tool.CuaActionApi>()
+  expectTypeOf(api.listWindows).returns.resolves.toEqualTypeOf<P.CuaWindowInfo[]>()
+  expectTypeOf(api.getCapabilities).returns.resolves.toEqualTypeOf<P.CuaCapabilities>()
+  expectTypeOf<Tool.CuaOperation<'moveWindow'>['params']>().toEqualTypeOf<typeof examples.moveWindow>()
+  expectTypeOf<Tool.CuaParameters<'resizeWindow'>>().not.toMatchTypeOf<typeof examples.moveWindow>()
   for (const method of Object.keys(examples) as P.CuaMethod[]) {
     const invoke = api[method] as (params: unknown) => Promise<unknown>
     expect(await invoke(examples[method])).toBe(result[method])

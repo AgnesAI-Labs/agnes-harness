@@ -8,6 +8,7 @@ import { createToolDefinition } from '../src/plugin.js'
 import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
 import { macNativeAction } from '../src/runtime/mac-row.js'
 import { setup } from './fixtures/desktop.js'
+import { mockMacConnection } from './fixtures/mac-connection.js'
 import { epochFor, home, png } from './fixtures/mac-history.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
@@ -15,6 +16,9 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   macDevelopmentDial: vi.fn(),
 }))
 const fake = vi.hoisted(() => ({ screen: false, revision: 1, confirm: vi.fn(), history: vi.fn() }))
+function inspectMac() {
+  return { locked: false, screen: fake.screen, accessibility: true }
+}
 vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
   ...(await load<typeof import('../src/runtime/mac-catalog.js')>()),
   readCatalog: async () => [
@@ -31,7 +35,7 @@ vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
 vi.mock('../src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
-    inspect: () => ({ locked: false, screen: fake.screen, accessibility: true }),
+    inspect: inspectMac,
     release() {},
   }),
 }))
@@ -121,7 +125,6 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   )(origin, { integrity: 'trusted', current: () => true })
   if (!row) throw Error('missing row')
   const { review, lifecycle } = row
-  const { helper } = syntheticDesktop()
   const signal = AbortSignal.timeout(5000)
   fake.screen = true
   fake.revision = 1
@@ -141,9 +144,9 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       onCurrentSpace: null,
     },
   ]
-  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async () => ({
-    ...helper,
-    async operate(lease, method) {
+  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec) => {
+    const { helper, probe } = syntheticDesktop()
+    helper.operate = async (lease, method) => {
       expect(install.consumeMethod?.(lease, method)).toBe(true)
       expect(install.consumeMethod?.(lease, method)).toBe(false)
       const op = JSON.parse(method.request)
@@ -179,11 +182,12 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         }
       if (op.method === 'click') return { dispatched: true }
       throw Error('unexpected operation')
-    },
-    async dispose() {
+    }
+    helper.dispose = async () => {
       target?.onExit?.()
-    },
-  }))
+    }
+    return mockMacConnection(spec, helper, probe.peer.connection, inspectMac)
+  })
   const stage = Object.assign(
     vi.fn(async (frame) => {
       expect(frame.bytes).toEqual(png())

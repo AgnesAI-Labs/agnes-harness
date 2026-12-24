@@ -1,0 +1,210 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { type createWindowTargets, type NativeChannel, readsPixels } from '@agnes/cua'
+import { type CuaCapabilities, type CuaOperation, type CuaResult, operationKind } from '@agnes/cua/protocol'
+import type { Call } from '@agnes/cua-contract'
+import { historyRecorder, type SessionHistory } from './history.js'
+import type { MethodDevice } from './method-review.js'
+import type { DesktopDevice, SessionScope } from './platform.js'
+import type { createVision } from './vision.js'
+
+interface Application {
+  scope: SessionScope
+  device: DesktopDevice
+  owner: Call
+  channel: NativeChannel | undefined
+  history: SessionHistory
+  feedback: ReturnType<DesktopDevice['feedback']> | undefined
+  windows: ReturnType<typeof createWindowTargets>
+  vision: ReturnType<typeof createVision>
+  revision(): number
+  current(): boolean
+  readable(): boolean
+  discovery(imageInput?: boolean): CuaCapabilities
+  remember(id: string): void
+  onWrite(): void
+  park(
+    op: CuaOperation<'handoff'>,
+    toolUseId: string,
+    operationId: string,
+    abort: AbortSignal,
+  ): Promise<CuaResult<'handoff'>>
+}
+
+function check(value: unknown): asserts value {
+  if (!value) throw Error('NATIVE_UNAVAILABLE')
+}
+
+export function applicationMethods(context: Application): MethodDevice {
+  const {
+    scope,
+    device,
+    owner,
+    channel,
+    history,
+    feedback,
+    windows,
+    vision,
+    current,
+    readable,
+    revision,
+    discovery,
+  } = context
+  const { catalog, candidate } = scope.options
+  const { approval, target } = device
+  const clipboard = () => current() && approval?.clipboard?.() === true
+  const canLaunch = () => !!approval && candidate?.strong === true && current()
+  let stopped = candidate?.running === false
+  let selectedHandle: string | undefined
+
+  async function applications(query: string | null, signal: AbortSignal) {
+    check(catalog && readable())
+    const rows = await device.catalog(query, signal)
+    signal.throwIfAborted()
+    check(readable())
+    return catalog.apps(rows, query)
+  }
+
+  function checkCoordinates(op: CuaOperation) {
+    if (
+      'windowId' in op.params &&
+      ('x' in op.params || 'fromX' in op.params) &&
+      op.method !== 'moveWindow' &&
+      !('relative' in op.params && op.params.relative)
+    )
+      check(op.params.windowId && vision.delivered(op.params.windowId))
+  }
+
+  return {
+    owner,
+    target,
+    identity: candidate?.identity ?? owner.rootId,
+    ...(channel ? { connection: channel.connection } : { discovery }),
+    clipboard,
+    mode: owner.permissionMode,
+    selected: !!candidate,
+    signedLaunch: !!approval && !!candidate,
+    epoch: owner.cancelEpoch,
+    revision,
+    current,
+    label: candidate?.name ?? 'Computer Use',
+    async authorize(op, id, signal) {
+      if (op.method === 'getCapabilities') return
+      if (op.method === 'listApps' || op.method === 'findApps') {
+        check(catalog && readable())
+        return
+      }
+      check(approval && candidate && channel && readable())
+      if (op.method === 'getApp') check(op.params.selector === candidate.app)
+      else if ('appHandle' in op.params) check(selectedHandle && op.params.appHandle === selectedHandle)
+      if (op.method === 'launchApp') check(canLaunch())
+      if ('windowId' in op.params && op.params.windowId) {
+        windows.require(op.params.windowId, op.method)
+      } else if (op.method === 'show' || op.method === 'activate') {
+        // Resolve an app-only target with a signed read before accepting a write.
+        const before = revision()
+        const request = { method: 'listWindows', params: { appHandle: op.params.appHandle } } as const
+        const rows = await channel.operate(request, randomUUID(), randomUUID(), signal)
+        signal.throwIfAborted()
+        check(readable() && before === revision())
+        windows.resolve(op.method, rows)
+      }
+      if (op.method === 'paste') check(clipboard() && (op.params.format ?? 'text') === 'text')
+      if (readsPixels(op)) {
+        feedback?.end()
+        const allow = op.method === 'screenshot' ? vision.allowImage : vision.allowPixelWait
+        if (!id.imageInput || !(await allow(id.toolUseId, signal))) throw Error('ACCESS_CANCELLED')
+      }
+      checkCoordinates(op)
+    },
+    async invoke(op, id, operationId, signal, send, stage, turnSignal) {
+      if (op.method === 'listApps') return applications(null, signal)
+      if (op.method === 'findApps') return applications(op.params.query, signal)
+      check(approval && channel && candidate && readable())
+      if (op.method === 'handoff') return context.park(op, id.toolUseId, operationId, signal)
+      const grantRevision = revision()
+      const validate = () => {
+        signal.throwIfAborted()
+        check(current() && revision() === grantRevision && readable())
+      }
+      if (op.method === 'launchApp' || (op.method === 'getApp' && stopped)) {
+        check(canLaunch())
+        if (
+          !(await approval.launch(
+            createHash('sha256').update(operationId).digest('hex'),
+            signal,
+            op.method === 'launchApp',
+            op.method === 'launchApp' ? id : undefined,
+          ))
+        )
+          throw Error('ACCESS_CANCELLED')
+        check(current() && revision() === grantRevision)
+      }
+      const call = { ...owner, toolUseId: id.toolUseId }
+      if (readsPixels(op)) {
+        check((op.method !== 'screenshot' || stage) && vision.pixels(call))
+        history.reserve(owner)
+        if (op.method === 'wait') history.reserve(owner)
+      }
+      if (op.method === 'paste') check(clipboard())
+      const end = () => feedback?.end()
+      signal.addEventListener('abort', end, { once: true })
+      try {
+        if (turnSignal) await feedback?.begin(channel.lease, turnSignal)
+        else end()
+        validate()
+        checkCoordinates(op)
+        const write = operationKind(op.method) === 'write'
+        if (write || ['getState', 'listWindows', 'screenshot', 'wait'].includes(op.method)) vision.retire()
+        const windowId = 'windowId' in op.params ? op.params.windowId : undefined
+        const record = historyRecorder(history, channel, {
+          owner,
+          appIdentity: candidate.app,
+          appHandle: selectedHandle,
+          windowId,
+          toolUseId: id.toolUseId,
+          operationId,
+          grantRevision,
+          signal,
+          validate,
+        })
+        const recordWrite =
+          write && !['sendKeyEvent', 'toggleMouse', 'paste', 'mouseMove'].includes(op.method)
+        if (recordWrite) await record('before')
+        const started = performance.now()
+        check(send)
+        const commit = windows.begin(op)
+        if (write) context.onWrite()
+        const result = await send()
+        if (op.method === 'getApp' && 'running' in result) {
+          validate()
+          check(result.running && (!result.bundleId || result.bundleId === candidate.bundle))
+          check(!selectedHandle || selectedHandle === result.appHandle)
+          context.remember(result.appHandle)
+          selectedHandle = result.appHandle
+          stopped = false
+        }
+        if (
+          op.method === 'listWindows' ||
+          op.method === 'getState' ||
+          (op.method === 'show' && 'dispatched' in result && !result.dispatched)
+        )
+          validate()
+        commit(result)
+        if (op.method === 'screenshot' && 'pixelWidth' in result)
+          await vision.publish(result, stage, grantRevision, started, signal)
+        if (recordWrite) await record('after')
+        if (op.method === 'screenshot') await record('observation')
+        if (write || op.method === 'screenshot')
+          history.settle(call, operationId, op.method, 'dispatched' in result ? result.dispatched : undefined)
+        return result
+      } catch (error) {
+        end()
+        if (error instanceof Error && error.message === 'CLEANUP_FAILED') scope.stop()
+        throw error
+      } finally {
+        signal.removeEventListener('abort', end)
+        vision.clearImage()
+      }
+    },
+  }
+}

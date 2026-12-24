@@ -3,12 +3,16 @@ import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
 import { macNativeAction } from '../src/runtime/mac-row.js'
 import { setup } from './fixtures/desktop.js'
+import { mockMacConnection } from './fixtures/mac-connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
 const fake = vi.hoisted(() => ({ epoch: 0, screen: false, release: vi.fn() }))
+function inspectMac() {
+  return { locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }
+}
 vi.mock('../src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: {
@@ -16,7 +20,7 @@ vi.mock('../src/runtime/mac-device.js', () => ({
       manifestDigest: 'a'.repeat(64),
       desktopControl: { instance: '1.2.3.4', controlEpoch: fake.epoch },
     },
-    inspect: () => ({ locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }),
+    inspect: inspectMac,
     release: fake.release,
   }),
 }))
@@ -79,7 +83,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
   }
 })
 it('publishes only scoped discovery references before app selection', async () => {
-  const { applicationCatalog } = await import('../src/runtime/mac-catalog.js')
+  const { applicationCatalog } = await import('../src/runtime/catalog.js')
   const source = {
     name: '备忘录',
     bundle: 'com.apple.Notes',
@@ -122,11 +126,12 @@ it('publishes only scoped discovery references before app selection', async () =
 it('binds a debug chat to the isolated sample without a Desktop grant or a second picker', async () => {
   const { origin, id } = setup()
   fake.screen = true
-  const { helper } = syntheticDesktop()
   const seen: string[] = []
-  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async () => {
+  let supportsWindows = true
+  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec) => {
     expect(target?.kind).toBe('sample')
-    return {
+    const { helper, probe } = syntheticDesktop()
+    const transport: typeof helper = {
       ...helper,
       async operate(lease, call, signal) {
         expect(install.consumeMethod(lease, call)).toBe(true)
@@ -136,6 +141,16 @@ it('binds a debug chat to the isolated sample without a Desktop grant or a secon
         return helper.operate(lease, call, signal)
       },
     }
+    const connection = mockMacConnection(spec, transport, probe.peer.connection, inspectMac)
+    const source = connection.device
+    if (!source) throw Error('missing device')
+    const inspect = source.inspect.bind(source)
+    source.inspect = async (abort) => {
+      const status = await inspect(abort)
+      if (supportsWindows || status.kind !== 'execution') return status
+      return { ...status, capabilities: { ...status.capabilities, methods: [] } }
+    }
+    return connection
   })
   const row = macNativeAction(
     { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
@@ -173,6 +188,9 @@ it('binds a debug chat to the isolated sample without a Desktop grant or a secon
     expect(await run('getApp', { selector: 'selected' })).toMatchObject({ appHandle: 'app' })
     expect(await run('listWindows', { appHandle: 'app' })).toEqual([])
     expect(await run('listWindows', { appHandle: 'other' })).toEqual({ kind: 'deny', code: 'STALE_TARGET' })
+    // The published row must respect the same live capability probe as a direct assembly.
+    supportsWindows = false
+    expect(await run('listWindows', { appHandle: 'app' })).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
     expect(seen).toEqual(['getApp', 'getApp', 'listWindows'])
   } finally {
     await lifecycle.close('exit')

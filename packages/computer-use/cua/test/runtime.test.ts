@@ -6,6 +6,60 @@ const signal = new AbortController().signal
 const window = { appHandle: 'app', windowId: 'window' }
 const read = { method: 'getState', params: window }
 const write = { method: 'invoke', params: { ...window, snapshotId: 'obs', elementId: 'submit' } }
+
+it.each(['darwin', 'win32'] as const)(
+  'keeps pending waits and stop local to their lease on %s',
+  async (platform) => {
+    const backend = platform === 'darwin' ? 'macos' : 'windows'
+    const { helper, ports, state } = syntheticDesktop(call, { platform, backend })
+    const service = createRuntime(ports, helper, undefined, undefined, { platform, backends: [backend] })
+    const other = { ...call, session: 'other' }
+    ports.readGrant = async () => ({ ...state.grant, term: { lifetime: 'persistent' } })
+    const entered = Promise.withResolvers<void>()
+    const { operate } = helper
+    const leases = new Set<string>()
+    helper.operate = async (lease, method, abort) => {
+      leases.add(lease.id)
+      const result = await operate(lease, method, abort)
+      if (JSON.parse(method.request).method !== 'wait') return result
+      entered.resolve()
+      return new Promise((_, reject) =>
+        abort.addEventListener('abort', () => reject(Error('CANCELLED')), { once: true }),
+      )
+    }
+    const run = async (owner: typeof call, input: unknown) => {
+      const ready = await service.prepare(owner, input, signal)
+      if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+      return service.invokeOnce(owner, proof(ready, owner), signal)
+    }
+    const wait = { method: 'wait', params: { ...window, after: 'obs', condition: 'tree', timeoutMs: 5000 } }
+    const pending = run(call, wait)
+    const stopped = pending.catch((error) => error)
+    try {
+      await Promise.race([entered.promise, pending])
+      await expect(run(other, read)).resolves.toMatchObject({ windowId: 'window' })
+      await expect(run({ ...other, toolUseId: 'write' }, write)).resolves.toEqual({ dispatched: true })
+      expect(state.operations).toEqual([wait, read, write])
+      expect(leases.size).toBe(2)
+      await expect(service.control(call.session, 'stop', signal)).resolves.toMatchObject({ cleanup: 'clear' })
+      expect(await stopped).toMatchObject({ code: 'CANCELLED' })
+      await expect(run(other, read)).resolves.toMatchObject({ windowId: 'window' })
+      expect(state.opens).toBe(2)
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it('refuses a stale cancellation acknowledgement even when the close receipt is clear', async () => {
+  const { helper, service, prepare } = fixture()
+  await service.invokeOnce(call, proof(await prepare(read)), signal)
+  helper.interrupt = async () => ({ epoch: call.cancelEpoch, inFlight: [], cleanup: 'clear' })
+  expect(await service.control(call.session, 'pause', signal)).toMatchObject({ cleanup: 'unknown' })
+  await expect(service.control(call.session, 'resume', signal)).rejects.toThrow()
+  await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
+})
+
 function fixture() {
   const f = syntheticDesktop()
   const service = createRuntime(f.ports, f.helper, undefined, f.clock.now)

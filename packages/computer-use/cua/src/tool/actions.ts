@@ -1,9 +1,8 @@
 import { CloneType, type Static, type TSchema, Type } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import * as P from './protocol.js'
-import type { CuaOperation, CuaParameters } from './types.js'
+import type { CuaMethod, CuaOperation, CuaParameters } from './types.js'
 
-export type CuaMethod = CuaOperation['method']
 export const actionResults = {
   getCapabilities: P.CapabilitiesResult,
   listApps: P.AppsResult,
@@ -43,6 +42,8 @@ export type CuaResult<M extends CuaMethod> = Static<(typeof actionResults)[M]>
 export type CuaActionApi = {
   [M in CuaMethod]: (params: CuaParameters<M>) => Promise<CuaResult<M>>
 }
+export type CuaCapabilities = CuaResult<'getCapabilities'>
+export type CuaWindowInfo = CuaResult<'listWindows'>[number]
 
 const reads: ReadonlySet<CuaMethod> = new Set([
   'getCapabilities',
@@ -131,17 +132,14 @@ export function validateOperation(raw: unknown, view: View = 'vision', systemInp
   return op
 }
 
-export function validateActionResult<M extends CuaMethod>(
-  op: Extract<CuaOperation, { method: M }>,
-  value: unknown,
-): CuaResult<M> {
+export function validateActionResult<M extends CuaMethod>(op: CuaOperation<M>, value: unknown): CuaResult<M> {
   const fail = (): never => {
     throw Error('INVALID_RESULT')
   }
   if (!data(value) || !Check(actionResults[op.method], value)) return fail()
   // The standalone parser can clean provider metadata. Live calls must fail closed without cleaning.
   if (op.method === 'listApps' || op.method === 'findApps') {
-    for (const item of value as Static<typeof P.AppsResult>) {
+    for (const item of value as CuaResult<'listApps' | 'findApps'>) {
       const branch = P.AppsResult.items.anyOf[item.isRunning ? 0 : 1]
       if (Object.keys(item).some((key) => !Object.hasOwn(branch.properties, key))) return fail()
     }
@@ -159,7 +157,7 @@ export function validateActionResult<M extends CuaMethod>(
       return fail()
   }
   if (op.method === 'listWindows' || op.method === 'getState') {
-    const rows = Array.isArray(value) ? value : (value as Static<typeof P.StateResult>).windows
+    const rows = Array.isArray(value) ? value : (value as CuaResult<'getState'>).windows
     if (new Set(rows.map((row) => row.windowId)).size !== rows.length) return fail()
   }
   return value as CuaResult<M>

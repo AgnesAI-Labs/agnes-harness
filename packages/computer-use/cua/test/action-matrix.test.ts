@@ -73,11 +73,19 @@ it.each(profiles)('intersects declarations, live methods and policy on $platform
     expect(status.methods).toEqual(expect.arrayContaining(['click', 'paste', 'getState', 'pressKey']))
     expect(await prepare('pressKey', { appHandle: 'app', key: 'a' })).toMatchObject({ kind: 'deny' })
     expect(await prepare('pressKey', { ...window, key: 'a' })).toMatchObject({ kind: 'write' })
+    // A command targets the reported keyboard receiver even when invoke is unavailable.
+    const command = { ...window, key: 'n', modifiers: [profile.platform === 'darwin' ? 'command' : 'ctrl'] }
+    expect(await prepare('pressKey', command)).toMatchObject({ kind: 'write' })
     expect(await prepare('getState', { ...window, includeMenus: true })).toMatchObject({ kind: 'deny' })
     expect(await prepare('getState', window)).toMatchObject({ kind: 'read' })
     expect(await prepare('click', point)).toMatchObject({ kind: 'deny' })
     Object.assign(state.facts, { way: 'focus' })
     expect(await prepare('click', point)).toMatchObject({ kind: 'write' })
+    const scroll = { ...point, deltaLinesX: 0, deltaLinesY: 1 }
+    expect(await prepare('scroll', scroll)).toMatchObject({ kind: 'write' })
+    Object.assign(state.facts, { allowSystemInput: true, maxWay: 'system_input', way: 'system_input' })
+    expect(await prepare('scroll', scroll)).toMatchObject({ kind: 'deny' })
+    expect(await prepare('scroll', { ...scroll, useSystemInput: true })).toMatchObject({ kind: 'deny' })
     expect(state.opens).toBe(0)
   } finally {
     await service.close()

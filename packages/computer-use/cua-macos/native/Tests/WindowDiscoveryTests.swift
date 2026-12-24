@@ -4,6 +4,34 @@ import XCTest
 @testable import CUAFeatures
 
 final class WindowDiscoveryTests: XCTestCase {
+  func testMissingApplicationCanRefreshOnlyWithinTheSameProcessLifetime() throws {
+    var current = true
+    var reads = 0
+    func resolve(_ pause: () -> Void) throws -> Int {
+      try ProcessRef.resolve(current: { current }, pause: pause) {
+        reads += 1
+        return reads == 2 ? 7 : nil
+      }
+    }
+    XCTAssertEqual(try resolve({}), 7)
+    reads = 0
+    XCTAssertThrowsError(try resolve({ current = false })) {
+      XCTAssertEqual(DiagnosticSession.failureCode($0), "STALE_TARGET")
+    }
+    XCTAssertEqual(reads, 1)
+    current = true
+    reads = 0
+    XCTAssertThrowsError(try ProcessRef.resolve(current: { current }, pause: {}) { () -> Int? in
+      reads += 1
+      return nil
+    }) { XCTAssertEqual(DiagnosticSession.failureCode($0), "STALE_TARGET") }
+    XCTAssertEqual(reads, 3)
+    XCTAssertThrowsError(try ProcessRef.resolve(current: { current }, pause: {}) {
+      current = false
+      return 7
+    })
+  }
+
   func testConflictingSamplesAreReplacedOnceAndNeverCombined() throws {
     var conflicts = 1
     func read() throws -> [Int] {

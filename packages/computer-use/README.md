@@ -27,6 +27,25 @@ the approval arguments. The Host derives a short-lived input reference from the
 direct turn only and binds it to that observation, window and field. Run it after installing the matching helper
 with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages/cli/test/mac-native-chat.e2e.test.ts --maxWorkers=1`.
 
+### Signed Mac preflight and 26M
+
+Use a managed debug installation with an existing registration, matching signing identity,
+staged helper and local CLI built with `build:mac-cua`. On an unlocked, idle desktop run
+
+```sh
+mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m
+```
+
+This checks the CLI runtime digest, installed signature and helper archive before creating
+an ephemeral registration. It serializes the chat, Desktop and summary suites with retries
+disabled. The chat uses a loopback model fixture and an isolated daemon. The Desktop
+test uses a real signed AppKit child with controlled grant decisions. It checks denial
+without dispatch, an approved change with independent window enumeration, replay,
+disable, a second session and revocation. The suite verifies that the original registration
+survives cleanup. Keep failures, including user activity and stale targets, in the lab report.
+Start a fresh fixture for a new run. Never retry an uncertain write on the old target.
+The [05A experiment](cua-testkit/MODEL-A.md) has a separate freeze and evidence journal.
+
 ## What runs here
 
 - [The public protocol](cua/src/tool/protocol.ts) defines 32 methods and their result models.
@@ -39,6 +58,19 @@ with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages
 - `computer-use` registers the tool and its profile resource. The installation
   code checks a paired manifest, detached signature, archive, ownership and rollback
   state through Host-provided storage and platform operations.
+- Packaged Mac rows and directly supplied providers share [one assembly](computer-use/src/runtime/execution.ts).
+  [Session ownership](computer-use/src/runtime/session.ts) and
+  [connection assembly](computer-use/src/runtime/connection.ts) are shared across platforms.
+  The [Mac adapter](computer-use/src/runtime/mac-platform.ts) supplies the verified device,
+  native approval UI, provider factory and platform resources. After application approval,
+  [service binding](computer-use/src/runtime/service-binding.ts) gives the scoped
+  `createComputerUseService` and `createRuntimeFor` the same paired lease.
+  [Shared admission](computer-use/src/runtime/admission.ts) binds Core's
+  single-use permit to the reviewed operation. The runtime checks live capabilities
+  and grant revisions again, dispatches once and validates the receipt. The shared
+  session retires references and closes the lease on handoff or shutdown.
+  Catalog-only bindings cannot open a device. The separate attended terminal diagnostic
+  uses its own local confirmation UI and has no model destination.
 - `createCuaApi` binds existing instances, windows, observations and elements.
   Methods produce immutable requests for Host review. The objects hold no native
   connection. The shared assembly selects the macOS or Windows adapter via `createRuntimeFor`.

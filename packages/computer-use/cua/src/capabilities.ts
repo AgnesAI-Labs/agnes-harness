@@ -73,11 +73,16 @@ export function summarizeCapabilities(
   return available(declared, snapshot, facts).summary
 }
 
+export function desktopVerified(platform: CapabilityPolicy['platform'], live: DeviceSnapshot | undefined) {
+  return (
+    platform !== 'win32' || (live?.windows?.integrity === true && live.windows.interactiveDesktop === true)
+  )
+}
+
 function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefined, facts: CapabilityPolicy) {
   const { platform } = facts
   const supported = live && intersectCapabilities(declared, live.capabilities)
-  const desktop =
-    platform !== 'win32' || (live?.windows?.integrity === true && live.windows.interactiveDesktop === true)
+  const desktop = desktopVerified(platform, live)
   const permissions = {
     accessibility: desktop && live?.permissions.accessibility === true,
     screenRecording: desktop && live?.permissions.screenRecording === true,
@@ -185,7 +190,7 @@ export async function inspectCapabilities(
     (status.spec.device !== call.device ||
       status.spec.desktop !== call.desktop ||
       status.spec.helperBuild !== facts.helperBuild ||
-      status.capabilityRevision !== facts.capabilityRevision)
+      (facts.capabilityRevision !== 'provider' && status.capabilityRevision !== facts.capabilityRevision))
   )
     throw Error('STALE_REVIEW')
   const scope = available(device.capabilities, status.kind === 'execution' ? status : undefined, facts)

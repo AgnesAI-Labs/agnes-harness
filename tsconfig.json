@@ -369,6 +369,9 @@
       "path": "packages/computer-use/cua"
     },
     {
+      "path": "packages/computer-use/cua/tsconfig.test.json"
+    },
+    {
       "path": "packages/computer-use/computer-use"
     },
     {

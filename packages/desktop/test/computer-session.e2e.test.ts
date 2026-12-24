@@ -10,6 +10,10 @@ import { desktopLocator } from '../../computer-use/computer-use/src/runtime/mac-
 import { readCatalog } from '../../computer-use/computer-use/src/runtime/mac-catalog.js'
 import { macNativeAction } from '../../computer-use/computer-use/src/runtime/mac-row.js'
 import { setup } from '../../computer-use/computer-use/test/fixtures/desktop.js'
+import {
+  activeMacPermissions,
+  mockMacConnection,
+} from '../../computer-use/computer-use/test/fixtures/mac-connection.js'
 import { macDevelopmentDial } from '../../computer-use/cua-macos/src/index.js'
 import { syntheticDesktop } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'
@@ -33,7 +37,7 @@ vi.mock('../../computer-use/computer-use/src/runtime/mac-catalog.js', async (loa
 vi.mock('../../computer-use/computer-use/src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
-    inspect: () => ({ accessibility: true, screen: true, locked: false }),
+    inspect: activeMacPermissions,
     release() {},
   }),
 }))
@@ -146,7 +150,7 @@ function nativePeer(mode: Mode, socket: string) {
   })
   vi.mocked(readCatalog).mockImplementation(async () => [record()])
   const disposed: string[] = []
-  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (_, signal) => {
+  vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec, signal) => {
     if (target?.kind !== 'desktop') throw Error('Selection before discovery')
     const running = record().running
     const [pipe, peer] = duplexPair()
@@ -213,7 +217,7 @@ function nativePeer(mode: Mode, socket: string) {
     await redeem(input, selection.signature)
     await (await pending)()
     const approval = running ? undefined : once(peer, 'data')
-    const { helper } = syntheticDesktop()
+    const { helper, probe } = syntheticDesktop()
     const surface = { appHandle: 'editor-1', windowId: 'w' }
     const windows = [
       {
@@ -270,7 +274,7 @@ function nativePeer(mode: Mode, socket: string) {
       disposed.push(app)
       target.onExit()
     }
-    return helper
+    return mockMacConnection(spec, helper, probe.peer.connection)
   })
   return { changes, disposed, presses }
 }

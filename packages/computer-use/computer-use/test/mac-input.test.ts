@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { approvedBody, macWriteGuard, submissionIntent, submissionRequest } from '../src/runtime/mac-input.js'
+import { approvedBody, submissionIntent, submissionRequest, writeGuard } from '../src/runtime/input.js'
 
 const input = (text: string) => ({ text, seq: 5 })
 it.each(['粘贴「hello」', 'Please paste "hello".', '请粘贴“hello”。'])(
@@ -52,7 +52,7 @@ it.each(['个人', '群聊'])('distinguishes the destination and refuses incompl
   })
 })
 it('prevents another write for the same user request after losing a receipt', () => {
-  const guard = macWriteGuard()
+  const guard = writeGuard()
   expect(guard.prepare('session', 5, 'create')).toBe(true)
   const sent = guard.begin('create')
   expect(guard.prepare('session', 5, 'retry')).toBe(false)

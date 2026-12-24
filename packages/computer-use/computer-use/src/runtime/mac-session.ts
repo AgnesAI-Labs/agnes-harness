@@ -12,9 +12,7 @@ import type { macInstaller } from './mac-install.js'
 export type VerifiedMac = ReturnType<ReturnType<typeof macInstaller>['verify']>
 const allowed = ['getApp', 'listWindows', 'getState', 'setValue', 'selectText', 'typeText', 'invoke'] as const
 type LocalMethod = (typeof allowed)[number]
-export type MacAction = <M extends LocalMethod>(
-  op: Extract<CuaOperation, { method: M }>,
-) => Promise<CuaResult<M>>
+export type MacAction = <M extends LocalMethod>(op: CuaOperation<M>) => Promise<CuaResult<M>>
 
 // A local user, a single paired process and one terminal. No model destination,
 // durable grants, plugin origin, history, clipboard or synthetic system input.
@@ -48,13 +46,14 @@ export async function withMacSession<T>(
     signal,
     () => live && !signal.aborted,
     () => 1,
+    'manual-terminal',
   )
   try {
     // The private local picker (or the isolated sample) has already bound
     // exactly one process. No application catalog crosses this lease.
     const selector = 'selected'
     let appHandle: string | undefined
-    const act: MacAction = async <M extends LocalMethod>(input: Extract<CuaOperation, { method: M }>) => {
+    const act: MacAction = async <M extends LocalMethod>(input: CuaOperation<M>) => {
       const op = validateOperation(input, 'text')
       if (
         !allowed.some((m) => m === op.method) ||

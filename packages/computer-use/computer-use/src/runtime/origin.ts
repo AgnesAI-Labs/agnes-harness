@@ -8,3 +8,15 @@ export interface RowOrigin {
   readonly rowId: string
   readonly exportName: string
 }
+
+export function validOrigin(origin: RowOrigin) {
+  return (
+    origin.trustTier === 'third-party' &&
+    origin.packageId === '@agnes/computer-use' &&
+    origin.rowId === 'ext:agnes.computer-use/main' &&
+    origin.exportName === 'main' &&
+    !!origin.rowRevision &&
+    !!origin.mountIdentity &&
+    !!origin.snapshotId
+  )
+}

@@ -4,8 +4,10 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call, Lease } from '@agnes/cua-contract'
 import { type DesktopStamp, macControlStamp } from '@agnes/cua-macos'
 import type { ActionReviewCall } from '@agnes/extension-api/action-review'
+import { applicationCatalog, type Candidate } from './catalog.js'
+import type { HandoffCheck } from './handoff-control.js'
 import { desktopLocator, macApproval } from './mac-approval.js'
-import { applicationCatalog, type Candidate, readCatalog } from './mac-catalog.js'
+import { readCatalog } from './mac-catalog.js'
 import { openMacChannel } from './mac-channel.js'
 import { executable } from './mac-files.js'
 import type { VerifiedMac } from './mac-session.js'
@@ -20,21 +22,6 @@ type Scope = {
   retired: { lease: Lease; has(ref: string): boolean }
   handoffCurrent(signal: AbortSignal): Promise<boolean>
   readable(): boolean
-}
-
-export type HandoffCheck = 'cancelled' | 'unverified' | 'reselect' | 'manual'
-
-// Keep a connection-local deny list even after a new enumeration or launch
-// has invalidated the earlier bindings. Never persist or evict a retired ref.
-export function handoffReferences() {
-  const seen = new Set<string>()
-  function remember(ref: string) {
-    if (seen.size <= 4096) seen.add(ref)
-  }
-  return {
-    remember,
-    has: (ref: string) => seen.size > 4096 || seen.has(ref),
-  }
 }
 
 // The original lease is closed during handoff. Never acquire a newer control stamp on resume.

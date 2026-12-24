@@ -53,12 +53,14 @@ export function approvalFor(
   mode: Mode,
   risk: Exclude<Risk, 'unknown' | 'blocked'>,
   op: CuaOperation,
+  target?: { alreadySelected?: boolean; signedLaunch?: boolean },
 ): Approval {
   if (risk === 'outward') return 'outward_once'
+  if (op.method === 'getApp' && target?.alreadySelected && risk === 'ordinary') return 'covered'
   if (
     op.method === 'paste' ||
     op.method === 'closeWindow' ||
-    op.method === 'launchApp' ||
+    (op.method === 'launchApp' && !target?.signedLaunch) ||
     ('useSystemInput' in op.params && op.params.useSystemInput)
   )
     return 'human_once'

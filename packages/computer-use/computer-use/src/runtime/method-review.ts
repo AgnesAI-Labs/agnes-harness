@@ -1,0 +1,200 @@
+import { isDeepStrictEqual as equal } from 'node:util'
+import { digest, type RuntimePorts, type SendEvidence } from '@agnes/cua'
+import {
+  actionDescription,
+  actionSchema,
+  type CuaCapabilities,
+  type CuaOperation,
+  operationKind,
+  validateOperation,
+} from '@agnes/cua/protocol'
+import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
+import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
+import { approvedBody, submissionRequest, type writeGuard } from './input.js'
+import { bindService, type Prepared } from './service-binding.js'
+
+type Report = Parameters<ActionReviewPort['prepare']>[4]
+type Stage = Parameters<ReturnType<ActionReviewPort['invocation']>['invoke']>[3]
+type Send = Parameters<NonNullable<RuntimePorts['around']>>[4]
+type SampleOperation = { invoke(send: () => ReturnType<Send>): ReturnType<Send> }
+
+// The optional fixture owns its evidence, display text and local confirmation.
+// An observation alone cannot present or approve an outward action.
+export interface SampleReview {
+  prepare(
+    op: CuaOperation,
+    source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
+  ):
+    | (SampleOperation & { present?: never; approve?: never })
+    | (SampleOperation & {
+        present: NonNullable<ActionReviewPort['present']>
+        evidence: SendEvidence
+        summary(revision: string): string
+        approve(decisionId: string | undefined, signal: AbortSignal): Promise<void>
+      })
+    | undefined
+}
+
+export interface MethodDevice {
+  owner: Call
+  target: LaunchSpec
+  identity: string
+  connection?: Connection
+  discovery?(imageInput?: boolean): CuaCapabilities
+  clipboard?(): boolean
+  mode: 'app' | 'step'
+  selected?: boolean
+  signedLaunch?: boolean
+  sample?: SampleReview
+  epoch: number
+  revision(): number
+  current(): boolean
+  label: string
+  authorize(op: CuaOperation, id: ActionReviewCall, signal: AbortSignal): Promise<void>
+  invoke(
+    op: CuaOperation,
+    id: ActionReviewCall,
+    operationId: string,
+    signal: AbortSignal,
+    send?: Send,
+    stage?: Stage,
+    turnSignal?: AbortSignal,
+  ): Promise<unknown>
+}
+function check(value: unknown): asserts value {
+  if (!value) throw Error('STALE_REVIEW')
+}
+
+export function methodReview(
+  identity: Pick<ActionReviewPort, 'instanceId' | 'integrity' | 'generation'>,
+  writes: ReturnType<typeof writeGuard>,
+  open: (
+    id: ActionReviewCall,
+    op: CuaOperation,
+    signal: AbortSignal,
+    report: Report,
+    sourceSeq: number,
+  ) => Promise<MethodDevice>,
+  current: () => boolean,
+): ActionReviewPort & { close(): Promise<void> } {
+  let active: Prepared | undefined
+  let runtime: ReturnType<typeof bindService> | undefined
+  let busy = false
+  function live() {
+    const r = active
+    check(r)
+    check(
+      current() && r.device.current() && r.device.revision() === r.revision && performance.now() < r.deadline,
+    )
+    return r
+  }
+  function bound() {
+    check(runtime)
+    return runtime.review
+  }
+  return {
+    async close() {
+      active = undefined
+      await runtime?.service.close()
+    },
+    ...identity,
+    textModelDescription: () => actionDescription('text'),
+    textModelParameters: () => actionSchema('text'),
+    async prepare(id, input, signal, source, report) {
+      if (
+        !current() ||
+        busy ||
+        id.generation !== identity.generation ||
+        id.name !== 'computer_use' ||
+        !source
+      )
+        return { kind: 'deny', code: 'NOT_CURRENT' }
+      busy = true
+      try {
+        signal.throwIfAborted()
+        const op = structuredClone(validateOperation(input, id.imageInput ? 'vision' : 'text'))
+        const submission =
+          submissionRequest(source) &&
+          !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
+        if (submission && !['getApp', 'getState', 'invoke', 'performAction', 'click'].includes(op.method))
+          return { kind: 'deny', code: 'UNVERIFIED' }
+        if (submission && op.method === 'getApp' && op.params.selector !== 'selected')
+          return { kind: 'deny', code: 'UNVERIFIED' }
+        const kind = operationKind(op.method)
+        const releasing =
+          (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
+        if (kind === 'write' && !writes.allowed(id.session, source.seq))
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
+        if (
+          op.method === 'paste' ||
+          op.method === 'typeText' ||
+          (op.method === 'setValue' && typeof op.params.value === 'string')
+        ) {
+          const content = approvedBody(source)
+          if (
+            !content ||
+            content.paste !== (op.method === 'paste') ||
+            content.value !== (op.method === 'setValue' ? op.params.value : op.params.text)
+          )
+            return { kind: 'deny', code: 'NO_DRAFT' }
+        }
+        active = undefined
+        const device = await open(id, op, signal, report, source.seq)
+        const sample = submission && device.mode === 'step' ? device.sample?.prepare(op, source) : undefined
+        if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
+          return { kind: 'deny', code: 'UNVERIFIED' }
+        if (op.method === 'launchApp') await report?.('waiting', device.label, true)
+        const revision = device.revision()
+        await device.authorize(op, id, signal)
+        signal.throwIfAborted()
+        check(current() && device.current() && revision === device.revision())
+        active = {
+          id,
+          op,
+          revision,
+          device,
+          sample,
+          seq: source.seq,
+          scope: digest({ id, op, revision, sourceSeq: source.seq, draft: source.draft?.seq }),
+          ordinary: releasing || (op.method === 'getApp' && device.selected === true),
+          deadline: performance.now() + 12000,
+        }
+        runtime ??= bindService(identity, device, live, writes)
+        check(runtime.device === device)
+        const ready = await runtime.review.prepare(id, op, signal)
+        if (ready.kind === 'access') return { kind: 'deny', code: 'STALE_REVIEW' }
+        if (ready.kind !== 'deny') active.ready = ready
+        return ready
+      } finally {
+        busy = false
+      }
+    },
+    async present(id, ready, decision, signal) {
+      const r = live()
+      check(id === r.id && equal(ready, r.ready) && r.sample?.present)
+      const clicked = await r.sample.present(id, ready, decision, signal)
+      return async () => live() === r && (await clicked()) && live() === r
+    },
+    recheck: (...args) => bound().recheck(...args),
+    commitCheck: (...args) => runtime?.review.commitCheck(...args) ?? false,
+    issuePermit: (...args) => bound().issuePermit(...args),
+    invocation(token) {
+      const invocation = bound().invocation(token)
+      return {
+        async invoke(toolUseId, input, signal, stage, turnSignal) {
+          check(!busy)
+          const r = live()
+          busy = true
+          r.stage = stage
+          r.turnSignal = turnSignal
+          try {
+            return await invocation.invoke(toolUseId, input, signal, stage, turnSignal)
+          } finally {
+            busy = false
+            active = undefined
+          }
+        },
+      }
+    },
+  }
+}

@@ -1,19 +1,16 @@
-import { createRuntimeFor, type RuntimePorts } from '@agnes/cua'
-import type { LaunchSpec, LifecycleView, Overlay, Provider } from '@agnes/cua-contract'
+import type { RuntimePorts } from '@agnes/cua'
+import type { LifecycleView } from '@agnes/cua-contract'
 import type { ProfileManagedInit } from '@agnes/extension-api'
-import { createComputerUseService, createRegistry } from '../service.js'
-import { createDesktopAdmission, type DesktopAdmissionOptions } from './admission.js'
+import { type NativePublication, pluginGate } from '../service.js'
 import { type DesktopCutover, desktopCutoverAllows, desktopCutoverReady } from './cutover.js'
-import type { RowOrigin } from './origin.js'
+import { createDesktopExecution, type DesktopExecution } from './execution.js'
+import { type RowOrigin, validOrigin } from './origin.js'
 
 export type { DesktopCutover } from './cutover.js'
 
-export interface DesktopAssembly extends Omit<DesktopAdmissionOptions, 'service'> {
+export interface DesktopAssembly extends Omit<DesktopExecution, 'published'> {
   origin: RowOrigin
-  target: LaunchSpec
-  provider: Provider
-  ports: RuntimePorts
-  overlay?: Overlay
+  publication(): NativePublication
   status(): LifecycleView
   cutover(): DesktopCutover | undefined
 }
@@ -22,22 +19,7 @@ export interface DesktopAssembly extends Omit<DesktopAdmissionOptions, 'service'
  * No default transport or provider is available in an ordinary source checkout. */
 export function assembleDesktop(options: DesktopAssembly) {
   const origin = Object.freeze({ ...options.origin })
-  if (
-    origin.trustTier !== 'third-party' ||
-    origin.packageId !== '@agnes/computer-use' ||
-    origin.rowId !== 'ext:agnes.computer-use/main' ||
-    origin.exportName !== 'main' ||
-    !origin.rowRevision ||
-    !origin.mountIdentity ||
-    !origin.snapshotId
-  )
-    throw new Error('INVALID_NATIVE_ORIGIN')
-  const { platform } = options.target
-  if ((platform !== 'darwin' && platform !== 'win32') || platform !== options.provider.platform)
-    throw Error('UNSUPPORTED_PLATFORM')
-  const registry = createRegistry()
-  registry.register(options.provider)
-  registry.seal()
+  if (!validOrigin(origin)) throw new Error('INVALID_NATIVE_ORIGIN')
   const ready = () => desktopCutoverReady(options.cutover?.(), options.instanceId)
   const allowed = (app: string) => desktopCutoverAllows(options.cutover?.(), options.instanceId, app)
   const ports: RuntimePorts = {
@@ -60,25 +42,16 @@ export function assembleDesktop(options: DesktopAssembly) {
       return data.filter((row) => typeof row?.identity === 'string' && allowed(row.identity))
     },
   }
-  const service = createComputerUseService(
-    registry,
-    createRuntimeFor({ platform, backends: platform === 'darwin' ? ['macos'] : ['windows'] }),
-    ports,
-    options.target,
-    options.overlay,
-  )
   let opened = false
   let closing: Promise<{ state: 'settled' | 'unknown' }> | undefined
-  const review = createDesktopAdmission({
+  const { service, review } = createDesktopExecution({
     ...options,
-    service,
+    ports,
     current: (call, entry) => ready() && options.current(call, entry),
     requestAccess: (call, card, signal) =>
       allowed(card.identity) ? options.requestAccess(call, card, signal) : Promise.resolve(false),
-    publication: () => {
-      const publication = options.publication()
-      return { ...publication, ready: opened && !closing && ready() && publication.ready }
-    },
+    published: (view) =>
+      opened && !closing && ready() && pluginGate(options.publication(), view) === 'eligible',
   })
   const lifecycle: NonNullable<ProfileManagedInit['nativeActionLifecycle']> = {
     async open(signal) {

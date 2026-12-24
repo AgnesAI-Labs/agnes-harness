@@ -13,6 +13,7 @@ import { computerTransport } from '../../../desktop/src/computer-transport.mjs'
 import { readCatalog } from '../src/runtime/mac-catalog.js'
 import { macNativeAction } from '../src/runtime/mac-row.js'
 import { setup } from './fixtures/desktop.js'
+import { activeMacPermissions, mockMacConnection } from './fixtures/mac-connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
@@ -24,7 +25,7 @@ vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
 }))
 vi.mock('../src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
-    inspect: () => ({ accessibility: true, screen: true, locked: false }),
+    inspect: activeMacPermissions,
     verified: { app: '/fixture', helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
     release() {},
   }),
@@ -103,7 +104,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     })
     vi.mocked(readCatalog).mockImplementation(async () => [record()])
     let pairings = 0
-    vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (_, signal) => {
+    vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec, signal) => {
       if (target?.kind !== 'desktop' || !app) throw Error('Selection before discovery')
       pairings++
       const [pipe, peer] = duplexPair()
@@ -161,7 +162,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       expect(access.snapshot().grants).toMatchObject([{ term: 'session', revision: selection.grantRevision }])
       await (await pending)()
       const approval = running && (!explicit || scenario === 'unsupported') ? undefined : once(peer, 'data')
-      const { helper } = syntheticDesktop()
+      const { helper, probe } = syntheticDesktop()
 
       helper.operate = async (lease, op) => {
         expect(install.consumeMethod(lease, op)).toBe(true)
@@ -199,7 +200,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         peer.destroy()
         target.onExit()
       }
-      return helper
+      return mockMacConnection(spec, helper, probe.peer.connection)
     })
     const mount = macNativeAction(
       { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },

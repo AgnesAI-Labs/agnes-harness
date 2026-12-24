@@ -1,12 +1,13 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import type { CuaOperation } from '@agnes/cua/protocol'
+import { digest } from '@agnes/cua'
+import type { CuaMethod, CuaOperation, CuaResult } from '@agnes/cua/protocol'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { desktopApproval } from './desktop-approval.js'
-import type { openMacChannel } from './mac-channel.js'
-import { submissionIntent } from './mac-input.js'
+import { submissionIntent } from './input.js'
+import type { SampleReview } from './method-review.js'
 
 type Route = Pick<ReturnType<typeof desktopApproval>, 'presentSample' | 'takeSampleClick' | 'current'>
-type Operate = Awaited<ReturnType<typeof openMacChannel>>['operate']
+type Operate = () => Promise<CuaResult<CuaMethod>>
 type Source = NonNullable<Parameters<ActionReviewPort['prepare']>[3]>
 type Present = NonNullable<ActionReviewPort['present']>
 // The isolated AppKit fixture has one immutable message. The Helper independently
@@ -19,7 +20,7 @@ const fixture = {
   contentRevision: 1,
 } as const
 
-export function sampleReview(route: Route, operate: Operate) {
+export function sampleReview(route: Route) {
   let observed: { seq: number; windowId: string; snapshotId: string; elementId: string } | undefined
   function prepare(op: CuaOperation, source: Source) {
     if (!route.current() || !equal(submissionIntent(source), fixture)) return
@@ -27,9 +28,9 @@ export function sampleReview(route: Route, operate: Operate) {
     if (op.method === 'getState' && op.params.windowId) {
       const windowId = op.params.windowId
       return {
-        async invoke(tool: string, operation: string, signal: AbortSignal) {
+        async invoke(send: Operate) {
           observed = undefined
-          const result = await operate(op, tool, operation, signal, 'sample')
+          const result = await send()
           if (!('tree' in result) || result.windowId !== windowId || result.truncated || !route.current())
             throw Error('UNVERIFIED')
           const buttons = result.tree
@@ -109,6 +110,16 @@ export function sampleReview(route: Route, operate: Operate) {
     }
     return {
       present,
+      summary: (revision: string) => `Mac · 外发消息 · 仅可在本机核对后提交一次 · ${revision}`,
+      evidence: {
+        account: fixture.account,
+        submit: snapshot.elementId,
+        destinationDigest: digest([fixture.recipientKind, fixture.recipient]),
+        contentDigest: digest(fixture.content),
+        contentRevision: fixture.contentRevision,
+        fieldsDigest: digest(fixture),
+        baseline: snapshot.snapshotId,
+      },
       async approve(id: string | undefined, signal: AbortSignal) {
         if (
           !id ||
@@ -121,15 +132,15 @@ export function sampleReview(route: Route, operate: Operate) {
           throw Error('STALE_REVIEW')
         approved = true
       },
-      async invoke(tool: string, operation: string, signal: AbortSignal) {
+      async invoke(send: Operate) {
         if (!approved || !current()) throw Error('STALE_REVIEW')
         observed = undefined
-        const result = await operate(op, tool, operation, signal, 'sample')
+        const result = await send()
         if (!('dispatched' in result) || result.dispatched !== true || !route.current())
           throw Error('UNVERIFIED')
         return result
       },
     }
   }
-  return { prepare }
+  return { prepare } satisfies SampleReview
 }

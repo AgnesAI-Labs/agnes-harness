@@ -2,8 +2,8 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import type { ActionReviewCall } from '@agnes/extension-api/action-review'
+import type { Candidate } from './catalog.js'
 import { desktopApproval } from './desktop-approval.js'
-import type { Candidate } from './mac-catalog.js'
 import { ownerRef } from './mac-registry.js'
 
 // The private Desktop route is local to one AGH home. If Desktop is offline

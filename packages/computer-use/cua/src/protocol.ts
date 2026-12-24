@@ -2,9 +2,8 @@ import type { Static } from '@sinclair/typebox'
 import { Check, Clean, Default } from '@sinclair/typebox/value'
 import * as P from './tool/protocol.js'
 
-export * from './tool/actions.js'
+export * from './tool/index.js'
 export * from './tool/protocol.js'
-export type * from './tool/types.js'
 
 type ResultSchema = (typeof P)[Extract<keyof typeof P, `${string}Result` | 'ApplicationIcon'>]
 

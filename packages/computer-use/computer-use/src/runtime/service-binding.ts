@@ -1,0 +1,241 @@
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual as equal } from 'node:util'
+import { digest, localMethods, type RuntimePorts, type Subject } from '@agnes/cua'
+import type { CuaOperation } from '@agnes/cua/protocol'
+import type { Call, Connection, Provider } from '@agnes/cua-contract'
+import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
+import { createDesktopExecution, desktopBackend } from './execution.js'
+import type { writeGuard } from './input.js'
+import type { MethodDevice, SampleReview } from './method-review.js'
+
+type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
+export interface Prepared {
+  device: MethodDevice
+  id: ActionReviewCall
+  op: CuaOperation
+  seq: number
+  scope: string
+  ordinary: boolean
+  revision: number
+  deadline: number
+  sample: ReturnType<SampleReview['prepare']>
+  ready?: ActionReady
+  permit?: string
+  stage?: Parameters<MethodDevice['invoke']>[5]
+  turnSignal?: AbortSignal | undefined
+  submitted?: string
+}
+
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error('STALE_REVIEW')
+}
+
+// Unpaired installation and app discovery are Host reads. They cannot acquire a lease.
+function discoveryOnly(): Connection {
+  const refuse = async (): Promise<never> => {
+    throw Error('PAIRING_REQUIRED')
+  }
+  return { open: refuse, operate: refuse, interrupt: refuse, close: refuse, async dispose() {} }
+}
+
+function summary(r: Prepared, revision: string) {
+  const { op, device } = r
+  if (r.sample?.present) return r.sample.summary(revision)
+  return [
+    device.label,
+    op.method,
+    'windowId' in op.params ? op.params.windowId : undefined,
+    op.method === 'moveWindow'
+      ? `(${op.params.x}, ${op.params.y})`
+      : op.method === 'resizeWindow'
+        ? `${op.params.width} × ${op.params.height}`
+        : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 512)
+}
+
+export function bindService(
+  identity: Identity,
+  device: MethodDevice,
+  live: () => Prepared,
+  writes: ReturnType<typeof writeGuard>,
+) {
+  const { owner, target, connection } = device
+  const provider: Provider = {
+    platform: target.platform,
+    async connect(spec, signal) {
+      signal.throwIfAborted()
+      check(equal(spec, target) && device.current())
+      if (connection) {
+        check(connection.peer && equal(connection.peer.spec, spec) && connection.device)
+        return connection
+      }
+      check(device.discovery)
+      return discoveryOnly()
+    },
+  }
+  function state(call: Call, op?: CuaOperation) {
+    const r = live()
+    check(r.device === device && call.toolUseId === r.id.toolUseId && (!op || equal(r.op, op)))
+    return r
+  }
+  const targetDigest = (r: Prepared) =>
+    digest({ identity: device.identity, request: r.op.params, epoch: device.epoch })
+  const modes = (r: Prepared) => (r.id.imageInput ? ['ax', 'vision', 'readPixels', 'publishModel'] : ['ax'])
+  const { discovery } = device
+  const ports: RuntimePorts = {
+    ...(discovery && { discovery: (call: Call) => discovery(state(call).id.imageInput) }),
+    async resolveTarget(call, op) {
+      const r = state(call, op)
+      return {
+        platform: target.platform,
+        backend: desktopBackend(target.platform),
+        enabled: device.current(),
+        locked: false,
+        view: r.id.imageInput ? 'vision' : 'text',
+        base: 'allow',
+        ...(connection && { identity: device.identity }),
+        strong: false,
+        mayPersist: false,
+        alreadySelected: device.selected === true,
+        signedLaunch: device.signedLaunch === true,
+        readModes: modes(r),
+        destinations: ['model'],
+        admitted: [...localMethods, ...(connection?.device?.capabilities.methods ?? [])],
+        capabilityRevision: connection ? 'provider' : 0,
+        validUntilTick: r.deadline,
+        helperBuild: target.helperBuild,
+        targetDigest: targetDigest(r),
+        way: 'focus',
+        maxWay: 'focus',
+        allowClipboard: device.clipboard?.() ?? false,
+        allowSystemInput: false,
+      }
+    },
+    async readGrant(call, app) {
+      const r = state(call)
+      check(connection && app === device.identity)
+      return {
+        access: 'granted',
+        identity: app,
+        revision: r.revision,
+        term: { lifetime: 'session', session: owner.session },
+        scope: {
+          ...(device.mode === 'app'
+            ? { mode: 'app', operations: 'all' }
+            : { mode: 'step', operations: 'ordinary' }),
+          readModes: modes(r),
+          destinations: ['model'],
+        },
+      }
+    },
+    async verifySubject(call, op) {
+      const r = state(call, op)
+      const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [op.method] }
+      const subject: Subject = r.sample?.present
+        ? { ...common, risk: 'outward', evidence: r.sample.evidence }
+        : { ...common, risk: r.ordinary ? 'ordinary' : 'critical' }
+      return { kind: 'matched', subject }
+    },
+    async verifyCommit(call, proof) {
+      const r = state(call)
+      check(r.permit && r.permit === proof.permit && r.ready?.operationId === proof.operationId)
+      delete r.permit
+    },
+    async catalog(call, op, signal) {
+      const r = state(call, op)
+      check(r.ready)
+      return device.invoke(op, r.id, r.ready.operationId, signal)
+    },
+    async park(call, record, signal) {
+      const r = state(call)
+      check(r.op.method === 'handoff')
+      const result = await device.invoke(r.op, r.id, record.operationId, signal)
+      check(
+        result && typeof result === 'object' && 'handoffId' in result && typeof result.handoffId === 'string',
+      )
+      return { handoffId: result.handoffId }
+    },
+    async around(call, op, operationId, signal, send) {
+      const r = state(call, op)
+      let finish: (() => void) | undefined
+      if (r.ready?.kind === 'write') {
+        check(writes.prepare(call.session, r.seq, call.toolUseId))
+        finish = writes.begin(call.toolUseId)
+      }
+      if (r.sample) {
+        await r.sample.invoke(() => send('sample'))
+        if (r.sample.present) r.submitted = operationId
+      } else {
+        await device.invoke(op, r.id, operationId, signal, send, r.stage, r.turnSignal)
+      }
+      signal.throwIfAborted()
+      state(call, op)
+      if (!r.sample?.approve) finish?.()
+    },
+    async verifySubmission(call, evidence, operationId) {
+      const r = state(call)
+      check(r.submitted === operationId && r.sample?.present && equal(evidence, r.sample.evidence))
+      return {
+        sameAction: true,
+        uniqueMatch: true,
+        conflicting: false,
+        proof: 'accepted',
+        mayStillSend: false,
+      }
+    },
+  }
+  const execution = createDesktopExecution({
+    ...identity,
+    target,
+    provider,
+    ports,
+    // The packaged Host checks the canonical mount and release grant before
+    // providing this binding. Require that live authority on every use.
+    published(view) {
+      const r = live()
+      return (
+        r.device === device &&
+        device.current() &&
+        view.activation === identity.integrity &&
+        view.epoch === owner.cancelEpoch
+      )
+    },
+    current(call) {
+      return !!state(call)
+    },
+    async requestAccess() {
+      return false
+    },
+    summary: (call, ready) => summary(state(call), ready.subjectRevision),
+    async issue(call, proof, signal) {
+      const r = state(call)
+      if (r.sample?.approve) await r.sample.approve(proof.decisionId, signal)
+      check(state(call) === r && !r.permit)
+      r.permit = randomUUID()
+      return r.permit
+    },
+    bind(id) {
+      const r = live()
+      const { session, lane, actor, profile, generation, definitionFingerprint: fingerprint } = owner
+      check(id === r.id)
+      return {
+        call: { ...owner, toolUseId: id.toolUseId },
+        view: {
+          session,
+          lane,
+          actor,
+          profile,
+          generation,
+          fingerprint,
+          incarnation: identity.instanceId,
+          activation: identity.integrity,
+          epoch: owner.cancelEpoch,
+        },
+      }
+    },
+  })
+  return { device, ...execution }
+}

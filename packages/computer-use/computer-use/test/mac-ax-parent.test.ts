@@ -1,6 +1,42 @@
 import { expect, it } from 'vitest'
 import { element, session, signal, window } from './fixtures/mac-windows.js'
 
+it('rechecks the paired Provider after review and before a Desktop write', async () => {
+  const { device, prepare, invoke } = session()
+  const action = await prepare('invoke', element)
+  expect(action.ready).toMatchObject({ kind: 'write' })
+  const source = device.connection?.device
+  if (!source) throw Error('missing paired device')
+  const inspect = source.inspect.bind(source)
+  source.inspect = async (abort) => {
+    const status = await inspect(abort)
+    if (status.kind !== 'execution') throw Error('expected live lease')
+    return { ...status, capabilities: { ...status.capabilities, methods: [] } }
+  }
+  await expect(action.run()).rejects.toThrow('UNSUPPORTED')
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('pins each approval to the live capability revision, including a new review after recovery', async () => {
+  const { device, prepare, invoke } = session()
+  const source = device.connection?.device
+  if (!source) throw Error('missing paired device')
+  const inspect = source.inspect.bind(source)
+  let revision = 2
+  source.inspect = async (abort) => {
+    const status = await inspect(abort)
+    if (status.kind !== 'execution') throw Error('expected live lease')
+    return { ...status, capabilityRevision: revision }
+  }
+  const stale = await prepare('invoke', element)
+  expect(stale.ready).toMatchObject({ kind: 'write' })
+  revision++
+  await expect(stale.run()).rejects.toThrow('STALE_REVIEW')
+  expect(invoke).not.toHaveBeenCalled()
+  await expect((await prepare('invoke', element)).run()).resolves.toEqual({ dispatched: true })
+  expect(invoke).toHaveBeenCalledOnce()
+})
+
 it.each([
   ['invoke', element],
   ['setValue', { ...element, value: true }],

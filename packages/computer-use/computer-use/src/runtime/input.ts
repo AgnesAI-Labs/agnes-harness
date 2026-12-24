@@ -4,7 +4,7 @@ type Input = Parameters<ActionReviewPort['prepare']>[3]
 const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|api.?key/i
 
 // Accept a quoted value or one short word at the end of the instruction. Never derive content
-// from a tool argument, AX label, retrieved context or an earlier turn.
+// from a tool argument, control label, retrieved context or an earlier turn.
 export function approvedBody(input: Input) {
   if (!input || submissionRequest(input) || secret.test(input.text)) return
   // A suffix alone also matches negations and examples. Require a standalone
@@ -63,7 +63,7 @@ export function submissionIntent(input: Input) {
 
 // The row outlives native connections. A lost receipt permits inspection, but
 // further writes require another direct user message in the affected session.
-export function macWriteGuard() {
+export function writeGuard() {
   const unresolved = new Map<string, { seq: number }>()
   let pending: { session: string; seq: number; id: string } | undefined
   function allowed(session: string, seq: number) {

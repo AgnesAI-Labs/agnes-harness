@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { actionDescription, actionSchema, validateOperation } from '@agnes/cua/protocol'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
-import { applicationCatalog, type Candidate } from './mac-catalog.js'
-import { macWriteGuard } from './mac-input.js'
+import { applicationCatalog, type Candidate } from './catalog.js'
+import { writeGuard } from './input.js'
 
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
 type Row = { review: ActionReviewPort; lifecycle: Lifecycle }
 export type BindingOptions = {
   instanceId: string
   local?: boolean
-  writes: ReturnType<typeof macWriteGuard>
+  writes: ReturnType<typeof writeGuard>
   catalog?: ReturnType<typeof applicationCatalog>
   candidate?: Candidate
   ensureRunning?: boolean
@@ -20,7 +20,7 @@ export type BindingOptions = {
 function namespace() {
   return {
     local: undefined as Row | undefined,
-    writes: macWriteGuard(),
+    writes: writeGuard(),
     catalog: applicationCatalog(),
     bindings: new Map<string, Row>(),
     schemaRow: undefined as Row | undefined,
@@ -32,14 +32,13 @@ function namespace() {
 
 // A mount owns the profile, package and generation. Within it each principal
 // has a separate discovery namespace. No lookup falls back to the active app.
-export function macOwners(
+export function desktopOwners(
   generation: string,
   integrity: string,
   current: () => boolean,
   retire: () => void,
   create: (options: BindingOptions) => Row,
-  local = false,
-  debug = false,
+  diagnostics?: { local: boolean; sample: string },
 ): Row {
   const instanceId = randomUUID()
   const owners = new Map<string, ReturnType<typeof namespace>>()
@@ -125,9 +124,9 @@ export function macOwners(
       const discovery = op.method === 'listApps' || op.method === 'findApps'
       const summary = op.method === 'getCapabilities'
       const candidate = op.method === 'getApp' ? owner.catalog.resolve(op.params.selector) : undefined
-      const fixture = debug && op.method === 'findApps' && op.params.query === 'AGH Computer Use'
+      const fixture = diagnostics && op.method === 'findApps' && op.params.query === diagnostics.sample
       const useLocal =
-        (local && !summary) ||
+        (!!diagnostics?.local && !summary) ||
         fixture ||
         (op.method === 'getApp' && op.params.selector === 'selected' && !!owner.local)
       let row = useLocal

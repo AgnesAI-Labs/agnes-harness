@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream'
-import type { LaunchSpec, WireFrame } from '@agnes/cua-contract'
+import type { LaunchSpec, Method, WireFrame } from '@agnes/cua-contract'
 import { assertWireFrame, packet, parseJson } from '@agnes/cua-contract/wire'
 import { expect, vi } from 'vitest'
 import { binding, codec, proof } from '../src/native-client/codec.js'
@@ -23,9 +23,27 @@ export function nativePeer(
   })
   let transcript: Buffer
   let rx: ReturnType<typeof codec>, priority: ReturnType<typeof codec>
-  let seq = 0,
-    controlSeq = 0
+  const epochs = new Map<string, number>()
   const seen: string[] = []
+  const requests: Request[] = []
+  const held = new Map<Method, (send: () => void) => void>()
+  function hold(method: Method) {
+    let release: (() => void) | undefined
+    held.set(method, (send) => {
+      release = send
+    })
+    return () => {
+      if (!release) throw Error('no pending reply')
+      release()
+    }
+  }
+  // Seal in delivery order, echo the authenticated request's own correlation fields.
+  function deliver(method: Method, send: () => void) {
+    const delay = held.get(method)
+    held.delete(method)
+    if (delay) delay(send)
+    else send()
+  }
   const transport: TrustedTransport = {
     role: 'execution',
     verifiedPeer: spec,
@@ -72,23 +90,24 @@ export function nativePeer(
         const { header } = request
         assertWireFrame(request, header.method)
         seen.push(header.method)
+        requests.push(request)
         const reply = (data: unknown) =>
-          work.write(
-            rx.seal({
-              kind: 'response',
-              requestId: header.requestId,
-              seq: ++seq,
-              ok: true,
-              payload: data,
-            } as WireFrame),
+          deliver(header.method, () =>
+            work.write(
+              rx.seal({
+                kind: 'response',
+                requestId: header.requestId,
+                seq: fault === 'sequence' && header.method === 'operate' ? header.seq + 1 : header.seq,
+                ok: true,
+                payload: data,
+              } as WireFrame),
+            ),
           )
         if (header.method === 'open') {
-          reply({
-            id: 'lease',
-            connection: header.connection,
-            epoch: (request.payload as { cancelEpoch: number }).cancelEpoch,
-            ttlMs: 15000,
-          })
+          const id = epochs.size ? `lease-${epochs.size + 1}` : 'lease'
+          const epoch = (request.payload as { cancelEpoch: number }).cancelEpoch
+          epochs.set(id, epoch)
+          reply({ id, connection: header.connection, epoch, ttlMs: 15000 })
         } else if (header.method === 'operate' && fault === 'eof') work.end(Buffer.from([0, 0]))
         else if (header.method === 'operate' && fault === 'gap') {
           work.write(
@@ -110,16 +129,29 @@ export function nativePeer(
         const { header } = request
         assertWireFrame(request, header.method)
         seen.push(header.method)
-        const id = { requestId: header.requestId, seq: ++controlSeq }
-        control.write(
-          priority.seal(
-            header.method === 'cancel'
-              ? ({ ...id, kind: 'cancelAck', result: stop } as WireFrame)
-              : { ...id, kind: 'response', ok: true, payload: header.method === 'close' ? stop : {} },
+        requests.push(request)
+        const id = { requestId: header.requestId, seq: header.seq }
+        const interrupt = header.method === 'cancel' || header.method === 'revoke'
+        if (interrupt && header.leaseId)
+          epochs.set(header.leaseId, (request.payload as { epoch: number }).epoch)
+        const epoch = epochs.get(header.leaseId ?? '') ?? 0
+        const result = {
+          ...stop,
+          epoch: fault === 'stale' && header.leaseId === 'lease' ? epoch - 1 : epoch,
+          ...(fault === 'unclean' && header.leaseId === 'lease' && { cleanup: 'unknown' }),
+          ...(fault === 'in-flight' && header.leaseId === 'lease' && { inFlight: ['pending'] }),
+        }
+        deliver(header.method, () =>
+          control.write(
+            priority.seal(
+              interrupt
+                ? ({ ...id, kind: 'cancelAck', result } as WireFrame)
+                : { ...id, kind: 'response', ok: true, payload: header.method === 'close' ? result : {} },
+            ),
           ),
         )
       },
     },
   }
-  return { dial: createNativeDial(async () => transport), closed, seen, transport }
+  return { dial: createNativeDial(async () => transport), closed, seen, requests, hold, transport }
 }

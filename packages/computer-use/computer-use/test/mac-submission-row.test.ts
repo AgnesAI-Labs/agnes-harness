@@ -37,7 +37,7 @@ it.each([
     const signal = new AbortController().signal
     const presentSample = vi.fn(async () => {})
     const takeSampleClick = vi.fn(async () => true)
-    const operate = vi.fn(async (op: { method: string }) =>
+    const operate = vi.fn(async (op: { method: string }, ..._proof: unknown[]) =>
       op.method === 'getState'
         ? {
             ...window,
@@ -54,7 +54,18 @@ it.each([
           }
         : { dispatched: true },
     )
-    device.sample = sampleReview({ current: () => true, presentSample, takeSampleClick }, operate)
+    if (!device.connection) throw Error('missing paired connection')
+    device.connection.operate = async (_, method, abort) => {
+      if (abort.aborted || method.destination !== 'sample') throw Error('UNVERIFIED')
+      return operate(
+        JSON.parse(method.request),
+        method.toolUseId,
+        method.operationId,
+        abort,
+        method.destination,
+      )
+    }
+    device.sample = sampleReview({ current: () => true, presentSample, takeSampleClick })
     const blocked = { kind: 'deny', code: 'UNVERIFIED' }
     expect((await prepare(method, params, intent)).ready).toEqual(blocked)
     await (await prepare('getState', window, intent)).run()
@@ -79,7 +90,13 @@ it.each([
     await expect(review.invocation(handle).invoke(call.toolUseId, op, signal)).resolves.toEqual({
       dispatched: true,
     })
-    expect(operate).toHaveBeenLastCalledWith(op, call.toolUseId, ready.operationId, signal, 'sample')
+    expect(operate).toHaveBeenLastCalledWith(
+      op,
+      call.toolUseId,
+      ready.operationId,
+      expect.any(AbortSignal),
+      'sample',
+    )
     expect(invoke).not.toHaveBeenCalled()
     expect((await prepare(method, params, intent)).ready).toEqual({ kind: 'deny', code: 'VERIFY_REQUIRED' })
   },

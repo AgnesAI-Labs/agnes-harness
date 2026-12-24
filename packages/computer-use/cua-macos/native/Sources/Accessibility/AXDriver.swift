@@ -102,9 +102,27 @@ struct ProcessRef {
     NSWorkspace.shared.runningApplications.compactMap(ProcessRef.init)
   }
   var isCurrent: Bool { Self.started(pid) == launched }
+  // LaunchServices can briefly omit a live process while it refreshes its
+  // application list. Retry only a missing lookup. A different process,
+  // a terminated app or mismatched bundle evidence always fails closed.
+  static func resolve<T>(
+    current: () -> Bool, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.015) },
+    lookup: () -> T?
+  ) throws -> T {
+    for attempt in 0...2 {
+      try Task.checkCancellation()
+      guard current() else { throw Refusal.stale }
+      if let app = lookup() {
+        guard current() else { throw Refusal.stale }
+        return app
+      }
+      if attempt < 2 { pause() }
+    }
+    throw Refusal.stale
+  }
   func validate() throws -> NSRunningApplication {
-    guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-      Self.started(pid) == launched, app.bundleIdentifier == bundle,
+    let app = try Self.resolve(current: { isCurrent }) { NSRunningApplication(processIdentifier: pid) }
+    guard app.processIdentifier == pid, !app.isTerminated, app.bundleIdentifier == bundle,
       app.bundleURL?.resolvingSymlinksInPath() == location
     else { throw Refusal.stale }
     return app

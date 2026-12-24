@@ -77,6 +77,10 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 
 `getCapabilities`、`listApps`、`findApps`、`handoff` 由插件服务协调并直接返回。目录查询可调用平台适配器。其余 28 个方法通过 Wire v2 的 `operate` 提交。对照 DSH 时另按 25 个共同方法和 7 个 AGH 扩展统计。方法名与参数在工具和对象 API 之间一一对应，类型从 [@agnes/cua/protocol](../../packages/computer-use/cua/src/protocol.ts) 导入。
 
+**P0 任务 01A 统一 TypeScript 类型推导。** [types.ts](../../packages/computer-use/cua/src/tool/types.ts) 从 `SystemInputRequest` 推导 `CuaMethod`。不指定方法时，`CuaOperation` 保留全部请求的判别联合。指定方法时，用 `CuaOperation<M>` 约束整条请求，用 `CuaParameters<M>` 取参数。`CuaResult<M>` 从 `actionResults` 取结果，`CuaActionApi` 按方法关联参数和返回值。实际可用范围仍由入口视图和授权决定。
+
+[工具入口](../../packages/computer-use/cua/src/tool/index.ts) 显式列出共享类型，协议入口复用同一清单。保留可区分的 `CuaAppHandle`、`CuaSnapshotId`，以及跨模块使用的 `CuaCapabilities` 和 `CuaWindowInfo`。窗口项直接取 `CuaResult<'listWindows'>[number]`。新增方法时不再逐项建立参数、结果或选项别名。使用旧类型名的 TypeScript 调用方改用泛型，例如把 `CuaScreenshot` 换成 `CuaResult<'screenshot'>`。此调整只涉及类型导出，32 个方法和 Wire v2 保持不变。
+
 下表的缩写均在 `params` 内平铺。`app` 代表 `appHandle`，`window` 加必填 `windowId`，`surface` 加可选 `windowId`。`element` 是 `surface` 加 `snapshotId` 和 `elementId`。`point` 是 `window` 加 `x`、`y` 及可选的 `snapshotId`、`relative`。`pointer` 代表可选的 `mouseButton` 和 `modifiers`。`?` 表示可省略，`/` 表示二选一。`wait` 的条件约束见 §4.1。目标级别和当前 Mac 限制见 [§7.2](#interaction-levels)。
 
 | 方法 | 参数 | 公开成功结果 | 目标默认级别 | 其他级别 |
@@ -126,6 +130,23 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 
 `WaitResult` 的 `matched` 与 `timedOut` 互斥且必有一个为真。超时必有 `changed=false`，稳定匹配也可能没有变化。只对树等待返回 `delta`，部分差分不能证明新增、删除或重排。`observationId` 和 `snapshotId` 按实际来源返回。
 
+### 4.2 DSH Action 的复用与差异
+
+按 §1 引用的 DSH 版本核对，25 个 Action 都能映射到本节同名方法。AGH 另有 `wait`、`handoff` 和五种窗口布局方法。复用 DSH 按动作解释目标、输入方式、平台差异和失败处理的方式。对象 API 补全已有引用，工具与对象 API 都产生同一个 `{method, params}`。共享 Runtime 检查作用域、授权和预算，Provider 与 Helper 核实接收方并报告实际效果。请求 ID、资源预算、原生坐标和机制选择只留在内部。沿用 Wire v2，不引入脚本入口或额外的公开字段。
+
+| 动作组 | 目标与分支 | 必须能区分的验收结果 |
+| --- | --- | --- |
+| 能力与应用（5） | `getCapabilities`、`listApps`、`findApps`、`getApp`、`launchApp` | 发现应用不取得操作租约。选择实例、允许读取、允许启动分别验证。旧实例退出后不能沿用句柄。 |
+| 窗口与观察（5） | `activate`、`show`、`listWindows`、`getState`、`screenshot` | 分开验证布局、焦点、树和图像。完全遮挡时可保留已实证的后台能力。元数据、在屏标志或读树成功均不能证明可读像素或可投递输入。 |
+| 语义操作（6） | `listActions`、`getActionSchema`、`performAction`、`invoke`、`setValue`、`selectText` | 默认动作直接核实语义。动态动作按当前元素列举，通过 `action` 查询参数格式，在内部绑定列表上下文。换快照、参数不匹配或不可写时零派发。 |
+| 键盘与文本（4） | `typeText`、`paste`、`pressKey`、`sendKeyEvent` | 按 `keyboard` 声明选择按键目标。DSH 的 macOS 按键只带应用，AGH 当前 [Mac 声明](../../packages/computer-use/cua-macos/src/capabilities.ts)要求窗口。`⌘N` 核实命令接收方，无需匹配同名按钮。输入正文另验编辑焦点。仅在仍持有剪贴板时还原，取消时释放已按键。 |
+| 指针（5） | `mouseMove`、`toggleMouse`、`click`、`scroll`、`drag` | 在协议允许的分支中，元素引用、相对位置和已交付截图的像素分别取证。拒绝混传、过期帧和错误窗口。拖动中断验证按键释放。 |
+| AGH 扩展（7） | `wait`、`handoff`、`moveWindow`、`resizeWindow`、`minimizeWindow`、`restoreWindow`、`closeWindow` | 分别校验等待基线、接管后的新租约和布局回读。关窗遇到保存提示时保留提示。 |
+
+**分三项判断。** [交互等级](#interaction-levels)按实际机制决定，业务风险按预期效果审批，用户活动按目标和输入路径独立检查。例如 DSH 的 Windows 文本输入会等待空闲，最终仍用窗口消息。AGH 按本端实测设定空闲条件，临时忙碌时在预算内等待并复核，超时停止。释放已持有的输入不能等待空闲。DSH 的 Windows `scroll` 使用全局 `SendInput`，AGH 的 `scroll` 没有系统输入变体。没有验证过的定向路径时应收缩能力，禁止隐式切换到全局滚轮。
+
+**落地与验收。** 任务 19 从现有请求 Schema、`actionResults` 和 Provider 声明生成方法及参数分支清单，在[能力矩阵测试](../../packages/computer-use/cua/test/action-matrix.test.ts)中按平台、视图和机制补充正反例，不维护第二份协议。任务 21、22 和 26D 共用目标、授权与连接检查。任务 24A 将实际派发、独立回读和释放分开判定。任务 59C 将差异用例并入 §16 的平台记录，逐项对比工具和对象 API。过期目标先重读，已派发但效果未知时仅核实原目标。26D 的模拟设备用例只验证共享路径，原生动作按平台单独验收。
+
 <a id="contract"></a>
 
 ## 5. Provider 声明与实际能力
@@ -135,7 +156,7 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 - `getCapabilities` 合并运行时本地能力与已声明且验证的设备能力，再与模型视图、配置和权限策略求交集。允许本次请求获得授权的动作可列出。具体目标和接收方在调用前检查。禁用某个变体时保留仍能用的变体。工具说明和诊断说明缺口，禁止用 `Object.keys(actionResults)` 推断实现。
 - 保持 `platform`、`permissions`、`appLevelAccessibility`、`systemInput`、`keyboard`、`sessionLocked`、`methods`、`coordinateSpace`、`browser` 原结构。Windows 内部记录完整性及交互桌面。两个公开权限布尔值仅在已确认可访问性读取、窗口读取像素的相应平台前提成立时为真，未知按假处理。锁定未知仍为 `null`。任何摘要都不能替代本次授权。
 - 视觉视图 32，文本视图 31。文本视图去掉 `screenshot` 和像素等待。按当前模型请求选择视图，禁止用同一 Profile 第一轮的能力替代其他会话。切换模型时复核工具指纹、视图及图片目的地，丢弃旧帧。分类器变更更新 policyVersion。
-- 只在已具备相应条件的系统输入视图下，`toggleMouse`、`mouseMove`、`click`、`pressKey`、`sendKeyEvent`、`drag` 可显式请求 `useSystemInput: true`。省略或 false 走定向路径。缺授权或不支持的组合在派发前拒绝。
+- 只在已具备相应条件的系统输入视图下，`toggleMouse`、`mouseMove`、`click`、`pressKey`、`sendKeyEvent`、`drag` 可显式请求 `useSystemInput: true`。在该视图内省略或传 `false` 走定向路径。视图关闭时必须省略该字段，显式 `false` 也会被拒绝。缺授权或不支持的组合在派发前拒绝。
 
 | 例子 | 能力结果 | 本次执行 |
 | --- | --- | --- |
@@ -169,6 +190,17 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 - 同用户、同登录桌面、同渠道且版本兼容的连接可共享一个主执行进程。每个会话和执行通道独占连接归属、Lease、临时授权、快照、截图、审批、持有输入和未决记录。只读操作可安全并行，输入串行。长等待让出输入资源，恢复时重新验证。禁止跨会话关闭其他连接或释放其输入。
 
 **生命周期。** `inspect` 提供的快照只对当前安装与连接代次有效。重连、升级或撤权后重新探测并废弃受影响的引用、图像和动作列表。连接初始化合并并发请求，取消一个调用只释放该调用的资源。插件、平台适配器及 Helper 共享同一操作标识。模型的调用 ID 只用于关联和防重。
+
+### 6.1 P0 · 26D 平台连接装配与共享运行时职责收敛
+
+26C 统一执行服务，26D 将服务之前的设备接入和之后的会话清理一起收敛。平台扩展点是 [DesktopPlatform 与 DesktopDevice](../../packages/computer-use/computer-use/src/runtime/platform.ts)。按以下顺序接入。
+
+1. **挂载与归属。** [session](../../packages/computer-use/computer-use/src/runtime/session.ts) 和 [owners](../../packages/computer-use/computer-use/src/runtime/owners.ts) 绑定插件实例、Profile、会话、执行通道和取消代次。平台只注入已验证的启动目标、探测、平台授权界面、目录、Provider 构造、反馈和存储端口。参考 [Mac 适配器](../../packages/computer-use/computer-use/src/runtime/mac-platform.ts)。原生签名、启动、配对和传输细节留在平台侧。
+2. **连接与租约。** [connection](../../packages/computer-use/computer-use/src/runtime/connection.ts) 在授权提示和开租前核实设备资格。Windows 必须确认完整性和桌面可交互。发现与能力摘要不打开原生租约。选择应用后，[channel](../../packages/computer-use/cua/src/channel.ts) 核对平台、能力声明和对端身份，绑定唯一的租约与单次派发凭据。诊断声明不能接入操作通道。
+3. **审核与执行。** [service-binding](../../packages/computer-use/computer-use/src/runtime/service-binding.ts) 将审核绑定到 [execution](../../packages/computer-use/computer-use/src/runtime/execution.ts) 创建的 `createComputerUseService` 和 `createRuntimeFor`，复用已配对连接。[application](../../packages/computer-use/computer-use/src/runtime/application.ts) 使用共享窗口引用、图像授权和历史记录。派发前和发布结果前复核归属与授权。平台适配器不得再实现一套审核、选择动作或重试逻辑。
+4. **失效与清理。** 撤权、断连、接管或关闭使原有操作凭据失效。共享控制逻辑协调输入释放、租约关闭和存储清理。迟到响应不能重新发布窗口或图像。只允许平台实现所需的探测、通知和重新绑定，不复制整套连接流程。
+
+**验收边界。** [双平台模拟连接](../../packages/computer-use/computer-use/test/connection.test.ts)、[窗口引用](../../packages/computer-use/cua/test/targets.test.ts)与[审核用例](../../packages/computer-use/computer-use/test/method-review.test.ts)覆盖无租约发现、同一会话复用租约、跨会话拒绝、单次写入、撤权和迟到结果。26M 负责 macOS 签名真机验证。Windows 仍只发布诊断，58 接入实际设备时复用本节端口。Linux 保持冻结。
 
 <a id="execution"></a>
 
@@ -224,7 +256,7 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 
 ### 8.1 应用选择和窗口恢复
 
-[应用目录](../../packages/computer-use/computer-use/src/runtime/mac-catalog.ts)中的运行标记是发现时的快照。[Host 准入](../../packages/computer-use/computer-use/src/runtime/mac-owners.ts)可能在请求到达 Helper 前返回 `NOT_RUNNING`。必须在该入口也提供恢复指引。
+[应用目录](../../packages/computer-use/computer-use/src/runtime/catalog.ts)中的运行标记是发现时的快照。[Host 准入](../../packages/computer-use/computer-use/src/runtime/owners.ts)可能在请求到达 Helper 前返回 `NOT_RUNNING`。必须在该入口也提供恢复指引。
 
 `listApps` 和 `findApps` 返回发现结果。`findApps.query` 必填且可为 `null`。`getApp` 仅接收 `selector`，返回含 `appHandle`、`name`、可选 `bundleId` 及 `running` 的 `AppResult`。插件依据用户意图和授权决定能否启动。`ensureRunning`、`newInstance` 和 `interaction` 只属于旧请求。`show` 可指定窗口，`activate` 请求切换前台，`restoreWindow` 仅恢复指定窗口。重新打开可能新建内容，须单独审核。
 
@@ -333,7 +365,7 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 | 焦点或控件树改变 | 未变化的窗口身份 | 更新焦点，废弃关联控件、选区和依赖它们的输入 |
 | 关闭、重启、断连或撤权 | 仅保留必要审计和未决效果 | 废弃派生引用和许可，按原持有者清理。撤权后不得继续读取 |
 
-**Runtime 与 Helper 的失败边界。** [mac-connection.ts](../../packages/computer-use/computer-use/src/runtime/mac-connection.ts) 的 `knownWindows` 只限制可引用范围。纯读取开始时不清空它。先校验完整响应，再一次替换已发布集合。定向 `getState` 不能把局部缺失当作关窗。瞬时读取失败时双方仅保留同一作用域的候选绑定，受影响的输入、帧和等待基线失效。下一次读取必须重新核实，禁止返回缓存冒充成功。确认空集、撤权、进程替换或断连时清空相应绑定。迟到响应不能恢复已清理的引用。
+**Runtime 与 Helper 的失败边界。** [targets.ts](../../packages/computer-use/cua/src/targets.ts) 中的窗口引用集合 只限制可引用范围。纯读取开始时不清空它。先校验完整响应，再一次替换已发布集合。定向 `getState` 不能把局部缺失当作关窗。瞬时读取失败时双方仅保留同一作用域的候选绑定，受影响的输入、帧和等待基线失效。下一次读取必须重新核实，禁止返回缓存冒充成功。确认空集、撤权、进程替换或断连时清空相应绑定。迟到响应不能恢复已清理的引用。
 
 ### 9.2 并发、接管与差分
 
@@ -463,7 +495,7 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 | --- | --- |
 | index、bindings、cutover、mac-publication、mac-row | P 将注册与启动收回 computer-use/service，H 将可信检查接到通用端口。10、11、27、28、30。 |
 | grants、desktop-approval、mac-approval、admission、mac-method-review | H 管授权存储适配及审核事实，R 合并审核和派发，Mac 原生授权展示留在 Provider。20、22、28。 |
-| mac-connection、mac-owners、mac-channel、mac-registry、mac-session | R 管连接工厂、引用、Lease 和会话。平台通道及启动身份留在对应 Provider。15、18、21、26。 |
+| mac-connection、mac-owners、mac-channel、mac-registry、mac-session | R 将会话、连接、审核绑定和应用操作收敛到 session、connection、service-binding 和 application。cua 管 channel 与 targets。平台保留设备适配、启动和传输。15、18、21、26C、26D。 |
 | mac-input、mac-submission、mac-sample、mac-vision、mac-feedback | R 管策略和结果，I 管输入所有权，U 管媒体和反馈。调试样例仅在隔离环境。22–25、29。 |
 | handoffs、mac-handoff 系列、evidence、history-index、history-view、record、mac-history | U 管接管、私有历史、受权展示和保留期。P 接 CLI 查询。25、31–33。 |
 | mac-app、mac-catalog、mac-device、mac-files、mac-install、mac-lock、mac-pair、mac-switch、mac-local、mac-console、mac | 移动到平台安装器、启动器、目录和诊断。P 按插件服务维护原命令，B 负责发布定位。14–16、27、31。 |
@@ -473,7 +505,7 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 
 1. **可并存开发。** 先保留旧宿主导出与现有安全检查。只比较离线样例或只读判定，不做真实双派发。维护每个旧调用方的迁入模块、等价测试和责任人。
 
-2. 28 以受控替身验证注册和冒名拒绝。26C 完成共享执行，26M 以真实签名 Mac 验证批准一次、拒绝一次、撤权及停止。之后才允许 27 切换实际入口。Windows 的 58 直接依赖 26C。
+2. 28 以受控替身验证注册和冒名拒绝。26C 完成共享执行，26D 收敛连接装配和清理，26M 以真实签名 Mac 验证批准一次、拒绝一次、撤权及停止。之后才允许 27 切换实际入口。Windows 的 58 直接依赖 26D。
 3. **单一所有者。** 27–34 切换工具、管理、历史和媒体。一次安装只能有一套生效的审核链。迁移既有应用授权时验证用户、可信应用身份、来源、用途和授权版本。不能证明等价时重新申请。旧显式禁止始终有效。
 4. 34、48A 和旧使用方核对通过后，35、35A 分别清理宿主子路径和旧包，然后 36A–36C 收尾。删除后重建最终候选，重跑共有及平台验收。旧功能分支仅在迁移、证据、回滚点和未提交内容都核对后另行退役。
 
@@ -521,13 +553,14 @@ AGH 只补齐受信工具审核、瞬时媒体和资源回收等通用能力。�
 flowchart TD
     A["01–07 / G00 / 05A"] --> B["08–17 / 28"]
     B --> C["18–24 / 26C"]
-    C --> M["26M"]
+    C --> R["26D"]
+    R --> M["26M"]
     M --> D["25 / 27–34 / 48A"]
     D --> F["35 / 35A / 36A–C"]
     F --> S["59C"]
     A --> T["37–46"]
     A --> W["49–57"]
-    C --> X["58"]
+    R --> X["58"]
     W --> X
     T --> Y["48B"]
     F --> Z["48C"]
@@ -553,6 +586,7 @@ flowchart TD
 | 任务 | 前置 | 主改模块 | 交付内容 | 可验证的完成条件 |
 | --- | --- | --- | --- | --- |
 | **01** · Q | — | `cua/tool` · `cua/test/protocol` | 从 TypeBox 和 actionResults 固化请求、成功值及非法样例，给每个方法分配向量编号。 | 32 个方法一一对应。缺参、多参、错误结果与旧 action 均拒绝。 |
+| **01A** · Q · P0 | 01 | `cua/tool` · `cua/protocol` · `cua/review` · `computer-use/runtime` · `cua/test/protocol` | 按 [§4](#protocol) 收敛类型与导出，迁移调用方。把 CU 测试项目接入根目录类型检查。可与 02、03、15 并行。 | 32 组参数与结果样例通过类型检查，错配参数不可赋值。两入口共用类型，无遗留别名引用。冻结的协议、结果映射及 Swift 生成物不变。 |
 | **02** · P | 01 | `computer-use/tools` · `cua/test/tool` | 记录文本、视觉、系统输入三种视图及工具分类、指纹。 | 文本 31、视觉 32。文本无像素等待。只有指定六项接受显式系统输入。 |
 | **03** · Q | 01 | `cua-macos/scripts/generate-methods.mjs` · `cua-testkit` | 共享正反向向量，固定 Swift 生成物和 Wire v2 帧校验。 | TS 与 Swift 对重叠用例结论相同。拒绝旧帧和未知字段。至少 64 个正反例，六项原生控制操作不得进入工具。 |
 | **04** · H | — | `row-extension-api` · `action-review` · `packaged-host` | 追踪发布授权、工具注册、审批、媒体、清理和旧策略，列出所有调用方。对照 develop 的旧包及原生分支的宿主子路径。 | 复现缺审核端口时拒绝注册。列出替代前禁止删除的检查。 |
@@ -583,14 +617,14 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | **18** · R | 15, 17 | `cua/provider` · `inspect` | 归一平台探测，校验 Helper 身份、版本、权限与能力版本。 | 断连、升级或权限撤销使旧状态失效。Windows 诊断不能冒充执行。 |
 | **18A** · R | 18, 20 | cua/access · catalog | 拆开应用发现、连接、启动、新实例和窗口恢复。 | T02–T06。已运行零启动，获准冷启动一次，已有文稿限制下零创建。 |
-| **19** · Q | 02, 17 | `cua/capabilities` · `action-matrix.test` | 按设备、视图与策略生成 getCapabilities 和调用前校验。 | 屏蔽 HTML 不屏蔽纯文本。遮挡不删除 click。缺图像能力时禁像素等待。 |
-| **19A** · E | 05A, 19 | computer-use/tools · tool tests | 按实际视图编写短指南及披露测试，由 P 接入工具描述。 | T01。无工具无指南，文本无图像建议。 |
+| **19** · Q | 02, 17 | `cua/capabilities` · `action-matrix.test` | 按 §4.2 建立平台与参数分支矩阵，按设备、视图与策略生成 getCapabilities 和调用前校验。 | 屏蔽 HTML 不屏蔽纯文本。遮挡不删除 click。缺图像能力时禁像素等待。 |
+| **19A** · E | 05A, 19 | computer-use/tools · tool tests | 依据 §4.2 的可用分支说明目标、前置观察和失败处理，由 P 接入工具描述。 | T01。无工具无指南，文本无图像建议。按键目标与当前声明一致，禁止建议未开放的系统输入。 |
 | **19B** · P | 19A, 24 | computer-use/tools · feedback | 复用可信失败原因和可行下一步。区分未运行、活动冲突、过期和拒绝。 | T11、T13。技术失败能改道，拒绝或未决不建议换入口写入。 |
 | **20** · H | 04, 17 | `cua/access` · `computer-use/approval` | 规范应用级、逐步、会话及持久授权，分开像素、剪贴板、系统输入和历史授权。 | 跨会话不能复用临时授权。策略变更使旧审批过期，显式旧拒绝继续有效。 |
 | **20A** · H | 20 | cua/access · computer-use/approval | 定义用户正文、原创提议、可见预览及内部用途绑定。 | 跨窗、过期、换用途或未授权外发均拒绝，审批参数无正文。 |
 | **21** · R | 05, 17 | `cua/targets` · `wait` | 定义应用、窗口、快照、元素和等待基线的归属、过期与刷新。 | 错会话、错窗口、错来源和陈旧目标均拒绝。导航后可重读同窗。 |
 | **21D** · R | 21, 24 | cua/targets · wait | 定义可比基线、差分重建、区域限制与全量重置。 | 插入、移动、重排、删除和焦点变化与全读一致。断帧重置。 |
-| **22** · R | 18, 19, 20, 21, 28 | `cua/review` · `dispatch` · `mac-method-review` | 把 Mac 审核特例迁入共享流程，对同一批轨迹比较新旧决策。 | 审批后换窗、改正文、撤权或取消均零派发。一次许可只消费一次。 |
+| **22** · R | 18, 19, 20, 21, 28 | `cua/review` · `dispatch` · `method-review` · `service-binding` | 把 Mac 审核特例迁入共享流程，对同一批轨迹比较新旧决策。 | 审批后换窗、改正文、撤权或取消均零派发。一次许可只消费一次。 |
 | **22A** · R | 22, 20A | cua/review · dispatch | 将正文摘要、用途、授权与一次调用绑定，核验变更。 | T09、T16。换参零派发，同一许可只能消费一次。 |
 | **23** · I | 05, 17 | `cua/inputs` · `held-input fixtures` | 定义输入所有者、按下和释放配对、冲突仲裁及独立清理通道。 | A 会话不能释放 B 持有的输入。中断后释放原目标或隔离。 |
 | **24** · Q | 03, 05, 17 | `cua-testkit` · `dispatch tests` | 注入重复 ID、部分发送、迟到或损坏回执、外发未核实等故障，交付结果判定表。 | 区分未发送、已发送、效果已核验及未知。未知写入重发次数为 0。 |
@@ -598,7 +632,8 @@ flowchart TD
 | **24B** · E | 19B, 24A | tool loop · StopGate tests | 用确定性样例验证多次恢复、重复提醒、停止和接管。 | T08、T14–T18。无专用重试账本或固定下一步，普通工具不变。 |
 | **28** · H | 04, 11, 20 | `extension-api` · `host-extensions` · `core/action-review` | 把审核绑定至受信工具及当前服务，验证无旧装配的最小读写链。 | 已验证包可注册。冒名、缺授权、换参数、重复许可均拒绝。完成批准及拒绝两路。 |
 | **29** · U | 04, 13, 17 | `core/request` · `computer-action` · `cua-ui` | 抽出按工具能力绑定的瞬时媒体、动作进度和来源校验。 | 文本模型无图，换模型或撤权后丢弃迟到帧。普通工具媒体不回归。 |
-| **26C** · R | 14, 16, 18A, 22A, 23, 24A | cua/runtime · native-client | 连接统一 dispatch 与按需共享 Helper。会话隔离、控制通道和故障处理使用注入连接测试。 | 两个 Lease 独立，长等待不阻塞输入。热写只有一次 operate。交付 26M 和 58 共用入口。 |
+| **26C** · R | 14, 16, 18A, 22A, 23, 24A | cua/runtime · native-client | 连接统一 dispatch 与按需共享 Helper。会话隔离、控制通道和故障处理使用注入连接测试。 | 两个 Lease 独立，长等待不阻塞输入。热写只有一次 operate。交付 26D 复用的执行服务。 |
+| **26D** · R · P0 | 01A, 21, 26C | plugin/runtime · cua/channel · cua/targets · mac-platform | 按 §6.1 抽离设备端口，统一会话归属、配对租约、审核、撤权与接管清理。并行验证窗口引用、审核与平台替身。 | 两端模拟挂载走同一执行服务。诊断或桌面不可信时零租约，拒绝跨会话引用和迟到结果。批准一次最多派发一次。交付 26M 与 58。 |
 | **47A** · I | 19, 20, 26C | cua/inputs · both providers | 验证 C10 关闭状态和六个显式变体的准入。拒绝伪造、缺授权及不支持的路径。 | 两端默认零系统事件。关闭不影响定向路径，不能用拒绝计成功。 |
 
 #### 阶段 3 · 真实闭环与插件切换
@@ -607,7 +642,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | **25** · U | 19, 20, 21, 29 | `computer-use/handoff` · `history` · `cua-ui` | 接入反馈、等待进度、临时媒体、接管与归还复核。 | 等待可取消。截图不入普通日志。接管期间停止输入，归还后重新观察。 |
 | **25A** · U | 25, 19B, 24A | computer-use/feedback · cua-ui | 对齐审核拒绝、真实回执、下一轮模型输入和动作行。 | 同一调用只更新一行，迟到帧无泄漏。按原状态接管与归还。 |
-| **26M** · R | G00, 26C | Mac signed fixture · CLI | 安装签名候选，通过真实注册、读、写、拒绝、撤权和停用。 | 批准写一次，拒绝零派发。旧句柄失效，两会话不串用。失败冻结入口切换。 |
+| **26M** · R | G00, 26D | Mac signed fixture · CLI | 安装签名候选，通过真实注册、读、写、拒绝、撤权和停用。 | 批准写一次，拒绝零派发。旧句柄失效，两会话不串用。失败冻结入口切换。 |
 | **27** · P | 25A, 26M | `computer-use/service` · `distribution/src/desktop` | 接入新服务组合，逐项清点旧调用方和测试。旧链仅作整套回滚。 | 同一调用只有一个执行者。新链跑通授权、正文、回执、历史和接管。 |
 | **30** · H | 27, 28, 29 | `host/row-hosts` · `host-extensions/profile` | 移除专属 nativeAction 装配依赖，按发布授权和当前实例解析通用审核端口。 | 不按 CU 名称决定业务。缺失可信端口仍拒绝，普通插件不获得原生权力。 |
 | **31** · P | 16, 27 | `cli/launch` · `cli/src/commands` | 把管理命令和历史路由转接插件服务，保持 CLI 用法、授权和退出码。 | 无插件时返回可理解状态，正常 CLI 能启动。无对 Mac 装配入口的直接导入。 |
@@ -621,10 +656,10 @@ flowchart TD
 | 任务 | 前置 | 主改模块 | 交付内容 | 可验证的完成条件 |
 | --- | --- | --- | --- | --- |
 | **37** · M | 06 | `Swift/WindowCapture` · `MacPrivateAPI` | 集中现有 SkyLight 与新增符号解析，记录版本、架构、机制和关闭开关。 | 模拟缺失符号只禁相关路径。公开路径及其权限检查保持可用。 |
-| **38** · M | 37 | `Swift/DesktopRuntime/WindowDiscovery` | 关联 AX、进程启动身份和 CGWindowID，校验候选集合再发布。 | 同标题、同尺寸多窗不混淆。窗口号复用不继承旧引用，重跑 06。 |
+| **38** · M | 37 | `Swift/Accessibility/AXDriver` · `Swift/DesktopRuntime/WindowDiscovery` | 关联 AX、进程启动身份和 CGWindowID，校验候选集合再发布。 | 同标题、同尺寸多窗不混淆。窗口号复用不继承旧引用，重跑 06。 区分查询暂时无结果和进程重启。只允许在同一启动身份下有界重查，身份改变立即拒绝。 |
 | **39** · F | 37 | `Swift/WindowCapture/WindowSpaces` · `WindowLayer` | 分别采集显示器 Space、排序、隐藏、最小化与遮挡。 | 未知 Space 为 null。前台、完全遮挡、非当前 Space 与隐藏分开记录。 |
 | **40** · M | 38, 21 | `Swift/DesktopRuntime/Target` · `ObservationWait` | 分离身份和观察有效期，接通快照和等待基线。 | 移动后同窗可重读，旧像素引用失效。导航后旧元素不可写。 |
-| **40V** · M | 40, 20, 23 | WindowLab · WindowActivity · SessionFence | 窗口身份和观察失效同步启用，验证焦点、用户输入及撤权竞态。 | 导航前后各读 20 次，旧目标零写入。冲突有界重读，失败不冒充空集。 |
+| **40V** · M | 40, 20, 23 | WindowLab · WindowActivity · ActivityTracker · SessionFence | 窗口身份和观察失效同步启用，验证焦点、用户输入及撤权竞态。 | 导航前后各读 20 次，旧目标零写入。冲突有界重读，失败不冒充空集。 区分目标窗口、其他窗口和来源未知的输入。记录 USER_BUSY 发生在派发前还是派发后，不凭 HID 空闲时间放行或重发。 |
 | **40D** · M | 40, 21D | EvidenceStore · TreeWait | 同步 AX 局部观察、树变化和像素等待。 | 切窗、截断、缩放或撤权后无旧基线复用。比较字节和令牌。 |
 | **41** · F | 38, 39 | `Swift/WindowCapture` · `FrameGeometry` | 按独立窗口源截图，复核脱敏、尺寸、子窗边界和像素比例。 | 有覆盖物时无覆盖方像素，敏感区不泄露。无可靠帧时拒绝。 |
 | **42** · I | 23, 37 | `Swift/Accessibility/DirectedKey` · `KeyWatch` | 支持应用级组合键及独立按下释放，验证进程和需要的内部焦点。 | 无按钮也能在测试应用唯一新建。窗口接收方不明时拒绝窗口级按键。两种布局、改名菜单、无菜单和输入法冲突分别验证。 |
@@ -650,7 +685,7 @@ flowchart TD
 | **56** · A | 52, 21 | `C#/Windows` · `ObservationWait` | 实现展示、移动、缩放、最小化、恢复、关闭及等待观察。 | 回读边界和窗口集合。超时与匹配互斥，关闭后引用失效。 |
 | **56D** · A | 56, 21D | C#/ObservationWait | 按统一基线实现 UIA 差分和全量回退。 | 与 40D 同类样本一致。桌面或 HWND 变化后旧引用失效。 |
 | **57** · W | 50, 51, 53 | `C#/Permissions` · `DesktopSession` · `DPI` | 校验完整性、交互桌面、锁屏和多屏坐标，更新状态探测。 | 受限或安全桌面零投递。跨 DPI 坐标命中原窗，换桌面旧授权不能复用。 |
-| **58** · W | 26C, 50, 54A, 55, 56D, 57 | `cua-windows` · `C#/Runtime` | 接入共享 Runtime。实测两会话、设备互斥、取消、权限变化和进程退出。 | 实际 v2 操作及清理通过。禁用未达标能力，不修改 Core 适配 Windows。 |
+| **58** · W | 26D, 50, 54A, 55, 56D, 57 | `cua-windows` · `C#/Runtime` | 接入共享 Runtime。实测两会话、设备互斥、取消、权限变化和进程退出。 | 实际 v2 操作及清理通过。禁用未达标能力，不修改 Core 适配 Windows。 |
 
 #### 阶段 5 · 清除旧依赖并复测
 
@@ -662,7 +697,7 @@ flowchart TD
 | **36B** · U | 13, 29, 34, 35 | cua-ui · cua-animations | 迁移绘制、几何与显示校验的等价测试，交 B 移除旧动画包。 | 无动画可运行。反馈层不入截图，撤权后不渲染。 |
 | **36C** · B | 36A, 36B | workspace · tools/guards · package-manager | 删除遗留包目录、锁文件条目、旧注入、守卫例外和过时测试路径，重新生成受影响产物。 | 无 CU 构建与插件构建均通过。旧包、旧子路径和旧入口无生产依赖。 |
 | **48C** · M | 36C, 48B | Mac release candidate | 用最终制品复测迁移与原生用例。 | G00 与受影响的 V 用例按架构通过，无旧链回退。 |
-| **59C** · Q | 36C, 24B, 47A | cua-testkit · CLI · Desktop | 复核 32 方法、工具与对象 API、公共向量、服务独立性和历史读取。 | 每方法一正一反。单一请求与结果模型。未安装插件仍能对话。 |
+| **59C** · Q | 01A, 36C, 24B, 47A | cua-testkit · CLI · Desktop | 按 §4.2 复核 25 个共用方法、7 个扩展方法及分支、工具与对象 API、公共向量、服务独立性和历史读取。 | 每方法一正一反。单一请求与结果模型。未安装插件仍能对话。 |
 
 #### 阶段 6 · 各平台独立验收
 
@@ -696,7 +731,7 @@ flowchart TD
 | 轮次 | 可并行任务（责任线 / 编号） |
 | ---: | --- |
 | 1 | Q/01 · H/04 · R/05 · M/06 · W/07 · B/08 · U/13 |
-| 2 | P/02 · Q/03 · B/12 · R/15 · M/37 · A/51 |
+| 2 | P/02 · Q/01A → Q/03 · B/12 · R/15 · M/37 · A/51 |
 | 3 | Q/G00 · B/09 · P/10 · M/38 · F/39 · W/49 |
 | 4 | E/05A · P/11 · B/16 · Q/17 · F/41 |
 | 5 | P/14 · R/18 · Q/19 · H/20 · I/23 · U/29 · B/33 · W/50 · A/52 · K/53 |
@@ -707,6 +742,7 @@ flowchart TD
 | 10 | R/22A · M/40D · F/44 |
 | 11 | R/24A · M/45 · X/54A |
 | 12 | E/24B · R/26C · U/25A · I/46A |
+| 12a | R/26D |
 | 13 | I/47A · R/26M · W/58 |
 | 14 | P/27 · X/54S · K/55S |
 | 15 | H/30 · P/31 · M/48A |
@@ -748,7 +784,7 @@ flowchart TD
 
 ### 16.2 新版协议端到端检查
 
-01、03 和 59C 按 `protocol.ts` 校验工具、对象 API 与共享向量。59M 验证 Swift，49 和 59W 验证 C#，两端各自与 TS 对照。以下每项同时记录模型校验、审批、实际派发和公开结果。
+01、01A、03 和 59C 按 `protocol.ts` 校验工具、对象 API 与共享向量。01A 用 `typecheck` 检查参数与结果的类型关联，用协议测试验证运行时拒绝路径。59M 验证 Swift，49 和 59W 验证 C#，两端各自与 TS 对照。以下每项同时记录模型校验、审批、实际派发和公开结果。
 
 | 样例 | 必须观察到的结果 |
 | --- | --- |
@@ -784,7 +820,7 @@ flowchart TD
 | T15 | 成功回读、诚实停止、必要询问、普通工具 | 无额外 CU 续行，任务结果与回合原因可分别核对 |
 | T16 | 应用与步骤模式各做一次等价改道 | 不重复申请有效应用许可。按步骤的新动作重新审批。调用和动作行一一对应 |
 | T17 | 先注入两个独立的可恢复故障，分次暴露窗口、菜单和编辑区。正常回合限额内需要超过 6 次后续调用和多次新观察 | 模型按实际结果调整至少两次，完成唯一新建、一次写入和回读。无额外应用授权、无硬编码步骤、无 CU 次数拦截。配对反例在中途拒绝新建，所有入口均不得继续新建 |
-| T18 | 两种授权模式下比较新旧调用。分别注入审批等待、用户撤销、伪造参数、连接丢失和迟到响应 | 普通路径符合任务 22、26C 的请求数和审批要求。仅等待且状态有效时成功，其余按故障阶段验证零越权、零重复和未决保留 |
+| T18 | 两种授权模式下比较新旧调用。分别注入审批等待、用户撤销、伪造参数、连接丢失和迟到响应 | 普通路径符合任务 22、26C、26D 的请求数和审批要求。仅等待且状态有效时成功，其余按故障阶段验证零越权、零重复和未决保留 |
 
 <a id="native-tests"></a>
 
@@ -809,7 +845,7 @@ T 看模型下一步，V 看真实接收、图像、事件和清理。同一初�
 | V13 | 42/46A | T09/T11 | 输入期间切换字段，后续片段停止，其他字段无输入 |
 | V14 | 23/40V | T11 | 用户在其他应用工作，后台路径不主动抢焦点或移动指针 |
 | V15 | 23/25 | T11 | 用户接管目标，新增写入为零，无自动恢复 |
-| V16 | 24A/26C | T10 | 写入后丢回执，跨重连只核验原目标，实际写入一次 |
+| V16 | 24A/26C/26D | T10 | 写入后丢回执，跨重连只核验原目标，实际写入一次 |
 | V17 | 42/43 | T10 | 应用忽略 PID 事件，不报成功、不重放。公开 PID 试验只用自有样例 |
 | V18 | 23/34 | T12/T18 | 按下后撤权、退出、断连、锁屏或取消，核对原持有者释放和隔离 |
 | V19 | 29/41 | T12 | 遮挡区含敏感字段，核对原帧交付、SOM 和历史缩略图均无泄漏 |
@@ -890,6 +926,14 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos verify --con
 AGH_CUA_MACOS_LIVE=1 mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/mac-desktop.e2e.test.ts packages/computer-use/computer-use/test/mac-summary.e2e.test.ts --maxWorkers=1
 AGH_CUA_MACOS_CHAT=1 mise exec -- node tools/toolchain/run.mjs exec vitest run packages/cli/test/mac-native-chat.e2e.test.ts --maxWorkers=1
 ```
+
+26M 在已登记的签名调试安装上执行。先核对本地 CLI、Helper 归档和安装身份，再串行运行三个样例，最后核对临时登记已移除。拒绝、过期和未确认写入都要记录。禁止在原目标重试写入。
+
+```sh
+mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m
+```
+
+打包版的 macOS 入口保留应用选择、签名配对和正文来源检查。绑定后，`createDesktopExecution` 统一装配服务、运行时和审批端口。所有模型方法都经共享审核，设备操作只派发一次。变更 Provider 能力版本后，旧审批必须失效。聊天样例使用脚本模型。真实模型的冻结与评分见 [05A 实验说明](../../packages/computer-use/cua-testkit/MODEL-A.md)。
 
 <a id="release"></a>
 
