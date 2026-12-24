@@ -78,6 +78,7 @@ enum UnicodeInsertion {
 
 extension Observation {
   func checkUnicodeTarget(_ el: ElementState) throws {
+    guard inputLayout != nil else { throw Refusal.unavailable }
     guard complete, visual == nil, !restrictedWrite, submission == nil,
       el.control.role == kAXTextAreaRole, el.text?.unicodeOnly == true,
       el.insertionPoint != nil, context.window == window.window.ax, context.focus == el.control.node,

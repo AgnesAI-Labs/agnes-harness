@@ -75,8 +75,8 @@ extension KeyboardPlan {
     _ el: ElementState, plan: InputContext, action: String, activity: Int,
     beforeSend: () throws -> Void
   ) throws -> KeyGuardian.Result {
-    let layout = try self.layout
-    guard !Thread.isMainThread, let stroke, let value = el.value, let marker = plan.fence.pressMarker
+    guard !Thread.isMainThread, let inputSource, let stroke, let value = el.value,
+      let marker = plan.fence.pressMarker
     else { throw Refusal.forbidden }
     let control = el.control
     let process = control.window.owner
@@ -92,7 +92,7 @@ extension KeyboardPlan {
           && NSWorkspace.shared.frontmostApplication == app
           && control.node.read(kAXFocusedAttribute) as? Bool == true
           && (try? plan.observation.context.check(control.window)) != nil
-          && (try? KeyboardLayout.current()) == layout
+          && (try? KeyboardSource.current()) == inputSource
       })
     guard result == .completed else { return result }
     // Posted events do not prove an edit. Poll the original target, never
@@ -101,7 +101,7 @@ extension KeyboardPlan {
       live() && app.isActive && NSWorkspace.shared.frontmostApplication == app
     }) {
       try demand(desktopAvailable() && Permissions.probe().ready)
-      try layout.requireSame(KeyboardLayout.current())
+      try inputSource.requireSame(KeyboardSource.current())
       try plan.observation.window.check()
       if let effect { return try effect.verify(el, plan.observation) }
       guard let expected, let now = try? control.readEditor(expected: value, selection: expected)

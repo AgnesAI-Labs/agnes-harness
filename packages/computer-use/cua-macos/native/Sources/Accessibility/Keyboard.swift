@@ -1,8 +1,47 @@
 import AppKit
 import Carbon
 
-// No fallback to the last ASCII layout while an input method is composing.
-// TIS must be sampled on the main thread. Keep the layout local to the plan.
+// Fixed virtual keys still require a stable, non-IME source. Only
+// character-based paths need its translation table.
+struct KeyboardSource: Equatable {
+  let id: String
+  let keyboard: UInt32
+  private let data: Data?
+
+  init(kind: String, id: String, keyboard: UInt32, data: Data?) throws {
+    guard KeyboardLayout.acceptsSource(kind), !id.isEmpty else { throw Refusal.unavailable }
+    self.id = id
+    self.keyboard = keyboard
+    self.data = data
+  }
+
+  var layout: KeyboardLayout {
+    get throws {
+      guard let data, data.count >= MemoryLayout<UCKeyboardLayout>.size else { throw Refusal.unavailable }
+      return KeyboardLayout(id: id, data: data, keyboard: keyboard)
+    }
+  }
+
+  func requireSame(_ observed: Self?) throws {
+    guard self == observed else { throw Refusal.stale }
+  }
+
+  static func current() throws -> Self {
+    if !Thread.isMainThread { return try DispatchQueue.main.sync { try current() } }
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+      let kind = TISGetInputSourceProperty(source, kTISPropertyInputSourceType),
+      let name = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
+    else { throw Refusal.unavailable }
+    let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData).map {
+      Unmanaged<CFData>.fromOpaque($0).takeUnretainedValue() as Data
+    }
+    return try Self(
+      kind: Unmanaged<CFString>.fromOpaque(kind).takeUnretainedValue() as String,
+      id: Unmanaged<CFString>.fromOpaque(name).takeUnretainedValue() as String,
+      keyboard: UInt32(LMGetKbdType()), data: data)
+  }
+}
+
 struct KeyboardLayout: Equatable {
   let id: String
   let data: Data
@@ -17,18 +56,7 @@ struct KeyboardLayout: Equatable {
   }
 
   static func current() throws -> Self {
-    if !Thread.isMainThread { return try DispatchQueue.main.sync { try current() } }
-    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-      let kind = TISGetInputSourceProperty(source, kTISPropertyInputSourceType),
-      acceptsSource(Unmanaged<CFString>.fromOpaque(kind).takeUnretainedValue() as String),
-      let name = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
-      let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-    else { throw Refusal.unavailable }
-    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-    guard data.count >= MemoryLayout<UCKeyboardLayout>.size else { throw Refusal.unavailable }
-    return Self(
-      id: Unmanaged<CFString>.fromOpaque(name).takeUnretainedValue() as String,
-      data: data, keyboard: UInt32(LMGetKbdType()))
+    try KeyboardSource.current().layout
   }
 
   func commandCode(_ letter: String) throws -> CGKeyCode {
@@ -173,13 +201,13 @@ extension AXUIElement {
 }
 
 struct KeyboardPlan {
-  // Range setters never generate key events. All event routes, including
-  // Unicode insertion and paste, must bind a real layout to the observation.
-  private let physicalLayout: KeyboardLayout?
+  // Range setters never generate events. Unicode insertion and paste
+  // also require the translation table at preflight and before sending.
+  let inputSource: KeyboardSource?
   var layout: KeyboardLayout {
     get throws {
-      guard let physicalLayout else { throw Refusal.forbidden }
-      return physicalLayout
+      guard let inputSource else { throw Refusal.forbidden }
+      return try inputSource.layout
     }
   }
   let shortcut: Shortcut?
@@ -189,11 +217,11 @@ struct KeyboardPlan {
 
   init(_ key: Shortcut?, _ el: ElementState, _ obs: Observation) throws {
     switch key {
-    case .selectAll, .document: physicalLayout = nil
+    case .selectAll, .document: inputSource = nil
     default:
-      let current = try KeyboardLayout.current()
-      try current.requireSame(obs.inputLayout)
-      physicalLayout = current
+      let current = try KeyboardSource.current()
+      try current.requireSame(obs.inputSource)
+      inputSource = current
     }
     shortcut = key
     try el.validate(editing: true)
@@ -228,9 +256,9 @@ struct KeyboardPlan {
           == .visible,
         CGPreflightPostEventAccess()
       else { throw Refusal.unavailable }
-      guard let physicalLayout else { throw Refusal.forbidden }
+      guard let inputSource else { throw Refusal.forbidden }
       try demand(chord.directed)
-      stroke = try chord.resolve(physicalLayout)
+      stroke = try chord.resolve(inputSource.layout)
       effect = try KeyEffect.prepare(chord, el, obs)
       expected = nil
     case .move(let right, let shift):
@@ -295,7 +323,7 @@ struct KeyboardPlan {
 
   func check(_ el: ElementState, _ obs: Observation) throws {
     let current = try Self(shortcut, el, obs)
-    guard current.physicalLayout == physicalLayout, current.stroke == stroke, expected == current.expected,
+    guard current.inputSource == inputSource, current.stroke == stroke, expected == current.expected,
       effect == current.effect
     else { throw Refusal.stale }
   }

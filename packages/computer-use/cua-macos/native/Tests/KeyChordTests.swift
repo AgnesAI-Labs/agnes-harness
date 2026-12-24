@@ -20,8 +20,24 @@ final class KeyChordTests: XCTestCase {
     func unknown() throws -> KeyboardLayout { throw Refusal.unavailable }
     let arrow = try KeyChord("ArrowLeft", ["shift"]).resolve(unknown())
     XCTAssertEqual(arrow, KeyStroke(code: CGKeyCode(kVK_LeftArrow), flags: [.maskShift, .maskNumericPad]))
+    let kind = kTISTypeKeyboardLayout as String
+    let source = try KeyboardSource(kind: kind, id: "fixed", keyboard: 40, data: nil)
+    try source.requireSame(source)
+    XCTAssertEqual(try KeyChord("ArrowLeft", ["shift"]).resolve(source.layout), arrow)
+    XCTAssertEqual(try HeldKey("ArrowLeft", ["shift"], layout: source.layout).stroke, arrow)
+    XCTAssertThrowsError(try HeldKey("b", ["ctrl"], layout: source.layout))
+    XCTAssertThrowsError(try source.requireSame(nil))
+    XCTAssertThrowsError(try source.requireSame(KeyboardSource(kind: kind, id: "other", keyboard: 40, data: nil)))
+    XCTAssertThrowsError(try source.requireSame(KeyboardSource(kind: kind, id: "fixed", keyboard: 41, data: nil)))
+    let short = try KeyboardSource(kind: kind, id: "fixed", keyboard: 40, data: Data([1]))
+    XCTAssertThrowsError(try short.layout)
+    XCTAssertEqual(try KeyChord("ArrowLeft", ["shift"]).resolve(short.layout), arrow)
+    XCTAssertThrowsError(try KeyboardSource(kind: kind, id: "", keyboard: 40, data: nil))
+    XCTAssertThrowsError(try KeyboardSource(
+      kind: kTISTypeKeyboardInputMode as String, id: "composing", keyboard: 40, data: nil))
     for key in ["n", "1", "0", "-", "/", ";", "[", ".", "`"] {
       XCTAssertThrowsError(try KeyChord(key, []).resolve(unknown()), key)
+      XCTAssertThrowsError(try KeyChord(key, []).resolve(source.layout), key)
     }
   }
 

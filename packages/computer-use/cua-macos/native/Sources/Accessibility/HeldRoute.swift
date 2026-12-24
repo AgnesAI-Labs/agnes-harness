@@ -82,8 +82,8 @@ struct HeldRoute {
     else { throw Refusal.forbidden }
     try obs.checkTreePath(el)
     try obs.checkDocumentEditor(el)
-    let layout = try KeyboardLayout.current()
-    let binding = try HeldKey(name, modifiers, layout: layout)
+    guard let source = obs.inputSource else { throw Refusal.unavailable }
+    let binding = try HeldKey(name, modifiers, layout: source.layout)
     _ = try KeyboardPlan(binding.chord.map { chord -> Shortcut in
       if chord.horizontalMove {
         return .move(right: name == "ArrowRight", shift: modifiers.contains("shift"))
@@ -109,7 +109,10 @@ struct HeldRoute {
       pair = nil
       name = key
     }
-    let key = try name.map { try HeldKey($0, modifiers, layout: KeyboardLayout.current()) }
+    let key = try name.map { name in
+      guard let source = observation.inputSource else { throw Refusal.unavailable }
+      return try HeldKey(name, modifiers, layout: source.layout)
+    }
     let binding = KeyWatch.Binding(parent: getpid(), target: owner.pid, launched: owner.launched,
       tag: .random(in: 1...Int64.max), code: key?.stroke.code ?? 0,
       hold: KeyWatch.heldLimit, pointer: pair, key: name, modifiers: key == nil ? nil : modifiers)
