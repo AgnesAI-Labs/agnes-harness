@@ -59,6 +59,8 @@ describe('merged preset production validation', () => {
       'no-retry-hint',
       'short-shell-text',
       'spec-fidelity',
+      'minimal-harness',
+      'minimal-harness-limits',
     ]
     for (const name of [
       ...retired,

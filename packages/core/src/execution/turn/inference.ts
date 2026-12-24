@@ -18,7 +18,7 @@ import { watchPrefix } from '../../request/prefix-commit.js'
 import { finishAborted } from '../../step/control.js'
 import { CLOSED_BOOK_HIDDEN_TOOLS } from '../../step/eval-closed-book.js'
 import { PublishedStreams } from '../../step/preview.js'
-import { closeStoppedAdmission, TurnAdmissionStopped, turnTimeLimit } from '../../step/time-limit.js'
+import { closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { estimateTokens } from '../model-tokens.js'
 import { observePrefixAttempts, recordRequestComposition } from '../request-composition.js'
@@ -87,7 +87,6 @@ import {
 } from '../../request/experience.js'
 import { experienceForRequest } from '../../request/experience-room.js'
 import { historyLocationNote } from '../../request/history-locations.js'
-import { dateEntry, runEntry } from '../../request/minimal-harness.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
@@ -126,7 +125,7 @@ import { summaryBridgeRows } from './summary-bridge.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
 import { toolImageLabelRows } from './tool-image-labels.js'
-import { turnLimitRule, turnLimitSection, turnTimeNote } from './turn-limits.js'
+import { turnLimitSection, turnTimeNote } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
@@ -590,15 +589,7 @@ export async function prepareInferenceRequest(
   await s.ensureEnvelopeEpochs()
   // Measured now, as late as assembly allows, so the figure is as fresh as the request.
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
-  // `minimal-harness` states the limit once, on the run line of its context message.
-  const minimalHarness = s.preset.tools.evalTweaks.includes('minimal-harness')
-  const timeLimit = turnTimeLimit(t)
-  // `minimal-harness-limits`: the limits and how far along they are, as a rule under `run`.
-  const limitsRule =
-    minimalHarness && s.preset.tools.evalTweaks.includes('minimal-harness-limits')
-      ? turnLimitRule(s, t)
-      : undefined
-  const turnTime = minimalHarness ? undefined : turnTimeNote(s, t, language)
+  const turnTime = turnTimeNote(s, t, language)
   const progressCheck = await progressCheckNote(s, t, op, language)
   // A loop that brings its own message list (`options.messages`) gets no task experience: that list
   // is not the surface, so the frozen-snapshot check could never see a note it had sent.
@@ -624,22 +615,6 @@ export async function prepareInferenceRequest(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
-    ...(minimalHarness
-      ? {
-          minimalHarness: true,
-          // What Core itself states: the model, the date and how the turn runs. A session another
-          // agent started has no user to ask, so it runs unattended.
-          harnessEntries: [
-            { name: 'model', text: resolveModel(s, 'primary').model },
-            dateEntry(s.d.clock()),
-            runEntry({
-              unattended: isChildSession(s) || isUnattended(t),
-              ...(timeLimit ? { timeLimitMs: timeLimit.timeLimitMs } : {}),
-              ...(limitsRule === undefined ? {} : { limits: limitsRule }),
-            }),
-          ],
-        }
-      : {}),
     inlineImages: {
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,

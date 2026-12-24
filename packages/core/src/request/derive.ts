@@ -26,14 +26,6 @@ import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
 import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
-import {
-  type ContextEntry,
-  contextBlock,
-  escapeHarness,
-  finishHarnessMessages,
-  harnessSections,
-  taskVisible,
-} from './minimal-harness.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import {
   blocksOf,
@@ -102,10 +94,6 @@ export type DeriveInput = {
   /** Revision of the Core-owned memory contribution assembled for this exact prefix. */
   memoryRevision?: string
   kind: 'turn' | 'summary'
-  /** Bench switch `minimal-harness`: assemble the request the minimal-harness way. */
-  minimalHarness?: boolean
-  /** With `minimalHarness`: the session-context entries Core itself states (model, date, run). */
-  harnessEntries?: readonly ContextEntry[]
   /** Core's current model snapshot governs inline history; originals stay on the ledger. */
   inlineImages?: InlineImagePolicy
   merged: Merged
@@ -552,11 +540,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   //
   // The rule section is exempt because it quotes the delimiter it defines; scrubbing it would eat
   // its own example. Prepending it is also the order clamp — see UNTRUSTED_RULE_SECTION.
-  // Bench switch `minimal-harness`: a turn request's system message is the composed prompt alone.
-  // A summary request keeps the rule section; compaction is outside what the switch changes.
-  const bare = input.minimalHarness === true && input.kind === 'turn'
   const sections = [
-    ...(bare ? [] : [UNTRUSTED_RULE_SECTION, toolGuidance(input)]),
+    UNTRUSTED_RULE_SECTION,
+    toolGuidance(input),
     ...composeSystemPrompt(
       input.systemPrompt,
       input.merged.sections
@@ -671,43 +657,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   // derivation could compare against. Tested first so a `summary` derivation -- whose runtime
   // context is always empty and whose surface is only the sub-range being summarized -- never
   // scans at all.
-  // Bench switch `minimal-harness`: the session's facts go out as one context message, stated when
-  // they change, so the runtime-context snapshot is not sent.
-  const harness = bare ? harnessSections(input.merged.sections) : undefined
-  const changed =
-    !harness && Object.keys(rc).length > 0 && runtimeContextText !== lastRuntimeContextText(input.surface)
+  const changed = Object.keys(rc).length > 0 && runtimeContextText !== lastRuntimeContextText(input.surface)
   let event: EventInput | undefined
   const notes: EventInput[] = []
-  if (harness) {
-    // First among the rows written with this request, so at a turn's start it sits right after the
-    // user's input and `finishHarnessMessages` moves it ahead of that input.
-    const facts = rc.harness
-    const stated =
-      facts && typeof facts === 'object' && !Array.isArray(facts)
-        ? Object.entries(facts).flatMap(([name, text]) => (typeof text === 'string' ? [{ name, text }] : []))
-        : []
-    const block = contextBlock(
-      [...stated, ...(input.harnessEntries ?? []), ...harness.entries],
-      input.surface,
-    )
-    if (block) {
-      const text = sanitize(block)
-      notes.push(noteEvent(text))
-      messages.push({ role: 'user', seq: 0, content: [{ type: 'text', text }] })
-    }
-    // A background task's report is written once: while the visible conversation lacks it.
-    for (const task of harness.tasks) {
-      if (taskVisible(input.surface, task.id, task.started)) continue
-      // The body is defused before it is written, so the envelope around it counts the bytes that
-      // are sent and the committed row renders to the same text.
-      const report = noteEvent(
-        sanitize(task.open),
-        task.body ? escapeHarness(sanitize(task.body)) : undefined,
-      )
-      notes.push(report)
-      messages.push(toMessage(pendingUserNode(report), input.nonce, input.envelopeCache))
-    }
-  }
   const hookData = input.kind === 'turn' && pendingHookData(input.surface, input.hookData)
   if (hookData) {
     const hookNote = noteEvent(REQUEST_HOOK_DATA_HEADER, hookData)
@@ -725,10 +677,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     // A progress check goes after the live notes. A timed turn's measured time comes last of all the
     // notes written with the request, right before the model's next action.
     const rank = (prefix: string) => NOTE_RANK.get(prefix) ?? 2
-    const candidates = [
-      ...(input.notes ?? []),
-      ...liveContextNotes(harness ? harness.rest : input.merged.sections, input.surface),
-    ]
+    const candidates = [...(input.notes ?? []), ...liveContextNotes(input.merged.sections, input.surface)]
     // Include notes already admitted to this request in the same dedupe view as committed rows.
     const noteSurface = [...input.surface]
     for (const note of candidates.sort((a, b) => rank(a.prefix) - rank(b.prefix))) {
@@ -813,7 +762,6 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
       })
   if (tail) requestOnly.push(tail)
   messages.push(...requestOnly)
-  if (harness) finishHarnessMessages(messages, input.surface)
   // Tool schemas are scrubbed in every field, `parameters` to the leaves. A `ToolDef` arrives
   // through `registerTool`, the same tier as a contributed prompt section — and a tool description
   // is where a remote MCP server's text lands, since a `tools/list` response is authored by whoever

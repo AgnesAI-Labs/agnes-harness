@@ -1,12 +1,8 @@
-import { join } from 'node:path'
 import type { ChildTaskRecord } from '@agnes/extension-api'
 import { defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { describe, expect, it } from 'vitest'
-import { minTasksFor } from '../extensions/jobs/src/min/tasks.js'
-import { shellJobsFor } from '../extensions/jobs/src/registry.js'
 import {
   childControlWorktreePersist,
-  ecosystem,
   ecosystemInitFor,
   mountEcosystem,
   readSubagentLimits,
@@ -110,32 +106,6 @@ describe('mountEcosystem', () => {
     expect(seen.get('agnes/refine')).toBeDefined()
     expect('childControl' in (seen.get('agnes/refine') as object)).toBe(false)
     expect(seen.get('agnes/refine')?.secrets).toBe(init.secrets)
-  })
-})
-
-describe('agnes/jobs task logs', () => {
-  const initFor = (tweaks: string[]) => {
-    const controller = new AbortController()
-    const init = {
-      signal: controller.signal,
-      secrets: () => '',
-      profile: { dataDir: join('/srv', 'agh-data'), preset: { tools: { eval_tweaks: tweaks } } },
-    } as unknown as SeamInitContext
-    return { controller, init }
-  }
-
-  it('keeps task logs under the profile data directory with the minimal-harness switch', () => {
-    const { controller, init } = initFor(['minimal-harness'])
-    ecosystem['agnes/jobs'](init)
-    expect(minTasksFor(shellJobsFor(controller.signal)).logRoot).toBe(
-      join('/srv', 'agh-data', 'tmp', 'sessions'),
-    )
-  })
-
-  it('sets no task log directory without the switch', () => {
-    const { controller, init } = initFor([])
-    ecosystem['agnes/jobs'](init)
-    expect(minTasksFor(shellJobsFor(controller.signal)).logRoot).toBeUndefined()
   })
 })
 

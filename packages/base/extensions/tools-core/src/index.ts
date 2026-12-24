@@ -1,12 +1,10 @@
 import type { Disposer, ToolDef } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
-import { minTasksFor } from '../../jobs/src/min/tasks.js'
 import { type ShellJobs, standaloneShellJobs } from '../../jobs/src/registry.js'
 import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
 import { withStaleWriteHint } from './guards/feedback.js'
 import { forgetShellActivity } from './guards/observed.js'
-import { createMinTools } from './min/index.js'
 import { createEditTool, editTool } from './tools/edit.js'
 import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
@@ -41,8 +39,6 @@ export function createToolsCoreExtension(
   // Bench build only: the eval-harness changes this preset turns on (`tools.eval_tweaks`).
   const presetTools = preset.tools as { eval_tweaks?: readonly string[] } | undefined
   const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
-  // `minimal-harness`: the reference harness's tools replace the standard ones of the same names.
-  const minimal = tweak('minimal-harness')
   const shellTweaks = {
     plainArgs: tweak('plain-shell-args'),
   }
@@ -54,31 +50,25 @@ export function createToolsCoreExtension(
         if (receipt) await plugin.eventLog.append('file-change', receipt)
       }
       const tools = [
-        ...(minimal
-          ? createMinTools(record, jobs)
-          : [
-              readTool,
-              withStaleWriteHint(createWriteTool(record, lsp)),
-              createEditTool(record, lsp, logicalChanges),
-              createShellTool(jobs, observationMs, shellTweaks),
-            ]),
+        readTool,
+        withStaleWriteHint(createWriteTool(record, lsp)),
+        createEditTool(record, lsp, logicalChanges),
+        createShellTool(jobs, observationMs, shellTweaks),
         todoTool,
         updatePlanTool,
         memoryRecallTool,
         memoryDeleteTool,
       ]
-      // Under `minimal-harness` the commands' output files and task numbers close with the registry.
-      const sessions = minimal ? minTasksFor(jobs) : jobs
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(
         plugin.hooks.register('shutdown', async (_payload, ctx) => {
           forgetShellActivity(ctx.session.key)
-          await sessions.closeSession(ctx.session.key, ctx.session.lane)
+          await jobs.closeSession(ctx.session.key, ctx.session.lane)
         }),
       )
       const dispose: Disposer = async () => {
         for (const d of disposers) d()
-        await sessions.dispose()
+        await jobs.dispose()
       }
       return dispose
     },

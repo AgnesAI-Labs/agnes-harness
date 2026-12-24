@@ -173,19 +173,6 @@ export function turnLimitSection(
   }
 }
 
-/**
- * Bench switch `minimal-harness-limits`: the limit note's wording on one line, without its title, for
- * the `run` entry of the minimal-harness context message. It shares the threshold record with
- * `turnLimitSection`, so the text changes exactly when that note would.
- */
-export function turnLimitRule(s: SessionImpl, t: TurnMemory): string | undefined {
-  const limits = currentTurnLimits(s, t)
-  if (!limits.time && !limits.steps && !limits.credits) return undefined
-  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t) ?? notices.get(liveTurn(t)))
-  notices.set(t, notice)
-  return limitNoteBody(limits, notice).replace(/\n/g, ' ')
-}
-
 /** The measured time is stated to the nearest 10 s: precise enough to plan with, and not noisy. */
 const CLOCK_STEP_MS = 10_000
 /**

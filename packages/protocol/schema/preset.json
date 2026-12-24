@@ -139,8 +139,6 @@
               "uniqueItems": true,
               "items": {
                 "enum": [
-                  "minimal-harness",
-                  "minimal-harness-limits",
                   "closed-book",
                   "leave-background-running",
                   "no-untrusted-envelope",

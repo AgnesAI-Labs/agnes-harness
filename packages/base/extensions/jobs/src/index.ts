@@ -10,8 +10,6 @@ import {
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { type ContainerMemory, containerMemory } from './container-memory.js'
-import { applyMinJobs } from './min/index.js'
-import { minTasksFor } from './min/tasks.js'
 import { containerLimitsLine, createOomNotice, withOomLines } from './oom-notice.js'
 import { PROTECT_HARNESS_PRELUDE } from './persistent-shell.js'
 import { startedAt } from './job-record.js'
@@ -318,7 +316,6 @@ const hostFigures = () => ({ memoryBytes: totalmem(), cpus: cpus().length })
 export function createJobsExtension(
   jobs: ShellJobs,
   preset: Record<string, unknown> = {},
-  taskLogRoot?: string,
   /** Where the container's limits and the host's figures are read; tests replace it. */
   facts: Readonly<{
     memory?: () => ContainerMemory | undefined
@@ -337,14 +334,9 @@ export function createJobsExtension(
     jobs.prelude = PROTECT_HARNESS_PRELUDE
   }
   const limitsLine = memory ? containerLimitsLine(memory, (facts.host ?? hostFigures)()) : undefined
-  // `minimal-harness`: the reference harness's `stop` and task reports replace the job tools.
-  const minimal = tweaks?.includes('minimal-harness') === true
-  // The host names where task output files live, so they sit with the session's other data.
-  if (minimal && taskLogRoot) minTasksFor(jobs).logRoot = taskLogRoot
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
-      if (minimal) return applyMinJobs(plugin, jobs)
       const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )

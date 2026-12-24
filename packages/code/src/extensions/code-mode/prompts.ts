@@ -88,51 +88,6 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
   }
 }
 
-const OS_NAMES: Readonly<Record<string, string>> = {
-  darwin: 'macOS (Darwin',
-  linux: 'Linux',
-  win32: 'Windows',
-}
-
-/** `macOS (Darwin 27.2.0), arm64`, `Linux 6.8.0, x64`: the system the session's commands run on. */
-export function platformText(os: string, arch: string, release?: string): string {
-  const name = OS_NAMES[os] ?? os
-  const version = release ? ` ${release}` : ''
-  const close = name.includes('(') ? ')' : ''
-  return `${name}${version}${close}, ${arch}`
-}
-
-/**
- * One line on what confines the session: `off` under full access, otherwise the limit and whether
- * the operating system enforces it on commands.
- */
-export function sandboxText(input: {
-  access: 'read-only' | 'workspace-write' | 'full-access'
-  enforcement: Readonly<{ level: string; scope: readonly string[] }>
-}): string {
-  if (input.access === 'full-access') return 'off'
-  const limit = input.access === 'read-only' ? 'read-only, no writes' : 'writes limited to the workspace'
-  const { level, scope } = input.enforcement
-  if (level === 'none' || !scope.includes('file')) return `${limit}; not enforced on shell commands here`
-  return scope.includes('network') ? `${limit}, network off` : limit
-}
-
-/** The session facts this package knows: where it works, on what system, under what confinement. */
-export function harnessFacts(ctx: OpContext, deps: PromptDeps): Record<string, string> {
-  const { os, arch } = deps.adapters.platform.snapshot()
-  const policy = ctx.preset.approval.policy
-  return {
-    workspace: ctx.session.d.cwd,
-    platform: platformText(os, arch, deps.adapters.platform.release?.()),
-    sandbox: sandboxText({
-      // The session's own sandbox answer, read now: one Host serves sessions under different boundaries.
-      enforcement: ctx.session.d.runtime.enforcement(),
-      access:
-        policy === 'read-only' ? 'read-only' : policy === 'full-access' ? 'full-access' : 'workspace-write',
-    }),
-  }
-}
-
 /**
  * Builds the contribution that puts this package's prompt into the request. It has no
  * before-inference effects and can be composed against a frozen primary request.
@@ -235,11 +190,7 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       }, kept)
       return {
         promptSections: placed,
-        // Bench switch `minimal-harness`: Core states these as session-context entries instead of
-        // sending the runtime snapshot.
-        runtimeContext: ctx.preset.tools?.evalTweaks?.includes('minimal-harness')
-          ? { harness: harnessFacts(ctx, deps) }
-          : { environment: runtimeSnapshotFacts(ctx, deps) },
+        runtimeContext: { environment: runtimeSnapshotFacts(ctx, deps) },
       }
     },
   }

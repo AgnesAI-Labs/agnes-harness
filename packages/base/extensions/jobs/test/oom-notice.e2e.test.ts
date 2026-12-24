@@ -289,7 +289,7 @@ describe.skipIf(process.platform === 'win32')('container memory, wired from what
       registerTool: () => () => {},
     } as unknown as ExtensionAPI
     await extensionFactoryOf(
-      createJobsExtension(jobs, preset, undefined, {
+      createJobsExtension(jobs, preset, {
         memory: () => facts.memory,
         host: () => facts.host ?? host,
       }),

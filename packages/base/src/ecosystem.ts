@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import type { ExtensionFactory } from '@agnes/extension-api/host'
 import { gitWorktreeKind } from '@agnes/git-worktree-contract'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
@@ -184,13 +184,11 @@ const bundled = {
     createWorkflowExtension(
       init.provideWorkflowRuns ? { provideWorkflowRuns: init.provideWorkflowRuns } : {},
     ),
-  'agnes/context-rules': (init: SeamInitContext): BundledPlugin =>
-    createContextRulesExtension(init.profile.preset),
+  'agnes/context-rules': (): BundledPlugin => createContextRulesExtension(),
   'agnes/follow-up-hint': (init: SeamInitContext): BundledPlugin =>
     createFollowUpHintExtension(init.sessionTasks),
   'agnes/heads-up': (init: SeamInitContext): BundledPlugin => createHeadsUpExtension(init.sessionTasks),
-  'agnes/time-context': (init: SeamInitContext): BundledPlugin =>
-    createTimeContextExtension(init.profile.preset),
+  'agnes/time-context': (): BundledPlugin => createTimeContextExtension(),
 
   'agnes/goal': (init: SeamInitContext): BundledPlugin =>
     createGoalExtension(init.provideTaskScope ? { provideTaskScope: init.provideTaskScope } : {}),
@@ -206,11 +204,7 @@ const bundled = {
   'agnes/jobs-web': (init: SeamInitContext): BundledPlugin =>
     createJobsWebExtension(shellJobsFor(init.signal)),
   'agnes/jobs': (init: SeamInitContext): BundledPlugin =>
-    createJobsExtension(
-      shellJobsFor(init.signal),
-      init.profile.preset,
-      join(init.profile.dataDir, 'tmp', 'sessions'),
-    ),
+    createJobsExtension(shellJobsFor(init.signal), init.profile.preset),
   'agnes/tools-search': (): BundledPlugin => toolsSearchExtension,
   'agnes/tools-web': (init: SeamInitContext): BundledPlugin =>
     createToolsWebExtension(init.searchProvider ?? officialSearchProvider(init)),
