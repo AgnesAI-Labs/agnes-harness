@@ -87,10 +87,24 @@ extension WindowLayer {
     layers.contains { $0.pid == pid && $0.layer == 0 }
   }
 
+  // A newly appeared floating panel is not evidence of an empty app.
+  static func vetoesReopen(_ layers: [WindowLayer], pid: pid_t) -> Bool {
+    hasDocument(layers, pid: pid) || layers.contains {
+      $0.pid == pid && $0.onScreen && !$0.bounds.isEmpty
+    }
+  }
+
   // AX can omit a sibling that application-wide unhide or activation would expose.
   // A hidden document may have no CG entry. Never select it by geometry alone.
   static func checkSingle(_ layers: [WindowLayer], pid: pid_t, bounds: CGRect, id: CGWindowID?) throws {
     let documents = layers.filter { $0.pid == pid && $0.layer == 0 }
+    // An absent hidden number is possible. Reuse by another process or
+    // another level is positive evidence against the old binding.
+    if let id {
+      guard id != kCGNullWindowID,
+        layers.allSatisfy({ $0.id != id || ($0.pid == pid && $0.layer == 0) })
+      else { throw Refusal.stale }
+    }
     guard documents.count <= 1,
       documents.allSatisfy({ $0.bounds == bounds && (id == nil || $0.id == id) })
     else { throw Refusal.ambiguous }

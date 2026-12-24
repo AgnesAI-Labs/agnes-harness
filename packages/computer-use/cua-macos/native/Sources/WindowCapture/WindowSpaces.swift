@@ -20,6 +20,13 @@ struct WindowSpace {
     return displayed(onScreen: true, stageManager: stageManager)
   }
 
+  func permitsRecovery(_ association: WindowLayer.Association, id: CGWindowID, bounds: CGRect,
+    stageManager: Bool) -> Bool {
+    guard case .bound(let layer) = association, layer.id == id, layer.layer == 0,
+      layer.bounds == bounds, !layer.onScreen else { return false }
+    return !stageManager && current == true && orderedIn == false
+  }
+
   static func currentDisplays() throws -> [String: UInt64] {
     guard let result = api.currentSpaces() else { throw Refusal.unavailable }
     return result
@@ -35,7 +42,7 @@ struct WindowSpace {
     var known = false
     for number in spaces {
       guard CFGetTypeID(number) == CFNumberGetTypeID(),
-        let id = UInt64(number.stringValue) else { return nil }
+        let id = UInt64(number.stringValue), id <= UInt64(Int64.max) else { return nil }
       if id == 0 { continue }
       known = true
       if id == displaySpace { found = true }
@@ -50,4 +57,20 @@ struct WindowSpace {
   }
 
   private static let api = WindowServerAPI()
+}
+
+extension WindowIdentity {
+  // The background show route can only verify a local landing. A parked
+  // window need not be ordered in, but must still have a live Space binding.
+  func checkShowSpace() throws {
+    let owner = window.owner
+    guard let id = catalogID, priorID == nil || priorID == id, window.numberIsCurrent
+    else { throw Refusal.stale }
+    let records = try WindowLayer.catalog(pid: owner.pid)
+    let association = try WindowLayer.associations(records, pid: owner.pid,
+      peers: [rect], numbers: [window.binding.number])[0]
+    guard WindowSpace.read(id).permitsRecovery(association, id: id, bounds: rect,
+      stageManager: WindowSpace.stageManager), owner.isCurrent
+    else { throw Refusal.unavailable }
+  }
 }

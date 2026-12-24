@@ -59,6 +59,29 @@ enum WindowRecovery: String {
     try prepare(owner, selected: selected).route
   }
 
+  // Reopen needs an empty inventory. Unhide and an unnumbered restore
+  // need the exact sole window. Other roots may veto, never grant access.
+  static func checkRoots<Node>(_ sources: AXRootSources<Node>, expected: Node?,
+    ownedRole: (Node) throws -> String?) throws {
+    guard sources.windows == (expected.map { [$0] } ?? []) else { throw Refusal.ambiguous }
+    guard sources.focused.map(sources.windows.contains) != false,
+      try sources.windows.allSatisfy({ try ownedRole($0) == kAXWindowRole })
+    else { throw Refusal.stale }
+    let all = try sources.documents { node in
+      guard let role = try ownedRole(node), !role.isEmpty, role != kAXSheetRole
+      else { throw Refusal.stale }
+      return role
+    }
+    guard all == sources.windows else { throw Refusal.ambiguous }
+  }
+
+  static func checkRoots(_ root: AXUIElement, pid: pid_t, windows: [AXUIElement]? = nil,
+    expected: AXUIElement?, budget: AXReadBudget = AXReadBudget()) throws {
+    try checkRoots(root.rootSources(windows: windows, budget: budget), expected: expected) {
+      try $0.ownedRole(pid: pid, budget: budget)
+    }
+  }
+
   private static func prepare(_ owner: ProcessRef, selected: WindowIdentity?) throws
     -> (route: Self, event: NSAppleEventDescriptor?)
   {
@@ -67,6 +90,7 @@ enum WindowRecovery: String {
     guard let peers = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
       let front = NSWorkspace.shared.frontmostApplication, front != app
     else { throw Refusal.unavailable }
+    try checkRoots(root, pid: owner.pid, windows: peers, expected: selected?.window.ax)
     if let selected {
       guard selected.placement?.state == "hidden", let display = selected.pointerDisplay,
         display == PointerDisplay(selected.rect), selected.window.owner.pid == owner.pid,
@@ -75,11 +99,12 @@ enum WindowRecovery: String {
       else { throw Refusal.forbidden }
       try selected.check()
       try selected.checkPeers(root, activating: true)
+      try selected.checkShowSpace()
       try WindowLayer.checkSingle(WindowLayer.current(includingOffscreenFor: owner.pid),
-        pid: owner.pid, bounds: selected.rect, id: selected.priorID)
+        pid: owner.pid, bounds: selected.rect, id: selected.catalogID)
     }
     // AX can omit a parked document. A conflicting WindowServer row vetoes reopen.
-    let conflict = try selected == nil && WindowLayer.hasDocument(
+    let conflict = try selected == nil && WindowLayer.vetoesReopen(
       WindowLayer.current(includingOffscreenFor: owner.pid), pid: owner.pid)
     let route = try select(
       hidden: app.isHidden, active: app.isActive, windowCount: peers.count,
@@ -91,7 +116,7 @@ enum WindowRecovery: String {
   // lost receiver all retire the old targets. A later list must issue new ones.
   static func once<Result: Equatable>(
     attempt: WindowAttempt, check: () throws -> Void, invalidate: () -> Void,
-    send: () throws -> Void, read: () throws -> Result?,
+    send: () throws -> Void, read: () throws -> Result?, verify: (Result) throws -> Void = { _ in },
     pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
   ) throws -> Result {
     guard attempt.dispatch == .notSent else { throw Refusal.stale }
@@ -100,7 +125,11 @@ enum WindowRecovery: String {
     defer { invalidate() }
     try send()
     attempt.dispatch = .sent
-    return try landing(check: check, read: read, pause: pause)
+    let result = try landing(check: check, read: read, pause: pause)
+    // Invalidation publishes an empty selection. Finish the live lease
+    // check first, including for reopen where there was no selected token.
+    try verify(result)
+    return result
   }
 
   // Pin the first complete result, even across gaps. Require two consecutive
@@ -162,7 +191,7 @@ enum WindowRecovery: String {
   func perform(
     desktop: Desktop, target: String, selected: WindowIdentity?, lease: String, epoch: Int,
     action: String, activity: Int, deadline: ContinuousClock.Instant, attempt: WindowAttempt,
-    checkShow: () throws -> Void
+    checkShow: (WindowAttempt) throws -> Void
   ) throws -> Readback {
     let owner = desktop.process
     guard desktop.authorizedDesktop, !desktop.ownedSample,
@@ -175,7 +204,7 @@ enum WindowRecovery: String {
       if desktop.access.windowActivity != nil, attempt.dispatch == .notSent,
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
-      if attempt.dispatch == .notSent { try checkShow() }
+      try checkShow(attempt)
       guard .now < deadline, desktopAvailable(), Permissions.probe().ready else {
         throw Refusal.stale
       }
@@ -206,8 +235,13 @@ enum WindowRecovery: String {
       guard peers.count == 1, let ax = peers.first, ax.belongs(to: owner.pid),
         firstWindow == nil || firstWindow == ax else { throw Refusal.ambiguous }
       firstWindow = ax
-      return try Readback.sample(WindowRef(owner: owner, ax: ax), root: root,
+      try Self.checkRoots(root, pid: owner.pid, windows: peers, expected: ax,
+        budget: AXReadBudget(deadline: deadline))
+      return try Readback.sample(selected?.window ?? WindowRef(owner: owner, ax: ax), root: root,
         previous: selected, single: true)
+    } verify: { landed in
+      attempt.feedback = landed.window
+      try validate()
     }
     attempt.onCurrentSpace = true
     attempt.focusChanged = false

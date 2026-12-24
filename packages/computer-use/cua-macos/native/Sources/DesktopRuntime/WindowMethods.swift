@@ -5,6 +5,27 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
   let receiver: Receiver?
   let spaces: [String: UInt64]
 
+  // Only app-scoped show uses this choice. An observed receiver that no
+  // longer has a unique binding must never silently select its sibling.
+  func target(in candidates: [String: Receiver]) throws -> String {
+    let matches = candidates.filter { receiver == nil || receiver == $0.value }
+    guard matches.count == 1, let key = matches.keys.first else { throw Refusal.ambiguous }
+    return key
+  }
+
+  // A background recovery may expose its first local receiver. Keep that
+  // exact object across the entire animation, including gaps in CG reads.
+  func observe(_ current: Self, sent: Bool, selected: Receiver?, pinned: inout Receiver?) throws {
+    var expected = pinned
+    if sent, expected == nil, let first = current.receiver {
+      guard selected == nil || selected == first else { throw Refusal.stale }
+      expected = first
+    }
+    try check(current, restored: expected)
+    guard current.receiver == expected else { throw Refusal.stale }
+    pinned = expected
+  }
+
   func check(_ current: Self, restored: Receiver? = nil) throws {
     guard !spaces.isEmpty, !spaces.values.contains(0) else { throw Refusal.unavailable }
     // A reopened app can acquire its first local receiver. Never follow a
@@ -16,6 +37,11 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
 }
 
 extension WindowStore {
+  func showTarget(_ show: ShowContext<NSRunningApplication, AXUIElement>) throws -> String {
+    guard show.receiver != nil || catalog.isEmpty else { throw WindowDiscovery.NoExposedWindow() }
+    return try show.target(in: identities.filter { !$0.value.window.readOnly }.mapValues { $0.window.ax })
+  }
+
   func explicitTarget(_ id: String) throws -> String {
     if catalog.values.contains(id) { throw WindowDiscovery.NoExposedWindow() }
     guard identities[id] != nil else { throw Refusal.stale }
@@ -63,7 +89,8 @@ extension Desktop {
   }
 
   private func resolveWindowTarget(
-    _ call: MethodCall, deadline: ContinuousClock.Instant, check: () throws -> Void
+    _ call: MethodCall, show: ShowContext<NSRunningApplication, AXUIElement>?,
+    deadline: ContinuousClock.Instant, check: () throws -> Void
   ) throws -> String {
     // A stale explicit target must never fall back to another document or reopen.
     if let id = call.params["windowId"] as? String {
@@ -73,7 +100,7 @@ extension Desktop {
     else { throw Refusal.forbidden }
     // getApp selects a process. Its initial empty cache says nothing about
     // whether a window exists. Resolve the app-scoped request in this lease.
-    if call.kind == .show && !windowStore.catalog.isEmpty {
+    if call.kind == .show && windows.isEmpty && !windowStore.catalog.isEmpty {
       let prior = windowStore
       _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
       return try windowStore.displayedForShow(after: prior)
@@ -81,12 +108,16 @@ extension Desktop {
     if windows.isEmpty && windowStore.catalog.isEmpty && windowSnapshot == nil {
       _ = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
     }
+    if let show, !windows.isEmpty {
+      return try windowStore.showTarget(show)
+    }
     if !windowStore.catalog.isEmpty {
       guard call.kind == .show else { throw WindowDiscovery.NoExposedWindow() }
       return try windowStore.displayedForShow()
     }
     if windows.count == 1, let only = windows.keys.first { return only }
     if call.kind == .show, windows.isEmpty, windowSnapshot?.rows.isEmpty == true {
+      guard show?.receiver == nil else { throw Refusal.stale }
       guard call.allowReopen else { throw Refusal.forbidden }
       return instance
     }
@@ -105,13 +136,26 @@ extension Desktop {
       try access.checkInput(initialActivity)
     }
     let initial = call.kind == .show ? try showContext() : nil
-    func checkShow() throws {
+    let target = try resolveWindowTarget(call, show: initial, deadline: deadline, check: check)
+    let expectedID = initial == nil ? nil : windows[target]?.catalogID
+    let selected = initial == nil ? nil : windows[target]?.window.ax
+    var receiver = initial?.receiver
+    func checkShow(_ attempt: WindowAttempt? = nil) throws {
       guard let initial else { return }
-      try initial.check(showContext())
+      let current = try showContext()
+      try initial.observe(current, sent: attempt?.dispatch == .sent, selected: selected, pinned: &receiver)
+      if let rebound = attempt?.feedback {
+        guard let id = rebound.screenID, expectedID == nil || expectedID == id,
+          WindowSpace.read(id).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
+        else { throw Refusal.unconfirmed }
+        try initial.check(current, restored: rebound.window.ax)
+      }
+      if let initialActivity, attempt != nil {
+        try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: initialActivity)
+      }
       try Task.checkCancellation()
       guard .now < deadline else { throw Refusal.stale }
     }
-    let target = try resolveWindowTarget(call, deadline: deadline, check: check)
     if let initialActivity, windowStore.catalog.values.contains(target) {
       try checkShow()
       try check()
@@ -129,6 +173,12 @@ extension Desktop {
     }
     let effect = call.kind.rawValue
     func resolve() throws -> WindowOperation {
+      if let initial, p["windowId"] == nil, target != instance {
+        guard try windowStore.showTarget(initial) == target else { throw Refusal.stale }
+        if initial.receiver == nil, let selected = windows[target] {
+          try selected.checkPeers(AXUIElementCreateApplication(process.pid), activating: true)
+        }
+      }
       if call.kind == .show, let identity = windows[target],
         !minimizedTargets.contains(target), identity.placement?.state == "unknown" {
         return try identity.verifyOtherSpace()
@@ -144,7 +194,6 @@ extension Desktop {
       target: target, epoch: call.epoch, mechanism: mechanism, deadline: deadline,
       argument: argument)
     let activity = initialActivity ?? access.activity
-    let expectedID = initial == nil ? nil : windows[target]?.catalogID
     try admission?.admit(plan, access: access, activity: activity)
     let attempt = try plan.run(access: access, activity: activity, resolve: {
       try check()
@@ -153,16 +202,8 @@ extension Desktop {
       return resolved
     }) { attempt in
       try performWindowAction(plan, actionID: call.operation, activity: activity, attempt: attempt,
-        checkShow: checkShow)
-      if let initial {
-        guard let rebound = attempt.feedback, let id = rebound.screenID,
-          expectedID == nil || expectedID == id,
-          WindowSpace.read(id).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
-        else { throw Refusal.unconfirmed }
-        try initial.check(showContext(), restored: rebound.window.ax)
-        try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
-        guard .now < deadline else { throw Refusal.unconfirmed }
-      }
+        checkShow: { try checkShow($0) })
+      if initial != nil, attempt.feedback == nil { throw Refusal.unconfirmed }
     }
     let sent = attempt.dispatch == .sent
     if let verified = attempt.feedback {

@@ -57,7 +57,7 @@ enum WindowOperation: String {
     _ action: String, minimized: Bool, active: Bool, focused: Bool, onCurrentSpace: Bool
   ) throws -> Self {
     switch action {
-    case "show" where minimized && !active: return .restore
+    case "show" where minimized && !active && onCurrentSpace: return .restore
     case "show" where !minimized && onCurrentSpace: return .satisfied
     case "activate" where !minimized && onCurrentSpace:
       if active { return focused ? .satisfied : .raise }
@@ -75,7 +75,7 @@ extension Desktop {
     guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
     else { throw Refusal.forbidden }
     if target == instance && action == "show" {
-      guard let snapshot = windowSnapshot, snapshot.instance == instance,
+      guard let snapshot = windowSnapshot, snapshot.instance == instance, snapshot.inventoryConsistent,
         snapshot.expires > .now, snapshot.rows.isEmpty,
         try WindowRecovery.resolve(process, selected: nil) == .reopen
       else { throw Refusal.stale }
@@ -105,7 +105,15 @@ extension Desktop {
       }
     }
     var onCurrentSpace = false
-    if !minimized, identity.screenID != nil {
+    if action == "show" && minimized {
+      guard listed.state == "minimized", !app.isActive,
+        identity.window.ax.writable(kAXMinimizedAttribute) else { throw Refusal.forbidden }
+      if identity.window.binding.number == nil {
+        try WindowRecovery.checkRoots(root, pid: process.pid, expected: identity.window.ax)
+      }
+      try identity.checkShowSpace()
+      onCurrentSpace = true
+    } else if !minimized, identity.screenID != nil {
       var current = identity
       let activating = action == "activate" && !app.isActive
       guard try current.locate(after: identity, single: activating), let placement = current.placement,
@@ -127,8 +135,8 @@ extension Desktop {
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
       onCurrentSpace: onCurrentSpace)
-    try identity.checkPeers(
-      root, activating: operation == .activate, matchingScreen: true)
+    let single = operation == .activate || (operation == .restore && identity.window.binding.number == nil)
+    try identity.checkPeers(root, activating: single, matchingScreen: true)
     if operation == .raise {
       try demand(identity.window.ax.actions().contains(kAXRaiseAction))
     }
@@ -141,7 +149,7 @@ extension Desktop {
 
   func performWindowAction(
     _ plan: WindowCommand, actionID: String, activity: Int, attempt: WindowAttempt,
-    checkShow: () throws -> Void
+    checkShow: (WindowAttempt) throws -> Void
   ) throws {
     if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
       guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
@@ -150,7 +158,6 @@ extension Desktop {
       let rebound = try recovery.perform(
         desktop: self, target: plan.target, selected: windows[plan.target], lease: plan.lease, epoch: plan.epoch,
         action: actionID, activity: activity, deadline: plan.deadline, attempt: attempt, checkShow: checkShow)
-      attempt.feedback = rebound.window
       attempt.receiver = rebound.receiver
       return
     }
@@ -165,6 +172,7 @@ extension Desktop {
       guard plan.deadline > .now, desktopAvailable(), Permissions.probe().ready,
         process.isCurrent else { throw Refusal.stale }
       if plan.mechanism == .restore {
+        try checkShow(attempt)
         guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
         guard current == front, !app.isActive else {
           attempt.focusChanged = true
@@ -184,7 +192,6 @@ extension Desktop {
         priorFocus = previous
       }
       try check()
-      if plan.mechanism == .restore { try checkShow() }
       if access.windowActivity != nil, !InputAdmission(plan.mechanism).ready { throw InputYield() }
       attempt.dispatch = .pending
       access.windowActivity?.didDispatch(plan.target)
@@ -221,6 +228,7 @@ extension Desktop {
           previous: identity, single: false)
       })
       attempt.feedback = result.window
+      try check()
       attempt.receiver = result.receiver
       attempt.onCurrentSpace = true
       attempt.focusChanged = false
