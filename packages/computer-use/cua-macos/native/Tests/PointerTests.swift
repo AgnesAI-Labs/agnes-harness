@@ -161,6 +161,113 @@ final class PointerTests: XCTestCase {
     XCTAssertThrowsError(try PointerRequest(method: "click", params: base.merging(["elementId": "e"]) { $1 }))
   }
 
+  func testClickNeedsAnAvailableEffectCheckBeforeTheFirstDown() throws {
+    let p = base.merging(["x": 8, "y": 9]) { $1 }
+    for button in ["left", "right", "middle"] {
+      let request = try PointerRequest(method: "click", params: p.merging(["mouseButton": button]) { $1 })
+      let press = try XCTUnwrap(request.press)
+      for role in [kAXTextAreaRole, kAXSliderRole, kAXCheckBoxRole, kAXRowRole] {
+        XCTAssertEqual(PointerPlan.canVerifyClick(press, role: role), button == "left")
+      }
+    }
+    let double = try XCTUnwrap(PointerRequest(
+      method: "click", params: p.merging(["clickCount": 2]) { $1 }).press)
+    for role in [kAXCheckBoxRole, kAXRadioButtonRole] {
+      XCTAssertFalse(PointerPlan.canVerifyClick(double, role: role))
+    }
+    XCTAssertTrue(PointerPlan.canVerifyClick(double, role: kAXTextFieldRole))
+    XCTAssertTrue(PointerPlan.canVerifyClick(double, role: kAXRowRole))
+  }
+
+  func testClickIntervalCannotBeExtendedOrBecomeUnknownAfterArming() throws {
+    let p = base.merging(["x": 8, "y": 9, "clickCount": 2, "holdMs": 120]) { $1 }
+    let press = try XCTUnwrap(PointerRequest(method: "click", params: p).press)
+    let first = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+    let clicks = PointerPressSequence(press: press, interval: 0.3)
+    for invalid in [TimeInterval.nan, .infinity, 0, -1, 0.2] {
+      XCTAssertFalse(clicks.permitsDown(first: nil, now: first, current: invalid))
+      XCTAssertFalse(clicks.permitsDown(first: first, now: first + .milliseconds(210), current: invalid))
+    }
+    for elapsed in [199, 200, 219, 220, 299, 300] {
+      let now = first + .milliseconds(elapsed)
+      XCTAssertEqual(clicks.permitsDown(first: first, now: now, current: 0.22), (200..<220).contains(elapsed))
+      XCTAssertEqual(clicks.permitsDown(first: first, now: now, current: 0.5), (200..<300).contains(elapsed))
+    }
+  }
+
+  func testClickSingleDoesNotWaitOrReportSuccessAfterCancellation() throws {
+    let p = base.merging(["x": 8, "y": 9, "holdMs": 0]) { $1 }
+    let press = try XCTUnwrap(PointerRequest(method: "click", params: p).press)
+    let click = PointerPressSequence(press: press, interval: 0)
+    let time = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+    for cancel in [false, true] {
+      var active = true
+      let result = click.run([1], now: { time }, pause: { XCTFail("single click waited") },
+        active: { active }, ready: { _ in true }, beforeSend: { XCTAssertTrue($0) },
+        perform: { _, prior in
+          XCTAssertNil(prior)
+          active = !cancel
+          return (.completed, time)
+        })
+      if cancel {
+        XCTAssertThrowsError(try requireDelivery(result)) { XCTAssertEqual($0 as? Refusal, .unconfirmed) }
+      } else {
+        XCTAssertTrue(try requireDelivery(result))
+      }
+    }
+  }
+
+  func testClickSequenceStopsOnUnreadyPeerChangedTargetOrIncompleteReceipt() throws {
+    let p = base.merging(["x": 8, "y": 9, "clickCount": 2, "holdMs": 0]) { $1 }
+    let press = try XCTUnwrap(PointerRequest(method: "click", params: p).press)
+    let clicks = PointerPressSequence(press: press, interval: 0.3)
+    for (fault, expected, attempted) in [
+      ("missing", KeyGuardian.Result.refused, 0), ("secondNotReady", .refused, 0),
+      ("authority", .refused, 0), ("popup", .interrupted, 1), ("stop", .interrupted, 1),
+      ("late", .interrupted, 1), ("firstUnknown", .interrupted, 1), ("lostRelease", .isolated, 1),
+      ("missingTimestamp", .interrupted, 1), ("lateAck", .interrupted, 1),
+      ("lostPeer", .interrupted, 1), ("secondRefused", .interrupted, 2),
+      ("secondIsolated", .isolated, 2), ("ok", .completed, 2),
+    ] {
+      let origin = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+      var now = origin
+      var attempts = [Int]()
+      var checks = [Bool]()
+      let result = clicks.run(fault == "missing" ? [1] : [1, 2],
+        now: { now }, pause: { now = now + .milliseconds(4) },
+        active: { fault != "stop" || now < origin + .milliseconds(50) },
+        ready: { $0 != 2 || (fault != "secondNotReady" && (fault != "lostPeer" || now == origin)) },
+        beforeSend: { first in
+          checks.append(first)
+          if fault == "authority" || (!first && fault == "popup") { throw Refusal.stale }
+          if !first && fault == "late" { now = origin + .milliseconds(300) }
+        }, perform: { index, prior in
+          attempts.append(index)
+          let down = now
+          if index == 1 {
+            XCTAssertNil(prior)
+            now = now + .milliseconds(24)  // release acknowledgement latency
+            if fault == "firstUnknown" { return (.interrupted, down) }
+            if fault == "lostRelease" { return (.isolated, down) }
+            if fault == "missingTimestamp" { return (.completed, nil) }
+            if fault == "lateAck" { now = origin + .milliseconds(220) }
+          } else {
+            XCTAssertEqual(prior, origin)
+            XCTAssertEqual(now, origin + .milliseconds(104))
+            if fault == "secondRefused" { return (.refused, down) }
+            if fault == "secondIsolated" { return (.isolated, down) }
+          }
+          return (.completed, down)
+        })
+      XCTAssertEqual(result, expected, fault)
+      XCTAssertEqual(attempts, Array([1, 2].prefix(attempted)), fault)
+      if expected == .isolated {
+        XCTAssertThrowsError(try requireDelivery(result)) { XCTAssertEqual($0 as? Refusal, .cleanupFailed) }
+      }
+      if attempted == 2 || fault == "popup" { XCTAssertEqual(checks, [true, false]) }
+    }
+  }
+
   func testScrollRequiresBoundedNonzeroAxesAndNeverPresses() throws {
     let p = base.merging(["x": 5, "y": 3, "deltaLinesX": -10, "deltaLinesY": 10]) { $1 }
     XCTAssertNil(try PointerRequest(method: "scroll", params: p).press)

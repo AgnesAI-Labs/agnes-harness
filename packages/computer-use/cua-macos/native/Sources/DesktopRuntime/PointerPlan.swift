@@ -162,6 +162,18 @@ struct PointerPlan {
     return press.button == .left && press.count == 1 && !press.extended && press.flags.isEmpty
   }
 
+  // Require a supported postcondition before arming a physical click. A
+  // successful PID tap cannot establish a context menu or a second toggle.
+  static func canVerifyClick(_ press: PointerRequest.Press, role: String) -> Bool {
+    guard press.button == .left else { return false }
+    switch role {
+    case kAXCheckBoxRole, kAXRadioButtonRole: return press.count == 1
+    case kAXTextFieldRole, kAXTextAreaRole, kAXSliderRole, kAXRowRole, kAXGroupRole, kAXImageRole:
+      return true
+    default: return false
+    }
+  }
+
   static func pressable(_ el: ElementState) -> Bool {
     el.control.role == kAXCheckBoxRole && el.catalog.command?.mechanism == kAXPressAction
       && el.pressed && allowed(el)
@@ -308,6 +320,8 @@ struct PointerPlan {
     }
     let source = try resolve(r.start)
     if receiver.usesAX && !Self.pressable(source.element) { throw Refusal.forbidden }
+    if case .click(let press) = r.operation,
+      !Self.canVerifyClick(press, role: source.element.control.role) { throw Refusal.unavailable }
     let destination: Anchor?
     if case .drag(_, let to) = r.operation {
       let last = try resolve(to)
@@ -342,6 +356,17 @@ struct PointerPlan {
     start = source
     end = destination
     observation = obs
+  }
+
+  // The first click can change selection. Keep the original target and
+  // value checks when validating the second hit.
+  func checkBeforeSend(first: Bool) throws {
+    try check(unchanged: first)
+    guard !first else { return }
+    if start.element.folder == nil && start.element.text == nil { try start.element.validate() }
+    if let inspection = observation.visual?.inspection {
+      try inspection.verify(PixelInspection(observation.window, check: {}))
+    }
   }
 
   func check(unchanged: Bool) throws {

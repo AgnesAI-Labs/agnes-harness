@@ -34,10 +34,7 @@ extension Desktop {
     let device = input.plan(pointer.mechanism)
     let scope = PointerHover.scope(device)
     try input.send {
-      try requireDelivery(pointer.send(device, action: call.operation) {
-        try pointer.check(unchanged: true)
-        try input.beforeSend()
-      })
+      try requireDelivery(pointer.send(device, action: call.operation, beforeSend: input.beforeSend))
     }
     if call.kind == .mouseMove {
       guard scope == PointerHover.scope(device) else { throw Refusal.unconfirmed }

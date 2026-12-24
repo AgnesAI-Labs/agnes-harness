@@ -92,6 +92,48 @@ struct PointerTracking {
   }
 }
 
+// A second down is relative to the first down's system deadline and to the
+// first release receipt. Only the latter starts the quiet gap.
+struct PointerPressSequence {
+  let press: PointerRequest.Press
+  let interval: TimeInterval
+
+  func permitsDown(first: DispatchTime?, now: DispatchTime, current: TimeInterval) -> Bool {
+    press.permitsTiming(interval: interval, first: first, now: now)
+      && press.permitsTiming(interval: current, first: first, now: now)
+  }
+
+  func run<Watch>(_ watches: [Watch],
+    now: () -> DispatchTime = { .now() }, pause: () -> Void = { usleep(4_000) },
+    active: () -> Bool, ready: (Watch) -> Bool, beforeSend: (Bool) throws -> Void,
+    perform: (Watch, DispatchTime?) -> (KeyGuardian.Result, DispatchTime?)
+  ) -> KeyGuardian.Result {
+    guard watches.count == press.count, press.permitsTiming(interval: interval) else { return .refused }
+    var first: DispatchTime?
+    for index in watches.indices {
+      if let first {
+        let gap = now() + .milliseconds(PointerRequest.Press.clickGap)
+        guard gap < first + interval else { return .interrupted }
+        while now() < gap {
+          guard active() else { return .interrupted }
+          pause()
+        }
+      }
+      let stopped: KeyGuardian.Result = first == nil ? .refused : .interrupted
+      guard active(), (try? beforeSend(first == nil)) != nil,
+        watches[index...].allSatisfy(ready), active(),
+        press.permitsTiming(interval: interval, first: first, now: now())
+      else { return stopped }
+      let (result, down) = perform(watches[index], first)
+      if result == .refused { return stopped }
+      guard result == .completed else { return result }
+      guard let down, down <= now(), active() else { return .interrupted }
+      first = down
+    }
+    return .completed
+  }
+}
+
 extension PointerPlan {
   private var directedTracking: Bool {
     input.press == nil && !receiver.usesAX && observation.window.window.routesTrackingByWindow
@@ -138,13 +180,17 @@ extension PointerPlan {
         && (try? observation.context.check(observation.window.window)) != nil
         && plan.fence.holding(owner, activity: activity)
     }
+    func revalidate(first: Bool = true) throws {
+      try checkBeforeSend(first: first)
+      try beforeSend()
+    }
     var sent = false
     do {
       if receiver.usesAX {
         guard Self.pressable(start.element), let command = start.element.catalog.command
         else { return .refused }
         let confirmed = try start.element.executeCommand(command) {
-          try beforeSend()
+          try revalidate()
           try demand(live())
           sent = true
         }
@@ -172,43 +218,28 @@ extension PointerPlan {
             pointer: pair)
           watches.append(try KeyWatch(config, child: plan.fence.watchLauncher()))
         }
-        var first: DispatchTime?
-        for watch in watches {
-          if let first {
-            let gap = DispatchTime.now() + .milliseconds(PointerRequest.Press.clickGap)
-            guard gap < first + interval else { return .interrupted }
-            while DispatchTime.now() < gap {
-              guard plan.fence.holding(owner, activity: activity), .now < plan.deadline
-              else { return .interrupted }
-              usleep(4_000)
-            }
-            // A first click may change a selection. Identity, path, value,
-            // focus, authority and activity must still match on click two.
-            try check(unchanged: false)
-            try start.element.validate()
-            try plan.fence.checkDispatch(
-              plan.lease, epoch: plan.epoch, action: action, activity: activity)
-          } else {
-            try beforeSend()
-          }
-          let remaining = first == nil ? press.minimumTime : press.duration
-          guard .now + .milliseconds(remaining) < plan.deadline, watch.ready, live()
-          else { return sent ? .interrupted : .refused }
+        let sequence = PointerPressSequence(press: press, interval: interval)
+        let outcome = sequence.run(watches, active: {
+          !Task.isCancelled && plan.fence.holding(owner, activity: activity) && .now < plan.deadline
+        }, ready: { $0.ready }, beforeSend: revalidate) { watch, prior in
+          let remaining = prior == nil ? press.minimumTime : press.duration
+          guard .now + .milliseconds(remaining) < plan.deadline, live() else { return (.refused, nil) }
+          let pending = prior == nil ? watches : [watch]
           let motion = PointerMotion(from: start.point, to: end?.point, duration: press.duration)
-          let prior = first
           let result = plan.fence.keys.gesture(
             owner, hold: press.duration, marker: marker, dragging: end != nil,
             alive: live,
             ready: {
               // Arming the durable press marker and scheduling a worker can
               // outlive the previous hit test. Recheck before authorizing down.
-              watch.ready && (try? self.check(unchanged: prior == nil)) != nil
+              (try? self.checkBeforeSend(first: prior == nil)) != nil && pending.allSatisfy { $0.ready }
                 && press.permitsTiming(interval: interval, first: prior)
             },
             down: {
-              let current = press.count == 2 ? min(interval, NSEvent.doubleClickInterval) : interval
+              let current = press.count == 2 ? NSEvent.doubleClickInterval : interval
+              let authorized = plan.fence.holding(owner, activity: activity)
               motion.began = try watch.postPointer { now in
-                press.permitsTiming(interval: current, first: prior, now: now)
+                authorized && sequence.permitsDown(first: prior, now: now, current: current)
                   && .now + .milliseconds(remaining) < plan.deadline
               }
               // Position only. A down alone is never click evidence.
@@ -236,15 +267,15 @@ extension PointerPlan {
               motion.ack = watch.pointerAck()
               return motion.ack != .isolated
             })
-          if result == .refused && sent { return .interrupted }
-          guard result == .completed else { return result }
-          sent = true
-          first = motion.began
-          guard motion.ack == .completed else { return .interrupted }
+          guard result == .completed else { return (result, nil) }
+          guard motion.ack == .completed else { return (.interrupted, nil) }
           if let stream {
             feedback.post(stream, point: end?.point ?? start.point, event: end == nil ? .click : .release)
           }
+          return (.completed, motion.began)
         }
+        guard outcome == .completed else { return outcome }
+        sent = true
         delivered = true
       } else {
         let identity = observation.window
@@ -260,7 +291,7 @@ extension PointerPlan {
           // scroll positions and authority after the move receipt.
           if index > 0 { usleep(12_000) }
           return try delivery.receive(process.pid) {
-            try beforeSend()
+            try revalidate()
             try demand(live())
             if let prepared {
               guard window.numberIsCurrent, prepared[index].post(postAllowed: CGPreflightPostEventAccess())
