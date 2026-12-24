@@ -1,6 +1,7 @@
 import {
   authoringGuidance,
   panelAuthoringGuidance,
+  templateAuthoringGuidance,
   toolSafetyGuidance,
   verification,
 } from './src/authoring.mjs'
@@ -183,8 +184,12 @@ export const pluginHelper = {
             ],
           }
         }
+        const template = (guide) => ({
+          ...result({ ...guide, authoringPath: templateAuthoringGuidance }),
+          structured: guide,
+        })
         if (kind === 'skin')
-          return result({
+          return template({
             host: 'Agnes Harness',
             apiVersion: '5.0.0',
             authoringCapability,
@@ -221,7 +226,7 @@ export const pluginHelper = {
           kind === 'tool'
             ? toolSource
             : "export const main = { inject: ['skills'], apply(ctx) { ctx.skills.register({ name: 'my-workflow', description: 'Use when the user requests this workflow.', body: 'Describe the concrete workflow here.' }) } }\n"
-        return result({
+        return template({
           host: 'Agnes Harness',
           apiVersion: '5.0.0',
           authoringCapability,
