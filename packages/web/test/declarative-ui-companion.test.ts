@@ -245,6 +245,7 @@ it('retires an unavailable deep link and ignores a delayed launch result after c
 it('retains both execution drafts, saves only new keys, then refreshes the status and redacted form', async () => {
   client.status.mockResolvedValueOnce({ supported: true, configured: false, running: false })
   await openModels()
+  expect(field('live-provider')).toBeNull()
   expect(field('live-url')?.value).toBe(config.live.wsUrl)
   expect(field('live-url')?.getAttribute('placeholder')).toContain('WorkspaceId.cn-beijing.maas.aliyuncs.com')
   expect(field('live-key')?.value).toBe('')
@@ -290,6 +291,54 @@ it('retains both execution drafts, saves only new keys, then refreshes the statu
   })
   expect(field('manual-key')?.value).toBe('')
   expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot')
+})
+
+it('enables Live previews only on a compatible plugin and isolates provider credentials from execution', async () => {
+  client.config.mockResolvedValueOnce({ ...config, live: { ...config.live, provider: 'aliyun' } })
+  await openModels()
+  expect(field('live-provider')?.value).toBe('aliyun')
+  expect(field('live-url')?.hasAttribute('readonly')).toBe(false)
+  change('live-key', 'unsaved-live')
+  change('live-provider', 'gemini')
+  expect(field('live-url')?.value).toBe('wss://generativelanguage.googleapis.com')
+  expect(field('live-url')?.hasAttribute('readonly')).toBe(true)
+  expect(field('live-model')?.value).toBe('gemini-live-1')
+  expect(field('voice')?.value).toBe('Puck')
+  expect(field('live-key')?.value).toBe('')
+  expect(action('save')?.disabled).toBe(true)
+  flushSync(() => action('clear-live')?.click())
+  expect(action('save')?.disabled).toBe(false)
+  change('live-provider', 'volcengine')
+  expect(field('live-model')?.value).toBe('1.3.0.0')
+  expect(field('voice')?.value).toBe('zh_female_vv_jupiter_bigtts')
+  expect(field('vad')).toBeNull()
+  expect(detail()?.textContent).toContain('microphone')
+  expect(action('save')?.disabled).toBe(true)
+  change('live-provider', 'aliyun')
+  expect(field('live-url')?.value).toBe(config.live.wsUrl)
+  expect(field('live-key')?.value).toBe('')
+  expect(action('save')?.disabled).toBe(false)
+  change('live-provider', 'openai')
+  expect(field('live-model')?.value).toBe('gpt-realtime')
+  expect(field('voice')?.value).toBe('marin')
+  expect(detail()?.textContent).toContain('screenshots')
+  change('live-model', 'gpt-realtime-mini')
+  change('voice', 'coral')
+  change('live-key', 'openai-fixture')
+  expect(detail()?.innerHTML).not.toContain('openai-fixture')
+  expect(action('test-live')?.disabled).toBe(true)
+  action('save')?.click()
+  await vi.waitFor(() => expect(client.save).toHaveBeenCalled())
+  expect(client.save.mock.calls[0]?.[0].live).toEqual({
+    provider: 'openai',
+    wsUrl: 'wss://api.openai.com/v1/realtime',
+    model: 'gpt-realtime-mini',
+    voice: 'coral',
+    vadMs: 600,
+    apiKey: 'openai-fixture',
+  })
+  expect(client.save.mock.calls[0]?.[0].reuse).toEqual(config.reuse)
+  expect(client.save.mock.calls[0]?.[0].manual).not.toHaveProperty('apiKey')
 })
 
 it('never carries a typed or saved key to a new target and supports explicit removal', async () => {

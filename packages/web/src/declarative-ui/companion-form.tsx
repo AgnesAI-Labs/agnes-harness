@@ -10,7 +10,14 @@ import {
 import { useEffect, useState } from 'react'
 import type { CompanionView } from './companion.js'
 import type { CompanionClient, CompanionConfig, CompanionModel, CompanionSave } from './companion-client.js'
-import { isCompanionLiveModel, isCompanionSave } from './companion-models.js'
+import {
+  isCompanionLiveModel,
+  isCompanionSave,
+  type LiveProvider,
+  liveEndpoints,
+  openAiLiveModels,
+  openAiLiveVoices,
+} from './companion-models.js'
 import { pluginUiLocale } from './presentation.js'
 
 const text = (en: string, cn: string) => (pluginUiLocale() === 'zh-CN' ? cn : en)
@@ -66,6 +73,12 @@ export function CompanionForm({ control }: { control: CompanionView }) {
 }
 
 const workspaceExample = 'wss://WorkspaceId.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime'
+const liveDefaults = {
+  aliyun: { model: 'qwen3.8-omni-flash-realtime', voice: 'Tina' },
+  gemini: { model: 'gemini-live-1', voice: 'Puck' },
+  volcengine: { model: '1.3.0.0', voice: 'zh_female_vv_jupiter_bigtts' },
+  openai: { model: 'gpt-realtime', voice: 'marin' },
+}
 const endpoints = {
   openai: 'https://api.openai.com/v1',
   aliyun: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -108,7 +121,9 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   )
   const conflict = feedback?.action === 'conflict'
   const disabled = !!pending || conflict
-  const changedLive = hasLiveKey && live.wsUrl !== initialLive.wsUrl
+  const qwen = !live.provider || live.provider === 'aliyun'
+  const changedLive =
+    hasLiveKey && (live.provider !== initialLive.provider || live.wsUrl !== initialLive.wsUrl)
   const changedManual =
     hasManualKey && (manual.provider !== initialManual.provider || manual.baseUrl !== initialManual.baseUrl)
   const needLiveKey = changedLive && live.apiKey === undefined
@@ -117,13 +132,14 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   const needManualModel = !!(manual.apiKey ?? (hasManualKey && !changedManual)) && !manual.model.trim()
   const valid = isCompanionSave(draft)
   const canSave = valid && !needVoice && !needManualModel && !needLiveKey && !needManualKey
-  const validModel = isCompanionLiveModel(live.model)
+  const validModel = isCompanionLiveModel(live.model, live.provider)
   const validVad = Number.isInteger(live.vadMs) && live.vadMs >= 200 && live.vadMs <= 5000
   const selected = models?.find((item) => item.route === reuse.route && item.id === reuse.model)
   const choice = reuse.route ? JSON.stringify([reuse.route, reuse.model]) : ''
 
   function edit(patch: Partial<CompanionSave>) {
-    if (patch.live && patch.live.wsUrl !== live.wsUrl) delete patch.live.apiKey
+    if (patch.live && (patch.live.provider !== live.provider || patch.live.wsUrl !== live.wsUrl))
+      delete patch.live.apiKey
     if (
       patch.manual &&
       (patch.manual.provider !== manual.provider || patch.manual.baseUrl !== manual.baseUrl)
@@ -161,7 +177,9 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
       <Field
         label={
           purpose === 'live'
-            ? text('Qwen API key', '千问 API Key')
+            ? qwen
+              ? text('Qwen API key', '千问 API Key')
+              : text('Live API key', '实时视听 API Key')
             : text('Execution API key', '执行模型 API Key')
         }
         labelAction={
@@ -238,69 +256,162 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
 
   return (
     <>
-      <SettingsBlock label={text('Qwen full-duplex voice', '千问全双工语音')} actions={testButton('live')}>
+      <SettingsBlock
+        label={
+          live.provider
+            ? text('Live audio and screen', '实时视听')
+            : text('Qwen full-duplex voice', '千问全双工语音')
+        }
+        actions={testButton('live')}
+      >
         <div className="companion-model-fields">
+          {live.provider && (
+            <Field
+              className="companion-wide"
+              label={text('Live provider', '实时视听服务商')}
+              hint={text(
+                'The selected provider receives audio, screen images and task context. Restart SkyPilot after saving.',
+                '所选服务商会接收音频、屏幕画面和任务上下文。保存后请重新启动 SkyPilot。',
+              )}
+            >
+              <SettingsSelect
+                id="skypilot-live-provider"
+                disabled={disabled}
+                value={live.provider}
+                onChange={(event) => {
+                  const provider = event.currentTarget.value as LiveProvider
+                  const wsUrl = provider === 'aliyun' ? '' : liveEndpoints[provider]
+                  edit({
+                    live:
+                      provider === initialLive.provider
+                        ? initialLive
+                        : { provider, wsUrl, ...liveDefaults[provider], vadMs: 600 },
+                  })
+                }}
+              >
+                <option value="aliyun">{text('Alibaba Cloud Bailian · Qwen', '阿里云百炼 · 千问')}</option>
+                <option value="gemini">
+                  {text('Google Gemini Live (preview)', 'Google Gemini Live（预览）')}
+                </option>
+                <option value="volcengine">
+                  {text('Volcengine SeedRealtime (preview)', '火山引擎 SeedRealtime（预览）')}
+                </option>
+                <option value="openai">{text('OpenAI Realtime (preview)', 'OpenAI Realtime（预览）')}</option>
+              </SettingsSelect>
+            </Field>
+          )}
           <Field
             className="companion-wide"
-            label={text('Bailian workspace WSS URL', '百炼业务空间 WSS 地址')}
-            hint={text(
-              'Replace WorkspaceId with your workspace ID. Use cn-beijing or ap-southeast-1. Omit ?model.',
-              '将 WorkspaceId 替换为业务空间 ID，地域可用 cn-beijing 或 ap-southeast-1，无需添加 ?model 参数。',
-            )}
+            label={
+              qwen
+                ? text('Bailian workspace WSS URL', '百炼业务空间 WSS 地址')
+                : text('Provider WSS URL', '服务商 WSS 地址')
+            }
+            hint={
+              qwen
+                ? text(
+                    'Replace WorkspaceId with your workspace ID. Use cn-beijing or ap-southeast-1. Omit ?model.',
+                    '将 WorkspaceId 替换为业务空间 ID，地域可用 cn-beijing 或 ap-southeast-1，无需添加 ?model 参数。',
+                  )
+                : live.provider === 'volcengine'
+                  ? text(
+                      'Ask questions using the microphone. Text prompts are unavailable.',
+                      '请使用麦克风提问，暂不支持文字提问。',
+                    )
+                  : live.provider === 'openai' &&
+                    text(
+                      'Uses on-demand screenshots and may miss changes between them.',
+                      '按需发送截图，可能遗漏两次截图之间的变化。',
+                    )
+            }
           >
             <SettingsInput
               id="skypilot-live-url"
               type="url"
               disabled={disabled}
+              readOnly={!qwen}
               value={live.wsUrl}
               maxLength={2048}
-              placeholder={workspaceExample}
+              placeholder={qwen ? workspaceExample : undefined}
               onChange={(event) => edit({ live: { ...live, wsUrl: event.currentTarget.value } })}
             />
           </Field>
           <Field
-            label={text('Qwen realtime model', '千问实时模型')}
+            label={qwen ? text('Qwen realtime model', '千问实时模型') : text('Live model', '实时视听模型')}
             error={
               !validModel && text('Enter a Qwen Omni Realtime model ID.', '请输入千问 Omni 实时模型 ID。')
             }
           >
-            <SettingsInput
-              id="skypilot-live-model"
-              disabled={disabled}
-              value={live.model}
-              maxLength={256}
-              onChange={(event) => edit({ live: { ...live, model: event.currentTarget.value } })}
-            />
+            {live.provider === 'openai' ? (
+              <SettingsSelect
+                id="skypilot-live-model"
+                disabled={disabled}
+                value={live.model}
+                onChange={(event) => edit({ live: { ...live, model: event.currentTarget.value } })}
+              >
+                {openAiLiveModels.map((model) => (
+                  <option key={model} value={model}>
+                    {model}
+                  </option>
+                ))}
+              </SettingsSelect>
+            ) : (
+              <SettingsInput
+                id="skypilot-live-model"
+                disabled={disabled}
+                readOnly={!qwen}
+                value={live.model}
+                maxLength={256}
+                onChange={(event) => edit({ live: { ...live, model: event.currentTarget.value } })}
+              />
+            )}
           </Field>
           {keyField('live', needLiveKey)}
           <Field
             label={text('Voice', '音色')}
             error={needVoice && text('Enter a voice name.', '请输入音色名称。')}
           >
-            <SettingsInput
-              id="skypilot-voice"
-              disabled={disabled}
-              value={live.voice}
-              maxLength={128}
-              onChange={(event) => edit({ live: { ...live, voice: event.currentTarget.value } })}
-            />
+            {live.provider === 'openai' ? (
+              <SettingsSelect
+                id="skypilot-voice"
+                disabled={disabled}
+                value={live.voice}
+                onChange={(event) => edit({ live: { ...live, voice: event.currentTarget.value } })}
+              >
+                {openAiLiveVoices.map((voice) => (
+                  <option key={voice} value={voice}>
+                    {voice}
+                  </option>
+                ))}
+              </SettingsSelect>
+            ) : (
+              <SettingsInput
+                id="skypilot-voice"
+                disabled={disabled}
+                value={live.voice}
+                maxLength={128}
+                onChange={(event) => edit({ live: { ...live, voice: event.currentTarget.value } })}
+              />
+            )}
           </Field>
-          <Field
-            label={text('VAD silence (ms)', 'VAD 静音时长（毫秒）')}
-            error={
-              !validVad && text('Enter a whole number from 200 to 5000.', '请输入 200 至 5000 之间的整数。')
-            }
-          >
-            <SettingsInput
-              id="skypilot-vad"
-              type="number"
-              min={200}
-              max={5000}
-              disabled={disabled}
-              value={live.vadMs || ''}
-              onChange={(event) => edit({ live: { ...live, vadMs: Number(event.currentTarget.value) } })}
-            />
-          </Field>
+          {live.provider !== 'volcengine' && (
+            <Field
+              label={text('VAD silence (ms)', 'VAD 静音时长（毫秒）')}
+              error={
+                !validVad && text('Enter a whole number from 200 to 5000.', '请输入 200 至 5000 之间的整数。')
+              }
+            >
+              <SettingsInput
+                id="skypilot-vad"
+                type="number"
+                min={200}
+                max={5000}
+                disabled={disabled}
+                value={live.vadMs || ''}
+                onChange={(event) => edit({ live: { ...live, vadMs: Number(event.currentTarget.value) } })}
+              />
+            </Field>
+          )}
         </div>
         {result('live')}
       </SettingsBlock>

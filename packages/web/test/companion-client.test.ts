@@ -153,14 +153,61 @@ it('reads only the declared model catalog and redacted configuration from query 
     { output: { models: [model] } },
     { output: config },
     { output: { ...config, live: { ...config.live, keyRef: 'unexpected' } } },
+    { output: { ...config, live: { ...config.live, model: 'gemini-live-1' } } },
     { output: { models: [{ ...model, apiKey: 'unexpected' }] } },
   )
   const client = companionClient(target)
   await expect(client.catalog()).resolves.toEqual([model])
   await expect(client.config()).resolves.toEqual(config)
   await expect(client.config()).rejects.toThrow('unavailable')
+  await expect(client.config()).rejects.toThrow('unavailable')
   await expect(client.catalog()).rejects.toThrow('unavailable')
   expect(sent[0]).toEqual({ ...target, service: 'skypilot.models.catalog' })
+})
+
+it.each([
+  { ...live, provider: 'aliyun' },
+  {
+    provider: 'gemini',
+    wsUrl: 'wss://generativelanguage.googleapis.com',
+    model: 'gemini-live-1',
+    voice: 'Puck',
+  },
+  {
+    provider: 'volcengine',
+    wsUrl: 'wss://openspeech.bytedance.com/api/v3/realtime',
+    model: '1.3.0.0',
+    voice: 'zh_female_vv_jupiter_bigtts',
+  },
+  { provider: 'openai', wsUrl: 'wss://api.openai.com/v1/realtime', model: 'gpt-realtime', voice: 'marin' },
+  {
+    provider: 'openai',
+    wsUrl: 'wss://api.openai.com/v1/realtime',
+    model: 'gpt-realtime-mini',
+    voice: 'cedar',
+  },
+] as const)('pins $model to its Live provider for both reads and saves', async (entry) => {
+  const draft = { ...settings, live: { ...entry, vadMs: 600 } }
+  const config = { ...draft, live: { ...draft.live, hasKey: true }, manual: { ...manual, hasKey: false } }
+  const bad = [{ model: 'other' }, { wsUrl: `${entry.wsUrl}?redirect=1` }, { voice: ' ' }]
+  if (entry.provider === 'openai') bad.push({ voice: 'Tina' })
+  const sent = receipts(
+    { output: config },
+    { output: { ...config, live: { ...config.live, provider: 'unknown' } } },
+    ...bad.map((change) => ({ output: { ...config, live: { ...config.live, ...change } } })),
+    { state: 'completed', output: { action: 'saved' } },
+  )
+  const client = companionClient(target)
+  await expect(client.config()).resolves.toEqual(config)
+  await expect(client.config()).rejects.toThrow('unavailable')
+  for (const change of bad) {
+    await expect(client.config()).rejects.toThrow('unavailable')
+    await expect(client.save({ ...draft, live: { ...draft.live, ...change } })).resolves.toEqual({
+      action: 'invalid',
+    })
+  }
+  await expect(client.save(draft)).resolves.toEqual({ action: 'saved' })
+  expect(sent.filter((q) => q.input).map((q) => q.input)).toEqual([draft])
 })
 
 it('keeps credentials out of operation reads and accepts only completed typed actions', async () => {

@@ -1,10 +1,29 @@
 // Shared by the same-origin web client and its CLI relay. The two wire shapes are disjoint:
 // settings reads contain presence flags, writes can contain replacements, neither accepts storage references.
 export type CompanionModel = { route: string; id: string; name: string; thinkingLevels: string[] }
+export type LiveProvider = 'aliyun' | 'gemini' | 'volcengine' | 'openai'
+export const liveEndpoints = {
+  gemini: 'wss://generativelanguage.googleapis.com',
+  volcengine: 'wss://openspeech.bytedance.com/api/v3/realtime',
+  openai: 'wss://api.openai.com/v1/realtime',
+}
+export const openAiLiveModels: readonly string[] = ['gpt-realtime', 'gpt-realtime-mini']
+export const openAiLiveVoices: readonly string[] = [
+  'alloy',
+  'ash',
+  'ballad',
+  'coral',
+  'echo',
+  'sage',
+  'shimmer',
+  'verse',
+  'marin',
+  'cedar',
+]
 type Settings<Key> = {
   revision: number
   mode: 'reuse' | 'manual'
-  live: { wsUrl: string; model: string; voice: string; vadMs: number } & Key
+  live: { provider?: LiveProvider; wsUrl: string; model: string; voice: string; vadMs: number } & Key
   reuse: { route: string; model: string; thinking: string }
   manual: {
     provider: 'openai' | 'aliyun' | 'gemini'
@@ -54,7 +73,12 @@ function settings(value: unknown, write: boolean) {
     Number.isSafeInteger(revision) &&
     revision >= 0 &&
     (mode === 'reuse' || mode === 'manual') &&
-    fields(live, ['wsUrl', 'model', 'voice', 'vadMs', key]) &&
+    fields(live, ['provider', 'wsUrl', 'model', 'voice', 'vadMs', key]) &&
+    (live.provider === undefined ||
+      live.provider === 'aliyun' ||
+      live.provider === 'gemini' ||
+      live.provider === 'volcengine' ||
+      live.provider === 'openai') &&
     validKey(live[key]) &&
     text(live.wsUrl, 2048) &&
     text(live.model, 256) &&
@@ -79,25 +103,35 @@ function settings(value: unknown, write: boolean) {
 }
 
 export function isCompanionConfig(value: unknown): value is CompanionConfig {
-  return settings(value, false)
+  if (!settings(value, false)) return false
+  const { live } = value as CompanionConfig
+  return validLive(live, live.hasKey)
 }
 
-export function isCompanionLiveModel(model: string): boolean {
+export function isCompanionLiveModel(model: string, provider?: LiveProvider): boolean {
+  if (provider === 'gemini') return model === 'gemini-live-1'
+  if (provider === 'volcengine') return model === '1.3.0.0'
+  if (provider === 'openai') return openAiLiveModels.includes(model)
   return /^qwen[a-z0-9.-]*-omni[a-z0-9.-]*-realtime(?:-[a-z0-9.-]+)?$/.test(model)
+}
+
+function validLive(live: Settings<unknown>['live'], hasKey: boolean): boolean {
+  const { provider, model, wsUrl } = live
+  const voice = live.voice.trim()
+  if (!isCompanionLiveModel(model, provider) || !voice) return false
+  if (provider && provider !== 'aliyun')
+    return wsUrl === liveEndpoints[provider] && (provider !== 'openai' || openAiLiveVoices.includes(voice))
+  if (!wsUrl) return !hasKey
+  const workspace =
+    /^wss:\/\/[a-z0-9-]+\.(cn-beijing|ap-southeast-1)\.maas\.aliyuncs\.com\/api-ws\/v1\/realtime$/
+  const legacy = /^wss:\/\/dashscope(-intl)?\.aliyuncs\.com\/api-ws\/v1\/realtime$/
+  return workspace.test(wsUrl) || (!model.startsWith('qwen3.8') && legacy.test(wsUrl))
 }
 
 export function isCompanionSave(value: unknown): value is CompanionSave {
   if (!settings(value, true)) return false
   const { live, manual } = value as CompanionSave
-  if (!isCompanionLiveModel(live.model) || !live.voice.trim() || (manual.apiKey && !manual.model.trim()))
-    return false
-  if (live.wsUrl) {
-    const workspace =
-      /^wss:\/\/[a-z0-9-]+\.(cn-beijing|ap-southeast-1)\.maas\.aliyuncs\.com\/api-ws\/v1\/realtime$/
-    const legacy = /^wss:\/\/dashscope(-intl)?\.aliyuncs\.com\/api-ws\/v1\/realtime$/
-    if (!workspace.test(live.wsUrl) && (live.model.startsWith('qwen3.8') || !legacy.test(live.wsUrl)))
-      return false
-  } else if (live.apiKey) return false
+  if (!validLive(live, !!live.apiKey) || (manual.apiKey && !manual.model.trim())) return false
   if (!manual.baseUrl) return !manual.apiKey
   if (!/^https:\/\/[^\s?#\\/@]+(?:\/[^\s?#\\]*)?$/.test(manual.baseUrl) || !URL.canParse(manual.baseUrl))
     return false

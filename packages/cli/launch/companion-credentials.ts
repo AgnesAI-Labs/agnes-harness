@@ -40,12 +40,13 @@ export function prepareCompanionSave(
   }
   const { apiKey: voiceKey, ...live } = settings.live
   const { apiKey: manualKey, ...manual } = settings.manual
+  const liveTarget = live.provider ? `${live.provider}|${live.wsUrl}` : live.wsUrl
   try {
     const input: ProfileServiceCallParams['input'] = {
       revision: settings.revision,
       mode: settings.mode,
       reuse: settings.reuse,
-      live: { ...live, ...bind('live', live.wsUrl, voiceKey) },
+      live: { ...live, ...bind('live', liveTarget, voiceKey) },
       manual: { ...manual, ...bind('manual', `${manual.provider}|${manual.baseUrl}`, manualKey) },
     }
     return { input, discard }

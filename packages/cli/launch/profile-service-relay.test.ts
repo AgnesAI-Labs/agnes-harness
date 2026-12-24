@@ -241,12 +241,46 @@ it('stores typed keys in private per-profile files and dispatches only stable bo
   }
 })
 
+it('binds declared Live providers before dispatch without forwarding their API keys', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const credentials = join(
+      pluginStateDirectory(join(dataDir, 'companions'), profile, entry.packageId),
+      'credentials',
+    )
+    for (const provider of [
+      { ...live, provider: 'aliyun' },
+      {
+        ...live,
+        provider: 'gemini',
+        wsUrl: 'wss://generativelanguage.googleapis.com',
+        model: 'gemini-live-1',
+        voice: 'Puck',
+      },
+    ]) {
+      const { post, call } = fixture(dataDir)
+      expect(
+        await post({ ...save, input: { ...settings, live: provider, manual: { ...manual, apiKey: '' } } }),
+      ).toBe(200)
+      const sent = call.mock.calls.at(-1)?.[1] as { input: { live: { keyRef: string } } }
+      expect(JSON.stringify(call.mock.calls)).not.toContain(live.apiKey)
+      expect(sent.input.live).toMatchObject({ provider: provider.provider })
+      const file = join(credentials, `${sent.input.live.keyRef}.json`)
+      expect(JSON.parse(readFileSync(file, 'utf8')).target).toBe(`${provider.provider}|${provider.wsUrl}`)
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 it('rejects arbitrary fields, page-chosen references and credential-bearing endpoints before writing', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
   try {
     const { post, call } = fixture(dataDir)
     for (const input of [
       { ...settings, extra: 'unexpected' },
+      { ...settings, live: { ...live, provider: 'unknown' } },
+      { ...settings, live: { ...live, provider: 'gemini', model: 'gemini-live-1' } },
       { ...settings, live: { ...live, model: 'QWEN3.8-omni-flash-realtime' } },
       { ...settings, live: { ...live, model: 'not-qwen-realtime' } },
       { ...settings, live: { ...live, keyRef: 'x' } },
