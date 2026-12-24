@@ -269,6 +269,24 @@ it('does not grant a cursor from a page that only fits the native wire budget', 
     expect(state.operations).toEqual([read])
     limit = exact
     await expect(run(read)).resolves.toEqual(page)
+    const next = { method: 'getState', params: { ...window, cursor: 'more' } }
+    const last = { ...window, snapshotId: 's', tree: page.tree.repeat(2), windows: [], truncated: true }
+    state.result = last
+    limit = Buffer.byteLength(JSON.stringify(JSON.stringify(last).replaceAll('<', '\\u003c'))) - 1
+    await expect(run(next)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+    const before = state.operations.length
+    limit++
+    await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    await expect(
+      run({ method: 'wait', params: { ...window, after: 's', timeoutMs: 10 } }),
+    ).rejects.toMatchObject({
+      code: 'STALE_TARGET',
+    })
+    expect(state.operations).toHaveLength(before)
+    state.result = page
+    await run(read)
+    state.result = last
+    await expect(run(next)).resolves.toEqual(last)
   } finally {
     await service.close()
   }
@@ -276,6 +294,7 @@ it('does not grant a cursor from a page that only fits the native wire budget', 
 
 const comparisonFaults = [
   'truncated',
+  'unqualified timeout',
   'unreadable',
   'missing-page',
   'retried-page',
@@ -294,7 +313,7 @@ it.each(comparisonFaults)('requires a new observation after a broken tree compar
   try {
     state.result = {
       ...tree,
-      truncated: fault === 'truncated' || fault.endsWith('-page'),
+      truncated: fault === 'truncated' || fault === 'unqualified timeout' || fault.endsWith('-page'),
       hasUnreadableElements: fault === 'unreadable',
       ...(fault.endsWith('-page') ? { nextCursor: 'next' } : {}),
     }
@@ -314,13 +333,37 @@ it.each(comparisonFaults)('requires a new observation after a broken tree compar
         await run({ method: 'getState', params: { ...window, cursor: 'last' } })
       }
     }
+    if (fault === 'missing-page' || fault === 'retried-page') {
+      const before = state.operations.length
+      state.result = { matched: false, timedOut: true, changed: false }
+      for (const mode of [{}, { condition: 'tree' }, { condition: 'stable', source: 'tree', quietMs: 1 }]) {
+        const params = { ...window, after: 's', timeoutMs: 10, ...mode }
+        await expect(run({ method: 'wait', params })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      }
+      expect(state.operations).toHaveLength(before)
+      // Refusing a premature comparison must not consume the next page.
+      const cursor = fault === 'missing-page' ? 'next' : 'last'
+      state.result = { ...tree, tree: 'end', truncated: true }
+      await expect(run({ method: 'getState', params: { ...window, cursor } })).resolves.toEqual(state.result)
+      return
+    }
+    if (fault === 'truncated' || fault === 'unreadable' || fault === 'unreadable-page') {
+      const params = { ...wait.params, condition: 'stable', source: 'tree', quietMs: 1 }
+      const before = state.operations.length
+      state.result = { matched: true, timedOut: false, changed: false }
+      await expect(run({ method: 'wait', params })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      expect(state.operations).toHaveLength(before)
+    }
     state.result = {
       ...changed,
       delta: { added: 0, removed: 1, updated: [], reordered: false, partial: false },
     }
     const failed = fault === 'lost-page' ? page : fault === 'lost-windows' ? list : wait
     if (fault === 'lost-wait') state.result = { matched: true }
-    await expect(run(failed)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+    if (fault === 'unqualified timeout') {
+      state.result = timedOut
+      await expect(run(wait)).resolves.toEqual(timedOut)
+    } else await expect(run(failed)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
     const before = state.operations.length
     state.result = changed
     await expect(run(wait)).rejects.toMatchObject({ code: 'STALE_TARGET' })
@@ -330,6 +373,77 @@ it.each(comparisonFaults)('requires a new observation after a broken tree compar
     await run(read)
     state.result = changed
     await expect(run({ ...wait, params: { ...wait.params, after: 'fresh' } })).resolves.toEqual(changed)
+  } finally {
+    await service.close()
+  }
+})
+
+it.each([
+  'skip',
+  'duplicate',
+  'early end',
+  'wrong initial budget',
+  'different options',
+  'missing coverage',
+  'limits',
+  'summary',
+  'complete',
+])('checks native AX coverage independently of the opaque cursor (%s)', async (fault) => {
+  const { state, service, run } = fixture()
+  const next = { method: 'getState', params: { ...window, cursor: 'next' } }
+  const wait = { method: 'wait', params: { ...window, after: 's', timeoutMs: 10 } }
+  const page = { ...window, snapshotId: 's', windows: [], truncated: true }
+  const limits = fault === 'limits' ? ['maxElements'] : []
+  const coverage = { maxElements: 5000, maxDepth: 50, offset: 0, observed: 3, unreadable: false, limits }
+  try {
+    // Focus-first page order can differ from the native positions.
+    const first = JSON.stringify({
+      position: 2,
+      coverage,
+      label: '界🪶"\\\n',
+      summarized: fault === 'summary',
+    })
+    state.result = { ...page, tree: first, nextCursor: 'next' }
+    if (fault === 'wrong initial budget') {
+      const smaller = { method: 'getState', params: { ...window, maxElements: 2 } }
+      await expect(run(smaller)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+      await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      expect(state.operations).toEqual([smaller])
+      return
+    }
+    await run(read)
+    const header = {
+      ...coverage,
+      offset: fault === 'skip' ? 2 : 1,
+      maxDepth: fault === 'different options' ? 30 : 50,
+    }
+    const rows = [
+      JSON.stringify({
+        position: fault === 'duplicate' ? 2 : 0,
+        coverage: fault === 'missing coverage' ? undefined : header,
+      }),
+    ]
+    if (fault !== 'early end') rows.push(JSON.stringify({ position: 1 }))
+    state.result = { ...page, tree: rows.join('\n') }
+    if (['skip', 'duplicate', 'early end', 'different options', 'missing coverage'].includes(fault)) {
+      await expect(run(next)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+      await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    } else {
+      await expect(run(next)).resolves.toEqual(state.result)
+      await expect(run(next)).resolves.toEqual(state.result)
+      state.result = {
+        ...timedOut,
+        delta: { added: 0, removed: 0, updated: [], reordered: false, partial: false },
+      }
+      if (fault === 'complete') {
+        await expect(run(wait)).resolves.toEqual(state.result)
+        return
+      }
+      await expect(run(wait)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+    }
+    const before = state.operations.length
+    await expect(run(wait)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toHaveLength(before)
   } finally {
     await service.close()
   }
@@ -393,7 +507,8 @@ it.each(['view', 'grant', 'permissions', 'changed', 'unchanged'] as const)(
           change === 'changed'
             ? { changed: true, timedOut: false, matched: true, snapshotId: 'other' }
             : { changed: false, timedOut: true, matched: false }
-        await run({ method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 5000 } })
+        // A window-state comparison is independent of undisclosed AX rows.
+        await run({ method: 'wait', params: { ...window, after: 's', condition: 'state', timeoutMs: 5000 } })
       }
       state.result = { ...page, tree: 'second' }
       const before = state.operations.length
@@ -468,7 +583,111 @@ it.each([{ session: 'foreign' }, { lane: 'foreign' }])(
   },
 )
 
-it.each(['same windows', 'other app', 'changed roots', 'other window'] as const)(
+const deliveredFrame = {
+  windowId: window.windowId,
+  mimeType: 'image/png',
+  data: 'AQ==',
+  pixelWidth: 640,
+  pixelHeight: 400,
+  bounds: verified.bounds,
+  coordinateSpace: 'screenshot-pixels',
+}
+const deliveredTree = { ...window, snapshotId: 's', tree: 'row', windows: [verified], truncated: false }
+const screenshot = { method: 'screenshot', params: window }
+const inventory = { method: 'listWindows', params: { appHandle: window.appHandle } }
+const timedOut = { matched: false, timedOut: true, changed: false }
+
+it.each(['tree', 'pixels'] as const)('retires a %s baseline on a replacement observation', async (source) => {
+  const { state, service, run } = fixture()
+  state.facts.readModes = ['ax', 'vision', 'readPixels', 'publishModel']
+  const after = source === 'tree' ? 's' : 'frame'
+  const params = { ...window, after, condition: source, timeoutMs: 10 }
+  try {
+    for (const windowId of [window.windowId, 'other']) {
+      const surface = { ...window, windowId }
+      state.result = source === 'tree' ? deliveredTree : deliveredFrame
+      await run(source === 'tree' ? read : screenshot, { ...call, toolUseId: 'frame' })
+      state.result =
+        source === 'tree'
+          ? { ...deliveredFrame, windowId }
+          : {
+              ...deliveredTree,
+              ...surface,
+              snapshotId: 'new',
+              windows: [],
+              truncated: true,
+              nextCursor: 'more',
+            }
+      await run({ method: source === 'tree' ? 'screenshot' : 'getState', params: surface })
+      state.result = timedOut
+      const before = state.operations.length
+      for (const mode of [params, { ...params, condition: 'stable', source, quietMs: 1 }]) {
+        await expect(run({ method: 'wait', params: mode })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      }
+      expect(state.operations).toHaveLength(before)
+    }
+    state.result = source === 'tree' ? deliveredTree : deliveredFrame
+    await run(source === 'tree' ? read : screenshot, { ...call, toolUseId: 'frame' })
+    const grant = state.grant
+    state.grant = { ...grant, revision: grant.revision + 1 }
+    state.result = timedOut
+    const before = state.operations.length
+    await expect(run({ method: 'wait', params })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    state.grant = grant
+    await expect(run({ method: 'wait', params })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toHaveLength(before)
+    if (source === 'pixels') {
+      state.result = deliveredFrame
+      await run(screenshot, { ...call, toolUseId: 'frame' })
+      state.result = { ...deliveredFrame, pixelWidth: 320, pixelHeight: 200 }
+      await run(screenshot, { ...call, toolUseId: 'rescaled' })
+      state.result = timedOut
+      await expect(run({ method: 'wait', params })).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      const current = { ...params, after: 'rescaled' }
+      await expect(run({ method: 'wait', params: current })).resolves.toEqual(timedOut)
+    }
+  } finally {
+    await service.close()
+  }
+})
+
+it.each(['tree', 'pixels'] as const)(
+  'compares %s evidence with the refreshed target, not its ID alone',
+  async (source) => {
+    const { state, service, run } = fixture()
+    state.facts.readModes = ['ax', 'vision', 'readPixels', 'publishModel']
+    const after = source === 'tree' ? 's' : 'frame'
+    const wait = { method: 'wait', params: { ...window, after, condition: source, timeoutMs: 10 } }
+    try {
+      for (const change of [
+        { title: 'new document' },
+        { bounds: { ...verified.bounds, width: 330 } },
+        { bounds: { ...verified.bounds, x: 10 } },
+        { onCurrentSpace: false },
+      ]) {
+        // A targeted AX read may omit the row. A frame never carries its title.
+        state.result = source === 'tree' ? { ...deliveredTree, windows: [] } : deliveredFrame
+        await run(source === 'tree' ? read : screenshot, { ...call, toolUseId: 'frame' })
+        state.result = [verified, { ...verified, ...change, windowId: 'sibling' }]
+        await run(inventory)
+        state.result = timedOut
+        await expect(run(wait)).resolves.toEqual(timedOut)
+        state.result = [{ ...verified, ...change }]
+        await run(inventory)
+        state.result = [verified]
+        await run(inventory)
+        const before = state.operations.length
+        state.result = timedOut
+        await expect(run(wait)).rejects.toMatchObject({ code: 'STALE_TARGET', next: 'reobserve' })
+        expect(state.operations).toHaveLength(before)
+      }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it.each(['same windows', 'other app', 'changed roots', 'other window', 'resized'] as const)(
   'rechecks the paginated surface after observing %s',
   async (event) => {
     const { state, service, run } = fixture()
@@ -499,7 +718,12 @@ it.each(['same windows', 'other app', 'changed roots', 'other window'] as const)
         }
         await run({ method: 'screenshot', params: { ...app, windowId: 'other' } })
       } else {
-        state.result = event === 'changed roots' ? [] : [verified]
+        state.result =
+          event === 'changed roots'
+            ? []
+            : event === 'resized'
+              ? [{ ...verified, bounds: { ...verified.bounds, width: 321 } }]
+              : [verified]
         await run({ method: 'listWindows', params: event === 'other app' ? { appHandle: 'other' } : app })
       }
       const next = { method: 'getState', params: { ...surface, cursor: 'c' } }
@@ -536,7 +760,7 @@ it.each(['concurrent retry', 'expiry', 'revocation', 'expired wait'] as const)(
         await release.promise
         return value
       }
-      const wait = { method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 100 } }
+      const wait = { method: 'wait', params: { ...window, after: 's', condition: 'state', timeoutMs: 100 } }
       const operation = event === 'expired wait' ? wait : next
       state.result =
         event === 'expired wait'
@@ -584,6 +808,7 @@ const pageFaults = [
   'changed focus',
   'scope upgrade',
   'changed retry boundary',
+  'changed window geometry',
   'new observation',
   'write',
 ] as const
@@ -596,7 +821,7 @@ it.each(pageFaults)('retires a paginated observation after %s', async (cause) =>
   try {
     state.result = {
       ...page,
-      windows: [sibling, metadata],
+      windows: [verified, sibling, metadata],
       focusedWindowId: window.windowId,
       nextCursor: 'c',
     }
@@ -622,6 +847,10 @@ it.each(pageFaults)('retires a paginated observation after %s', async (cause) =>
         cycle: { ...second, nextCursor: 'c' },
         'modified retry': page,
         'changed retry boundary': { ...page, tree: 'middle' },
+        'changed window geometry': {
+          ...second,
+          windows: [{ ...verified, bounds: { ...verified.bounds, width: 321 } }],
+        },
         'repeated first page': page,
         'repeated middle page': { ...page, tree: 'middle' },
         'new focus': { ...second, focusedWindowId: 'foreign' },

@@ -1,4 +1,5 @@
 import type { Lease } from '@agnes/cua-contract'
+import { Type } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import {
   type ActionOptions,
@@ -6,6 +7,7 @@ import {
   type CuaOperation,
   type CuaResult,
   type CuaWindowInfo,
+  NativeResourceParameters,
   operationKind,
   validateActionResult,
   WindowsResult,
@@ -14,8 +16,12 @@ import { check, digest, type Pending } from './review.js'
 
 type Baseline = { app: string; window: string | undefined; id: string; expires: number }
 type WindowScope = 'metadata' | 'displayed' | 'window'
+type WindowStamp = { bounds: string; version?: string }
+type Coverage = { version: string; through: number; seen: Uint8Array; incomplete: boolean }
 type Pages = {
   windows: ReadonlyMap<string, WindowScope>
+  versions: ReadonlyMap<string, string>
+  coverage: Coverage | undefined
   focus: string | null | undefined
   delivered: Map<string, string>
   treeDigests: Set<string>
@@ -23,13 +29,34 @@ type Pages = {
 }
 type Observations = {
   authority: string
-  windows?: Baseline & { members: Set<string>; complete: boolean }
-  pixels?: Baseline
-  tree?: Baseline & { pages?: Pages; incomplete: boolean }
+  windows?: Baseline & { members: Map<string, WindowStamp>; complete: boolean }
+  pixels?: Baseline & { stamp: WindowStamp }
+  tree?: Baseline & { stamp: WindowStamp | undefined; pages?: Pages; incomplete: boolean }
+}
+
+function stamp(row: CuaWindowInfo): WindowStamp {
+  return { bounds: digest(row.bounds), version: digest(row) }
+}
+
+function retainSurface(
+  ref: Baseline & { stamp: WindowStamp | undefined },
+  app: string,
+  members: ReadonlyMap<string, WindowStamp>,
+) {
+  if (ref.app !== app) return false
+  if (!ref.window) return true
+  const current = members.get(ref.window)
+  if (!current) return false
+  if (ref.stamp && ref.stamp.bounds !== current.bounds) return false
+  if (ref.stamp?.version && ref.stamp.version !== current.version) return false
+  // The first listing after a targeted read can supply missing metadata.
+  // It must never extend the observation lifetime or overwrite a conflict.
+  ref.stamp = current
+  return true
 }
 
 function comparable(refs: Observations, p: CuaOperation<'wait'>['params'], now: number) {
-  const condition = p.condition === 'stable' ? p.source : p.condition
+  const condition = p.condition === 'stable' ? p.source : (p.condition ?? 'tree')
   const window = 'windowId' in p ? p.windowId : undefined
   const rows = refs.windows
   if (condition === 'windows' || condition === 'focus' || condition === 'state') {
@@ -42,6 +69,11 @@ function comparable(refs: Observations, p: CuaOperation<'wait'>['params'], now: 
     )
       return true
     if (condition === 'windows') return false
+  }
+  if (condition === 'tree') {
+    // A tree wait consumes the native observation. Leave an unfinished page
+    // sequence intact, and never use known gaps to attest to stability.
+    if (refs.tree?.pages?.next || (p.condition === 'stable' && refs.tree?.incomplete)) return false
   }
   const ref = condition === 'pixels' ? refs.pixels : refs.tree
   return ref && ref.id === p.after && ref.app === p.appHandle && ref.window === window && ref.expires > now
@@ -65,22 +97,87 @@ function withinWindows(state: CuaResult<'getState'>, windows: ReadonlyMap<string
   )
 }
 
+// StatePages emits a header on the first JSON line of each Mac page. The
+// offset is in delivery order, while position is the original AX index.
+const header = Type.Object({
+  ...NativeResourceParameters.getState.properties,
+  offset: Type.Integer({ minimum: 0 }),
+  observed: Type.Integer({ minimum: 1 }),
+  limits: Type.Array(Type.String()),
+  unreadable: Type.Boolean(),
+})
+
+function pageCoverage(
+  state: CuaResult<'getState'>,
+  params: CuaOperation<'getState'>['params'],
+  previous?: Coverage,
+): Coverage | undefined {
+  // Plain text trees have no native coverage fields. Never interpret their
+  // labels as metadata, or allow a structured sequence to drop its header.
+  if (!previous && !state.tree.startsWith('{')) return
+  const lines = state.tree.split('\n')
+  function row(line: string) {
+    try {
+      return JSON.parse(line) as { coverage?: unknown; position: number; summarized?: boolean } | null
+    } catch {
+      return null
+    }
+  }
+  const first = row(lines[0] ?? '')
+  if (!previous && first?.coverage === undefined) return
+  check(first && Check(header, first.coverage), 'INVALID_RESULT')
+  const { offset, observed, maxElements, maxDepth, limits, unreadable } = first.coverage
+  const version = digest({ observed, maxElements, maxDepth, limits, unreadable })
+  const through = offset + lines.length
+  check(
+    observed <= maxElements &&
+      (!('maxElements' in params) || params.maxElements === maxElements) &&
+      (!('maxDepth' in params) || params.maxDepth === maxDepth) &&
+      offset === (previous?.through ?? 0) &&
+      (!previous || previous.version === version) &&
+      (state.nextCursor ? through < observed : through === observed),
+    'INVALID_RESULT',
+  )
+  const seen = previous?.seen ?? new Uint8Array(Math.ceil(observed / 8))
+  let incomplete = previous?.incomplete || unreadable || limits.length > 0
+  for (const [index, line] of lines.entries()) {
+    const item = index === 0 ? first : row(line)
+    check(item && (!index || item.coverage === undefined), 'INVALID_RESULT')
+    const pos = item.position
+    check(Number.isInteger(pos) && pos >= 0 && pos < observed, 'INVALID_RESULT')
+    const byte = pos >> 3
+    const mask = 1 << (pos & 7)
+    const bits = seen[byte] ?? 0
+    check(!(bits & mask), 'INVALID_RESULT')
+    seen[byte] = bits | mask
+    if (item.summarized) incomplete = true
+  }
+  return { version, through, seen, incomplete }
+}
+
 function publishPage(
   refs: Observations,
   cursor: string | undefined,
   surface: Omit<Baseline, 'id'>,
   state: CuaResult<'getState'>,
+  params: CuaOperation<'getState'>['params'],
 ) {
   const next = state.nextCursor === undefined ? undefined : digest(state.nextCursor)
   if (!cursor) {
+    const target = state.windows.find((row) => row.windowId === surface.window)
     refs.tree = {
       ...surface,
+      stamp: target ? stamp(target) : surface.window ? refs.windows?.members.get(surface.window) : undefined,
       id: state.snapshotId,
       incomplete: !!state.hasUnreadableElements || (state.truncated && !next),
     }
     if (next) {
+      const coverage = pageCoverage(state, params)
+      if (coverage?.incomplete) refs.tree.incomplete = true
       refs.tree.pages = {
+        coverage,
         windows: pageWindows(state),
+        versions: new Map(state.windows.map((row) => [row.windowId, digest(row)])),
         focus: state.focusedWindowId,
         delivered: new Map(),
         treeDigests: new Set([digest(state.tree)]),
@@ -102,16 +199,22 @@ function publishPage(
     return
   }
   check(withinWindows(state, pages.windows), 'INVALID_RESULT')
+  for (const row of state.windows) {
+    const version = pages.versions.get(row.windowId) ?? tree.stamp?.version
+    check(!version || version === digest(row), 'INVALID_RESULT')
+  }
   check(state.focusedWindowId === undefined || state.focusedWindowId === pages.focus, 'INVALID_RESULT')
   check(!next || (next !== cursor && !pages.delivered.has(next)), 'INVALID_RESULT')
   // The same payload under a fresh cursor is a replay even if the envelope changed.
   check(!pages.treeDigests.has(treeDigest), 'INVALID_RESULT')
+  const coverage = pageCoverage(state, params, pages.coverage)
+  check(!!coverage === !!pages.coverage, 'INVALID_RESULT')
+  pages.coverage = coverage
   pages.treeDigests.add(treeDigest)
   pages.delivered.set(cursor, signature)
   pages.next = next
-  // Every continuation is marked truncated. Only the peer can attest to
-  // native coverage after the last page, and a known gap is permanent.
-  if (state.hasUnreadableElements) tree.incomplete = true
+  // The final page only ends delivery. It cannot repair an earlier gap.
+  if (state.hasUnreadableElements || pages.coverage?.incomplete) tree.incomplete = true
 }
 
 /** Only retain references published on this lease. No images, AX contents or cursor plaintext. */
@@ -158,6 +261,7 @@ export function createObservations(now: () => number) {
         if (
           result.changed ||
           result.delta?.partial ||
+          ((params.condition ?? 'tree') === 'tree' && refs.tree?.incomplete) ||
           (result.snapshotId && result.snapshotId !== refs.tree?.id)
         )
           return
@@ -178,9 +282,14 @@ export function createObservations(now: () => number) {
           (tree.pages.next === cursor || tree.pages.delivered.has(cursor)),
         'STALE_TARGET',
       )
-    } else if (op.method === 'getState') delete refs.tree
-    else if (op.method === 'listWindows') delete refs.windows
-    else delete refs.pixels
+    } else if (op.method === 'listWindows') delete refs.windows
+    else {
+      // The public screenshot and the AX read each replace the worker's
+      // observation. Neither can keep the other source's old wait token.
+      delete refs.tree
+      delete refs.pixels
+      if (refs.windows?.app !== app || !window) delete refs.windows
+    }
 
     observations.set(lease, reading)
     return (result: CuaResult<CuaMethod>) => {
@@ -190,7 +299,9 @@ export function createObservations(now: () => number) {
         const rows = result as CuaResult<'listWindows'>
         // Rotating CG tokens cannot prove membership changes. Verified
         // siblings can still be compared individually for focus and state.
-        const members = new Set(rows.filter((row) => !row.metadataOnly).map((row) => row.windowId))
+        const members = new Map(
+          rows.filter((row) => !row.metadataOnly).map((row) => [row.windowId, stamp(row)]),
+        )
         refs.windows = {
           app,
           window,
@@ -199,17 +310,25 @@ export function createObservations(now: () => number) {
           members,
           complete: members.size === rows.length,
         }
-        if (tree && (tree.app !== app || (tree.window && !members.has(tree.window)))) delete refs.tree
+        if (tree && !retainSurface(tree, app, members)) delete refs.tree
         if (tree?.pages && !tree.window) {
-          const roots = tree.pages.windows
-          if (roots.size !== rows.length || rows.some((row) => roots.get(row.windowId) !== windowScope(row)))
+          const roots = tree.pages.versions
+          if (roots.size !== rows.length || rows.some((row) => roots.get(row.windowId) !== digest(row)))
             delete refs.tree
         }
-        if (refs.pixels?.window && (refs.pixels.app !== app || !members.has(refs.pixels.window)))
-          delete refs.pixels
+        if (refs.pixels && !retainSurface(refs.pixels, app, members)) delete refs.pixels
       } else if (op.method === 'screenshot') {
-        if (tree?.pages && (tree.app !== app || tree.window !== window)) delete refs.tree
-        refs.pixels = { app, window, id: call.toolUseId, expires }
+        check('pixelWidth' in result && window, 'INVALID_RESULT')
+        const bounds = digest(result.bounds)
+        const listed = refs.windows?.members.get(window)
+        if (listed && listed.bounds !== bounds) delete refs.windows
+        refs.pixels = {
+          app,
+          window,
+          id: call.toolUseId,
+          expires,
+          stamp: listed?.bounds === bounds ? listed : { bounds },
+        }
       } else {
         check('tree' in result && 'windows' in result && 'snapshotId' in result, 'INVALID_RESULT')
         if (cursor) check(tree && tree === refs.tree && tree.expires > now(), 'STALE_TARGET')
@@ -226,7 +345,7 @@ export function createObservations(now: () => number) {
           check(!result.nextCursor, 'INVALID_RESULT')
           return
         }
-        publishPage(refs, cursor, { app, window, expires }, result)
+        publishPage(refs, cursor, { app, window, expires }, result, op.params)
       }
       observations.set(lease, refs)
     }
