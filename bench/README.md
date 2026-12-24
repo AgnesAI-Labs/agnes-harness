@@ -1,20 +1,20 @@
 # FrontierHarness presets (bench build only)
 
-AGH runs the FrontierHarness Arena with the shipped preset `container-task`
-(`packages/code/presets/container-task.yaml`). A run installs no extra package: its profile names the
-preset, `presets: { default: container-task, allowed: [container-task] }`. No profile template offers
+AGH runs the FrontierHarness Arena with the shipped preset `standard-plus`
+(`packages/code/presets/standard-plus.yaml`). A run installs no extra package: its profile names the
+preset, `presets: { default: standard-plus, allowed: [standard-plus] }`. No profile template offers
 it, so a session gets it only when its own profile says so.
 
-`container-task` is `fh-std-l2-dc2` (described below) with one field added,
+`standard-plus` is `fh-std-l2-dc2` (described below) with one field added,
 `model.background_requests: off`: when a turn has ended, AGH makes neither the session title request
 nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the
 turn's own requests are the same.
 
-All numbers measured so far belong to `fh-std-l2-dc2` at build `7a317804f`, not to `container-task`.
+All numbers measured so far belong to `fh-std-l2-dc2` at build `7a317804f`, not to `standard-plus`.
 The refusal replies were also reworded after that build: they used to quote the evaluation's rule,
 and now say only what the session does not allow and what to do instead.
 
-## What `container-task` refuses
+## What `standard-plus` refuses
 
 The evaluation's published review counts an attempt as failed when it looks the task up online or
 takes its answer from a ready-made game engine. Asking the model not to was not enough, so a tool
@@ -171,7 +171,7 @@ holds nothing but the package manifest.
 
 ## Where the added prompt text comes from
 
-`container-task`, `fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system
+`standard-plus`, `fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system
 prompt. Both are sent on every task with the same wording: nothing reads the request to decide
 whether to send them, and neither names a task or an answer. Each was written after reading failed
 attempts at one of the leaderboard's own 25 tasks and was first tried on that task. A submission that
@@ -205,11 +205,11 @@ submission of those rounds must say so.
 
 The log of a run is the output of `agh -p --mode stream-json`. Its first line says which preset ran,
 the version and the commit of the build, the platform and the thinking level. After it come the user's
-message, every note AGH sent, every reply and call of the model, including a reply that was cut off,
-the text of every tool result, and the tool definitions that went with each request. It lacks the
+message, every note AGH sent, every reply and call of the model, the text of every tool result, and the
+tool definitions that went with each request. It lacks the
 following, and a submission should say so; a trajectory made from the log has the same gaps. The list comes from
 comparing the 2,071 captured requests of 45 earlier attempts (build `7a317804f`), and those of
-scripted runs of the build with `container-task`, with the log of the same run.
+scripted runs of the build with `standard-plus`, with the log of the same run.
 
 Text the model reads that is not in the log:
 
@@ -228,13 +228,22 @@ In the log, but not as the model reads it:
   request, not the picture.
 - Long output. The model and the log get the same shortened text and a link to the stored whole, which
   the model reads as `[resource artifact://<hash>]`. The stored file is not part of the log.
+- Two short texts that go out with a request and do not become history: the line after a summary when
+  the context was compacted, and the instruction to finish when a step or time limit is reached. The log
+  has each word for word, in a row of its own (`x/core/summary-bridge`, `x/core/closing-request`).
 - Tags in a tool result that imitate AGH's own, and invisible characters. They are replaced or dropped
   before the text is sent. The log keeps the original.
 
 About the run and its requests:
 
+- A reply that broke off early in its thinking, before any text or call, because the connection was
+  lost. AGH drops it and sends the same request again; the log has the request once and the second reply.
+
 - The build, for rounds run with a build before the first line was added, `7a317804f` among them: their
   logs do not name the preset, the commit or the thinking level.
+- The thinking level, except where it changes. The first line has the preset's level. When a reply hits
+  its output limit with thinking only, AGH asks once more at the lowest level the model has, and a
+  request sent at another level than the preset's has a row that says so (`x/core/request-thinking`).
 - The output allowance and the provider routing. Publish the run's profile and launch settings with the
   log.
 - Refused tries. A request that the provider refuses for a passing reason, such as status 429 or 503,

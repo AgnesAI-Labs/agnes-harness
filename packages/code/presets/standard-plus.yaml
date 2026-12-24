@@ -3,7 +3,7 @@
 # switch does, which calls are refused and where the two added prompt texts come from. The numbers
 # measured so far belong to fh-std-l2-dc2 of bench/fh-eval, which this recipe equals except for
 # background_requests; packages/host/test/preset-permission.test.ts holds the two together.
-name: container-task
+name: standard-plus
 extends: standard
 budget:
   per_request_cap: null

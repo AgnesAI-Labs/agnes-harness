@@ -127,8 +127,8 @@ describe('presets.allowed is derived from the recipes that exist', () => {
   // The recipe of the leaderboard runs carries bench switches: a run names it in its own profile, and
   // nobody who installs from a template is offered it.
   it.each([...TEMPLATE_NAMES])('%s does not offer the leaderboard recipe', (n) => {
-    expect(PRESET_NAMES).toContain('container-task')
-    expect(loadTemplate(n).presets?.allowed).not.toContain('container-task')
+    expect(PRESET_NAMES).toContain('standard-plus')
+    expect(loadTemplate(n).presets?.allowed).not.toContain('standard-plus')
   })
   it('the default preset is itself admitted', () => {
     for (const n of TEMPLATE_NAMES) {

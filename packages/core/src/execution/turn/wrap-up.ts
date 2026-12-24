@@ -18,12 +18,9 @@ import type { ModelExecution } from '../model-execution.js'
 import type { PreparedInferenceRequest, prepareInferenceRequest } from './inference.js'
 
 type Closing = 'max_steps' | 'deadline'
-const options: LoopRequestOptions = {
-  tools: [],
-  tailNote: {
-    text: 'End with a brief text summary of completed work, checks and outstanding work. No more tools are available.',
-  },
-}
+const text =
+  'End with a brief text summary of completed work, checks and outstanding work. No more tools are available.'
+const options: LoopRequestOptions = { tools: [], tailNote: { text } }
 
 export function closingRequest(s: SessionImpl): Closing | undefined {
   const max = turnMaxSteps(s)
@@ -66,8 +63,10 @@ export async function prepareClosingRequest(
     return { phase: 'terminal', reason: s.committedTurnReason ?? 'max_steps' }
   }
   const result = await prepare(s, options)
+  // The text goes out with this request only: as history it would tell a later turn that it has no
+  // tools. The row that marks the closing request says what the model was told.
   if (!('phase' in result))
-    result.notes.push(s.ev(type, { reason: closing, turn: op.meta.turn }, { ignorable: true }))
+    result.notes.push(s.ev(type, { reason: closing, turn: op.meta.turn, text }, { ignorable: true }))
   return result
 }
 

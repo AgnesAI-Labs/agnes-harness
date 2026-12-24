@@ -45,7 +45,6 @@ describe('delivered preset schema conformance', () => {
       'base',
       'channel',
       'claw',
-      'container-task',
       'minimal',
       'minimal-code',
       'minimal-rl',
@@ -54,6 +53,7 @@ describe('delivered preset schema conformance', () => {
       'permission-workspace-write',
       'ptc',
       'standard',
+      'standard-plus',
       'standard-windows',
     ])
     for (const [name, doc] of Object.entries(docs)) {
