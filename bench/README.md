@@ -8,7 +8,7 @@ The preset offers `edit`, `read`, `shell` and `write`. It turns off post-turn ti
 
 ## Keep evidence before the container is removed
 
-Use a fresh private run directory and an isolated AGH home per session. Keep launch scripts, proxy logs, credentials and verifier inputs outside the agent workspace. Capture `--mode stream-json` into `agh-stream.jsonl`. For a fresh session confirm that the first event is `session/start`, with the expected preset, version, platform and available model settings. A build from a Git checkout or a commit archive records its commit. An unversioned source copy cannot supply that value. An existing session reports its original opening row.
+Use a fresh private run directory and an isolated AGH home per session. Keep launch scripts, proxy logs, credentials and verifier inputs outside the agent workspace. Capture `--mode stream-json` into `agh-stream.jsonl`. For a fresh session confirm that the first event is `session/start`, with the expected preset, version, platform and available model settings. A build from a Git checkout or a commit archive records its commit. An unversioned source copy cannot supply that value. An existing session reports its original opening row. The CLI clears `systemPrompt.config` in the streamed copy and keeps the provider and digest. Other text and the separate prompt file still require a privacy review.
 
 Keep a protected copy of the run's `$AGH_HOME/data/model-requests/` or a trusted capture of the plain system text. The snapshot directory can contain private inputs, tool data and responses. **Never publish that directory.** Run the following from a trusted checkout with Node, outside the agent's workspace. Both scripts accept plain or gzip-compressed event streams.
 
@@ -25,7 +25,7 @@ The first command can also take a plain prompt file instead of the snapshot dire
 { printf 'turn\n'; cat audit/system-prompt.txt; } | sha256sum
 ```
 
-The second command creates a separate ATIF-v1.8 copy. It matches the original user messages and tool-call identifiers, names and arguments. With no tool calls the session identifiers must match. The original steps, metrics and accounting remain untouched. Recorded primary-lane harness messages and audit events appear in `extra.agh.events`, with source sequence numbers. The third command verifies that extension against the log. A viewer that only displays steps may omit it. Provide the stream as well. A mismatch, missing context or unverifiable pairing requires review. No command can recover a message absent from the source log.
+The second command creates a separate ATIF-v1.8 copy. It matches the original user messages and tool-call identifiers, names and arguments. With no tool calls the session identifiers must match. The original steps, metrics and accounting retain their numeric precision, including integers beyond the safe JavaScript range. A user message may be a string or an ordered array of text parts. Mixed media cannot be matched from text alone, so the tool stops rather than silently dropping media. Recorded primary-lane harness messages and audit events appear in `extra.agh.events`, with source sequence numbers. The third command verifies that extension against the log. A viewer that only displays steps may omit it. Provide the stream as well. A mismatch, missing context or unverifiable pairing requires review. No command can recover a message absent from the source log.
 
 ## Disclosure and limits
 

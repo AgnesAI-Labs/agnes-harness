@@ -2,7 +2,7 @@
 // context when both sources describe the same primary conversation.
 import { readFile, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { events } from './stream.mjs'
+import { events, parseEvidence } from './stream.mjs'
 
 const [log, input, output] = process.argv.slice(2)
 if (!log || !input) {
@@ -12,12 +12,27 @@ if (!log || !input) {
 
 let atif
 try {
-  atif = JSON.parse(await readFile(input, 'utf8'))
+  atif = parseEvidence(await readFile(input, 'utf8'))
 } catch {
   throw new Error('Unreadable trajectory')
 }
 if (atif?.schema_version !== 'ATIF-v1.8' || !Array.isArray(atif.steps))
   throw new Error('Expected an ATIF-v1.8 trajectory')
+
+// Never discard a non-text part to force a match.
+function promptText(message) {
+  if (typeof message === 'string') return message.trim()
+  if (
+    !Array.isArray(message) ||
+    !message.length ||
+    !message.every((part) => part?.type === 'text' && typeof part.text === 'string')
+  )
+    throw new Error('Cannot match this prompt without complete text evidence')
+  return message
+    .map((part) => part.text)
+    .join('')
+    .trim()
+}
 
 const contexts = []
 const calls = []
@@ -38,14 +53,7 @@ for await (const { lane, type, data, seq, trust, origin } of events(log)) {
   if (!Number.isSafeInteger(seq) || seq <= previous) throw new Error('Expected ordered primary events')
   previous = seq
   if (type === 'tool/call') calls.push({ id: data.toolUseId, name: data.name, args: data.args })
-  if (type === 'user/message' && origin === 'principal')
-    prompts.push(
-      data.content
-        .filter((c) => c.type === 'text')
-        .map((c) => c.text)
-        .join('\n')
-        .trim(),
-    )
+  if (type === 'user/message' && origin === 'principal') prompts.push(promptText(data.content))
   if (origin !== 'system' || trust !== 'trusted') continue
   if (type === 'session/start') opening = data
   if (type === 'step/start') {
@@ -63,9 +71,7 @@ for await (const { lane, type, data, seq, trust, origin } of events(log)) {
     contexts.push({ ...record, slot: data.slot, thinking: data.thinking, preset: data.preset })
 }
 
-const owners = atif.steps
-  .filter((s) => s.source === 'user')
-  .map((s) => (typeof s.message === 'string' ? s.message.trim() : null))
+const owners = atif.steps.filter((s) => s.source === 'user').map((s) => promptText(s.message))
 const actual = atif.steps.flatMap((s) =>
   (s.tool_calls ?? []).map((c) => ({ id: c.tool_call_id, name: c.function_name, args: c.arguments })),
 )
@@ -83,7 +89,7 @@ const audit = {
   events: contexts,
 }
 // Omitted optional fields and undefined are equivalent on disk.
-const matches = isDeepStrictEqual(atif.extra?.agh, JSON.parse(JSON.stringify(audit)))
+const matches = isDeepStrictEqual(atif.extra?.agh, parseEvidence(JSON.stringify(audit)))
 if (!output && !matches) throw new Error('Missing or incomplete extra.agh context in trajectory')
 if (output) {
   if (atif.extra?.agh !== undefined && !matches) throw new Error('Conflicting extra.agh context')

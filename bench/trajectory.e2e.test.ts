@@ -85,3 +85,34 @@ it('does not attach a different run or accept a modified context', async () => {
   await expect(run(original, target + 'new')).rejects.toThrow(/match/i)
   await expect(readFile(target + 'new')).rejects.toThrow()
 })
+
+it('preserves numeric literals beyond JavaScript precision when annotating and verifying', async () => {
+  const { run, original, target } = await fixture()
+  const ns = '1798112345678901234'
+  const ratio = '0.123456789012345678901'
+  const text = JSON.stringify(source).replace('"keep":true', `"keep":true,"ns":${ns},"ratio":${ratio}`)
+  await writeFile(original, text)
+  await run(original, target)
+  await run(target)
+  const annotated = await readFile(target, 'utf8')
+  expect(annotated).toContain(`"ns":${ns}`)
+  expect(annotated).toContain(`"ratio":${ratio}`)
+})
+
+it('matches ATIF text parts and rejects unsupported media or different text', async () => {
+  const { run, original, target } = await fixture()
+  const parts = [...content('Inspect '), ...content('the input.')]
+  const document = (message: unknown) =>
+    JSON.stringify({ ...source, steps: [{ ...source.steps[0], message }, ...source.steps.slice(1)] })
+  await writeFile(original, document(parts))
+  await run(original, target)
+  await run(target)
+  expect(JSON.parse(await readFile(target, 'utf8')).steps[0].message).toEqual(parts)
+  for (const message of [
+    content('Different input.'),
+    [...parts, { type: 'image', source: { media_type: 'image/png', path: 'x.png' } }],
+  ]) {
+    await writeFile(original, document(message))
+    await expect(run(original, target + 'bad')).rejects.toThrow(/match/i)
+  }
+})

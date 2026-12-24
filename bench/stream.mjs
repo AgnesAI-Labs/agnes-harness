@@ -1,11 +1,20 @@
 import { createReadStream } from 'node:fs'
 import { createGunzip } from 'node:zlib'
 
+// Node 24 exposes the original numeric token to the reviver. Keep tokens that
+// would change on a JSON round trip, including nanosecond timestamps.
+export function parseEvidence(text) {
+  return JSON.parse(text, (_key, value, context) => {
+    if (typeof value === 'number' && String(value) !== context.source) return JSON.rawJSON(context.source)
+    return value
+  })
+}
+
 // Avoid surfacing private message fragments in JSON parser errors.
 function parse(line, number, partial = false) {
   let entry
   try {
-    entry = JSON.parse(line)
+    entry = parseEvidence(line)
   } catch {
     if (partial) return
     throw new Error(`Malformed log record on line ${number}`)
