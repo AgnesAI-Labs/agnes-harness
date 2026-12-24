@@ -83,9 +83,7 @@ export function createUpdaterController({
     for (const listener of listeners) {
       try {
         listener(snapshot)
-      } catch {
-        // Listener errors must never break updater state transitions.
-      }
+      } catch {}
     }
   }
 

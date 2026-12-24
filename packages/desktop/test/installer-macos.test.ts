@@ -86,11 +86,9 @@ describe('macOS desktop updater installer', () => {
     const root = await mkdtemp(join(tmpdir(), 'agh-mac-swap test-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
 
-    // Spawn a short-lived dummy process so the script exercises the real PID wait loop.
     const waiter = await execFileAsync('/bin/sh', ['-c', 'echo $$'])
     const exitedPid = Number(waiter.stdout.trim())
 
-    // 1. Happy-path swap
     const appsDir = join(root, 'My Apps')
     const targetApp = join(appsDir, 'Agnes Harness.app')
     const stageDir = join(appsDir, '.agh-update-stage-happy')
@@ -122,7 +120,6 @@ describe('macOS desktop updater installer', () => {
     expect(existsSync(stageDir)).toBe(false)
     expect(existsSync(happyScriptPath)).toBe(false)
 
-    // 2. Rollback path when staged app is missing so second mv fails
     const rollbackAppsDir = join(root, 'Rollback Apps')
     const rollbackTarget = join(rollbackAppsDir, 'Agnes Harness.app')
     const missingStageDir = join(rollbackAppsDir, '.agh-update-stage-missing')

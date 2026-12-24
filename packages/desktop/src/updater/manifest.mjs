@@ -276,9 +276,7 @@ export async function fetchWithValidatedRedirects(
       const location = response.headers?.get?.('location')
       try {
         await response.body?.cancel?.()
-      } catch {
-        // Ignore stream cancellation failures during redirects.
-      }
+      } catch {}
       if (!location) {
         return { ok: false, code: 'invalid-redirect', message: 'Redirect response lacked a Location header.' }
       }
@@ -296,9 +294,7 @@ export async function fetchWithValidatedRedirects(
     if (response.status < 200 || response.status >= 300) {
       try {
         await response.body?.cancel?.()
-      } catch {
-        // Ignore stream cancellation failures on non-2xx responses.
-      }
+      } catch {}
       return {
         ok: false,
         code: 'http-error',

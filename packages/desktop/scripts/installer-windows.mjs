@@ -64,9 +64,7 @@ async function resolveIscc(explicitPath) {
       .map((line) => line.trim())
       .find(Boolean)
     if (first && existsSync(first)) return first
-  } catch {
-    // Fall through to explicit error below.
-  }
+  } catch {}
   throw new Error('Could not locate Inno Setup compiler (ISCC.exe). Install Inno Setup 6 or set ISCC_PATH.')
 }
 

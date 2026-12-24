@@ -78,9 +78,7 @@ export function readDesktopRuntimeInfo(paths) {
   let entryPath = paths.entry
   try {
     entryPath = realpathSync(paths.entry)
-  } catch {
-    // Keep the unresolved path when running against a staged or mock path.
-  }
+  } catch {}
   try {
     const manifest = readRuntimeManifest(entryPath)
     return {
@@ -184,9 +182,7 @@ function runDaemonControlCommand(paths, subcommand, timeoutMs) {
     const timer = setTimeout(() => {
       try {
         child.kill('SIGTERM')
-      } catch {
-        // Ignore kill failures on already-exited control process.
-      }
+      } catch {}
       finish({ ok: false, code: null, stdout: stdout.trim(), stderr: stderr.trim(), reason: 'timeout' })
     }, timeoutMs)
     timer.unref?.()
@@ -218,9 +214,7 @@ export async function checkDesktopDaemonStatus(paths, { timeoutMs = DAEMON_STATU
       if (typeof parsed?.running === 'boolean') {
         return { ok: true, running: parsed.running }
       }
-    } catch {
-      // Fall through to fail-closed error below.
-    }
+    } catch {}
   }
   return {
     ok: false,

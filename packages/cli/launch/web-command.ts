@@ -36,7 +36,6 @@ export type WebCommandIO = {
   desktopShutdown?: AbortSignal
   desktopRuntimeKey?: string
   setDesktopActiveTasksChecker?: (checker: DesktopActiveTasksChecker | undefined) => void
-  /** Test seam for querying `_agnes/v1/session.activity` without a live Unix socket. */
   querySessionActivity?: () => Promise<SessionActivityResult>
   activeTasksTimeoutMs?: number
   createServer?: typeof createWebServer

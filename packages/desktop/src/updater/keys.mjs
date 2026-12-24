@@ -5,10 +5,6 @@ export const DEFAULT_KEY_ID = 'agh-desktop-ed25519-2026-01'
 export const PRODUCTION_FEED_URL =
   'https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/desktop-update.json'
 
-/**
- * Ed25519 SPKI PEM public keys indexed by keyId.
- * A `null` entry fails closed with `signing-key-unconfigured` until a release public key is configured.
- */
 export const DESKTOP_UPDATE_PUBLIC_KEYS = Object.freeze({
   [DEFAULT_KEY_ID]: null,
 })

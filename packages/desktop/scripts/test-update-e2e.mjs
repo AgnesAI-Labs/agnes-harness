@@ -235,7 +235,6 @@ async function main() {
       arch,
     }
 
-    // 1. Tampered 1-byte installer rejection
     process.stdout.write('[e2e] 1/5 Verifying 1-byte tampered DMG rejection...\n')
     tamperAsset = true
     const tamperUserData = join(workRoot, 'user-data-tamper')
@@ -256,7 +255,6 @@ async function main() {
     assert.equal(stagingLeftovers.length, 0, 'Tampered .part file must be deleted')
     tamperController.dispose()
 
-    // 2. Clean manifest verify + download + SHA-256 verification to ready
     process.stdout.write('[e2e] 2/5 Verifying Ed25519 manifest + DMG download + SHA-256 -> ready...\n')
     tamperAsset = false
     let activeTasks = { ok: true, activeCount: 1, runningCount: 1, waitingCount: 0 }
@@ -294,7 +292,6 @@ async function main() {
     assert.equal(readySnap.state.kind, 'ready')
     assert.equal(readySnap.state.targetVersion, options.v2Version)
 
-    // 3. Option A busy-task block
     process.stdout.write('[e2e] 3/5 Verifying Option A busy-task block...\n')
     const blockedSnap = await controller.installAndRestart()
     assert.equal(blockedSnap.state.kind, 'blocked-busy')
@@ -302,7 +299,6 @@ async function main() {
     assert.equal(stopCalled, 0, 'Daemon must not stop when active tasks block update')
     assert.equal(await readAppShortVersion(targetAppPath), options.v1Version)
 
-    // 4. AppTranslocation manual fallback (separate controller reusing verified cache)
     process.stdout.write('[e2e] 4/5 Verifying macOS AppTranslocation manual-required fallback...\n')
     const manualOpened = []
     const manualController = createUpdaterController({
@@ -327,7 +323,6 @@ async function main() {
     assert.ok(manualOpened[0].endsWith(dmgFilename))
     manualController.dispose()
 
-    // 5. Real atomic 0.1.1 -> 0.1.2 DMG mount + ditto + detached swap + userData preservation
     process.stdout.write(
       '[e2e] 5/5 Verifying real atomic 0.1.1 -> 0.1.2 swap and user data preservation...\n',
     )
