@@ -356,7 +356,14 @@ test('shares sidebar motion and drawer behavior across browser and desktop windo
   await page.setViewportSize({ width: 900, height: 600 })
   await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
   await expect(page.locator('.sidebar')).toBeHidden()
-  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 900, height: 600 })
+  await expect(page.locator('.sidebar')).toHaveCSS('position', 'fixed')
+  const drawerInset = await page.locator('body').evaluate((body) => parseFloat(getComputedStyle(body).paddingTop))
+  expect(await sheet.boundingBox()).toEqual({
+    x: 0,
+    y: drawerInset,
+    width: 900,
+    height: 600 - drawerInset,
+  })
   await page.setViewportSize({ width: 1280, height: 800 })
   await expect(divider).toBeVisible()
   await page.locator('#sidebar-close').click()
