@@ -21,7 +21,7 @@ import {
   TextSelect,
   useUiText,
 } from '@agnes/web-ui'
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ChannelSuiteCard } from './channel-suite-card.js'
 import { resolveChannelSuites } from './channel-suite-model.js'
@@ -199,7 +199,12 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const count = display.key === listKey ? display.count : initialCount
   const target = display.key === listKey ? display.target : BATCH_SIZE
-  if (display.key !== listKey) setDisplay({ key: listKey, count: initialCount, target: BATCH_SIZE })
+  useLayoutEffect(() => {
+    // Queue the reset between updates from the old list and the new list's first frame.
+    setDisplay((current) =>
+      current.key === listKey ? current : { key: listKey, count: initialCount, target: BATCH_SIZE },
+    )
+  }, [initialCount, listKey])
   const { catalog, installed } = view.state
   const installedById = useMemo(() => new Map(installed.map((item) => [item.id, item])), [installed])
   const communityCompatibilityKnown =
@@ -312,7 +317,11 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       const nextCount = canUseVisibleAnimationFrame()
         ? Math.min(nextTarget, count + INITIAL_RAMP_STEP)
         : nextTarget
-      startTransition(() => setDisplay({ key: listKey, count: nextCount, target: nextTarget }))
+      startTransition(() => {
+        setDisplay((current) =>
+          current.key === listKey ? { ...current, count: nextCount, target: nextTarget } : current,
+        )
+      })
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
     }
     const observer = new IntersectionObserver(onApproach, {

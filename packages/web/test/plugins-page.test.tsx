@@ -9,6 +9,7 @@ import type {
 } from '@agnes/protocol'
 import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/admin/plugins/admin'
 import { ADMIN_FEATURES, type AdminContext } from '@agnes/web-admin/admin/plugins/types'
+import * as webUI from '@agnes/web-ui'
 import {
   ComputerUseCapability,
   PushStack,
@@ -882,7 +883,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       id: `author/repo-${id}`,
       name: `author/repo-${id}`,
       fullName: `author/repo-${id}`,
-      description: '<script>not markup</script>',
+      description: id === 5 ? '极光' : '<script>not markup</script>',
       author: 'Example Author',
       versions: [
         {
@@ -907,6 +908,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     })),
   }
   const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No external fetch expected'))
+  const visibleFrames = vi.spyOn(webUI, 'canUseVisibleAnimationFrame')
   const catalog = vi.fn(async () => ({ items: [], nextCursor: null, community }))
   const inspect = vi.fn()
   let installAllowed = true
@@ -1168,8 +1170,47 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(catalog).toHaveBeenCalled()
     expect(fetcher).not.toHaveBeenCalled()
+
+    view.state.community = community
+    view.kind = 'mcp'
+    view.query = ''
+    flushSync(renderMarket)
+
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 0
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = ++nextFrameId
+      frames.set(id, callback)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id)
+    })
+    const runFrame = (timestamp: number) => {
+      for (const [id, callback] of [...frames]) {
+        if (frames.delete(id)) callback(timestamp)
+      }
+    }
+    visibleFrames.mockReturnValue(true)
+    view.kind = ''
+    flushSync(renderMarket)
+    expect(host.querySelector('[data-testid="market-list"]')).not.toBeNull()
+    expect(communityCards()).toHaveLength(0)
+
+    await act(async () => {
+      // Keep the old filter's frame update pending when the search commits.
+      runFrame(16)
+      view.queryRaw = '极光'
+      view.query = '极光'
+      flushSync(renderMarket)
+      runFrame(32)
+    })
+    expect(communityCards()).toHaveLength(1)
+    expect(communityCards()[0]?.textContent).toContain('author/repo-5')
+    expect(communityCards()[0]?.textContent).toContain('极光')
   } finally {
     flushSync(() => root.unmount())
+    visibleFrames.mockRestore()
     fetcher.mockRestore()
     vi.unstubAllGlobals()
   }
