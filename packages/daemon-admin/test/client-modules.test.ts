@@ -1633,6 +1633,8 @@ describe('client module immutable snapshots', () => {
     const files = fixture()
     const row = installed({ directory: files.packageDirectory, backend: true })
     const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
+    const active = running(row.entry.integrity)
+    const otherRevision = running(`sha256-${'0'.repeat(64)}`)
     const base = {
       profile: 'local-dev',
       profileDirectory: files.root,
@@ -1640,25 +1642,100 @@ describe('client module immutable snapshots', () => {
       refreshInventory: async () => inventory(row),
     }
 
-    expect((await registry.list({ ...base, actual: async () => undefined })).statuses[0]).toMatchObject({
-      state: 'blocked',
-      reason: 'backend-revision-unavailable',
-    })
-    expect(
-      (
-        await registry.list({
-          ...base,
-          actual: async () => running(`sha256-${'0'.repeat(64)}`),
+    try {
+      expect((await registry.list({ ...base, actual: async () => undefined })).statuses[0]).toMatchObject({
+        state: 'blocked',
+        reason: 'backend-revision-unavailable',
+      })
+      expect((await registry.list({ ...base, actual: async () => otherRevision })).statuses[0]).toMatchObject(
+        {
+          state: 'pending-activation',
+        },
+      )
+      const ready = await registry.list({ ...base, actual: async () => active })
+      expect(ready.statuses[0]).toMatchObject({ state: 'ready', backendRevision: row.entry.integrity })
+      const module = ready.modules[0]
+      expect(module?.extIds).toEqual(['acme/panel'])
+      const styleUrl = module?.styleUrls[0]
+      if (!module || !styleUrl) throw new Error('missing published entry or stylesheet')
+
+      const paths = [module.entryUrl, styleUrl]
+      const readPublishedAssets = (
+        observations: Pick<Parameters<typeof registry.read>[0], 'actual' | 'refreshInventory'>,
+      ) => Promise.all(paths.map((path) => registry.read({ ...base, ...observations, path })))
+      const served = [
+        { found: true, base64: Buffer.from('export const value = "v1"\n').toString('base64') },
+        { found: true, base64: Buffer.from('.panel { color: red }\n').toString('base64') },
+      ]
+      const starting = { actual: 'starting' } as const
+      const readDuringStartup = async (
+        next: PackageActivationObservation,
+        nextInventory = base.inventory,
+      ) => {
+        let startupObserved = false
+        const sawStarting = deferred()
+        const transition = sawStarting.promise.then(() => {
+          startupObserved = true
         })
-      ).statuses[0],
-    ).toMatchObject({ state: 'pending-activation' })
-    const ready = await registry.list({
-      ...base,
-      actual: async () => running(row.entry.integrity),
-    })
-    expect(ready.statuses[0]).toMatchObject({ state: 'ready', backendRevision: row.entry.integrity })
-    expect(ready.modules[0]?.extIds).toEqual(['acme/panel'])
-    registry.close()
+        const results = await readPublishedAssets({
+          refreshInventory: async () => (startupObserved ? nextInventory : base.inventory),
+          actual: async () => {
+            if (startupObserved) return next
+            // Capture the startup report before the backend and inventory move on.
+            sawStarting.resolve()
+            await transition
+            return starting
+          },
+        })
+        expect(startupObserved).toBe(true)
+        return results
+      }
+
+      const firstReads = await readDuringStartup(active)
+      expect.soft(firstReads, 'same revision resumes during the first asset reads').toEqual(served)
+
+      const installCommitted = { ...base.inventory, hash: 'install-committed' }
+      const startupRecorded = { ...base.inventory, hash: 'startup-recorded' }
+      const installSettled = { ...base.inventory, hash: 'install-settled' }
+      let currentInventory = base.inventory
+      let publishedInventoryChecked = false
+      const installReads = await readPublishedAssets({
+        refreshInventory: async () => {
+          if (currentInventory === base.inventory) publishedInventoryChecked = true
+          return currentInventory
+        },
+        actual: async () => {
+          if (currentInventory === base.inventory && publishedInventoryChecked) {
+            // Confirm the published revision, then commit the install before delivery.
+            currentInventory = installCommitted
+          } else if (currentInventory === installCommitted) {
+            currentInventory = startupRecorded
+            return starting
+          } else if (currentInventory === startupRecorded) {
+            // The backend is still starting when the last inventory update lands.
+            currentInventory = installSettled
+            return starting
+          }
+          return active
+        },
+      })
+      expect
+        .soft(installReads, 'published assets survive install and successive startup updates')
+        .toEqual(served)
+      expect.soft(currentInventory, 'installation settles during the asset reads').toBe(installSettled)
+
+      const refused = [{ found: false }, { found: false }]
+      expect(await readDuringStartup(starting), 'backend stays starting').toEqual(refused)
+      expect(await readDuringStartup({ actual: 'not-running' }), 'backend stopped').toEqual(refused)
+      expect(await readDuringStartup(otherRevision), 'backend changed revision').toEqual(refused)
+      const revoked = installed({ directory: files.packageDirectory, backend: true, trusted: false })
+      expect(
+        await readDuringStartup(active, { ...inventory(revoked), hash: 'trust-revoked' }),
+        'package trust revoked',
+      ).toEqual(refused)
+    } finally {
+      registry.close()
+    }
   })
 
   it('keeps backendRevision null for a UI-only package even when activation reports a digest', async () => {

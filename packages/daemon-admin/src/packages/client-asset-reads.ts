@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
+import { compositionModuleAllowed } from '@agnes/host'
 import {
   CLIENT_RESOURCE_MAX_FILE_BYTES,
   hashDirectoryAsync,
@@ -7,7 +8,11 @@ import {
   resolveClientModuleAsset,
   type VerifiedClientTree,
 } from '@agnes/package-manager'
-import type { ClientModuleReadParams, ClientModuleReadResult } from '@agnes/protocol'
+import type {
+  ClientModuleListAdditiveResult,
+  ClientModuleReadParams,
+  ClientModuleReadResult,
+} from '@agnes/protocol'
 import type { AdditiveUiObservation } from './additive-ui.js'
 import { admissionDigest, type ClientAdmission, type PresentationObservation } from './client-admission.js'
 import {
@@ -22,11 +27,13 @@ import {
 } from './client-module-snapshots.js'
 import type { ClientModuleRegistry, ClientModuleRegistryOptions } from './client-modules.js'
 import { sameBackendRows } from './client-runtime-truth.js'
+import { withRosterRows } from './contribution-roster.js'
 import type { PackageActivationObservation } from './handler.js'
 
 type ReadContext = Parameters<ClientModuleRegistry['list']>[0]
 export type ReadInput = ReadContext & Pick<ClientModuleReadParams, 'path' | 'purpose'>
 export type PendingRead = { input: ReadInput; resolve(result: ClientModuleReadResult): void }
+export type PublishedDocumentReadState = 'starting' | 'ready'
 export type ReadAuthority = 'approved-presentation' | 'approved-additive'
 type AuthorityStatus = 'current' | 'changed' | 'unavailable'
 export type ObservationStatus = 'runtime-changed' | Readonly<Partial<Record<ReadAuthority, AuthorityStatus>>>
@@ -81,6 +88,119 @@ type ReadSelection = {
   root: string
   asset: SelectedAsset
   kind: ReadAuthority | 'current' | 'retained'
+}
+
+export type PublishedSnapshotRows = NonNullable<
+  Awaited<ReturnType<typeof verifySnapshot>>
+>['manifest']['rows']
+
+type CompositionSelection = ReturnType<NonNullable<ClientModuleRegistryOptions['composition']>>
+
+export function clientAssetRowVisible(
+  selection: CompositionSelection,
+  rowId: string,
+  moduleName: string,
+  packageId: string,
+  slots: readonly string[] = [],
+): boolean {
+  return (
+    !selection || compositionModuleAllowed(selection, { id: rowId, aliases: [moduleName, packageId], slots })
+  )
+}
+
+export function filterClientRoster(roster: ClientModuleListAdditiveResult, selection: CompositionSelection) {
+  if (!selection || (!selection.surfaces && !selection.shell && !selection.uiModules?.length)) return roster
+  const rows = roster.rows.filter((row) =>
+    clientAssetRowVisible(selection, row.rowId, row.moduleName, row.packageId ?? '', row.slots),
+  )
+  const statuses = roster.statuses.filter((status) => rows.some((row) => row.packageId === status.packageId))
+  return withRosterRows({ ...roster, statuses }, rows)
+}
+
+export function publishedDocumentReadState(
+  observation: PackageActivationObservation | undefined,
+  revision: string,
+  version: string,
+): PublishedDocumentReadState | undefined {
+  if (!observation || observation.cleanupPending) return
+  if (observation.actualVersion !== undefined && observation.actualVersion !== version) return
+  if (observation.actual === 'starting' && observation.actualIntegrity === undefined) return 'starting'
+  if (observation.actual === 'running' && observation.actualIntegrity === revision) return 'ready'
+}
+
+export function createAssetReadRetries(
+  pending: ReadonlySet<PendingRead>,
+  settle: (read: PendingRead) => void,
+) {
+  const startupPaths = new Set<string>()
+  let runtimeRetries = 2
+  let startupRetries = 2
+  return {
+    startupPaths,
+    canRetryRuntime: () => runtimeRetries > 0,
+    next(
+      reads: readonly PendingRead[],
+      documents: ReadonlyMap<string, PublishedDocumentReadState>,
+      moved: boolean,
+    ): PendingRead[] {
+      // Use the runtime budget first when freshness moved. Only startup paths can spend the other budget.
+      const retryRuntime = moved && runtimeRetries > 0
+      const remaining = reads.filter((read) => {
+        if (!pending.has(read)) return false
+        const { path, purpose } = read.input
+        const state = purpose === 'document' ? documents.get(path) : undefined
+        if (state === 'starting') startupPaths.add(path)
+        // A delivery race may still interrupt the first ready observation after startup.
+        const retryStartup = state === 'starting' || (moved && state === 'ready' && startupPaths.has(path))
+        if (retryRuntime || (startupRetries > 0 && retryStartup)) return true
+        settle(read)
+        return false
+      })
+      if (remaining.length) {
+        if (retryRuntime) runtimeRetries--
+        else startupRetries--
+      }
+      return remaining
+    },
+  }
+}
+
+export function requestedPublishedPaths(
+  requested: ReadonlySet<string>,
+  published: PublishedSnapshotRows,
+  declaration: Pick<PublishedSnapshotRows[number], 'rowId' | 'entry' | 'styles'>,
+  tree: Pick<VerifiedClientTree, 'packageId' | 'integrity'>,
+  rendererEntries: ReadonlySet<string>,
+): string[] {
+  const { rowId, entry, styles } = declaration
+  const prior = published.find((row) => row.rowId === rowId && row.entry === entry)
+  if (!prior) return []
+  return [entry, ...styles.filter((style) => prior.styles.includes(style))]
+    .filter((path) => !rendererEntries.has(path))
+    .map((path) => assetRoute(tree.packageId, tree.integrity, path))
+    .filter((url) => requested.has(url))
+}
+
+export function selectCurrentAsset(
+  input: ReadInput,
+  root: string,
+  assets: readonly RowAssets[],
+  visibleRows: ReadonlySet<string>,
+): ReadSelection | undefined {
+  let approved: ReadSelection | undefined
+  for (const grant of assets) {
+    if (grant.purpose !== input.purpose || !visibleRows.has(grant.rowId)) continue
+    const { packageId, revision, additiveBindingDigest } = grant
+    const file = grant.files.find(
+      ({ path }) => assetRoute(packageId, revision, path, additiveBindingDigest) === input.path,
+    )
+    if (!file) continue
+    const asset = { file, packageId, revision }
+    const authority = assetAuthority(grant.admission)
+    if (!authority) return { root, asset, kind: 'current' }
+    approved = { root, asset, kind: authority }
+  }
+  return approved
 }
 
 export const MAX_BATCH_READS = 32
