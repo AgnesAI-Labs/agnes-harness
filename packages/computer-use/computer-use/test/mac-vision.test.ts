@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
 import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
@@ -50,14 +51,24 @@ it('separates history from publishing, protects the hourly budget and retires in
     return png()
   })
   try {
-    await store.evidence.record!(owner, step, take, signal)
+    const record = store.evidence.record
+    if (!record) throw Error('missing recorder')
+    await record(owner, step, take, signal)
     expect(take).not.toHaveBeenCalled()
-    expect(() => store.reserve(owner, true)).toThrow()
+    expect(() => store.reserve(owner, 'history')).toThrow()
     allow(id)
     receipt = id
-    await store.evidence.record!(owner, step, take, signal)
-    await store.evidence.record!(owner, step, take, signal)
+    await record(owner, step, take, signal)
+    await record(owner, step, take, signal)
     expect(take).toHaveBeenCalledTimes(1)
+    // History of an existing frame consumes a write, even if no new pixels
+    // are requested. A duplicate slot must not spend another write.
+    for (let i = 1; i < 120; i++) await record(owner, { ...step, toolUseId: `history-${i}` }, take, signal)
+    await expect(record(owner, { ...step, toolUseId: 'overflow' }, take, signal)).rejects.toThrow(
+      'RESOURCE_BUSY',
+    )
+    expect(take).toHaveBeenCalledTimes(120)
+    expect(() => store.reserve(owner, 'history')).toThrow('RESOURCE_BUSY')
     for (let i = 0; i < 120; i++) store.reserve(owner)
   } finally {
     store.close()
@@ -65,6 +76,7 @@ it('separates history from publishing, protects the hourly budget and retires in
   const reader = openMacHistory(dir, () => true)
   try {
     expect(() => reader.reserve({ ...owner, lane: 'new' })).toThrow('RESOURCE_BUSY')
+    expect(() => reader.reserve({ ...owner, session: 'other', profile: 'another' })).toThrow('RESOURCE_BUSY')
     const [shot] = await reader.list(owner, 'tool')
     expect(await reader.fetch(owner, shot.id, 'detail', signal)).toEqual(png())
     const pending = reader.issue(owner, shot.id, 'thumb')
@@ -74,5 +86,67 @@ it('separates history from publishing, protects the hourly budget and retires in
     expect(await reader.list(owner, 'tool')).toMatchObject([{ state: 'revoked' }])
   } finally {
     reader.close()
+  }
+})
+
+it('shares a rolling device allowance and reserves both wait samples or neither', () => {
+  const dir = home()
+  const a = syntheticCall
+  const b = { ...a, actor: 'other', profile: 'other', session: 'second' }
+  const session = (id: string) =>
+    macHistoryPorts(
+      dir,
+      (p) => p.session === id,
+      () => undefined,
+      () => false,
+      () => undefined,
+    )
+  const first = session(a.session)
+  const second = session(b.session)
+  const start = Date.now()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+  try {
+    for (let i = 0; i < 20; i++) {
+      first.reserve(a, 'wait')
+      second.reserve(b, 'wait')
+    }
+    expect(() => first.reserve(a, 'wait')).toThrow('RESOURCE_BUSY')
+    now.mockReturnValue(start + 1000)
+    for (let i = 0; i < 40; i++) second.reserve(b)
+    expect(() => first.reserve(a)).toThrow('RESOURCE_BUSY')
+    now.mockReturnValue(start + 3599999)
+    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+    now.mockReturnValue(start + 3600000)
+    for (let i = 0; i < 79; i++) first.reserve(a)
+    expect(() => second.reserve(b, 'wait')).toThrow('RESOURCE_BUSY')
+    first.reserve(a)
+    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+    now.mockReturnValue(start + 3601000)
+    second.reserve(b, 'wait')
+  } finally {
+    now.mockRestore()
+    first.close()
+    second.close()
+  }
+})
+
+it('retains old capture debt and refuses a competing SQLite writer without a partial debit', () => {
+  const dir = home()
+  openMacHistory(dir, () => true).close()
+  const db = new DatabaseSync(join(dir, 'mac-history', 'history.sqlite'))
+  db.exec('DROP TABLE captures; CREATE TABLE captures (session TEXT NOT NULL, at INTEGER NOT NULL)')
+  const old = db.prepare('INSERT INTO captures VALUES (?,?)')
+  for (let i = 0; i < 119; i++) old.run('old-scope', Date.now())
+  const store = openMacHistory(dir, () => true)
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    expect(() => store.reserve(syntheticCall)).toThrow('RESOURCE_BUSY')
+    db.exec('ROLLBACK')
+    store.reserve(syntheticCall)
+    expect(() => store.reserve({ ...syntheticCall, session: 'other' })).toThrow('RESOURCE_BUSY')
+  } finally {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    db.close()
+    store.close()
   }
 })

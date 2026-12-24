@@ -21,8 +21,9 @@ export interface SessionHistory {
     take: Parameters<NonNullable<EvidenceStore['record']>>[2],
     signal: AbortSignal,
     validate: () => void,
+    source: 'history' | 'reuse',
   ): Promise<void>
-  reserve(owner: Principal, history?: boolean): void
+  reserve(owner: Principal, kind: 'screenshot' | 'wait'): void
   settle(call: Call, operationId: string, method: CuaMethod, dispatched?: boolean): void
   close(): void
 }
@@ -42,10 +43,24 @@ interface HistoryCapture {
 export function historyRecorder(history: SessionHistory, session: NativeChannel, capture: HistoryCapture) {
   const { owner, appIdentity, appHandle, windowId, toolUseId, operationId, grantRevision, signal, validate } =
     capture
-  return async (phase: 'before' | 'after' | 'observation') => {
-    if (!windowId || !appHandle || !history.current(owner)) return
+  if (!windowId || !appHandle) return
+  // Pin consent before dispatch. A grant accepted during model delivery
+  // cannot authorize earlier pixels or replace a withdrawn receipt.
+  let receipt: string | undefined
+  try {
+    receipt = history.current(owner)
+  } catch {
+    return
+  }
+  if (!receipt) return
+  const verify = () => {
+    validate()
+    if (history.current(owner) !== receipt) throw Error('STALE_TARGET')
+  }
+  return async (phase: 'before' | 'after' | 'observation', sameFrame?: () => Buffer) => {
     const observation = randomUUID()
     try {
+      verify()
       await history.record(
         owner,
         {
@@ -62,7 +77,7 @@ export function historyRecorder(history: SessionHistory, session: NativeChannel,
         },
         async (consent) => {
           consent()
-          history.reserve(owner, true)
+          if (sameFrame) return sameFrame()
           const frame = await session.operate(
             { method: 'screenshot', params: { appHandle, windowId } },
             observation,
@@ -80,7 +95,8 @@ export function historyRecorder(history: SessionHistory, session: NativeChannel,
           return Buffer.from(frame.data, 'base64')
         },
         signal,
-        validate,
+        verify,
+        sameFrame ? 'reuse' : 'history',
       )
     } catch (error) {
       if (error instanceof Error && error.message === 'CLEANUP_FAILED') throw error

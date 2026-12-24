@@ -7,11 +7,72 @@ import { createDesktopEvidence } from './evidence.js'
 import { historyIndex } from './history-index.js'
 import { directory, present, requireSafe } from './mac-files.js'
 import { ownerRef } from './mac-registry.js'
+import { pixelWaitSamples } from './vision.js'
 
 function privateFile(path: string) {
   const file = lstatSync(path)
   requireSafe(file.isFile() && file.nlink === 1 && file.uid === process.getuid?.() && !(file.mode & 0o7077))
   return file
+}
+
+type Charge = 'screenshot' | 'wait' | 'history' | 'reuse'
+const hourlyLimit = 120
+// Match the native split of one explicit baseline per two wait samples.
+// Optional history recaptures must also leave the explicit share available.
+const backgroundLimit = hourlyLimit - hourlyLimit / (1 + pixelWaitSamples)
+
+function transaction(db: DatabaseSync, run: () => void) {
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    run()
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    if (error instanceof Error && 'errcode' in error && (error.errcode === 5 || error.errcode === 6))
+      throw Error('RESOURCE_BUSY')
+    throw error
+  }
+}
+
+function captureBudget(db: DatabaseSync, key: Buffer, visible: (owner: Principal) => boolean) {
+  // Preserve all unexpired reservations when upgrading a two-column store.
+  // An old entry could have used either a sample or a history slot.
+  const classified = () => db.prepare("SELECT 1 FROM pragma_table_info('captures') WHERE name='kind'").get()
+  if (!classified())
+    transaction(db, () => {
+      if (!classified()) db.exec("ALTER TABLE captures ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
+    })
+
+  const expire = db.prepare('DELETE FROM captures WHERE at<=?')
+  const usage = db.prepare(`SELECT
+    count(*) FILTER (WHERE kind!='reuse') AS total,
+    count(*) FILTER (WHERE kind!='reuse' AND session=?) AS chat,
+    count(*) FILTER (WHERE kind NOT IN ('screenshot','reuse')) AS background,
+    count(*) FILTER (WHERE kind NOT IN ('screenshot','wait')) AS writes
+    FROM captures`)
+  const add = db.prepare('INSERT INTO captures(session,at,kind) VALUES (?,?,?)')
+  return (owner: Principal, maximum = hourlyLimit, kind: Charge = 'screenshot') => {
+    requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= hourlyLimit)
+    const scope = createHmac('sha256', key)
+      .update(JSON.stringify([owner.actor, owner.profile, owner.session]))
+      .digest('hex')
+    // WaitResult carries no sample count. Reserve the whole authorized poll
+    // atomically and never infer unused samples from timeout or cancellation.
+    const frames = kind === 'wait' ? pixelWaitSamples : kind === 'reuse' ? 0 : 1
+    transaction(db, () => {
+      const now = Date.now()
+      expire.run(now - 3600000)
+      const counts = usage.get(scope)
+      requireSafe(counts)
+      if (
+        (frames && (Number(counts.total) + frames > hourlyLimit || Number(counts.chat) + frames > maximum)) ||
+        ((kind === 'wait' || kind === 'history') && Number(counts.background) + frames > backgroundLimit) ||
+        ((kind === 'reuse' || kind === 'history') && Number(counts.writes) >= hourlyLimit)
+      )
+        throw Error('RESOURCE_BUSY')
+      for (let i = 0; i < Math.max(1, frames); i++) add.run(scope, now, kind)
+    })
+  }
 }
 
 // The Desktop consent receipt is delivered after pairing on the local owner
@@ -68,7 +129,7 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
   const db = new DatabaseSync(path)
   try {
     db.exec(`PRAGMA trusted_schema=OFF;
-      CREATE TABLE IF NOT EXISTS captures (session TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS captures (session TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS captures_at ON captures(at)`)
     const store = createDesktopEvidence({
       db,
@@ -81,21 +142,7 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
     return {
       ...store,
       index: historyIndex(db, key),
-      // Charge the root chat before the native call, including failed attempts.
-      // Reconnecting, changing lanes or restarting the helper cannot reset it.
-      reserve(owner: Principal, maximum = 120) {
-        requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= 120)
-        const scope = createHmac('sha256', key)
-          .update(JSON.stringify([owner.actor, owner.profile, owner.session]))
-          .digest('hex')
-        const now = Date.now()
-        db.prepare('DELETE FROM captures WHERE at<=?').run(now - 3600000)
-        const result = db
-          .prepare(`INSERT INTO captures SELECT ?,?
-          WHERE (SELECT count(*) FROM captures WHERE session=?)<?`)
-          .run(scope, now, scope, maximum)
-        if (!result.changes) throw Error('RESOURCE_BUSY')
-      },
+      reserve: captureBudget(db, key, visible),
       close() {
         store.dispose()
         key.fill(0)
@@ -125,12 +172,17 @@ export function macHistoryPorts(
     const id = receipt()
     return id && visible(owner) && consent(home, owner, id, selectedApp()) ? id : undefined
   }
+  function reserve(owner: Principal, kind: Charge = 'screenshot') {
+    if (kind === 'history' || kind === 'reuse') requireSafe(current(owner))
+    open().reserve(owner, hourlyLimit, kind)
+  }
   async function record(
     owner: Principal,
     step: EvidenceStep,
     take: Parameters<NonNullable<EvidenceStore['record']>>[2],
     signal: AbortSignal,
     validate?: () => void,
+    source: 'history' | 'reuse' = 'reuse',
   ) {
     signal.throwIfAborted()
     const consentId = current(owner)
@@ -154,6 +206,9 @@ export function macHistoryPorts(
           live()
         }
         check()
+        // recordChecked has claimed the unique slot and verified its grant.
+        // Reusing an authorized frame still requires a separate history write.
+        reserve(owner, source)
         return take(check)
       },
       signal,
@@ -182,10 +237,7 @@ export function macHistoryPorts(
     },
     current,
     record,
-    reserve(owner: Principal, history = false) {
-      if (history) requireSafe(current(owner))
-      open().reserve(owner)
-    },
+    reserve,
     close: () => db?.close(),
   }
 }

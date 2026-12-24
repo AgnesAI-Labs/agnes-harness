@@ -138,6 +138,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   let rotate = false
   const privateFrames: string[] = []
   let clickId = ''
+  let screenshotId = ''
   const bounds = { x: 0, y: 1, width: 30, height: 40 }
   const windows = [
     {
@@ -217,6 +218,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
           pixelHeight: 1,
           bounds,
         }
+      if (op.method === 'wait') return { matched: false, timedOut: true, changed: false }
       if (op.method === 'click') return { dispatched: true }
       throw Error('unexpected operation')
     }
@@ -237,6 +239,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID(), imageInput: true }
     const input = { method, params }
     if (method === 'click' && !clickId && fake.history()) clickId = call.toolUseId
+    if (method === 'screenshot') screenshotId = call.toolUseId
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'inspect Editor' })
     if (ready.kind === 'deny' || ready.kind === 'access') return ready
     const proof = {
@@ -340,10 +343,17 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       ]),
       { mode: 0o600 },
     )
-    fake.history.mockReturnValue(consent)
+    // History approval arriving during model delivery cannot cover pixels
+    // that were already captured without it.
+    stage.mockImplementationOnce(async (frame) => {
+      frame.settle(true)
+      fake.history.mockReturnValue(consent)
+    })
+    await run('screenshot', window)
+    const late = screenshotId
     expect(await run('click', point)).toEqual({ dispatched: true })
     expect(new Set(privateFrames).size).toBe(2)
-    expect(stage).toHaveBeenCalledOnce()
+    expect(stage).toHaveBeenCalledTimes(2)
     const store = openMacHistory(dir, () => true)
     try {
       const rows = await store.list(
@@ -352,6 +362,21 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       )
       expect(rows.map((r) => r.phase).sort()).toEqual(['after', 'before'])
       expect(rows.every((r) => r.state === 'available')).toBe(true)
+      await run('screenshot', window)
+      const principal = { ...syntheticCall, profile: 'local-dev', generation: review.generation }
+      expect(await store.list(principal, late)).toEqual([])
+      expect(await store.list(principal, screenshotId)).toMatchObject([
+        { phase: 'observation', state: 'available' },
+      ])
+      expect(privateFrames).toHaveLength(2)
+      expect(stage).toHaveBeenCalledTimes(3)
+      const wait = { ...window, condition: 'pixels', after: screenshotId, timeoutMs: 100 }
+      expect(await run('wait', wait)).toMatchObject({ matched: false, timedOut: true })
+      // Three screenshots, two distinct click thumbnails, one wait with no
+      // sample count in the receipt. The reused observation costs no capture.
+      for (let i = 0; i < 113; i++) store.reserve({ ...principal, session: 'other' })
+      expect(() => store.reserve(principal)).toThrow('RESOURCE_BUSY')
+      await expect(run('wait', wait)).rejects.toThrow('RESOURCE_BUSY')
     } finally {
       store.close()
       fake.history.mockReset()
@@ -377,7 +402,10 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'getState', params: window },
       { method: 'screenshot', params: window },
+      { method: 'screenshot', params: window },
       { method: 'click', params: point },
+      { method: 'screenshot', params: window },
+      { method: 'wait', params: { ...window, condition: 'pixels', after: screenshotId, timeoutMs: 100 } },
     ])
   } finally {
     await lifecycle.close('exit')

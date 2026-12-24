@@ -155,11 +155,6 @@ export function applicationMethods(context: Application): MethodDevice {
         check(current() && revision() === grantRevision)
       }
       const call = { ...owner, toolUseId: id.toolUseId }
-      if (readsPixels(op)) {
-        check((op.method !== 'screenshot' || stage) && vision.pixels(call))
-        history.reserve(owner)
-        if (op.method === 'wait') history.reserve(owner)
-      }
       if (op.method === 'paste') check(clipboard())
       const end = () => feedback?.end()
       signal.addEventListener('abort', end, { once: true })
@@ -171,23 +166,27 @@ export function applicationMethods(context: Application): MethodDevice {
         const write = operationKind(op.method) === 'write'
         if (write || ['getState', 'listWindows', 'screenshot', 'wait'].includes(op.method)) vision.retire()
         const windowId = 'windowId' in op.params ? op.params.windowId : undefined
+        const recordWrite =
+          write && !['sendKeyEvent', 'toggleMouse', 'paste', 'mouseMove'].includes(op.method)
         const record = historyRecorder(history, channel, {
           owner,
           appIdentity: candidate.app,
           appHandle: selectedHandle,
-          windowId,
+          windowId: recordWrite || op.method === 'screenshot' ? windowId : undefined,
           toolUseId: id.toolUseId,
           operationId,
           grantRevision,
           signal,
           validate,
         })
-        const recordWrite =
-          write && !['sendKeyEvent', 'toggleMouse', 'paste', 'mouseMove'].includes(op.method)
-        if (recordWrite) await record('before')
+        if (recordWrite) await record?.('before')
         const started = performance.now()
         check(send)
         if (op.method === 'getApp') requireSelection()
+        if (readsPixels(op)) {
+          check((op.method !== 'screenshot' || stage) && vision.pixels(call))
+          history.reserve(owner, op.method === 'wait' ? 'wait' : 'screenshot')
+        }
         const commit = windows.begin(op)
         if (write) context.onWrite()
         const result = await send()
@@ -206,10 +205,12 @@ export function applicationMethods(context: Application): MethodDevice {
         )
           validate()
         commit(result)
-        if (op.method === 'screenshot' && 'pixelWidth' in result)
-          await vision.publish(result, stage, grantRevision, started, signal)
-        if (recordWrite) await record('after')
-        if (op.method === 'screenshot') await record('observation')
+        if (op.method === 'screenshot' && 'pixelWidth' in result) {
+          check(result.windowId === windowId)
+          const sameFrame = await vision.publish(result, stage, grantRevision, started, signal)
+          await record?.('observation', sameFrame)
+        }
+        if (recordWrite) await record?.('after')
         if (write || op.method === 'screenshot')
           history.settle(call, operationId, op.method, 'dispatched' in result ? result.dispatched : undefined)
         return result

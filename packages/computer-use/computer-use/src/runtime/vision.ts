@@ -5,6 +5,8 @@ import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { desktopApproval } from './desktop-approval.js'
 
 type Stage = Parameters<ReturnType<ActionReviewPort['invocation']>['invoke']>[3]
+// WindowWait.run accepts at most two masked samples per pixel wait.
+export const pixelWaitSamples = 2
 function check(ok: unknown): asserts ok {
   if (!ok) throw Error('STALE_TARGET')
 }
@@ -74,6 +76,14 @@ export function createVision(
       )
       signal.throwIfAborted()
       check(valid())
+      // Keep only a per-invocation reader of the original masked PNG. The
+      // model stage may mutate its copy and cannot grant history consent.
+      if (Math.max(width, height) <= 320)
+        return () => {
+          signal.throwIfAborted()
+          check(valid())
+          return Buffer.from(result.data, 'base64')
+        }
     } catch (error) {
       retire()
       throw error
@@ -89,7 +99,7 @@ export function createVision(
       clearImage()
       // The Desktop's existing consent permits exactly one masked read.
       // Collect one per sample. No publishModel scope or image sink is used.
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < pixelWaitSamples; i++) {
         if (!desktop || !readable() || !(await desktop.confirm('readPixels', signal)) || !current())
           return false
       }
