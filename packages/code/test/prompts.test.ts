@@ -108,7 +108,6 @@ describe('prompt section order table', () => {
     'tools-direct.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
-    'spec-fidelity.md': 'spec-fidelity',
     'spec-fidelity-2.md': 'spec-fidelity',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
@@ -149,8 +148,6 @@ const PROMPT_TEXT: Record<string, string> = {
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
   'delivery-check':
     'When the request asks you to create or change files: before the final reply, read the original request again and note every form it writes out literally: commands, names, paths, formats and exact strings. Open each file you are delivering and compare it with those forms character for character; a run that succeeds does not show that the form matches. Take the forms from the request itself, not from a check or pattern you wrote earlier. Where the request writes a form out, the deliverable uses exactly that form: another spelling that behaves the same is still a difference, and what is written wins over what is equivalent. Fix every difference, run your checks again, then reply.',
-  'spec-fidelity':
-    'Work from the request and the workspace files. When implementing, porting or reproducing existing code, a model or a pipeline, carry over only the operations and constants that are written in the request or in those files. Do not add preprocessing, standardization, normalization, rescaling, offsets or fallback heuristics that are not written there, neither in code nor in exported data or config files, and do not download outside datasets to guess undocumented behaviour. Weight statistics, output magnitudes or higher confidence on a sample input are not evidence that a transform belongs in the pipeline: rescaling an input can raise confidence without being part of it. Include a transform only when its formula or constants appear in the request or the workspace files.',
   'spec-fidelity-2': [
     'Work from the request and the workspace files. When implementing, porting or reproducing existing code, a model or a pipeline, carry over only the operations and constants written in the request or in those files.',
     "When a step is needed but not specified there (for example how an input file becomes the model's input), do the plain conversion that the file format and the framework's default loader imply, and nothing more; say in the final reply which conversion was used. Do not fill the gap with a convention you remember for a dataset, library or model family, such as typical mean and standard-deviation constants, and do not choose between candidate transforms by which one makes a sample input score higher or look more confident: a convention being common is not evidence that it was used here, and rescaling an input can raise confidence without being part of the pipeline. Do not download outside datasets to decide. This holds even when you believe the original was probably trained or built differently: what is written wins over what is likely.",

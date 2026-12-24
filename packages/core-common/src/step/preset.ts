@@ -10,7 +10,6 @@ export type EvalTweak =
   | 'leave-background-running'
   | 'no-untrusted-envelope'
   | 'plain-shell-args'
-  | 'spec-fidelity'
   | 'spec-fidelity-2'
 
 /**

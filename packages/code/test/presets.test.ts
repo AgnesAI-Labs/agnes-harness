@@ -292,7 +292,7 @@ describe('standard.yaml', () => {
   // recipe of the leaderboard runs names two of them, and no profile template offers that recipe
   // (packages/host/test/owners/host-common/test/profile/templates.test.ts).
   it('ships the bench switches that add a paragraph to the system prompt in standard-plus alone', () => {
-    const adds = ['spec-fidelity', 'spec-fidelity-2']
+    const adds = ['spec-fidelity-2']
     for (const name of PRESET_NAMES) {
       const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
       expect(

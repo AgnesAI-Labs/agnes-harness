@@ -63,7 +63,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
   // The check before a delivery: sent when a preset lists it, on a request that offers tools.
   { id: 'delivery-check', order: 132, source: 'dynamic', owner: 'code' },
-  // Bench build only: sent when a preset names the `spec-fidelity` or `spec-fidelity-2` switch.
+  // Bench build only: sent when a preset names the `spec-fidelity-2` switch.
   { id: 'spec-fidelity', order: 133, source: 'dynamic', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },
   { id: 'tools:sdk', order: 150, source: 'dynamic', owner: 'code' },
