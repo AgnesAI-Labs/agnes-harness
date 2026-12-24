@@ -7,6 +7,8 @@ final class NativeWriteTests: XCTestCase {
   func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
     let prior = [1, 2]
     XCTAssertTrue(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion([], [3], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 2, 1], selected: [3]))
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [1, 2], selected: [2]))
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [2]))
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3, 1]))
@@ -29,6 +31,9 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: "other"))
     XCTAssertTrue(NewDocument.changed(newWindow: false, before: "first", after: "second"))
     XCTAssertTrue(NewDocument.changed(newWindow: true, before: nil, after: nil))
+    // Another view of the original document is not a new document.
+    XCTAssertFalse(NewDocument.changed(newWindow: true, before: "draft", after: "draft"))
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: "draft", after: " "))
     XCTAssertFalse(NewDocument.unambiguous(newWindow: true, additions: 2))
     XCTAssertFalse(NewDocument.unambiguous(newWindow: false, additions: 1))
     XCTAssertTrue(NewDocument.unambiguous(newWindow: true, additions: 1))
@@ -55,6 +60,93 @@ final class NativeWriteTests: XCTestCase {
       ["modifiers": []], ["interaction": "system_input"], ["point": [0, 0]],
     ] {
       XCTAssertNotEqual(try? Shortcut(params: request.merging(patch) { _, v in v }), .newDocument)
+    }
+  }
+
+  func testMenuRequiresTheExactInternalFocusEvenWhenTheRootComesFirst() throws {
+    let roles = [1: kAXWindowRole, 2: kAXTextAreaRole, 3: kAXListRole]
+    let children = [1: [2, 3], 3: Array(4...100)]
+    let tree = AXTreeReader<Int>(root: 1, verify: { _ in .success }, attribute: { node, name in
+      switch name {
+      case kAXRoleAttribute: return (.success, roles[node] ?? kAXGroupRole)
+      case kAXWindowAttribute: return (.success, 1)
+      case kAXParentAttribute: return (.success, node > 3 ? 3 : 1)
+      case kAXChildrenAttribute: return (.success, children[node] ?? [])
+      default: return (.attributeUnsupported, nil)
+      }
+    }, count: { (.success, children[$0]?.count ?? 0) },
+      range: { (.success, Array((children[$0] ?? [])[$1])) })
+    let sample = try tree.project(depth: 3, limit: 60, budget: AXReadBudget(), focusPath: [2]) {
+      row, _, position in (row: row, path: position)
+    }
+    XCTAssertFalse(sample.complete)
+    let field = try XCTUnwrap(sample.controls.first { $0.row.node == 2 })
+    let position = try XCTUnwrap(field.path)
+    try tree.revalidate(position, node: 2, role: kAXTextAreaRole, depth: 1, budget: AXReadBudget())
+    func anchor(_ nodes: [Int], _ focus: Int?, complete: Bool = false,
+      path: AXPosition<Int>? = nil) throws -> Int {
+      try NewDocument.menuAnchor(nodes, focus: focus, complete: complete) { index in
+        nodes[index] == field.row.node && field.row.independentTarget(path, root: 1, depth: 1)
+      }
+    }
+    XCTAssertEqual(try anchor(sample.controls.map(\.row.node), 2, complete: sample.complete, path: position), 1)
+    XCTAssertEqual(try anchor([1, 2], 2, complete: true), 1)
+    XCTAssertThrowsError(try anchor([1, 2], 2))
+    XCTAssertThrowsError(try anchor([1, 2], 2, path: .init(siblings: position.siblings, index: 1)))
+    XCTAssertThrowsError(try anchor([1, 2], 3, complete: true))
+    XCTAssertThrowsError(try anchor([1, 2], nil, complete: true))
+    XCTAssertThrowsError(try anchor([1, 2, 2], 2, path: position))
+  }
+
+  func testDocumentCreationComparesEverySourceAndPreservesOtherDocuments() throws {
+    func sample(_ children: [Int], _ windows: [Int], _ focus: Int?,
+      _ documents: [Int: String] = [1: "draft", 2: "peer"]) throws -> DocumentWindows<Int> {
+      try DocumentWindows(AXRootSources(appChildren: children, windows: windows, focused: focus),
+        ownedRole: { id in
+          switch id {
+          case 0: return kAXMenuBarRole
+          case -1: return nil
+          case -2: return kAXSheetRole
+          case -3: throw Refusal.unavailable
+          default: return kAXWindowRole
+          }
+        }, document: { documents[$0] })
+    }
+    let before = try sample([0, 1, 2], [1], 1)
+    let created = try sample([0, 2, 1, 3], [], 3)
+    XCTAssertEqual(before, try sample([2, 1], [1, 2], 1))
+    // A byte change in a document identifier invalidates a pinned snapshot,
+    // even when Swift considers the two spellings canonically equivalent.
+    let pinned = try sample([1, 2], [1], 1, [1: "é"])
+    XCTAssertNotEqual(pinned, try sample([2], [1], 1, [1: "e\u{301}"]))
+    XCTAssertTrue(before.confirms(created, insertedRow: false))
+    XCTAssertFalse(before.confirms(created, insertedRow: true))
+    XCTAssertTrue(before.confirms(try sample([1, 2], [1, 2, 3], 3), insertedRow: false))
+    for other in [
+      try sample([1, 2], [1, 2], 2), // Previously omitted from AXWindows.
+      try sample([1, 2, 4], [1, 3], 3), try sample([1, 3], [1, 3], 3),
+      try sample([1, 2], [1, 3], 1), try sample([1, 2], [1], 1),
+      try sample([1, 2], [1, 3], 3, [1: "changed", 2: "peer"]),
+      try sample([1, 2], [1, 3], 3, [1: "draft", 2: "peer", 3: "peer"]),
+      try sample([1, 2], [1], 1, [1: "new", 2: "also changed"]),
+    ] {
+      XCTAssertFalse(before.confirms(other, insertedRow: false))
+    }
+    let switched = try sample([1, 2], [1], 1, [1: "new", 2: "peer"])
+    XCTAssertTrue(before.confirms(switched, insertedRow: false))
+    XCTAssertFalse(before.confirms(before, insertedRow: true))
+    let unnamed = try sample([1], [], 1, [:])
+    XCTAssertTrue(unnamed.confirms(unnamed, insertedRow: true))
+    XCTAssertFalse(unnamed.confirms(unnamed, insertedRow: false))
+    XCTAssertThrowsError(try sample([1], [], 3)) // Focus alone cannot prove membership.
+    XCTAssertThrowsError(try sample([1], [1, 1], 1))
+    XCTAssertThrowsError(try sample([1], [1], nil))
+    XCTAssertThrowsError(try sample([1], [1], 1, [1: " "]))
+    XCTAssertThrowsError(try sample([1], [0, 1], 1))
+    XCTAssertThrowsError(try sample(Array(1...129), [1], 1))
+    for invalid in [-1, -2, -3] {
+      XCTAssertThrowsError(try sample([1, invalid], [1], 1))
+      XCTAssertThrowsError(try sample([1], [1, invalid], 1))
     }
   }
 

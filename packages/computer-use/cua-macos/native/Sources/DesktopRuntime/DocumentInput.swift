@@ -1,5 +1,18 @@
 import AppKit
 
+extension NewDocument {
+  // The window root is usually first. It cannot stand in for an absent
+  // or ambiguous focus, even when the rest of the observation is complete.
+  static func menuAnchor<Nodes: Collection>(_ nodes: Nodes, focus: Nodes.Element?, complete: Bool,
+    independent: (Nodes.Index) -> Bool
+  ) throws -> Nodes.Index where Nodes.Element: Equatable {
+    guard let focus, let index = nodes.firstIndex(of: focus),
+      !nodes[nodes.index(after: index)...].contains(focus), complete || independent(index)
+    else { throw Refusal.stale }
+    return index
+  }
+}
+
 extension Desktop {
   @discardableResult
   func confirmLocal(_ call: MethodCall, observation: Observation, element: ElementState,
@@ -28,18 +41,32 @@ extension Desktop {
   func createDocument(_ call: MethodCall, observation obs: Observation, lease: String,
     deadline: ContinuousClock.Instant, check: @escaping () throws -> Void) throws -> Object {
     let shortcut = call.kind == .pressKey
-    guard !needsCreatedEditor, !ownedSample || !shortcut,
-      let anchor = obs.elements.first(where: {
-        if shortcut { return $0.control.node == obs.context.focus || $0.control.node == obs.window.window.ax }
-        return $0.id == call.params["elementId"] as? String
-      }) else { throw Refusal.forbidden }
-    // A local creation needs independent evidence of the original document.
-    // A partial list is not proof of command uniqueness or of a new editor.
+    guard !needsCreatedEditor, !obs.requiresCreatedEditor, !obs.window.window.readOnly, obs.visual == nil
+    else { throw Refusal.forbidden }
+    let anchor: ElementState
+    if shortcut {
+      guard !ownedSample, obs.submission == nil, obs.context.window == obs.window.window.ax,
+        obs.pages != nil else { throw Refusal.forbidden }
+      let index = try NewDocument.menuAnchor(obs.elements.lazy.map(\.control.node),
+        focus: obs.context.focus, complete: obs.complete) { index in
+          // Only the internally focused original editor can supply a local
+          // baseline. The full menu is searched separately on both resolves.
+          let editor = obs.elements[index]
+          return editor.control.role == kAXTextAreaRole && editor.text?.focus == editor.control.node
+            && editor.text?.selection != nil && obs.permitsElement(editor)
+        }
+      anchor = obs.elements[index]
+    } else {
+      guard let element = obs.elements.first(where: { $0.id == call.params["elementId"] as? String })
+      else { throw Refusal.forbidden }
+      anchor = element
+    }
+    // The local button route still needs its own explicit, delivered target.
     let rows: DocumentRows?
-    if obs.complete && !obs.restrictedWrite {
+    if shortcut || obs.complete {
       rows = nil
     } else {
-      guard !authorizedDesktop, !ownedSample, !model, !shortcut, !obs.complete,
+      guard !authorizedDesktop, !ownedSample, !model,
         obs.permitsElement(anchor), anchor.control.role == kAXButtonRole,
         obs.elements.filter({ NewDocument.matches(role: $0.control.role, label: $0.label) }).count == 1
       else { throw Refusal.forbidden }
@@ -54,11 +81,16 @@ extension Desktop {
       try obs.context.check(obs.window.window)
       try obs.checkTreePath(anchor)
       if let pages = obs.pages, try obs.window.documentStamp() != pages.document { throw Refusal.stale }
-      if !shortcut { try anchor.validate() }
+      try anchor.validate(editing: shortcut && anchor.text != nil)
       if let rows, !rows.current(in: obs.window.window) { throw Refusal.stale }
       if !shortcut { return try NewDocument(anchor, shortcut: false) }
       let budget = AXReadBudget(recoveryCalls: obs.limit, deadline: min(deadline, obs.expires), check: check)
-      return try NewDocument.menuCommand(anchor, in: obs, budget: budget)
+      let command = try NewDocument.menuCommand(anchor, in: obs, budget: budget)
+      try obs.context.check(obs.window.window)
+      try obs.checkTreePath(anchor)
+      try anchor.validate(editing: anchor.text != nil)
+      try budget.spend(0)
+      return command
     }
     let command = try resolve()
     try confirmLocal(call, observation: obs, element: anchor, deadline: deadline,
@@ -72,7 +104,7 @@ extension Desktop {
       let previous = windowStore
       var dispatched = false
       do {
-        let editor = try command.send(in: obs, activity: activity, beforeSend: {
+        let editor = try command.send(in: obs, activity: activity, deadline: deadline, beforeSend: {
           try command.check(resolve())
           try verify()
           needsCreatedEditor = true

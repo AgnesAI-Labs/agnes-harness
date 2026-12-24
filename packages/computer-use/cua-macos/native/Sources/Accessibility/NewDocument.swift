@@ -7,6 +7,8 @@ struct NewDocument {
   let role: String
   let label: String
   let focused: AXUIElement?
+  private let windows: DocumentWindows<AXUIElement>
+  private let original: OriginalEditor?
 
   static func matches(role: String, label: String, identifier: String? = nil) -> Bool {
     guard [kAXButtonRole, kAXMenuItemRole].contains(role) else { return false }
@@ -28,9 +30,10 @@ struct NewDocument {
         try focus.subrole() != kAXSecureTextFieldSubrole,
         try focus.safeKeyboardLabels(),
         CFEqual(focus, window.ax) || focus.same(kAXWindowAttribute, window.ax),
-        CFEqual(control.node, window.ax) || (CFEqual(focus, control.node) && anchor.enabled)
+        CFEqual(focus, control.node), CFEqual(focus, window.ax) || anchor.enabled
       else { throw Refusal.stale }
       focused = focus
+      original = try OriginalEditor(anchor)
       (node, label) = try Self.menuItem(window, budget: budget)
       role = kAXMenuItemRole
     } else {
@@ -42,6 +45,7 @@ struct NewDocument {
         try control.node.subrole() == nil
       else { throw Refusal.forbidden }
       focused = nil
+      original = nil
       node = control.node
       role = control.role
       label = title
@@ -49,6 +53,8 @@ struct NewDocument {
     guard node.belongs(to: window.owner.pid), node.enabled(for: role),
       node.actions().contains(kAXPressAction)
     else { throw Refusal.forbidden }
+    windows = try DocumentWindows.read(window, budget: budget)
+    guard windows.focused == window.ax else { throw Refusal.stale }
   }
 
   // Cmd+N is a semantic AXPress on the exact menu item, never a keystroke.
@@ -87,13 +93,16 @@ struct NewDocument {
     if let focused {
       guard let latest = current.focused, CFEqual(focused, latest) else { throw Refusal.stale }
     }
-    guard CFEqual(node, current.node), role == current.role, label == current.label
+    guard CFEqual(node, current.node), role == current.role, label == current.label,
+      windows == current.windows
     else { throw Refusal.stale }
   }
 
   static func changed(newWindow: Bool, before: String?, after: String?) -> Bool {
-    if newWindow { return true }
-    guard let before, let after, !before.isEmpty, !after.isEmpty else { return false }
+    guard [before, after].compactMap({ $0 }).allSatisfy({
+      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }) else { return false }
+    guard let before, let after else { return newWindow }
     return before != after
   }
 
@@ -101,52 +110,74 @@ struct NewDocument {
     additions == (newWindow ? 1 : 0)
   }
 
-  func send(in observation: Observation, activity: Int, beforeSend: () throws -> Void,
-            check: () throws -> Void) throws
+  func send(in observation: Observation, activity: Int, deadline: ContinuousClock.Instant,
+            beforeSend: () throws -> Void,
+            check: @escaping () throws -> Void) throws
     -> CreatedEditor?
   {
     let window = observation.window.window
     let app = AXUIElementCreateApplication(window.owner.pid)
-    guard let previous = app.read(kAXWindowsAttribute) as? [AXUIElement],
-      previous.contains(where: { CFEqual($0, window.ax) })
-    else { throw Refusal.stale }
-    let priorDocument = try window.ax.checkedRead(kAXDocumentAttribute) as? String
-    let priorRows = priorDocument == nil ? DocumentRows.before(observation) : nil
+    // A truncated observation cannot establish that its only visible
+    // table is the only document collection. Still allow a distinct new
+    // window or document identity, with independent original text evidence.
+    let priorRows = windows.document == nil && (focused == nil || observation.complete)
+      ? DocumentRows.before(observation) : nil
     try beforeSend()
     // AX can report a transport failure after the target has already created
     // the document. Never press twice. Require the same independent proof.
     let reply = AXUIElementPerformAction(node, kAXPressAction as CFString)
     guard reply == .success || reply == .failure || reply == .cannotComplete else { return nil }
-    let until = ContinuousClock.now + .milliseconds(1200)
+    let until = min(deadline, observation.expires, ContinuousClock.now + .milliseconds(1200))
+    let budget = AXReadBudget(deadline: until, check: check)
     repeat {
-      try check()
-      if let focused = app.element(kAXFocusedWindowAttribute),
-        let editor = app.element(kAXFocusedUIElementAttribute),
-        focused.belongs(to: window.owner.pid),
-        let created = try? CreatedEditor(
-          window: WindowIdentity(WindowRef(owner: window.owner, ax: focused)), editor: editor,
-          activity: activity, revision: observation.revision,
-          rows: CFEqual(focused, window.ax) ? priorRows?.inserted(in: window) : nil),
-        created.current(activity),
-        (CFEqual(focused, window.ax) || !previous.contains(where: { CFEqual($0, focused) })),
-        Self.changed(
-          newWindow: !CFEqual(focused, window.ax), before: priorDocument,
-          after: created.document) || (created.document == nil && created.rows != nil)
-      {
-        guard let windows = app.read(kAXWindowsAttribute) as? [AXUIElement],
-          windows.contains(where: { CFEqual($0, focused) })
-        else { return nil }
-        let additions = windows.filter { candidate in
-          !previous.contains(where: { CFEqual($0, candidate) })
+      try budget.spend(0)
+      if let editor = try app.linkedElement(kAXFocusedUIElementAttribute, budget: budget) {
+        let after = try DocumentWindows.read(window, budget: budget)
+        let same = after.focused == window.ax
+        let rows = same ? priorRows?.inserted(in: window) : nil
+        if windows.confirms(after, insertedRow: rows != nil) {
+          guard same || priorRows?.current(in: window) != false else { return nil }
+          let target = same ? window : WindowRef(owner: window.owner, ax: after.focused)
+          if let identity = try? WindowIdentity(target) {
+            let created = CreatedEditor(window: identity, editor: editor, activity: activity,
+              revision: observation.revision, original: original, windows: after, rows: rows)
+            if created.current(activity, readback: budget) {
+              try budget.spend(0)
+              return created
+            }
+          }
+        } else if after != windows {
+          // Do not wait for an extra window or conflicting edit to disappear.
+          return nil
         }
-        guard Self.unambiguous(newWindow: !CFEqual(focused, window.ax), additions: additions.count)
-        else { return nil }
-        try check()
-        return created
       }
       Thread.sleep(forTimeInterval: 0.04)
     } while .now < until
     return nil
+  }
+}
+
+// Do not carry a copy of the draft into a later observation. The menu can
+// move focus, so never follow the caret to check the original body.
+fileprivate struct OriginalEditor {
+  let control: Control
+  let stamp: String
+
+  init?(_ anchor: ElementState) throws {
+    guard anchor.control.role == kAXTextAreaRole else { return nil }
+    guard let value = anchor.value, anchor.text?.selection != nil else { throw Refusal.stale }
+    control = Control(window: anchor.control.window, node: anchor.control.node, role: kAXTextAreaRole, depth: 0)
+    stamp = sha(Data(value.utf8))
+  }
+
+  func preserved() -> Bool {
+    let node = control.node
+    guard control.window.owner.isCurrent, node.belongs(to: control.window.owner.pid),
+      node.same(kAXWindowAttribute, control.window.ax),
+      node.read(kAXRoleAttribute) as? String == control.role,
+      (try? control.plainTextField(label: "")) == true, let actual = control.textAreaValue
+    else { return false }
+    return sha(Data(actual.utf8)) == stamp
   }
 }
 
@@ -156,41 +187,54 @@ struct CreatedEditor {
   let editor: AXUIElement
   let activity: Int
   let revision: [String: Int]
-  let document: String?
   let rows: DocumentRows?
+  private let original: OriginalEditor?
+  private let windows: DocumentWindows<AXUIElement>
   let expires = ContinuousClock.now + .seconds(60)
 
-  init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int],
-       rows: DocumentRows?) throws {
+  fileprivate init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int],
+    original: OriginalEditor?, windows: DocumentWindows<AXUIElement>, rows: DocumentRows?) {
     self.window = window
     self.editor = editor
     self.activity = activity
     self.revision = revision
     self.rows = rows
-    document = try window.window.ax.checkedRead(kAXDocumentAttribute) as? String
+    self.original = original
+    self.windows = windows
   }
 
   static func unchanged(_ original: Int, current: Int, approvalClick: Bool) -> Bool {
     current >= original && current - original == (approvalClick ? 1 : 0)
   }
 
-  func current(_ activity: Int, approvalClick: Bool = false) -> Bool {
+  func current(_ activity: Int, approvalClick: Bool = false, readback: AXReadBudget? = nil) -> Bool {
     let w = window.window
     let app = AXUIElementCreateApplication(w.owner.pid)
     var writable = DarwinBoolean(false)
     do {
-      guard try w.ax.checkedRead(kAXDocumentAttribute) as? String == document,
-        rows?.current(in: w) != false else { return false }
+      if let readback {
+        // Only for effect observation. Subsequent publication and all writes
+        // still require a newly listed, writable WindowIdentity.
+        guard try w.validateTreeRoot(includeMenus: false, budget: readback).roots == [w.ax],
+          window.attributesCurrent else { return false }
+      } else {
+        try window.check()
+      }
+      guard windows.focused == w.ax, !KeyboardPlan.sensitive(window.title),
+        rows?.current(in: w) != false, original?.preserved() != false,
+        try DocumentWindows.read(w, budget: readback ?? AXReadBudget()) == windows
+      else { return false }
     } catch { return false }
-    return .now < expires && (try? window.check()) != nil
+    let control = Control(window: w, node: editor, role: kAXTextAreaRole, depth: 0)
+    return .now < expires && w.owner.isCurrent
       && Self.unchanged(self.activity, current: activity, approvalClick: approvalClick)
       && app.same(kAXFocusedWindowAttribute, w.ax)
       && app.same(kAXFocusedUIElementAttribute, editor)
       && editor.belongs(to: w.owner.pid) && editor.same(kAXWindowAttribute, w.ax)
       && editor.read(kAXRoleAttribute) as? String == kAXTextAreaRole
-      && (try? editor.subrole() != kAXSecureTextFieldSubrole) == true
+      && (try? control.plainTextField(label: "")) == true
       && editor.enabled(for: kAXTextAreaRole)
-      && Control(window: w, node: editor, role: kAXTextAreaRole, depth: 0).textAreaValue == ""
+      && control.textAreaValue == ""
       && AXUIElementIsAttributeSettable(editor, kAXValueAttribute as CFString, &writable) == .success
       && writable.boolValue
   }
