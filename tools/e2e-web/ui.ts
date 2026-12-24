@@ -186,8 +186,15 @@ export async function homePage(page: Page, id: string, tab?: string) {
 }
 
 export async function installPluginFromSource(page: Page) {
+  // The toolbar confirms the active list has rendered. The menu item reflects install readiness
+  // even when cached rows remain visible during an inventory refresh.
+  await expect(page.getByTestId('plugin-toolbar').filter({ visible: true })).toBeVisible()
   await page.getByTestId('plugin-add-more').click()
-  await page.getByTestId('plugin-install-source').click()
+  const install = page.getByTestId('plugin-install-source')
+  await expect(install).toBeVisible()
+  await expect(install).toBeEnabled()
+  await install.click()
+  await expect(page.locator('#source-dialog[open]')).toBeVisible()
 }
 
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
