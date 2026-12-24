@@ -23,7 +23,8 @@ final class ActivityTracker {
     let uptime: TimeInterval
   }
   static func stamp(_ fence: SessionFence) -> Stamp {
-    let left = fence.windowActivity?.left ?? CGEventSource.counterForEventType(
+    if let windows = fence.windowActivity { return windows.stamp() }
+    let left = CGEventSource.counterForEventType(
       .combinedSessionState, eventType: .leftMouseDown)
     return Stamp(count: fence.activity, left: left, uptime: ProcessInfo.processInfo.systemUptime)
   }
@@ -62,6 +63,8 @@ final class ActivityTracker {
   }
 
   func allows(_ original: Stamp, current: Stamp, step: Bool) -> Bool {
+    guard original.uptime.isFinite, original.uptime >= 0,
+      current.uptime.isFinite, current.uptime >= original.uptime else { return false }
     if current.count == original.count && current.left == original.left { return true }
     return step && current.count == original.count + 1 && current.left == original.left &+ 1
       && lock.withLock {

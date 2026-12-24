@@ -28,7 +28,11 @@ final class WindowActivity {
   }
 
   func didDispatch(_ ref: String) {
-    guard let target = lock.withLock({ windows[ref] }) else { return }
+    let recipient = lock.withLock {
+      if selected == ref, windows[ref] != nil { dispatchedSelection = selectionRevision }
+      return windows[ref]
+    }
+    guard let target = recipient else { return }
     let peers = Self.sharedLock.withLock { Self.peers.allObjects }
     for peer in peers where peer !== self {
       if peer.record(pid: target.pid, id: target.id, targetAX: target.ax) {
@@ -41,15 +45,45 @@ final class WindowActivity {
   private var windows = [String: Recipient]()
   private var changed = Set<String>()
   private var selected: String?
+  // Selection can change without user input. Keep it separate from the
+  // review counter, since the work lane selects a target after review starts.
+  private var selectionRevision = 0
+  private var dispatchedSelection: Int?
   private var revision = 0
   private var clicks: UInt32 = 0
   private var reviewing = false
   var count: Int { lock.withLock { revision } }
-  var left: UInt32 { lock.withLock { clicks } }
+  var selection: Int { lock.withLock { selectionRevision } }
+  func beginDispatch() -> Int {
+    lock.withLock {
+      dispatchedSelection = nil
+      return selectionRevision
+    }
+  }
+
+  func matches(selection: Int?, activity: Int, verifying: Bool = false) -> Bool {
+    lock.withLock {
+      guard let selection, activity == revision else { return false }
+      if selection == selectionRevision { return selected.map(changed.contains) != true }
+      // New-document creation retires its own catalog after didDispatch.
+      // Only its result check can cross that single withdrawal, never a hold.
+      return verifying && dispatchedSelection == selection && selectionRevision == selection + 1
+        && selected == nil && windows.isEmpty
+    }
+  }
+
+  func stamp() -> ActivityTracker.Stamp {
+    lock.withLock {
+      .init(count: revision, left: clicks, uptime: ProcessInfo.processInfo.systemUptime)
+    }
+  }
+
   var stale: Bool { lock.withLock { selected.map(changed.contains) == true } }
   // Dropping an old token during relisting cannot revive a held route.
-  func isStale(_ ref: String) -> Bool {
-    lock.withLock { windows[ref] == nil || changed.contains(ref) }
+  func isStale(_ ref: String, activity: Int? = nil) -> Bool {
+    lock.withLock {
+      windows[ref] == nil || changed.contains(ref) || (activity != nil && activity != revision)
+    }
   }
 
   func publish(_ next: [String: Recipient]) {
@@ -63,6 +97,7 @@ final class WindowActivity {
       }
       windows = updated
       changed.formIntersection(next.keys)
+      selectionRevision += 1
       selected = nil
       reviewing = false
     }
@@ -71,6 +106,7 @@ final class WindowActivity {
   func select(_ ref: String?) throws {
     try lock.withLock {
       if let ref, changed.contains(ref) { throw Refusal.stale }
+      if selected != ref { selectionRevision += 1 }
       selected = ref
     }
   }

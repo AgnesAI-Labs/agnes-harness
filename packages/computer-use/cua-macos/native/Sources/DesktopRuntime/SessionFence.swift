@@ -10,6 +10,7 @@ final class SessionFence {
     var closed = false
     var action: String?
     var baseline: Int?
+    var selection: Int?
   }
   private let lock = NSLock()
   private var lease: Lease?
@@ -36,16 +37,16 @@ final class SessionFence {
     return lock.withLock {
       current && !takenOver && lease?.id == owner.lease && lease?.epoch == owner.epoch
         && lease?.action == owner.action && lease?.baseline == activity && lease?.closed == false
+        && windowActivity?.matches(selection: lease?.selection, activity: activity) != false
     }
   }
 
   // A held route outlives its dispatch, never the authenticated lease.
   func holdingLease(_ owner: KeyGuardian.Owner, target: String, activity: Int) -> Bool {
-    guard readActivity() == activity, desktopControl?.current != false,
-      windowActivity?.isStale(target) != true else { return false }
+    guard readActivity() == activity, desktopControl?.current != false else { return false }
     return lock.withLock {
       current && !takenOver && lease?.id == owner.lease && lease?.epoch == owner.epoch
-        && lease?.closed == false
+        && lease?.closed == false && windowActivity?.isStale(target, activity: activity) != true
     }
   }
 
@@ -166,7 +167,8 @@ final class SessionFence {
     try checkDesktop()
     try lock.withLock {
       guard current, !takenOver, let s = lease, s.id == id, !s.closed, s.epoch == epoch,
-        s.action == action, s.baseline == activity
+        s.action == action, s.baseline == activity,
+        windowActivity?.matches(selection: s.selection, activity: activity, verifying: true) != false
       else { throw Refusal.stale }
     }
   }
@@ -267,21 +269,26 @@ final class SessionFence {
   func dispatch<T>(_ id: String, epoch: Int, action: String, activity: Int, body: () throws -> T)
     throws -> T
   {
+    let selection = windowActivity?.beginDispatch()
     try checkInput(activity)
     try checkDesktop()
     try lock.withLock {
+      // Recheck only the in-memory window state here. Never run the AX guard
+      // or sample HID under the lock shared with cancellation.
       guard current, !takenOver, var s = lease, s.id == id, !s.closed, s.epoch == epoch,
-        s.action == nil,
+        s.action == nil, windowActivity?.matches(selection: selection, activity: activity) != false,
         knownActions.count < 65536, knownActions.insert(action).inserted
       else { throw Refusal.stale }
       s.action = action
       s.baseline = activity
+      s.selection = selection
       lease = s
     }
     defer {
       lock.withLock {
         lease?.action = nil
         lease?.baseline = nil
+        lease?.selection = nil
       }
     }
     return try body()

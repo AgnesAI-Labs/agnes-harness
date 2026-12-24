@@ -68,17 +68,27 @@ enum InputAdmission: String {
       held: Self.held)
   }
 
+  // A revoke or the remaining call budget can win even when the last
+  // HID sample reports quiet. Use the same check before and after yielding.
+  fileprivate func sample(until deadline: ContinuousClock.Instant,
+    now: () -> ContinuousClock.Instant = { .now }, ready: () -> Bool,
+    check: () throws -> Void
+  ) throws -> Bool {
+    try check()
+    guard budget > .zero else { return true }
+    guard now() < deadline else { throw InputYield() }
+    let quiet = ready()
+    try check()
+    guard now() < deadline else { throw InputYield() }
+    return quiet
+  }
+
   // No wait inside the dispatch fence, during a press or during readback.
   func wait(until deadline: ContinuousClock.Instant,
     now: () -> ContinuousClock.Instant = { .now }, ready: () -> Bool,
     check: () throws -> Void, pause: () throws -> Void
   ) throws {
-    while true {
-      try check()
-      guard now() < deadline else { throw InputYield() }
-      if ready() { return }
-      try pause()
-    }
+    while try !sample(until: deadline, now: now, ready: ready, check: check) { try pause() }
   }
 }
 
@@ -93,6 +103,7 @@ struct WindowAdmission {
     let policy = InputAdmission(plan.mechanism)
     trace?.policy = policy
     guard policy.budget > .zero else { return }
+    let selection = access.windowActivity?.selection
     let start = ContinuousClock.now
     let queueEnd = ticket.received + .seconds(5)
     let end = min(deadline, plan.deadline, start + policy.budget, queueEnd)
@@ -101,17 +112,18 @@ struct WindowAdmission {
       guard .now < queueEnd else { throw RequestScheduler.Timeout() }
       try access.check(plan.lease, plan.epoch)
       try access.requireControl()
-      guard access.activity == activity else { throw Refusal.stale }
+      guard access.activity == activity,
+        access.windowActivity?.matches(selection: selection, activity: activity) != false
+      else { throw Refusal.stale }
     }
-    try check()
-    guard !policy.ready else { return }
+    if try policy.sample(until: end, ready: { policy.ready }, check: check) { return }
     trace?.stage = .admission
     trace?.input = InputAdmission.buttonsDown() ? .held : .keyboard
     defer { trace?.waited = start.duration(to: .now) }
     guard let front = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
-    repeat {
+    while true {
       trace?.stage = .admission
-      try scheduler.yieldWhileWaiting(ticket, deadline: min(deadline, plan.deadline)) {
+      try scheduler.yieldWhileWaiting(ticket, deadline: end) {
         try policy.wait(until: end, ready: { policy.ready }, check: check) {
           let remaining = ContinuousClock.now.duration(to: end)
           if remaining > .zero {
@@ -122,9 +134,9 @@ struct WindowAdmission {
       }
       trace?.stage = .beforeSend
       try revalidate()
-      try check()
+      let quiet = try policy.sample(until: end, ready: { policy.ready }, check: check)
       guard front == NSWorkspace.shared.frontmostApplication else { throw Refusal.stale }
-      guard .now < end else { throw InputYield() }
-    } while !policy.ready
+      if quiet { return }
+    }
   }
 }

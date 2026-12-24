@@ -246,6 +246,13 @@ extension FenceTests {
     ] {
       XCTAssertFalse(tracker.allows(start, current: changed, step: true))
     }
+    // Equality of counters cannot make an invalid time interval trustworthy.
+    for time in [1.9, .nan, .infinity] {
+      let invalid = ActivityTracker.Stamp(count: 10, left: 4, uptime: time)
+      XCTAssertFalse(tracker.allowsChord(start, current: invalid, appMode: true))
+    }
+    XCTAssertFalse(tracker.allows(start,
+      current: .init(count: 11, left: 5, uptime: .infinity), step: true))
     tracker.endReviewMonitoring()
     XCTAssertFalse(tracker.allows(start, current: click, step: true))
   }
@@ -280,6 +287,30 @@ extension FenceTests {
     XCTAssertTrue(trace.summary(error: Refusal.cleanupFailed).contains("stage=cleanup"))
     XCTAssertTrue(trace.summary(dispatched: false).contains("dispatch=not_sent"))
     XCTAssertTrue(trace.summary(dispatched: true).contains("dispatch=sent"))
+
+    for delivered in [false, true] {
+      var activity = 0
+      let fence = SessionFence(activity: { activity })
+      try fence.open("lease", 1)
+      let command = WindowCommand(lease: "lease", operation: "op", action: "closeWindow",
+        target: "target", epoch: 1, mechanism: .close, deadline: .now + .seconds(2))
+      var sends = 0
+      XCTAssertThrowsError(try command.run(access: fence, activity: 0, resolve: { .close }) { attempt in
+        if delivered {
+          sends += 1
+          attempt.dispatch = .sent
+        }
+        activity += 1
+        try fence.checkDispatch("lease", epoch: 1, action: "op", activity: 0)
+        sends += 1
+      }) { error in
+        XCTAssertEqual(DiagnosticSession.failureCode(error), delivered ? "UNKNOWN_OUTCOME" : "USER_BUSY")
+        let line = trace.summary(error: error)
+        XCTAssertTrue(line.contains(delivered ? "stage=verification" : "stage=beforeSend"))
+        XCTAssertTrue(line.contains(delivered ? "dispatch=may_have_sent" : "dispatch=not_sent"))
+      }
+      XCTAssertEqual(sends, delivered ? 1 : 0)
+    }
   }
 
   func testBeforeDispatchRefusalsPreserveZeroDelivery() throws {
@@ -306,7 +337,34 @@ extension FenceTests {
         check: { if t > start { throw CancellationError() } },
         pause: { t += .milliseconds(25) })) { XCTAssertTrue($0 is CancellationError) }
       XCTAssertEqual(t, start + .milliseconds(25))
+
+      // The last HID sample may finish at the deadline or after a revoke.
+      t = start
+      let shorter = start + .milliseconds(10)
+      try policy.wait(until: shorter, now: { t }, ready: { t > start },
+        check: {}, pause: { t = shorter - .milliseconds(1) })
+      XCTAssertEqual(t, shorter - .milliseconds(1))
+      t = start
+      XCTAssertThrowsError(try policy.wait(until: shorter, now: { t }, ready: {
+        t = shorter
+        return true
+      }, check: {}, pause: { XCTFail() })) { XCTAssertTrue($0 is InputYield) }
+      t = start
+      let fence = SessionFence(activity: { 0 }, now: { t })
+      try fence.open("wait", 1)
+      XCTAssertThrowsError(try policy.wait(until: deadline, now: { t }, ready: {
+        _ = try? fence.stop("wait", epoch: 2)
+        return true
+      }, check: { try fence.check("wait", 1) }, pause: { XCTFail() })) {
+        XCTAssertEqual(DiagnosticSession.failureCode($0), "CONTROL_LOST")
+      }
     }
+    let instant = ContinuousClock.now
+    try InputAdmission.release.wait(until: instant, now: { instant },
+      ready: { XCTFail("Release must not sample idle state"); return false },
+      check: {}, pause: { XCTFail("Release must not wait") })
+    XCTAssertThrowsError(try InputAdmission.release.wait(until: instant, now: { instant },
+      ready: { true }, check: { throw Refusal.stale }, pause: { XCTFail() }))
   }
 
   func testHoverRequiresActualTopWindowAndQuietExit() {

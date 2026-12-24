@@ -40,6 +40,8 @@ final class WindowActivityTests: XCTestCase {
     XCTAssertTrue(events.receive(.keyUp, windowNumber: 0, time: 2, cg: nil))
     assertStale(try events.select("two"))
     try events.select("later")
+    XCTAssertTrue(events.receive(.keyDown, windowNumber: 0, time: .nan, cg: nil))
+    assertStale(try events.select("later"))
   }
 
   func testInputDuringFinalGuardRefusesAsStaleWithoutLatchingSibling() throws {
@@ -50,6 +52,25 @@ final class WindowActivityTests: XCTestCase {
     try events.select("one")
     let before = fence.activity
     var writes = 0
+    let focus = ShowContext(front: 71, receiver: "one", spaces: ["display": 1])
+    for changed in [
+      ShowContext(front: 72, receiver: "one", spaces: ["display": 1]),
+      ShowContext(front: 71, receiver: "two", spaces: ["display": 1]),
+    ] {
+      try fence.guarding(activity: before, { try focus.check(changed) }) {
+        assertStale(try fence.dispatch("lease", epoch: 1, action: "focus", activity: before) {
+          writes += 1
+        })
+      }
+    }
+    try fence.guarding(activity: before, {
+      try events.select("two")
+      try events.select("one")
+    }) {
+      assertStale(try fence.dispatch("lease", epoch: 1, action: "switched", activity: before) {
+        writes += 1
+      })
+    }
     try fence.guarding(activity: before, { events.record(pid: 71, id: 11) }) {
       assertStale(try fence.dispatch("lease", epoch: 1, action: "old", activity: before) {
         writes += 1
@@ -62,6 +83,81 @@ final class WindowActivityTests: XCTestCase {
       writes += 1
     }
     XCTAssertEqual(writes, 1)
+  }
+
+  func testSelectionChangeCannotRebaseAReviewedKeyOrItsLastDispatchCheck() throws {
+    for change in ["switch", "restore", "republish", "withdraw", "relist", "revoke"] {
+      let events = WindowActivity()
+      let fence = SessionFence(windowActivity: events)
+      try fence.open("key", 1)
+      let windows: [String: WindowActivity.Recipient] = [
+        "one": .init(pid: 71, id: 11, since: 1), "two": .init(pid: 71, id: 12, since: 1),
+      ]
+      events.publish(windows)
+      try events.select("one")
+      let before = fence.activity
+      var sent = 0
+      try fence.dispatch("key", epoch: 1, action: "press", activity: before) {
+        let owner = KeyGuardian.Owner(lease: "key", action: "press", epoch: 1)
+        XCTAssertTrue(fence.holding(owner, activity: before))
+        switch change {
+        case "switch": try events.select("two")
+        case "restore":
+          try events.select("two")
+          try events.select("one")
+        case "republish": events.publish(windows)
+        case "withdraw": events.publish([:])
+        case "relist":
+          events.publish(windows)
+          try events.select("one")
+        default: _ = try fence.stop("key", epoch: 2)
+        }
+        XCTAssertFalse(fence.holding(owner, activity: before), change)
+        if (try? fence.checkDispatch("key", epoch: 1, action: "press", activity: before)) != nil {
+          sent += 1
+        }
+      }
+      XCTAssertEqual(sent, 0, change)
+      if change != "revoke" {
+        if change == "withdraw" { events.publish(windows) }
+        try events.select("two")
+        try fence.dispatch("key", epoch: 1, action: "fresh", activity: fence.activity) { sent += 1 }
+        XCTAssertEqual(sent, 1)
+      }
+    }
+  }
+
+  func testFinalLeaseCheckDoesNotMissTargetActivityOrLatchItsSibling() throws {
+    let events = WindowActivity()
+    let now = ContinuousClock.now
+    var pending = false
+    let fence = SessionFence(windowActivity: events, now: {
+      // Deliver a queued event as the lease expiry is checked, after the AX guard.
+      if pending {
+        pending = false
+        events.record(pid: 71, id: 11, time: 2)
+      }
+      return now
+    })
+    try fence.open("lease", 1)
+    events.publish(["one": .init(pid: 71, id: 11, since: 1), "two": .init(pid: 71, id: 12, since: 1)])
+    try events.select("one")
+    let before = fence.activity
+    pending = true
+    assertStale(try fence.dispatch("lease", epoch: 1, action: "old", activity: before) { XCTFail() })
+    try events.select("two")
+    try fence.dispatch("lease", epoch: 1, action: "fresh", activity: fence.activity) {}
+
+    // A held route outlives dispatch. Changing selection alone is harmless,
+    // but an event for its original recipient during the lease check is not.
+    events.publish(["new": .init(pid: 71, id: 11, since: 1), "two": .init(pid: 71, id: 12, since: 1)])
+    try events.select("two")
+    let owner = KeyGuardian.Owner(lease: "lease", action: "held", epoch: 1)
+    let baseline = fence.activity
+    XCTAssertTrue(fence.holdingLease(owner, target: "new", activity: baseline))
+    pending = true
+    XCTAssertFalse(fence.holdingLease(owner, target: "new", activity: baseline))
+    try fence.checkInput(baseline)
   }
 
   func testDispatchedWriteRetiresPeerPlanAndHoldButNotWriterOrSibling() throws {
@@ -87,6 +183,9 @@ final class WindowActivityTests: XCTestCase {
     try b.dispatch("b", epoch: 1, action: "write", activity: b.activity) {
       try b.checkDispatch("b", epoch: 1, action: "write", activity: b.activity)
       writer.didDispatch("differentToken")
+      // New-document creation drops its old catalog before verifying the result.
+      writer.publish([:])
+      XCTAssertFalse(b.holding(.init(lease: "b", action: "write", epoch: 1), activity: b.activity))
       try b.checkDispatch("b", epoch: 1, action: "write", activity: b.activity)
     }
     assertStale(try prepared.run(access: a, activity: baseline, resolve: { .close }) {
