@@ -90,6 +90,7 @@ export {
 } from './adapters/pi/codex.js'
 export type { ManualRoute } from './adapters/pi/index.js'
 export { PiAdapter, toPiModel } from './adapters/pi/index.js'
+export { reportsPhysicalDispatch } from './adapters/pi/physical-send.js'
 export {
   fetchProviderModels,
   type ProviderCatalogueFailure,

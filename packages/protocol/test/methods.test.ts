@@ -321,6 +321,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/packages.inspect',
         '_agnes/v1/packages.install',
         '_agnes/v1/packages.list',
+        '_agnes/v1/packages.modelUsage',
         '_agnes/v1/packages.operation.cancel',
         '_agnes/v1/packages.operation.get',
         '_agnes/v1/packages.pins.inspect',

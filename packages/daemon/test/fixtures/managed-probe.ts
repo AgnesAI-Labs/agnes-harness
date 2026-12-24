@@ -58,23 +58,26 @@ export async function stopDaemon(child: ChildProcess, exited: Promise<number | n
   }
 }
 
-// The plugin runs inside the daemon's session worker, so the test drives its `init.sessions` port
-// through request and reply files in a directory the plugin names; nothing else reaches it.
+// The plugin runs inside the daemon's session worker, so the test drives its `init.sessions` and
+// `init.models` ports through request and reply files in a directory the plugin names; nothing else
+// reaches it. A request is taken once: a plugin started again never repeats it.
 function pluginSource(exchange: string) {
   return `
-import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
-const pending = new Set()
 const reply = (id, body) => {
   writeFileSync(join(exchange, id + '.tmp'), JSON.stringify(body))
   renameSync(join(exchange, id + '.tmp'), join(exchange, 'res-' + id + '.json'))
 }
-async function answer(sessions, file) {
-  const id = file.slice(4, -5)
+async function answer(init, id, { op, args }) {
+  const own = {
+    pid: async () => process.pid,
+    models: () => init.models.list(),
+    invoke: (options) => init.models.invoke(options, new AbortController().signal),
+  }
   try {
-    const { op, args } = JSON.parse(readFileSync(join(exchange, file), 'utf8'))
-    reply(id, { ok: true, value: await sessions[op](...args) })
+    reply(id, { ok: true, value: await (own[op] ?? init.sessions[op])(...args) })
   } catch (error) {
     reply(id, { ok: false, error: { message: String(error?.message), code: error?.code, data: error?.data } })
   }
@@ -89,9 +92,10 @@ export const main = {
       async start(init) {
         const timer = setInterval(() => {
           for (const file of readdirSync(exchange))
-            if (file.startsWith('req-') && !pending.has(file)) {
-              pending.add(file)
-              void answer(init.sessions, file)
+            if (file.startsWith('req-')) {
+              const request = JSON.parse(readFileSync(join(exchange, file), 'utf8'))
+              unlinkSync(join(exchange, file))
+              void answer(init, file.slice(4, -5), request)
             }
         }, 50)
         init.onShutdown(async () => {
@@ -107,7 +111,7 @@ export const main = {
 `
 }
 
-export function writePlugin(directory: string, exchange: string) {
+export function writePlugin(directory: string, exchange: string, options: { model?: boolean } = {}) {
   mkdirSync(directory, { recursive: true })
   writeFileSync(
     join(directory, 'package.json'),
@@ -128,6 +132,7 @@ export function writePlugin(directory: string, exchange: string) {
             inject: ['profileRuntime'],
             capabilities: {
               store: true,
+              ...(options.model ? { model: true } : {}),
               managedServices: [
                 {
                   id: SERVICE,
@@ -264,7 +269,7 @@ export type PluginReply = {
   error?: { message: string; code?: number; data?: { code?: string; reason?: string } }
 }
 
-/** Calls the plugin's `init.sessions[op]` through the exchange directory and waits for its reply. */
+/** Calls the plugin's `init.sessions[op]`, `pid`, `models` or `invoke` through the exchange directory and waits for its reply. */
 export function pluginCaller(exchange: string) {
   return async (op: string, ...args: unknown[]): Promise<PluginReply> => {
     const id = randomUUID()

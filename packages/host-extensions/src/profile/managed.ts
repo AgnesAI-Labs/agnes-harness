@@ -37,6 +37,7 @@ import {
   managedMarkerBinding,
   markShutdown,
 } from './managed-marker.js'
+import { type ManagedModelsFactory, managedModels } from './managed-models.js'
 import {
   managedProcessGone,
   managedProcessOwner,
@@ -154,6 +155,7 @@ export class ProfileManagedResources {
     private readonly processIdentity?: ProcessQuery,
     private readonly sessions?: ManagedSessionsFactory,
     private readonly targets?: ChannelTargets,
+    private readonly models?: ManagedModelsFactory,
   ) {}
   register<T>(input: {
     owner: string
@@ -164,6 +166,8 @@ export class ProfileManagedResources {
     definition: ProfileManagedDefinition<T>
     store: OwnedStore
     wakesAllowed?: boolean
+    /** The row id to call models for; absent when the reviewed declaration lacks `model: true`. */
+    modelsRow?: string
     legacyChannelServices?: boolean
     channelMeta?: Readonly<{ providerId: string; platformName: string }>
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
@@ -512,6 +516,7 @@ export class ProfileManagedResources {
                 assertCurrent,
               })
             : deniedChannelTargets,
+        models: managedModels(this.models, input, lifetime.signal, () => this.assertOwner(input)),
         assertCurrent,
         onShutdown: (handler) => {
           if (shutdown) throw new Error('shutdown already registered')

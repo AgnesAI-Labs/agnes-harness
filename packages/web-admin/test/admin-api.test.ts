@@ -599,6 +599,39 @@ it('reads publication reports and migrates a session through the scoped BFF cont
   await expect(api.publicationStatus()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
 })
 
+it('reads the background model usage of one plugin and refuses an invalid answer', async () => {
+  const usage = {
+    days: 30,
+    models: [
+      {
+        route: 'gateway',
+        model: 'chat-1',
+        calls: 2,
+        input: 10,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        usdMicros: 700,
+        unpricedCalls: 1,
+      },
+    ],
+  }
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(usage))
+    .mockResolvedValueOnce(Response.json({ days: 30, models: [{ route: 'gateway' }] }))
+  const api = new PluginAdminApi({ ...context, permissions: ['packages.read'] }, fetcher)
+  await expect(api.modelUsage('@acme/paa')).resolves.toEqual(usage)
+  expect(fetcher.mock.calls[0]?.[0]).toBe('/admin/plugins/api/model-usage')
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+    profile: 'local-dev',
+    id: '@acme/paa',
+  })
+  await expect(api.modelUsage('@acme/paa')).rejects.toMatchObject({
+    details: { code: 'ADMIN_RESPONSE_INVALID' },
+  })
+})
+
 it('notifies the workbench only after validated default and bundle saves', async () => {
   const events = new EventTarget()
   const notified = vi.fn()

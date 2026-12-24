@@ -183,9 +183,13 @@ export function createRowHosts(
   return {
     sideModels: () => sideModels(),
     subscribeSideModels,
-    setSideModels(models: ReturnType<typeof modelRuntime>, catalog: () => readonly AvailableSessionModel[]) {
+    setSideModels(
+      read: () => readonly SideModelEntry[],
+      models: ReturnType<typeof modelRuntime>,
+      catalog: () => readonly AvailableSessionModel[],
+    ) {
       companionModels.publish(models, catalog, ctx.profile.provider.routes)
-      sideModels = () => models.provider.models().map(({ route, id, api }) => ({ route, model: id, api }))
+      sideModels = read
       notifySideModels()
     },
     bootCatalogue,

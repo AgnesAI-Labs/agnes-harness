@@ -346,6 +346,7 @@ export function installProfileRuntime(
         ...row,
         packageId: row.origin.packageId,
         wakesAllowed: row.capabilities?.wake === true,
+        ...(row.capabilities?.model === true ? { modelsRow: row.origin.rowId } : {}),
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),

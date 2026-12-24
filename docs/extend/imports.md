@@ -39,6 +39,8 @@ For profile pages, import React from `react` and call your declared backend thro
 
 Extension API 5.29.0 through 5.32.0 add `ExtensionContext.info.stateDir` (private profile-scoped plugin directory persisted across versions), `SessionRef.principal` (optional Host-resolved session owner), and re-exported `NavigationCardPayload` and `NavigationCardTarget` types from `@agnes/extension-api` (and `@agnes/plugin-runtime`).
 
+Extension API 5.33.0 adds the `ProfileModelsPort` and `ProfileModelCall` types for [background model calls](background-models.md).
+
 ## Kind tokens
 
 IM adapter authors use `@agnes/plugin-runtime/channel-contract` and the backend-owned

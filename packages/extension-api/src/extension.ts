@@ -2,7 +2,20 @@ import type { LeaseView, Logger, PlatformFacts } from './common.js'
 
 export type TrustTier = 'builtin' | 'trusted'
 
-export type SideModelEntry = Readonly<{ route: string; model: string; api: string }>
+/** One configured model a plugin may call. It carries no address and no credential. */
+export type SideModelEntry = Readonly<{
+  route: string
+  model: string
+  api: string
+  /** The model a new conversation of this profile uses by default. Added in 5.33. */
+  default?: true
+  /** The route has no credential, so a call to it fails. Added in 5.33. */
+  unavailable?: 'no-credential'
+  /** Context window in tokens. Added in 5.33. */
+  contextWindow?: number
+  /** Largest output of one call in tokens; absent when the catalog does not record it. Added in 5.33. */
+  maxOutputTokens?: number
+}>
 
 /** What a plugin reads through `ctx.self`: its identity, trust tier, logger, abort signal and platform facts. */
 export interface ExtensionContext {

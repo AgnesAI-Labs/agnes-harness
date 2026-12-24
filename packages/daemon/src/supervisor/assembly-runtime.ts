@@ -496,6 +496,14 @@ async function openRuntimeActivation(
             { timeoutMs: o.config.limits.workerStartupMs },
           )) as import('@agnes/protocol').PluginPublicationStatusResult
         },
+        modelUsage: async (_profile, packageId) => {
+          const worker = await pool.acquireSharedWorker()
+          return (await worker.command(
+            'profileManaged.modelUsage',
+            { packageId },
+            { timeoutMs: o.config.limits.workerStartupMs },
+          )) as import('@agnes/protocol').PackageModelUsageResult
+        },
         migrateSession: async (_profile, sessionId, principalId, migration) => {
           return registry.migrateGeneration(sessionId, principalId, sessionOwnership, async () => {
             const worker = await pool.acquireSharedWorker()
