@@ -20,6 +20,33 @@ async function connected() {
   return { ...fixture, peer, connection: transport, peerId }
 }
 
+it('keeps app commands free of element selectors and pins app key up to the original scope', async () => {
+  const { prepare, review, peer, connection } = await connected()
+  const app = { appHandle: window.appHandle }
+  const chord = { ...app, key: 'n', modifiers: ['command'] }
+  const down = { ...app, key: 'shift', direction: 'down' }
+  const up = { ...down, direction: 'up' }
+  try {
+    const command = await prepare('pressKey', chord, '新建空白文档')
+    await expect(command.run()).resolves.toEqual({ dispatched: true })
+    await expect(command.run()).rejects.toThrow()
+    await expect((await prepare('sendKeyEvent', down)).run()).resolves.toEqual({ dispatched: true })
+    await expect((await prepare('sendKeyEvent', down)).run()).rejects.toThrow('RESOURCE_BUSY')
+    await expect((await prepare('sendKeyEvent', { ...up, ...window })).run()).rejects.toThrow('DENIED')
+    await expect((await prepare('sendKeyEvent', up)).run()).resolves.toEqual({ dispatched: true })
+    expect(
+      peer.requests
+        .filter((r) => r.header.method === 'operate')
+        .map((r) => JSON.parse((r.payload as MethodCall).request).params),
+    ).toEqual([chord, down, up])
+    expect(peer.script.dispatches).toHaveLength(3)
+    expect(connection.peer?.inputIsolation?.aborted).toBe(false)
+  } finally {
+    await review.close()
+    await connection.dispose()
+  }
+})
+
 it.each([
   ['sendKeyEvent', { key: 'shift' }],
   ['toggleMouse', { mouseButton: 'left' }],

@@ -4,6 +4,24 @@ import XCTest
 @testable import CUAFeatures
 
 final class ParentAXTests: XCTestCase {
+  func testKeyboardScopeRequiresOneCurrentFocusedWindowWithoutAnElementSelector() throws {
+    let chord: Object = ["appHandle": "app", "key": "n", "modifiers": ["command"]]
+    let app = try signedCall("pressKey", chord)
+    let windows = ["other": 10, "target": 20]
+    XCTAssertEqual(try app.keyboardTarget(focused: 20, windows: windows), "target")
+    XCTAssertEqual(try Shortcut(params: app.params), .newDocument)
+    XCTAssertThrowsError(try app.keyboardTarget(focused: nil, windows: windows))
+    XCTAssertThrowsError(try app.keyboardTarget(focused: 30, windows: windows))
+    XCTAssertThrowsError(try app.keyboardTarget(focused: 20, windows: ["a": 20, "b": 20]))
+    let scoped = try signedCall("pressKey", chord.merging(["windowId": "target"]) { _, new in new })
+    XCTAssertEqual(try scoped.keyboardTarget(focused: 20, windows: windows), "target")
+    XCTAssertThrowsError(try scoped.keyboardTarget(focused: 10, windows: windows))
+    let down = try signedCall("sendKeyEvent", ["appHandle": "app", "key": "shift", "direction": "down"])
+    XCTAssertEqual(try down.keyboardTarget(focused: 20, windows: windows), "target")
+    let up = try signedCall("sendKeyEvent", ["appHandle": "app", "key": "shift", "direction": "up"])
+    XCTAssertThrowsError(try up.keyboardTarget(focused: 10, windows: windows))
+  }
+
   func testSignedExecutionChecksTheOriginalLeaseAndLiveSetBeforeOneCall() throws {
     let target: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
     let params = target.merging(["action": "AXPress"]) { $1 }

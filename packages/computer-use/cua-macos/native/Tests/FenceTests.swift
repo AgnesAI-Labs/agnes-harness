@@ -695,13 +695,13 @@ extension FenceTests {
 
     func loseFocus() { lock.withLock { focused = false } }
 
-    func down(_ input: HeldInputs.Input, target: String = "w", confirmed: Bool = true,
+    func down(_ input: HeldInputs.Input, target: String = "w", application: Bool = false, confirmed: Bool = true,
       post: @escaping () -> Bool = { true }) throws -> KeyGuardian.Result {
       let ticket = try scheduler.enter(connection.connectionId, deadline: .now + .seconds(1))
       defer { scheduler.leave(ticket) }
       let owner = KeyGuardian.Owner(lease: "lease", action: ref(), epoch: 1)
       return try fence.dispatch("lease", epoch: 1, action: owner.action, activity: 0) {
-        fence.hold(owner, activity: 0, target: target, input: input,
+        fence.hold(owner, activity: 0, target: target, application: application, input: input,
           route: .init(down: post, alive: { [self] in lock.withLock { focused } },
             heartbeat: {}, release: { [self] in
               lock.withLock { releases.append(input) }
@@ -710,7 +710,7 @@ extension FenceTests {
       }
     }
 
-    func up(_ input: HeldInputs.Input, target: String = "w") -> KeyGuardian.Result {
+    func up(_ input: HeldInputs.Input, target: String? = "w") -> KeyGuardian.Result {
       fence.releaseHeld(lease: "lease", epoch: 1, target: target, input: input)
     }
   }
@@ -725,6 +725,7 @@ extension FenceTests {
     try other.open("lease", 1)
     let key = HeldInputs.Input.key("shift")
     XCTAssertEqual(try fixture.down(key), .completed)
+    XCTAssertEqual(fixture.up(key, target: nil), .refused)
     XCTAssertThrowsError(try fixture.login.marker.snapshot())
     XCTAssertThrowsError(queue.leave(try queue.enter(b.connectionId, deadline: .now + .milliseconds(20)))) {
       XCTAssertTrue($0 is RequestScheduler.Timeout)
@@ -753,6 +754,22 @@ extension FenceTests {
     _ = try a.stop("lease", epoch: nil)
     try a.open("next", 2)
     XCTAssertEqual(a.releaseHeld(lease: "next", epoch: 2, target: "w", input: key), .refused)
+  }
+
+  func testApplicationKeyReleaseUsesOriginalRecipientWithoutRetargetingOrReadingWindows() throws {
+    let fixture = try HeldFixture()
+    let key = HeldInputs.Input.key("shift")
+    XCTAssertEqual(fixture.up(key, target: nil), .refused)
+    XCTAssertEqual(try fixture.down(key, application: true), .completed)
+    XCTAssertEqual(try fixture.down(.key("left")), .refused)
+    XCTAssertEqual(try fixture.down(.key("left"), target: "other", application: true), .refused)
+    XCTAssertEqual(fixture.up(key, target: "w"), .refused)
+    XCTAssertTrue(fixture.trace.isEmpty)
+    XCTAssertEqual(fixture.up(key, target: nil), .completed)
+    XCTAssertEqual(fixture.trace, [key])
+    XCTAssertEqual(fixture.up(key, target: "w"), .refused)
+    XCTAssertEqual(try fixture.down(.button("left"), application: true), .refused)
+    XCTAssertTrue(try fixture.login.marker.snapshot().isEmpty)
   }
 
   func testHeldInputCleanupInterruptsAcrossRequests() throws {

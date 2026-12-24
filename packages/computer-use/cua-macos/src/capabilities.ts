@@ -38,7 +38,7 @@ export const macCapabilities = declareCapabilities({
     'closeWindow',
   ],
   appLevelAccessibility: false,
-  keyboard: ['window'],
+  keyboard: ['app', 'window'],
   directedScroll: true,
   systemInput: [],
   features: [

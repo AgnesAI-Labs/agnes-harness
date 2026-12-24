@@ -10,6 +10,18 @@ func methodKey(_ key: String) -> String {
 }
 
 extension MethodCall {
+  // An application scope permits the app's internal focus to choose the
+  // receiver, never an arbitrary observed window or a matching button.
+  func keyboardTarget<Window: Equatable>(focused: Window?, windows: [String: Window]) throws -> String {
+    guard kind == .pressKey || kind == .sendKeyEvent, !releasesInput,
+      let focused else { throw Refusal.stale }
+    let matches = windows.filter { $0.value == focused }
+    guard matches.count <= 1 else { throw Refusal.ambiguous }
+    guard let target = matches.first?.key,
+      params["windowId"] == nil || params["windowId"] as? String == target else { throw Refusal.stale }
+    return target
+  }
+
   func actionSchema() throws -> Object {
     guard kind == .getActionSchema else { throw Refusal.invalidRequest }
     return try AXCatalog.schema(for: params.string("action"))
@@ -36,8 +48,7 @@ extension Desktop {
     let p = call.params
     let method = call.kind
     let snapshot = p["snapshotId"] as? String
-    let target = try evidence.target(window: p["windowId"] as? String, snapshot: snapshot)
-    try access.windowActivity?.select(target)
+    let window = p["windowId"] as? String
     let held: HeldInputs.Input?
     switch method {
     case .sendKeyEvent: held = .key(methodKey(try p.string("key")))
@@ -48,12 +59,25 @@ extension Desktop {
       try demand(authorizedDesktop && !ownedSample)
       // Key-up and button-up belong to the existing press. Never require a new snapshot.
       if call.releasesInput {
-        try requireDelivery(access.releaseHeld(lease: lease, epoch: call.epoch, target: target, input: held))
+        try requireDelivery(access.releaseHeld(lease: lease, epoch: call.epoch, target: window, input: held))
         hover = nil
         return ["dispatched": true]
       }
     }
+    let keyboard = method == .pressKey || method == .sendKeyEvent
+    let target: String
+    if keyboard {
+      guard authorizedDesktop || window != nil else { throw Refusal.forbidden }
+      let app = AXUIElementCreateApplication(process.pid)
+      let focus = try app.checkedElement(kAXFocusedWindowAttribute)
+      guard process.isCurrent, focus?.belongs(to: process.pid) == true else { throw Refusal.stale }
+      target = try call.keyboardTarget(focused: focus, windows: windows.mapValues { $0.window.ax })
+    } else {
+      target = try evidence.target(window: window, snapshot: snapshot)
+    }
+    try access.windowActivity?.select(target)
     guard let obs = observations[target], snapshot == nil || snapshot == obs.id,
+      !keyboard || obs.context.window == obs.window.window.ax,
       obs.revision["controlEpoch"] == call.epoch, obs.revision["grantRevision"] == call.grant,
       obs.expires > .now, windows[target]?.window.ax == obs.window.window.ax,
       !minimizedTargets.contains(target), !PixelControl.sensitive(obs.window.title)
@@ -87,7 +111,7 @@ extension Desktop {
         let watch = try route.arm(action: call.operation)
         return try requireDelivery(access.hold(
           .init(lease: lease, action: call.operation, epoch: call.epoch), activity: device.activity,
-          target: target, input: held, route: watch))
+          target: target, application: window == nil, input: held, route: watch))
       }
       return ["dispatched": true]
     }

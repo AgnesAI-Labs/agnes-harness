@@ -35,8 +35,16 @@ final class HeldInputs {
     }
   }
 
+  // The public scope may omit a window. The actual down always has a
+  // verified window, and only its original watcher may release it.
+  private enum Scope: Equatable {
+    case application
+    case window(String)
+  }
+
   private struct Batch {
     let target: String
+    let scope: Scope
     let marker: ResumeMarker
     let token: UUID
     let until: ContinuousClock.Instant
@@ -50,7 +58,7 @@ final class HeldInputs {
   private let queue = DispatchQueue(label: "agh.input.guardian", qos: .userInteractive)
   private var batch: Batch?
   private var presses = [Press]()
-  private var released = [Input: String]()
+  private var released = [Input: Scope]()
 
   // The event monitor and stop lane must be able to interrupt a pending
   // post without waiting for the serial guardian or the work scheduler.
@@ -109,20 +117,23 @@ final class HeldInputs {
     return reply.value
   }
 
-  fileprivate func hold(target: String, input: Input, marker: ResumeMarker, route: Route,
+  fileprivate func hold(target: String, application: Bool, input: Input, marker: ResumeMarker, route: Route,
     ready: @escaping () -> Bool, live: @escaping () -> Bool) -> KeyGuardian.Result
   {
+    guard !application || !input.button else { return .refused }
+    let scope: Scope = application ? .application : .window(target)
     let start = lock.withLock { generation }
     guard ready(), route.alive() else { return .refused }
     return queue.sync {
       guard let scheduler, !target.isEmpty, current, permits(input),
-        batch == nil || batch?.target == target, lock.withLock({ start == generation })
+        batch == nil || (batch?.target == target && batch?.scope == scope),
+        lock.withLock({ start == generation })
       else { return .refused }
       if batch == nil {
         guard scheduler.pin(connection) else { return .refused }
         do {
           let token = try marker.beginPress(owner: markerOwner)
-          batch = Batch(target: target, marker: marker, token: token, until: now() + .seconds(5),
+          batch = Batch(target: target, scope: scope, marker: marker, token: token, until: now() + .seconds(5),
             generation: start)
           // Independent of recipient checks, which can stall in WindowServer.
           queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
@@ -166,11 +177,12 @@ final class HeldInputs {
     }
   }
 
-  fileprivate func release(target: String, input: Input) -> KeyGuardian.Result {
+  fileprivate func release(target: String?, input: Input) -> KeyGuardian.Result {
     queue.sync {
       guard !blocked else { return .isolated }
-      guard batch?.target == target, let index = presses.firstIndex(where: { $0.input == input })
-      else { return released[input] == target ? .completed : .refused }
+      let scope = target.map(Scope.window) ?? .application
+      guard batch?.scope == scope, let index = presses.firstIndex(where: { $0.input == input })
+      else { return released[input] == scope ? .completed : .refused }
       // Later routes captured these modifier flags. Release dependents
       // first so an out-of-order up cannot leave a different chord active.
       if input.modifier {
@@ -187,7 +199,7 @@ final class HeldInputs {
     let press = presses.remove(at: index)
     press.timer.cancel()
     if bounded(press.route.release) == true {
-      released[press.input] = batch.target
+      released[press.input] = batch.scope
     } else {
       lock.withLock { isolated = true }
     }
@@ -223,16 +235,16 @@ final class HeldInputs {
 }
 
 extension SessionFence {
-  func hold(_ owner: KeyGuardian.Owner, activity: Int, target: String, input: HeldInputs.Input,
+  func hold(_ owner: KeyGuardian.Owner, activity: Int, target: String, application: Bool = false, input: HeldInputs.Input,
     route: HeldInputs.Route) -> KeyGuardian.Result
   {
     guard let pressMarker, !keys.blocked else { return .refused }
-    return held.hold(target: target, input: input, marker: pressMarker, route: route,
+    return held.hold(target: target, application: application, input: input, marker: pressMarker, route: route,
       ready: { [weak self] in self?.holding(owner, activity: activity) == true },
       live: { [weak self] in self?.holdingLease(owner, target: target, activity: activity) == true })
   }
 
-  func releaseHeld(lease: String, epoch: Int, target: String,
+  func releaseHeld(lease: String, epoch: Int, target: String?,
     input: HeldInputs.Input) -> KeyGuardian.Result
   {
     guard (try? check(lease, epoch)) != nil else { return .refused }
