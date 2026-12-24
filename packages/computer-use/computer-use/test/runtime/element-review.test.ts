@@ -52,6 +52,7 @@ it('requires fresh human approval for each bounded native action even in app mod
   for (const change of ['version', 'process', 'installation', 'allowedEffect', 'decision', 'ok'] as const) {
     const { device, prepare, invoke } = session('app')
     const scope = { ...native }
+    device.label = 'Editor <app>\u202e'
     device.resolveAction = async () => ({
       actionRef: 'a'.repeat(64),
       schemaRevision: 'macos-ax-1',
@@ -62,6 +63,12 @@ it('requires fresh human approval for each bounded native action even in app mod
     if (request.ready.kind !== 'write') throw Error('expected a scoped review')
     expect(request.ready.summary).toContain(params.action)
     expect(request.ready.summary).toContain(native.allowedEffect)
+    expect(request.ready.summary).toContain('Editor')
+    expect(request.ready.summary).not.toMatch(/[<>\u202e]/u)
+    expect(request.ready.summary).toContain(params.windowId)
+    expect(request.ready.summary).toContain(params.elementId)
+    expect(request.ready.summary).toContain(request.ready.expiresAt)
+    expect(request.ready.summary).toContain('后果可能未知')
     if (change === 'ok') {
       if (!device.connection) throw Error('missing connection')
       const operate = vi.spyOn(device.connection, 'operate')

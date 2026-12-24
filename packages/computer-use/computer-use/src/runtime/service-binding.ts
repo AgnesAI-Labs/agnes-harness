@@ -7,6 +7,7 @@ import {
   type interactionLimits,
   interactionPlan,
   localMethods,
+  type Ready,
   type RuntimePorts,
   type Subject,
 } from '@agnes/cua'
@@ -90,14 +91,27 @@ function replacementRule(r: Prepared, catalog: CuaProvider['actionCatalog']) {
   return { effect, revision: rules.ruleVersion } as const
 }
 
-function summary(r: Prepared, revision: string, native?: NonNullable<Subject['actionBinding']>['native']) {
+function summary(r: Prepared, ready: Extract<Ready, { kind: 'write' }>) {
   const { op, device } = r
+  const revision = ready.subjectRevision
+  const native = ready.subject.actionBinding?.native
   if (native) {
     check(op.method === 'performAction')
-    const description = [device.label, op.params.action, native.allowedEffect]
-      .map((v) => JSON.stringify(v))
-      .join(' · ')
-    const text = `Computer Use · 仅本次原生操作 · ${description}`
+    const { action, elementId, windowId } = op.params
+    const quote = (value: string) =>
+      JSON.stringify(value).replace(
+        /[\p{Cf}\p{Zl}\p{Zp}<>]/gu,
+        (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`,
+      )
+    const text = [
+      'Computer Use · 仅本次原生操作，后果可能未知',
+      `应用 ${quote(device.label)}`,
+      windowId === undefined ? '应用级' : `窗口 ${quote(windowId)}`,
+      `控件 ${quote(elementId)}`,
+      `动作 ${quote(action)}`,
+      `允许影响 ${quote(native.allowedEffect)}`,
+      `有效至 ${ready.expiresAt}`,
+    ].join(' · ')
     check(text.length <= 512)
     return text
   }
@@ -341,8 +355,7 @@ export function bindService(
     async requestAccess() {
       return false
     },
-    summary: (call, ready) =>
-      summary(state(call), ready.subjectRevision, ready.subject.actionBinding?.native),
+    summary: (call, ready) => summary(state(call), ready),
     async issue(call, proof, signal) {
       const r = state(call)
       if (r.edit) check(r.decision && r.decision.id === proof.decisionId)
