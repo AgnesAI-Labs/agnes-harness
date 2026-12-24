@@ -183,6 +183,18 @@ final class ClipboardTests: XCTestCase {
   func testBackupPreservesEveryRepresentationWithinOneBudget() throws {
     let formats: [[NSPasteboard.PasteboardType]] = [[.string, .rtf], [.string]]
     let advertised: [NSPasteboard.PasteboardType] = [.rtf, .string]
+    let alias = NSPasteboard.PasteboardType("NSStringPboardType")
+    let text = try Clipboard.snapshot([[.string]], advertised: [.string, alias]) { _, type in
+      XCTAssertEqual(type, .string)
+      return Data([1])
+    }
+    XCTAssertEqual(text.first?.map(\.type), [.string])
+    for extra in [alias, .init("org.example.extra")] {
+      XCTAssertThrowsError(try Clipboard.snapshot([[.rtf]], advertised: [.rtf, extra]) { _, _ in
+        XCTFail("Unbacked board representation")
+        return nil
+      })
+    }
     let large = Data(repeating: 7, count: 32 * 1024 * 1024 - 2)
     let backup = try Clipboard.snapshot(formats, advertised: advertised) { index, type in
       type == .rtf ? large : Data([UInt8(index)])

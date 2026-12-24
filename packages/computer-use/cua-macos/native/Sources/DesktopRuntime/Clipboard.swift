@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 // Lives only in the short-lived clipboard owner. No snapshot bytes, types,
 // exceptions or change counts cross its anonymous socket.
@@ -112,12 +113,26 @@ final class Clipboard {
     guard board.changeCount == initial else { throw Refusal.stale }
   }
 
+  // AppKit also advertises legacy pasteboard names at board level. Only
+  // accept aliases that resolve to a declared type present on an item.
+  private static func matches(_ advertised: [NSPasteboard.PasteboardType],
+    formats: Set<NSPasteboard.PasteboardType>) -> Bool {
+    guard advertised.count <= 16 * 32 else { return false }
+    let names = Set(advertised)
+    guard formats.isSubset(of: names) else { return false }
+    return names.subtracting(formats).allSatisfy { name in
+      guard let type = UTType(tag: name.rawValue, tagClass: .init(rawValue: "com.apple.nspboard-type"),
+        conformingTo: nil), type.isDeclared else { return false }
+      return formats.contains(.init(type.identifier))
+    }
+  }
+
   // Check the complete inventory before asking any owner to supply data.
   // A board-level representation missing from the items cannot be restored.
   static func snapshot(_ items: [[NSPasteboard.PasteboardType]], advertised: [NSPasteboard.PasteboardType],
     data: (Int, NSPasteboard.PasteboardType) -> Data?
   ) throws -> [[Flavor]] {
-    guard items.count <= 16, advertised.count <= 16 * 32 else { throw Refusal.unavailable }
+    guard items.count <= 16 else { throw Refusal.unavailable }
     for formats in items {
       guard (1...32).contains(formats.count), Set(formats).count == formats.count,
         !formats.contains(owner),
@@ -129,7 +144,7 @@ final class Clipboard {
         })
       else { throw Refusal.unavailable }
     }
-    guard Set(items.joined()) == Set(advertised) else { throw Refusal.unavailable }
+    guard matches(advertised, formats: Set(items.joined())) else { throw Refusal.unavailable }
     var remaining = 32 * 1024 * 1024
     return try items.enumerated().map { index, formats in
       try formats.map { format in
@@ -145,7 +160,7 @@ final class Clipboard {
   private func unchanged(_ snapshot: Snapshot, at count: Int) -> Bool {
     guard board.changeCount == count, let items = board.pasteboardItems,
       items.count == snapshot.count, let types = board.types,
-      Set(types) == Set(snapshot.joined().map(\.type))
+      Self.matches(types, formats: Set(snapshot.joined().map(\.type)))
     else { return false }
     for (item, flavors) in zip(items, snapshot) {
       guard item.types == flavors.map(\.type),
@@ -163,7 +178,8 @@ final class Clipboard {
     guard !attempted, settled == nil else { throw Refusal.stale }
     attempted = true
     let flavors = try Payload(text: text).item(marker: token)
-    let item = try Self.materialize(flavors)
+    let marker = [Flavor(type: Self.owner, bytes: token)]
+    let item = try Self.materialize(marker)
     guard unchanged(saved, at: initial) else { throw Refusal.stale }
     try beforeClear()
     guard valid() else { throw Refusal.stale }
@@ -181,11 +197,17 @@ final class Clipboard {
       throw Refusal.unconfirmed
     }
     generation = count
-    guard valid() else { throw Refusal.unconfirmed }
-    // writeObjects can append to a board populated without a generation change.
+    // Claim this generation before the cancellation check. If stopped here
+    // cleanup can prove ownership without publishing the reviewed text.
     guard empty(at: count) else { throw Refusal.stale }
-    published = flavors
+    published = marker
     guard board.writeObjects([item]), owns else { throw Refusal.unconfirmed }
+    guard valid(), owns else { throw Refusal.stale }
+    for flavor in flavors.dropFirst() {
+      guard board.setData(flavor.bytes, forType: flavor.type) else { throw Refusal.unconfirmed }
+    }
+    published = flavors
+    guard owns else { throw Refusal.unconfirmed }
   }
 
   private func empty(at count: Int) -> Bool {
@@ -231,7 +253,7 @@ final class Clipboard {
       settled = loss
       return false
     }
-    guard Set(advertised) == Set(published.map(\.type)) else {
+    guard Self.matches(advertised, formats: Set(published.map(\.type))) else {
       settled = .superseded
       return false
     }

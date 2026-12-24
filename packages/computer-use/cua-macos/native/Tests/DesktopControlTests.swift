@@ -221,7 +221,9 @@ final class DesktopControlTests: XCTestCase {
     }, beforeClear: {}))
     XCTAssertFalse(control.current)
     XCTAssertNil(board.string(forType: .string))
+    XCTAssertNotNil(board.data(forType: Clipboard.owner))
     XCTAssertEqual(clipboard.finish(), .restored)
+    XCTAssertNil(board.data(forType: Clipboard.owner))
     XCTAssertEqual(board.string(forType: .string), "original")
   }
 
