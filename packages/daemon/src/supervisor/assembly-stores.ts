@@ -29,6 +29,7 @@ import { createExtensionActivationBarrier, createPlatform } from '@agnes/host'
 import { writePackageSkillInventory } from '@agnes/resource-control-daemon'
 import { windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
 import {
+  artifactReadLimits,
   composeDefaultProductionProjectedArtifactRead,
   composeProductionArtifactRead,
   composeProductionProjectedArtifactRead,
@@ -225,16 +226,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
         ? composeDefaultProductionProjectedArtifactRead(o.config.dataDir, {
             artifactAuthority: new PersistentArtifactReadAuthorityIndex(o.artifactAuthorityTable),
             sessionOwnership,
-            limits: {
-              maxArtifactBytes: Math.max(
-                100 * 1024 * 1024,
-                o.profile.computerUse?.capture.maxBytesPerImage ?? 0,
-              ),
-              maxResponseBytes: Math.max(
-                1024 * 1024,
-                o.profile.computerUse?.capture.maxBytesPerImage ?? 4 * 1024 * 1024,
-              ),
-            },
+            limits: artifactReadLimits,
             operationTimeoutMs: 10_000,
             scopeTimeoutMs: 5_000,
             readTimeoutMs: 15_000,

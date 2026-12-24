@@ -3,7 +3,12 @@ import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
 import type { ApprovalRequest } from '@agnes/daemon-rpc/local/prompter'
 import { agnesHome, RefinementSettingsStore } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
-import { artifactMediaReadReply, mediaEventLink, readChildSessionArtifactMedia } from './artifact-read.js'
+import {
+  artifactMediaReadReply,
+  artifactReadLimits,
+  mediaEventLink,
+  readChildSessionArtifactMedia,
+} from './artifact-read.js'
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { RuntimeState } from './assembly-runtime.js'
@@ -123,7 +128,7 @@ function handleArtifactMediaRead(
     if (!o.sessionFactRead) return undefined
     return readChildSessionArtifactMedia({
       dataDir: o.config.dataDir,
-      maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
+      maxArtifactBytes: artifactReadLimits.maxArtifactBytes,
       ...(original ? { maxBytes } : {}),
       sessionKey,
       rootKey,

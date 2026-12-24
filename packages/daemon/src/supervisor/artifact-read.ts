@@ -27,6 +27,13 @@ import {
 } from './artifact-authority-projection.js'
 import { artifactHistoryReader } from './session-reads.js'
 
+// Store and trusted response ceilings. Public RPC and negotiated originals
+// still apply their own narrower limits. A tool cannot change another reader's budget.
+export const artifactReadLimits = Object.freeze({
+  maxArtifactBytes: 100 * 1024 * 1024,
+  maxResponseBytes: 4 * 1024 * 1024,
+})
+
 export type ProductionArtifactReadAuthority = Readonly<{
   /** Trusted durable session/lane/owner binding. Request data is never a writer capability. */
   authority: ArtifactReadAuthorityPort

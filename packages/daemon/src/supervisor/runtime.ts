@@ -18,6 +18,7 @@ import {
 } from '@agnes/host'
 import { acquireObservability, installDiagnosticJournal } from '@agnes/observability'
 import { connectContextProjection } from './artifact-authority-projection.js'
+import { artifactReadLimits } from './artifact-read.js'
 import { createClientDispatch } from './assembly-client-dispatch.js'
 import { listenClients } from './assembly-client-listener.js'
 import { rebuildClientModules } from './assembly-client-modules.js'
@@ -137,8 +138,8 @@ export async function startSupervisor(
         o.config.dataDir,
         ownership.storage,
         stores,
-        Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
-        Math.max(1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 4 * 1024 * 1024),
+        artifactReadLimits.maxArtifactBytes,
+        artifactReadLimits.maxResponseBytes,
       )
       if (close) lifetime.own({ dispose: close })
     }
