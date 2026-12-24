@@ -83,6 +83,7 @@ extension Desktop {
     }
     if windows.count == 1, let only = windows.keys.first { return only }
     if call.kind == .show, windows.isEmpty, windowSnapshot?.rows.isEmpty == true {
+      guard call.allowReopen else { throw Refusal.forbidden }
       return instance
     }
     throw Refusal.ambiguous

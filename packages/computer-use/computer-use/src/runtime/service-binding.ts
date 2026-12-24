@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
-import { digest, localMethods, type RuntimePorts, type Subject } from '@agnes/cua'
+import {
+  digest,
+  interactionLevel,
+  type interactionLimits,
+  interactionPlan,
+  localMethods,
+  type RuntimePorts,
+  type Subject,
+} from '@agnes/cua'
 import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
@@ -10,6 +18,7 @@ import type { MethodDevice, SampleReview } from './method-review.js'
 
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
 export interface Prepared {
+  limits: ReturnType<typeof interactionLimits>
   device: MethodDevice
   id: ActionReviewCall
   reviewedId: ActionReviewCall
@@ -43,13 +52,26 @@ function discoveryOnly(): Connection {
   return { open: refuse, operate: refuse, interrupt: refuse, close: refuse, async dispose() {} }
 }
 
+function plan(r: Prepared) {
+  return interactionPlan(
+    r.op,
+    r.device.target.platform,
+    r.device.connection?.device?.capabilities.features ?? [],
+    r.limits,
+  )
+}
+
 function summary(r: Prepared, revision: string) {
   const { op, device } = r
   if (r.sample?.present) return r.sample.summary(revision)
   if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
+  const { way, effect, reopen } = plan(r)
   return [
+    interactionLevel[way],
+    effect,
+    reopen ? '允许在无窗口时重新打开，可能新建内容' : undefined,
     device.label,
-    op.method,
+    op.method === effect ? undefined : op.method,
     'windowId' in op.params ? op.params.windowId : undefined,
     op.method === 'moveWindow'
       ? `(${op.params.x}, ${op.params.y})`
@@ -95,6 +117,7 @@ export function bindService(
     ...(discovery && { discovery: (call: Call) => discovery(state(call).id.imageInput) }),
     async resolveTarget(call, op) {
       const r = state(call, op)
+      const impact = plan(r)
       return {
         platform: target.platform,
         backend: desktopBackend(target.platform),
@@ -114,9 +137,15 @@ export function bindService(
         validUntilTick: r.deadline,
         helperBuild: target.helperBuild,
         targetDigest: targetDigest(r),
-        way: 'focus',
-        maxWay: 'focus',
-        allowClipboard: device.clipboard?.() ?? false,
+        way: impact.way,
+        maxWay: r.limits.maxWay,
+        allowActivation: r.limits.allowActivation,
+        allowWindowRestore: r.limits.allowWindowRestore,
+        allowUnhide: r.limits.allowUnhide,
+        allowReopen: impact.reopen,
+        existingWindowOnly: !impact.reopen,
+        deniedEffects: r.limits.deniedEffects,
+        allowClipboard: r.limits.allowClipboard && device.clipboard?.() === true,
         allowSystemInput: false,
       }
     },
@@ -139,7 +168,7 @@ export function bindService(
     },
     async verifySubject(call, op) {
       const r = state(call, op)
-      const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [op.method] }
+      const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [plan(r).effect] }
       const subject: Subject = r.sample?.present
         ? { ...common, risk: 'outward', evidence: r.sample.evidence }
         : {

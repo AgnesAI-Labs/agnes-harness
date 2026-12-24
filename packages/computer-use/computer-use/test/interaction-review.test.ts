@@ -1,0 +1,137 @@
+import { expect, it, vi } from 'vitest'
+import { element, session, signal, window } from './fixtures/mac-windows.js'
+
+const app = { appHandle: window.appHandle }
+const point = { ...window, x: 25, y: 40, relative: true }
+const close = { ...window, key: 'w', modifiers: ['command'] }
+const restore = { ...element, action: 'AXWindow.AXMinimized.Set', argument: false }
+
+it.each([
+  ['仅后台操作', 'activate', app],
+  ['仅后台操作', 'show', window],
+  ['不打扰用户', 'restoreWindow', window],
+  ['不打扰用户', 'toggleMouse', { ...window, direction: 'down', mouseButton: 'left' }],
+  ['禁止激活', 'activate', app],
+  ['禁止激活', 'click', point],
+  ['禁止恢复窗口', 'invoke', element],
+  ['禁止覆盖', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
+  ['禁止激活', 'performAction', { ...element, action: 'AXRaise' }],
+  ['不要恢复窗口', 'show', window],
+  ['禁止恢复窗口', 'performAction', restore],
+  ['不要取消隐藏', 'show', window],
+  ['不要重新打开', 'show', app],
+  ['不允许新建文档', 'show', app],
+  ['禁止关闭窗口', 'pressKey', close],
+  ['禁止关闭窗口', 'click', point],
+  ['禁止关闭窗口', 'invoke', element],
+  ['禁止关闭窗口', 'performAction', { ...element, action: 'AXPress' }],
+  ['不要删除', 'sendKeyEvent', { ...window, key: 'Backspace', direction: 'down' }],
+  ['禁止覆盖', 'pressKey', { ...window, key: 's', modifiers: ['meta'] }],
+  ['禁止新建', 'pressKey', { ...window, key: 'n', modifiers: ['command'] }],
+  ['禁止外发', 'pressKey', { ...window, key: 'Enter' }],
+  ['不要粘贴', 'paste', { ...window, text: 'test' }],
+  ['inspect', 'sendKeyEvent', { ...window, key: 'v', direction: 'down' }],
+  ['inspect', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
+] as const)('stops %s at %s review before a helper operation (%j)', async (text, method, params) => {
+  const { prepare, review, invoke } = session('app')
+  try {
+    expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('rejects clipboard shortcuts before creating any approval', async () => {
+  const { prepare, review, invoke } = session('app')
+  try {
+    for (const [key, modifier] of [
+      ['v', 'command'],
+      ['KeyV', 'ctrl'],
+      ['insert', 'shift'],
+    ]) {
+      await expect(
+        prepare('pressKey', { ...window, key, modifiers: [modifier] }, '不要粘贴'),
+      ).rejects.toThrow('INVALID_REQUEST')
+    }
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('keeps a scoped show separate from one human decision to reopen an application', async () => {
+  const { prepare, invoke, review, device } = session('app')
+  if (!device.connection) throw Error('missing connection')
+  const operations = vi.spyOn(device.connection, 'operate')
+  try {
+    const scoped = await prepare('show', window, '禁止重新打开')
+    expect(scoped.ready).toMatchObject({ kind: 'write', summary: expect.stringContaining('L3') })
+    if (scoped.ready.kind !== 'write') throw Error('missing scoped review')
+    expect(scoped.ready.summary).not.toContain('重新打开')
+    const original = { dispatched: false, windowId: window.windowId, foregroundChanged: false }
+    invoke.mockResolvedValueOnce(original)
+    await expect(scoped.run()).resolves.toEqual(original)
+    const request = await prepare('show', app, '无窗口时允许重新打开')
+    expect(request.ready).toMatchObject({
+      kind: 'write',
+      approval: 'human_once',
+      summary: expect.stringContaining('重新打开'),
+    })
+    await expect(request.issue({ decisionId: undefined })).rejects.toThrow('STALE_REVIEW')
+    expect(invoke).toHaveBeenCalledOnce()
+    const reopened = { dispatched: true, windowId: null, foregroundChanged: false }
+    invoke.mockResolvedValueOnce(reopened)
+    const once = review.invocation(await request.issue())
+    await expect(once.invoke(request.call.toolUseId, request.op, signal)).resolves.toEqual(reopened)
+    await expect(once.invoke(request.call.toolUseId, request.op, signal)).rejects.toThrow()
+    expect(invoke.mock.calls.map(([op]) => op)).toEqual([scoped.op, request.op])
+    expect(operations.mock.calls.map(([, proof]) => proof.allowReopen)).toEqual([undefined, true])
+  } finally {
+    await review.close()
+  }
+})
+
+it('reviews the foreground condition and the same close effect for commands and window actions', async () => {
+  const { prepare, invoke, review, live } = session('app')
+  try {
+    for (const [method, params] of [
+      ['closeWindow', window],
+      ['pressKey', close],
+      ['performAction', { ...element, action: 'Window.Close' }],
+    ] as const) {
+      const request = await prepare(method, params)
+      expect(request.ready).toMatchObject({
+        kind: 'write',
+        approval: 'human_once',
+        summary: expect.stringMatching(/L2.*closeWindow/),
+      })
+      await expect(request.issue({ decisionId: undefined })).rejects.toThrow()
+    }
+    const request = await prepare('pressKey', close)
+    const permit = review.invocation(await request.issue())
+    live.revision++
+    await expect(permit.invoke(request.call.toolUseId, request.op, signal)).rejects.toThrow()
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('uses background evidence only while it is current, without escalating the same request', async () => {
+  const { prepare, review, invoke, probe } = session('step')
+  try {
+    const request = await prepare('click', point, '仅后台操作')
+    expect(request.ready).toMatchObject({ kind: 'write', summary: expect.stringContaining('L4') })
+    probe.live.features = probe.live.features.filter((feature) => feature !== 'backgroundPointer')
+    await expect(request.run()).rejects.toThrow()
+    expect((await prepare('click', point, '仅后台操作')).ready).toMatchObject({ kind: 'deny' })
+    expect(invoke).not.toHaveBeenCalled()
+    const ax = await prepare('invoke', element, '仅后台操作')
+    expect(ax.ready).toMatchObject({ kind: 'write', summary: expect.stringContaining('L4') })
+    await expect(ax.run()).resolves.toEqual({ dispatched: true })
+    expect(invoke).toHaveBeenCalledOnce()
+  } finally {
+    await review.close()
+  }
+})

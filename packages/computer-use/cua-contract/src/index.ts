@@ -99,6 +99,8 @@ export type MethodCall = {
   destination?: 'history' | 'sample'
   /** Private, authenticated limit on one macOS getState result, in encoded UTF-8 bytes. */
   stateBytes?: number
+  /** One reviewed application show may reopen when no windows remain. */
+  allowReopen?: true
   toolUseId: string
   request: string
   grantRevision: number

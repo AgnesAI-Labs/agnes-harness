@@ -76,9 +76,29 @@ export function defaultMaxWay(systemEnabled: boolean): Way {
 
 export function permitsInteraction(
   op: CuaOperation,
-  facts: { way: Way; maxWay: Way; allowSystemInput: boolean; allowClipboard: boolean },
+  facts: {
+    way: Way
+    maxWay: Way
+    allowSystemInput: boolean
+    allowClipboard: boolean
+    allowActivation?: boolean
+    allowWindowRestore?: boolean
+    allowUnhide?: boolean
+    allowReopen?: boolean
+    existingWindowOnly?: boolean
+  },
 ) {
   const system = 'useSystemInput' in op.params && op.params.useSystemInput === true
+  if (op.method === 'activate' && (facts.way !== 'focus' || facts.allowActivation !== true)) return false
+  if (op.method === 'restoreWindow' || op.method === 'show') {
+    if ((facts.way !== 'restore' && facts.way !== 'focus') || facts.allowWindowRestore !== true) return false
+    if (
+      op.method === 'show' &&
+      (facts.allowUnhide !== true ||
+        (!('windowId' in op.params) && facts.existingWindowOnly !== true && facts.allowReopen !== true))
+    )
+      return false
+  }
   return (
     impact[facts.way] <= impact[facts.maxWay] &&
     system === (facts.way === 'system_input') &&

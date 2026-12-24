@@ -62,6 +62,32 @@ final class CapabilityTests: XCTestCase {
     }
   }
 
+  func testReopenRequiresAnExplicitSignedAppShow() throws {
+    let key = SymmetricKey(size: .bits256)
+    func call(_ allowed: Any?, signed: Bool, window: Bool = false, method: String = "show") throws -> MethodCall {
+      let operation = ref()
+      var params = ["appHandle": "app"]
+      if window { params["windowId"] = "window" }
+      let request = try JSONSerialization.data(withJSONObject: ["method": method, "params": params] as Object)
+      var fields = ["agh-method-v2", "client", "conn", "lease", operation, "show", "1", "0", sha(request)]
+      if signed { fields += ["allowReopen", "true"] }
+      let proof = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+      var payload: Object = [
+        "request": String(decoding: request, as: UTF8.self), "grantRevision": 1, "cancelEpoch": 0,
+        "operationId": operation, "toolUseId": "show", "permit": Data(proof).base64EncodedString(),
+      ]
+      payload["allowReopen"] = allowed
+      return try MethodCall(payload, connection: "conn", lease: "lease", key: key)
+    }
+    XCTAssertFalse(try call(nil, signed: false).allowReopen)
+    XCTAssertTrue(try call(true, signed: true).allowReopen)
+    XCTAssertThrowsError(try call(1, signed: true))
+    XCTAssertThrowsError(try call(true, signed: false))
+    XCTAssertThrowsError(try call(nil, signed: true))
+    XCTAssertThrowsError(try call(true, signed: true, window: true))
+    XCTAssertThrowsError(try call(true, signed: true, method: "activate"))
+  }
+
   func testPageBudgetIsSignedAndScopedToClientStateReads() throws {
     let key = SymmetricKey(size: .bits256)
     func read(_ amount: Any, signed: Int, method: String = "getState", sample: Bool = false) throws -> MethodCall {

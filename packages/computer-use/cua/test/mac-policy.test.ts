@@ -72,3 +72,53 @@ it('requires an independent clipboard or system-input decision and never escalat
     ),
   ).toBe(false)
 })
+
+it.each([
+  ['activate', { appHandle: 'app' }, 'focus', 'allowActivation'],
+  ['restoreWindow', window, 'focus', 'allowWindowRestore'],
+  ['show', window, 'restore', 'allowWindowRestore'],
+  ['show', window, 'restore', 'allowUnhide'],
+  ['show', { appHandle: 'app' }, 'restore', 'allowReopen'],
+] as const)('checks %s against %s and its own scope (%s, %s)', (method, params, way, permission) => {
+  const op = validateOperation({ method, params })
+  const facts = {
+    ...syntheticDesktop().state.facts,
+    way,
+    allowActivation: true,
+    allowWindowRestore: true,
+    allowUnhide: true,
+    allowReopen: true,
+  }
+  expect(permitsInteraction(op, facts)).toBe(true)
+  for (const value of [false, undefined, 'false', 1])
+    expect(permitsInteraction(op, { ...facts, [permission]: value })).toBe(false)
+  expect(permitsInteraction(op, { ...facts, way: 'background' })).toBe(false)
+})
+
+it.each([
+  ['pressKey', { ...window, key: 'w', modifiers: ['command'] }],
+  ['invoke', { ...window, snapshotId: 'obs', elementId: 'close' }],
+  ['click', { ...window, x: 2, y: 3, relative: true }],
+  ['performAction', { ...window, snapshotId: 'obs', elementId: 'close', action: 'AXPress' }],
+] as const)('enforces denied effects and rechecks the grant for %s', async (method, params) => {
+  const owner = { ...call, permissionMode: 'app' as const }
+  const { ports, helper, state } = syntheticDesktop(owner)
+  const runtime = createRuntime(ports, helper)
+  const deniedEffects: string[] = ['closeWindow']
+  Object.assign(state.facts, { way: 'focus', deniedEffects })
+  state.subject.effects = ['closeWindow']
+  try {
+    const input = { method, params }
+    expect(await runtime.prepare(owner, input, signal)).toMatchObject({ kind: 'deny' })
+    deniedEffects.length = 0
+    const ready = await runtime.prepare(owner, input, signal)
+    expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+    if (ready.kind !== 'write') throw Error('missing approval')
+    deniedEffects.push('closeWindow')
+    await expect(runtime.recheck(owner, ready.reviewId, signal)).rejects.toThrow()
+    expect(state.operations).toEqual([])
+  } finally {
+    await runtime.close()
+    expect(state.stopped).toBe(true)
+  }
+})

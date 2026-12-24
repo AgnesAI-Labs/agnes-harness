@@ -83,6 +83,12 @@ export type TargetFacts = Readonly<{
   maxWay: Way
   allowClipboard: boolean
   allowSystemInput: boolean
+  allowActivation?: boolean
+  allowWindowRestore?: boolean
+  allowUnhide?: boolean
+  allowReopen?: boolean
+  existingWindowOnly?: boolean
+  deniedEffects?: readonly string[]
   /** Independently accepted system mechanisms for this platform and build. */
   c10?: readonly SystemInputMethod[]
   validUntilTick?: number
@@ -200,6 +206,7 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
   check(Array.isArray(subject.effects) && subject.effects.length > 0, 'UNVERIFIED')
   const effects = new Set([op.method, ...subject.effects])
   for (const effect of effects) {
+    check(!facts.deniedEffects?.includes(effect), 'BLOCKED')
     if (effect === 'outward') {
       check(subject.risk === 'outward', 'UNVERIFIED')
       continue
@@ -213,7 +220,8 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
     )
     if (['moveWindow', 'resizeWindow', 'minimizeWindow', 'restoreWindow', 'closeWindow'].includes(effect))
       check(facts.way === 'restore' || facts.way === 'focus', 'BLOCKED')
-    if (effect === 'activate') check(facts.way === 'focus', 'BLOCKED')
+    if (effect === 'activate') check(facts.way === 'focus' && facts.allowActivation === true, 'BLOCKED')
+    if (effect === 'restoreWindow') check(facts.allowWindowRestore === true, 'BLOCKED')
     if (effect === op.method) continue
     if (effect === 'paste') check(facts.allowClipboard === true, 'BLOCKED')
     if (effect === 'setValue' && op.method === 'performAction') {
@@ -224,7 +232,12 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
       check(subject.localPreview === true, 'UNVERIFIED')
   }
   if (subject.localPreview) check(subject.risk === 'critical', 'BLOCKED')
-  if (effects.has('closeWindow') || effects.has('paste') || subject.localPreview) {
+  if (
+    effects.has('closeWindow') ||
+    effects.has('paste') ||
+    subject.localPreview ||
+    (op.method === 'show' && !('windowId' in op.params) && facts.allowReopen === true)
+  ) {
     check(subject.risk !== 'outward', 'BLOCKED')
     return 'human_once'
   }

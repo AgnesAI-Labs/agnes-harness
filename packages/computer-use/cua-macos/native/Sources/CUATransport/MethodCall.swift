@@ -11,10 +11,11 @@ package struct MethodCall {
   package let grant, epoch: Int
   package let history, sample: Bool
   package let stateBytes: Int?
+  package let allowReopen: Bool
 
   package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
     try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
-      ["destination", "stateBytes"])
+      ["destination", "stateBytes", "allowReopen"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
     history = destination == "history"
     sample = destination == "sample"
@@ -37,6 +38,13 @@ package struct MethodCall {
       fields += ["stateBytes", String(limit)]
       stateBytes = limit
     } else { stateBytes = nil }
+    allowReopen = payload["allowReopen"] != nil
+    if allowReopen {
+      guard destination == "client", let value = payload["allowReopen"] as? NSNumber,
+        CFGetTypeID(value) == CFBooleanGetTypeID(), value.boolValue
+      else { throw Refusal.forbidden }
+      fields += ["allowReopen", "true"]
+    }
     try demand(
       HMAC<SHA256>.isValidAuthenticationCode(
         permit,
@@ -48,6 +56,7 @@ package struct MethodCall {
     guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(params), kind.validCombination(params) else { throw Refusal.forbidden }
     try demand(!history || kind == .screenshot)
     try demand(stateBytes == nil || kind == .getState)
+    try demand(!allowReopen || (kind == .show && params["windowId"] == nil))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     self.kind = kind
   }

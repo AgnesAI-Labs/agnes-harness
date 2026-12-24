@@ -194,6 +194,14 @@ export async function dispatch(
         permit: commit.permit,
         ...(destination ? { destination } : {}),
         ...(stateBytes === undefined ? {} : { stateBytes }),
+        ...(op.method === 'show' &&
+        !('windowId' in op.params) &&
+        p.facts.allowReopen === true &&
+        p.facts.existingWindowOnly === false &&
+        p.ready.kind === 'write' &&
+        p.ready.approval === 'human_once'
+          ? { allowReopen: true as const }
+          : {}),
       },
       signal,
       'options' in p.device && p.device.options.platform !== 'linux'

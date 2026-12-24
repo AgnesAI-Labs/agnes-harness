@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { digest, type RuntimePorts, type SendEvidence } from '@agnes/cua'
+import { digest, interactionLimits, type RuntimePorts, type SendEvidence } from '@agnes/cua'
 import {
   actionDescription,
   actionSchema,
@@ -124,6 +124,7 @@ export function methodReview(
         const reviewedId = { ...id }
         const seq = source.seq
         const instruction = source.text
+        const limits = interactionLimits(instruction)
         const submission =
           submissionRequest(source) &&
           !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
@@ -166,7 +167,9 @@ export function methodReview(
           device,
           sample,
           seq,
+          limits,
           scope: digest({
+            limits,
             id,
             request,
             revision,

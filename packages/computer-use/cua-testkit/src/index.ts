@@ -95,6 +95,9 @@ export function syntheticDesktop(
       targetDigest: 'target',
       way: 'background' as const,
       maxWay: 'focus' as const,
+      allowActivation: true,
+      allowWindowRestore: true,
+      allowUnhide: true,
       allowClipboard: false,
       allowSystemInput: false,
       c10: systemMethods,
@@ -108,7 +111,10 @@ export function syntheticDesktop(
     result: undefined as unknown,
   }
   const ports = {
-    async resolveTarget() {
+    async resolveTarget(_call: unknown, op: { method: string }) {
+      if (op.method === 'show' || op.method === 'restoreWindow')
+        return { ...state.facts, way: 'restore' as const, existingWindowOnly: true }
+      if (op.method === 'activate') return { ...state.facts, way: 'focus' as const }
       return state.facts
     },
     async readGrant() {

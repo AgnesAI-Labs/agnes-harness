@@ -80,7 +80,17 @@ describe('native IPC v2', () => {
       stateBytes: 4096,
     }
     assertWireFrame({ ...request, payload: page }, 'operate')
+    const reopen = {
+      ...request.payload,
+      request: JSON.stringify({ method: 'show', params: { appHandle: 'app' } }),
+      allowReopen: true,
+    }
+    assertWireFrame({ ...request, payload: reopen }, 'operate')
     for (const payload of [
+      { ...reopen, allowReopen: false },
+      { ...reopen, destination: 'sample' },
+      { ...reopen, request: JSON.stringify({ method: 'show', params: { appHandle: 'app', windowId: 'w' } }) },
+      { ...page, allowReopen: true },
       { ...request.payload, stateBytes: 4096 },
       ...[true, 0, 1.5, 1048577].map((stateBytes) => ({ ...page, stateBytes })),
       ...['sample', 'history'].map((destination) => ({ ...page, destination })),
