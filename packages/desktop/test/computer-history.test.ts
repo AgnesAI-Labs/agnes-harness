@@ -2,11 +2,18 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { computerAccess } from '../../../desktop/src/computer-access.mjs'
-import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
-import { epochFor, home as historyHome, png } from './fixtures/mac-history.js'
+import {
+  macHistoryPorts,
+  openMacHistory,
+} from '../../computer-use/computer-use/src/runtime/mac-history.js'
+import {
+  epochFor,
+  home as historyHome,
+  png,
+} from '../../computer-use/computer-use/test/fixtures/mac-history.js'
+import { syntheticCall } from '../../computer-use/cua-testkit/src/index.js'
+import { computerAccess } from '../src/computer-access.mjs'
 
 // Protocol 4 grants no longer issue history receipts. Seed an old receipt on
 // disk to exercise the same offline reader and Desktop revocation boundary.
