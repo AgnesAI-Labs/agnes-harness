@@ -1,6 +1,11 @@
-import type { SessionWorkspaceChange, SessionWorkspaceListResult } from '@agnes/protocol'
+import type {
+  SessionWorkspaceChange,
+  SessionWorkspaceEntry,
+  SessionWorkspaceListResult,
+} from '@agnes/protocol'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { Button, Icon, IconButton } from '@agnes/web-ui'
+import { memo } from 'react'
 import { fileType } from './file-types.js'
 
 export type SessionChange = Pick<SessionWorkspaceChange, 'kind' | 'added' | 'removed'>
@@ -21,11 +26,85 @@ export function ChangeBadge({ change, t }: { change: SessionChange; t: UiExtensi
   )
 }
 
+const FileRow = memo(function FileRow({
+  path,
+  name,
+  kind,
+  git,
+  open,
+  selected,
+  changeKind,
+  t,
+  activate,
+  mentionFolder,
+}: {
+  path: string
+  name: string
+  kind: SessionWorkspaceEntry['kind']
+  git: SessionWorkspaceEntry['git']
+  open: boolean
+  selected: boolean
+  changeKind: SessionChange['kind'] | undefined
+  t: UiExtensionContext['t']
+  activate(path: string): void
+  mentionFolder: ((path: string) => void) | undefined
+}) {
+  const directory = kind === 'directory'
+  const type = directory ? undefined : fileType(name)
+  return (
+    <>
+      <Button
+        type="text"
+        size="small"
+        disabled={kind === 'other'}
+        className="workbench-file-entry"
+        data-testid="workspace-file"
+        data-path={path}
+        aria-expanded={directory ? open : undefined}
+        aria-pressed={directory ? undefined : selected}
+        onClick={() => activate(path)}
+      >
+        <span className="workbench-file-chevron" data-open={open || undefined} aria-hidden="true">
+          {directory && <Icon name="chevron-right" />}
+        </span>
+        {type ? (
+          <span className="workbench-file-type" data-tone={type.tone} aria-hidden="true">
+            {type.label}
+          </span>
+        ) : (
+          <Icon
+            name={directory ? (open ? 'folder-open' : 'folder') : 'file'}
+            className="workbench-file-icon"
+          />
+        )}
+        <span className="workbench-file-name" translate="no">
+          {name}
+        </span>
+        {changeKind && <ChangeBadge change={{ kind: changeKind }} t={t} />}
+        {git && (
+          <span className="workbench-git-mark" data-git={git} title={t(`workbench.git.${git}`)}>
+            <span className="agh-visually-hidden">{t(`workbench.git.${git}`)}</span>
+          </span>
+        )}
+      </Button>
+      {directory && mentionFolder ? (
+        <IconButton
+          name="at-sign"
+          className="workbench-folder-mention"
+          data-testid="workspace-folder-mention"
+          label={t('workbench.files.mentionFolder', { name })}
+          onClick={() => mentionFolder(path)}
+        />
+      ) : null}
+    </>
+  )
+})
+
 /**
  * Only what is already loaded is filtered: a name matches, or a directory holds a loaded match. A
  * directory that matches keeps all of its loaded children, so its contents stay browsable.
  */
-export function FileTree({
+export const FileTree = memo(function FileTree({
   directories,
   expanded,
   selected,
@@ -48,6 +127,7 @@ export function FileTree({
   mentionFolder?(path: string): void
 }) {
   const needle = query.trim().toLowerCase()
+  const openPaths = new Set(expanded)
   const matches = (path: string, name: string, kind: string): boolean =>
     name.toLowerCase().includes(needle) ||
     (kind === 'directory' &&
@@ -58,58 +138,21 @@ export function FileTree({
         const child = path ? `${path}/${entry.name}` : entry.name
         if (needle && !all && !matches(child, entry.name, entry.kind)) return null
         const directory = entry.kind === 'directory'
-        const open = expanded.includes(child)
-        const type = directory ? undefined : fileType(entry.name)
-        const change = directory ? undefined : changes.get(child)
+        const open = openPaths.has(child)
         return (
           <li key={child}>
-            <Button
-              type="text"
-              size="small"
-              disabled={entry.kind === 'other'}
-              className="workbench-file-entry"
-              data-testid="workspace-file"
-              data-path={child}
-              aria-expanded={directory ? open : undefined}
-              aria-pressed={directory ? undefined : selected === child}
-              onClick={() => (directory ? toggle(child) : select(child))}
-            >
-              <span className="workbench-file-chevron" data-open={open || undefined} aria-hidden="true">
-                {directory && <Icon name="chevron-right" />}
-              </span>
-              {type ? (
-                <span className="workbench-file-type" data-tone={type.tone} aria-hidden="true">
-                  {type.label}
-                </span>
-              ) : (
-                <Icon
-                  name={directory ? (open ? 'folder-open' : 'folder') : 'file'}
-                  className="workbench-file-icon"
-                />
-              )}
-              <span className="workbench-file-name" translate="no">
-                {entry.name}
-              </span>
-              {change && <ChangeBadge change={change} t={t} />}
-              {entry.git && (
-                <span
-                  className="workbench-git-mark"
-                  data-git={entry.git}
-                  title={t(`workbench.git.${entry.git}`)}
-                >
-                  <span className="agh-visually-hidden">{t(`workbench.git.${entry.git}`)}</span>
-                </span>
-              )}
-            </Button>
-            {directory && mentionFolder ? (
-              <IconButton
-                name="at-sign"
-                className="workbench-folder-mention"
-                data-testid="workspace-folder-mention"
-                label={t('workbench.files.mentionFolder', { name: entry.name })}
-                onClick={() => mentionFolder(child)}
-              />
-            ) : null}
+            <FileRow
+              path={child}
+              name={entry.name}
+              kind={entry.kind}
+              git={entry.git}
+              open={open}
+              selected={!directory && selected === child}
+              changeKind={directory ? undefined : changes.get(child)?.kind}
+              t={t}
+              activate={directory ? toggle : select}
+              mentionFolder={directory ? mentionFolder : undefined}
+            />
             {directory && open && tree(child, all || (!!needle && entry.name.toLowerCase().includes(needle)))}
           </li>
         )
@@ -117,7 +160,7 @@ export function FileTree({
     </ul>
   )
   return tree('', false)
-}
+})
 
 /** Count of loaded rows a filter keeps, for the footer and the no-match state. */
 export function countVisible(
@@ -126,11 +169,12 @@ export function countVisible(
   query: string,
 ): number {
   const needle = query.trim().toLowerCase()
+  const openPaths = new Set(expanded)
   const count = (path: string, all: boolean): number =>
     (directories[path]?.entries ?? []).reduce((total, entry) => {
       const child = path ? `${path}/${entry.name}` : entry.name
       const hit = entry.name.toLowerCase().includes(needle)
-      const inner = entry.kind === 'directory' && expanded.includes(child) ? count(child, all || hit) : 0
+      const inner = entry.kind === 'directory' && openPaths.has(child) ? count(child, all || hit) : 0
       return total + (!needle || all || hit || inner > 0 ? 1 + inner : 0)
     }, 0)
   return count('', false)

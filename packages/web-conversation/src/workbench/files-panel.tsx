@@ -53,6 +53,7 @@ type FileRecord = { authority: PreviewAuthority; scope: symbol | undefined } & (
 )
 const noSubscription = () => () => {}
 const noSnapshot = () => undefined
+const emptyChanges: ReadonlyMap<string, SessionChange> = new Map()
 
 function completeRevision(path: string, file: SessionWorkspaceReadResult): string | undefined {
   if (
@@ -258,6 +259,23 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     if (!session || restoredFor !== session.id) return
     storeTabs(session.id, { tabs, active, modes })
   }, [session, restoredFor, tabs, active, modes])
+  const openPath = useCallback(
+    (path: string) => {
+      if (!path) return
+      if (tabs.includes(path)) {
+        setActive(path)
+        return
+      }
+      if (tabs.length >= MAX_FILE_TABS) {
+        setLimit(true)
+        return
+      }
+      setLimit(false)
+      setTabs([...tabs, path])
+      setActive(path)
+    },
+    [tabs],
+  )
   // A file chip asks for a path: open its folders and show the file tab, or open the folder itself.
   const requested = context.selection as { path?: unknown; directory?: unknown } | undefined
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new request opens its folders and tab once.
@@ -303,8 +321,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     [session, scopeSource],
   )
   const scope = useSyncExternalStore(subscribeScope, scopeSource.snapshot, noSnapshot)
-  const changes =
-    marks?.position === filePosition && marks.scope === scope ? marks.files : new Map<string, SessionChange>()
+  const changes = marks?.position === filePosition && marks.scope === scope ? marks.files : emptyChanges
   // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh requests current marks.
   useLayoutEffect(() => {
     if (!readsVisible || !session || session.closed || scope === null) return
@@ -469,21 +486,18 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     element?.querySelector<HTMLElement>('[data-testid="file-tab-select"]')?.focus()
     // No dependency list: a queued focus request is applied once the DOM of the commit above exists.
   })
+  const mentionFolder = useCallback((path: string) => mention(path, true), [mention])
+  const toggleFolder = useCallback(
+    (path: string) =>
+      setExpanded((paths) =>
+        paths.includes(path)
+          ? paths.filter((value) => value !== path && !value.startsWith(`${path}/`))
+          : [...paths, path],
+      ),
+    [setExpanded],
+  )
+  const visible = useMemo(() => countVisible(directories, expanded, query), [directories, expanded, query])
   if (!session) return <SettingsState tone="empty">{t('workbench.session')}</SettingsState>
-  const openPath = (path: string) => {
-    if (!path) return
-    if (tabs.includes(path)) {
-      setActive(path)
-      return
-    }
-    if (tabs.length >= MAX_FILE_TABS) {
-      setLimit(true)
-      return
-    }
-    setLimit(false)
-    setTabs([...tabs, path])
-    setActive(path)
-  }
   const activatePath = (path: string) => {
     if (tabs.includes(path)) setActive(path)
   }
@@ -527,7 +541,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
       return !value
     })
   const root = directories['']
-  const visible = countVisible(directories, expanded, query)
   const names = tabNames(tabs)
   return (
     <section
@@ -600,14 +613,8 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
               changes={changes}
               t={t}
               select={openPath}
-              mentionFolder={(path) => mention(path, true)}
-              toggle={(path) =>
-                setExpanded((paths) =>
-                  paths.includes(path)
-                    ? paths.filter((value) => value !== path && !value.startsWith(`${path}/`))
-                    : [...paths, path],
-                )
-              }
+              mentionFolder={mentionFolder}
+              toggle={toggleFolder}
             />
             {query.trim() && root && visible === 0 && (
               <p className="workbench-files-note" role="status">

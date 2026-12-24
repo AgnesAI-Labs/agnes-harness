@@ -608,17 +608,28 @@ describe('opening a file chip and naming a folder', () => {
     expect(q('.workbench-files-body')?.children).toHaveLength(1)
   })
 
-  it('names a folder in the prompt from its row', async () => {
+  it('names a folder from its row using the current mention callback', async () => {
     const context = mount(fakeSession())
-    const button = await vi.waitFor(() => {
-      const found = q('[data-path="src"]')
+    const { mention } = context.data
+    const folderMention = () =>
+      q('[data-path="src"]')
         ?.closest('li')
         ?.querySelector<HTMLElement>('[data-testid="workspace-folder-mention"]')
-      expect(found?.getAttribute('aria-label')).toBe('Mention folder src in prompt')
-      return found as HTMLElement
-    })
-    flushSync(() => button.click())
-    expect((context.data as { mention: ReturnType<typeof vi.fn> }).mention).toHaveBeenCalledWith('src', true)
+    await vi.waitFor(() =>
+      expect(folderMention()?.getAttribute('aria-label')).toBe('Mention folder src in prompt'),
+    )
+    flushSync(() => folderMention()?.click())
+    expect(mention).toHaveBeenCalledWith('src', true)
+    mention.mockClear()
+
+    const updatedMention = vi.fn()
+    renderRegion(
+      host,
+      <FilesPanel context={{ ...context, data: { ...context.data, mention: updatedMention } }} />,
+    )
+    flushSync(() => folderMention()?.click())
+    expect(updatedMention).toHaveBeenCalledWith('src', true)
+    expect(mention).not.toHaveBeenCalled()
   })
 })
 
