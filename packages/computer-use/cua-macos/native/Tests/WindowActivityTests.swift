@@ -23,6 +23,188 @@ final class WindowActivityTests: XCTestCase {
     assertStale(try events.select("w"))
   }
 
+  // Integer AX objects only. No process discovery, security framework,
+  // private symbol lookup or real input goes through this fixture.
+  private func panelSource() -> PanelReceiver<Int> {
+    PanelReceiver(
+      pid: { $0 >= 50 ? 72 : 71 },
+      role: { node in
+        switch node {
+        case 1, 50: return kAXWindowRole
+        case 2: return kAXSheetRole
+        default: return kAXGroupRole
+        }
+      },
+      parent: { [2: 1, 3: 2, 4: 1, 51: 50][$0] },
+      identifier: { $0 == 2 ? "open-panel" : nil },
+      number: { [1: 11, 2: 12, 50: 21, 52: 22][$0] },
+      children: { _ in [3, 50] },
+      serverOwner: { $0 < 20 ? 71 : 72 },
+      started: { $0 == 71 ? 101 : 102 },
+      requireSystemService: { pid in guard pid == 72 else { throw Refusal.stale } },
+      serviceFocus: { _ in (50, 51) })
+  }
+
+  func testPanelCannotInheritHostApprovalAtTheDispatchFence() throws {
+    let host = AXWindowBinding(pid: 71, launched: 101, element: 1, number: 11)
+    let events = WindowActivity()
+    let fence = SessionFence(windowActivity: events)
+    try fence.open("lease", 1)
+    events.publish(["host": .init(pid: 71, id: 11)])
+    try events.select("host")
+    var source = panelSource()
+    var writes = 0
+    func dispatch(_ id: String, window: Int, target: Int) throws {
+      try fence.guarding(activity: events.count, {
+        try source.requireHost(host, focusedWindow: window, target: target)
+      }) {
+        try fence.dispatch("lease", epoch: 1, action: id, activity: events.count) { writes += 1 }
+      }
+    }
+    try dispatch("local", window: 1, target: 4)
+    for kind in ["open-panel", "save-panel"] {
+      source.identifier = { $0 == 2 ? kind : nil }
+      for (window, target) in [(2, 4), (1, 3), (2, 3)] {
+        XCTAssertThrowsError(try dispatch("\(kind)-\(window)-\(target)", window: window, target: target)) {
+          XCTAssertEqual($0 as? Refusal, .forbidden)
+        }
+      }
+    }
+    XCTAssertEqual(writes, 1)
+  }
+
+  func testPanelRequiresUniqueCompleteCurrentSystemReceiver() throws {
+    let host = AXWindowBinding(pid: 71, launched: 101, element: 1, number: 11)
+    func reject(_ reason: Refusal, file: StaticString = #filePath, line: UInt = #line,
+      _ change: (inout PanelReceiver<Int>) -> Void) {
+      var source = panelSource()
+      change(&source)
+      XCTAssertThrowsError(try source.requireHost(host, focusedWindow: 2, target: 3), file: file, line: line) {
+        XCTAssertEqual($0 as? Refusal, reason, file: file, line: line)
+      }
+    }
+    reject(.unavailable) { $0.children = { _ in throw Refusal.unavailable } }
+    reject(.unavailable) { $0.children = { _ in [3] } }
+    reject(.unavailable) { $0.number = { _ in nil } }
+    reject(.unavailable) { $0.children = { _ in [3, 53] } }
+    reject(.ambiguous) { $0.children = { _ in [50, 52] } }
+    reject(.stale) { $0.serverOwner = { _ in 73 } }
+    reject(.stale) { $0.serverOwner = { $0 < 20 ? 71 : 73 } }
+    reject(.stale) { $0.requireSystemService = { _ in throw Refusal.stale } }
+    reject(.stale) { $0.serviceFocus = { _ in (52, 51) } }
+    reject(.stale) { $0.serviceFocus = { _ in (50, 52) } }
+    reject(.stale) { $0.parent = { [2: 1, 3: 2, 51: 51][$0] } }
+    reject(.stale) { $0.parent = { [2: 2, 3: 2, 51: 50][$0] } }
+    reject(.stale) { $0.started = { _ in 102 } }
+    reject(.stale) { source in
+      var changed = false
+      source.serviceFocus = { _ in
+        defer { changed = true }
+        return (50, changed ? 52 : 51)
+      }
+    }
+    // The AX handle list may remain unchanged while the host number is
+    // recycled or a local proxy starts pointing at another service window.
+    for moved in [1, 7] {
+      reject(.stale) { source in
+        var changed = false
+        source.children = { _ in [3, 7] }
+        source.number = { node in
+          if changed && node == moved { return moved == 1 ? 13 : 22 }
+          return [1: 11, 2: 12, 7: 21, 50: 21][node]
+        }
+        source.serviceFocus = { _ in changed = true; return (50, 51) }
+      }
+    }
+    reject(.stale) { source in
+      var changed = false
+      source.serverOwner = { $0 == 11 && changed ? 73 : ($0 < 20 ? 71 : 72) }
+      source.serviceFocus = { _ in changed = true; return (50, 51) }
+    }
+    var restarted = false
+    reject(.stale) { source in
+      source.started = { $0 == 71 ? 101 : (restarted ? 103 : 102) }
+      source.serviceFocus = { _ in restarted = true; return (50, 51) }
+    }
+    var revoked = panelSource()
+    revoked.children = { _ in throw AXPermissionDenied() }
+    XCTAssertThrowsError(try revoked.requireHost(host, focusedWindow: 2, target: 3)) {
+      XCTAssertTrue($0 is AXPermissionDenied)
+    }
+  }
+
+  func testOrdinaryHostAcceptsDeepReceiversOnlyOnTheOriginalChain() throws {
+    let host = AXWindowBinding(pid: 71, launched: 101, element: 1, number: 11)
+    var source = panelSource()
+    // Node 100 is at depth one. The root at depth zero is also visited.
+    source.pid = { _ in 71 }
+    source.parent = { $0 == 100 ? 1 : $0 - 1 }
+    source.children = { _ in XCTFail("Ordinary AX target queried a panel"); return [] }
+    for depth in [101, 512] {
+      let leaf = 99 + depth
+      XCTAssertNoThrow(try source.requireHost(host, focusedWindow: 1, target: leaf))
+      XCTAssertNoThrow(try source.requireHost(host, focusedWindow: 1, target: 1, focus: leaf))
+      XCTAssertNoThrow(try source.requireHost(host, focusedWindow: 1, target: leaf, focus: leaf - 1))
+      XCTAssertNoThrow(try source.requireHost(host, focusedWindow: 1, target: leaf, focus: leaf))
+    }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 612))
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 1, focus: 612))
+    source.parent = { $0 == 101 ? 200 : $0 - 1 }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 611))
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 1, focus: 611))
+    source.pid = { $0 == 101 ? 72 : 71 }
+    source.parent = { $0 == 100 ? 1 : $0 - 1 }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 611))
+
+    // A second window in the same process cannot stand in for the target.
+    source.pid = { _ in 71 }
+    source.role = { $0 == 1 || $0 == 100 ? kAXWindowRole : ($0 == 9 ? kAXApplicationRole : kAXGroupRole) }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 101))
+    source.parent = { $0 == 100 ? 9 : ($0 == 4 ? 1 : $0 - 1) }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 101))
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 611))
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 4, focus: 611))
+    assertStale(try source.requireHost(host, focusedWindow: 100, target: 611, focus: 101))
+    assertStale(try source.requireHost(host, focusedWindow: 100, target: 611, focus: 611))
+    assertStale(try source.requireHost(host, focusedWindow: 100, target: 4, focus: 4))
+    try source.requireHost(host, focusedWindow: 100, target: 4, focus: 611)
+  }
+
+  func testPanelAncestryHasItsOwnHundredNodeLimit() throws {
+    let host = AXWindowBinding(pid: 71, launched: 101, element: 1, number: 11)
+    var source = panelSource()
+    source.pid = { $0 == 50 || $0 == 51 ? 72 : 71 }
+    let parent = source.parent
+    source.parent = { $0 == 101 ? 2 : ($0 > 101 ? $0 - 1 : try parent($0)) }
+    // 98 ordinary nodes plus the panel and the original window. Finding
+    // the panel late cannot start a fresh allowance of 100 nodes.
+    XCTAssertThrowsError(try source.requireHost(host, focusedWindow: 1, target: 198)) {
+      XCTAssertEqual($0 as? Refusal, .forbidden)
+    }
+    for leaf in [199, 200, 611] {
+      assertStale(try source.requireHost(host, focusedWindow: 1, target: leaf))
+      assertStale(try source.requireHost(host, focusedWindow: 2, target: leaf))
+      assertStale(try source.requireHost(host, focusedWindow: 1, target: 1, focus: leaf))
+    }
+    // A short target path can reveal a panel after a long focus chain.
+    source.parent = { $0 == 100 ? 1 : ($0 > 100 ? $0 - 1 : try parent($0)) }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 3, focus: 199))
+    source.identifier = { $0 == 1 ? "save-panel" : nil }
+    XCTAssertThrowsError(try source.requireHost(host, focusedWindow: 1, target: 198)) {
+      XCTAssertEqual($0 as? Refusal, .forbidden)
+    }
+    assertStale(try source.requireHost(host, focusedWindow: 1, target: 199))
+    source = panelSource()
+    source.parent = { $0 >= 51 ? $0 - 1 : [2: 1, 3: 2][$0] }
+    source.serviceFocus = { _ in (50, 149) }
+    XCTAssertThrowsError(try source.requireHost(host, focusedWindow: 2, target: 3)) {
+      XCTAssertEqual($0 as? Refusal, .forbidden)
+    }
+    source.serviceFocus = { _ in (50, 150) }
+    assertStale(try source.requireHost(host, focusedWindow: 2, target: 3))
+    XCTAssertNoThrow(try AXTraversal.validate(depth: 512, limit: 100_000))
+  }
+
   func testUnknownRecipientRetiresOnlyPossibleWindows() throws {
     let events = WindowActivity()
     events.publish([

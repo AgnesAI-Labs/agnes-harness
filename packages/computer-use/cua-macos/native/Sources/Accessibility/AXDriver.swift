@@ -213,6 +213,10 @@ struct WindowRef {
     binding.number == accepted.flatMap { Self.server.windowID(ax, accepted: $0) }
   }
 
+  func receiverNumber(_ node: AXUIElement) -> CGWindowID? {
+    accepted.flatMap { Self.server.windowID(node, accepted: $0) }
+  }
+
   var routesTrackingByWindow: Bool {
     accepted?.mechanisms.contains(.windowPointer) == true
   }
@@ -331,6 +335,7 @@ struct Control {
       node.enabled(for: role),
       try node.subrole() != kAXSecureTextFieldSubrole
     else { throw Refusal.stale }
+    try AXContext(window).check(window, receiver: node)
   }
 
   func invoke(beforeSend: () throws -> Void) throws {

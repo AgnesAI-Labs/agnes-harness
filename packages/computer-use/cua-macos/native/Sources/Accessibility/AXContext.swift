@@ -47,11 +47,22 @@ struct AXContext {
     focus = app.element(kAXFocusedUIElementAttribute)
   }
 
-  func check(_ target: WindowRef) throws {
-    let current = AXContext(target)
-    guard let window, let focus, current.window == window, current.focus == focus,
+  func check(_ target: WindowRef, receiver: AXUIElement? = nil) throws {
+    guard let window, let focus,
       window.belongs(to: target.owner.pid), focus.belongs(to: target.owner.pid)
     else { throw Refusal.stale }
+    let budget = AXReadBudget()
+    let app = AXUIElementCreateApplication(target.owner.pid)
+    func checkFocus() throws {
+      guard target.owner.isCurrent,
+        try app.linkedElement(kAXFocusedWindowAttribute, budget: budget) == window,
+        try app.linkedElement(kAXFocusedUIElementAttribute, budget: budget) == focus
+      else { throw Refusal.stale }
+    }
+    try checkFocus()
+    try target.panelReceiver(budget).requireHost(
+      target.binding, focusedWindow: window, target: receiver ?? target.ax, focus: focus)
+    try checkFocus()
   }
 
   func menu(_ target: WindowRef, room: Int, check: () throws -> Void) throws -> Object {
