@@ -21,6 +21,10 @@ import { Ajv } from 'ajv/dist/ajv.js'
 import { build } from 'esbuild'
 import { afterEach, expect, it, vi } from 'vitest'
 import { verifyPresentation } from '../../../tools/presentation-build.mjs'
+import {
+  buildComputerUseBackend,
+  checkComputerUseGraph,
+} from '../../package-manager/tools/build-computer-use-payload.mjs'
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { copyExamplePayload } from '../tools/example-payload.js'
 import { compileMacChat } from './fixtures/mac-chat-schema.js'
@@ -175,6 +179,82 @@ function checkMacSchemas(tool: ToolDef, legacy: ToolDef, pixels: boolean) {
     replay: 'never',
   })
 }
+
+it.each(['darwin', 'win32'] as const)(
+  'checks the computer backend graph for %s without launching a helper',
+  async (platform) => {
+    const { entry, metafile } = await buildComputerUseBackend(platform)
+    expect(entry.text).toContain('The MIT License (MIT)')
+    const out = await mkdtemp(join(tmpdir(), 'agnes-offline-tool-'))
+    roots.push(out)
+    const path = join(out, 'plugin.mjs')
+    await writeFile(path, entry.contents)
+    const { createToolDefinition } = await import(pathToFileURL(path).href)
+    const fingerprints = new Set<string>()
+    for (const view of ['text', 'vision']) {
+      const open =
+        platform === 'darwin'
+          ? { platform, statePages: true, expandedState: true }
+          : { platform, systemInput: ['scroll'] }
+      for (const options of [{ platform }, open]) {
+        const tool = createToolDefinition(view, '2020-12', options)
+        const registry = new ToolRegistry()
+        registry.add(tool, {
+          source: 'test/desktop',
+          packageIdentity: '@agnes/computer-use',
+          packageVersion: '1',
+          trust: 'trusted',
+        })
+        const registered = registry.resolve('computer_use')
+        if (!registered) throw Error('Missing registered tool')
+        fingerprints.add(registered.definitionFingerprint)
+        const op =
+          platform === 'darwin'
+            ? { method: 'getState', params: { appHandle: 'a', cursor: 'p' } }
+            : {
+                method: 'scroll',
+                params: {
+                  appHandle: 'a',
+                  windowId: 'w',
+                  x: 1,
+                  y: 1,
+                  deltaLinesX: 0,
+                  deltaLinesY: 1,
+                  useSystemInput: false,
+                },
+              }
+        if (options === open) {
+          expect(registered.classify?.(op)).toMatchObject({ isReadOnly: platform === 'darwin' })
+        } else expect(() => registered.classify?.(op)).toThrow('INVALID_REQUEST')
+      }
+    }
+    expect(fingerprints.size).toBe(4)
+    const wrong = platform === 'darwin' ? 'cua-windows' : 'cua-macos'
+    for (const bad of [
+      'cua-testkit/src/index.ts',
+      'computer-use/src/diagnostics/sample.ts',
+      'cua/src/fixtures/port.ts',
+      'computer-use/src/worker.exe',
+      `${wrong}/src/index.ts`,
+    ]) {
+      const graph = structuredClone(metafile)
+      graph.inputs[bad] = { bytes: 1, imports: [] }
+      expect(() => checkComputerUseGraph(platform, graph)).toThrow()
+    }
+    const graph = structuredClone(metafile)
+    const runtime = Object.values(graph.outputs).find((row) =>
+      row.entryPoint?.endsWith('/runtime/session.ts'),
+    )
+    if (!runtime) throw Error('Missing runtime graph')
+    delete runtime.inputs['cua/src/dispatch.ts']
+    expect(() => checkComputerUseGraph(platform, graph)).toThrow()
+    const external = structuredClone(metafile)
+    const first = Object.values(external.outputs)[0]
+    if (!first) throw Error('Missing bundle output')
+    first.imports.push({ path: 'node:missing', kind: 'import-statement', external: true })
+    expect(() => checkComputerUseGraph(platform, external)).toThrow('Unbundled Computer Use dependency')
+  },
+)
 
 it('registers one packaged computer tool for text and image models without a paired build flag', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-computer-delivery-'))
