@@ -124,7 +124,13 @@ for (const locale of ['zh-CN', 'en'])
         await expect(page.locator('#new')).toHaveCSS('border-radius', '8px')
         await expect(page.locator('#composer')).toHaveCSS('border-radius', '24px')
         await expect(page.locator('.composer-meta')).toHaveCSS('border-bottom-right-radius', '24px')
-        await expect(page.locator('#send')).toHaveCSS('border-radius', '12px')
+        const checkSendButton = async () => {
+          const send = page.locator('#send')
+          await expect(send).toHaveCSS('width', '40px')
+          await expect(send).toHaveCSS('height', '40px')
+          await expect(send).toHaveCSS('border-radius', '12px')
+        }
+        await checkSendButton()
         if (await page.locator('.backend-session-tabs').isVisible()) {
           await expect(page.locator('.backend-session-tabs .ant-tabs-nav-list')).toHaveCSS(
             'border-radius',
@@ -170,6 +176,7 @@ for (const locale of ['zh-CN', 'en'])
         await expect(welcome.locator('.config-accounts-demo button')).toHaveCSS('border-radius', '12px')
         await expect(welcome.getByTestId('accounts-add-primary')).toHaveCSS('border-radius', '12px')
         await screen('settings-model')
+        await expect(page.locator('#config')).toHaveCSS('width', '700px')
         await expect(page.locator('#config-provider-choices [data-provider]')).toHaveCount(0)
         await welcome.locator('#config-add-account').click()
         const provider = page.locator('#config-provider-choices [data-provider="openai"]')
@@ -295,6 +302,7 @@ for (const locale of ['zh-CN', 'en'])
         await submitTurn('UI quality demo')
         await submitTurn('call ls {"path":"."}')
         await screen('active-session')
+        await checkSendButton()
         const calls = [
           // job_list is a deferred tool: the model describes it before it may call it.
           'call tool_describe {"name":"job_list"}',

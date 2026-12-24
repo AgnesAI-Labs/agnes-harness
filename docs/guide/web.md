@@ -91,7 +91,7 @@ Rows show **Default / Application / Your choice**. **Restore default** removes j
 Unavailable choices remain unresolved and fall back to the application or host. `/?admin` and
 `agh app clear` clear the application and all role choices without changing execution settings.
 
-On desktop, collapsing the sidebar keeps an icon rail for New conversation, Plugins, Agents, Scheduled tasks, MHS, RSI, Search sessions and Settings. The icons keep the same actions, show their labels on hover or keyboard focus, and mark the current page. On narrow screens, closing the sidebar hides the drawer instead.
+On wide screens, collapsing the sidebar hides navigation and gives the workbench the full width. Use the top-left toggle to reopen it. In the macOS app, the toggle sits beside the window controls. At 900px or less, both the browser and desktop app open navigation over the workbench as a drawer. Close it with the close button, the backdrop, or Escape.
 
 The thin ticks along the left edge of the conversation are the prompt navigator: one per prompt you sent, with the one you are reading drawn darker. All ticks stay short until the pointer enters the navigator, then nearby ticks lengthen; hover one to preview that prompt and the start of its answer, and click to jump to it with a brief highlight. Press Option+↑ / Option+↓ (Alt+↑ / Alt+↓ on Windows and Linux) for the previous or next prompt; when the window is narrow or the workbench leaves no room on the left, the ticks hide and the shortcuts still work. The bookmark button on the preview marks a prompt; bookmarks are saved with the session and show as a small dot beside the tick.
 

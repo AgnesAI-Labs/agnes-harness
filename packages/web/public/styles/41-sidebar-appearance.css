@@ -51,12 +51,12 @@
     color: var(--agnes-brand-primary);
   }
 
-  .sidebar-footer > [data-slot="sidebar.footer.action"][data-slot-state="empty"] {
+  .sidebar-footer > [data-slot="sidebar.footer.action"]:is([data-slot-state="empty"], :empty) {
     display: none;
   }
 
-  /* The docked sidebar uses the same appearance across native window widths. */
-  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where([data-sidebar-layout="docked"], html[data-agh-desktop-chrome="mac"] body) {
+  /* Keep the docked appearance during the slide, including the last frame before hiding. */
+  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where(:not([data-sidebar-layout="drawer"])) {
     & .sidebar {
       position: relative;
       --sidebar-row-height: 1.75rem;
@@ -221,6 +221,9 @@
     & .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
       flex: 0 0 auto;
       margin-inline-start: auto;
+    }
+    & .sidebar-footer:not(:has(> [data-slot="sidebar.footer.action"]:not(:empty))) > .agh-tooltip-anchor:has(#settings) {
+      margin-inline-start: var(--s8);
     }
     & .sidebar-footer #settings {
       width: 1.75rem;

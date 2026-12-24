@@ -10,9 +10,6 @@ const getButton = (id: string) => {
 }
 
 export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss(): void; dispose(): void } {
-  // macOS keeps a docked sidebar when the window crosses the browser drawer breakpoint.
-  const isMac = () => document.documentElement.dataset.aghDesktopChrome === 'mac'
-  const isDrawer = () => narrow.matches && !isMac()
   const motion = createNavigationMotion()
   const toggle = getButton('sidebar-toggle')
   const closeButton = getButton('sidebar-close')
@@ -23,7 +20,7 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     return value instanceof HTMLElement ? value : undefined
   }
   const sync = (): void => {
-    const drawer = isDrawer()
+    const drawer = narrow.matches
     const layout = drawer ? 'drawer' : 'docked'
     if (document.body.dataset.sidebarLayout !== layout) document.body.dataset.sidebarLayout = layout
     const visible = drawer
@@ -32,8 +29,8 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     toggle.setAttribute('aria-expanded', String(visible))
     toggle.setAttribute('aria-label', visible ? tr('shell.collapseNav') : tr('shell.openNav'))
     const sidebar = document.querySelector<HTMLElement>('.sidebar')
-    // A hidden sidebar leaves the keyboard tree. The browser's icon rail stays interactive.
-    if (sidebar) sidebar.inert = (drawer || isMac()) && !visible
+    // Remove hidden navigation from the keyboard tree, including during desktop motion.
+    if (sidebar) sidebar.inert = !visible
     const main = document.querySelector('main')
     if (main) main.inert = drawer && visible
   }
@@ -57,22 +54,29 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     }
   }
   const onToggle = () => {
-    const drawer = isDrawer()
+    const drawer = narrow.matches
     if (drawer && !document.body.classList.contains('sidebar-open')) readingTop = transcript()?.scrollTop
     const commit = () => {
       document.body.classList.toggle(drawer ? 'sidebar-open' : 'sidebar-collapsed')
       sync()
     }
-    if (isMac()) motion.toggle(commit)
-    else commit()
+    if (drawer) commit()
+    else motion.toggle(commit)
     if (drawer && document.body.classList.contains('sidebar-open')) closeButton.focus({ preventScroll: true })
   }
   const onDismiss = () => {
-    if (isDrawer()) return dismiss()
+    if (narrow.matches) return dismiss()
     onToggle()
     if (document.body.classList.contains('sidebar-collapsed')) toggle.focus({ preventScroll: true })
   }
-  const onMediaChange = () => sync()
+  const onMediaChange = () => {
+    motion.stop()
+    const hadSidebarFocus = document.querySelector('.sidebar:focus-within') !== null
+    close()
+    if (hadSidebarFocus && toggle.getAttribute('aria-expanded') === 'false') {
+      toggle.focus({ preventScroll: true })
+    }
+  }
   const onKeydown = (event: KeyboardEvent) => {
     cycleTaskFocus(event)
     if (
@@ -94,7 +98,7 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
   resizeHandle?.addEventListener('pointerdown', motion.stop)
   window.addEventListener('resize', motion.stop)
   const disposeResize =
-    resizeHandle && isMac()
+    resizeHandle && document.documentElement.dataset.aghDesktopChrome === 'mac'
       ? bindNavigationResize(resizeHandle, (collapsed) => {
           const classes = document.body.classList
           if (classes.contains('sidebar-collapsed') === collapsed) return

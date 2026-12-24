@@ -55,13 +55,20 @@
     font-size: var(--font-size-body);
     line-height: 1.5;
   }
-  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-meta {
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-copy > .agh-meta:not(:empty) {
+    display: flex;
+    align-items: center;
     gap: var(--s8);
     margin: 0;
     padding: var(--s2) var(--s8);
     border-radius: var(--radius-pill);
     color: var(--agnes-action-soft-text);
     background: var(--agnes-action-soft-bg);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-meta > .agh-meta {
+    color: inherit;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-copy > p {
     order: 1;

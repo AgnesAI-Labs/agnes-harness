@@ -15,8 +15,7 @@ export function createNavigationMotion() {
     const rail = body.querySelector<HTMLElement>('#app-root > .sidebar')
     const main = body.querySelector<HTMLElement>('#main-content')
     const canAnimate =
-      document.documentElement.matches('[data-agh-desktop-chrome="mac"]:not(.navigation-resizing)') &&
-      body.querySelector('#agh-desktop-chrome:not([hidden])') &&
+      !document.documentElement.classList.contains('navigation-resizing') &&
       !document.hidden &&
       !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
       rail?.animate &&

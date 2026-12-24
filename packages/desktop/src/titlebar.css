@@ -36,7 +36,7 @@
     top: var(--agh-desktop-caption-inset);
   }
 
-  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:has(> #agh-desktop-chrome:not([hidden])) {
+  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):has(> #agh-desktop-chrome:not([hidden])) {
     &:not([data-agh-active-backend="cloud"]):has(> #app-root > #main-content) {
       /* Extend the sheet only; keep its controls below the reserved inset. */
       & > #app-root > #main-content {
@@ -108,10 +108,8 @@
     padding-top: calc(2 * var(--agh-mac-caption-center) - var(--agh-mac-caption-height));
   }
 
-  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"] {
+  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])) {
     --agh-desktop-sidebar-width: var(--agh-desktop-sidebar-width-initial);
-    grid-template-columns: var(--agh-desktop-sidebar-width) minmax(0, 1fr);
-    transition: none;
 
     & > #app-root > :is(#main-content, .backend-cloud-stage) {
       grid-area: 1 / 2;
@@ -128,29 +126,13 @@
     }
 
     &[data-sidebar-motion] {
-      & > #app-root > #main-content {
-        will-change: translate;
-        overflow: clip;
-        overflow-clip-margin: var(--agh-desktop-sidebar-width);
-      }
-
       &:not(.sidebar-collapsed) > #app-root > #main-content {
         box-shadow: var(--agh-desktop-sidebar-width) 0 var(--agnes-bg-app-content);
       }
 
       &.sidebar-collapsed > #app-root > .sidebar {
-        width: var(--agh-desktop-sidebar-width);
         margin-top: calc(-1 * var(--agh-desktop-caption-inset));
         padding-top: calc(var(--s20) + var(--agh-mac-docked-caption-inset));
-        pointer-events: none;
-      }
-    }
-
-    &.sidebar-collapsed {
-      grid-template-columns: 0px minmax(0, 1fr);
-
-      &:not([data-sidebar-motion]) > #app-root > .sidebar {
-        display: none;
       }
     }
 
@@ -184,7 +166,7 @@
   }
 
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-    body[data-agnes-region="app"].sidebar-collapsed:not([data-agh-active-backend="cloud"]):has(
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])).sidebar-collapsed:not([data-agh-active-backend="cloud"]):has(
       > #agh-desktop-chrome:not([hidden])
     ):has(> #app-root > #main-content) {
     --agh-mac-sidebar-toggle-left: 5.5rem;
@@ -235,7 +217,7 @@
   }
 
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-    body[data-agnes-region="app"]:not(.sidebar-collapsed):has(> #agh-desktop-chrome:not([hidden])):has(
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):has(> #agh-desktop-chrome:not([hidden])):has(
       > #app-root > .sidebar
     ) {
     --agh-desktop-caption-inset: var(--agh-mac-docked-caption-inset);
@@ -339,7 +321,7 @@
 
   /* Align the MHS site's 56px navigation row with the docked sidebar controls. */
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-  body[data-agnes-region="app"]:not(.sidebar-collapsed):not([data-agh-active-backend="cloud"]):has(
+  body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):not([data-agh-active-backend="cloud"]):has(
     > #agh-desktop-chrome:not([hidden])
   ):has(
     > #app-root
@@ -425,7 +407,7 @@
   }
 
   @media (max-width: 900px) {
-    html[data-agh-desktop-chrome]:not([data-agh-desktop-chrome="mac"])
+    html[data-agh-desktop-chrome]
       body:has(> #agh-desktop-chrome:not([hidden]))
       :is(.sidebar, .sidebar-backdrop) {
       top: var(--agh-desktop-caption-inset);

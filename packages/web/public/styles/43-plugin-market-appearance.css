@@ -138,6 +138,23 @@
     outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
   }
+  .plugins-page-version-menu.ant-select-dropdown {
+    border-radius: calc(var(--s16) + var(--s2));
+  }
+  .plugins-page-version-menu .ant-select-item-option {
+    padding-inline: var(--s12);
+    border-radius: var(--s12);
+    font-size: var(--font-size-body);
+    line-height: var(--s20);
+  }
+  .plugins-page-version-menu .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+    background: var(--agnes-action-soft-bg);
+    color: var(--agnes-action-soft-text);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugins-page-version-menu .ant-select-item-option-selected .ant-select-item-option-state {
+    color: inherit;
+  }
   .plugins-page-panel[data-plugin-tab="market"] .community-market-card {
     height: auto;
   }

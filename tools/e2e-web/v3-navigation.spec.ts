@@ -660,14 +660,19 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'paused'])
+  const outline = await local.locator('#composer').evaluate((el) => {
+    const style = getComputedStyle(el, '::before')
+    return [style.animationDuration, style.animationIterationCount, style.backgroundImage]
+  })
+  expect(outline).toEqual(['5s', 'infinite', expect.stringContaining('repeating-linear-gradient(')])
   await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('none')
   await local.locator('#config-close').click()
   await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('home-glow-drift')
   await expect.poll(brandAnimation).toEqual(['running', 'running'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'running'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'running'])
   await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
   await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
   // Both backgrounds must share a screen-space origin throughout the sweep.
@@ -685,10 +690,10 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
 
   const prompt = local.locator('#prompt')
   await prompt.fill('开始输入')
-  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
   await expect.poll(async () => (await composerFlow())[0]).toBe('none')
   await prompt.fill('')
-  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')

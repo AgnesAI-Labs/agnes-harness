@@ -11,11 +11,6 @@
     );
   }
 
-  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:not(.sidebar-collapsed) {
-    grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(0, 1fr);
-    transition: none;
-  }
-
   .sidebar {
     min-width: 0;
     display: flex;
@@ -164,22 +159,22 @@
     height: 0.9375rem;
     color: var(--agnes-icon-secondary);
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:not(:disabled) {
+  body .sidebar-actions #new:not(:disabled) {
     border-color: transparent;
     border-radius: var(--radius-sm);
     background: transparent;
     box-shadow: none;
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled),
-  body:not(.sidebar-collapsed) .sidebar-actions #new:focus-visible:not(:disabled) {
+  body .sidebar-actions #new:hover:not(:disabled),
+  body .sidebar-actions #new:focus-visible:not(:disabled) {
     border-color: transparent;
     background: var(--agnes-bg-hover);
     box-shadow: none;
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled) > .icon {
+  body .sidebar-actions #new:hover:not(:disabled) > .icon {
     color: var(--agnes-text-primary);
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:disabled {
+  body .sidebar-actions #new:disabled {
     border-radius: var(--radius-sm);
   }
   .sidebar-actions :where(#new) > kbd {
@@ -527,8 +522,7 @@
     padding: 0;
   }
   @media (max-width: 900px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
-      :is(.workspace-new-session, .workspace-menu-trigger) {
+    .workspace-heading-row :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-sm);
       min-width: var(--control-height-sm);
       height: var(--control-height-sm);
@@ -536,8 +530,7 @@
     }
   }
   @media (max-width: 767px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
-      :is(.workspace-new-session, .workspace-menu-trigger) {
+    .workspace-heading-row :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-touch);
       min-width: var(--control-height-touch);
       height: var(--control-height-touch);
@@ -545,17 +538,15 @@
     }
   }
   @media (max-width: 720px), (hover: none) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      .workspace-heading-row .workspace-row-actions,
-      .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
-      .sidebar-section-heading > :not(.section-label) {
-        opacity: 1;
-        pointer-events: auto;
-      }
-      .workspace-tail[data-has-actions="true"] .workspace-count {
-        opacity: 0;
-        pointer-events: none;
-      }
+    .workspace-heading-row .workspace-row-actions,
+    .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
+    .sidebar-section-heading > :not(.section-label) {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .workspace-tail[data-has-actions="true"] .workspace-count {
+      opacity: 0;
+      pointer-events: none;
     }
   }
   /* The name takes the room before the count; its text still starts at the left edge. */
@@ -727,7 +718,7 @@
    sidebar made the menu unreachable by an ordinary tap; expose the already-reserved action slot
    there while retaining the compact hover treatment for pointer desktops. */
   @media (max-width: 720px), (hover: none) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .session-menu {
+    .session-menu {
       width: 1.5rem;
       margin-right: var(--s4);
       opacity: 1;
@@ -777,7 +768,7 @@
       border-right: 0;
     }
     body[data-agnes-region="app"]:not(.sidebar-collapsed) {
-      grid-template-columns: 288px minmax(0, 1fr);
+      grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(0, 1fr);
     }
   }
 }

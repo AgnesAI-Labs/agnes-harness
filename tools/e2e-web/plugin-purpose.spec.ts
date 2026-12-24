@@ -132,6 +132,11 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(row.getByTestId('plugin-declared-provides')).toHaveText(
       locale === 'en' ? 'Includes: Service' : '包含：服务',
     )
+    const badge = row.getByTestId('plugin-purpose-badges')
+    await expect(badge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(badge).toHaveCSS('padding', '0px')
+    await expect(badge).toHaveCSS('font-size', '12px')
+    await expect(row.locator('.agh-list-row-copy > .agh-meta')).toHaveCSS('height', '22px')
     const source = row.getByTestId('plugin-source-badge')
     await expect(source).toHaveAttribute('data-origin', 'local-source')
     await expect(source).toHaveText(locale === 'en' ? 'Local' : '本地')

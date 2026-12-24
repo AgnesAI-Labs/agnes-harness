@@ -1298,12 +1298,12 @@
     border-radius: var(--radius-full);
     box-shadow: none;
   }
-  /* The desktop send action uses the 40px reference control. */
+  /* Keep the same send target on the welcome screen and in narrow conversations. */
   #send {
-    width: 2.5rem;
-    min-width: 2.5rem;
-    height: 2.5rem;
-    min-height: 2.5rem;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
     border-color: transparent;
     color: var(--agnes-text-inverse);
     background: var(--agnes-text-primary);
@@ -1323,14 +1323,6 @@
     border-color: transparent;
     color: var(--agnes-text-tertiary);
     background: var(--agnes-bg-fill);
-  }
-  @media (max-width: 540px) {
-    #send {
-      width: 2rem;
-      min-width: 2rem;
-      height: 2rem;
-      min-height: 2rem;
-    }
   }
   /* Submitting: the arrow gives way to a small ring until the host confirms. */
   #send[data-mode="pending"] .icon {

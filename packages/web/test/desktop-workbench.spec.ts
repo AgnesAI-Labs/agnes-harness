@@ -4,7 +4,9 @@ import { expect, test } from '@playwright/test'
 import { buildSync } from 'esbuild'
 import { readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 
-test('aligns the macOS workbench sheet across conversation and sidebar views', async ({ page }) => {
+test('shares sidebar motion and drawer behavior across browser and desktop window controls', async ({
+  page,
+}) => {
   const web = resolve(import.meta.dirname, '..')
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.route('https://workbench.test/', (route) =>
@@ -30,7 +32,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
               </div>
               <span class="agh-tooltip-anchor"><button id="sidebar-close" class="sidebar-close" aria-label="Close sidebar"></button></span>
             </div>
-            <div class="sidebar-actions"><button id="new">New session <kbd>⌘T</kbd></button></div>
+            <div class="sidebar-actions"><button id="new"><svg class="icon"></svg>New session <kbd>⌘T</kbd></button></div>
             <div class="sidebar-search">
               <span class="agh-tooltip-anchor"><button id="session-search" aria-label="Search"></button></span>
             </div>
@@ -67,7 +69,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
               </section>
             </div>
             <div class="sidebar-footer">
-              <span class="agh-tooltip-anchor"><button id="settings" aria-label="Settings"><span>Settings</span></button></span>
+              <span class="agh-tooltip-anchor"><button id="settings" aria-label="Settings"><svg class="icon"></svg><span>Settings</span></button></span>
             </div>
           </aside>
           <main id="main-content">
@@ -219,9 +221,9 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   for (const collapsed of [false, true]) {
     await setWideCollapsed(collapsed)
     for (const [width, height] of [
-      [900, 600],
+      [901, 600],
       [1680, 1050],
-      [900, 880],
+      [901, 880],
       [1280, 800],
     ] as const) {
       await page.setViewportSize({ width, height })
@@ -301,6 +303,27 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     shortcut: 'none',
     settingsLabel: 'none',
   })
+  const settingsIcon = page.locator('#settings > .icon')
+  const navigationIcon = page.locator('#new > .icon')
+  const footer = page.locator('.sidebar-footer')
+  const checkSettingsAlignment = async () => {
+    expect((await settingsIcon.boundingBox())?.x).toBe((await navigationIcon.boundingBox())?.x)
+  }
+  await checkSettingsAlignment()
+  await footer.evaluate((element) => {
+    const slot = document.createElement('div')
+    slot.dataset.slot = 'sidebar.footer.action'
+    slot.dataset.slotState = 'empty'
+    element.prepend(slot)
+  })
+  await checkSettingsAlignment()
+  const account = footer.locator('[data-slot="sidebar.footer.action"]')
+  await account.evaluate((element) => {
+    element.setAttribute('data-slot-state', 'ready')
+    element.textContent = 'Account'
+  })
+  expect((await page.locator('#settings').boundingBox())?.x).toBeGreaterThan(360)
+  await account.evaluate((element) => element.remove())
   const resizeGeometry = () =>
     page.locator('body').evaluate((body) =>
       Array.from(
@@ -317,13 +340,6 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   for (const [width, height] of [
     [902, 800],
     [901, 799],
-    [900, 798],
-    [899, 797],
-    [767, 760],
-    [720, 720],
-    [540, 690],
-    [720, 760],
-    [900, 800],
     [1280, 800],
   ] as const) {
     await page.setViewportSize({ width, height })
@@ -336,11 +352,22 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.getByRole('button', { name: 'Close sidebar' }).click({ trial: true })
   await divider.press('ArrowRight')
   await expect(divider).toHaveAttribute('aria-valuenow', '296')
-  await page.setViewportSize({ width: 900, height: 600 })
-  expect(await sheet.boundingBox()).toEqual({ x: 296, y: 0, width: 604, height: 600 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.locator('#sidebar-close').click()
+  for (const width of [900, 899, 767, 720, 540]) {
+    await page.setViewportSize({ width, height: 600 })
+    await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
+    await expect(page.locator('.sidebar')).toBeHidden()
+    expect(await sheet.boundingBox()).toMatchObject({ x: 0, width })
+    await toggle.click()
+    await expect(page.locator('.sidebar')).toBeVisible()
+    await expect(sheet).toHaveAttribute('inert', '')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.sidebar')).toBeHidden()
+    await expect(toggle).toBeFocused()
+  }
   await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'docked')
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
   await toggle.click()
   expect(await sheet.boundingBox()).toEqual({ x: 296, y: 0, width: 984, height: 800 })
@@ -409,6 +436,43 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   expect(await sheet.boundingBox()).toMatchObject({ y: captionBottom, height: 800 - captionBottom })
   expect(await progress.boundingBox()).toMatchObject({ y: captionBottom })
 
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  expect(await sheet.boundingBox()).toMatchObject({ x: 0, width: 1280 })
+  await page.setViewportSize({ width: 900, height: 800 })
+  await expect(body).toHaveAttribute('data-sidebar-layout', 'drawer')
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
+  expect((await sidebar.boundingBox())?.y).toBe(captionBottom)
+  await page.locator('#sidebar-backdrop').click({ position: { x: 620, y: 180 } })
+  await expect(sidebar).toBeHidden()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(body).toHaveAttribute('data-sidebar-layout', 'docked')
+  await toggle.click()
+
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.aghDesktopChrome
+    document.getElementById('agh-desktop-chrome')?.setAttribute('hidden', '')
+  })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await pauseToggle()
+  await expect(body).toHaveAttribute('data-sidebar-motion', '')
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.finish()
+    }
+  })
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  await expect(sidebar).toBeHidden()
+  await expect(sidebar).toHaveAttribute('inert', '')
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+  await expect(sheet).toHaveCSS('border-radius', '0px')
+  await expect(toggle).toBeFocused()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
+  await page.locator('#sidebar-close').click()
+
   await page.setViewportSize({ width: 800, height: 800 })
   await expect(body).toHaveAttribute('data-sidebar-layout', 'drawer')
   await expect(sidebar).toBeHidden()
@@ -418,4 +482,9 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.locator('#sidebar-close').click()
   await expect(sidebar).toBeHidden()
   await expect(sheet).not.toHaveAttribute('inert', '')
+  expect(await sheet.boundingBox()).toMatchObject({ x: 0, width: 800 })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(sidebar).toBeHidden()
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
 })

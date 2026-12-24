@@ -7,6 +7,10 @@
     justify-content: space-between;
     gap: var(--s12);
   }
+  /* The page is lighter than the sidebar. Match the track contrast against each surface. */
+  :root:not(.dark) .plugins-page-panel[data-plugin-tab="skills"] .plugins-market-toolbar > .agh-segmented {
+    background: color-mix(in srgb, var(--agnes-segment-track) 50%, var(--agnes-bg-page));
+  }
   .plugins-market-toolbar-controls {
     display: flex;
     flex-wrap: wrap;

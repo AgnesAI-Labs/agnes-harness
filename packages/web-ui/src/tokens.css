@@ -35,6 +35,9 @@
     --agnes-brand-flow-azure: #2279e5;
     --agnes-brand-flow-sky: #42acff;
     --agnes-brand-flow-glint: #c1ecff;
+    --agnes-composer-flow-edge: #bdeaff;
+    --agnes-composer-flow-blue: #2b87ec;
+    --agnes-composer-flow-sky: #83cfff;
     --agnes-brand-primary: #3248af;
     --agnes-brand-focus-ring: #3248af;
     --agnes-brand-emphasis-soft: rgb(50 72 175 / 5%);
@@ -174,6 +177,9 @@
     --agnes-brand-flow-azure: #71baff;
     --agnes-brand-flow-sky: #9addff;
     --agnes-brand-flow-glint: #e4f8ff;
+    --agnes-composer-flow-edge: var(--agnes-brand-flow-glint);
+    --agnes-composer-flow-blue: var(--agnes-brand-flow-azure);
+    --agnes-composer-flow-sky: var(--agnes-brand-flow-sky);
     --agnes-brand-primary: var(--agnes-color-brand-blue-400);
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
     --agnes-brand-emphasis-soft: #252e49;
