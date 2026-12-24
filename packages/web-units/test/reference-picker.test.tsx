@@ -80,23 +80,23 @@ it('navigates a combobox, selects locators without submitting', async () => {
   expect(host.querySelector('.reference-popup')?.getAttribute('data-layout')).toBe('overview')
   expect(host.querySelectorAll('[data-testid="reference-option"]')).toHaveLength(2)
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-layout-switch button:nth-child(2)')?.click()
+    host.querySelector<HTMLInputElement>('.reference-layout-switch input[value="tabs"]')?.click()
   })
   expect(host.querySelector('.reference-popup')?.getAttribute('data-layout')).toBe('tabs')
   expect(host.querySelectorAll('[data-testid="reference-option"]')).toHaveLength(1)
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-source-tabs button:nth-child(2)')?.click()
+    host.querySelector<HTMLInputElement>('.reference-source-tabs input[value="session"]')?.click()
   })
   expect(host.querySelector('[data-testid="reference-option"]')?.textContent).toContain('Previous')
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-layout-switch button:nth-child(3)')?.click()
+    host.querySelector<HTMLInputElement>('.reference-layout-switch input[value="sources"]')?.click()
   })
   expect(host.querySelectorAll('.reference-source-choice')).toHaveLength(3)
   await key('ArrowDown')
   await key('Enter')
   expect(host.querySelector('[data-testid="reference-option"]')?.textContent).toContain('Previous')
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-layout-switch button:first-child')?.click()
+    host.querySelector<HTMLInputElement>('.reference-layout-switch input[value="overview"]')?.click()
   })
   await key('ArrowDown')
   expect(host.querySelector('[aria-selected="true"]')?.textContent).toContain('Previous')
@@ -196,10 +196,10 @@ it('previews bounded groups and expands the current results without another sear
   })
   expect(host.querySelectorAll('[data-testid="reference-option"]')).toHaveLength(7)
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-layout-switch button:nth-child(2)')?.click()
+    host.querySelector<HTMLInputElement>('.reference-layout-switch input[value="tabs"]')?.click()
   })
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('.reference-source-tabs button:nth-child(3)')?.click()
+    host.querySelector<HTMLInputElement>('.reference-source-tabs input[value="all"]')?.click()
   })
   expect(host.querySelectorAll('[data-testid="reference-option"]')).toHaveLength(5)
   await act(async () => {
