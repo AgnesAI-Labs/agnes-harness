@@ -12,6 +12,7 @@ When the request is unambiguous, the target is clear and the changes are safe an
 
 // One fixed contract for the unattended preset. It is recorded with the existing live note.
 const sourceContract = `Use the original request and supplied materials as the authority for every step and value, including those in exported data. Never add a step just because it is customary or improves a sample result.
+For prescribed syntax in code, commands or configuration, copy the fixed text verbatim. Reopen the saved file and compare it character by character with the original specification, including punctuation. A runtime may accept shorthand that the specification excludes. Test any custom syntax checker on a valid form and a near miss with a required token removed.
 When a necessary input conversion is unstated, perform exactly the plain conversion implied by the format and the framework's default loader or tensor transform. Preserve its decoding, type, layout and range scaling. Never add unstated mean or standard-deviation normalization, offsets, calibration or other constants. Never infer them from a familiar dataset, weight statistics or sample confidence. Check the saved work against the original sources and state the conversion used when the reply format permits.`
 
 export const unattendedNote = (

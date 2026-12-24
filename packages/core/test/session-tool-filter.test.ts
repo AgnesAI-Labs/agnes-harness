@@ -502,6 +502,7 @@ describe('session tool filter: a live session', () => {
     ['Port a model for inference', 'write', { path: '/w/rate.txt', content: 'y = (x - 0.2) / 0.1' }],
     ['Run inference', 'edit', { new_string: 'cost = (price - 1.3) / 0.6' }],
     ['Train a classifier and report test accuracy', 'shell', { command: 'cat history.txt' }],
+    ['Update the configuration file.', 'write', { path: '/w/settings.ini', content: '[app]' }],
     ['Compress all layers of map.png', 'read', { path: '/w/map.png' }],
     ['Detect event boundaries in video frames', 'shell', { command: 'ls' }],
     ['Write help.txt with the content: "Ready"', 'write', { path: '/w/help.txt', content: '<b>Ready</b>' }],
@@ -540,6 +541,8 @@ describe('session tool filter: a live session', () => {
         const [first, after] = provider.requests
         const policy = unattendedNote(promptLanguage(text), false, true)
         expect(policy).toContain('default loader')
+        expect(policy).toContain('character by character with the original specification')
+        expect(policy).toContain('a near miss with a required token removed')
         const expected = JSON.stringify(policy).slice(1, -1)
         expect(JSON.stringify(first?.messages)).toContain(expected)
         expect(JSON.stringify(after?.messages)).toContain(expected)
