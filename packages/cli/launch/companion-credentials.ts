@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { privateDirectory } from '@agnes/host-extensions/profile/bundled-app'
 import { lazyPluginStateDirectory } from '@agnes/host-extensions/profile/plugin-state'
 import type { ProfileServiceCallParams } from '@agnes/protocol'
+import { createPrivateFileSync } from '@agnes/system-node'
 import type { CompanionSave } from '@agnes/web/companion-models'
 
 // Keep user-entered credentials out of the effect journal. A retry of the same operation must
@@ -30,8 +31,13 @@ export function prepareCompanionSave(
     privateDirectory(root)
     const path = join(root, `${keyRef}.pending`)
     try {
-      writeFileSync(path, contents, { mode: 0o600, flag: 'wx' })
+      const fd = createPrivateFileSync(path)
       created.push(path)
+      try {
+        writeFileSync(fd, contents)
+      } finally {
+        closeSync(fd)
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || readFileSync(path, 'utf8') !== contents)
         throw error

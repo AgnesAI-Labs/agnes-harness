@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pluginStateDirectory } from '@agnes/host-extensions/profile/plugin-state'
 import type { Client } from '@agnes/sdk'
+import { hasPrivateDaclSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
 import { attestDesktopLaunch } from './companion-attestation.js'
 import { profileServiceRelay } from './profile-service-relay.js'
@@ -220,7 +221,8 @@ it('stores typed keys in private per-profile files and dispatches only stable bo
       const ref = inputs[index]?.keyRef
       expect(ref).toMatch(/^[a-f0-9]{64}$/)
       const path = join(credentials, `${ref}.json`)
-      expect(statSync(path).mode & 0o777).toBe(0o600)
+      if (process.platform === 'win32') expect(hasPrivateDaclSync(path)).toBe(true)
+      else expect(statSync(path).mode & 0o777).toBe(0o600)
       expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
         purpose,
         target: purpose === 'live' ? live.wsUrl : `openai|${manual.baseUrl}`,
