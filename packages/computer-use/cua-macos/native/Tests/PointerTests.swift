@@ -432,6 +432,25 @@ extension PointerTests {
       }
       let input = try PointerRequest(method: action, params: r)
       XCTAssertNil(input.press)
+      let expected: [CGEventType] = action == "scroll" ? [.mouseMoved, .scrollWheel] : [.mouseMoved]
+      for stop in ["before", "lost", "changed", "none"] {
+        let tracking = try PointerTracking(input, at: a)
+        XCTAssertEqual(tracking.events.map(\.type), expected)
+        XCTAssertTrue(tracking.events.allSatisfy { $0.location == a && $0.flags.isEmpty })
+        var posted = [CGEvent]()
+        let result = tracking.send { receipt, index, markSent in
+          if stop == "before" || (stop == "changed" && !posted.isEmpty) { throw Refusal.stale }
+          let event = tracking.events[index]
+          markSent()
+          posted.append(event)
+          guard stop != "lost" else { return false }
+          receipt.observe(event.type, event)
+          return receipt.delivered
+        }
+        let interrupted = stop == "lost" || (stop == "changed" && action == "scroll")
+        XCTAssertEqual(result, stop == "before" ? .refused : interrupted ? .interrupted : .completed)
+        XCTAssertEqual(posted.map(\.type), stop == "before" ? [] : interrupted ? [.mouseMoved] : expected)
+      }
       let event = try input.singleEvent(at: a)
       if action == "scroll" {
         XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 7)

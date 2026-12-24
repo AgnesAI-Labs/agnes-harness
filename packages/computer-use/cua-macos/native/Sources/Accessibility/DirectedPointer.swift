@@ -35,11 +35,14 @@ extension InputDispatch {
 }
 
 extension PointerRequest {
-  func singleEvent(at point: CGPoint) throws -> CGEvent {
+  func singleEvent(at point: CGPoint, primer: Bool = false) throws -> CGEvent {
     let source = CGEventSource(stateID: .privateState)
     guard let source else { throw Refusal.unavailable }
     let event: CGEvent?
-    switch operation {
+    if primer {
+      guard case .scroll = operation else { throw Refusal.forbidden }
+    }
+    switch primer ? .move : operation {
     case .scroll(let dx, let dy):
       event = CGEvent(
         scrollWheelEvent2Source: source, units: .line, wheelCount: 2,
@@ -54,6 +57,38 @@ extension PointerRequest {
     event.location = point
     event.flags = []
     return event
+  }
+}
+
+// Tag each event before preparing the route. A receipt belongs only to
+// that event. Losing the first one must stop the rest of the sequence.
+struct PointerTracking {
+  let events: [CGEvent]
+  private let deliveries: [PointerDelivery]
+
+  init(_ request: PointerRequest, at point: CGPoint) throws {
+    let event = try request.singleEvent(at: point)
+    if case .scroll = request.operation {
+      events = [try request.singleEvent(at: point, primer: true), event]
+    } else {
+      events = [event]
+    }
+    deliveries = events.map(PointerDelivery.init)
+  }
+
+  func send(_ deliver: (PointerDelivery, Int, () -> Void) throws -> Bool) -> KeyGuardian.Result {
+    var sent = false
+    do {
+      for index in events.indices {
+        var posted = false
+        let received = try deliver(deliveries[index], index) {
+          posted = true
+          sent = true
+        }
+        guard posted && received else { return sent ? .interrupted : .refused }
+      }
+      return .completed
+    } catch { return sent ? .interrupted : .refused }
   }
 }
 
@@ -203,15 +238,22 @@ extension PointerPlan {
         }
         delivered = true
       } else {
-        let event = try input.singleEvent(at: start.point)
-        let received = try PointerDelivery(event).receive(process.pid) {
-          try beforeSend()
-          try demand(live())
-          sent = true
-          event.timestamp = DispatchTime.now().uptimeNanoseconds
-          event.postToPid(process.pid)
+        let tracking = try PointerTracking(input, at: start.point)
+        let outcome = tracking.send { delivery, index, markSent in
+          // Let the receiver establish its tracking area. Recheck the hit,
+          // scroll positions and authority after the move receipt.
+          if index > 0 { usleep(12_000) }
+          return try delivery.receive(process.pid) {
+            try beforeSend()
+            try demand(live())
+            let event = tracking.events[index]
+            markSent()
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            event.postToPid(process.pid)
+          }
         }
-        guard received else { return .interrupted }
+        guard outcome == .completed else { return outcome }
+        sent = true
         delivered = true
         if let stream { feedback.post(stream, point: start.point, event: .move) }
       }
