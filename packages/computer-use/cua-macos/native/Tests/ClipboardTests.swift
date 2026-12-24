@@ -327,6 +327,10 @@ final class ClipboardTests: XCTestCase {
 
   // No pasteboard, event or process. The owner alone decides whether to restore.
   private final class SimulatedPaste: ClipboardTransaction {
+    static let plain = try! PastePlan(.init(text: "temporary"),
+      replacing: ("", [1], NSRange(location: 0, length: 0)), purpose: .insert)
+    private var published = [Clipboard.Flavor]()
+    var html: Data?
     var elapsed = Duration.zero
     var active = true
     var generation = 0
@@ -337,9 +341,17 @@ final class ClipboardTests: XCTestCase {
     var checkingOwnership: () -> Void = {}
     var stopped = false
     var isolated = false
-    var owned: Bool { generation == 1 && marker && text == "temporary" }
+    private var loss: Clipboard.Cleanup? {
+      guard generation == 1 else { return generation == 0 ? .restored : .superseded }
+      let types: [NSPasteboard.PasteboardType] = html == nil
+        ? [Clipboard.owner, .string] : [Clipboard.owner, .html, .string]
+      return Clipboard.ownershipLoss(published, types: types) { type in
+        if type == Clipboard.owner { return marker ? Data([1]) : nil }
+        return type == .html ? html : Data(text.utf8)
+      }
+    }
     var owns: Bool {
-      let acknowledgement = owned
+      let acknowledgement = loss == nil
       checkingOwnership()
       return acknowledgement
     }
@@ -347,6 +359,7 @@ final class ClipboardTests: XCTestCase {
     func publish(_ content: String, valid: () -> Bool, beforeClear: () throws -> Void) throws {
       try beforeClear()
       guard valid() else { throw Refusal.stale }
+      published = try Clipboard.Payload(text: content).item(marker: Data([1]))
       generation = 1
       marker = true
       text = content
@@ -354,33 +367,40 @@ final class ClipboardTests: XCTestCase {
 
     func finish() -> Clipboard.Cleanup {
       finishes += 1
-      guard owned else { return generation == 0 ? .restored : .superseded }
+      if let loss { return loss }
       text = "old"
+      html = nil
       marker = false
       return .restored
     }
 
-    func run(deadline: Duration = .seconds(4), validate: () throws -> Void = {}, backup: () -> Void = {},
+    func run(plan: PastePlan = SimulatedPaste.plain, deadline: Duration = .seconds(4),
+      validate: () throws -> Void = {}, backup: () -> Void = {},
       publish: () throws -> Void = {}, afterPublish: () -> Void = {},
       send: () throws -> KeyGuardian.Result = { .completed }, read: () throws -> Bool = { true },
+      editor: () throws -> PastePlan.Readback? = {
+        .init(state: ("temporary", [1], NSRange(location: 9, length: 0)), format: .text)
+      },
       cleanup: () -> Void = {}, failed: Bool = false
     ) -> PastePlan.Receipt {
       let start = ContinuousClock.now
       let clock = PasteConsumption.Clock(now: { start + self.elapsed }, pause: { self.elapsed += $0 })
-      return PastePlan.run(deadline: start + deadline, clock: clock, live: { active }, validate: validate,
-        publish: { check in
+      return plan.run(deadline: start + deadline, clock: clock, live: { active }, validate: validate,
+        publish: { payload, check in
           try check()
           backup()
           try check()
+          published = payload.item(marker: Data([1]))
           try publish()
           generation = 1
           marker = true
-          text = "temporary"
+          html = published.first { $0.type == .html }?.bytes
+          text = String(decoding: published.first { $0.type == .string }?.bytes ?? Data(), as: UTF8.self)
           afterPublish()
         }, owned: { owns }, send: {
           sends += 1
           return try send()
-        }, read: read, finish: {
+        }, read: { try read() ? editor() : nil }, finish: {
           cleanup()
           if failed { finishes += 1; return .failed }
           return finish()
@@ -460,7 +480,100 @@ final class ClipboardTests: XCTestCase {
     }
   }
 
-  func testPasteWaitsForTheOriginalEditorAndFinalizesOnce() {
+  func testStaticHTMLRequiresExactApprovedTextAndFormatEvidence() throws {
+    let original: TextWrite.SelectionState = ("a旧😀", [1], NSRange(location: 1, length: 1))
+    let text = "中 & e\u{301}👩🏽‍💻"
+    let html = "<strong>中 &amp; e\u{301}👩🏽‍💻</strong>"
+    let content = try Clipboard.Payload(html: html, approvedText: text)
+    XCTAssertThrowsError(try PastePlan(content, replacing: original, purpose: .replaceSelection))
+    XCTAssertThrowsError(try PastePlan(content, replacing: original, purpose: .insert, verifiesHTML: true))
+    XCTAssertThrowsError(try PastePlan(content, replacing: (original.value, nil, original.selection),
+      purpose: .replaceSelection, verifiesHTML: true))
+    for unsafe in [
+      "<img src='https://example.invalid'>", "<b onclick='x'>body</b>", "<script>x</script>",
+      "<b><i>body</i></b>", "<b>body</i>", "<b>other</b>", "<b>body</b>\0",
+    ] {
+      XCTAssertThrowsError(try Clipboard.Payload(html: unsafe, approvedText: "body"))
+    }
+    XCTAssertThrowsError(try Clipboard.Payload(html: "<b>é</b>", approvedText: "e\u{301}"))
+    for body in [" x", "x ", "x  y", "x \ny", "\u{fffc}"] {
+      let source = body.replacingOccurrences(of: "\n", with: "<br>")
+      XCTAssertThrowsError(try Clipboard.Payload(html: "<b>\(source)</b>", approvedText: body))
+    }
+    let escaped = try Clipboard.Payload(html: "<em>&lt;中&gt;<br>文</em>", approvedText: "<中>\n文")
+    let insert = try PastePlan(escaped, replacing: ("", [1], NSRange(location: 0, length: 0)),
+      purpose: .insert, verifiesHTML: true)
+    let inserted = SimulatedPaste().run(plan: insert, editor: {
+      .init(state: ("<中>\n文", [1], NSRange(location: 5, length: 0)),
+        format: .styled(.italic, NSRange(location: 0, length: 5)))
+    })
+    XCTAssertEqual(inserted.result, .completed)
+    for count in [4089, 4090] {
+      let body = String(repeating: "a", count: count)
+      let source = "<b>\(body)</b>"
+      if count == 4089 {
+        XCTAssertNoThrow(try Clipboard.Payload(html: source, approvedText: body))
+      } else {
+        XCTAssertThrowsError(try Clipboard.Payload(html: source, approvedText: body))
+      }
+    }
+
+    let plan = try PastePlan(content, replacing: original, purpose: .replaceSelection, verifiesHTML: true)
+    let range = NSRange(location: 1, length: text.utf16.count)
+    let caret = NSRange(location: NSMaxRange(range), length: 0)
+    for outcome in ["ok", "plain", "wrongStyle", "wrongRange", "document", "caret", "partial",
+      "neighbor", "user", "timeout", "revoked"] {
+      let board = SimulatedPaste()
+      let receipt = board.run(plan: plan, send: {
+        XCTAssertEqual(board.html, Data(html.utf8))
+        XCTAssertTrue(TextWrite.matches(board.text, text))
+        return .completed
+      }, editor: {
+        if outcome == "timeout" || board.elapsed < .milliseconds(30) {
+          return .init(state: original, format: .text)
+        }
+        if outcome == "revoked" { board.active = false }
+        if outcome == "user" { board.html = Data("<i>new</i>".utf8) }
+        let value = outcome == "partial" ? "a中😀" : (outcome == "neighbor" ? "b" : "a") + text + "😀"
+        let format: PastePlan.Format = outcome == "plain" ? .text :
+          .styled(outcome == "wrongStyle" ? .italic : .bold, outcome == "wrongRange" ? caret : range)
+        return .init(state: (value, outcome == "document" ? [2] : [1],
+          outcome == "caret" ? range : caret), format: format)
+      })
+      XCTAssertEqual(receipt.result, outcome == "ok" ? .completed : .interrupted, outcome)
+      XCTAssertEqual(receipt.cleanup, outcome == "user" ? .superseded : .restored, outcome)
+      XCTAssertEqual(board.html, outcome == "user" ? Data("<i>new</i>".utf8) : nil, outcome)
+      if outcome == "timeout" { XCTAssertEqual(board.elapsed, .seconds(1)) }
+      XCTAssertEqual(board.sends, 1)
+      XCTAssertEqual(board.finishes, 1)
+    }
+  }
+
+  func testPasteWaitsForTheOriginalEditorAndFinalizesOnce() throws {
+    let original: TextWrite.SelectionState = ("a😀", [1], NSRange(location: 1, length: 0))
+    let body = "中\ne\u{301}👩🏽‍💻"
+    let plan = try PastePlan(.init(text: body), replacing: original, purpose: .insert)
+    for value in ["a" + body + "😀", "a中\né👩🏽‍💻😀", "a中\ne\u{301}👩🏽‍💻"] {
+      let board = SimulatedPaste()
+      let receipt = board.run(plan: plan, send: {
+        XCTAssertNil(board.html)
+        XCTAssertTrue(TextWrite.matches(board.text, body))
+        return .completed
+      }, editor: {
+        .init(state: (value, [1], NSRange(location: 1 + body.utf16.count, length: 0)), format: .text)
+      })
+      XCTAssertEqual(receipt.result, TextWrite.matches(value, "a" + body + "😀") ? .completed : .interrupted)
+      XCTAssertEqual(board.sends, 1)
+      XCTAssertEqual(board.text, "old")
+    }
+    XCTAssertThrowsError(try PastePlan(.init(text: body),
+      replacing: ("a😀", [1], NSRange(location: 2, length: 0)), purpose: .insert))
+    XCTAssertThrowsError(try PastePlan(.init(text: body), replacing: original, purpose: .replaceSelection))
+    for invalid in ["\t", "\r", "\r\n", String(repeating: "a", count: 4097)] {
+      XCTAssertThrowsError(try Clipboard.Payload(text: invalid))
+    }
+    XCTAssertNoThrow(try Clipboard.Payload(text: String(repeating: "😀", count: 1024)))
+
     let delayed = SimulatedPaste()
     let success = delayed.run(read: { delayed.elapsed >= .milliseconds(750) })
     XCTAssertEqual(success.result, .completed)
@@ -533,10 +646,11 @@ final class ClipboardTests: XCTestCase {
       XCTAssertEqual(board.text, duringRead ? "new" : "temporary")
       XCTAssertEqual(receipt.dispatch, .completed)
       XCTAssertEqual(receipt.consumption, duringRead ? .interrupted : .completed)
-      XCTAssertEqual(receipt.cleanup, .superseded)
-      XCTAssertEqual(receipt.result, .interrupted)
-      XCTAssertTrue(board.stopped)
-      XCTAssertFalse(board.isolated)
+      // A missing marker at the same generation leaves ownership unknown.
+      XCTAssertEqual(receipt.cleanup, duringRead ? .superseded : .failed)
+      XCTAssertEqual(receipt.result, duringRead ? .interrupted : .isolated)
+      XCTAssertEqual(board.stopped, duringRead)
+      XCTAssertEqual(board.isolated, !duringRead)
       XCTAssertEqual(board.finishes, 1)
     }
     let failed = SimulatedPaste()

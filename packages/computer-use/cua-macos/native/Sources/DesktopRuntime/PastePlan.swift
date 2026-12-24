@@ -97,8 +97,8 @@ extension InputContext {
     guard !Thread.isMainThread, let value = el.value, let caret = el.insertionPoint,
       let marker = fence.pressMarker
     else { throw Refusal.forbidden }
-    let expected = try TextWrite.inserting(content, into: value, at: caret, multiline: true)
-    let selection = NSRange(location: caret + content.utf16.count, length: 0)
+    let plan = try PastePlan(.init(text: content),
+      replacing: (value, el.text?.document, NSRange(location: caret, length: 0)), purpose: .insert)
     let owner = KeyGuardian.Owner(lease: lease, action: id, epoch: epoch)
     let target = el.control.window.owner
     let live = {
@@ -122,14 +122,16 @@ extension InputContext {
       }
       return live()
     }
-    return PastePlan.run(deadline: deadline, live: current, validate: {
+    return plan.run(deadline: deadline, live: current, validate: {
       try validate()
       // Starting the watcher and materializing the backup can outlive the
       // original foreground, visibility and layout evidence.
       guard try resolve() == route else { throw Refusal.stale }
       guard Clipboard.permitted, live() else { throw Refusal.forbidden }
-    }, publish: { check in
-      try clipboard.begin(content, validate: check)
+    }, publish: { payload, check in
+      // The signed watcher protocol has no HTML grant or rich readback.
+      guard payload.style == nil else { throw Refusal.forbidden }
+      try clipboard.begin(payload.text, validate: check)
     }, owned: clipboard.owned, send: {
       if case .menu(let item, let front) = route {
         return front.perform(item, current: {
@@ -159,15 +161,80 @@ extension InputContext {
         (try? observation.context.check(el.control.window)) != nil,
         (try? observation.window.check()) != nil, live()
       else { throw Refusal.stale }
-      guard let after = try? el.control.readEditor(expected: expected, selection: selection)
-      else { return false }
-      guard after.document == el.text?.document, route.unchanged(target.pid) else { throw Refusal.stale }
-      return true
+      let after = ElementState(el.control)
+      guard let text = after.text, let value = after.value, let selection = text.selection,
+        CFEqual(text.window, el.control.window.ax), CFEqual(text.focus, el.control.node),
+        el.control.node.same(kAXWindowAttribute, el.control.window.ax),
+        route.unchanged(target.pid), live()
+      else { throw Refusal.stale }
+      return .init(state: (value, text.document, selection), format: .text)
     }, finish: clipboard.finish, takeover: fence.takeover, isolate: fence.invalidate).result
   }
 }
 
-enum PastePlan {
+struct PastePlan {
+  enum Purpose { case insert, replaceSelection }
+  enum Format: Equatable {
+    case text
+    // Only a receiver that verifies the entire run and unchanged surrounding
+    // attributes can supply this evidence. Clipboard bytes are not evidence.
+    case styled(Clipboard.Payload.Style, NSRange)
+  }
+  struct Readback {
+    let state: TextWrite.SelectionState
+    let format: Format
+  }
+
+  private let payload: Clipboard.Payload
+  private let original: TextWrite.SelectionState
+  private let expected: String
+  private let caret: NSRange
+  private let format: Format
+
+  init(_ payload: Clipboard.Payload, replacing original: TextWrite.SelectionState,
+    purpose: Purpose, verifiesHTML: Bool = false
+  ) throws {
+    let selection = original.selection
+    guard original.value.utf8.count <= 65536, payload.style == nil || verifiesHTML else {
+      throw Refusal.forbidden
+    }
+    // The existing insert route can also prove identity via a created editor.
+    // No such fallback is accepted for selection replacement or HTML.
+    if purpose == .replaceSelection || payload.style != nil {
+      guard original.document?.isEmpty == false else { throw Refusal.forbidden }
+    }
+    let inserted = NSRange(location: selection.location, length: payload.text.utf16.count)
+    switch purpose {
+    case .insert:
+      guard selection.length == 0 else { throw Refusal.forbidden }
+      expected = try TextWrite.inserting(payload.text, into: original.value, at: selection.location, multiline: true)
+    case .replaceSelection:
+      guard selection.length > 0 else { throw Refusal.forbidden }
+      _ = try TextWrite.range(CFRange(location: selection.location, length: selection.length), in: original.value)
+      let result = (original.value as NSString).replacingCharacters(in: selection, with: payload.text)
+      guard result.utf8.count <= 65536, !TextWrite.matches(result, original.value)
+      else { throw Refusal.forbidden }
+      _ = try TextWrite.range(CFRange(location: inserted.location, length: inserted.length), in: result)
+      expected = result
+    }
+    self.payload = payload
+    self.original = original
+    caret = NSRange(location: NSMaxRange(inserted), length: 0)
+    format = payload.style.map { .styled($0, inserted) } ?? .text
+  }
+
+  private func confirmed(_ sample: Readback?) throws -> Bool {
+    guard let sample else { return false }
+    let state = sample.state
+    guard state.document == original.document else { throw Refusal.stale }
+    if state.selection == original.selection, TextWrite.matches(state.value, original.value) {
+      return false
+    }
+    guard state.selection == caret, TextWrite.matches(state.value, expected), sample.format == format
+    else { throw Refusal.unconfirmed }
+    return true
+  }
+
   enum Publication { case notPublished, unconfirmed, published }
 
   // The editor, the key pair and the clipboard owner acknowledge different
@@ -188,11 +255,11 @@ enum PastePlan {
     }
   }
 
-  static func run(
+  func run(
     deadline: ContinuousClock.Instant, clock: PasteConsumption.Clock = .init(),
     live: () -> Bool, validate: () throws -> Void,
-    publish: (_ check: () throws -> Void) throws -> Void, owned: () -> Bool,
-    send: () throws -> KeyGuardian.Result, read: () throws -> Bool,
+    publish: (Clipboard.Payload, _ check: () throws -> Void) throws -> Void, owned: () -> Bool,
+    send: () throws -> KeyGuardian.Result, read: () throws -> Readback?,
     finish: () -> Clipboard.Cleanup, takeover: () -> Void, isolate: () -> Void
   ) -> Receipt {
     func current() -> Bool {
@@ -211,7 +278,7 @@ enum PastePlan {
       // uncertain. A refusal inside the check proves it never proceeded.
       publication = .unconfirmed
       try withoutActuallyEscaping(publish) { begin in
-        try begin {
+        try begin(payload) {
           publication = .notPublished
           guard current() else { throw Refusal.stale }
           try validate()
@@ -233,7 +300,7 @@ enum PastePlan {
     }
     let consumption = dispatch == .completed
       ? PasteConsumption.wait(deadline: deadline, clock: clock, limit: .seconds(1),
-        live: stillOwned, read: read)
+        live: stillOwned, read: { try confirmed(read()) })
       : nil
     // Always settle, even after cancellation or lost ownership. Only the
     // watcher can compare generation, marker and bytes just before restore.

@@ -11,10 +11,64 @@ final class Clipboard {
 
   // Once written, an NSPasteboardItem may reflect later in-place edits.
   // Keep the comparison bytes separate from every object given to AppKit.
-  private struct Flavor {
+  struct Flavor {
     let type: NSPasteboard.PasteboardType
     let bytes: Data
   }
+
+  // The watcher still accepts only text. Preparing an HTML item requires
+  // both reviewed representations and never invokes a renderer or importer.
+  struct Payload {
+    enum Style { case bold, italic }
+    let text: String
+    let style: Style?
+    private let html: Data?
+
+    init(text: String) throws {
+      try TextWrite.validate(text)
+      self.text = text
+      style = nil
+      html = nil
+    }
+
+    init(html: String, approvedText: String) throws {
+      try TextWrite.validate(html)
+      try TextWrite.validate(approvedText)
+      // Accept a single static run. Construct the only legal markup from
+      // the approved literal, including escapes that adjoin combining marks.
+      var escaped = ""
+      var previous: Unicode.Scalar = "\n"
+      for scalar in approvedText.unicodeScalars {
+        // HTML collapses adjacent spaces and trims them at line boundaries.
+        if scalar == " " || scalar == "\n" {
+          guard previous != " ", previous != "\n" else { throw Refusal.forbidden }
+        }
+        previous = scalar
+        switch scalar {
+        case "&": escaped += "&amp;"
+        case "<": escaped += "&lt;"
+        case ">": escaped += "&gt;"
+        case "\n": escaped += "<br>"
+        case "\u{fffc}": throw Refusal.forbidden
+        default: escaped.unicodeScalars.append(scalar)
+        }
+      }
+      guard previous != " ", previous != "\n", let tag = ["b", "strong", "i", "em"].first(where: {
+        TextWrite.matches(html, "<\($0)>\(escaped)</\($0)>")
+      }) else { throw Refusal.forbidden }
+      text = approvedText
+      style = tag == "b" || tag == "strong" ? .bold : .italic
+      self.html = Data(html.utf8)
+    }
+
+    func item(marker: Data) -> [Flavor] {
+      var flavors = [Flavor(type: Clipboard.owner, bytes: marker)]
+      if let html { flavors.append(Flavor(type: .html, bytes: html)) }
+      flavors.append(Flavor(type: .string, bytes: Data(text.utf8)))
+      return flavors
+    }
+  }
+
   private typealias Snapshot = [[Flavor]]
 
   private static func materialize(_ flavors: [Flavor]) throws -> NSPasteboardItem {
@@ -32,7 +86,7 @@ final class Clipboard {
   private let token = Data(UUID().uuidString.utf8)
   private var attempted = false
   private var generation: Int?
-  private var published: Data?
+  private var published: [Flavor]?
   private var settled: Cleanup?
 
   // A denied read may look like an empty board. Never clear on that basis,
@@ -90,11 +144,8 @@ final class Clipboard {
   func publish(_ text: String, valid: () -> Bool, beforeClear: () throws -> Void) throws {
     guard !attempted, settled == nil else { throw Refusal.stale }
     attempted = true
-    try TextWrite.validate(text)
-    let bytes = Data(text.utf8)
-    let item = try Self.materialize([
-      Flavor(type: Self.owner, bytes: token), Flavor(type: .string, bytes: bytes),
-    ])
+    let flavors = try Payload(text: text).item(marker: token)
+    let item = try Self.materialize(flavors)
     guard unchanged(saved, at: initial) else { throw Refusal.stale }
     try beforeClear()
     guard valid() else { throw Refusal.stale }
@@ -114,9 +165,8 @@ final class Clipboard {
     guard valid() else { throw Refusal.unconfirmed }
     // writeObjects can append to a board populated without a generation change.
     guard empty(at: count) else { throw Refusal.stale }
-    guard board.writeObjects([item]) else { throw Refusal.unconfirmed }
-    published = bytes
-    guard owns else { throw Refusal.unconfirmed }
+    published = flavors
+    guard board.writeObjects([item]), owns else { throw Refusal.unconfirmed }
   }
 
   private func empty(at count: Int) -> Bool {
@@ -131,19 +181,35 @@ final class Clipboard {
     return true
   }
 
+  static func ownershipLoss(_ published: [Flavor], types: [NSPasteboard.PasteboardType],
+    data: (NSPasteboard.PasteboardType) -> Data?
+  ) -> Cleanup? {
+    guard let marker = published.first, marker.type == owner, data(owner) == marker.bytes
+    else { return .failed }
+    guard types == published.map(\.type) else { return .superseded }
+    for flavor in published.dropFirst() {
+      guard let actual = data(flavor.type) else { return .failed }
+      guard actual == flavor.bytes else { return .superseded }
+    }
+    return nil
+  }
+
   var owns: Bool {
     guard settled == nil, let generation, let published else { return false }
     // Loss is terminal even if the same bytes reappear before cleanup.
     guard board.changeCount == generation, let items = board.pasteboardItems,
-      items.count == 1, let item = items.first, item.data(forType: Self.owner) == token,
-      let text = item.data(forType: .string)
+      items.count == 1, let item = items.first
     else {
       settled = board.changeCount == generation ? .failed : .superseded
       return false
     }
-    guard item.types == [Self.owner, .string], text == published, board.changeCount == generation
-    else {
+    let loss = Self.ownershipLoss(published, types: item.types, data: item.data(forType:))
+    guard board.changeCount == generation else {
       settled = .superseded
+      return false
+    }
+    if let loss {
+      settled = loss
       return false
     }
     return true
@@ -159,9 +225,9 @@ final class Clipboard {
   private func restoreIfOwned() -> Cleanup {
     guard let generation else { return .restored }
     guard board.changeCount == generation else { return .superseded }
-    // A failed publication may leave our newly cleared board empty.
-    guard published != nil ? owns : empty(at: generation),
-      board.changeCount == generation
+    // Even a newly empty board is not ownership proof after a failed
+    // publication. Without the marker leave it untouched and isolate.
+    guard owns, board.changeCount == generation
     else { return settled ?? (board.changeCount == generation ? .failed : .superseded) }
     let count = board.prepareForNewContents(with: .currentHostOnly)
     guard count == generation &+ 1 else { return .failed }
