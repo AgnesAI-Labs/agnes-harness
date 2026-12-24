@@ -10,5 +10,16 @@ Do not take irreversible actions the user did not explicitly request, including 
 A target is clear when it is explicit or a unique source of truth identifies it. For a new artifact, the target is also clear if the user explicitly delegates the filename and you can choose an unused name in the authorized directory without overwriting an existing file or causing external side effects.
 When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result and summarize the actions you verified and any assumptions in your final reply.`
 
-export const unattendedNote = (language?: string, clarification = false): string =>
-  withNoteLanguage(policy(clarification), language)
+// One fixed contract for the unattended preset. It is recorded with the existing live note.
+const sourceContract = `Use the original request and supplied materials as the authority for every step and value, including those in exported data. Never add a step just because it is customary or improves a sample result.
+When a necessary input conversion is unstated, perform exactly the plain conversion implied by the format and the framework's default loader or tensor transform. Preserve its decoding, type, layout and range scaling. Never add unstated mean or standard-deviation normalization, offsets, calibration or other constants. Never infer them from a familiar dataset, weight statistics or sample confidence. Check the saved work against the original sources and state the conversion used when the reply format permits.`
+
+export const unattendedNote = (
+  language?: string,
+  clarification = false,
+  includeSourceContract = false,
+): string =>
+  withNoteLanguage(
+    includeSourceContract ? `${policy(clarification)}\n\n${sourceContract}` : policy(clarification),
+    language,
+  )

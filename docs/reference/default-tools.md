@@ -27,7 +27,7 @@ Batch independent reads, searches and status checks in one model response; read-
 
 A search path may name one file, including a readable file symlink; an explicit file ignores the grep glob. Directory walks do not follow symlinks. When the search executable cannot be launched, a bounded filesystem fallback uses the same workspace policy. Results name unreadable paths with bounded reasons and count binary skips; failure to search any readable text is an error, while an ordinary no-match result succeeds.
 
-The default `minimal-code` preset uses the same engineering guidance across tasks. Task wording, filenames and arithmetic in tool calls do not select extra instructions. For an input conversion the caller leaves unspecified, retain the documented defaults for the format and loader. Carry explicitly required operations and constants through to exported artifacts.
+The default `minimal-code` preset uses the same engineering guidance across tasks. In unattended runs with the built-in prompt, the source and conversion rules are part of the recorded runtime context from the first request. They are identical across tasks and do not depend on tool results. Task wording, filenames and arithmetic in tool calls do not select extra instructions. For an input conversion the caller leaves unspecified, retain the documented defaults for the format and loader. Carry explicitly required operations and constants through to exported artifacts.
 
 For work that must outlive the session, use the existing supervisor or run the process directly with `shell` and `background: true`. Verify that the job is running and check readiness with a new client. An intermediate launcher can exit successfully while leaving its child outside job tracking.
 

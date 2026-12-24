@@ -538,9 +538,13 @@ describe('session tool filter: a live session', () => {
         })
         expect((await run(session)).reason).toBe('completed')
         const [first, after] = provider.requests
-        expect(JSON.stringify(first?.messages)).toContain(
-          JSON.stringify(unattendedNote(promptLanguage(text))).slice(1, -1),
-        )
+        const policy = unattendedNote(promptLanguage(text), false, true)
+        expect(policy).toContain('default loader')
+        const expected = JSON.stringify(policy).slice(1, -1)
+        expect(JSON.stringify(first?.messages)).toContain(expected)
+        expect(JSON.stringify(after?.messages)).toContain(expected)
+        const messages = await session.scan({ type: 'user/message', limit: 20 })
+        expect(messages.filter((event) => JSON.stringify(event.data).includes(expected))).toHaveLength(1)
         expect(after?.system).toBe(first?.system)
         expect(after?.tools).toEqual(first?.tools)
         expect(after?.requestOnlyMessages ?? 0).toBe(0)
