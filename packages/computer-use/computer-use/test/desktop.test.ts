@@ -16,11 +16,12 @@ it.each(['darwin', 'win32', 'linux'])('scopes registered read options to %s', (p
     tools: { register: (tool: ToolDef) => tools.push(tool) },
     profileRuntime: { register: () => ({}) },
   } as never)
-  const tool = tools[0]!
+  const tool = tools[0]
+  if (!tool?.modelParameters) throw Error('Missing Computer Use model parameters')
   for (const params of [{ cursor: 'next' }, { maxElements: 100000, maxDepth: 512 }]) {
     const op = { method: 'getState', params: { appHandle: 'a', windowId: 'w', ...params } }
     expect(Check(tool.parameters, op)).toBe(platform === 'darwin')
-    expect(Check(tool.modelParameters!, op)).toBe(platform === 'darwin')
+    expect(Check(tool.modelParameters, op)).toBe(platform === 'darwin')
   }
 })
 

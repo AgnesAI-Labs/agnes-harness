@@ -95,7 +95,11 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
     async prepare(id, input, signal) {
       reviews.delete(id)
       const { call, view } = binding(id)
-      const request = snapshotOperation(input, id.imageInput ? 'vision' : 'text', readOptions(options.target.platform))
+      const request = snapshotOperation(
+        input,
+        id.imageInput ? 'vision' : 'text',
+        readOptions(options.target.platform),
+      )
       signal.throwIfAborted()
       const key = call.toolUseId
       const identity = digest({ id, call, view })

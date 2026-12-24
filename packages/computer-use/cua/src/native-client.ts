@@ -482,7 +482,8 @@ function session(
             t.grantCurrent(state.lease, op.grantRevision) === true,
         )
         const result = validateActionResult(operation, reply.result, scope)
-        if (op.stateBytes !== undefined) requireWire(Buffer.byteLength(JSON.stringify(result)) <= op.stateBytes)
+        if (op.stateBytes !== undefined)
+          requireWire(Buffer.byteLength(JSON.stringify(result)) <= op.stateBytes)
         if (finishInput) {
           requireWire('dispatched' in result)
           finishInput(result.dispatched)
