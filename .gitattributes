@@ -5,3 +5,6 @@
 *.cmd text eol=crlf
 # Unified patches retain LF bytes and the required space on blank context lines.
 integrations/llmsg/*.patch -text whitespace=-blank-at-eol,-space-before-tab
+
+# Carry the source commit into builds made from git archive without a checkout.
+/.git_archival.txt export-subst

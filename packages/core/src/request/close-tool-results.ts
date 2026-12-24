@@ -3,8 +3,15 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestMessage } from './mint.js'
 
 /** The user line placed between a summary and an assistant message that directly follows it. */
-const SUMMARY_BRIDGE_TEXT =
+export const SUMMARY_BRIDGE_TEXT =
   '[harness] Earlier context was compacted into the summary above; the current turn continues.'
+
+const isBridged = (surface: readonly SurfaceNode[], index: number) =>
+  surface[index]?.kind === 'summary' && surface[index + 1]?.kind === 'assistant'
+
+/** The summaries of a surface that the line above follows in a request. */
+export const bridgedSummaries = (surface: readonly SurfaceNode[]): Seq[] =>
+  surface.filter((_, index) => isBridged(surface, index)).map((node) => node.seq)
 
 export type ToolCallOrderEntry = {
   readonly assistantSeq: Seq
@@ -40,7 +47,7 @@ export function closeToolResultMessages(
   for (let k = 0; k < surface.length; k++) {
     const node = surface[k]
     if (node === undefined) continue
-    if (node.kind === 'summary' && surface[k + 1]?.kind === 'assistant') {
+    if (isBridged(surface, k)) {
       messages.push(render(node), {
         role: 'user',
         seq: 0,

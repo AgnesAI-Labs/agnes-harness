@@ -175,7 +175,11 @@ describe('turn limits the model is told about', () => {
       })
       expect(request.requestOnlyMessages).toBe(1)
     }
-    // Nothing of it is written: the only notes on the ledger are the threshold notes.
+    // Audit events mirror the exact, per-request text without adding stale clock messages to history.
+    const clocks = await log.scan({ type: 'x/core/turn-time', order: 'asc', limit: 100 })
+    expect(clocks.map((row) => (row.data as { text: string }).text)).toEqual(
+      MEASURED.flatMap((value) => (value ? [`${FRAMED}${value}${REQUEST_NOTE_CLOSE}`] : [])),
+    )
     expect(await timeNotes(log)).toEqual([])
     expect(await noteRows(log)).toBe((await limitNotes(log)).length)
     // Before the low-time window, each request's whole message list is an exact prefix of the next
@@ -191,6 +195,7 @@ describe('turn limits the model is told about', () => {
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(JSON.stringify(provider.requests.at(-1))).not.toContain('[turn time]')
+    expect(await log.scan({ type: 'x/core/turn-time', limit: 100 })).toHaveLength(clocks.length)
     expect(provider.requests.at(-1)?.requestOnlyMessages).toBeUndefined()
     expect(await timeNotes(log)).toEqual([])
   })

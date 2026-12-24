@@ -192,11 +192,9 @@ export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
  * The turn's measured time for the request being assembled, in a turn with a time limit. The
  * threshold notes above say what remained when a threshold was crossed; once remaining time enters
  * the low-time warning window (`shouldEmitTurnTime`), this text is measured from the clock at each
- * request and sent as a request-only Core note (`[turn time]`): it is never written to the ledger,
- * so a long turn does not pile up one stale figure per request in its history, and no earlier
- * figure stays behind to contradict it. A recovered turn needs nothing rebuilt: the limit comes
- * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
- * deadline again.
+ * request and sent as a request-only Core note (`[turn time]`): an audit row records it outside the
+ * conversation. No stale figure accumulates in history or contradicts the next measurement.
+ * A recovered turn reads its deadline from the ledger (see `time-limit.ts`).
  */
 export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string): string {
   const left = limit.deadlineAt - now

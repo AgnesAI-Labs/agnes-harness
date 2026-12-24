@@ -173,6 +173,8 @@ export function scriptedEndpoint(
     reason?: string
     history?: string
     parkedTicket?: string
+    /** The rows a session has before its first turn, as type and data. */
+    opening?: Array<[string, Record<string, unknown>]>
     /** Holds this turn's rows back a tick, so a replay scheduled earlier is delivered ahead of them. */
     slowRows?: boolean
     /**
@@ -230,6 +232,7 @@ export function scriptedEndpoint(
   // time attach reports lastSeq. Replayed on attach, exactly as daemon replays from the cursor, so a
   // resume test sees the history it has to skip past rather than a stream that starts empty.
   const history: Array<{ event: Record<string, unknown>; meta: HarnessMeta }> = []
+  const opening = (opts.opening ?? []).map(([type, data]) => ({ event: ev(type, data), meta: meta('event') }))
   if (opts.history !== undefined) {
     history.push({ event: ev('turn/start', { turn: 1, trigger: 'prompt' }), meta: meta('event') })
     history.push({
@@ -267,6 +270,8 @@ export function scriptedEndpoint(
     .on('_agnes/v1/session.detach', () => ({}))
     .on('_agnes/v1/session.attach', (_p, ep) => {
       const lastSeq = seq
+      // A real daemon replays the ledger before it answers the attach.
+      for (const row of opening) ep.pushEvent(FAKE_SESSION_ID, row.event, row.meta)
       later(() => {
         for (const h of history) ep.pushEvent(FAKE_SESSION_ID, h.event, h.meta)
       })

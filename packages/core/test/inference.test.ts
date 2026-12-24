@@ -271,6 +271,14 @@ describe('Inference segment', () => {
     ).toBe(true)
     const headers = await log.scan({ type: 'request/header', limit: 10 })
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'native-image' } })
+    const labels = await log.scan({ type: 'x/core/tool-image-label', limit: 10 })
+    const actual = provider.requests[1]?.messages.flatMap((msg) =>
+      msg.content.flatMap((b) =>
+        b.type === 'text' && b.text.startsWith('[untrusted tool image;') ? [b.text] : [],
+      ),
+    )
+    expect(actual).toHaveLength(1)
+    expect(labels.map((e) => (e.data as { text: string }).text)).toEqual(actual)
   })
 
   it('sizes an image request for a thinking model and safe wire compat through the host fallback instead of ending the turn', async () => {
@@ -1537,9 +1545,17 @@ describe('Inference segment', () => {
       const recovered = await openSession({ storage: first.storage, provider, writerRunId: 'replacement' })
       await recovered.session.resume()
       recovered.session.preset.model.retry.baseDelayMs = 0
+      recovered.session.preset.model.thinking.primary = 'high'
       expect(await recovered.session.runInference()).toEqual({ phase: 'inference' })
       expect(await recovered.session.runInference()).toEqual({ phase: 'failure_drain' })
       expect(provider.requests.map((req) => req.sampling?.thinking)).toEqual([lowest, lowest])
+      // The preset asks for high: each request that asked for another level says so on the ledger.
+      expect(
+        (await recovered.log.scan({ type: 'x/core/request-thinking', limit: 3 })).map((row) => row.data),
+      ).toEqual([
+        { slot: 'primary', thinking: lowest, preset: 'high' },
+        { slot: 'primary', thinking: lowest, preset: 'high' },
+      ])
       expect(await recovered.log.scan({ type: 'x/core/output-continuation', limit: 2 })).toHaveLength(1)
       expect(await recovered.log.scan({ type: 'assistant/message', limit: 3 })).toHaveLength(2)
       expect(await recovered.log.scan({ type: 'cost/ledger', limit: 3 })).toHaveLength(3)

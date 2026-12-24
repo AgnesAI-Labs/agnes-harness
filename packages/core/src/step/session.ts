@@ -558,6 +558,8 @@ export interface SessionDeps
   /** Runs refinement plans and applies them between turns; omitted means refinement is unavailable. */
   refinement?: RefinementDeps
   agnesVersion?: string
+  /** Commit and platform of the running build, as `session/start` records them. */
+  build?: Pick<SessionStart, 'commit' | 'platform'>
   /** Host-resolved session owner, asked per tool call; undefined when unknown (never empty). */
   sessionPrincipal?: (sessionKey: string) => string | undefined
   /**
@@ -1230,6 +1232,7 @@ export class SessionImpl {
           preset: this.preset.name,
           ...(this.preset.permission ? { permission: this.preset.permission } : {}),
           agnesVersion: this.d.agnesVersion ?? '0.0.0',
+          ...this.d.build,
           ...(modelSettings.length ? { modelSettings } : {}),
           ...(this.d.imported ? { imported: this.d.imported } : {}),
           ...(this.d.delegation ? { delegation: this.d.delegation } : {}),

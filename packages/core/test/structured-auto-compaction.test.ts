@@ -4724,6 +4724,20 @@ it.each(['summary', 'summary-with-runtime-note', 'file-excerpt', 'structured-asy
         '[harness] Earlier context was compacted into the summary above; the current turn continues.',
       )
     }
+    // The line between a summary and the assistant message after it is on the ledger word for word,
+    // once for each summary it followed, and only when a request carried it.
+    const BRIDGE =
+      '[harness] Earlier context was compacted into the summary above; the current turn continues.'
+    const carried = requests.filter(
+      (w) => w.kind === 'inference' && JSON.stringify(w.messages).includes(BRIDGE),
+    )
+    const written = (await log.scan({ type: 'x/core/summary-bridge', limit: 100 })).map(
+      (row) => row.data as { summarySeq: number; text: string },
+    )
+    expect(written.length > 0).toBe(carried.length > 0)
+    expect(written.every((row) => row.text === BRIDGE)).toBe(true)
+    expect(new Set(written.map((row) => row.summarySeq)).size).toBe(written.length)
+    if (mode !== 'summary-with-runtime-note') expect(carried.length).toBeGreaterThan(written.length)
     expect(offlineCount(finalPrimary) + 1024).toBeLessThanOrEqual(18_000)
   },
 )

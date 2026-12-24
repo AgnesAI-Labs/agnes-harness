@@ -35,6 +35,8 @@ export type AssembleDeps = HostPaths &
     childRoles?: KernelOptions['childRoles']
     referenceLimits?: Partial<import('@agnes/extension-api').ReferenceLimits>
     homeDir?: string
+    /** Commit the running build was made from, recorded in each session's first row. */
+    buildCommit?: string
     /** Daemon-owned channel bridge; absent embedders refuse channel activation. */
     channelInteractions?: import('@agnes/host-extensions/profile/channel-runtime').ChannelInteractionsFactory
     channelRuntime?: import('@agnes/host-extensions/profile/channel-runtime').ChannelRuntimeFactory

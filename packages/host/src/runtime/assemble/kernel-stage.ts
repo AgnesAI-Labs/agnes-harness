@@ -286,6 +286,7 @@ export async function createKernel(
   const { proc, presets, providerStage, operations, runtimeTarget, skillState, computerUse } = input
   const { discoveredResources, extensionLeases } = input
   const { adapters } = proc
+  const platform = adapters.platform.snapshot()
   const { models, view } = providerStage
   const { pluginTree, bindRuntimeSession } = runtimeTarget
   const runtimeTargetPublisher = runtimeTarget.publisher
@@ -407,6 +408,10 @@ export async function createKernel(
       }),
     clock,
     agnesVersion: deps.agnesVersion ?? '0.0.0',
+    build: {
+      ...(deps.buildCommit ? { commit: deps.buildCommit } : {}),
+      platform: { os: platform.os, arch: platform.arch },
+    },
     sessionPrincipal,
     hookLeaseFor: (source) =>
       source === 'agnes/observability'

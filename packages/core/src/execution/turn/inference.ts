@@ -74,6 +74,7 @@ import {
   type DeriveOutput,
   deriveModelRequest,
   HOOK_CONTEXT_PREFIX,
+  REQUEST_NOTE_OPEN,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
@@ -122,8 +123,10 @@ import { planModelToolCalls } from './inference-tools.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
+import { summaryBridgeRows } from './summary-bridge.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
+import { toolImageLabelRows } from './tool-image-labels.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
@@ -675,6 +678,19 @@ export async function prepareInferenceRequest(
       : out.request.maxTokens,
   )
   const prepared = attachAssembly({ ...out, stamp }, assembly)
+  // Audit the final, framed text with this dispatch. Audit rows never become model history.
+  const count = out.request.requestOnlyMessages
+  if (turnTime && count) {
+    for (const message of out.request.messages.slice(-count)) {
+      const part = message.content[0]
+      if (part?.type === 'text' && part.text.startsWith(REQUEST_NOTE_OPEN + TURN_TIME_PREFIX))
+        prepared.notes.push(s.ev('x/core/turn-time', { text: part.text }, { ignorable: true }))
+    }
+  }
+  prepared.notes.push(...(await summaryBridgeRows(s, surface)), ...(await toolImageLabelRows(s, out.media)))
+  const preset = s.preset.model.thinking[slot]
+  if (thinking !== preset)
+    prepared.notes.push(s.ev('x/core/request-thinking', { slot, thinking, preset }, { ignorable: true }))
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
     prepareToolAvailability(prepared, {
