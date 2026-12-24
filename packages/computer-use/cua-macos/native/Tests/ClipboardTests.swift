@@ -288,30 +288,200 @@ final class ClipboardTests: XCTestCase {
   }
 
   func testReadbackDeadlineAndRevocation() throws {
+    let start = ContinuousClock.now
+    var elapsed = Duration.zero
+    let clock = PasteConsumption.Clock(now: { start + elapsed }, pause: { elapsed += $0 })
     var reads = 0
     var allowed = true
     XCTAssertEqual(
-      PasteConsumption.wait(deadline: .now, live: { allowed }) {
+      PasteConsumption.wait(deadline: start, clock: clock, live: { allowed }) {
         reads += 1
         return true
       }, .interrupted)
     XCTAssertEqual(reads, 0)
     XCTAssertEqual(
-      PasteConsumption.wait(deadline: .now + .seconds(1), live: { allowed }) {
+      PasteConsumption.wait(deadline: start + .seconds(1), clock: clock, live: { allowed }) {
         reads += 1
         allowed = false
         return true
       }, .interrupted)
     XCTAssertEqual(reads, 1)
     XCTAssertEqual(
-      PasteConsumption.wait(deadline: .now + .seconds(1), live: { true }) {
+      PasteConsumption.wait(deadline: start + .seconds(1), clock: clock, live: { true }) {
         throw Refusal.stale
       }, .interrupted)
     XCTAssertEqual(
-      PasteConsumption.wait(deadline: .now + .seconds(1), live: { true }) {
+      PasteConsumption.wait(deadline: start + .seconds(1), clock: clock, live: { true }) {
         reads += 1
         return reads == 3
       }, .completed)
+    elapsed = .zero
+    XCTAssertEqual(PasteConsumption.wait(deadline: start + .seconds(2), clock: clock,
+      live: { true }, read: { false }), .interrupted)
+    XCTAssertEqual(elapsed, .milliseconds(500))
+    elapsed = .zero
+    XCTAssertEqual(PasteConsumption.wait(deadline: start + .milliseconds(7), clock: clock,
+      live: { true }, read: { false }), .interrupted)
+    XCTAssertEqual(elapsed, .milliseconds(7))
+  }
+
+  // No pasteboard, event or process. The owner alone decides whether to restore.
+  private final class SimulatedPaste {
+    var elapsed = Duration.zero
+    var active = true
+    var generation = 0
+    var marker = false
+    var text = "old"
+    var sends = 0
+    var finishes = 0
+    var stopped = false
+    var isolated = false
+    var owned: Bool { generation == 1 && marker && text == "temporary" }
+
+    func run(deadline: Duration = .seconds(4), publish: () throws -> Void = {}, afterPublish: () -> Void = {},
+      send: () throws -> KeyGuardian.Result = { .completed }, read: () throws -> Bool = { true },
+      cleanup: () -> Void = {}, failed: Bool = false
+    ) -> PastePlan.Receipt {
+      let start = ContinuousClock.now
+      let clock = PasteConsumption.Clock(now: { start + self.elapsed }, pause: { self.elapsed += $0 })
+      return PastePlan.run(deadline: start + deadline, clock: clock, live: { active },
+        publish: {
+          try publish()
+          generation = 1
+          marker = true
+          text = "temporary"
+          afterPublish()
+        }, owned: { owned }, send: {
+          sends += 1
+          return try send()
+        }, read: read, finish: {
+          finishes += 1
+          cleanup()
+          if failed { return .failed }
+          guard owned else { return generation == 0 ? .restored : .superseded }
+          text = "old"
+          marker = false
+          return .restored
+        }, takeover: { stopped = true }, isolate: { isolated = true })
+    }
+  }
+
+  func testPasteWaitsForTheOriginalEditorAndFinalizesOnce() {
+    let delayed = SimulatedPaste()
+    let success = delayed.run(read: { delayed.elapsed >= .milliseconds(750) })
+    XCTAssertEqual(success.result, .completed)
+    XCTAssertEqual(success.consumption, .completed)
+    XCTAssertEqual(success.cleanup, .restored)
+    XCTAssertEqual(delayed.text, "old")
+    XCTAssertEqual(delayed.sends, 1)
+    XCTAssertEqual(delayed.finishes, 1)
+
+    for budget in [Duration.milliseconds(37), .seconds(3)] {
+      let unread = SimulatedPaste()
+      let receipt = unread.run(deadline: budget, read: { false })
+      XCTAssertEqual(unread.elapsed, min(budget, .seconds(1)))
+      XCTAssertEqual(receipt.dispatch, .completed)
+      XCTAssertEqual(receipt.consumption, .interrupted)
+      XCTAssertEqual(receipt.result, .interrupted)
+      XCTAssertEqual(receipt.cleanup, .restored)
+      XCTAssertEqual(unread.sends, 1)
+      XCTAssertEqual(unread.finishes, 1)
+      XCTAssertEqual(unread.text, "old")
+    }
+    let late = SimulatedPaste()
+    XCTAssertEqual(late.run(read: {
+      late.elapsed = .seconds(1)
+      return true
+    }).result, .interrupted)
+    XCTAssertEqual(late.sends, 1)
+  }
+
+  func testPastePreservesExternalEditsAndReportsCleanupSeparately() {
+    let replaced = SimulatedPaste()
+    let prior = replaced.run(afterPublish: {
+      replaced.text = "user copy"
+      replaced.generation += 1
+    })
+    XCTAssertEqual(prior.cleanup, .superseded)
+    XCTAssertEqual(replaced.sends, 0)
+    XCTAssertEqual(replaced.text, "user copy")
+    XCTAssertEqual(replaced.finishes, 1)
+    for duringRead in [true, false] {
+      let board = SimulatedPaste()
+      let receipt = board.run(read: {
+        if duringRead {
+          board.generation += 1
+          board.text = "new"
+        }
+        return true
+      }, cleanup: {
+        if !duringRead { board.marker = false }
+      })
+      XCTAssertEqual(board.text, duringRead ? "new" : "temporary")
+      XCTAssertEqual(receipt.dispatch, .completed)
+      XCTAssertEqual(receipt.consumption, duringRead ? .interrupted : .completed)
+      XCTAssertEqual(receipt.cleanup, .superseded)
+      XCTAssertEqual(receipt.result, .interrupted)
+      XCTAssertTrue(board.stopped)
+      XCTAssertFalse(board.isolated)
+      XCTAssertEqual(board.finishes, 1)
+    }
+    let failed = SimulatedPaste()
+    let receipt = failed.run(failed: true)
+    XCTAssertEqual(receipt.dispatch, .completed)
+    XCTAssertEqual(receipt.consumption, .completed)
+    XCTAssertEqual(receipt.cleanup, .failed)
+    XCTAssertEqual(receipt.result, .isolated)
+    XCTAssertTrue(failed.isolated)
+    XCTAssertEqual(failed.finishes, 1)
+  }
+
+  func testPasteRefusesBeforeDispatchAndAlwaysSettles() {
+    let rejected = SimulatedPaste()
+    let prior = rejected.run(publish: { throw Refusal.forbidden })
+    XCTAssertEqual(prior.publication, .notPublished)
+    XCTAssertEqual(prior.result, .refused)
+    XCTAssertNil(prior.consumption)
+    XCTAssertEqual(rejected.sends, 0)
+    XCTAssertEqual(rejected.finishes, 1)
+    let uncertain = SimulatedPaste()
+    let lost = uncertain.run(publish: {
+      uncertain.generation = 1
+      uncertain.marker = true
+      uncertain.text = "temporary"
+      throw Refusal.stale
+    })
+    XCTAssertEqual(lost.publication, .unconfirmed)
+    XCTAssertEqual(lost.result, .interrupted)
+    XCTAssertEqual(lost.cleanup, .restored)
+    XCTAssertEqual(uncertain.text, "old")
+    XCTAssertEqual(uncertain.sends, 0)
+    XCTAssertEqual(uncertain.finishes, 1)
+    let expired = SimulatedPaste()
+    let late = expired.run(deadline: .milliseconds(20), cleanup: { expired.elapsed = .milliseconds(20) })
+    XCTAssertEqual(late.consumption, .completed)
+    XCTAssertEqual(late.cleanup, .restored)
+    XCTAssertEqual(late.result, .interrupted)
+    let revoked = SimulatedPaste()
+    let receipt = revoked.run(publish: { revoked.active = false })
+    XCTAssertEqual(receipt.publication, .published)
+    XCTAssertEqual(receipt.dispatch, .refused)
+    XCTAssertNil(receipt.consumption)
+    XCTAssertEqual(receipt.result, .interrupted)
+    XCTAssertEqual(revoked.sends, 0)
+    XCTAssertEqual(revoked.finishes, 1)
+    XCTAssertEqual(revoked.text, "old")
+    for result in [KeyGuardian.Result.refused, .isolated, .interrupted] {
+      let board = SimulatedPaste()
+      let settled = board.run(send: { result }, read: {
+        XCTFail("No confirmed delivery")
+        return true
+      })
+      XCTAssertEqual(settled.dispatch, result)
+      XCTAssertNil(settled.consumption)
+      XCTAssertEqual(settled.result, result == .isolated ? .isolated : .interrupted)
+      XCTAssertEqual(board.finishes, 1)
+    }
   }
 
   func testExecutorCrash() throws {

@@ -55,18 +55,19 @@ extension InputContext {
     let owner = KeyGuardian.Owner(lease: lease, action: id, epoch: epoch)
     let target = el.control.window.owner
     let paste = KeyStroke(code: code, flags: .maskCommand)
-    let clipboard = try ClipboardWatch.start()
     let live = {
-      deadline > .now && target.isCurrent && fence.holding(owner, activity: activity)
+      !Task.isCancelled && deadline > .now && target.isCurrent && fence.holding(owner, activity: activity)
     }
-    var result = KeyGuardian.Result.refused
-    do {
+    guard live() else { return .refused }
+    let clipboard = try ClipboardWatch.start()
+    return PastePlan.run(deadline: deadline, live: live, publish: {
       try clipboard.begin(content) {
         try validate()
         guard Clipboard.permitted, live() else { throw Refusal.forbidden }
       }
+    }, owned: clipboard.owned, send: {
       try validate()
-      result = try paste.send(to: target, in: fence, owner: owner, marker: marker,
+      return try paste.send(to: target, in: fence, owner: owner, marker: marker,
         alive: live, ready: {
           Clipboard.permitted && target.isCurrent && desktopAvailable()
             && Permissions.probe().ready
@@ -75,47 +76,109 @@ extension InputContext {
             && el.control.node.read(kAXFocusedAttribute) as? Bool == true
             && (try? KeyboardLayout.current()) == observation.inputLayout && clipboard.owned()
         })
-      if result == .completed {
-        // Verify that the original editor consumed the paste.
-        // Poll only the original document. No second command, even on timeout.
-        result = PasteConsumption.wait(deadline: deadline, live: { live() && clipboard.owned() }) {
-          guard Clipboard.permitted, desktopAvailable(), Permissions.probe().ready,
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
-            (try? observation.context.check(el.control.window)) != nil,
-            (try? observation.window.check()) != nil, live()
-          else { throw Refusal.stale }
-          guard let after = try? el.control.readEditor(expected: expected, selection: selection)
-          else { return false }
-          return after.document == el.text?.document
-        }
-      }
+    }, read: {
+      guard Clipboard.permitted, desktopAvailable(), Permissions.probe().ready,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+        (try? observation.context.check(el.control.window)) != nil,
+        (try? observation.window.check()) != nil, live()
+      else { throw Refusal.stale }
+      guard let after = try? el.control.readEditor(expected: expected, selection: selection)
+      else { return false }
+      guard after.document == el.text?.document else { throw Refusal.stale }
+      return true
+    }, finish: clipboard.finish, takeover: fence.takeover, isolate: fence.invalidate).result
+  }
+}
+
+enum PastePlan {
+  enum Publication { case notPublished, unconfirmed, published }
+
+  // The editor, the key pair and the clipboard owner acknowledge different
+  // facts. Keep them separate even when the caller needs a single outcome.
+  struct Receipt {
+    let publication: Publication
+    let dispatch: KeyGuardian.Result
+    let consumption: KeyGuardian.Result?
+    let cleanup: Clipboard.Cleanup
+    let validAfterCleanup: Bool
+
+    var result: KeyGuardian.Result {
+      if cleanup == .failed || dispatch == .isolated { return .isolated }
+      guard publication != .notPublished else { return .refused }
+      // Even a refused key pair follows an observable temporary publication.
+      guard cleanup == .restored, consumption == .completed, validAfterCleanup else { return .interrupted }
+      return .completed
+    }
+  }
+
+  static func run(
+    deadline: ContinuousClock.Instant, clock: PasteConsumption.Clock = .init(),
+    live: () -> Bool, publish: () throws -> Void, owned: () -> Bool,
+    send: () throws -> KeyGuardian.Result, read: () throws -> Bool,
+    finish: () -> Clipboard.Cleanup, takeover: () -> Void, isolate: () -> Void
+  ) -> Receipt {
+    func current() -> Bool {
+      !Task.isCancelled && clock.now() < deadline && live() && clock.now() < deadline
+    }
+    var publication = Publication.notPublished
+    let dispatch: KeyGuardian.Result
+    do {
+      guard current() else { throw Refusal.forbidden }
+      // The watcher can publish before its final acknowledgement arrives.
+      publication = .unconfirmed
+      try publish()
+      publication = .published
+      guard current(), owned(), current() else { throw Refusal.stale }
+      dispatch = try send()
     } catch {
-      // Validation failed before dispatch. Cleanup still runs after revocation.
-      result = .refused
+      // A permission refusal from begin precedes the publish handshake.
+      if publication == .unconfirmed && error as? Refusal == .forbidden { publication = .notPublished }
+      // KeyStroke throws only during preparation. After a down it returns
+      // a delivery result, including any release failure.
+      dispatch = .refused
     }
-    switch clipboard.finish() {
-    case .failed: return .isolated
-    case .superseded:
-      fence.takeover()
-      return result == .completed ? .interrupted : result
-    case .restored: return result == .completed && !live() ? .interrupted : result
+    let consumption = dispatch == .completed
+      ? PasteConsumption.wait(deadline: deadline, clock: clock, limit: .seconds(1),
+        live: { live() && owned() }, read: read)
+      : nil
+    // Always settle, even after cancellation or lost ownership. Only the
+    // watcher can compare generation, marker and bytes just before restore.
+    let cleanup = finish()
+    switch cleanup {
+    case .failed: isolate()
+    case .superseded: takeover()
+    case .restored: break
     }
+    return Receipt(publication: publication, dispatch: dispatch, consumption: consumption,
+      cleanup: cleanup, validAfterCleanup: cleanup == .restored && consumption == .completed && current())
   }
 }
 
 // This phase has no dispatch callback. A timeout, lost ownership or
 // revocation leaves the original write unresolved.
 enum PasteConsumption {
+  struct Clock {
+    var now: () -> ContinuousClock.Instant = { .now }
+    var pause: (Duration) -> Void = {
+      Thread.sleep(forTimeInterval: Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18)
+    }
+  }
+
   static func wait(
-    deadline: ContinuousClock.Instant, live: () -> Bool, read: () throws -> Bool
+    deadline: ContinuousClock.Instant, clock: Clock = .init(), limit: Duration = .milliseconds(500),
+    live: () -> Bool, read: () throws -> Bool
   ) -> KeyGuardian.Result {
-    let until = min(deadline, .now + .milliseconds(500))
-    while .now < until && live() {
-      guard .now < until else { break }
+    let until = min(deadline, clock.now() + limit)
+    func current() -> Bool {
+      !Task.isCancelled && clock.now() < until && live() && clock.now() < until
+    }
+    while current() {
       do {
-        if try read() { return live() && .now < until ? .completed : .interrupted }
+        if try read() { return current() ? .completed : .interrupted }
       } catch { break }
-      Thread.sleep(forTimeInterval: 0.015)
+      let remaining = clock.now().duration(to: until)
+      guard remaining > .zero, !Task.isCancelled else { break }
+      clock.pause(min(.milliseconds(15), remaining))
     }
     return .interrupted
   }
