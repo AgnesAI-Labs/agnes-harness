@@ -63,14 +63,28 @@ final class WindowActivityTests: XCTestCase {
     try events.select("host")
     var source = panelSource()
     var writes = 0
-    func dispatch(_ id: String, window: Int, target: Int, focus: Int? = nil) throws {
+    var liveFocus = 4
+    let service = source.serviceFocus
+    var modal: Bool? = false
+    var linkedWindow: Int? = 1
+    func dispatch(_ id: String, window: Int, target: Int, focus: Int = 4) throws {
+      liveFocus = focus
+      source.serviceFocus = { pid in
+        if pid == host.pid { return (window, liveFocus) }
+        return try service(pid)
+      }
       try fence.guarding(activity: events.count, {
-        try source.requireHost(host, focusedWindow: window, target: target, focus: focus)
+        try source.requireInputHost(host, focusedWindow: window, target: target, focus: focus,
+          windowOf: { _ in linkedWindow }, modal: { _ in modal })
       }) {
         try fence.dispatch("lease", epoch: 1, action: id, activity: events.count) { writes += 1 }
       }
     }
     try dispatch("local", window: 1, target: 4)
+    let owner = source.serverOwner
+    source.serverOwner = { _ in 72 }
+    assertStale(try dispatch("reused-host-number", window: 1, target: 4))
+    source.serverOwner = owner
     for kind in ["open-panel", "save-panel"] {
       source.identifier = { $0 == 2 ? kind : nil }
       XCTAssertThrowsError(try dispatch(kind, window: 1, target: 4, focus: 3)) {
@@ -83,6 +97,42 @@ final class WindowActivityTests: XCTestCase {
         }
       }
     }
+    // A transient receiver can be nested under a group even when the
+    // focused window is still the document and the identifier is missing.
+    source.identifier = { _ in nil }
+    let role = source.role
+    for kind in [kAXSheetRole, "AXPopover", kAXMenuRole] {
+      source.role = { node in node == 2 ? kind : try role(node) }
+      for (target, focus) in [(3, 4), (4, 3), (3, 3)] {
+        XCTAssertThrowsError(try dispatch("\(kind)-\(target)-\(focus)", window: 1, target: target, focus: focus)) {
+          XCTAssertEqual($0 as? Refusal, .forbidden)
+        }
+      }
+    }
+    source.role = role
+    modal = true
+    assertStale(try dispatch("blocked", window: 1, target: 4))
+    modal = nil
+    assertStale(try dispatch("unknown", window: 1, target: 4))
+    modal = false
+    linkedWindow = 2
+    assertStale(try dispatch("different-window", window: 1, target: 4))
+    linkedWindow = 1
+    // A renderer can share the host's AXWindow link. Neither a foreign
+    // ancestor nor a local proxy for its window can inherit the grant.
+    source.parent = { [4: 1, 5: 6, 6: 1][$0] }
+    source.pid = { $0 == 6 ? 72 : 71 }
+    assertStale(try dispatch("renderer", window: 1, target: 5))
+    assertStale(try dispatch("renderer-focus", window: 1, target: 4, focus: 5))
+    source.pid = { _ in 71 }
+    source.number = { $0 == 5 ? 21 : 11 }
+    assertStale(try dispatch("proxy", window: 1, target: 5))
+    source.number = { _ in 11 }
+    source.parent = { node in
+      if node == 5 { liveFocus = 5 }
+      return 1
+    }
+    assertStale(try dispatch("refocused", window: 1, target: 5))
     XCTAssertEqual(writes, 1)
   }
 
@@ -181,6 +231,17 @@ final class WindowActivityTests: XCTestCase {
     assertStale(try source.requireHost(host, focusedWindow: 100, target: 611, focus: 611))
     assertStale(try source.requireHost(host, focusedWindow: 100, target: 4, focus: 4))
     try source.requireHost(host, focusedWindow: 100, target: 4, focus: 611)
+    // A local background AX action may leave focus in another verified
+    // document. Two distinct windows claiming the same ID are ambiguous.
+    source.serviceFocus = { _ in (100, 611) }
+    func background() throws {
+      try source.requireInputHost(host, focusedWindow: 100, target: 4, focus: 611,
+        windowOf: { $0 == 4 ? 1 : 100 }, modal: { _ in false })
+    }
+    source.number = { $0 == 1 ? 11 : ($0 == 100 ? 12 : nil) }
+    try background()
+    source.number = { $0 == 1 || $0 == 100 ? 11 : nil }
+    assertStale(try background())
   }
 
   func testPanelAncestryHasItsOwnHundredNodeLimit() throws {
@@ -220,6 +281,15 @@ final class WindowActivityTests: XCTestCase {
 
   func testUnknownRecipientRetiresOnlyPossibleWindows() throws {
     let events = WindowActivity()
+    // A browser worker can receive an event carrying the host window
+    // number. The PID conflict cannot prove that the host was idle.
+    events.publish(["host": .init(pid: 71, id: 11, since: 1),
+      "sibling": .init(pid: 71, id: 12, since: 1)])
+    try events.select("host")
+    XCTAssertFalse(events.record(pid: 72, id: 13, time: 2, external: true))
+    XCTAssertTrue(events.record(pid: 72, id: 11, time: 2, external: true))
+    XCTAssertEqual(events.conflict, .uncertainInput)
+    try events.select("sibling")
     events.publish([
       "one": .init(pid: 71, id: 11, since: 1),
       "two": .init(pid: 71, id: 12, since: 1),

@@ -159,14 +159,18 @@ final class WindowActivity {
       }
       var active = false
       for (ref, recipient) in windows where time >= recipient.since {
-        if pid > 0 && recipient.pid != pid { continue }
+        // A system panel or renderer may carry the host's window number.
+        // Conflicting event fields cannot establish an unrelated recipient.
+        // Peer writes, in contrast, carry the writer's verified binding.
+        let sameNumber = id != nil && id == recipient.id
+        if pid > 0 && recipient.pid != pid && !(external && sameNumber) { continue }
         if let id, id != kCGNullWindowID, let known = recipient.id {
           if known != id { continue }
         } else if let resolved, let ax = recipient.ax, !CFEqual(ax, resolved) {
           continue
         }
         if changed[ref] == nil {
-          let exact = pid > 1 && id != nil && id == recipient.id
+          let exact = pid > 1 && pid == recipient.pid && sameNumber
           changed[ref] = external ? (exact ? .targetInput : .uncertainInput) : .peerWrite
         }
         if ref == selected { active = true }

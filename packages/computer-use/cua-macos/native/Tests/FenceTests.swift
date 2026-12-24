@@ -374,10 +374,15 @@ extension FenceTests {
     let b = WindowLayer(id: 2, pid: 2, bounds: rect, layer: 0, alpha: 1)
     let now = ContinuousClock.now
     func hit(_ layers: [WindowLayer], _ top: CGWindowID) -> ActivityTracker.Hit {
-      ActivityTracker.hit(layers, top: top, pid: 1, rect: rect)
+      ActivityTracker.hit(layers, top: top, pid: 1, rect: rect, window: 1)
     }
     XCTAssertTrue(tracker.quiet(hit([b], 2), now: now))
     XCTAssertTrue(tracker.quiet(hit([b, a], 2), now: now))
+    let duplicate = WindowLayer(id: 1, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    XCTAssertEqual(hit([duplicate, a], 1), .unknown)
+    XCTAssertEqual(hit([duplicate], 1), .unknown)
+    let moved = WindowLayer(id: 1, pid: 1, bounds: rect.offsetBy(dx: 1, dy: 0), layer: 0, alpha: 1)
+    XCTAssertEqual(hit([moved], 1), .unknown)
     XCTAssertFalse(tracker.quiet(hit([a, b], 1), now: now))
     XCTAssertFalse(tracker.quiet(hit([a], 1), now: now + .seconds(10)))
     XCTAssertFalse(tracker.quiet(.outside, now: now + .milliseconds(10499)))

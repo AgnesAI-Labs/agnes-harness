@@ -113,15 +113,23 @@ final class ActivityTracker {
     guard let id = CGWindowID(exactly: number), id != kCGNullWindowID,
       let layers = try? WindowLayer.current()
     else { return .unknown }
-    return hit(layers, top: id, pid: identity.window.owner.pid, rect: identity.rect)
+    guard let window = identity.screenID else { return .unknown }
+    return hit(layers, top: id, pid: identity.window.owner.pid, rect: identity.rect, window: window)
   }
 
-  static func hit(_ layers: [WindowLayer], top: CGWindowID, pid: pid_t, rect: CGRect) -> Hit {
-    guard let front = layers.first(where: { $0.id == top }) else { return .unknown }
+  static func hit(_ layers: [WindowLayer], top: CGWindowID, pid: pid_t, rect: CGRect,
+    window: CGWindowID) -> Hit {
+    let hits = layers.filter { $0.id == top }
+    guard top != 0, window != 0, hits.count == 1, let front = hits.first,
+      front.pid > 0, front.onScreen, front.alpha > 0 else { return .unknown }
+    // A reused number must never look like a quiet exit into another app.
+    if top == window {
+      guard front.pid == pid, front.layer == 0, front.bounds == rect else { return .unknown }
+    }
     guard front.pid == pid else { return .outside }
     let candidates = layers.filter { $0.pid == pid && $0.bounds == rect && $0.layer == 0 }
-    guard candidates.count == 1 else { return .unknown }
-    return candidates[0].id == top ? .target : .outside
+    guard candidates.count == 1, candidates[0].id == window else { return .unknown }
+    return window == top ? .target : .outside
   }
 
   func quiet(_ hit: Hit, window: CGWindowID = 0, now: ContinuousClock.Instant = .now,
