@@ -1,5 +1,18 @@
 import AppKit
 
+extension MethodCall {
+  // An incomplete tree can prove either an explicit element or the focused
+  // AX insertion point. It cannot authorize a generic keyboard or paste route.
+  func targetsPartialElement(_ id: String, focused: Bool, axInsertion: Bool) -> Bool {
+    switch kind {
+    case .typeText: return focused && axInsertion
+    case .invoke, .performAction, .click, .setValue, .selectText:
+      return params["elementId"] as? String == id
+    default: return false
+    }
+  }
+}
+
 extension Desktop {
   func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?,
     approvalClick: Bool) throws {
@@ -16,8 +29,9 @@ extension Desktop {
       } else {
         try demand(obs.permitsElement(el))
         if !obs.complete {
-          guard p["elementId"] as? String == el.id,
-            [.invoke, .performAction, .click, .setValue, .selectText, .typeText].contains(method)
+          guard input.call.targetsPartialElement(
+            el.id, focused: obs.context.focus == el.control.node && obs.context.window == obs.window.window.ax,
+            axInsertion: el.text?.purpose == "typeText" && el.text?.unicodeOnly == false && el.insertionPoint != nil)
           else { throw Refusal.forbidden }
           try obs.requireDelivered(el.id)
         }

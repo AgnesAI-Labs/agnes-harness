@@ -143,6 +143,20 @@ final class ParentAXTests: XCTestCase {
       let button = try XCTUnwrap(snapshot.controls.first { $0.row.node == 4 })
       let field = try XCTUnwrap(snapshot.controls.first { $0.row.node == 3 })
       XCTAssertTrue(field.row.independentTarget(field.position, root: 0, depth: 1))
+      // typeText has no elementId on the public protocol. Only the already
+      // delivered, focused AX insertion point may use this partial path.
+      let surface: Object = ["appHandle": "editor", "windowId": "doc", "text": "第一行"]
+      let text = try signedCall("typeText", surface)
+      let paste = try signedCall("paste", surface)
+      XCTAssertTrue(text.targetsPartialElement("field", focused: true, axInsertion: true))
+      XCTAssertFalse(text.targetsPartialElement("field", focused: false, axInsertion: true))
+      XCTAssertFalse(text.targetsPartialElement("field", focused: true, axInsertion: false))
+      XCTAssertFalse(paste.targetsPartialElement("field", focused: true, axInsertion: true))
+      let buttonCall = try signedCall("invoke", [
+        "appHandle": "editor", "windowId": "doc", "snapshotId": "page", "elementId": "create",
+      ])
+      XCTAssertTrue(buttonCall.targetsPartialElement("create", focused: false, axInsertion: false))
+      XCTAssertFalse(buttonCall.targetsPartialElement("field", focused: true, axInsertion: true))
       XCTAssertFalse(button.row.independentTarget(nil, root: 0, depth: 2))
       XCTAssertFalse(button.row.independentTarget(button.position, root: 99, depth: 2))
       XCTAssertFalse(button.row.independentTarget(field.position, root: 0, depth: 2))
