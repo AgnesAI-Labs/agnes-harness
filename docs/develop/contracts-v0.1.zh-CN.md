@@ -4,7 +4,7 @@
 
 [插件架构](architecture-plugins.zh-CN.md) · [作者指南](../extend/README.zh-CN.md) · [版本规则](../maintainers/versioning.zh-CN.md)
 
-本文维护产品 v0.1 的作者合同清单，Extension API 为 **5.33.0**。源码、schema 与包出口共同定义当前行为；请固定源码版本。本文不代表已发行或完整部署验收，发行结果应引用对应版本的 CI 与验收记录。
+本文维护产品 v0.1 的作者合同清单，Extension API 为 **5.34.0**。源码、schema 与包出口共同定义当前行为；请固定源码版本。本文不代表已发行或完整部署验收，发行结果应引用对应版本的 CI 与验收记录。
 
 工具作者可以在 `ToolMeta.resultPolicy` 中声明结果易变性、回读成本及要保留的 `evidenceFields`。压缩引擎可从 `CompactionInput.contextPipeline` 读取会话能力；缺省时沿用 legacy。可选的 `ToolContext.refReader` 由 Host 绑定读取身份，策略声明本身不授予读取权限。
 
@@ -18,7 +18,7 @@ typed 会话在工具调用记录中保存准入时的结果策略。成功和�
 
 **stable** 表示已建立、拟在 v0.1 中给予兼容保护的作者合同；**experimental** 表示仍演进的合同，使用时必须对齐源码、示例与 testkit 版本。两种标签都不代表生产就绪、平台支持、任意插件隔离或 npm 可用。候选政策在维护者接受产品冻结时生效；已有预览版本仍遵循[预览版本政策](../maintainers/versioning.zh-CN.md)。
 
-已接受的 stable 合同在公开包中遵循 semver：不兼容签名、删除、缩小可接受输入或改变可观察保证须升主版本；兼容新增升次版本；兼容修复升补丁版本。产品 `v0.1` 发布 extension API `5.33.0`。experimental 修改也必须给出变更与迁移说明，即使预览版本号暂不变。仓库的已发布包 semver 规则也适用于 experimental 出口，本候选不新增已发布包例外。已发布的 stable 接口不能靠改标 experimental 来绕过主版本规则。
+已接受的 stable 合同在公开包中遵循 semver：不兼容签名、删除、缩小可接受输入或改变可观察保证须升主版本；兼容新增升次版本；兼容修复升补丁版本。产品 `v0.1` 发布 extension API `5.34.0`。experimental 修改也必须给出变更与迁移说明，即使预览版本号暂不变。仓库的已发布包 semver 规则也适用于 experimental 出口，本候选不新增已发布包例外。已发布的 stable 接口不能靠改标 experimental 来绕过主版本规则。
 
 弃用说明必须在 API changelog 与双语指南中写明旧名称、替代方案、兼容窗口和迁移办法。此规则只保护公开发布后已接受的 stable 别名：至少保留至后续一个次版本发行，且只能在主版本中删除。尚未发布的预览构建不承诺永久保留现有别名；退役格式明确拒绝并提示使用新的空 home，不做转换或沿用旧字节的信任摘要。安全原因的例外须明确发行说明与恢复步骤。本文不为 `defineKind` 输入 `restartRequired`（改用 `scope`；重启要求由它推导）指定删除日期。本轮保留 generation 别名、ACP `session/load`、without/fresh 执行闸门、旧 home 布局检测与 Windows 安全回退。插件 checkpoint 和数据迁移需要各自的兼容决定；升级包或迁移 generation 不会自动迁移 schema。
 
@@ -279,3 +279,5 @@ Extension API 5.22.0 还为渠道新增可选的 `Sender.kind`（`user` 或 `bot
 Extension API 5.25.0 至 5.32.0 陆续新增：按修订号删除主人记忆主题（5.25.0）；v2 profile 级渠道实例、`provides: ['channel']`、交互式 `startAuth`、按实例隔离的 `checkpoint` / `onStateChange`、`channelConformance`，以及面向声明 `wake: true` 且经账本准入的会话效果服务的 `ServiceContext.wake`（5.26.0）；被动回复渲染 `ChannelAdapter.renderPassiveReply`（5.27.0）；`tool_result` 结构化 `reminder`、`ToolContext.fs.writeVersioned` 的第四个词法路径参数与 `x-agnes-authentication` 注解（5.28.0）；`ExtensionContext.info.stateDir` 与 `SessionRef.principal`（5.29.0）；`agnes.sharedTools`、`NavigationCardPayload`（`BoundWakeInput.navigationCard`、`BoundWakes.supportsNavigationCard`）以及面向已审核追加界面任务交接的 `ServiceContext.handoff`（5.31.0）；只读自定义 Intelligent UI 导航卡及 `BoundWakes.supportsCustomNavigationCard` 与失败关闭的 `UNDECLARED_CUSTOM_COMPONENT` 降级信号（5.32.0）。对应的 daemon RPC 方法包括 `_agnes/v1/workspace.ensure`、`_agnes/v1/additiveUi.*`（`preview`、`confirm`、`approve`、`list`、`revoke`）、`_agnes/v1/clientModules.handoff` 与 `_agnes/v1/session.navigationCards`。
 
 Extension API 5.33.0 新增 `ProfileModelsPort`（`init.models`），供声明 `model: true` 的插件的托管服务使用：不打开会话即可调用主人配置的模型。见[后台模型调用](../extend/background-models.zh-CN.md)。
+
+Extension API 5.34.0 允许任何已安装插件的工具和钩子使用 `ctx.sideCall`：插件行注入 `sideCall` 并声明 `model: true`，主人的信任即为授权。Core 在每次调用前检查插件是否仍启用、受信任且版本未变，不满足时取消进行中的调用。会话内的旁路调用也会返回 `finishReason`，以及 `invalid-output` 失败时没能解析的原文 `text`。见[在工具和钩子里调用模型](../extend/tool-models.zh-CN.md)。

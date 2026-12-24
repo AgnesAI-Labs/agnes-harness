@@ -34,6 +34,8 @@ export type ActionRoles = Readonly<{
   }>
   readSource?: Readonly<{ tool: string; argument: string; resource: string; body: string; complete: string }>
 }>
+/** Host's live check that a plugin may still call models. Its signal aborts once it may not. */
+export type SideCallAuthority = Readonly<{ check(): boolean; signal: AbortSignal }>
 export type ToolSource = {
   action?: ActionRoles
   source: string
@@ -41,6 +43,8 @@ export type ToolSource = {
   pluginRowId?: string
   /** Invocation-scoped port authorized by Host; never copied from a tool definition. */
   sideCall?: true
+  /** Present when the port depends on the owner still trusting the plugin; a release grant has none. */
+  sideCallAuthority?: SideCallAuthority
   trust: TrustTier
   /** Host-attested package identity and manifest version; never copied from classifier output. */
   packageIdentity?: string
@@ -156,6 +160,9 @@ export class ToolRegistry {
         ...(registeredSource.action ? { action: registeredSource.action } : {}),
         ...(registeredSource.pluginRowId ? { pluginRowId: registeredSource.pluginRowId } : {}),
         ...(registeredSource.sideCall === true ? { sideCall: true as const } : {}),
+        ...(registeredSource.sideCallAuthority
+          ? { sideCallAuthority: registeredSource.sideCallAuthority }
+          : {}),
       }),
       ...(registeredSource.packageIdentity === undefined
         ? {}

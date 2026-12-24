@@ -6,7 +6,7 @@ English | [简体中文](background-models.zh-CN.md)
 
 A profile-scoped, in-process managed service can call the models the owner configured, with no session open. The plugin sends its own text and gets the answer back. It never sees an API key or an endpoint, and the cost goes to the owner's account. Added in Extension API 5.33.0.
 
-Use this port when the plugin runs the work itself: it decides what to send, reads the answer and decides what comes next. Use a [plugin-managed session](managed-sessions.md) when the model should work with AGH's own tools, permissions and approvals.
+Use this port when the plugin runs the work itself: it decides what to send, reads the answer and decides what comes next. Use a [plugin-managed session](managed-sessions.md) when the model should work with AGH's own tools, permissions and approvals. Tools and hooks have [their own port](tool-models.md).
 
 ## Declare it
 

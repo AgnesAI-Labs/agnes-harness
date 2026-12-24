@@ -41,7 +41,7 @@ type EngineOptions = ConstructorParameters<typeof HookDispatch>[0] & {
   retainSessionRefIdentity?: (session: HookContext['session']) => boolean
   /** Read-only facts every hook context carries (spec 2026-09-15 §4 row 9). Required: no default platform. */
   platform: PlatformFacts
-  sideCallFor?: (caller: string) => import('../loop/scoped-side-call.js').ScopedSideCallPort
+  sideCallFor?: ReturnType<typeof import('../loop/scoped-side-call.js').hookSideCallFactory>
   canDescribeMcp?: HookContext['canDescribeMcp']
   /** Text budget a `tool_result` return is cut to before it is validated or cloned. */
   toolResultMaxBytes?: number
@@ -174,7 +174,10 @@ export class HookEngine {
             if (!lease) throw new CoreError('E_ENVELOPE', 'hook source lease unavailable')
             const payload = bindDelivery(payloadSnapshot(readPayload()), options.checkDelivery)
             if (registration.meta.sideCall && registration.meta.pluginRowId)
-              sideCall = this.options.sideCallFor?.(registration.meta.pluginRowId)
+              sideCall = this.options.sideCallFor?.(
+                registration.meta.pluginRowId,
+                registration.meta.sideCallAuthority,
+              )
             const handlerContext: HookContext = Object.freeze({
               ...identity,
               ...(event === 'context' &&
