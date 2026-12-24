@@ -7,7 +7,11 @@
   "main": "src/main.mjs",
   "scripts": {
     "start": "node scripts/start.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "installer:macos": "node scripts/installer-macos.mjs",
+    "installer:windows": "node scripts/installer-windows.mjs",
+    "release:manifest": "node scripts/release-manifest.mjs",
+    "test:update-e2e": "node scripts/test-update-e2e.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",

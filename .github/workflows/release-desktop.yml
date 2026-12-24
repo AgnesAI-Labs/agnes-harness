@@ -1,0 +1,272 @@
+name: Release Desktop
+
+on:
+  push:
+    tags:
+      - 'desktop-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build installers and self-test signed manifest without creating or uploading a GitHub Release'
+        required: false
+        type: boolean
+        default: true
+      version:
+        description: 'Optional SemVer override for workflow_dispatch (defaults to PUBLIC_PACKAGE_VERSION)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      commit: ${{ steps.meta.outputs.commit }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Validate release tag and PUBLIC_PACKAGE_VERSION
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PUBLIC_VER="$(node -e "import('./packages/cli/tools/release-version.mjs').then(m => console.log(m.PUBLIC_PACKAGE_VERSION))")"
+          if [ "$EVENT_NAME" = "push" ]; then
+            DRY_RUN="false"
+            TAG="$REF_NAME"
+            if [[ ! "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "Tag '$TAG' must match desktop-v<X.Y.Z>." >&2
+              exit 1
+            fi
+            VERSION="${BASH_REMATCH[1]}"
+            if [ "$VERSION" != "$PUBLIC_VER" ]; then
+              echo "Tag version '$VERSION' does not match PUBLIC_PACKAGE_VERSION '$PUBLIC_VER'." >&2
+              exit 1
+            fi
+          else
+            DRY_RUN="${INPUT_DRY_RUN:-true}"
+            VERSION="${INPUT_VERSION:-$PUBLIC_VER}"
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Version '$VERSION' must be strict 3-part SemVer." >&2
+              exit 1
+            fi
+            TAG="desktop-v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA_VAL}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+      - name: Ensure Draft Release exists
+        if: steps.meta.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --target "$COMMIT" \
+              --title "Agnes Harness v${VERSION}" \
+              --notes "Desktop release v${VERSION} (${COMMIT}). Pending maintainer smoke check before publishing."
+          fi
+
+  build-macos-arm64:
+    needs: preflight
+    runs-on: macos-15
+    timeout-minutes: 45
+    outputs:
+      meta: ${{ steps.installer.outputs.meta }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
+      - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Build native helpers and desktop bundle
+        run: |
+          node tools/toolchain/run.mjs --filter @agnes/host build:native
+          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
+          node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
+          node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Build macOS arm64 DMG
+        id: installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/installer-macos.mjs --arch arm64 --json)"
+          echo "meta=${META}" >> "$GITHUB_OUTPUT"
+          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
+          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Upload installer to Draft Release
+        if: needs.preflight.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+
+  build-macos-x64:
+    needs: preflight
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    outputs:
+      meta: ${{ steps.installer.outputs.meta }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
+      - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Build native helpers and desktop bundle
+        run: |
+          node tools/toolchain/run.mjs --filter @agnes/host build:native
+          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
+          node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
+          node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Build macOS x64 DMG
+        id: installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/installer-macos.mjs --arch x64 --json)"
+          echo "meta=${META}" >> "$GITHUB_OUTPUT"
+          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
+          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Upload installer to Draft Release
+        if: needs.preflight.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+
+  build-windows-x64:
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 50
+    outputs:
+      meta: ${{ steps.installer.outputs.meta }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
+      - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Prepare Windows native headers
+        shell: pwsh
+        run: ./.github/scripts/prepare-windows-native.ps1 -CacheRoot "$env:RUNNER_TEMP/agnes-node-headers"
+      - name: Build native helpers and desktop bundle
+        shell: pwsh
+        run: |
+          node tools/toolchain/run.mjs --filter @agnes/host build:native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/toolchain/run.mjs --filter @agnes/desktop package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 Inno Setup installer
+        id: installer
+        shell: pwsh
+        run: |
+          $meta = node packages/desktop/scripts/installer-windows.mjs --version "${{ needs.preflight.outputs.version }}" --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "meta=$meta" >> $env:GITHUB_OUTPUT
+          $installerPath = node -e "console.log(JSON.parse(process.argv[1]).path)" $meta
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "path=$installerPath" >> $env:GITHUB_OUTPUT
+      - name: Upload installer to Draft Release
+        if: needs.preflight.outputs.dry_run != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+
+  publish-manifest:
+    needs: [preflight, build-macos-arm64, build-macos-x64, build-windows-x64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Generate and self-verify desktop-update.json and SHA256SUMS.txt
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          META_ARM64: ${{ needs.build-macos-arm64.outputs.meta }}
+          META_X64: ${{ needs.build-macos-x64.outputs.meta }}
+          META_WIN64: ${{ needs.build-windows-x64.outputs.meta }}
+          AGH_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.AGH_DESKTOP_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          printf '%s\n' "$META_ARM64" > "$WORK_DIR/arm64.json"
+          printf '%s\n' "$META_X64" > "$WORK_DIR/x64.json"
+          printf '%s\n' "$META_WIN64" > "$WORK_DIR/win64.json"
+          OUT_DIR="$WORK_DIR/out"
+          KEY_ARGS=()
+          if [ "$DRY_RUN" = "true" ] && [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+            node -e "import('node:crypto').then(({ generateKeyPairSync }) => { const { privateKey } = generateKeyPairSync('ed25519'); process.stdout.write(privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()); })" > "$WORK_DIR/ephemeral.pem"
+            KEY_ARGS=(--private-key-file "$WORK_DIR/ephemeral.pem")
+          elif [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "Missing AGH_DESKTOP_UPDATE_SIGNING_KEY secret for desktop release." >&2
+            exit 1
+          fi
+          node packages/desktop/scripts/release-manifest.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --commit "$COMMIT" \
+            --metadata-json "$WORK_DIR/arm64.json" \
+            --metadata-json "$WORK_DIR/x64.json" \
+            --metadata-json "$WORK_DIR/win64.json" \
+            --out-dir "$OUT_DIR" \
+            "${KEY_ARGS[@]}"
+          if [ "$DRY_RUN" != "true" ]; then
+            GH_TOKEN="${{ github.token }}" gh release upload "$TAG" \
+              "$OUT_DIR/desktop-update.json" \
+              "$OUT_DIR/SHA256SUMS.txt" \
+              --clobber
+          fi

@@ -24,14 +24,23 @@
 
 ## 桌面端安装包
 
-每次发布桌面端使用以下固定文件名，保持 README 中的 `/releases/latest/download/` 下载链接有效。
+每次发布桌面端使用以下固定文件名，保持 README 中的 `/releases/latest/download/` 下载链接与桌面端自动更新清单地址有效：
 
 - `Agnes-Harness-macos-arm64.dmg`
 - `Agnes-Harness-macos-x64.dmg`
 - `Agnes-Harness-windows-x64-setup.exe`
 - `SHA256SUMS.txt`，记录三个安装包的 SHA-256 校验值。
+- `desktop-update.json`，包含单文件 Ed25519 签名更新清单信封。
 
-将文件上传至对应新源码版本的 Release，重新生成校验文件，三个安装包齐全后将该 Release 标记为 Latest。版本号与源码 revision 记录在发布标题、标签和说明中。
+桌面端发布使用严格三位 SemVer 标签（`desktop-v<X.Y.Z>`），且必须与 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 一致。打标签前先在 [release-notes.json](../../packages/desktop/release-notes.json) 补充面向用户的中英文更新说明。
+
+[Release Desktop](../../.github/workflows/release-desktop.yml) 流水线在 `macos-15`、`macos-15-intel` 和 `windows-latest` 上并行构建三个安装包，直接上传至 Draft Release，使用 [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs) 生成并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后保持在 Draft 状态。维护者下载并完成实机冒烟测试后，再手动 Publish 并设为 Latest。
+
+签名密钥管理：
+
+- 在离线环境运行 `node packages/desktop/scripts/release-manifest.mjs --generate-keypair` 生成 Ed25519 密钥对。
+- 仅将 SPKI 公钥按 `keyId` 写入 [keys.mjs](../../packages/desktop/src/updater/keys.mjs)。
+- 仅将 PKCS#8 私钥存入 GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 及维护者离线安全备份，严禁将私钥提交进仓库。
 
 ## npm 分发门
 
