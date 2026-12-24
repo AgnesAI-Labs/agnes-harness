@@ -110,10 +110,11 @@ function feedbackText({ task, action, error }: Feedback) {
 }
 
 function Editor({ client, config, models, saved, reload }: Loaded & { reload(saved: boolean): void }) {
-  const { hasKey: hasLiveKey, ...initialLive } = config.live
-  const { hasKey: hasManualKey, ...initialManual } = config.manual
+  const { profiles, live: activeLive, manual: activeManual, ...base } = config
+  const { hasKey: activeLiveKey, ...initialLive } = activeLive
+  const { hasKey: activeManualKey, ...initialManual } = activeManual
   const [changes, setChanges] = useState<CompanionSave>()
-  const draft: CompanionSave = changes ?? { ...config, live: initialLive, manual: initialManual }
+  const draft: CompanionSave = changes ?? { ...base, live: initialLive, manual: initialManual }
   const { live, mode, reuse, manual } = draft
   const [pending, setPending] = useState<Task>()
   const [feedback, setFeedback] = useState<Feedback | undefined>(
@@ -122,14 +123,23 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   const conflict = feedback?.action === 'conflict'
   const disabled = !!pending || conflict
   const qwen = !live.provider || live.provider === 'aliyun'
-  const changedLive =
-    hasLiveKey && (live.provider !== initialLive.provider || live.wsUrl !== initialLive.wsUrl)
+  const savedLive = (provider: LiveProvider | undefined) =>
+    !profiles || provider === activeLive.provider
+      ? activeLive
+      : profiles.live.find((item) => item.provider === provider)
+  const savedManual = (provider: typeof manual.provider) =>
+    !profiles || provider === activeManual.provider
+      ? activeManual
+      : profiles.manual.find((item) => item.provider === provider)
+  const voice = savedLive(live.provider)
+  const execution = savedManual(manual.provider)
+  const changedLive = voice?.hasKey && (live.provider !== voice.provider || live.wsUrl !== voice.wsUrl)
   const changedManual =
-    hasManualKey && (manual.provider !== initialManual.provider || manual.baseUrl !== initialManual.baseUrl)
-  const needLiveKey = changedLive && live.apiKey === undefined
-  const needManualKey = changedManual && manual.apiKey === undefined
+    execution?.hasKey && (manual.provider !== execution.provider || manual.baseUrl !== execution.baseUrl)
+  const needLiveKey = (changedLive || (!voice && activeLiveKey)) && live.apiKey === undefined
+  const needManualKey = (changedManual || (!execution && activeManualKey)) && manual.apiKey === undefined
   const needVoice = !live.voice.trim()
-  const needManualModel = !!(manual.apiKey ?? (hasManualKey && !changedManual)) && !manual.model.trim()
+  const needManualModel = !!(manual.apiKey ?? (execution?.hasKey && !changedManual)) && !manual.model.trim()
   const valid = isCompanionSave(draft)
   const canSave = valid && !needVoice && !needManualModel && !needLiveKey && !needManualKey
   const validModel = isCompanionLiveModel(live.model, live.provider)
@@ -164,7 +174,7 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   }
 
   function keyField(purpose: 'live' | 'manual', needsKey: boolean) {
-    const { hasKey } = config[purpose]
+    const hasKey = (purpose === 'live' ? voice : execution)?.hasKey
     const { apiKey } = draft[purpose]
     const clear = apiKey === ''
     const replace = (value?: string) => {
@@ -198,10 +208,12 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
         }
         error={
           needsKey &&
-          text(
-            'Target changed. Enter a new key or remove the old one.',
-            '目标已更改，请重新输入或移除原密钥。',
-          )
+          (hasKey
+            ? text(
+                'Target changed. Enter a new key or remove the old one.',
+                '目标已更改，请重新输入或移除原密钥。',
+              )
+            : text('Enter an API key for this provider.', '请填写该服务商的 API Key。'))
         }
         hint={clear && text('Key will be removed on save.', '保存后将移除密钥。')}
       >
@@ -281,22 +293,31 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                 onChange={(event) => {
                   const provider = event.currentTarget.value as LiveProvider
                   const wsUrl = provider === 'aliyun' ? '' : liveEndpoints[provider]
+                  const { hasKey, ...saved } = savedLive(provider) ?? activeLive
                   edit({
                     live:
-                      provider === initialLive.provider
-                        ? initialLive
+                      saved.provider === provider
+                        ? saved
                         : { provider, wsUrl, ...liveDefaults[provider], vadMs: 600 },
                   })
                 }}
               >
                 <option value="aliyun">{text('Alibaba Cloud Bailian · Qwen', '阿里云百炼 · 千问')}</option>
                 <option value="gemini">
-                  {text('Google Gemini Live (preview)', 'Google Gemini Live（预览）')}
+                  {text('Google Gemini Live (up to 1 frame/s)', 'Google Gemini Live（画面每秒最多 1 帧）')}
                 </option>
                 <option value="volcengine">
-                  {text('Volcengine SeedRealtime (preview)', '火山引擎 SeedRealtime（预览）')}
+                  {text(
+                    'Volcengine SeedRealtime (no text prompts)',
+                    '火山引擎 SeedRealtime（不支持文字提问）',
+                  )}
                 </option>
-                <option value="openai">{text('OpenAI Realtime (preview)', 'OpenAI Realtime（预览）')}</option>
+                <option value="openai">
+                  {text(
+                    'OpenAI Realtime (on-demand screenshots may miss changes)',
+                    'OpenAI Realtime（按需截图，可能漏掉变化）',
+                  )}
+                </option>
               </SettingsSelect>
             </Field>
           )}
@@ -500,7 +521,13 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                   disabled={disabled}
                   onChange={(event) => {
                     const provider = event.currentTarget.value as keyof typeof endpoints
-                    edit({ manual: { ...manual, provider, baseUrl: endpoints[provider] } })
+                    const { hasKey, ...saved } = savedManual(provider) ?? activeManual
+                    edit({
+                      manual:
+                        saved.provider === provider
+                          ? saved
+                          : { provider, baseUrl: endpoints[provider], model: '', reasoningEffort: 'low' },
+                    })
                   }}
                 >
                   <option value="openai">{text('OpenAI compatible', 'OpenAI 兼容')}</option>

@@ -32,7 +32,10 @@ type Settings<Key> = {
     reasoningEffort: 'low' | 'medium' | 'high'
   } & Key
 }
-export type CompanionConfig = Settings<{ hasKey: boolean }>
+type SavedSettings = Settings<{ hasKey: boolean }>
+export type CompanionConfig = SavedSettings & {
+  profiles?: { live: SavedSettings['live'][]; manual: SavedSettings['manual'][] }
+}
 export type CompanionSave = Settings<{ apiKey?: string }>
 
 function fields(value: unknown, allowed: string[]): value is Record<string, unknown> {
@@ -103,9 +106,27 @@ function settings(value: unknown, write: boolean) {
 }
 
 export function isCompanionConfig(value: unknown): value is CompanionConfig {
-  if (!settings(value, false)) return false
-  const { live } = value as CompanionConfig
-  return validLive(live, live.hasKey)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { profiles, ...current } = value as CompanionConfig
+  if (!settings(current, false) || !validLive(current.live, current.live.hasKey)) return false
+  if (profiles === undefined) return true
+  if (!fields(profiles, ['live', 'manual'])) return false
+  for (const purpose of ['live', 'manual'] as const) {
+    const entries = profiles[purpose]
+    if (!Array.isArray(entries)) return false
+    const providers = new Set<string>([current[purpose].provider ?? 'aliyun'])
+    for (const entry of entries) {
+      if (
+        !settings({ ...current, [purpose]: entry }, false) ||
+        !entry.provider ||
+        providers.has(entry.provider)
+      )
+        return false
+      providers.add(entry.provider)
+      if ('wsUrl' in entry ? !validLive(entry, entry.hasKey) : !validManual(entry, entry.hasKey)) return false
+    }
+  }
+  return true
 }
 
 export function isCompanionLiveModel(model: string, provider?: LiveProvider): boolean {
@@ -128,11 +149,9 @@ function validLive(live: Settings<unknown>['live'], hasKey: boolean): boolean {
   return workspace.test(wsUrl) || (!model.startsWith('qwen3.8') && legacy.test(wsUrl))
 }
 
-export function isCompanionSave(value: unknown): value is CompanionSave {
-  if (!settings(value, true)) return false
-  const { live, manual } = value as CompanionSave
-  if (!validLive(live, !!live.apiKey) || (manual.apiKey && !manual.model.trim())) return false
-  if (!manual.baseUrl) return !manual.apiKey
+function validManual(manual: Settings<unknown>['manual'], hasKey: boolean): boolean {
+  if (hasKey && !manual.model.trim()) return false
+  if (!manual.baseUrl) return !hasKey
   if (!/^https:\/\/[^\s?#\\/@]+(?:\/[^\s?#\\]*)?$/.test(manual.baseUrl) || !URL.canParse(manual.baseUrl))
     return false
   const target = new URL(manual.baseUrl)
@@ -141,4 +160,10 @@ export function isCompanionSave(value: unknown): value is CompanionSave {
     !target.password &&
     (manual.provider !== 'gemini' || manual.baseUrl === 'https://generativelanguage.googleapis.com')
   )
+}
+
+export function isCompanionSave(value: unknown): value is CompanionSave {
+  if (!settings(value, true)) return false
+  const { live, manual } = value as CompanionSave
+  return validLive(live, !!live.apiKey) && validManual(manual, !!manual.apiKey)
 }

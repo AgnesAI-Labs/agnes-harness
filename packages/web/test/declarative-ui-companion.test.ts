@@ -293,7 +293,7 @@ it('retains both execution drafts, saves only new keys, then refreshes the statu
   expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot')
 })
 
-it('enables Live previews only on a compatible plugin and isolates provider credentials from execution', async () => {
+it('enables Live providers only on a compatible plugin and isolates provider credentials from execution', async () => {
   client.config.mockResolvedValueOnce({ ...config, live: { ...config.live, provider: 'aliyun' } })
   await openModels()
   expect(field('live-provider')?.value).toBe('aliyun')
@@ -339,6 +339,74 @@ it('enables Live previews only on a compatible plugin and isolates provider cred
   })
   expect(client.save.mock.calls[0]?.[0].reuse).toEqual(config.reuse)
   expect(client.save.mock.calls[0]?.[0].manual).not.toHaveProperty('apiKey')
+})
+
+it('restores each saved provider without submitting other profiles or retyping their keys', async () => {
+  const live = { ...config.live, provider: 'aliyun' } as const
+  const gemini = {
+    provider: 'gemini',
+    wsUrl: 'wss://generativelanguage.googleapis.com',
+    model: 'gemini-live-1',
+    voice: 'Aoede',
+    vadMs: 820,
+    hasKey: true,
+  } as const
+  const manual = {
+    ...config.manual,
+    provider: 'aliyun',
+    baseUrl: 'https://example.test/v1',
+    model: 'vision-2',
+    reasoningEffort: 'high',
+  } as const
+  client.config.mockResolvedValueOnce({
+    ...config,
+    live,
+    mode: 'manual',
+    profiles: { live: [gemini], manual: [manual] },
+  })
+  await openModels()
+  const names = field('live-provider')?.textContent
+  expect(names).not.toMatch(/preview/i)
+  expect(names).toContain('1 frame')
+  expect(names).toContain('no text')
+  expect(names).toContain('on-demand screenshots')
+  change('live-provider', 'volcengine')
+  expect(action('clear-live')).toBeNull()
+  expect(field('live-key')?.getAttribute('placeholder')).not.toContain('Saved')
+  expect(action('save')?.disabled).toBe(true)
+  change('live-key', 'do-not-forward')
+  change('live-provider', 'gemini')
+  expect(field('live-key')?.value).toBe('')
+  expect(field('live-key')?.getAttribute('placeholder')).toContain('Saved')
+  expect(field('voice')?.value).toBe('Aoede')
+  expect(field('vad')?.value).toBe('820')
+  change('live-provider', 'aliyun')
+  expect(field('live-url')?.value).toBe(config.live.wsUrl)
+  expect(field('voice')?.value).toBe('Tina')
+  change('live-provider', 'gemini')
+  change('provider', 'aliyun')
+  expect(field('manual-url')?.value).toBe(manual.baseUrl)
+  expect(field('manual-model')?.value).toBe(manual.model)
+  expect(field('reasoning')?.value).toBe('high')
+  expect(field('manual-key')?.getAttribute('placeholder')).toContain('Saved')
+  change('manual-url', `${manual.baseUrl}/other`)
+  expect(action('save')?.disabled).toBe(true)
+  change('provider', 'openai')
+  expect(field('manual-model')?.value).toBe(config.manual.model)
+  change('provider', 'aliyun')
+  expect(action('save')?.disabled).toBe(false)
+  action('save')?.click()
+  const { hasKey: liveKey, ...voice } = gemini
+  const { hasKey: manualKey, ...execution } = manual
+  await vi.waitFor(() =>
+    expect(client.save).toHaveBeenCalledWith({
+      revision: config.revision,
+      mode: 'manual',
+      live: voice,
+      manual: execution,
+      reuse: config.reuse,
+    }),
+  )
 })
 
 it('never carries a typed or saved key to a new target and supports explicit removal', async () => {

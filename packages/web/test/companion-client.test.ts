@@ -165,6 +165,37 @@ it('reads only the declared model catalog and redacted configuration from query 
   expect(sent[0]).toEqual({ ...target, service: 'skypilot.models.catalog' })
 })
 
+it('accepts only distinct, redacted provider profiles on reads and never accepts them on writes', async () => {
+  const voice = { ...live, provider: 'aliyun', hasKey: true }
+  const execution = { ...manual, hasKey: true }
+  const other = {
+    ...voice,
+    provider: 'gemini',
+    model: 'gemini-live-1',
+    wsUrl: 'wss://generativelanguage.googleapis.com',
+    voice: 'Puck',
+  }
+  const profiles = { live: [other], manual: [] }
+  const config = { ...settings, live: voice, manual: execution, profiles }
+  const invalid = [
+    { ...profiles, manual: [{ ...execution, provider: 'aliyun', apiKey: 'secret' }] },
+    { ...profiles, live: [{ ...other, keyRef: 'private' }] },
+    { ...profiles, live: [{ ...other, wsUrl: live.wsUrl }] },
+    { ...profiles, live: [voice] },
+    { ...profiles, live: [other, other] },
+  ]
+  const sent = receipts(
+    { output: config },
+    ...invalid.map((profiles) => ({ output: { ...config, profiles } })),
+  )
+  const client = companionClient(target)
+  await expect(client.config()).resolves.toEqual(config)
+  for (const _ of invalid) await expect(client.config()).rejects.toThrow('unavailable')
+  const draft = { ...settings, profiles }
+  await expect(client.save(draft)).resolves.toEqual({ action: 'invalid' })
+  expect(sent.every((request) => !request.input)).toBe(true)
+})
+
 it.each([
   { ...live, provider: 'aliyun' },
   {
