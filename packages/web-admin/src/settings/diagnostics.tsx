@@ -33,6 +33,7 @@ import { DIAGNOSTICS_NAMESPACE, diagnosticsCatalog } from './diagnostics-locale.
 import { DoctorRows } from './doctor.js'
 import { ObservabilityPanel } from './observability.js'
 import { useSettingsOverlay } from './overlay.js'
+import { useDesktopUpdater } from './use-desktop-updater.js'
 import { useVersionCheck } from './use-version-check.js'
 import type { VersionApi } from './version-api.js'
 import { VersionCheck } from './version-check.js'
@@ -63,6 +64,12 @@ export function DiagnosticsPanel({
   const { t } = useUiText(DIAGNOSTICS_NAMESPACE, diagnosticsCatalog)
   const { t: doctorText } = useUiText(FIRST_RUN_NAMESPACE, firstRunCatalog)
   const runtimeVersion = useVersionCheck(versionApi)
+  const desktopUpdater = useDesktopUpdater()
+  const recheckingVersion = runtimeVersion.busy || desktopUpdater.checking
+  const recheckVersion = () => {
+    void runtimeVersion.recheck()
+    if (desktopUpdater.available) void desktopUpdater.checkForUpdates()
+  }
   const [doctorChecks, setDoctorChecks] = useState<DoctorResult['checks']>()
   const [bundle, setBundle] = useState<DiagnosticsExportResult>()
   const [doctorAvailable, setDoctorAvailable] = useState(false)
@@ -236,9 +243,9 @@ export function DiagnosticsPanel({
       )}
       {doctorAvailable ? (
         <DoctorRows
-          header={<VersionCheck state={runtimeVersion} />}
-          onRecheck={() => void runtimeVersion.recheck()}
-          rechecking={runtimeVersion.busy}
+          header={<VersionCheck state={runtimeVersion} desktop={desktopUpdater} />}
+          onRecheck={recheckVersion}
+          rechecking={recheckingVersion}
           footerActions={footerActions}
           label={t('doctor')}
           load={loadChecks}
@@ -263,9 +270,9 @@ export function DiagnosticsPanel({
             <Button
               size="small"
               data-testid="diagnostics-doctor-run"
-              loading={runtimeVersion.busy}
+              loading={recheckingVersion}
               disabled={busy}
-              onClick={() => void runtimeVersion.recheck()}
+              onClick={recheckVersion}
             >
               <Icon name="refresh-cw" />
               {doctorText('doctor.run')}
@@ -273,7 +280,7 @@ export function DiagnosticsPanel({
           }
         >
           <div className="agnes-doctor-card">
-            <VersionCheck state={runtimeVersion} />
+            <VersionCheck state={runtimeVersion} desktop={desktopUpdater} />
             <SettingsItem label={t('worker')}>
               <span className="agnes-settings-value" data-testid="diagnostics-worker">
                 {workerIdle ? t('workerIdle') : t(`state.${workerStatus ?? 'unavailable'}`)}

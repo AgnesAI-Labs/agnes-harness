@@ -1,6 +1,10 @@
 /** @vitest-environment happy-dom */
 
 import type { PageSessionMeta, WorkspaceEntry } from '@agnes/protocol'
+import type {
+  DesktopUpdaterSnapshot,
+  DesktopUpdaterState,
+} from '@agnes/web-admin/settings/desktop-updater-types'
 import { homeEntries, homeNavigation } from '@agnes/web-client'
 import { fireEvent, getByRole } from '@testing-library/dom'
 import { createElement } from 'react'
@@ -1088,5 +1092,140 @@ describe('long session titles', () => {
     expect(title?.textContent).toBe(longTitle)
     // 尾部省略交给行级 text-overflow；不再拆「前段 + 末 10 字」两段。
     expect(title?.querySelector('.navigation-label, .navigation-label-start')).toBeNull()
+  })
+})
+
+describe('desktop updater sidebar entries', () => {
+  let runtime: Awaited<ReturnType<typeof mountRenderedIndex>> | undefined
+
+  afterEach(async () => {
+    await runtime?.dispose()
+    runtime = undefined
+    resetWebDom()
+    resetCollapsedGroups()
+    sidebarOrder.reset()
+    sessionInventory.reset()
+    sidebarGrouping.reset()
+    Reflect.deleteProperty(globalThis, 'aghDesktopUpdater')
+    vi.unstubAllGlobals()
+  })
+
+  it('omits desktop update UI in standard browser mode', async () => {
+    runtime = await mountRenderedIndex()
+    expect(document.querySelector('[data-testid="desktop-version-chip"]')).toBeNull()
+    expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+  })
+
+  it('renders the footer version chip, dismissible ready card, and diagnostics navigation in desktop mode', async () => {
+    let current: DesktopUpdaterSnapshot = {
+      currentVersion: '0.1.1',
+      currentCommit: '033863d380000000000000000000000000000000',
+      platform: 'darwin',
+      arch: 'arm64',
+      channel: 'latest',
+      lastCheckedAt: null,
+      state: { kind: 'up-to-date', latestVersion: '0.1.1', releaseUrl: null },
+    }
+    const listeners = new Set<(snapshot: DesktopUpdaterSnapshot) => void>()
+    const emit = (state: DesktopUpdaterState) => {
+      current = { ...current, state }
+      for (const listener of listeners) listener(current)
+    }
+    const installAndRestart = vi.fn(async () => current)
+    const openManualInstaller = vi.fn(async () => {})
+    Object.assign(globalThis, {
+      aghDesktopUpdater: {
+        getState: vi.fn(async () => current),
+        checkForUpdates: vi.fn(async () => current),
+        cancelDownload: vi.fn(async () => current),
+        installAndRestart,
+        openManualInstaller,
+        openReleasePage: vi.fn(async () => {}),
+        subscribe: vi.fn((listener: (snapshot: DesktopUpdaterSnapshot) => void) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        }),
+        onNavigateDiagnostics: vi.fn(() => () => {}),
+      },
+    })
+
+    const openedSections: string[] = []
+    const onOpenSettings = (event: Event) => {
+      const section = (event as CustomEvent<{ section?: string }>).detail?.section
+      if (section) openedSections.push(section)
+    }
+    document.addEventListener('agnes:open-settings', onOpenSettings)
+    try {
+      runtime = await mountRenderedIndex()
+      const chip = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>('[data-testid="desktop-version-chip"]')
+        if (!el) throw new Error('version chip not mounted yet')
+        return el
+      })
+      expect(chip.textContent).toContain('v0.1.1')
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+
+      chip.click()
+      expect(openedSections).toEqual(['diagnostics'])
+
+      flushSync(() =>
+        emit({
+          kind: 'downloading',
+          targetVersion: '0.1.2',
+          receivedBytes: 50,
+          totalBytes: 100,
+          percent: 50,
+          notes: { en: [], 'zh-CN': [] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.2',
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-version-chip-progress"]')?.textContent).toBe('50%')
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+
+      flushSync(() =>
+        emit({
+          kind: 'ready',
+          targetVersion: '0.1.2',
+          notes: { en: ['Fix bug'], 'zh-CN': ['修复问题'] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.2',
+          assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+          sha256: 'a'.repeat(64),
+          size: 100,
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-version-chip-dot"]')).not.toBeNull()
+      const card = document.querySelector('[data-testid="desktop-update-ready-card"]')
+      expect(card?.textContent).toContain('v0.1.2 ready')
+
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-primary"]')?.click()
+      expect(installAndRestart).toHaveBeenCalledOnce()
+
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-details"]')?.click()
+      expect(openedSections).toEqual(['diagnostics', 'diagnostics'])
+
+      flushSync(() =>
+        document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-dismiss"]')?.click(),
+      )
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+      expect(document.querySelector('[data-testid="desktop-version-chip-dot"]')).not.toBeNull()
+
+      flushSync(() =>
+        emit({
+          kind: 'manual-required',
+          targetVersion: '0.1.3',
+          reason: 'read-only-volume',
+          assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+          notes: { en: [], 'zh-CN': [] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.3',
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')?.textContent).toContain(
+        'v0.1.3',
+      )
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-primary"]')?.click()
+      expect(openManualInstaller).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('agnes:open-settings', onOpenSettings)
+    }
   })
 })

@@ -64,6 +64,7 @@ import type {
 import type { PermissionOutcome, PermissionRequest, Session } from '@agnes/sdk/browser'
 import { type PermissionMode, permissionLabel, yoloEnabled } from '@agnes/web-admin/permission-picker'
 import { loadAuxiliaryModelDefaults, loadRuntimeCatalog } from '@agnes/web-admin/settings/api'
+import { getDesktopUpdaterBridge } from '@agnes/web-admin/settings/desktop-updater-types'
 import { settingsCatalog } from '@agnes/web-admin/settings/locales'
 import { mountStatusCheck } from '@agnes/web-admin/settings/status-check'
 import {
@@ -974,6 +975,10 @@ const stopSurfaceSettings = onSurfaceEvent('agnes:open-settings', (event) => {
   event.preventDefault()
   run(() => openSettingsSection(section))
 })
+const stopDesktopNavigateDiagnostics =
+  getDesktopUpdaterBridge()?.onNavigateDiagnostics(() => {
+    run(() => openSettingsSection('diagnostics'))
+  }) ?? (() => {})
 // Home entries open full pages in the main area; the built-in three register like any plugin's.
 const skillsWorkspace = createExternalStore<string | undefined | null | false>(null)
 const initialSkillsBinding = sessionBinding.capture()
@@ -2269,6 +2274,7 @@ onPageHide(() => {
   stopConnectionEvents()
   stopTerminalNavigation()
   stopSurfaceSettings()
+  stopDesktopNavigateDiagnostics()
   stopSettingsRouting()
   statusCheck.dispose()
   stopHomeRouting()

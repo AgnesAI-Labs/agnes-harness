@@ -34,6 +34,7 @@ import {
   SIDEBAR_DEPENDENCIES_BASE,
   SIDEBAR_SLOT,
 } from './contracts.js'
+import { DesktopUpdateFooterChip, DesktopUpdateReadyCard } from './desktop-update-sidebar.js'
 import { HomeEntriesNav } from './home-entries.js'
 import { SessionListLabel, SessionListTools, SessionSearchButton } from './session-tools.js'
 
@@ -168,11 +169,17 @@ export function SidebarDshFrame({
         panellist: (
           <>
             {!projection && <BackendSelector />}
+            <DesktopUpdateReadyCard />
             {outlet('sidebar.panellist')}
           </>
         ),
         footerAction: outlet('sidebar.footer.action'),
-        settings: outlet('sidebar.settings'),
+        settings: (
+          <>
+            <DesktopUpdateFooterChip />
+            {outlet('sidebar.settings')}
+          </>
+        ),
         companion: <CompanionButton />,
         workspaces: (
           <span className="sidebar-slot-group">
