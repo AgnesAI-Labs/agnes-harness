@@ -185,6 +185,12 @@ struct AXWindowBinding<Element: Equatable>: Equatable {
   let launched: UInt64
   let element: Element
   let number: CGWindowID?
+
+  func trackingNumber(_ screenID: CGWindowID?) throws -> CGWindowID {
+    guard pid > 1, launched > 0, let number, number != kCGNullWindowID, number == screenID
+    else { throw Refusal.stale }
+    return number
+  }
 }
 
 struct WindowRef {
@@ -205,6 +211,21 @@ struct WindowRef {
 
   var numberIsCurrent: Bool {
     binding.number == accepted.flatMap { Self.server.windowID(ax, accepted: $0) }
+  }
+
+  var routesTrackingByWindow: Bool {
+    accepted?.mechanisms.contains(.windowPointer) == true
+  }
+
+  func prepareTracking(_ events: [CGEvent], window: CGWindowID, bounds: CGRect) throws -> [PreparedPIDEvent] {
+    guard routesTrackingByWindow, !readOnly, numberIsCurrent, binding.number == window,
+      owner.isCurrent, ax.bounds == bounds else { throw Refusal.stale }
+    let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
+    let inputs = events.map { WindowPointerEvent($0, group: $0.type == .mouseMoved ? group : nil) }
+    guard let prepared = Self.server.prepareWindow(inputs, pid: owner.pid, windowID: window,
+      bounds: bounds, accepted: accepted, postAllowed: CGPreflightPostEventAccess()),
+      prepared.count == events.count else { throw Refusal.unavailable }
+    return prepared
   }
 
   // AppKit can temporarily report a miniaturized document as AXDialog.

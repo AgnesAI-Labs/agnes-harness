@@ -435,6 +435,12 @@ extension PointerTests {
 
 extension PointerTests {
   func testSingleWheelAndMoveDeliveryNeedExactEvent() throws {
+    let original = AXWindowBinding(pid: 42, launched: 12, element: "target", number: 72)
+    XCTAssertEqual(try original.trackingNumber(72), 72)
+    XCTAssertThrowsError(try original.trackingNumber(73))
+    XCTAssertThrowsError(try original.trackingNumber(nil))
+    let unmapped = AXWindowBinding(pid: 42, launched: 12, element: "target", number: nil)
+    XCTAssertThrowsError(try unmapped.trackingNumber(72))
     for action in ["mouseMove", "scroll"] {
       var r = base.merging(["relative": true, "x": 12, "y": 34]) { $1 }
       if action == "scroll" {
@@ -463,6 +469,22 @@ extension PointerTests {
         XCTAssertEqual(posted.map(\.type), stop == "before" ? [] : interrupted ? [.mouseMoved] : expected)
       }
       let event = try input.singleEvent(at: a)
+      for (pid, under, handler) in [(42, 72, 72), (99, 72, 72), (42, 73, 72), (42, 72, 73), (42, 0, 0)] {
+        let received = try input.singleEvent(at: a)
+        let target = PointerDelivery.Target(pid: 42, window: 72)
+        let bound = PointerDelivery(received, target: target)
+        received.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+        received.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(under))
+        received.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(handler))
+        // Public setters may leave the window fields of a synthetic wheel
+        // at zero. A tag and PID alone must never confirm this receipt.
+        let window = received.getIntegerValueField(.mouseEventWindowUnderMousePointer)
+        let receiver = received.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
+        bound.observe(received.type, received)
+        XCTAssertEqual(bound.delivered, pid == 42 && window == 72 && receiver == 72)
+        let stamped = target.matches(pid: Int64(pid), under: Int64(under), handler: Int64(handler))
+        XCTAssertEqual(stamped, pid == 42 && under == 72 && handler == 72)
+      }
       if action == "scroll" {
         XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 7)
         XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis2), -3)

@@ -31,7 +31,7 @@ extension Desktop {
       access.pressMarker != nil && CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
     let call = input.call
     let pointer = try PointerPlan(PointerRequest(method: call.method, params: call.params), input.observation)
-    let device = input.plan(pointer.receiver.usesAX ? kAXPressAction : "CGEventToPid")
+    let device = input.plan(pointer.mechanism)
     let scope = PointerHover.scope(device)
     try input.send {
       try requireDelivery(pointer.send(device, action: call.operation) {

@@ -237,7 +237,7 @@ struct WindowStore {
 
 extension Desktop {
   func listWindows(
-    baseline: String, deadline: ContinuousClock.Instant, axIdentity: PrivateAcceptance? = nil,
+    baseline: String, deadline: ContinuousClock.Instant,
     check: () throws -> Void
   ) throws -> [Object] {
     try access.windowActivity?.select(nil)
@@ -277,7 +277,7 @@ extension Desktop {
           }
         }
         return try enumerate(found, catalog: catalog, root: root, baseline: baseline,
-          deadline: deadline, axIdentity: authorizedDesktop ? axIdentity : nil, validate: validate)
+          deadline: deadline, validate: validate)
       }
     } catch {
       if process.isCurrent { withdrawWindows() } else { invalidateWindows() }
@@ -287,7 +287,7 @@ extension Desktop {
 
   private func enumerate(
     _ listed: [AXUIElement], catalog: [WindowLayer.Record]?, root: AXUIElement,
-    baseline: String, deadline: ContinuousClock.Instant, axIdentity: PrivateAcceptance?,
+    baseline: String, deadline: ContinuousClock.Instant,
     validate: () throws -> Void
   ) throws -> [Object] {
     try validate()
@@ -351,7 +351,7 @@ extension Desktop {
       try validate()
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole
       else { return nil }
-      return WindowRef(owner: process, ax: ax, accepted: axIdentity)
+      return WindowRef(owner: process, ax: ax, accepted: nativeAcceptance)
     }
     let peers = try refs.map { peer -> CGRect? in
       try validate()

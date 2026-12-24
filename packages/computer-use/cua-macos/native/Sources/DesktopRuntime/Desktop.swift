@@ -1,4 +1,5 @@
 import AppKit
+import MacPrivateAPI
 
 // Accessed only on the serial worker. Only active entries can resolve input.
 // A comparison survives a write, but can never authorize another one.
@@ -91,6 +92,7 @@ final class Desktop {
   let directedKeys: Bool
   let model: Bool
   let authorizedDesktop: Bool
+  let nativeAcceptance: PrivateAcceptance?
   let clipboard: Bool
   // The interactive CLI itself requires typing commands between reads.
   var tracksObservations: Bool { model || authorizedDesktop || ownedSample }
@@ -137,7 +139,8 @@ final class Desktop {
   init(
     process: ProcessRef, ownedSample: Bool, access: SessionFence,
     model: Bool = false, authorizedDesktop: Bool = false, clipboard: Bool = false,
-    sampleStep: Bool = false, stepKeys: Bool = false, app: String = ref()
+    sampleStep: Bool = false, stepKeys: Bool = false, app: String = ref(),
+    nativeAcceptance: PrivateAcceptance? = nil
   ) throws {
     self.app = app
     self.process = process
@@ -147,6 +150,7 @@ final class Desktop {
     self.directedKeys = (stepKeys || access.appMode) && authorizedDesktop && !ownedSample
     self.model = model
     self.authorizedDesktop = authorizedDesktop
+    self.nativeAcceptance = authorizedDesktop && !ownedSample ? nativeAcceptance : nil
     self.clipboard = clipboard && authorizedDesktop && model && !ownedSample
     self.access = access
   }

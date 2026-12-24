@@ -66,14 +66,14 @@ struct PointerTracking {
   let events: [CGEvent]
   private let deliveries: [PointerDelivery]
 
-  init(_ request: PointerRequest, at point: CGPoint) throws {
+  init(_ request: PointerRequest, at point: CGPoint, target: PointerDelivery.Target? = nil) throws {
     let event = try request.singleEvent(at: point)
     if case .scroll = request.operation {
       events = [try request.singleEvent(at: point, primer: true), event]
     } else {
       events = [event]
     }
-    deliveries = events.map(PointerDelivery.init)
+    deliveries = events.map { PointerDelivery($0, target: target) }
   }
 
   func send(_ deliver: (PointerDelivery, Int, () -> Void) throws -> Bool) -> KeyGuardian.Result {
@@ -93,13 +93,22 @@ struct PointerTracking {
 }
 
 extension PointerPlan {
+  private var directedTracking: Bool {
+    input.press == nil && !receiver.usesAX && observation.window.window.routesTrackingByWindow
+  }
+
+  var mechanism: String {
+    if receiver.usesAX { return kAXPressAction }
+    return directedTracking ? "SLEventPostToPid" : "CGEventToPid"
+  }
+
   func send(
     _ plan: InputContext, action: String,
     beforeSend: () throws -> Void
   )
     -> KeyGuardian.Result
   {
-    guard plan.mechanism == (receiver.usesAX ? kAXPressAction : "CGEventToPid"),
+    guard plan.mechanism == mechanism,
       !Thread.isMainThread, let marker = plan.fence.pressMarker,
       let cursor = CGEvent(source: nil)?.location
     else { return .refused }
@@ -238,7 +247,14 @@ extension PointerPlan {
         }
         delivered = true
       } else {
-        let tracking = try PointerTracking(input, at: start.point)
+        let identity = observation.window
+        let window = identity.window
+        let number = directedTracking ? try window.binding.trackingNumber(identity.screenID) : nil
+        let tracking = try PointerTracking(input, at: start.point,
+          target: number.map { .init(pid: process.pid, window: $0) })
+        // Prepare both copies before the first post. Once selected, this
+        // route cannot fall back to a process-only event.
+        let prepared = try number.map { try window.prepareTracking(tracking.events, window: $0, bounds: identity.rect) }
         let outcome = tracking.send { delivery, index, markSent in
           // Let the receiver establish its tracking area. Recheck the hit,
           // scroll positions and authority after the move receipt.
@@ -246,6 +262,12 @@ extension PointerPlan {
           return try delivery.receive(process.pid) {
             try beforeSend()
             try demand(live())
+            if let prepared {
+              guard window.numberIsCurrent, prepared[index].post(postAllowed: CGPreflightPostEventAccess())
+              else { throw Refusal.unavailable }
+              markSent()
+              return
+            }
             let event = tracking.events[index]
             markSent()
             event.timestamp = DispatchTime.now().uptimeNanoseconds
@@ -294,6 +316,15 @@ final class PointerMotion {
 // One PID-local, listen-only delivery acknowledgement. A matching event
 // cannot by itself prove a tooltip appeared or a scroll changed content.
 final class PointerDelivery {
+  struct Target {
+    let pid: pid_t
+    let window: CGWindowID
+
+    func matches(pid: Int64, under: Int64, handler: Int64) -> Bool {
+      pid == Int64(self.pid) && under == Int64(window) && handler == Int64(window)
+    }
+  }
+  private let target: Target?
   private let tag = Int64.random(in: 1...Int64.max)
   private let type: CGEventType
   private let point: CGPoint
@@ -302,7 +333,8 @@ final class PointerDelivery {
   private var failed = false
   private let ack = DispatchSemaphore(value: 0)
 
-  init(_ event: CGEvent) {
+  init(_ event: CGEvent, target: Target? = nil) {
+    self.target = target
     type = event.type
     point = event.location
     dx = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
@@ -317,7 +349,10 @@ final class PointerDelivery {
       return
     }
     guard event.getIntegerValueField(.eventSourceUserData) == tag else { return }
-    if event.getIntegerValueField(.eventSourceUnixProcessID) == getpid(),
+    let matchesWindow = target?.matches(pid: event.getIntegerValueField(.eventTargetUnixProcessID),
+      under: event.getIntegerValueField(.mouseEventWindowUnderMousePointer),
+      handler: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)) ?? true
+    if matchesWindow, event.getIntegerValueField(.eventSourceUnixProcessID) == getpid(),
       kind == type, event.type == type, event.location == point, event.flags.isEmpty,
       type != .scrollWheel
         || (event.getIntegerValueField(.scrollWheelEventDeltaAxis2) == dx
