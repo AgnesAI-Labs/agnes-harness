@@ -142,6 +142,20 @@ final class CapabilityTests: XCTestCase {
     XCTAssertThrowsError(try signedCall("performAction", params.merging(binding) { $1 }))
   }
 
+  func testHoverProofIsScopedToOneOrdinaryMouseMove() throws {
+    let params: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    let hover: Object = ["semanticHover": true]
+    let fields = ["semanticHover", "true"]
+    XCTAssertTrue(try signedPayload("mouseMove", params, binding: hover, signed: fields).semanticHover)
+    XCTAssertFalse(try signedCall("mouseMove", params).semanticHover)
+    XCTAssertThrowsError(try signedPayload("mouseMove", params, binding: hover))
+    XCTAssertThrowsError(try signedPayload("mouseMove", params, binding: hover, signed: fields, destination: "sample"))
+    XCTAssertThrowsError(try signedPayload("click", params, binding: hover, signed: fields))
+    XCTAssertThrowsError(try signedPayload("mouseMove", params.merging(["useSystemInput": true]) { $1 },
+      binding: hover, signed: fields))
+    XCTAssertThrowsError(try signedPayload("mouseMove", params, binding: ["semanticHover": 1], signed: fields))
+  }
+
   func testReopenRequiresAnExplicitSignedAppShow() throws {
     let key = SymmetricKey(size: .bits256)
     func call(_ allowed: Any?, signed: Bool, window: Bool = false, method: String = "show") throws -> MethodCall {

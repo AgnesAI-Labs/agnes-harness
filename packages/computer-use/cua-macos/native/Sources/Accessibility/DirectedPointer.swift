@@ -1,5 +1,39 @@
 import AppKit
 
+extension InputDispatch {
+  func move(_ hover: AXHover<AXUIElement>, authorized: Bool) throws -> Object {
+    let scope = AXHoverScope(lease: lease, target: observation.target, snapshot: observation.id,
+      revision: observation.revision, activity: activity)
+    do {
+      let request = try PointerRequest(method: call.method, params: call.params)
+      try scope.admit(request, grant: call.grant, epoch: call.epoch,
+        authorized: authorized && !call.sample && !call.history && !observation.requiresCreatedEditor
+          && !observation.window.window.readOnly,
+        held: try !access.held.inputs(target: scope.target).isEmpty)
+      let budget = AXReadBudget(recoveryCalls: observation.limit, deadline: deadline, check: check)
+      let target = AXHoverTarget(request: request, observation: observation, budget: budget)
+      return try access.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
+        var attempted = false
+        defer { if attempted { access.windowActivity?.didDispatch(scope.target) } }
+        return try hover.move(in: scope, path: target.path, inspect: target.inspect,
+          validate: target.validate, check: {
+            guard desktopAvailable(), Permissions.probe().ready, PointerPair.released,
+              try access.held.inputs(target: scope.target).isEmpty else { throw Refusal.forbidden }
+            try KeyboardPlan.released(nil)
+            try beforeSend()
+            guard .now < deadline else { throw Refusal.stale }
+          }, perform: { node, name in
+            attempted = true
+            return AXUIElementPerformAction(node, name as CFString) == .success
+          })
+      }
+    } catch {
+      hover.clear(scope.target)
+      throw error
+    }
+  }
+}
+
 extension PointerRequest {
   func singleEvent(at point: CGPoint) throws -> CGEvent {
     let source = CGEventSource(stateID: .privateState)

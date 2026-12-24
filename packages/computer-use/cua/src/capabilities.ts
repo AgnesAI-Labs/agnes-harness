@@ -166,6 +166,14 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
   const { method, params } = op
   const { summary, has, options } = scope
   if (!summary.methods.includes(method)) return false
+  if (
+    facts.semanticHover &&
+    (method !== 'mouseMove' ||
+      facts.platform !== 'darwin' ||
+      facts.way !== 'background' ||
+      !has('semanticHover'))
+  )
+    return false
   if (facts.platform !== 'darwin' && facts.platform !== 'win32') return false
   if (!acceptsVariant(op, facts.view, { ...options, platform: facts.platform })) return false
   if (method === 'paste' && params.format === 'html' && !has('html')) return false
@@ -188,7 +196,7 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
   if (facts.way === 'background') {
     if (readsPixels(op) && !has('backgroundScreenshot')) return false
     if (keyboard(method) && !has('backgroundKeyboard')) return false
-    if (pointer(method) && !has('backgroundPointer')) {
+    if (pointer(method) && !facts.semanticHover && !has('backgroundPointer')) {
       return (
         method === 'click' &&
         has('semanticClick') &&

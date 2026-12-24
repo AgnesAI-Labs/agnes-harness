@@ -65,10 +65,11 @@ function summary(r: Prepared, revision: string) {
   const { op, device } = r
   if (r.sample?.present) return r.sample.summary(revision)
   if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
-  const { way, effect, reopen } = plan(r)
+  const { way, effect, reopen, semanticHover } = plan(r)
   return [
     interactionLevel[way],
     effect,
+    semanticHover ? 'AXHover · 仅展开或恢复控件，不移动系统指针' : undefined,
     reopen ? '允许在无窗口时重新打开，可能新建内容' : undefined,
     device.label,
     op.method === effect ? undefined : op.method,
@@ -138,6 +139,7 @@ export function bindService(
         helperBuild: target.helperBuild,
         targetDigest: targetDigest(r),
         way: impact.way,
+        ...(impact.semanticHover && { semanticHover: true as const }),
         maxWay: r.limits.maxWay,
         allowActivation: r.limits.allowActivation,
         allowWindowRestore: r.limits.allowWindowRestore,

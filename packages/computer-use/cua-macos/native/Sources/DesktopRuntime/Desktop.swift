@@ -8,6 +8,7 @@ final class EvidenceStore {
   private var pixels = [String: PixelBaseline]()
   private var sequence = 0
   var hover: PointerHover?
+  let semanticHover = AXHover<AXUIElement>()
 
   func target(window: String?, snapshot: String?) throws -> String {
     if let window { return window }
@@ -43,6 +44,7 @@ final class EvidenceStore {
   }
 
   private func clearInput(_ target: String) {
+    semanticHover.clear(target)
     if hover?.scope.target == target { hover = nil }
   }
 

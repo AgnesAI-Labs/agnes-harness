@@ -28,6 +28,8 @@ export function interactionLimits(instruction: string) {
   if (denied(/新建|创建|create|new document/iu)) deniedEffects.push('create')
   if (denied(/发送|外发|提交|send|submit/iu)) deniedEffects.push('outward')
   if (denied(/粘贴|剪贴板|paste|clipboard/iu)) deniedEffects.push('paste')
+  const hover = /悬停|\bhover\b/iu
+  if (denied(hover)) deniedEffects.push('mouseMove')
   const refuseReopen = deniedEffects.includes('create') || denied(/重新打开|重开|reopen/iu)
   return {
     maxWay: quiet ? ('background' as const) : ('focus' as const),
@@ -40,6 +42,10 @@ export function interactionLimits(instruction: string) {
       /(?:允许|请|可以)\s*(?:重新打开|重开)|\b(?:allow|please) reopen\b/iu.test(task),
     refuseReopen,
     allowClipboard: !quiet && !deniedEffects.includes('paste'),
+    allowSemanticHover:
+      hover.test(task) &&
+      !deniedEffects.includes('mouseMove') &&
+      !/轨迹|拖动|拖拽|按住|真实鼠标|系统指针|\b(?:drag|hold|trajectory|physical pointer)\b/iu.test(task),
     deniedEffects,
   }
 }
@@ -94,6 +100,12 @@ export function interactionPlan(
   limits: ReturnType<typeof interactionLimits>,
 ) {
   const effect = effectOf(op, limits.deniedEffects)
+  const semanticHover =
+    op.method === 'mouseMove' &&
+    !op.params.useSystemInput &&
+    platform === 'darwin' &&
+    limits.allowSemanticHover &&
+    features.includes('semanticHover')
   const reopen = effect === 'show' && !('windowId' in op.params)
   if (reopen && limits.refuseReopen) throw Error('BLOCKED')
   let way: Way = 'background'
@@ -108,8 +120,10 @@ export function interactionPlan(
     effect === 'drag' ||
     (platform === 'win32' && (effect === 'getApp' || effect === 'launchApp')) ||
     (['pressKey', 'sendKeyEvent'].includes(effect) && !features.includes('backgroundKeyboard')) ||
-    (['click', 'mouseMove', 'scroll'].includes(effect) && !features.includes('backgroundPointer'))
+    (['click', 'mouseMove', 'scroll'].includes(effect) &&
+      !semanticHover &&
+      !features.includes('backgroundPointer'))
   )
     way = 'focus'
-  return { way, effect, reopen: reopen && limits.allowReopen }
+  return { way, effect, reopen: reopen && limits.allowReopen, semanticHover }
 }

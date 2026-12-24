@@ -44,6 +44,7 @@ export const macCapabilities = declareCapabilities({
   features: [
     'backgroundScreenshot',
     'semanticClick',
+    'semanticHover',
     'dynamicActions',
     'heldInput',
     'expandedState',

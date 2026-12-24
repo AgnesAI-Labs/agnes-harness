@@ -138,7 +138,7 @@ extension Desktop {
       return ["dispatched": true]
     }
     if !semanticClick && [.mouseMove, .click, .drag, .scroll].contains(method) {
-      return try point(input())
+      return try point(input(), semanticHover: call.semanticHover ? evidence.semanticHover : nil)
     }
     guard let el = element, el.enabled, el.id != obs.submission?.element.id,
       !PixelControl.sensitive(el.label) else { throw Refusal.forbidden }

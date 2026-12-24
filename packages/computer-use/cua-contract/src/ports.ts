@@ -16,6 +16,7 @@ export type DeviceFeature =
   | 'backgroundKeyboard'
   | 'backgroundPointer'
   | 'semanticClick'
+  | 'semanticHover'
   | 'dynamicActions'
   | 'expandedState'
   | 'statePages'

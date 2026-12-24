@@ -129,6 +129,28 @@ struct PointerPlan {
   let scrollArea: ElementState?
   let observation: Observation
 
+  // A background point must belong to a single, unclipped branch of this
+  // window's AX tree. Never ask the system-wide hit test about an overlay.
+  static func hoverHit<Node: Hashable>(
+    _ point: CGPoint, root: Node, rows: [(Node, Node?, CGRect?)]
+  ) throws -> Node {
+    var hits = Set<Node>()
+    var parents = Set<Node>()
+    for (node, parent, frame) in rows {
+      guard let frame, frame.isFiniteRect else { throw Refusal.stale }
+      guard frame.contains(point) else { continue }
+      if let parent {
+        guard node != root, hits.contains(parent) else { throw Refusal.stale }
+        parents.insert(parent)
+      } else if node != root { throw Refusal.stale }
+      guard hits.insert(node).inserted else { throw Refusal.ambiguous }
+    }
+    let leaves = hits.subtracting(parents)
+    guard hits.contains(root), leaves.count == 1, let leaf = leaves.first
+    else { throw Refusal.ambiguous }
+    return leaf
+  }
+
   static func plainClick(_ r: PointerRequest) -> Bool {
     guard case .element = r.start, case .click(let press) = r.operation else { return false }
     return press.button == .left && press.count == 1 && !press.extended && press.flags.isEmpty

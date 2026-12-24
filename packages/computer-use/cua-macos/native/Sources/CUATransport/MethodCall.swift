@@ -12,6 +12,7 @@ package struct MethodCall {
   package let history, sample: Bool
   package let stateBytes: Int?
   package let allowReopen: Bool
+  package let semanticHover: Bool
   package let actionRef: String?
   package let schemaRevision: String?
 
@@ -30,7 +31,7 @@ package struct MethodCall {
 
   package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
     try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
-      ["destination", "stateBytes", "allowReopen", "actionRef", "schemaRevision"])
+      ["destination", "stateBytes", "allowReopen", "semanticHover", "actionRef", "schemaRevision"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
     history = destination == "history"
     sample = destination == "sample"
@@ -53,13 +54,16 @@ package struct MethodCall {
       fields += ["stateBytes", String(limit)]
       stateBytes = limit
     } else { stateBytes = nil }
-    allowReopen = payload["allowReopen"] != nil
-    if allowReopen {
-      guard destination == "client", let value = payload["allowReopen"] as? NSNumber,
+    func signedFlag(_ key: String) throws -> Bool {
+      guard let raw = payload[key] else { return false }
+      guard destination == "client", let value = raw as? NSNumber,
         CFGetTypeID(value) == CFBooleanGetTypeID(), value.boolValue
       else { throw Refusal.forbidden }
-      fields += ["allowReopen", "true"]
+      fields += [key, "true"]
+      return true
     }
+    allowReopen = try signedFlag("allowReopen")
+    semanticHover = try signedFlag("semanticHover")
     if payload["actionRef"] != nil || payload["schemaRevision"] != nil {
       let reference = try payload.string("actionRef")
       let revision = try payload.string("schemaRevision")
@@ -84,6 +88,7 @@ package struct MethodCall {
     try demand(!history || kind == .screenshot)
     try demand(stateBytes == nil || kind == .getState)
     try demand(!allowReopen || (kind == .show && params["windowId"] == nil))
+    try demand(!semanticHover || (kind == .mouseMove && params["useSystemInput"] as? Bool != true))
     try demand((actionRef != nil) == (destination == "client" && kind == .performAction))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     self.kind = kind

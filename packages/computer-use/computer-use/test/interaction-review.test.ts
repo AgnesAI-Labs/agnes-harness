@@ -13,6 +13,7 @@ it.each([
   ['不打扰用户', 'toggleMouse', { ...window, direction: 'down', mouseButton: 'left' }],
   ['禁止激活', 'activate', app],
   ['禁止激活', 'click', point],
+  ['请勿悬停', 'mouseMove', element],
   ['禁止恢复窗口', 'invoke', element],
   ['禁止覆盖', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
   ['禁止激活', 'performAction', { ...element, action: 'AXRaise' }],
@@ -146,6 +147,49 @@ it('reviews the foreground condition and the same close effect for commands and 
     live.revision++
     await expect(permit.invoke(request.call.toolUseId, request.op, signal)).rejects.toThrow()
     expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('binds an approved semantic hover without granting directed gestures or changing pointer position', async () => {
+  const { prepare, review, invoke, probe, device } = session('step')
+  if (!device.connection) throw Error('missing connection')
+  const operate = vi.spyOn(device.connection, 'operate')
+  try {
+    probe.live.features = probe.live.features.filter((f) => f !== 'backgroundPointer')
+    const pending = await prepare('mouseMove', element, '仅后台悬停')
+    expect(pending.ready).toMatchObject({ kind: 'write', summary: expect.stringMatching(/L4.*AXHover/) })
+    probe.live.features = probe.live.features.filter((f) => f !== 'semanticHover')
+    await expect(pending.run()).rejects.toThrow()
+    expect(invoke).not.toHaveBeenCalled()
+    probe.live.features.push('semanticHover')
+    const raw = await prepare('mouseMove', element, '仅后台悬停，要求真实鼠标轨迹')
+    expect(raw.ready).toMatchObject({ kind: 'deny' })
+    const call = await prepare('mouseMove', element, '仅后台悬停')
+    const result = { dispatched: true, hoverRoute: 'accessibility', systemPointerMoved: false }
+    invoke.mockResolvedValueOnce(result)
+    await expect(call.run()).resolves.toEqual(result)
+    expect(operate.mock.calls[0]?.[1].semanticHover).toBe(true)
+    expect(JSON.parse(operate.mock.calls[0]?.[1].request ?? '{}')).toEqual(call.op)
+    expect(invoke).toHaveBeenCalledOnce()
+  } finally {
+    await review.close()
+  }
+})
+
+it('does not accept a pointer-message reply for a semantic hover or try another route', async () => {
+  const { prepare, review, invoke } = session('step')
+  try {
+    const request = await prepare('mouseMove', element, '仅后台悬停')
+    invoke.mockResolvedValueOnce({
+      dispatched: true,
+      hoverRoute: 'window-message',
+      systemPointerMoved: false,
+    })
+    await expect(request.run()).rejects.toThrow()
+    await expect(request.run()).rejects.toThrow()
+    expect(invoke).toHaveBeenCalledOnce()
   } finally {
     await review.close()
   }

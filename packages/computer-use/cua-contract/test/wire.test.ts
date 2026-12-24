@@ -86,6 +86,16 @@ describe('native IPC v2', () => {
       allowReopen: true,
     }
     assertWireFrame({ ...request, payload: reopen }, 'operate')
+    const move = { method: 'mouseMove', params: { appHandle: 'a', snapshotId: 's', elementId: 'e' } }
+    const hover = { ...request.payload, request: JSON.stringify(move), semanticHover: true }
+    assertWireFrame({ ...request, payload: hover }, 'operate')
+    for (const invalid of [
+      { ...hover, semanticHover: false },
+      { ...hover, destination: 'sample' },
+      { ...hover, request: reopen.request },
+      { ...hover, request: JSON.stringify({ ...move, params: { ...move.params, useSystemInput: true } }) },
+    ])
+      expect(() => assertWireFrame({ ...request, payload: invalid }, 'operate')).toThrow()
     const action = {
       ...request.payload,
       request: JSON.stringify({

@@ -82,6 +82,7 @@ export type TargetFacts = Readonly<{
   helperBuild: string
   targetDigest: string
   way: Way
+  semanticHover?: true
   maxWay: Way
   allowClipboard: boolean
   allowSystemInput: boolean

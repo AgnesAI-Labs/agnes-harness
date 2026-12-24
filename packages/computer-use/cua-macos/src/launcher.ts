@@ -229,6 +229,7 @@ export function macDevelopmentDial(
           ]
           if (input.stateBytes !== undefined) fields.push('stateBytes', String(input.stateBytes))
           if (input.allowReopen === true) fields.push('allowReopen', 'true')
+          if (input.semanticHover === true) fields.push('semanticHover', 'true')
           if (input.actionRef !== undefined && input.schemaRevision !== undefined)
             fields.push('actionRef', input.actionRef, 'schemaRevision', input.schemaRevision)
           const permit = createHmac('sha256', secret).update(fields.join('\0')).digest('base64')

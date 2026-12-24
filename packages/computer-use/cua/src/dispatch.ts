@@ -230,6 +230,9 @@ export async function dispatch(
         permit: commit.permit,
         ...(destination ? { destination } : {}),
         ...(stateBytes === undefined ? {} : { stateBytes }),
+        ...(op.method === 'mouseMove' &&
+          !destination &&
+          p.facts.semanticHover && { semanticHover: true as const }),
         ...(op.method === 'performAction' &&
           !destination &&
           ready.kind === 'write' &&
@@ -355,6 +358,11 @@ export async function dispatchMethod(
     signal.throwIfAborted()
     check(!peer?.closed.aborted, 'CONTROL_LOST')
     const result = validateActionResult(op, raw, options)
+    if (proof.semanticHover)
+      check(
+        'hoverRoute' in result && result.hoverRoute === 'accessibility' && !result.systemPointerMoved,
+        'INVALID_RESULT',
+      )
     // The transport bounds the raw reply. Before granting any cursor or
     // reference, also verify the exact escaped text delivered to the model.
     if (proof.stateBytes !== undefined) stateResultText(result, proof.stateBytes)

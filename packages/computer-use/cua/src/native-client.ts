@@ -468,6 +468,14 @@ function session(
             !!op.schemaRevision.trim(),
         )
       } else requireWire(op.actionRef === undefined && op.schemaRevision === undefined)
+      if (op.semanticHover !== undefined)
+        requireWire(
+          op.semanticHover === true &&
+            spec.platform === 'darwin' &&
+            operation.method === 'mouseMove' &&
+            !operation.params.useSystemInput &&
+            !op.destination,
+        )
       if (op.allowReopen !== undefined)
         requireWire(
           op.allowReopen === true &&

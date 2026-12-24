@@ -14,7 +14,19 @@ extension InputDispatch {
 }
 
 extension Desktop {
-  func point(_ input: InputDispatch) throws -> Object {
+  // Only the trusted caller can select the semantic route for an admitted
+  // move. A refusal on this route must never fall through to a PID event.
+  func point(_ input: InputDispatch, semanticHover: AXHover<AXUIElement>?) throws -> Object {
+    guard input.call.semanticHover == (semanticHover != nil) else { throw Refusal.forbidden }
+    if let semanticHover {
+      hover = nil
+      let obs = input.observation
+      let authorized = authorizedDesktop && !ownedSample && !needsCreatedEditor
+        && input.access === access && input.call.params["appHandle"] as? String == instance
+        && observations[obs.target]?.id == obs.id && windows[obs.target]?.sameWindow(as: obs.window) == true
+        && (obs.pages == nil || obs.pages?.lease == input.lease)
+      return try input.move(semanticHover, authorized: authorized)
+    }
     try demand((authorizedDesktop || ownedSample) && !needsCreatedEditor &&
       access.pressMarker != nil && CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
     let call = input.call
