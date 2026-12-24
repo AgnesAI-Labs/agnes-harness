@@ -7,7 +7,7 @@
     try demand(desktopPeerStatus(path) == "verified")
     try demand(desktopAvailable())
     let rows = try ApplicationTarget.catalog(runningOnly: runningOnly, query: query)
-    return try JSONEncoder().encode(rows.map(\.catalogApp))
+    return try JSONEncoder().encode(rows.map(\.catalogEntry))
   }
 
   // Only the native process enumerates applications. The response selects one

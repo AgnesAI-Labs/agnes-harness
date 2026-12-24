@@ -36,11 +36,12 @@
     }
   }
 
-  // Locations stay in the helper. Neither the approval pipe nor the query can
-  // supply a URL, an executable, arguments or a document to open.
+  // Only the private discovery response includes the verified location. Neither
+  // the approval pipe nor the query supplies a URL or arguments to open.
   struct DesktopInstallation {
     let app: DesktopOffer.App
     private let url: URL
+    var path: String { url.path }
 
     enum Domain: CaseIterable {
       case system, local, user
@@ -56,17 +57,25 @@
       }
     }
 
-    private static func catalog(_ domains: [Domain]) -> [String: [URL]] {
+    static func inventory(roots: [URL]) -> [String: [URL]] {
       let files = FileManager.default
-      let roots = domains.map(\.root)
+      var seen = Set<String>()
       var result = [String: [URL]]()
-      for root in roots + roots.map({ $0.appendingPathComponent("Utilities", isDirectory: true) }) {
+      for root in roots {
         guard root.resolvingSymlinksInPath().path == root.path,
-          let entries = try? files.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+          let entries = files.enumerator(at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants])
         else { continue }
-        for url in entries where url.pathExtension == "app" {
-          guard url.resolvingSymlinksInPath().path == url.path, let bundle = Bundle(url: url),
+        for case let entry as URL in entries where entry.pathExtension.lowercased() == "app" {
+          entries.skipDescendants()
+          // FileManager may return a different spelling of the root (/private/var vs /var).
+          // Reject links explicitly and compare only canonical paths inside the approved root.
+          let url = entry.resolvingSymlinksInPath()
+          guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+            values.isDirectory == true, values.isSymbolicLink == false,
+            url.path.hasPrefix(root.path + "/"), seen.insert(url.path).inserted,
+            let bundle = Bundle(url: url),
             let id = bundle.bundleIdentifier, !id.isEmpty, id.utf8.count <= 255,
             bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL",
             bundle.infoDictionary?["LSBackgroundOnly"] as? Bool != true,
@@ -100,8 +109,16 @@
         ?? package.object(forInfoDictionaryKey: "CFBundleName") as? String ?? bundle
       let label = displayName(package, fallback: name, languages: Locale.preferredLanguages)
       let base = short(package.infoDictionary?["CFBundleName"] as? String ?? name)
-      if let query, ![label, base, bundle].contains(where: { $0.lowercased().contains(query) }) {
-        return nil
+      if let query, !query.isEmpty {
+        if query.contains("/") {
+          guard url.path.caseInsensitiveCompare(query) == .orderedSame else { return nil }
+        } else {
+          let text = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          let file = url.deletingPathExtension().lastPathComponent
+          guard !text.isEmpty, [label, base, bundle, file].contains(where: {
+            $0.lowercased().contains(text)
+          }) else { return nil }
+        }
       }
       var disk: SecStaticCode?
       var requirement: SecRequirement?
@@ -128,20 +145,19 @@
     }
 
     static func discover(
-      limit: Int,
-      active: Set<String> = Set(
-        NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)),
+      limit: Int, active: Set<String>, activePaths: Set<String> = [],
       domains: [Domain] = Domain.allCases, query: String? = nil
     ) -> [Self] {
       guard limit > 0 else { return [] }
-      let installs = catalog(domains)
+      let installs = inventory(roots: domains.map(\.root))
       var result = [Self]()
       for id in installs.keys.sorted() where !active.contains(id) {
-        guard let urls = installs[id], urls.count == 1,
-          let candidate = inspect(urls[0], bundle: id, full: false, query: query)
-        else { continue }
-        result.append(candidate)
-        if result.count == limit { break }
+        let urls = installs[id, default: []].sorted { $0.path < $1.path }
+        for url in urls where !activePaths.contains(url.path) {
+          guard let candidate = inspect(url, bundle: id, full: false, query: query) else { continue }
+          result.append(candidate)
+          if result.count == limit { return result }
+        }
       }
       return result
     }
@@ -182,9 +198,14 @@
       }
     }
 
+    private static func listed(_ url: URL, bundle: String) -> Bool {
+      let installs = inventory(roots: Domain.allCases.map(\.root))
+      return installs[bundle]?.contains { $0.path == url.path } == true
+    }
+
     static func selectedInstallation(_ selected: ProcessRef) throws -> Self {
       let url = selected.location
-      guard catalog(Domain.allCases)[selected.bundle] == [url],
+      guard listed(url, bundle: selected.bundle),
         let installation = inspect(url, bundle: selected.bundle, full: false),
         try installation.receipt(selected).identity == installation.app.identity
       else { throw Refusal.stale }
@@ -205,7 +226,7 @@
       onDispatch: () -> Void, checkSession: () throws -> Void
     ) throws -> ProcessRef {
       try checkSession()
-      guard Self.catalog(Domain.allCases)[app.bundle] == [url],
+      guard Self.listed(url, bundle: app.bundle),
         Self.inspect(url, bundle: app.bundle, full: true)?.app == app
       else { throw Refusal.stale }
       let workspace = NSWorkspace.shared

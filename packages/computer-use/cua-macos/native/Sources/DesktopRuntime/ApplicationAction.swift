@@ -27,11 +27,41 @@
       return row
     }
 
+    // Keep the path outside DesktopOffer.App, whose encoding is signed for approval.
+    struct CatalogEntry: Encodable {
+      let app: DesktopOffer.App
+      let path: String?
+      private enum CodingKeys: CodingKey { case path }
+
+      func encode(to encoder: Encoder) throws {
+        try app.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encodeIfPresent(path, forKey: .path)
+      }
+    }
+
+    var catalogEntry: CatalogEntry {
+      let path = process?.location.path ?? installation?.path
+      guard app.strong, let path, path.lowercased().hasSuffix(".app"),
+        path.rangeOfCharacter(from: .controlCharacters) == nil
+      else { return CatalogEntry(app: catalogApp, path: nil) }
+      return CatalogEntry(app: catalogApp, path: path)
+    }
+
     static func catalog(runningOnly: Bool, query: String? = nil) throws -> [Self] {
-      let live = ProcessRef.running().filter { $0.pid != getpid() && $0.pid != IndependentLaunch.host }
-      var rows = try live.map(Self.init)
+      let running = NSWorkspace.shared.runningApplications
+      var rows = try running.compactMap { app -> Self? in
+        guard app.processIdentifier != getpid(), app.processIdentifier != IndependentLaunch.host,
+          !short(app.localizedName).isEmpty, let process = ProcessRef(app) else { return nil }
+        return try Self(process)
+      }
       if !runningOnly {
-        rows += DesktopInstallation.discover(limit: .max, query: query).map(Self.init)
+        // An active copy only suppresses its own installation. Without a path,
+        // conservatively exclude every installation of that bundle.
+        let paths = Set(running.compactMap { $0.bundleURL?.resolvingSymlinksInPath().path })
+        let unresolved = Set(running.compactMap { $0.bundleURL == nil ? $0.bundleIdentifier : nil })
+        rows += DesktopInstallation.discover(limit: .max, active: unresolved,
+          activePaths: paths, query: query).map(Self.init)
       }
       return rows
     }

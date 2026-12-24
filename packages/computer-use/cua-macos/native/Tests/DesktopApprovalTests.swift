@@ -817,6 +817,36 @@
       }
     #endif
 
+    func testCatalogRecursesWithoutMergingSameBundleInstallations() throws {
+      let files = FileManager.default
+      let root = files.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+      defer { try? files.removeItem(at: root) }
+      let id = "org.example.catalog"
+      func package(_ path: String, flag: String? = nil) throws -> URL {
+        let url = root.appendingPathComponent(path, isDirectory: true)
+        let contents = url.appendingPathComponent("Contents", isDirectory: true)
+        try files.createDirectory(at: contents, withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleIdentifier": id, "CFBundlePackageType": "APPL"]
+        if let flag { info[flag] = true }
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+          .write(to: contents.appendingPathComponent("Info.plist"))
+        return url
+      }
+      let first = try package("First/Editor.app")
+      let second = try package("Other/Nested/Editor.app")
+      _ = try package("First/Editor.app/Contents/Embedded.app")
+      _ = try package(".hidden/Editor.app")
+      _ = try package("Background.app", flag: "LSBackgroundOnly")
+      _ = try package("Helper.app", flag: "LSUIElement")
+      try files.createSymbolicLink(at: root.appendingPathComponent("Alias.app"),
+        withDestinationURL: first)
+      // Discovery alone must not turn these unsigned fixtures into offers.
+      let folders = [root, first.deletingLastPathComponent()]
+      let paths = DesktopInstallation.inventory(roots: folders)
+      XCTAssertEqual(paths[id]?.map(\.path).sorted(), [first.path, second.path].sorted())
+    }
+
     // Only read signed OS bundles. No workspace, running processes, or user applications.
     func testSystemDiscoveryExcludesActiveAndOnlyOffersStrongInstallations() throws {
       let apps = DesktopInstallation.discover(
@@ -832,9 +862,30 @@
       let filtered = DesktopInstallation.discover(
         limit: 255, active: [], domains: [.system], query: "com.apple.textedit")
       XCTAssertEqual(filtered.map { $0.app.bundle }, [editor.app.bundle])
+      let folder = DesktopInstallation.Domain.system.root
+      let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      let path = try XCTUnwrap(urls.first { Bundle(url: $0)?.bundleIdentifier == editor.app.bundle }).path
+      let byPath = DesktopInstallation.discover(limit: 255, active: [], domains: [.system],
+        query: path.uppercased())
+      XCTAssertEqual(byPath.map(\.app), [editor.app])
+      for changed in [path + " --flag", String(path.dropLast()), path + "/../"] {
+        XCTAssertTrue(DesktopInstallation.discover(limit: 255, active: [],
+          domains: [.system], query: changed).isEmpty)
+      }
       XCTAssertTrue(DesktopInstallation.discover(
         limit: 255, active: [editor.app.bundle], domains: [.system], query: "textedit").isEmpty)
       let target = ApplicationTarget(editor)
+      let data = try JSONEncoder().encode(target.catalogEntry)
+      let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      XCTAssertEqual(row["path"] as? String, path)
+      XCTAssertEqual(row["binding"] as? String, target.catalogApp.binding)
+      let offer = try DesktopOffer(apps: [target.catalogApp], candidate: UUID().uuidString)
+      let card = try XCTUnwrap(JSONSerialization.jsonObject(with: offer.data) as? [String: Any])
+      let signed = try XCTUnwrap((card["apps"] as? [[String: Any]])?.first)
+      XCTAssertNil(signed["path"])
+      XCTAssertEqual(signed["binding"] as? String, target.catalogApp.binding)
+      XCTAssertTrue(DesktopInstallation.discover(limit: 255, active: [], activePaths: [path],
+        domains: [.system], query: editor.app.bundle).isEmpty)
       XCTAssertThrowsError(try ApplicationTarget.select("Uninstalled", in: [target])) {
         XCTAssertTrue($0 is ApplicationTarget.Missing)
       }
