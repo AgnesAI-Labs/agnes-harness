@@ -271,7 +271,7 @@ struct WindowRef {
     budget.reserved = initial - budget.calls
     let path = try focusPath(depth: depth, budget: budget)
     let result = try reader.project(depth: depth, limit: limit, budget: budget, focusPath: path) {
-      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0)
+      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0, position: $2)
     }
     budget.reserved = 0
     try validateTreeRoot(budget: budget)
@@ -285,6 +285,7 @@ struct Control {
   let role: String
   let depth: Int
   var identity: TreeIdentity<AXUIElement>?
+  var position: AXPosition<AXUIElement>?
   private func validate() throws {
     try window.validate()
     guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax),

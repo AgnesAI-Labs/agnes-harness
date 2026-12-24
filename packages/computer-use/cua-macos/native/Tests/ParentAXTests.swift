@@ -15,11 +15,15 @@ final class ParentAXTests: XCTestCase {
     }
   }
 
-  private func reader(fallback: Bool = true, foreign: Int? = nil) -> AXTreeReader<Int> {
-    let children = [0: [1], 1: [2, 3, 4, 5], 5: [6]]
+  private func reader(
+    fallback: Bool = true, foreign: Int? = nil,
+    children: [Int: [Int]] = [0: [1], 1: [2, 3, 4, 5], 5: [6]],
+    override: @escaping (Int, String) -> (AXError, Any?)? = { _, _ in nil }
+  ) -> AXTreeReader<Int> {
     return AXTreeReader<Int>(
       root: 0, verify: { _ in .success },
       attribute: { node, name in
+        if let answer = override(node, name) { return answer }
         switch name {
         case kAXWindowAttribute: return (.success, node == foreign ? 99 : 0)
         case kAXRoleAttribute: return (.success, node == 0 ? kAXWindowRole : kAXGroupRole)
@@ -42,6 +46,13 @@ final class ParentAXTests: XCTestCase {
       XCTAssertEqual(sample.controls, [0, 1, 5, 6], "fallback=\(fallback)")
       XCTAssertEqual(sample.limits, ["elements"])
       XCTAssertFalse(sample.complete)
+      let cut = try reader.project(depth: 12, limit: 4, budget: AXReadBudget(), focusPath: [1, 5, 6]) {
+        _, _, position in position
+      }
+      XCTAssertNotNil(cut.controls[1])
+      // Neither the substituted tail nor its descendant has a complete chain.
+      XCTAssertNil(cut.controls[2])
+      XCTAssertNil(cut.controls[3])
       let foreign = try reader.snapshot(depth: 12, limit: 4, focusPath: [1, 7]) { n, _, _ in n }
       XCTAssertFalse(foreign.controls.contains(7))
     }
@@ -65,6 +76,12 @@ final class ParentAXTests: XCTestCase {
     let split = try sample(tree)
     XCTAssertEqual(split.controls, [0, 1, 5, 6])
     XCTAssertFalse(split.complete)
+    let gap = try tree.project(depth: 3, limit: 7, budget: AXReadBudget(), focusPath: []) {
+      row, _, position in (row.node, position)
+    }
+    XCTAssertTrue(gap.hasUnreadableElements)
+    XCTAssertTrue(gap.controls.contains { $0.0 == 6 })
+    XCTAssertTrue(gap.controls.allSatisfy { $0.0 == 1 || $0.1 == nil })
 
     var moved = false
     tree.range = { node, indices in
@@ -81,6 +98,98 @@ final class ParentAXTests: XCTestCase {
       indices.contains(3) ? (.apiDisabled, nil) : read(node, indices)
     }
     XCTAssertThrowsError(try sample(tree)) { XCTAssertTrue($0 is AXPermissionDenied) }
+  }
+
+  func testCatalogRejectsSiblingReplayThatDisagreesWithDiscovery() throws {
+    var tree = reader(fallback: false)
+    let original = tree.range
+    tree.range = { node, indices in
+      // The target and its parent did not move. Two other rows traded places.
+      if node == 1 { return (.success, Array([3, 2, 4, 5][indices])) }
+      return original(node, indices)
+    }
+    let sample = try tree.project(depth: 3, limit: 7, budget: AXReadBudget(), focusPath: []) {
+      row, _, position in (node: row.node, position: position)
+    }
+    XCTAssertEqual(sample.controls.map(\.node), Array(0...6))
+    XCTAssertTrue(sample.hasUnreadableElements)
+    XCTAssertFalse(sample.complete)
+    XCTAssertEqual(sample.controls.compactMap { $0.position?.index }, [0])
+    let duplicate = reader(fallback: false, children: [0: [1, 1, 2], 1: [3]])
+    let ambiguous = try duplicate.project(depth: 2, limit: 4, budget: AXReadBudget(), focusPath: []) {
+      _, _, position in position
+    }
+    XCTAssertTrue(ambiguous.hasUnreadableElements)
+    XCTAssertTrue(ambiguous.controls.compactMap { $0 }.isEmpty)
+  }
+
+  func testSnapshotPositionsFitLinearBudgetAndReplayAcrossPages() throws {
+    let width = 99_999
+    let nodes = Array(1...width)
+    var tree = reader(fallback: false, children: [0: nodes]) { node, name in
+      if name == kAXParentAttribute { return (.success, 0) }
+      if name == kAXRoleAttribute && node > 0 { return (.success, kAXRowRole) }
+      if name == kAXIdentifierAttribute { return (.success, String(node)) }
+      return nil
+    }
+    let budget = AXReadBudget(calls: 10 * width, deadline: .now + .seconds(20))
+    let snapshot = try tree.project(depth: 50, limit: width + 1, budget: budget, focusPath: [width]) {
+      _, _, position in position
+    }
+    XCTAssertTrue(snapshot.complete)
+    XCTAssertEqual(snapshot.controls.count, width + 1)
+    XCTAssertTrue(snapshot.controls.dropFirst().enumerated().allSatisfy { offset, position in
+      position?.index == offset && position?.matches(offset + 1, root: 0, depth: 1) == true
+    })
+    let tail = try XCTUnwrap(snapshot.controls.last ?? nil)
+    func check() throws {
+      try tree.revalidate(tail, node: width, role: kAXRowRole, depth: 1, budget: AXReadBudget())
+    }
+    try check()
+    var changed = nodes
+    changed.swapAt(0, 256)
+    tree.range = { _, indices in (.success, Array(changed[indices])) }
+    XCTAssertThrowsError(try check())
+    changed[0] = width
+    XCTAssertThrowsError(try check())
+    tree.range = { _, indices in
+      indices.contains(256) ? (.cannotComplete, nil) : (.success, Array(nodes[indices]))
+    }
+    XCTAssertThrowsError(try check())
+    tree.range = { _, _ in (.apiDisabled, nil) }
+    XCTAssertThrowsError(try check()) { XCTAssertTrue($0 is AXPermissionDenied) }
+  }
+
+  func testLivePositionChecksEveryAncestorAgainstTheOriginalWindow() throws {
+    let depth = 512
+    let children = Dictionary(uniqueKeysWithValues: (0..<depth).map { ($0, [$0 + 1]) })
+    var change: (String, AXError, Any?)?
+    var tree = reader(fallback: false, children: children) { node, name in
+      if node == 1, let change, change.0 == name { return (change.1, change.2) }
+      if name == kAXParentAttribute { return (.success, node - 1) }
+      return nil
+    }
+    // Attribute-only providers must also replay the complete child list.
+    tree.count = { _ in (.attributeUnsupported, nil) }
+    let snapshot = try tree.project(depth: depth, limit: depth + 1,
+      budget: AXReadBudget(calls: 12 * (depth + 1)), focusPath: []) { _, _, position in position }
+    XCTAssertTrue(snapshot.complete)
+    let leaf = try XCTUnwrap(snapshot.controls.last ?? nil)
+    func check() throws {
+      try tree.revalidate(leaf, node: depth, role: kAXGroupRole, depth: depth, budget: AXReadBudget())
+    }
+    try check()
+    for invalid: (String, AXError, Any?) in [
+      (kAXRoleAttribute, .success, kAXButtonRole), (kAXWindowAttribute, .success, 99),
+      (kAXSubroleAttribute, .success, kAXSecureTextFieldSubrole),
+      (kAXSubroleAttribute, .failure, nil), (kAXParentAttribute, .success, 2),
+      (kAXChildrenAttribute, .success, [2, 2]),
+    ] {
+      change = invalid
+      XCTAssertThrowsError(try check(), invalid.0)
+    }
+    change = nil
+    try check()
   }
 
   func testMissingFocusCannotDrainBudgetOrCreateAChild() throws {

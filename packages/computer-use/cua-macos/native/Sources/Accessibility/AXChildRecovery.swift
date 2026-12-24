@@ -83,12 +83,12 @@ struct AXTreeReader<Node: Hashable> {
 
   // Only an AX failure can be local to one branch. Never catch an error from the
   // lease check as a local failure, even when it has the same refusal code.
-  private struct BranchFailure: Error {
+  struct BranchFailure: Error {
     let reason: Refusal
     init(_ reason: Refusal = .unavailable) { self.reason = reason }
   }
 
-  private func value<T>(_ response: (AXError, T?)) throws -> T? {
+  func value<T>(_ response: (AXError, T?)) throws -> T? {
     do { return try axValue(response) } catch let refusal as Refusal {
       throw BranchFailure(refusal)
     }
@@ -240,8 +240,8 @@ struct AXTreeReader<Node: Hashable> {
     depth: Int, limit: Int, budget: AXReadBudget = AXReadBudget(),
     focusPath: [Node] = [], make: (Node, String, Int) -> Element
   ) throws -> AXSnapshot<Element> {
-    try project(depth: depth, limit: limit, budget: budget, focusPath: focusPath) {
-      make($0.node, $0.role, $1)
+    try project(depth: depth, limit: limit, budget: budget, focusPath: focusPath, positions: false) {
+      row, level, _ in make(row.node, row.role, level)
     }
   }
 
@@ -252,12 +252,23 @@ struct AXTreeReader<Node: Hashable> {
     let parent: Int?
     let depth: Int
     var children = 0..<0
+    var wholeList = false
+    var position: AXPosition<Node>?
     var evidence: TreeIdentity<Node>?
   }
 
   func project<Element>(
     depth: Int, limit: Int, budget: AXReadBudget, focusPath: [Node],
     make: (TreeIdentity<Node>, Int) -> Element
+  ) throws -> AXSnapshot<Element> {
+    try project(depth: depth, limit: limit, budget: budget, focusPath: focusPath) {
+      row, level, _ in make(row, level)
+    }
+  }
+
+  func project<Element>(
+    depth: Int, limit: Int, budget: AXReadBudget, focusPath: [Node], positions: Bool = true,
+    make: (TreeIdentity<Node>, Int, AXPosition<Node>?) -> Element
   ) throws -> AXSnapshot<Element> {
     try AXTraversal.validate(depth: depth, limit: limit)
     // Reserve slots only for the chain back to this root. Every edge must
@@ -356,6 +367,9 @@ struct AXTreeReader<Node: Hashable> {
           }
         }
         visits[slot].children = start..<visits.count
+        // The ordinal in a deduplicated prefix or a recovered list with
+        // gaps is not an AX position. A preferred tail is no exception.
+        visits[slot].wholeList = !list.repeated && visits.count - start == list.total
       } catch let failure as BranchFailure {
         if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true
@@ -373,15 +387,35 @@ struct AXTreeReader<Node: Hashable> {
     // Scheduling must not turn a focus change into a sibling reorder.
     var order = [0]
     index = 0
+    var checking = positions
     while index < order.count {
-      let visit = visits[order[index]]
+      let slot = order[index]
+      let visit = visits[slot]
       index += 1
       guard let evidence = visit.evidence else { continue }
       if index.isMultiple(of: 256) {
         try Task.checkCancellation()
         try budget.check()
       }
-      result.controls.append(make(evidence, visit.depth))
+      if checking, visit.wholeList, !visit.children.isEmpty,
+        slot == 0 ? evidence.role == kAXWindowRole : visit.position != nil {
+        do {
+          let nodes = try verifiedSiblings(in: visit.node, budget: budget, expectedCount: visit.children.count)
+          guard visits[visit.children].lazy.map(\.node).elementsEqual(nodes)
+          else { throw BranchFailure(.stale) }
+          let group = AXPosition<Node>.Siblings(parent: evidence, path: visit.position, nodes: nodes)
+          for (offset, child) in visit.children.enumerated() {
+            if offset.isMultiple(of: 256) { try budget.spend(0) }
+            visits[child].position = AXPosition(siblings: group, index: offset)
+          }
+        } catch is BranchFailure {
+          result.hasUnreadableElements = true
+        } catch is AXReadBudget.Exhausted {
+          result.hasUnreadableElements = true
+          checking = false
+        }
+      }
+      result.controls.append(make(evidence, visit.depth, visit.position))
       order.append(contentsOf: visit.children)
     }
     if !TreeIdentity.reliable(order.compactMap { visits[$0].evidence }) { result.hasUnreadableElements = true }

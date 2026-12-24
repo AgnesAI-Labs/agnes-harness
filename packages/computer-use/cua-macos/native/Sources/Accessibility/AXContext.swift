@@ -68,56 +68,203 @@ struct AXContext {
   }
 }
 
+// Each complete, ordered child list belongs to one snapshot. A child holds
+// only its offset and a link to the shared parent, never a copy of the chain.
+struct AXPosition<Node: Hashable>: Equatable {
+  final class Siblings {
+    let parent: Node
+    let role: String
+    let path: AXPosition?
+    let nodes: [Node]
+    let root: Node
+    let depth: Int
+
+    init(parent: TreeIdentity<Node>, path: AXPosition?, nodes: [Node]) {
+      self.parent = parent.node
+      role = parent.role
+      self.path = path
+      self.nodes = nodes
+      root = path?.siblings.root ?? parent.node
+      depth = (path?.siblings.depth ?? 0) + 1
+    }
+  }
+
+  let siblings: Siblings
+  let index: Int
+
+  func matches(_ node: Node, root: Node, depth: Int) -> Bool {
+    siblings.root == root && siblings.depth == depth && siblings.nodes.indices.contains(index)
+      && siblings.nodes[index] == node
+  }
+
+  // Tree comparisons need value equality across snapshots. Do not compare
+  // entire sibling arrays for every row or query AX from Equatable.
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    var a = lhs
+    var b = rhs
+    while true {
+      guard a.index == b.index else { return false }
+      if a.siblings === b.siblings { return true }
+      guard a.siblings.parent == b.siblings.parent, a.siblings.role == b.siblings.role,
+        a.siblings.depth == b.siblings.depth else { return false }
+      guard let next = a.siblings.path, let other = b.siblings.path else {
+        return a.siblings.path == nil && b.siblings.path == nil
+      }
+      a = next
+      b = other
+    }
+  }
+}
+
 extension AXTreeReader {
   // Check every sibling, including later pages that could contain a second
   // occurrence. Replay in order to catch recycling without a count change.
-  func verifiedPosition(of child: Node, in parent: Node, budget: AXReadBudget) throws -> Int {
+  func verifiedSiblings(in parent: Node, budget: AXReadBudget, expectedCount: Int? = nil) throws -> [Node] {
     try budget.spend()
     let siblings: [Node]
-    if let size = try axValue(count(parent)) {
-      guard (1...AXTraversal.maxElements).contains(size) else { throw Refusal.stale }
+    if let size = try value(count(parent)) {
+      guard (1...AXTraversal.maxElements).contains(size), expectedCount == nil || expectedCount == size
+      else { throw BranchFailure(.stale) }
       var first = [Node]()
       first.reserveCapacity(size)
       for start in stride(from: 0, to: size, by: 256) {
         let indices = start..<min(start + 256, size)
         try budget.spend()
-        guard let page = try axValue(range(parent, indices)), page.count == indices.count
-        else { throw Refusal.stale }
+        guard let page = try value(range(parent, indices)), page.count == indices.count
+        else { throw BranchFailure(.stale) }
         first.append(contentsOf: page)
       }
       for start in stride(from: 0, to: size, by: 256) {
         let indices = start..<min(start + 256, size)
         try budget.spend()
-        guard let page = try axValue(range(parent, indices)), first[indices].elementsEqual(page)
-        else { throw Refusal.stale }
+        guard let page = try value(range(parent, indices)), first[indices].elementsEqual(page)
+        else { throw BranchFailure(.stale) }
       }
       try budget.spend()
-      guard try axValue(count(parent)) == size else { throw Refusal.stale }
+      guard try value(count(parent)) == size else { throw BranchFailure(.stale) }
       siblings = first
     } else {
       // Some providers expose AXChildren only as a single attribute.
       try budget.spend()
-      guard let first = try axValue(attribute(parent, kAXChildrenAttribute)) as? [Node],
-        first.count <= AXTraversal.maxElements else { throw Refusal.stale }
+      guard let first = try value(attribute(parent, kAXChildrenAttribute)) as? [Node],
+        first.count <= AXTraversal.maxElements, expectedCount == nil || expectedCount == first.count
+      else { throw BranchFailure(.stale) }
       try budget.spend()
-      guard try axValue(attribute(parent, kAXChildrenAttribute)) as? [Node] == first
-      else { throw Refusal.stale }
+      guard try value(attribute(parent, kAXChildrenAttribute)) as? [Node] == first
+      else { throw BranchFailure(.stale) }
       siblings = first
     }
     try budget.spend(0)
+    return siblings
+  }
+
+  func verifiedPosition(of child: Node, in parent: Node, budget: AXReadBudget) throws -> Int {
+    try verifiedPosition(of: child, in: parent, budget: budget, expected: nil)
+  }
+
+  private func verifiedPosition(
+    of child: Node, in parent: Node, budget: AXReadBudget, expected: AXPosition<Node>?
+  ) throws -> Int {
+    let siblings: [Node]
+    do {
+      siblings = try verifiedSiblings(in: parent, budget: budget, expectedCount: expected?.siblings.nodes.count)
+    } catch let failure as BranchFailure {
+      throw failure.reason
+    }
     guard let index = siblings.firstIndex(of: child), index == siblings.lastIndex(of: child)
     else { throw Refusal.stale }
+    if let expected {
+      guard index == expected.index, siblings == expected.siblings.nodes else { throw Refusal.stale }
+    }
     return index
+  }
+
+  // A snapshot is a comparison baseline, never permission to dispatch.
+  func revalidate(
+    _ position: AXPosition<Node>, node: Node, role: String, depth: Int, budget: AXReadBudget
+  ) throws {
+    guard (1...AXTraversal.maxDepth).contains(depth),
+      position.matches(node, root: root, depth: depth)
+    else { throw Refusal.stale }
+    func check(_ node: Node, role: String) throws {
+      try budget.spend(2)
+      try requireAXSuccess(verify(node))
+      try budget.spend()
+      guard try axValue(attribute(node, kAXRoleAttribute)) as? String == role else { throw Refusal.stale }
+      if node != root {
+        try budget.spend()
+        guard try axValue(attribute(node, kAXWindowAttribute)) as? Node == root else { throw Refusal.stale }
+      }
+      try budget.spend()
+      if let raw = try axValue(attribute(node, kAXSubroleAttribute)) {
+        guard let subrole = raw as? String, subrole != kAXSecureTextFieldSubrole else { throw Refusal.stale }
+      }
+    }
+    func checkParent(_ child: Node, _ parent: Node) throws {
+      try budget.spend()
+      guard try axValue(attribute(child, kAXParentAttribute)) as? Node == parent else { throw Refusal.stale }
+    }
+    try check(node, role: role)
+    var child = node
+    var edge: AXPosition<Node>? = position
+    while let current = edge {
+      let group = current.siblings
+      try checkParent(child, group.parent)
+      try check(group.parent, role: group.role)
+      _ = try verifiedPosition(of: child, in: group.parent, budget: budget, expected: current)
+      try checkParent(child, group.parent)
+      child = group.parent
+      edge = group.path
+    }
+    guard child == root else { throw Refusal.stale }
+    try budget.spend(0)
   }
 }
 
 // A row can be recycled without changing its AX object. Bind the ordered
 // parent chain as well as the receiver. Never search by label on mismatch.
-struct AXPath: Equatable {
-  let ancestors: [AXUIElement]
-  let indices: [Int]
+enum AXPath: Equatable {
+  case snapshot(AXPosition<AXUIElement>)
+  case direct([AXUIElement], [Int])
+
+  var ancestors: [AXUIElement] {
+    switch self {
+    case .direct(let parents, _): return parents
+    case .snapshot(let position):
+      return sequence(first: position, next: { $0.siblings.path }).map { $0.siblings.parent }
+    }
+  }
+
+  var indices: [Int] {
+    switch self {
+    case .direct(_, let positions): return positions
+    case .snapshot(let position):
+      return sequence(first: position, next: { $0.siblings.path }).map(\.index)
+    }
+  }
+
+  private static func observed(_ control: Control) throws -> AXPosition<AXUIElement> {
+    guard let identity = control.identity, let position = control.position, identity.node == control.node,
+      identity.role == control.role, identity.parent == position.siblings.parent,
+      position.matches(control.node, root: control.window.ax, depth: control.depth)
+    else { throw Refusal.stale }
+    return position
+  }
+
+  static func catalog(_ control: Control) throws -> Self {
+    // Pixel inspection constructs standalone controls without a tree identity.
+    if control.identity == nil { return try Self(control) }
+    return .snapshot(try observed(control))
+  }
 
   init(_ control: Control) throws {
+    if control.identity != nil {
+      let position = try Self.observed(control)
+      try control.window.reader.revalidate(position, node: control.node, role: control.role,
+        depth: control.depth, budget: AXReadBudget())
+      self = .snapshot(position)
+      return
+    }
     var parents = [AXUIElement]()
     var positions = [Int]()
     var child = control.node
@@ -140,7 +287,6 @@ struct AXPath: Equatable {
       child = parent
     }
     guard child == control.window.ax else { throw Refusal.stale }
-    ancestors = parents
-    indices = positions
+    self = .direct(parents, positions)
   }
 }

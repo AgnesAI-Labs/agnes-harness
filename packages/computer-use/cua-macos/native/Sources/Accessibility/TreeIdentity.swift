@@ -161,12 +161,23 @@ extension TreeIdentity where Node == AXUIElement {
 
 extension Observation {
   func checkTreePath(_ element: ElementState) throws {
-    guard element.control.identity != nil else { throw Refusal.stale }
+    let control = element.control
+    guard let identity = control.identity, identity.node == control.node, identity.role == control.role,
+      control.window.binding == window.window.binding
+    else { throw Refusal.stale }
     try TreeIdentity.checkPath(
-      element.control.node, in: elements.compactMap { $0.control.identity }
+      control.node, in: elements.compactMap { $0.control.identity }
     ) { old in
       guard old.node.read(kAXRoleAttribute) as? String == old.role else { throw Refusal.stale }
       return try .read(old.node, role: old.role, window: window.window)
+    }
+    // ElementState.validate rebuilds a catalog from the same Control. Equality
+    // there cannot detect a live reorder or a newly secure ancestor.
+    if control.node == window.window.ax {
+      guard control.depth == 0, identity.parent == nil, control.role == kAXWindowRole
+      else { throw Refusal.stale }
+    } else {
+      _ = try AXPath(control)
     }
   }
 }

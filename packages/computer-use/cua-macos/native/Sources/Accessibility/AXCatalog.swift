@@ -142,7 +142,7 @@ struct AXCatalog: Equatable {
         || [kAXCheckBoxRole, kAXSliderRole, kAXIncrementorRole, kAXPopUpButtonRole].contains(
           control.role)
     else { return }
-    guard let path = try? AXPath(control) else {
+    guard let path = try? AXPath.catalog(control) else {
       command = nil
       return
     }
