@@ -75,8 +75,16 @@ export type SideCallUsage = Readonly<{
    * reported billing; otherwise credits are the facade's estimate from the catalog price.
    */
   billing?: Billing
+  /**
+   * The model has no known price: `credits` is 0 and stands for an unknown cost, not a free call.
+   * Only `ProfileModelsPort.invoke` reports it. Added in 5.33.
+   */
+  unpriced?: true
   timing?: Readonly<{ ttftMs?: number; durationMs?: number }>
 }>
+
+/** Why the model stopped writing: `length` means the output limit cut the answer off. */
+export type SideCallFinish = 'stop' | 'length'
 
 export type SideCallFailure = 'deadline' | 'cancelled' | 'adapter-error' | 'invalid-output'
 
@@ -91,6 +99,8 @@ export type SideCallResult =
       invocationId: string
       text: string
       json?: JsonValue
+      /** Only `ProfileModelsPort.invoke` reports it. Added in 5.33. */
+      finishReason?: SideCallFinish
       usage: SideCallUsage
       latencyMs: number
       response?: Readonly<{ id?: string; model?: string }>
@@ -113,6 +123,13 @@ export type SideCallResult =
        */
       retryAfterMs?: number
       dispatch: 'not-sent' | 'may-have-sent'
+      /** For `invalid-output` from `ProfileModelsPort.invoke` only. Added in 5.33. */
+      finishReason?: SideCallFinish
+      /**
+       * The text that did not parse as JSON, for `invalid-output` from `ProfileModelsPort.invoke` only.
+       * Absent when the answer is longer than 1,048,576 UTF-16 code units. Added in 5.33.
+       */
+      text?: string
       /**
        * Present when the call settled through its normal terminal: the observed usage, or an estimate
        * (`creditSource: 'estimated'`) when none was observed and the catalog has a price. A call closed

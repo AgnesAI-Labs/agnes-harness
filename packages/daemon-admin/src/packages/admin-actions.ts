@@ -17,6 +17,7 @@ export const ACTIONS = {
   'catalog/get': '_agnes/v1/packages.catalog.get',
   list: '_agnes/v1/packages.list',
   provenance: '_agnes/v1/packages.provenance',
+  'model-usage': '_agnes/v1/packages.modelUsage',
   'docs/get': '_agnes/v1/packages.docs.get',
   'source-policy': '_agnes/v1/packages.sourcePolicy',
   generations: '_agnes/v1/plugins.generations',

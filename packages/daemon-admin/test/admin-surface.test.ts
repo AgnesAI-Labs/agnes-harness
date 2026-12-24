@@ -677,6 +677,7 @@ describe('local package admin surface trust boundary', () => {
       'catalog/refresh',
       'generations',
       'provenance',
+      'model-usage',
       'docs/get',
       'source-policy',
       'publication-status',

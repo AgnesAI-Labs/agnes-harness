@@ -64,6 +64,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/packages.catalog.get': 'admin',
   '_agnes/v1/packages.provenance': 'admin',
   '_agnes/v1/packages.docs.get': 'admin',
+  '_agnes/v1/packages.modelUsage': 'admin',
   '_agnes/v1/packages.sourcePolicy': 'admin',
   '_agnes/v1/packages.list': 'admin',
   '_agnes/v1/skins.list': 'admin',

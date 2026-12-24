@@ -51,6 +51,7 @@ export type PackageAdminDataName =
   | 'PackageProvenance'
   | 'PackageDocsGetParams'
   | 'PackageDocsGetResult'
+  | 'PackageModelUsageResult'
   | 'FrontendPublicationOwnerResult'
   | 'SkinChoice'
   | 'SkinConfigSnapshot'
@@ -162,6 +163,7 @@ const DATA_SCHEMAS: Record<PackageAdminDataName, TSchema> = {
   PackageProvenance: P.PackageProvenance,
   PackageDocsGetParams: P.PackageDocsGetParams,
   PackageDocsGetResult: P.PackageDocsGetResult,
+  PackageModelUsageResult: P.PackageModelUsageResult,
   FrontendPublicationOwnerResult: P.FrontendPublicationOwnerResult,
   SkinChoice: P.SkinChoice,
   SkinConfigSnapshot: P.SkinConfigSnapshot,

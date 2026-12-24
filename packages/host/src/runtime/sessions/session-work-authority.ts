@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs'
 import type { ProfileActivations } from '@agnes/host-extensions/profile/activation'
-import { capabilityHash, lockPath, readLock } from '@agnes/package-manager'
+import { packageStillTrusted } from '../packages-authority.js'
 
 /** Current profile authority is independent of a session's retained executable generation. */
 export function createSessionWorkAuthority(input: {
@@ -18,18 +17,7 @@ export function createSessionWorkAuthority(input: {
   const current = () => {
     if (controller.signal.aborted) return false
     try {
-      if (existsSync(lockPath(input.profileDir))) {
-        const entry = readLock(input.profileDir, { profile: input.profile, agnesVersion: input.agnesVersion })
-          .packages[input.packageId]
-        if (
-          !entry?.state.enabled ||
-          entry.state.trusted === null ||
-          entry.integrity !== input.integrity ||
-          entry.trustDecision?.integrity !== entry.integrity ||
-          entry.trustDecision.capabilityHash !== capabilityHash(entry)
-        )
-          return false
-      }
+      if (!packageStillTrusted(input)) return false
       epoch = input.activations.require(
         `session-work:${input.owner}`,
         input.integrity,

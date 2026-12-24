@@ -361,6 +361,22 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
     generationId: '22222222-2222-4222-8222-222222222222',
     changed: true,
   }
+  const usageOf = (route: string, model: string) => ({
+    days: 30,
+    models: [
+      {
+        route,
+        model,
+        calls: 1,
+        input: 10,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        usdMicros: 700,
+        unpricedCalls: 0,
+      },
+    ],
+  })
   const migrate = vi.fn(async (_profile: string, key: string, principalId: string) => {
     if (principalId !== authority.principalId) throw Object.assign(new Error('denied'), { code: -32003 })
     if (key === 'open') throw { code: 'E_COMMAND', message: 'E_GENERATION_SESSION_OPEN: private details' }
@@ -372,6 +388,7 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
       reconcile: async () => ({ actual: 'unavailable' }),
       generations: async () => generations,
       publicationStatus: async () => ({ publication }),
+      modelUsage: async (name, id) => (id === '@acme/broken' ? ({ days: 0 } as never) : usageOf(name, id)),
       migrateSession: migrate,
     },
   })
@@ -385,6 +402,14 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
       ],
     },
   })
+  const usage = '_agnes/v1/packages.modelUsage'
+  expect(await status.call(usage, { profile, id: '@acme/paa' }, authority)).toEqual(
+    usageOf(profile, '@acme/paa'),
+  )
+  await expect(status.call(usage, { profile, id: '@acme/broken' }, authority)).rejects.toBeDefined()
+  await expect(
+    status.call(usage, { profile, id: '@acme/paa' }, { ...authority, permissions: [] }),
+  ).rejects.toMatchObject({ data: { method: usage } })
   const params = { profile, clientId, commandId: 'migrate-1', sessionId: 'closed' }
   await expect(status.call('_agnes/v1/sessions.migrate', params, authority)).resolves.toEqual(migration)
   await expect(

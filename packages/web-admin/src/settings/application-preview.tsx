@@ -66,7 +66,7 @@ const permissionLabels: Record<string, [string, string]> = {
   filesystem: ['Files', '文件'],
   read: ['Read files', '读取文件'],
   write: ['Write files', '写入文件'],
-  model: ['Model access', '模型访问'],
+  model: ['Uses your configured models; the cost goes to your account', '使用你配置的模型，费用记在你的账户'],
   device: ['Use devices', '使用设备'],
   wake: ['Run in background', '后台运行'],
   uiData: ['Interface data', '界面数据'],
