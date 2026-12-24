@@ -10,9 +10,11 @@ package struct MethodCall {
   package let params: Object
   package let grant, epoch: Int
   package let history, sample: Bool
+  package let stateBytes: Int?
 
   package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
-    try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"], ["destination"])
+    try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
+      ["destination", "stateBytes"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
     history = destination == "history"
     sample = destination == "sample"
@@ -26,9 +28,15 @@ package struct MethodCall {
       let permit = Data(base64Encoded: try payload.string("permit"))
     else { throw Refusal.forbidden }
     let bytes = Data(request.utf8)
-    let fields = [
+    var fields = [
       "agh-method-v2", destination, connection, lease, operation, toolUseId, String(grant), String(epoch), sha(bytes),
     ]
+    if payload["stateBytes"] != nil {
+      let limit = try payload.number("stateBytes")
+      try demand(destination == "client" && (1...1_048_576).contains(limit))
+      fields += ["stateBytes", String(limit)]
+      stateBytes = limit
+    } else { stateBytes = nil }
     try demand(
       HMAC<SHA256>.isValidAuthenticationCode(
         permit,
@@ -39,6 +47,7 @@ package struct MethodCall {
     params = try op.object("params")
     guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(params), kind.validCombination(params) else { throw Refusal.forbidden }
     try demand(!history || kind == .screenshot)
+    try demand(stateBytes == nil || kind == .getState)
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     self.kind = kind
   }

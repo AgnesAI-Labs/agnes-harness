@@ -74,6 +74,19 @@ describe('native IPC v2', () => {
   })
   it('accepts only a signed method envelope on the execution lane', () => {
     assertWireFrame(request, 'operate')
+    const page = {
+      ...request.payload,
+      request: JSON.stringify({ method: 'getState', params: { appHandle: 'app', windowId: 'w' } }),
+      stateBytes: 4096,
+    }
+    assertWireFrame({ ...request, payload: page }, 'operate')
+    for (const payload of [
+      { ...request.payload, stateBytes: 4096 },
+      ...[true, 0, 1.5, 1048577].map((stateBytes) => ({ ...page, stateBytes })),
+      ...['sample', 'history'].map((destination) => ({ ...page, destination })),
+    ]) {
+      expect(() => assertWireFrame({ ...request, payload }, 'operate')).toThrow('INVALID_REQUEST')
+    }
     expect(() => assertWireFrame(request, 'operate', 'management')).toThrow()
     for (const patch of [{ v: 1 }, { leaseId: '' }, { actionId: 'a' }])
       expect(() =>

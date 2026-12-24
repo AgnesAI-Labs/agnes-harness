@@ -97,6 +97,8 @@ export type MethodCall = {
   // Only a Host-issued screenshot may target the consent-bound private store.
   // The isolated debug receiver also needs a separate signed purpose.
   destination?: 'history' | 'sample'
+  /** Private, authenticated limit on one macOS getState result, in encoded UTF-8 bytes. */
+  stateBytes?: number
   toolUseId: string
   request: string
   grantRevision: number

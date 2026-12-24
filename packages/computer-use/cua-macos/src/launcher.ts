@@ -212,7 +212,7 @@ export function macDevelopmentDial(
           desktopControl,
           target.kind,
         ),
-        async operate(lease, op, abort) {
+        async operate(lease, op, abort, view) {
           abort.throwIfAborted()
           const input = structuredClone(op)
           if (closed || install.consumeMethod(lease, structuredClone(input)) !== true) throw Error('DENIED')
@@ -227,8 +227,9 @@ export function macDevelopmentDial(
             String(input.cancelEpoch),
             sha(input.request),
           ]
+          if (input.stateBytes !== undefined) fields.push('stateBytes', String(input.stateBytes))
           const permit = createHmac('sha256', secret).update(fields.join('\0')).digest('base64')
-          return connection.operate(lease, { ...input, permit }, abort)
+          return connection.operate(lease, { ...input, permit }, abort, view)
         },
       }
     } catch (e) {

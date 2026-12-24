@@ -61,4 +61,33 @@ final class CapabilityTests: XCTestCase {
       XCTAssertThrowsError(try Wire.request(JSONSerialization.data(withJSONObject: frame), 1))
     }
   }
+
+  func testPageBudgetIsSignedAndScopedToClientStateReads() throws {
+    let key = SymmetricKey(size: .bits256)
+    func read(_ amount: Any, signed: Int, method: String = "getState", sample: Bool = false) throws -> MethodCall {
+      let operation = ref()
+      let request = try JSONSerialization.data(withJSONObject: [
+        "method": method, "params": ["appHandle": "app", "windowId": "window"],
+      ] as Object)
+      let fields = ["agh-method-v2", sample ? "sample" : "client", "conn", "lease", operation,
+        "read", "1", "0", sha(request), "stateBytes", String(signed)]
+      let proof = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+      var payload: Object = [
+        "request": String(decoding: request, as: UTF8.self), "grantRevision": 1, "cancelEpoch": 0,
+        "operationId": operation, "toolUseId": "read", "permit": Data(proof).base64EncodedString(),
+        "stateBytes": amount,
+      ]
+      if sample { payload["destination"] = "sample" }
+      return try MethodCall(payload, connection: "conn", lease: "lease", key: key)
+    }
+    for bound in [1, 4096, 1_048_576] {
+      XCTAssertEqual(try read(bound, signed: bound).stateBytes, bound)
+    }
+    XCTAssertThrowsError(try read(8192, signed: 4096))
+    XCTAssertThrowsError(try read(0, signed: 0))
+    XCTAssertThrowsError(try read(1_048_577, signed: 1_048_577))
+    XCTAssertThrowsError(try read(true, signed: 1))
+    XCTAssertThrowsError(try read(4096, signed: 4096, method: "screenshot"))
+    XCTAssertThrowsError(try read(4096, signed: 4096, sample: true))
+  }
 }
