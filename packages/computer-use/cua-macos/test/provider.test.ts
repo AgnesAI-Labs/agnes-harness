@@ -3,6 +3,7 @@ import { PassThrough } from 'node:stream'
 import { actionResults, validateOperation } from '@agnes/cua/protocol'
 import type { Connection, LaunchSpec } from '@agnes/cua-contract/ports'
 import { expect, it, vi } from 'vitest'
+import { macDevice } from '../src/capabilities.js'
 import { createProvider } from '../src/index.js'
 import { confirmPairing } from '../src/pairing.js'
 
@@ -36,6 +37,20 @@ it('refuses malformed or wrong-target specs before opening a channel', async () 
     )
   }
   await expect(createProvider().connect(spec, signal)).rejects.toThrow('UNVERIFIED_HELPER')
+})
+
+it('only advertises scoped AX menu reads for the desktop execution mode', () => {
+  const peer = { spec, connection: 'test', closed: new AbortController().signal }
+  const stamp = { instance: '1.2.3.4', controlEpoch: 1 }
+  const verify = () => {
+    throw Error('declarations must not start a helper')
+  }
+  expect(createProvider().capabilities.features).toContain('menus')
+  for (const mode of ['desktop', 'sample', 'model', 'local-user'] as const) {
+    const { capabilities } = macDevice(peer, verify, spec.manifestDigest, stamp, mode)
+    expect(capabilities.features.includes('menus')).toBe(mode === 'desktop')
+    expect(capabilities.appLevelAccessibility).toBe(false)
+  }
 })
 
 it('pins the launch snapshot and disposes a late connection after cancellation', async () => {

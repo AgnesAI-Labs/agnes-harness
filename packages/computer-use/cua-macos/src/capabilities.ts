@@ -48,6 +48,7 @@ export const macCapabilities = declareCapabilities({
     'heldInput',
     'expandedState',
     'statePages',
+    'menus',
   ],
 })
 
