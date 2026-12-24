@@ -53,14 +53,24 @@ function build(input: unknown) {
 }
 
 export function pins(value: unknown) {
+  return settings(value, false)
+}
+
+export function comparisonSettings(value: unknown) {
+  return freeze(settings(value, true))
+}
+
+function settings(value: unknown, comparison: boolean) {
   const cfg = fields(value, inputs)
   const platform = choice(cfg.platform, ['darwin', 'win32'], 'platform')
   const arch = choice(cfg.arch, ['arm64', 'x64'], 'architecture')
   const phase = choice(cfg.phase, ['calibration', 'A', 'paired', 'diagnostics-v1'], 'phase')
-  check(
-    (platform === 'win32') === (phase === 'diagnostics-v1') && (platform !== 'win32' || arch === 'x64'),
-    'Windows diagnostics only',
-  )
+  if (comparison) check(phase === 'paired' && (platform !== 'win32' || arch === 'x64'), 'B/C target')
+  else
+    check(
+      (platform === 'win32') === (phase === 'diagnostics-v1') && (platform !== 'win32' || arch === 'x64'),
+      'Windows diagnostics only',
+    )
   const budgetMicros = number(cfg.budgetMicros, 'budget')
   const perTrialMicros = number(cfg.perTrialMicros, 'trial cost ceiling')
   check(budgetMicros >= perTrialMicros && perTrialMicros > 0, 'cost limits')
@@ -77,7 +87,8 @@ export function pins(value: unknown) {
     .split('/')
     .map((id) => label(id, 'model ID'))
     .join('/')
-  const A = phase === 'diagnostics-v1' ? null : build(cfg.A)
+  const A = platform === 'win32' && cfg.A === null ? null : build(cfg.A)
+  if (phase === 'diagnostics-v1') check(A === null, 'no Windows execution baseline')
   const B = phase === 'paired' ? build(cfg.B) : null
   if (A) check(A.commit.startsWith(policy.reference), 'A reference 460fa0c21')
   if (!A) check(cfg.A === null, 'no Windows execution baseline')

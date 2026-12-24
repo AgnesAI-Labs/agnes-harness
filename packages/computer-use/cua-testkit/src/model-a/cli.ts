@@ -1,12 +1,15 @@
+import { pairedPolicy } from './comparison.js'
 import { check } from './evidence.js'
 import { pins } from './freeze.js'
-import { initialize, load, openJournal } from './journal.js'
+import { initialize, initializeComparison, load, openJournal } from './journal.js'
 import { deck, policy } from './plan.js'
 
 function main([action, dir, file, extra, ...rest]: string[]) {
+  if (action === 'comparison-policy' && !dir) return pairedPolicy
   if (action === 'plan' && !file && (dir === 'darwin' || dir === 'win32'))
     return { policy, samples: deck(dir) }
   check(dir && file && rest.length === 0, 'command arguments')
+  if (action === 'freeze-comparison' && !extra) return initializeComparison(dir, load(file))
   const cfg = pins(load(file))
   if (action === 'freeze') return initialize(dir, cfg, extra)
   const run = openJournal(dir, cfg)

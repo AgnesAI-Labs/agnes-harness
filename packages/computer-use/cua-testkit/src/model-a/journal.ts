@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { freezeComparison } from './comparison.js'
 import { check, fields, observe, template } from './evidence.js'
 import { freeze, type Pins, pair } from './freeze.js'
 import { digest } from './plan.js'
@@ -28,6 +29,14 @@ export function load(path: string): unknown {
   const file = lstatSync(path)
   check(file.isFile() && file.size < 512 * 1024, 'regular JSON file under 512 KiB')
   return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+export function initializeComparison(dir: string, input: unknown) {
+  check(isAbsolute(dir), 'absolute evidence directory')
+  const plan = freezeComparison(input)
+  mkdirSync(dir, { mode: 0o700 })
+  save(join(dir, 'comparison.json'), plan)
+  return plan
 }
 
 export function initialize(dir: string, cfg: Pins, reference?: string) {

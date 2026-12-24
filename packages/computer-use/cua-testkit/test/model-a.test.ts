@@ -1,9 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { freezeComparison, pairedPolicy } from '../src/model-a/comparison.js'
 import { assess, observe, template } from '../src/model-a/evidence.js'
 import { freeze, pair, pins } from '../src/model-a/freeze.js'
-import { initialize, openJournal } from '../src/model-a/journal.js'
+import { initialize, initializeComparison, openJournal } from '../src/model-a/journal.js'
 import { deck, digest, type Sample } from '../src/model-a/plan.js'
 import { schedule } from '../src/model-a/score.js'
 
@@ -37,6 +38,118 @@ const cfg = pins({
 })
 const lock = freeze(cfg)
 const paired = pins({ ...cfg, phase: 'paired', B: { ...build, commit: 'b'.repeat(40) } })
+
+function comparison(platform: 'darwin' | 'win32') {
+  const group = (label: string, background: boolean, expected = 'success') => ({
+    groupSha256: digest(label),
+    applicationSha256: digest('app'),
+    mechanismSha256: digest('route'),
+    resetSha256: digest('reset'),
+    targetSha256: digest('effect'),
+    grantSha256: digest('grant'),
+    criterionSha256: digest('criterion'),
+    reservesSha256: digest('reserves'),
+    expected,
+    background,
+    core: true,
+    count: 500,
+    reserves: 5,
+    timeoutMs: 10000,
+  })
+  return {
+    settings: {
+      ...paired,
+      platform,
+      budgetMicros: 4000000,
+      ...(platform === 'win32' && { arch: 'x64', A: null }),
+    },
+    C: {
+      commit: '9e7a0955611d0ce6ad198b8b750cbb90ee1d120b',
+      mode: 'raw',
+      buildSha256: digest('C'),
+      promptSha256: digest('raw'),
+    },
+    scopeSha256: digest('scope'),
+    vectorsSha256: digest('vectors'),
+    exclusionsSha256: digest('unmatched'),
+    orderSha256: digest('alternating'),
+    ...(platform === 'darwin' && {
+      axBudgets: [
+        { maxElements: 5000, maxDepth: 50, timeoutMs: 4000, memoryBytes: 16777216, verificationMs: 200 },
+        { maxElements: 100000, maxDepth: 512, timeoutMs: 9000, memoryBytes: 268435456, verificationMs: 500 },
+      ],
+    }),
+    pilot: { evidenceSha256: digest('independent'), power: 0.8, requiredTotal: 960, requiredBackground: 480 },
+    groups: [group('one', true), group('two', false), group('three', true, 'stop')],
+  }
+}
+
+it.each(['darwin', 'win32'] as const)(
+  'freezes B/C without folding refusals into %s completion counts',
+  (platform) => {
+    const original = comparison(platform)
+    const data = freezeComparison(original)
+    expect(data.successPairs).toBe(1000)
+    expect(data.backgroundPairs).toBe(500)
+    expect(data.stopPairs).toBe(500)
+    expect(data.policy.shared).toHaveLength(25)
+    expect(data.policy.extensions).toHaveLength(7)
+    expect(data.policy.C).toBe(original.C.commit)
+    expect(JSON.stringify(data)).not.toContain(cfg.model)
+    expect(freezeComparison(structuredClone(original))).toEqual(data)
+    const budgets = comparison('darwin').axBudgets
+    if (!budgets) throw Error('Missing AX budget fixture')
+    if (platform === 'darwin') {
+      expect(data.axBudgets).toEqual(budgets)
+      for (const bound of ['memoryBytes', 'timeoutMs', 'verificationMs'] as const) {
+        const input = structuredClone(original)
+        const first = input.axBudgets?.[0]
+        if (!first) throw Error('Missing default AX budget')
+        first[bound]++
+        expect(freezeComparison(input).lock).not.toBe(data.lock)
+      }
+      for (const axBudgets of [
+        undefined,
+        [],
+        budgets.slice(1),
+        budgets.slice(0, 1),
+        [...budgets, budgets[1]],
+        ...[
+          { timeoutMs: 30001 },
+          { verificationMs: 0 },
+          { verificationMs: 9000 },
+          { memoryBytes: 0 },
+          { maxDepth: 513 },
+          { maxElements: 100001 },
+          { extra: 'untrusted' },
+        ].map((patch) => [budgets[0], { ...budgets[1], ...patch }]),
+      ])
+        expect(() => freezeComparison({ ...original, axBudgets })).toThrow('05A:')
+    } else {
+      expect(data).not.toHaveProperty('axBudgets')
+      expect(() => freezeComparison({ ...original, axBudgets: budgets })).toThrow('05A:')
+    }
+    if (platform === 'win32') expect(() => pins(original.settings)).toThrow('Windows diagnostics only')
+    const modified = structuredClone(original)
+    modified.groups = modified.groups.map((g, i) => (i === 0 ? { ...g, resetSha256: digest('changed') } : g))
+    expect(freezeComparison(modified).lock).not.toBe(data.lock)
+    for (const override of [
+      { C: { ...original.C, mode: 'program' } },
+      { C: { ...original.C, commit: pairedPolicy.C.slice(0, 10) } },
+      { pilot: null },
+      { pilot: { ...original.pilot, requiredTotal: 1001 } },
+      { pilot: { ...original.pilot, requiredBackground: 501 } },
+      { pilot: { ...original.pilot, power: 0.79 } },
+      { settings: { ...original.settings, budgetMicros: 10000 } },
+      { groups: [...original.groups, original.groups[0]] },
+      { groups: original.groups.map((g) => ({ ...g, count: 499 })) },
+      { groups: original.groups.map((g) => ({ ...g, background: false })) },
+      { groups: original.groups.map((g) => ({ ...g, count: g.expected === 'stop' ? 99 : 510 })) },
+      { groups: original.groups.map((g) => ({ ...g, outcome: 'success' })) },
+    ])
+      expect(() => freezeComparison({ ...original, ...override })).toThrow('05A:')
+  },
+)
 const primary = deck('darwin').filter((s) => s.reserve === 0)
 const sample = (id: string) => primary.find((s) => s.id === id)!
 
@@ -246,6 +359,10 @@ it('persists a pending ticket before issuing an attended command and never reiss
   const parent = mkdtempSync(join(import.meta.dirname, '.model-a-'))
   const dir = join(parent, 'experiment')
   try {
+    const comparisonDir = join(parent, 'independent-bc')
+    const plan = initializeComparison(comparisonDir, comparison('darwin'))
+    expect(() => initializeComparison(comparisonDir, comparison('win32'))).toThrow()
+    expect(JSON.parse(readFileSync(join(comparisonDir, 'comparison.json'), 'utf8'))).toEqual(plan)
     initialize(dir, cfg)
     const first = openJournal(dir, cfg).start()
     expect(first).toHaveProperty(
