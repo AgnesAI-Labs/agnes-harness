@@ -96,7 +96,7 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
 
 type Pending = {
   writeId?: string
-  refusalFor?: 'semanticHover' | 'selectText'
+  refusalFor?: 'semanticHover' | 'selectText' | 'explicitShow'
   onAX?: (code: number, ok: boolean) => void
   method: Method
   channel: Channel
@@ -231,11 +231,12 @@ function session(
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
-          let detail: WriteReceipt['detail']
+          let detail: WriteReceipt['detail'] | 'SHOW_PREFLIGHT_STALE'
           if ('detail' in x && Object.hasOwn(x, 'detail')) {
             requireWire(
               p.writeId &&
                 ((p.refusalFor === 'semanticHover' && x.detail === 'HOVER_UNAVAILABLE') ||
+                  (p.refusalFor === 'explicitShow' && x.detail === 'SHOW_PREFLIGHT_STALE') ||
                   (p.refusalFor === 'selectText' &&
                     (x.detail === 'TEXT_NOT_FOUND' || x.detail === 'AMBIGUOUS_TEXT'))),
             )
@@ -562,6 +563,10 @@ function session(
             },
           }),
           ...(op.semanticHover && { refusalFor: 'semanticHover' as const }),
+          ...(spec.platform === 'darwin' &&
+            operation.method === 'show' &&
+            operation.params.windowId &&
+            !op.allowReopen && { refusalFor: 'explicitShow' as const }),
           ...(spec.platform === 'darwin' &&
             operation.method === 'selectText' &&
             !op.destination && { refusalFor: 'selectText' as const }),

@@ -33,15 +33,29 @@ export const nativeWrites = new WeakMap<
 
 // Only the authenticated RPC reader creates these errors. Error messages from
 // a transport, a scoped observer or the model cannot attest to a refusal.
-type Refusal = { code: Failure; operationId: string; lease: Lease; detail: WriteReceipt['detail'] }
+type Refusal = {
+  code: Failure
+  operationId: string
+  lease: Lease
+  detail: WriteReceipt['detail']
+  staleShow: boolean
+}
 const refusals = new WeakMap<Error, Refusal>()
-export function nativeRefusal(code: Failure, operationId: string, lease: Lease, detail?: Refusal['detail']) {
+export function nativeRefusal(
+  code: Failure,
+  operationId: string,
+  lease: Lease,
+  detail?: Refusal['detail'] | 'SHOW_PREFLIGHT_STALE',
+) {
   const error = new Error(code)
   const trusted =
     (code === 'UNSUPPORTED' && detail === 'HOVER_UNAVAILABLE') ||
     (code === 'AMBIGUOUS' && (detail === 'TEXT_NOT_FOUND' || detail === 'AMBIGUOUS_TEXT'))
   if (trusted) Object.defineProperty(error, 'detail', { value: detail })
-  refusals.set(error, { code, operationId, lease, detail: trusted ? detail : undefined })
+  // This evidence is private to the paired transport. Do not copy it to
+  // the public error or expose a new method result field.
+  const staleShow = code === 'STALE_TARGET' && detail === 'SHOW_PREFLIGHT_STALE'
+  refusals.set(error, { code, operationId, lease, detail: trusted ? detail : undefined, staleShow })
   return error
 }
 
@@ -52,7 +66,9 @@ function refusalFor(error: unknown, lease: Lease, operationId: string) {
 
 // Generic errors, including AMBIGUOUS, do not prove a pre-dispatch refusal.
 function beforeSend(refusal?: Refusal) {
-  return refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail !== undefined
+  return (
+    refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.staleShow === true || refusal?.detail !== undefined
+  )
 }
 
 export function refusedBeforeSend(error: unknown, lease: Lease, operationId: string) {

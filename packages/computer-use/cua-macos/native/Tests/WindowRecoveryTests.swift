@@ -250,6 +250,29 @@ final class WindowRecoveryTests: XCTestCase {
   }
 
   func testUnknownSpaceAndRecycledWindowNumberCannotAuthorizeShow() throws {
+    let explicit: Object = ["appHandle": "app", "windowId": "original"]
+    let request = try signedCall("show", explicit)
+    XCTAssertThrowsError(try ShowPreflightStale.inspect(request) { throw Refusal.stale }) { error in
+      let fields = DiagnosticSession.failureFields(error, method: "operate") { request }
+      XCTAssertEqual(fields["code"] as? String, "STALE_TARGET")
+      XCTAssertEqual(fields["detail"] as? String, "SHOW_PREFLIGHT_STALE")
+      XCTAssertNil(DiagnosticSession.failureFields(error, method: "open") { request }["detail"])
+      XCTAssertNil(DiagnosticSession.failureFields(error, method: "operate") {
+        try signedCall("show", explicit)
+      }["detail"])
+      XCTAssertNil(DiagnosticSession.failureFields(error, method: "operate") {
+        try signedCall("show", ["appHandle": "app", "windowId": "other"], operation: request.operation)
+      }["detail"])
+    }
+    for cause in [Refusal.stale, .unconfirmed, .cleanupFailed] {
+      XCTAssertNil(DiagnosticSession.failureFields(cause, method: "operate") { request }["detail"])
+    }
+    for method in ["activate", "show"] {
+      let app = try signedCall(method, ["appHandle": "app"])
+      XCTAssertThrowsError(try ShowPreflightStale.inspect(app) { throw Refusal.stale }) { error in
+        XCTAssertFalse(error is ShowPreflightStale)
+      }
+    }
     // Zero is a placeholder in the SPI. An entirely empty result is unknown.
     XCTAssertEqual(WindowSpace.membership([0, 7], displaySpace: 7), true)
     XCTAssertEqual(WindowSpace.membership([9, 0], displaySpace: 7), false)

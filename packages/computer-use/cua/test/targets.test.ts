@@ -147,6 +147,26 @@ describe('connection window targets', () => {
       expect(() => refs.require('new', method)).toThrow('WINDOW_NOT_EXPOSED')
   })
 
+  it('requires a new listing after a failed explicit show among offscreen metadata siblings', () => {
+    const { refs } = fixture()
+    const listed = (id: string) => {
+      const siblings = Array.from({ length: 8 }, (_, i) => ({
+        ...metadata,
+        windowId: id + i,
+        isOnScreen: false,
+      }))
+      return [...siblings.slice(0, 4), { ...row(id), isOnScreen: false }, ...siblings.slice(4)]
+    }
+    refs.begin(list)(listed('w'))
+    refs.require('w', 'getState')
+    refs.begin(show) // No valid result was returned.
+    expect(() => refs.begin(state)).toThrow('STALE_TARGET')
+    refs.begin(list)(listed('new'))
+    expect(() => refs.begin(state)).toThrow('STALE_TARGET')
+    expect(() => refs.require('new0', 'show')).toThrow('WINDOW_NOT_EXPOSED')
+    refs.begin({ method: 'getState', params: { ...app, windowId: 'new' } })(observed('new', listed('new')))
+  })
+
   it('never grants an unknown show result the authority of an existing window', () => {
     const { refs, remembered } = fixture()
     const changed = { ...shown, windowId: 'fresh' }

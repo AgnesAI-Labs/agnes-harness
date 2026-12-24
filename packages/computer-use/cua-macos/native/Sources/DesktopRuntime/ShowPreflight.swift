@@ -1,5 +1,38 @@
 import AppKit
 
+// Only read-only checks of an explicit target may issue this evidence.
+// Once release, admission or dispatch begins, stale alone proves nothing.
+struct ShowPreflightStale: Error {
+  private let operation, tool, app, window: String
+  private let grant, epoch: Int
+
+  private init?(_ call: MethodCall) {
+    guard call.kind == .show, !call.sample, !call.allowReopen,
+      let handle = call.params["appHandle"] as? String,
+      let target = call.params["windowId"] as? String else { return nil }
+    operation = call.operation
+    tool = call.toolUseId
+    app = handle
+    window = target
+    grant = call.grant
+    epoch = call.epoch
+  }
+
+  func matches(_ call: MethodCall) -> Bool {
+    guard let other = Self(call) else { return false }
+    return operation == other.operation && epoch == other.epoch && grant == other.grant
+      && tool.utf8.elementsEqual(other.tool.utf8) && app.utf8.elementsEqual(other.app.utf8)
+      && window.utf8.elementsEqual(other.window.utf8)
+  }
+
+  static func inspect<T>(_ call: MethodCall, _ read: () throws -> T) throws -> T {
+    do { return try read() } catch Refusal.stale {
+      guard let refusal = Self(call) else { throw Refusal.stale }
+      throw refusal
+    }
+  }
+}
+
 // Only the serial Desktop worker owns this evidence. The signed listing and
 // show share a tool use, but each must consume its own operation ID.
 struct ShowSample<Front: Equatable, Element: Hashable> {

@@ -156,7 +156,7 @@ extension Desktop {
       try access.check(lease, call.epoch)
       try access.checkInput(initialActivity)
     }
-    let initial = call.kind == .show ? try showContext() : nil
+    let initial = call.kind == .show ? try ShowPreflightStale.inspect(call) { try showContext() } : nil
     let target: String
     if let named {
       target = try windowStore.explicitTarget(named.target)
@@ -164,7 +164,9 @@ extension Desktop {
         named.identity.screenID == current.screenID, named.identity.rect == current.rect,
         named.identity.title == current.title else { throw Refusal.stale }
     } else {
-      target = try resolveWindowTarget(call, show: initial, review: showReview, deadline: deadline, check: check)
+      target = try ShowPreflightStale.inspect(call) {
+        try resolveWindowTarget(call, show: initial, review: showReview, deadline: deadline, check: check)
+      }
     }
     let expectedID = initial == nil ? nil : windows[target]?.catalogID
     let selected = initial == nil ? nil : windows[target]?.window.ax
@@ -199,7 +201,9 @@ extension Desktop {
       try access.checkInput(initialActivity)
       return try windowStore.metadataShow(target)
     }
-    try access.windowActivity?.select(target == instance ? nil : target)
+    try ShowPreflightStale.inspect(call) {
+      try access.windowActivity?.select(target == instance ? nil : target)
+    }
     try access.requireControl()
     let argument = try named == nil ? layout?.argument(p) : named?.argument
     if let layout {
@@ -222,7 +226,7 @@ extension Desktop {
       }
       return try windowOperation(effect, target: target)
     }
-    let mechanism = try resolve()
+    let mechanism = try ShowPreflightStale.inspect(call, resolve)
     if named != nil {
       try demand(try access.held.inputs(target: target).isEmpty)
     } else if mechanism != .satisfied || call.kind != .show {

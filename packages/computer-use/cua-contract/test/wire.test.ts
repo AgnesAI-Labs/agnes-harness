@@ -247,6 +247,11 @@ describe('native IPC v2', () => {
     for (const patch of [{ retryableRead: true }, { code: 'EXPIRED_PLAN' }, { code: 'untrusted' }])
       expect(() => assertWireFrame({ ...failed, ...patch }, 'operate')).toThrow()
     const hover = { ...failed, code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' }
+    const staleShow = { ...failed, code: 'STALE_TARGET', detail: 'SHOW_PREFLIGHT_STALE' }
+    assertWireFrame(staleShow, 'operate')
+    expect(() => assertWireFrame(staleShow, 'open')).toThrow()
+    for (const patch of [{ code: 'DENIED' }, { phase: 'open' }, { retryableRead: true }, { axCode: 0 }])
+      expect(() => assertWireFrame({ ...staleShow, ...patch }, 'operate')).toThrow()
     assertWireFrame(hover, 'operate')
     assertWireFrame({ ...failed, code: 'UNSUPPORTED' }, 'operate')
     for (const patch of [

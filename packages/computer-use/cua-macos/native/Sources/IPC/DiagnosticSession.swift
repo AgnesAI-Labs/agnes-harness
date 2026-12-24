@@ -59,7 +59,12 @@
       }
       // Only typed pre-dispatch failures can attest to an unsent write.
       // Authenticate the original request again before attaching a detail.
-      if let hover = error as? AXHoverUnavailable {
+      if let stale = error as? ShowPreflightStale {
+        fields["code"] = "UNKNOWN_OUTCOME"
+        guard method == "operate", let call = try? verifiedCall(), stale.matches(call) else { return fields }
+        fields["code"] = "STALE_TARGET"
+        fields["detail"] = "SHOW_PREFLIGHT_STALE"
+      } else if let hover = error as? AXHoverUnavailable {
         guard method == "operate", let call = try? verifiedCall(),
           call.kind == .mouseMove, call.semanticHover
         else {

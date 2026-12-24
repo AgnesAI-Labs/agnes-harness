@@ -322,6 +322,7 @@ export function assertWireFrame(
           (method === 'operate' &&
             either(
               shape({ ...operation, code: one('UNSUPPORTED'), detail: one('HOVER_UNAVAILABLE') }),
+              shape({ ...operation, code: one('STALE_TARGET'), detail: one('SHOW_PREFLIGHT_STALE') }),
               shape({
                 ...operation,
                 code: one('UNKNOWN_OUTCOME', 'READBACK_FAILED', 'CLEANUP_FAILED'),

@@ -187,6 +187,10 @@ describe('private native client', () => {
   )
 
   it.each([
+    ['show', mac, 'STALE_TARGET', 'SHOW_PREFLIGHT_STALE', 'STALE_TARGET'],
+    ['show', mac, 'STALE_TARGET', undefined, 'STALE_TARGET'],
+    ['show', spec, 'STALE_TARGET', 'SHOW_PREFLIGHT_STALE', 'UNKNOWN_OUTCOME'],
+    ['typeText', mac, 'STALE_TARGET', 'SHOW_PREFLIGHT_STALE', 'UNKNOWN_OUTCOME'],
     ['selectText', mac, 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'AMBIGUOUS'],
     ['selectText', mac, 'AMBIGUOUS', undefined, 'AMBIGUOUS'],
     ['selectText', mac, 'UNKNOWN_OUTCOME', undefined, 'UNKNOWN_OUTCOME'],
@@ -200,7 +204,12 @@ describe('private native client', () => {
     try {
       const lease = await conn.open(ctx, signal)
       const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e', text: 'aa' }
-      const request = method === 'selectText' ? JSON.stringify({ method, params }) : write.request
+      const request =
+        method === 'show'
+          ? JSON.stringify({ method, params: { appHandle: 'a', windowId: 'w' } })
+          : method === 'selectText'
+            ? JSON.stringify({ method, params })
+            : write.request
       const result = conn.operate(lease, { ...write, request }, signal)
       await expect(result).rejects.toThrow(expected)
       const error = await result.catch((reason) => reason)
@@ -212,9 +221,17 @@ describe('private native client', () => {
       }
       const forged = Object.assign(Error('AMBIGUOUS'), { detail: 'TEXT_NOT_FOUND' })
       const uncertain = [receipt(forged), receipt(error, { ...lease }), receipt(error, lease, 'other')]
+      uncertain.push(receipt(Object.assign(Error('STALE_TARGET'), { detail: 'SHOW_PREFLIGHT_STALE' })))
       if (expected === 'AMBIGUOUS' && detail)
         expect(receipt(error)).toMatchObject({ dispatch: 'not_sent', effect: 'not_attempted', detail })
-      else uncertain.push(receipt(error))
+      else if (expected === 'STALE_TARGET' && detail) {
+        expect(receipt(error)).toMatchObject({
+          dispatch: 'not_sent',
+          effect: 'not_attempted',
+          cleanup: 'clear',
+        })
+        expect(receipt(error)).not.toHaveProperty('detail')
+      } else uncertain.push(receipt(error))
       for (const item of uncertain) {
         expect(item).toMatchObject({ dispatch: 'may_have_sent', effect: 'effect_unconfirmed' })
         expect(item).not.toHaveProperty('detail')
