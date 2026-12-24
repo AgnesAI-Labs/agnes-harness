@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import diagnostics from './diagnostics.json' with { type: 'json' }
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const native = join(root, 'native')
@@ -124,14 +125,13 @@ export function build() {
 function manifest(zip, expandedBytes) {
   return Buffer.from(
     `${JSON.stringify({
-      schema: 1,
+      ...diagnostics,
       product,
       provider,
       triple,
       channel,
       helperBuild,
       releaseSequence: 1,
-      protocol: { min: 1, max: 1 },
       contractSha256,
       bundle: 'helper.zip',
       entry,
@@ -139,7 +139,6 @@ function manifest(zip, expandedBytes) {
       sizeBytes: zip.length,
       expandedBytes,
       identity,
-      capabilitySet: 'diagnostics-v1',
       keyId: 'debug-local',
     })}\n`,
   )
