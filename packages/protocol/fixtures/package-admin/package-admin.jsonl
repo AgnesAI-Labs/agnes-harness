@@ -767,3 +767,10 @@
 {"id":"package-catalog-refresh-method-reject-credential","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","credential":true}}
 {"id":"package-catalog-refresh-method-reject-force","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","force":true}}
 {"id":"package-catalog-refresh-method-result-invalid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"result","kind":"invalid","payload":{"items":[],"nextCursor":null,"stack":"internal"}}
+{"id":"package-model-usage-params","target":"method","name":"_agnes/v1/packages.modelUsage","side":"params","kind":"valid","payload":{"profile":"test","id":"@acme/plugin"}}
+{"id":"package-model-usage-params-no-plugin","target":"method","name":"_agnes/v1/packages.modelUsage","side":"params","kind":"invalid","payload":{"profile":"test"}}
+{"id":"package-model-usage-result","target":"method","name":"_agnes/v1/packages.modelUsage","side":"result","kind":"valid","payload":{"days":30,"models":[{"route":"gateway","model":"chat-1","calls":3,"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"usdMicros":4200,"unpricedCalls":1}]}}
+{"id":"package-model-usage-result-empty","target":"method","name":"_agnes/v1/packages.modelUsage","side":"result","kind":"valid","payload":{"days":30,"models":[]}}
+{"id":"package-model-usage-result-negative","target":"method","name":"_agnes/v1/packages.modelUsage","side":"result","kind":"invalid","payload":{"days":30,"models":[{"route":"gateway","model":"chat-1","calls":3,"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"usdMicros":-1,"unpricedCalls":1}]}}
+{"id":"package-model-usage-result-standalone-valid","target":"config","name":"PackageModelUsageResult","kind":"valid","payload":{"days":30,"models":[{"route":"gateway","model":"chat-1","calls":3,"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"usdMicros":4200,"unpricedCalls":1}]}}
+{"id":"package-model-usage-result-standalone-invalid","target":"config","name":"PackageModelUsageResult","kind":"invalid","payload":{"models":[]}}

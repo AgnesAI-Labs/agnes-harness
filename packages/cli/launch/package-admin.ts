@@ -21,6 +21,7 @@ import type {
   PackageOperationGetParams,
   PackagePinsInspectParams,
   PackagePinsReleaseParams,
+  PackageProvenanceParams,
   PackageRemoveParams,
   PackageRollbackParams,
   PackageTrustParams,
@@ -340,10 +341,9 @@ export function localPackageAdmin(
       case 'catalog/get':
         return client.packages.catalog.get(params as PackageCatalogGetParams)
       case 'provenance':
-        return client.request(
-          '_agnes/v1/packages.provenance',
-          params as import('@agnes/protocol').PackageProvenanceParams,
-        )
+        return client.request('_agnes/v1/packages.provenance', params as PackageProvenanceParams)
+      case 'model-usage':
+        return client.packages.modelUsage(params as PackageProvenanceParams)
       case 'source-policy':
         return client.request('_agnes/v1/packages.sourcePolicy', params as PackageListParams)
       case 'publication-status':

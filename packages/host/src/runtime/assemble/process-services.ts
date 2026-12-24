@@ -1,5 +1,6 @@
 import { basename, dirname } from 'node:path'
 import { hasChildControl, recoverCreatingChildAttempts } from '@agnes/core'
+import type { BillingSeam } from '@agnes/extension-api/seams'
 import { ownHomes, ownStateRoots, privateStateRoots } from '@agnes/host-common/paths'
 import {
   createHostLockedPackageMutationRuntime,
@@ -13,6 +14,7 @@ import {
 } from '@agnes/host-extensions/profile/channel-auth'
 import { ChannelTargets } from '@agnes/host-extensions/profile/channel-targets'
 import { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
+import { managedProcessGone, managedProcessOwner } from '@agnes/host-extensions/profile/managed-owner'
 import type { SessionChannelHub } from '@agnes/host-extensions/profile/session-channel-hub'
 import { ProfileStreams } from '@agnes/host-extensions/profile/streams'
 import { ProfileWakeBindings } from '@agnes/host-extensions/profile/wakes'
@@ -25,11 +27,14 @@ import { createWindowsAclExecution } from '@agnes/host-infrastructure/windows-ac
 import type { SandboxProviderSlot } from '@agnes/host-providers/adapters/sandbox-providers'
 import { SessionEnvironmentStore } from '@agnes/host-providers/profile/session-environment'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
-import { sha256Hex } from '@agnes/protocol'
+import { type JsonValue, sha256Hex } from '@agnes/protocol'
 import { type AdapterBundle, openAdapters } from '../adapters/index.js'
+import { packageStillTrusted } from '../packages-authority.js'
 import { channelAuthCredentialStages } from './channel-auth-credentials.js'
-import type { AssemblyContext } from './context.js'
+import { type AssemblyContext, Late } from './context.js'
 import type { PackageSet } from './packages.js'
+import { PluginModelUsage } from './plugin-model-usage.js'
+import { createPluginModels, type PluginModels } from './plugin-models.js'
 import { createProcessSessionChannelHub } from './session-channel-hub.js'
 
 /**
@@ -42,6 +47,10 @@ export type ProcessServices = Readonly<{
   channelDirectory: Map<string, () => import('@agnes/protocol').JsonValue>
   channelAuthProviders: Map<string, () => ChannelAuthProviderEntry>
   channelAuth: ChannelAuthManager
+  /** Background model calls of managed services; bound once the models are assembled. */
+  pluginModels: PluginModels
+  /** The deployment's billing, for calls that belong to no session. */
+  billing: Late<BillingSeam>
   /** Pairings of channel chats to managed services; one per profile in this process. */
   channelTargets: ChannelTargets
   /** Host-owned session channel tool hub exposing opt-in read/post tools per session. */
@@ -197,6 +206,26 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     adapters.storage.metadata.namespace('host:channel-targets', `profile:${ctx.profile.name}`),
   )
   rollback.push('channel-targets', () => channelTargets.release())
+  const billing = new Late<BillingSeam>('billing')
+  const pluginModels = createPluginModels({
+    usage: new PluginModelUsage({
+      store: adapters.storage.metadata.namespace('@agnes/host', `plugin-models:${ctx.profile.name}`),
+      clock,
+      processOwner: async (): Promise<JsonValue> => managedProcessOwner(process.pid),
+      processGone: (owner) => managedProcessGone(owner),
+      bill: (row) => billing.get().record(row),
+      warn: (message, error) => deps.log.warn(message, { error: String(error) }),
+    }),
+    trusted: (packageId, integrity) =>
+      packageStillTrusted({
+        packageId,
+        integrity,
+        profileDir: deps.profileDir,
+        profile: ctx.profile.name,
+        agnesVersion: deps.agnesVersion ?? '0.0.0',
+      }),
+    clock,
+  })
   const profileManaged = new ProfileManagedResources(
     `${dataDir}/profile:${ctx.profile.name}`,
     deps.boundWakes ??
@@ -218,6 +247,7 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     undefined,
     deps.managedSessions,
     channelTargets.targets,
+    pluginModels.factory,
   )
   rollback.push('profile-managed', () => profileManaged.close())
   const channelDirectory = new Map<string, () => import('@agnes/protocol').JsonValue>()
@@ -232,6 +262,8 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     channelTargets: channelTargets.targets,
     sessionChannelHub,
     profileManaged,
+    pluginModels,
+    billing,
     profileStreams: new ProfileStreams(ctx.profile.name, profileActivations),
     profileActivations,
     profileWakes: new ProfileWakeBindings(

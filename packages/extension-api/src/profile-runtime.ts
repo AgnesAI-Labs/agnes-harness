@@ -2,6 +2,7 @@ import type { JsonValue } from '@agnes/protocol'
 import type { BundledAppGrant } from './bundled-app.js'
 import type { ManagedChannelTargets } from './channel-targets.js'
 import type { ManagedSessions } from './managed-sessions.js'
+import type { ProfileModelsPort } from './profile-models.js'
 import type { BoundWakes, OwnedStore } from './profile-services.js'
 import type { PluginStreamsPort, StreamContext } from './streams.js'
 
@@ -14,6 +15,8 @@ export interface ProfileManagedInit {
   readonly sessions: ManagedSessions
   /** Refuses every call unless the reviewed declaration sets `channelTargets: true`. Added in 5.12. */
   readonly channels: ManagedChannelTargets
+  /** Refuses every call unless the reviewed declaration sets `model: true`. Added in 5.33. */
+  readonly models: ProfileModelsPort
   /** Present only for a release-whitelisted bundled package whose payload matches the shipped
    * digest. Release assembly decides this; plugins cannot request it. Added in 5.22. */
   readonly bundledApp?: BundledAppGrant

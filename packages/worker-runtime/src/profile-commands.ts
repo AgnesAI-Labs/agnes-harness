@@ -169,6 +169,9 @@ export async function profileServiceCommand(
           .map(({ id, state, code }) => ({ id, state, ...(code ? { code } : {}) })),
       }
     }
+    case 'profileManaged.modelUsage':
+      if (!host?.profileServices?.modelUsage) throw rpcError('CAPABILITY_DENIED')
+      return host.profileServices.modelUsage(String(p.packageId))
     case 'profileManaged.superagentUpgradeSessions': {
       if (
         !host?.profileServices?.managed ||

@@ -137,6 +137,8 @@ export type PackageActivationAdapter = Readonly<{
   /** Whether nothing of the package runs or is about to. Absent means the adapter cannot tell. */
   generations?(profile: string): Promise<PluginGenerationStatus>
   publicationStatus?(profile: string): Promise<import('@agnes/protocol').PluginPublicationStatusResult>
+  /** What background model calls of one plugin used; the running Host keeps the record. */
+  modelUsage?(profile: string, packageId: string): Promise<import('@agnes/protocol').PackageModelUsageResult>
   /** Coordinator checks authenticated ownership and excludes admission before changing the pin. */
   migrateSession?(
     profile: string,
@@ -814,6 +816,14 @@ class Service implements PackageAdminService {
             await this.options.profileDirectory(data.profile as string),
             data.id as string,
           )
+        if (method === '_agnes/v1/packages.modelUsage') {
+          const { profile, id } = data as { profile: string; id: string }
+          await this.options.profileDirectory(profile)
+          const result = await this.options.activation?.modelUsage?.(profile, id)
+          if (!validatePackageAdminCall(method, 'result', result).ok)
+            throw new Error('E_PACKAGE_STATE: model usage unavailable')
+          return result
+        }
         if (method === '_agnes/v1/packages.sourcePolicy')
           return this.options.manager.sourcePolicy(
             await this.options.profileDirectory(data.profile as string),

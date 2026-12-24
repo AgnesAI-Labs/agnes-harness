@@ -547,6 +547,12 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
     'read',
     'packages.read',
   ),
+  '_agnes/v1/packages.modelUsage': contract(
+    P.PackageProvenanceParams,
+    P.PackageModelUsageResult,
+    'read',
+    'packages.read',
+  ),
   '_agnes/v1/packages.sourcePolicy': contract(
     P.PackageListParams,
     P.PackageSourcePolicy,

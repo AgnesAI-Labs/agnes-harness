@@ -10,6 +10,7 @@ import type {
   PackageInstallParams,
   PackageListParams,
   PackageListResult,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationCancelParams,
   PackageOperationGetParams,
@@ -18,6 +19,7 @@ import type {
   PackagePinsInspectResult,
   PackagePinsReleaseParams,
   PackagePinsReleaseResult,
+  PackageProvenanceParams,
   PackageRemoveParams,
   PackageRollbackParams,
   PackageTrustParams,
@@ -59,6 +61,8 @@ export type PackageAdminClient = Readonly<{
   publicationStatus(params: PackageListParams): Promise<PluginPublicationStatusResult>
   migrateSession(params: SessionGenerationMigrationParams): Promise<SessionGenerationMigrationResult>
   generations(params: PackageListParams): Promise<PluginGenerationStatus>
+  /** What background model calls of one plugin used in the last 30 days, by model. */
+  modelUsage(params: PackageProvenanceParams): Promise<PackageModelUsageResult>
   list(params: PackageListParams): Promise<PackageListResult>
   inspect(params: PackageInspectParams): Promise<PackageOperationReceipt>
   install(params: PackageInstallParams): Promise<PackageOperationReceipt>
@@ -142,6 +146,8 @@ export function createPackageAdminClient(client: PackageAdminRpc): PackageAdminC
       client.call('_agnes/v1/sessions.migrate', params),
     generations: (params: PackageListParams): Promise<PluginGenerationStatus> =>
       client.call('_agnes/v1/plugins.generations', params),
+    modelUsage: (params: PackageProvenanceParams): Promise<PackageModelUsageResult> =>
+      client.call('_agnes/v1/packages.modelUsage', params),
     list: (params: PackageListParams): Promise<PackageListResult> =>
       client.call('_agnes/v1/packages.list', params),
     inspect: (params: PackageInspectParams): Promise<PackageOperationReceipt> =>

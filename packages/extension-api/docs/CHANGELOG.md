@@ -62,6 +62,18 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.33.0
+
+- Added `ProfileModelsPort` as `ProfileManagedInit.models`: a profile-scoped, in-process managed
+  service whose plugin declares `model: true` lists the owner's configured models and calls them
+  with no session open. The Host keeps the credentials, records the usage of each call for the
+  plugin's detail page, runs at most 16 calls of one plugin at once and never retries.
+- `SideModelEntry` may carry `default`, `unavailable`, `contextWindow` and `maxOutputTokens`.
+- `SideCallResult` may carry `finishReason`, the unparsed `text` of an `invalid-output` failure, and
+  `usage.unpriced`. Only `ProfileModelsPort.invoke` reports them; session side calls are unchanged.
+
+See [Background model calls](../../../docs/extend/background-models.md).
+
 ## 5.32.0
 
 - Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI

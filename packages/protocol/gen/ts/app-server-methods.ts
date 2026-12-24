@@ -63,6 +63,7 @@ export interface AppServerMethods {
   "_agnes/v1/packages.catalog.get": { params: Static<typeof import("./package-admin.js").PackageCatalogGetParams>; result: Static<typeof import("./package-admin.js").PackageCatalogDescriptor>; direction: "c2s"; kind: "request" }
   "_agnes/v1/packages.provenance": { params: Static<typeof import("./package-admin.js").PackageProvenanceParams>; result: Static<typeof import("./package-admin.js").PackageProvenance>; direction: "c2s"; kind: "request" }
   "_agnes/v1/packages.docs.get": { params: Static<typeof import("./package-admin.js").PackageDocsGetParams>; result: Static<typeof import("./package-admin.js").PackageDocsGetResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/packages.modelUsage": { params: Static<typeof import("./package-admin.js").PackageProvenanceParams>; result: Static<typeof import("./package-admin.js").PackageModelUsageResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/packages.sourcePolicy": { params: Static<typeof import("./package-admin.js").PackageListParams>; result: Static<typeof import("./package-admin.js").PackageSourcePolicy>; direction: "c2s"; kind: "request" }
   "_agnes/v1/packages.list": { params: Static<typeof import("./package-admin.js").PackageListParams>; result: Static<typeof import("./package-admin.js").PackageListResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/skins.list": { params: Static<typeof import("./package-admin.js").PackageListParams>; result: Static<typeof import("./package-admin.js").SkinListResult>; direction: "c2s"; kind: "request" }

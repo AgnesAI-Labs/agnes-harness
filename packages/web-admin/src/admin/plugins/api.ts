@@ -12,6 +12,7 @@ import type {
   PackageDocsGetParams,
   PackageDocsGetResult,
   PackageListResult,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationReceipt,
   PackagePinsInspectResult,
@@ -76,6 +77,7 @@ const METHOD_BY_PATH = {
   'catalog/get': '_agnes/v1/packages.catalog.get',
   list: '_agnes/v1/packages.list',
   provenance: '_agnes/v1/packages.provenance',
+  'model-usage': '_agnes/v1/packages.modelUsage',
   'source-policy': '_agnes/v1/packages.sourcePolicy',
   generations: '_agnes/v1/plugins.generations',
   'publication-status': '_agnes/v1/plugins.publicationStatus',
@@ -387,6 +389,10 @@ export class PluginAdminApi {
       'sessions/migrate',
       { sessionId, ...(repin?.length ? { repin } : {}) },
     )
+  }
+
+  async modelUsage(id: string): Promise<PackageModelUsageResult> {
+    return this.#post('model-usage', { profile: this.#context.profile, id })
   }
 
   async generations(): Promise<PluginGenerationStatus> {
