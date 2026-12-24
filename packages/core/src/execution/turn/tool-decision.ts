@@ -12,6 +12,13 @@ import type { SessionImpl } from '../../step/session.js'
 import type { PlannedCall } from './tools.js'
 
 export const TOOL_DECISION_OWNER = 'core/tool-permission'
+
+// The live approval seam and the persisted decision must refer to the same
+// native call without either carrying a private draft or clipboard content.
+export function approvalContentRef(s: SessionImpl, call: PlannedCall) {
+  return { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
+}
+
 export function toolDecisionSource(
   s: SessionImpl,
   call: Pick<PlannedCall, 'name' | 'toolUseId' | 'definitionFingerprint'>,
@@ -91,7 +98,7 @@ export async function requestToolDecision(
   const args =
     call.executionDomain !== 'host-native-action' && inspectJsonData(call.args, 96000).ok
       ? (call.args as JsonValue)
-      : { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
+      : approvalContentRef(s, call)
   const bound =
     call.executionDomain === 'host-native-action'
       ? { ...source, expiresBy: Date.parse(offered.deadline) }

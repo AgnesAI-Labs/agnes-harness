@@ -4,6 +4,26 @@ import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 type Input = Parameters<ActionReviewPort['prepare']>[3]
 const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|api.?key/i
 
+// Only a positive command may supply literal bytes. Match the instruction
+// outside the quotation marks so a negative phrase in the body stays literal.
+function directEdit(prefix: string) {
+  const lead = prefix.trim().replace(/^(?:请|please\b)\s*/iu, '')
+  if (!lead) return true
+  if (
+    /[不没未勿莫别禁否]|避免|拒绝|停止|取消|仅|只|示例|例子|例如|假设|如果|是否|能否|可能|可以吗|演示|测试一下|\b(?:no|not|never|without|avoid|example|if|unless|only)\b|n['’]t/iu.test(
+      lead,
+    )
+  )
+    return false
+  return lead
+    .split(/(?:[，,、]|然后|随后|接着|并且|并)/u)
+    .every(
+      (part) =>
+        !part.trim() ||
+        /^(?:打开|启动|切换到|新建|创建|在|向|往|使用|用)[\p{L}\p{N} ._-]+$/u.test(part.trim()),
+    )
+}
+
 // Accept a quoted value or one short word at the end of the instruction. Never derive content
 // from a tool argument, control label, retrieved context or an earlier turn.
 export function approvedBody(input: Input) {
@@ -20,21 +40,29 @@ export function approvedBody(input: Input) {
   const paste = /^(?:请?粘贴|(?:please\s+)?paste\b)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")[。.]?$/iu.exec(
     input.text.trim(),
   )
-  if (!paste && /(?:粘贴|\bpaste\b)\s*[「“"]/iu.test(input.text)) return
   const typing =
     /(?:输入|填入|写入|\btype\s+)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)"|([\p{L}\p{N}]{1,32}))[。.]?\s*$/iu.exec(
       input.text,
     )
   const m = paste ?? typing
   if (!paste) {
-    const prefix = typing ? input.text.slice(0, typing.index) : input.text
-    // A negated or malformed instruction cannot be replaced with a draft.
-    if (
-      /(?:输入|填入|写入|\btype\b)\s*[「“"]|(?:不要|禁止|不许|请勿|别|勿|\bnot|\bnever|n['’]t)\s*$/iu.test(
-        prefix,
+    const instruction = typing ? input.text.slice(0, typing.index) : input.text
+    if (/(?:输入|填入|写入|粘贴|\b(?:type|paste)\b|[「」“”"])/iu.test(instruction)) return
+    if (typing) {
+      if (!directEdit(instruction)) return
+    } else {
+      // A visible draft can be proposed only for a composition request.
+      // An ambiguous literal, pasted content or read-only task has no fallback.
+      const compose = /(?:撰写|创作|起草|写|\b(?:write|compose|draft)\b)/iu.exec(instruction)
+      if (
+        !compose ||
+        !directEdit(instruction.slice(0, compose.index)) ||
+        /[不没未勿莫别禁否?？]|示例|例如|避免|\b(?:not|never|without|example|if)\b|n['’]t/iu.test(
+          instruction.slice(compose.index),
+        )
       )
-    )
-      return
+        return
+    }
   }
   const quoted = m?.slice(1).find(Boolean)
   const draft = input.draft

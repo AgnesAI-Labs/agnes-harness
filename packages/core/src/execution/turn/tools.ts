@@ -86,6 +86,7 @@ import { modelCapabilityUnavailable, toolAvailability } from './tool-availabilit
 import { toolCallLimits } from './tool-call-limits.js'
 import { updateCall } from './tool-call-state.js'
 import {
+  approvalContentRef,
   deliverToolDecision,
   requestToolDecision,
   settledDecisionEvents,
@@ -819,7 +820,7 @@ export async function approveAndExecute(
         ).toISOString(),
         sessionKey: s.key,
         stepId,
-        tool: { name: call.name, args: call.args, meta },
+        tool: { name: call.name, args: native ? approvalContentRef(s, call) : call.args, meta },
         actor: s.d.actor,
         taint,
         scope,

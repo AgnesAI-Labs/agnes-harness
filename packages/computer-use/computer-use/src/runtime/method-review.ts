@@ -123,6 +123,7 @@ export function methodReview(
         const op = snapshotOperation(input, id.imageInput ? 'vision' : 'text', viewOptions)
         const reviewedId = { ...id }
         const seq = source.seq
+        const instruction = source.text
         const submission =
           submissionRequest(source) &&
           !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
@@ -148,7 +149,12 @@ export function methodReview(
         await device.authorize(op, id, signal)
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
-        check(seq === source.seq && equal(body, textBody(op, source)) && digest(input) === request)
+        check(
+          seq === source.seq &&
+            instruction === source.text &&
+            equal(body, textBody(op, source)) &&
+            digest(input) === request,
+        )
         const deadline = performance.now() + 12000
         const preview =
           body && (body.fields.source === 'proposal' || device.mode === 'step' || op.method === 'paste')

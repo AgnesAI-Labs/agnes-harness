@@ -348,6 +348,7 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     if (nativeComputer && request?.method && result.code !== 'ACCESS_CANCELLED') {
       const code = reviewHints.has(result.code) ? result.code : 'PREPARE_FAILED'
       await progress?.deny(code)
+      if (code === 'NO_DRAFT') throw new ReviewRefusal(code)
       throw new NativePreparationFailure(code)
     }
     await progress?.deny(result.code)
