@@ -125,6 +125,9 @@ extension Desktop {
         return
       }
       switch binding.route {
+      case .known where binding.name == kAXIncrementAction || binding.name == kAXDecrementAction:
+        let change = try AXAdjustment(binding, range: el.catalog.adjustmentRange)
+        perform = { try el.adjust(change, beforeSend: verify) }
       case .known:
         guard let command = activation ?? el.catalog.command,
           binding.name == command.name || binding.name == activation?.mechanism

@@ -4,6 +4,46 @@ import XCTest
 @testable import CUAFeatures
 
 final class AXCatalogTests: XCTestCase {
+  func testNumericActionsUseLiveNamesAndReadBackTheOriginalRangeWithoutSettingValue() throws {
+    let actions = [kAXIncrementAction, kAXDecrementAction]
+    let fields: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    for role in [kAXSliderRole, kAXIncrementorRole] {
+      let catalog = try AXActionCatalog(role: role, actions: actions, attributes: [kAXValueAttribute])
+      XCTAssertEqual(catalog.names, actions)
+      for (name, delta) in [(kAXIncrementAction, 1.0), (kAXDecrementAction, -1.0)] {
+        let request = try signedCall("performAction", fields.merging(["action": name]) { $1 }, names: actions)
+        let entry = try request.boundAction(lease: "lab", catalog: catalog)
+        let endpoint = delta > 0 ? 4.0 : 0.0
+        XCTAssertThrowsError(try AXAdjustment(entry, range: nil))
+        XCTAssertThrowsError(try AXAdjustment(entry, range: .toggle(false)))
+        XCTAssertThrowsError(try AXAdjustment(entry, range: .range(0, 4, endpoint)))
+        XCTAssertThrowsError(try catalog.resolve(name, argument: 1))
+        let change = try AXAdjustment(entry, range: .range(0, 4, 2))
+        var posted = [String]()
+        func run(_ range: AXSetting?, status: AXError = .success, stale: Bool = false) throws -> Bool {
+          let receipt = try XCTUnwrap(AXInvocation(request))
+          return try AXInvocation.$current.withValue(receipt) {
+            try change.execute(beforeSend: { if stale { throw Refusal.stale } }, send: { action in
+              posted.append(action)
+              return status
+            }, read: { range })
+          }
+        }
+        XCTAssertThrowsError(try run(nil, stale: true))
+        XCTAssertTrue(posted.isEmpty)
+        XCTAssertTrue(try run(.range(0, 4, 2 + delta)))
+        XCTAssertEqual(posted, [name])
+        for invalid: AXSetting? in [nil, .range(0, 4, 2), .range(0, 4, 2 - delta),
+          .range(0, 5, 2 + delta), .range(0, 4, 2 + delta * 4), .range(0, 4, .nan)] {
+          XCTAssertFalse(try run(invalid))
+        }
+        posted = []
+        XCTAssertThrowsError(try run(.range(0, 4, 2 + delta), status: .cannotComplete))
+        XCTAssertEqual(posted, [name])
+      }
+    }
+  }
+
   func testZoomRequiresOneLiveInvocationAndAResizeOfTheOriginalWindow() throws {
     let params: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e",
       "action": "AXZoomWindow"]

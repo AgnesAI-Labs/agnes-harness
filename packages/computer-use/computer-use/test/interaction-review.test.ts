@@ -17,6 +17,8 @@ it.each<[string, string, Record<string, JsonValue>]>([
   ['请勿悬停', 'mouseMove', element],
   ['禁止恢复窗口', 'invoke', element],
   ['禁止覆盖', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
+  ['禁止替换', 'performAction', { ...element, action: 'AXIncrement' }],
+  ['不要覆盖', 'performAction', { ...element, action: 'AXDecrement' }],
   ['禁止激活', 'performAction', { ...element, action: 'AXRaise' }],
   ['仅后台操作', 'performAction', { ...element, action: 'AXZoomWindow' }],
   ['不要调整窗口大小', 'performAction', { ...element, action: 'AXZoomWindow' }],
@@ -84,6 +86,25 @@ it('reviews zoom and AX size setters as layout changes even when the text contai
         approval: 'human_once',
         summary: expect.stringMatching(/L2.*resizeWindow.*performAction/),
       })
+    }
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('reviews a signed numeric step as a value change without granting arbitrary setters', async () => {
+  const { prepare, review, invoke } = session()
+  try {
+    for (const action of ['AXIncrement', 'AXDecrement']) {
+      const { ready } = await prepare('performAction', { ...element, action }, '调整滑块一步')
+      expect(ready).toMatchObject({
+        kind: 'write',
+        approval: 'human_once',
+        summary: expect.stringMatching(/L4.*setValue.*performAction/),
+      })
+      const attempt = await prepare('performAction', { ...element, action, argument: 10 }, '调整滑块一步')
+      expect(attempt.ready).toMatchObject({ kind: 'deny' })
     }
     expect(invoke).not.toHaveBeenCalled()
   } finally {

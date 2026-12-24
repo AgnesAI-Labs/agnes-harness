@@ -130,11 +130,40 @@ struct AXCommand: Equatable {
   }
 }
 
+// A one-step action has no value argument. The control decides its step
+// size, so verify direction and the original bounds without synthesizing a set.
+struct AXAdjustment {
+  let name: String
+  private let low, high, value: Double
+
+  init(_ entry: AXActionCatalog.Entry, range: AXSetting?) throws {
+    guard entry.route == .known, entry.admission != .disabled,
+      case .range(let low, let high, let value) = range,
+      low.isFinite, high.isFinite, low <= value, value <= high,
+      (entry.name == kAXIncrementAction && value < high)
+        || (entry.name == kAXDecrementAction && value > low) else { throw Refusal.forbidden }
+    name = entry.name
+    self.low = low
+    self.high = high
+    self.value = value
+  }
+
+  func execute(beforeSend: () throws -> Void, send: (String) -> AXError,
+    read: () throws -> AXSetting?) throws -> Bool {
+    try beforeSend()
+    try AXInvocation.perform { send(name) }
+    guard case .range(let min, let max, let after) = try read(),
+      min == low, max == high, (low...high).contains(after) else { return false }
+    return name == kAXIncrementAction ? after > value : after < value
+  }
+}
+
 struct AXCatalog: Equatable {
   var path: AXPath?
   var subrole: String?
   var command: AXCommand?
   var setting: AXSetting?
+  private(set) var adjustmentRange: AXSetting?
   // Keep invoke-only evidence out of click, pointer and performAction admission.
   fileprivate var pickCandidate: AXCommand?
 
@@ -207,13 +236,16 @@ struct AXCatalog: Equatable {
     }
     self.path = path
     guard pickCandidate == nil else { return }
-    guard node.writable(kAXValueAttribute) else { return }
+    let writable = node.writable(kAXValueAttribute)
+    guard writable || control.role == kAXSliderRole || control.role == kAXIncrementorRole else { return }
     do {
-      setting = AXSetting.read(
+      let observed = AXSetting.read(
         role: control.role, value: raw,
         allowed: try node.checkedRead(kAXAllowedValuesAttribute),
         min: try node.checkedRead(kAXMinValueAttribute),
         max: try node.checkedRead(kAXMaxValueAttribute))
+      if writable { setting = observed }
+      if case .range = observed { adjustmentRange = observed }
     } catch { setting = nil }
   }
 }
@@ -245,6 +277,17 @@ extension ElementState {
       })
   }
 
+  func adjust(_ change: AXAdjustment, beforeSend: () throws -> Void) throws -> Bool {
+    try change.execute(beforeSend: beforeSend, send: {
+      AXUIElementPerformAction(control.node, $0 as CFString)
+    }, read: {
+      let current = try verifyReceiver()
+      guard current.enabled, current.catalog.path == catalog.path
+      else { throw Refusal.unconfirmed }
+      return current.catalog.adjustmentRange
+    })
+  }
+
   func setScalar(_ request: Object, beforeSend: () throws -> Void) throws -> Bool {
     guard let setting = catalog.setting else { throw Refusal.forbidden }
     let expected = try setting.resolve(request)
@@ -260,13 +303,16 @@ extension ElementState {
     }
   }
 
-  private func verifyReceiver() throws {
+  @discardableResult
+  private func verifyReceiver() throws -> ElementState {
     try control.window.validate()
     guard control.node.belongs(to: control.window.owner.pid),
       control.node.same(kAXWindowAttribute, control.window.ax),
       control.node.read(kAXRoleAttribute) as? String == control.role,
-      try control.node.subrole() == catalog.subrole, try AXPath(control) == catalog.path,
-      ElementState(control).rawLabel == rawLabel
+      try control.node.subrole() == catalog.subrole, try AXPath(control) == catalog.path
     else { throw Refusal.unconfirmed }
+    let current = ElementState(control)
+    guard current.rawLabel == rawLabel else { throw Refusal.unconfirmed }
+    return current
   }
 }

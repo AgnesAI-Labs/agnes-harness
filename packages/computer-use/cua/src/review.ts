@@ -14,6 +14,7 @@ import {
   type Way,
 } from '@agnes/cua-contract'
 import { inspectCapabilities, pixelAccess, readsPixels } from './capabilities.js'
+import { isAXAdjustment } from './interaction.js'
 import {
   type Approval,
   accessFor,
@@ -260,6 +261,13 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
     if (effect === op.method) continue
     if (effect === 'paste') check(facts.allowClipboard === true, 'BLOCKED')
     if (effect === 'setValue' && op.method === 'performAction') {
+      if (isAXAdjustment(op.params.action)) {
+        check(
+          facts.platform === 'darwin' && subject.actionBinding && !Object.hasOwn(op.params, 'argument'),
+          'UNVERIFIED',
+        )
+        continue
+      }
       const value = op.params.argument
       if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) continue
     }

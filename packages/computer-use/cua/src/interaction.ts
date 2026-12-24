@@ -55,6 +55,10 @@ export function interactionLimits(instruction: string) {
   }
 }
 
+export function isAXAdjustment(action: string) {
+  return action === 'AXIncrement' || action === 'AXDecrement'
+}
+
 // Resolve known aliases before approval. An opaque gesture cannot prove it
 // avoids a forbidden consequence. Never use a label as proof of a safe effect.
 function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
@@ -62,6 +66,7 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
     case 'performAction': {
       const { action, argument } = op.params
       if (action === 'AXRaise') return 'activate'
+      if (isAXAdjustment(action)) return 'setValue'
       if (action === 'Window.Close') return 'closeWindow'
       if (action === 'AXWindow.AXMinimized.Set' && typeof argument === 'boolean')
         return argument ? 'minimizeWindow' : 'restoreWindow'

@@ -81,7 +81,8 @@ final class AXInvocation: Sendable {
   func payload(_ result: Any) throws -> Object {
     switch state.withLock({ $0 }) {
     case .ready:
-      if ["AXPress", "AXPick", "AXZoomWindow"].contains(binding.action),
+      if [kAXPressAction, kAXPickAction, kAXIncrementAction, kAXDecrementAction, "AXZoomWindow"]
+        .contains(binding.action),
         (result as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
       return ["result": result]
     case .calling: throw Refusal.unconfirmed
