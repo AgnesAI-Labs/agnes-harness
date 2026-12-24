@@ -32,14 +32,26 @@ package enum PrivateSymbol: CaseIterable {
 }
 
 package enum PrivateMechanism {
-  case order, membership, displaySpaces, axIdentity, privatePID, publicPID, windowPointer, exactFocus
+  case order, membership, windowSpaces, displayCurrentSpace, displaySpaces
+  case axIdentity, privatePID, publicPID, windowPointer, exactFocus
 }
 
-// A release decision is scoped to one tested build and ABI. It conveys no
-// permission to operate on a particular application or foreground window.
+// The ABI allowlist and observed receipts are independent, both scoped to
+// the exact tested host. Neither grants permission to operate on a target.
 package struct PrivateAcceptance {
+  enum Receipt: Hashable {
+    case process(PrivateAvailability.Delivery), window(PrivateAvailability.Delivery), exactFocusL2
+  }
+
   package let host: PrivateAPIHost
   package let mechanisms: Set<PrivateMechanism>
+  let receipts: Set<Receipt>
+
+  init(host: PrivateAPIHost, mechanisms: Set<PrivateMechanism>, receipts: Set<Receipt> = []) {
+    self.host = host
+    self.mechanisms = mechanisms
+    self.receipts = receipts
+  }
 }
 
 package struct PrivateAvailability {
@@ -58,27 +70,47 @@ package struct PrivateAvailability {
     guard host.supportedABI, !disabled.contains(mechanism), symbols.contains(.connection) else { return false }
     switch mechanism {
     case .order: return symbols.contains(.orderedIn)
-    case .membership: return symbols.isSuperset(of: [.spaces, .display, .currentSpace])
+    case .membership: return canQuery(.windowSpaces) && canQuery(.displayCurrentSpace)
+    case .windowSpaces: return !disabled.contains(.membership) && symbols.contains(.spaces)
+    case .displayCurrentSpace:
+      return !disabled.contains(.membership) && symbols.isSuperset(of: [.display, .currentSpace])
     case .displaySpaces: return symbols.contains(.displaySpaces)
     default: return false
     }
   }
 
+  // Choose once from the resolved symbols. A disabled or unverified private
+  // route must never select the public route in its place.
+  private var pidRoute: (mechanism: PrivateMechanism, delivery: Delivery) {
+    symbols.contains(.postPID) ? (.privatePID, .skyLight) : (.publicPID, .coreGraphics)
+  }
+
   package func allows(_ mechanism: PrivateMechanism, _ proof: PrivateAcceptance?) -> Bool {
-    guard host.supportedABI, let proof, proof.host == host, !disabled.contains(mechanism),
-      proof.mechanisms.contains(mechanism) else { return false }
+    guard host.supportedABI, let proof, proof.host == host else { return false }
+    func accepted(_ item: PrivateMechanism) -> Bool {
+      proof.mechanisms.contains(item) && !disabled.contains(item)
+    }
+    guard accepted(mechanism) else { return false }
     switch mechanism {
     case .axIdentity: return symbols.contains(.axWindow)
-    case .privatePID: return symbols.contains(.postPID)
-    case .publicPID, .exactFocus: return true
-    case .windowPointer: return symbols.isSuperset(of: [.localPoint, .integerField])
+    case .exactFocus: return proof.receipts.contains(.exactFocusL2)
+    case .privatePID, .publicPID, .windowPointer:
+      let route = pidRoute
+      guard accepted(route.mechanism), proof.receipts.contains(.process(route.delivery)) else { return false }
+      if mechanism != .windowPointer { return mechanism == route.mechanism }
+      return symbols.isSuperset(of: [.localPoint, .integerField]) && proof.receipts.contains(.window(route.delivery))
     default: return canQuery(mechanism)
     }
   }
 
-  package func delivery(_ proof: PrivateAcceptance?, window: Bool) -> Delivery? {
-    guard !window || allows(.windowPointer, proof) else { return nil }
-    if symbols.contains(.postPID) { return allows(.privatePID, proof) ? .skyLight : nil }
-    return allows(.publicPID, proof) ? .coreGraphics : nil
+  // Before first dispatch the caller must recheck permission. Public PID is
+  // limited to an owned single-window sample with sheets and overlays ruled out.
+  package func delivery(
+    _ proof: PrivateAcceptance?, window: Bool, postAllowed: Bool, isolatedOwnedSample: Bool = false
+  ) -> Delivery? {
+    let route = pidRoute
+    guard postAllowed, route.delivery != .coreGraphics || isolatedOwnedSample,
+      allows(window ? .windowPointer : route.mechanism, proof) else { return nil }
+    return route.delivery
   }
 }

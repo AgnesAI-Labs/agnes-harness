@@ -22,24 +22,33 @@ package final class WindowServerAPI {
     let ax = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LOCAL | RTLD_LAZY)
     skyLight = sky
     services = ax
-    func query(_ suffix: String) -> UnsafeMutableRawPointer? {
-      guard let sky else { return nil }
-      return dlsym(sky, "SLS" + suffix) ?? dlsym(sky, "CGS" + suffix)
+    addresses = Self.resolve(
+      skyLight: { name in sky.flatMap { dlsym($0, name) } },
+      services: { name in ax.flatMap { dlsym($0, name) } })
+    availability = PrivateAvailability(host: .running(), symbols: Set(addresses.keys), disabled: disabled)
+  }
+
+  // Keep lookup scoped to each owned handle. Event exports are presence
+  // probes only; resolving an address never authorizes a cast or dispatch.
+  static func resolve<Address>(
+    skyLight: (String) -> Address?, services: (String) -> Address?
+  ) -> [PrivateSymbol: Address] {
+    func query(_ suffix: String) -> Address? {
+      skyLight("SLS" + suffix) ?? skyLight("CGS" + suffix)
     }
-    let symbols: [PrivateSymbol: UnsafeMutableRawPointer?] = [
-      .axWindow: ax.flatMap { dlsym($0, "_AXUIElementGetWindow") },
-      .connection: sky.flatMap { dlsym($0, "CGSMainConnectionID") },
+    let symbols: [PrivateSymbol: Address?] = [
+      .axWindow: services("_AXUIElementGetWindow"),
+      .connection: skyLight("CGSMainConnectionID"),
       .orderedIn: query("WindowIsOrderedIn"),
       .spaces: query("CopySpacesForWindows"),
       .display: query("CopyManagedDisplayForWindow"),
       .displaySpaces: query("CopyManagedDisplaySpaces"),
       .currentSpace: query("ManagedDisplayGetCurrentSpace"),
-      .postPID: sky.flatMap { dlsym($0, "SLEventPostToPid") },
-      .localPoint: sky.flatMap { dlsym($0, "CGEventSetWindowLocation") },
-      .integerField: sky.flatMap { dlsym($0, "SLEventSetIntegerValueField") },
+      .postPID: skyLight("SLEventPostToPid"),
+      .localPoint: skyLight("CGEventSetWindowLocation"),
+      .integerField: skyLight("SLEventSetIntegerValueField"),
     ]
-    addresses = symbols.compactMapValues { $0 }
-    availability = PrivateAvailability(host: .running(), symbols: Set(addresses.keys), disabled: disabled)
+    return symbols.compactMapValues { $0 }
   }
 
   deinit {
@@ -58,20 +67,30 @@ package final class WindowServerAPI {
   }
 
   package func facts(_ id: CGWindowID) -> (ordered: Bool?, spaces: [NSNumber]?, current: UInt64?) {
-    guard id != kCGNullWindowID, availability.canQuery(.order) || availability.canQuery(.membership),
+    let order = availability.canQuery(.order)
+    let spaces = availability.canQuery(.windowSpaces)
+    let current = availability.canQuery(.displayCurrentSpace)
+    guard id != kCGNullWindowID, order || spaces || current,
       let connection = load(.connection, Connection.self)?(), connection != 0 else { return (nil, nil, nil) }
     var ordered: Bool?
     var value = false
-    if availability.canQuery(.order), load(.orderedIn, Order.self)?(connection, id, &value) == 0 {
+    if order, load(.orderedIn, Order.self)?(connection, id, &value) == 0 {
       ordered = value
     }
-    guard availability.canQuery(.membership),
+    var windowSpaces: [NSNumber]?
+    if spaces,
+      let list = load(.spaces, Spaces.self)?(connection, 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue(),
+      CFGetTypeID(list) == CFArrayGetTypeID() {
+      windowSpaces = list as? [NSNumber]
+    }
+    var displaySpace: UInt64?
+    if current,
       let key = load(.display, Display.self)?(connection, id)?.takeRetainedValue(),
       CFGetTypeID(key) == CFStringGetTypeID(), let name = key as? String, !name.isEmpty,
-      let list = load(.spaces, Spaces.self)?(connection, 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue(),
-      CFGetTypeID(list) == CFArrayGetTypeID()
-    else { return (ordered, nil, nil) }
-    return (ordered, list as? [NSNumber], load(.currentSpace, Current.self)?(connection, name as CFString))
+      let space = load(.currentSpace, Current.self)?(connection, name as CFString), space > 0 {
+      displaySpace = space
+    }
+    return (ordered, windowSpaces, displaySpace)
   }
 
   package func currentSpaces() -> [String: UInt64]? {
