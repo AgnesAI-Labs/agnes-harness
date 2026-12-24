@@ -54,6 +54,7 @@ describe('merged preset production validation', () => {
       'no-unattended-note',
       'no-turn-time-note',
       'plain-turn-limits',
+      'arg-aliases',
     ]
     for (const name of [
       ...retired,

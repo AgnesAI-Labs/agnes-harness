@@ -140,7 +140,6 @@
               "items": {
                 "enum": [
                   "no-retry-hint",
-                  "arg-aliases",
                   "short-shell-text",
                   "no-write-chunk-advice",
                   "minimal-harness",
