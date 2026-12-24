@@ -157,6 +157,10 @@ struct AXTreeReader<Node: Hashable> {
     guard total >= 0 else { throw BranchFailure() }
     var slices = [(Range<Int>, [Node])]()
     var focus: Node?
+    var chosen = [Node]()
+    var siblings = Set<Node>()
+    var duplicates = 0
+    var holes = 0
     // A failed large range may split down to individual children. Bound the
     // extra search and leave calls to recheck the count and each saved slice.
     var probes = 64
@@ -172,7 +176,10 @@ struct AXTreeReader<Node: Hashable> {
       try budget.spend()
       let response = range(node, indices)
       if response.0 == .failure || response.0 == .cannotComplete {
-        guard indices.count > 1 else { return }
+        guard indices.count > 1 else {
+          if !searching { holes += 1 }
+          return
+        }
         let middle = indices.lowerBound + indices.count / 2
         try collect(indices.lowerBound..<middle, searching: searching)
         try collect(middle..<indices.upperBound, searching: searching)
@@ -184,13 +191,29 @@ struct AXTreeReader<Node: Hashable> {
       if searching {
         guard let preferred, let match = nodes.first(where: { $0 == preferred }) else { return }
         focus = match
+      } else if let seen {
+        for (offset, child) in nodes.enumerated() {
+          if offset.isMultiple(of: 256) { try budget.spend(0) }
+          if seen.contains(child) || !siblings.insert(child).inserted {
+            duplicates += 1
+          } else {
+            chosen.append(child)
+          }
+        }
+      } else {
+        chosen.append(contentsOf: nodes)
       }
       slices.append((indices, nodes))
     }
-    var next = min(total, room)
-    try collect(0..<next)
-    var chosen = slices.flatMap { $0.1 }
-    if let preferred, room > 0, !chosen.contains(preferred) {
+    // Unreadable slots cost one visit. A cycle or repeated object costs none.
+    // Keep the original intervals until their membership has been replayed.
+    var next = 0
+    while next < total && chosen.count + holes < room {
+      let end = next + min(total - next, room - chosen.count - holes)
+      try collect(next..<end)
+      next = end
+    }
+    if let preferred, room > holes, seen?.contains(preferred) != true, !chosen.contains(preferred) {
       // AXIndex is only a hint. Match the actual child in this window and
       // replay the range below, even if the provider recycles a row object.
       if collection && canProbe {
@@ -214,7 +237,7 @@ struct AXTreeReader<Node: Hashable> {
         next = end
       }
       if let focus {
-        if chosen.count == room { chosen.removeLast() }
+        if chosen.count + holes == room { chosen.removeLast() }
         chosen.append(focus)
       }
     }
@@ -225,7 +248,7 @@ struct AXTreeReader<Node: Hashable> {
       try budget.spend()
       guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
     }
-    return (chosen, total, false)
+    return (chosen, total - duplicates, duplicates > 0)
   }
 
   func windowChildren(budget: AXReadBudget) throws -> [Node] {
@@ -280,6 +303,7 @@ struct AXTreeReader<Node: Hashable> {
     var visits = [Visit(node: root, parent: nil, depth: 0)]
     var seen: Set<Node> = [root]
     var queue = [0]
+    var missing = 0
     var result = AXSnapshot<Element>(controls: [])
     var index = 0
     while index < queue.count {
@@ -317,7 +341,7 @@ struct AXTreeReader<Node: Hashable> {
         let onPath = level < path.count && (level == 0 || node == path[level - 1])
         var preferred = onPath ? path[level] : nil
         if onPath { reserved = path.count - level - 1 }
-        let room = level < depth ? max(0, limit - queue.count - reserved) : 0
+        let room = level < depth ? max(0, limit - queue.count - reserved - missing) : 0
         let selection = selectionAttribute(role)
         if let selection {
           do {
@@ -356,7 +380,9 @@ struct AXTreeReader<Node: Hashable> {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
-        if list.repeated || list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
+        let gaps = max(0, min(room, list.total) - list.nodes.count)
+        missing += gaps
+        if list.repeated || gaps > 0 { result.hasUnreadableElements = true }
         let start = visits.count
         for child in list.nodes where !borrow || found {
           if !seen.insert(child).inserted {

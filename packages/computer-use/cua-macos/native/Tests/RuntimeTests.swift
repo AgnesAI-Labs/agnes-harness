@@ -114,6 +114,23 @@ final class RuntimeTests: XCTestCase {
     XCTAssertEqual(bounded.controls, [0, 1, 10, 11, 12])
     XCTAssertEqual(bounded.limits, ["elements"])
     XCTAssertFalse(bounded.hasUnreadableElements)
+    // A missing child is still a position. It cannot fund a descendant
+    // of a later sibling, or become an addressable element itself.
+    var withGap = tree(children: [0: [1, 2], 1: [3, 4], 2: [5]]) { node, name in
+      node == 1 && name == kAXChildrenAttribute ? (.failure, nil) : nil
+    }
+    let read = withGap.range
+    withGap.range = { node, indices in
+      if node == 1 && indices.contains(0) { return (.failure, nil) }
+      return read(node, indices)
+    }
+    let last = try withGap.snapshot(depth: 2, limit: 5) { n, _, _ in n }
+    XCTAssertEqual(last.controls, [0, 1, 2, 4])
+    XCTAssertEqual(last.limits, ["elements"])
+    XCTAssertTrue(last.hasUnreadableElements)
+    let extra = try withGap.snapshot(depth: 2, limit: 6) { n, _, _ in n }
+    XCTAssertEqual(extra.controls, [0, 1, 2, 4, 5])
+    XCTAssertEqual(extra.limits, [])
     reader.count = { _ in (.cannotComplete, nil) }
     let unknown = try reader.snapshot(depth: 2, limit: 12) { n, _, _ in n }
     XCTAssertTrue(unknown.hasUnreadableElements)
@@ -570,6 +587,22 @@ extension RuntimeTests {
     let cut = try repeated.snapshot(depth: 1, limit: 3) { n, _, _ in n }
     XCTAssertEqual(cut.controls, [0, 1, 2])
     XCTAssertEqual(cut.limits, ["elements"])
+    let sliced = tree(children: [0: [1, 1, 2, 3]]) { node, name in
+      node == 0 && name == kAXChildrenAttribute ? (.cannotComplete, nil) : nil
+    }
+    for expected in [compact, cut] {
+      let recovered = try sliced.snapshot(depth: 1, limit: expected.controls.count) { n, _, _ in n }
+      XCTAssertEqual(recovered.controls, expected.controls)
+      XCTAssertEqual(recovered.limits, expected.limits)
+      XCTAssertTrue(recovered.hasUnreadableElements)
+    }
+    let backEdge = tree(children: [0: [1, 2], 1: [0, 0, 3, 3, 4]]) { node, name in
+      node == 1 && name == kAXChildrenAttribute ? (.failure, nil) : nil
+    }
+    let recovered = try backEdge.snapshot(depth: 2, limit: 5) { n, _, _ in n }
+    XCTAssertEqual(recovered.controls, [0, 1, 2, 3, 4])
+    XCTAssertTrue(recovered.hasUnreadableElements)
+    XCTAssertEqual(recovered.limits, [])
     let cycle = tree(children: [0: [1, 2], 1: [0, 3]])
     let visited = try cycle.snapshot(depth: 3, limit: 4) { n, _, _ in n }
     XCTAssertEqual(visited.controls, [0, 1, 2, 3])
