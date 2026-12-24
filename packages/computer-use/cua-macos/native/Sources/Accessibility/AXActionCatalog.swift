@@ -55,20 +55,21 @@ struct AXActionCatalog: Equatable {
     // A native export cannot create an attribute write or a legacy command.
     // Never pick a winner between two spellings or a colliding attribute.
     // Folding is only for detecting conflicts. Dispatch uses the original.
-    var conflicts = Set(attributes.map { $0.lowercased() })
-    conflicts.insert(role.lowercased())
-    var spellings = Set<String>()
-    for action in Set(actions) where !spellings.insert(action.lowercased()).inserted {
-      conflicts.insert(action.lowercased())
-    }
-    for action in actions where !conflicts.contains(action.lowercased()) {
-      guard let route = Self.nativeRoute(action) else { continue }
+    var conflicts = Self.conflicts(in: actions)
+    conflicts.insert(Self.collisionKey(role))
+    conflicts.formUnion(attributes.map(Self.collisionKey))
+    for action in actions {
+      guard let route = Self.nativeRoute(action), !conflicts.contains(action.lowercased()) else { continue }
       append(action, route)
     }
+    let ambiguousKeys = Self.conflicts(in: attributes)
     var settable = Set<String>()
     var probed = Set<String>()
-    for key in attributes where probed.insert(key).inserted {
+    for key in attributes {
+      guard Self.wireName(key), !ambiguousKeys.contains(key.lowercased()), probed.insert(key).inserted
+      else { continue }
       let name = "\(role).\(key).Set"
+      guard Self.wireName(name) else { continue }
       let kind = Self.setters[name]
       guard kind != nil || (key == kAXDisclosingAttribute && command?.mechanism == key),
         try writable(key) else { continue }
@@ -139,6 +140,31 @@ struct AXActionCatalog: Equatable {
 
   // Keep the name-only rules in sync with the Mac provider's macos-ax-1
   // catalog. No AX, snapshot, process or permission lookups occur here.
+  private static func wireName(_ name: String) -> Bool {
+    // MethodCall signs ASCII members and reads the action with Object.string.
+    !name.isEmpty && name.utf8.count <= 4096 && name.utf8.allSatisfy { $0 < 128 }
+  }
+
+  private static func collisionKey(_ name: String) -> String {
+    if name.utf8.allSatisfy({ $0 < 128 }) { return name.lowercased() }
+    let folded = name.precomposedStringWithCompatibilityMapping.lowercased()
+    return String(folded.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint })
+  }
+
+  private static func conflicts(in names: [String]) -> Set<String> {
+    // Set<String> would collapse canonically equivalent but byte-distinct
+    // native spellings before we could reject the collision.
+    var spellings = [String: String]()
+    var conflicts = Set<String>()
+    for name in names {
+      let key = collisionKey(name)
+      if let prior = spellings.updateValue(name, forKey: key), !prior.utf8.elementsEqual(name.utf8) {
+        conflicts.insert(key)
+      }
+    }
+    return conflicts
+  }
+
   private static let known: Set<String> = [
     "AXPress", "AXPick", "AXShowMenu", "AXIncrement", "AXDecrement",
     "AXConfirm", "AXCancel", "AXRaise", "AXZoomWindow",
@@ -160,6 +186,9 @@ struct AXActionCatalog: Equatable {
       "Close", "expand", "collapse", "AXClose", "AXActivate", "AXPaste", "AXSend", "AXSubmit", "AXDelete",
       "AXOverwrite", "AXCloseWindow", "AXMoveWindow", "AXResizeWindow", "AXMinimizeWindow", "AXRestoreWindow",
       "AXInvoke", "AXSelectText", "AXTypeText", "AXShow",
+      "AXExpand", "AXCollapse", "AXFullScreenButton",
+      "AXHelp", "AXURL", "AXPlaceholderValue", "AXIndex", "AXRows", "AXModal", "AXNumberOfCharacters",
+      "AXMenuBar", "AXMenuItemCmdChar", "AXMenuItemCmdModifiers",
       "AXTitle", "AXDescription", "AXRole", "AXSubrole", "AXParent", "AXChildren", "AXWindows",
       "AXFocused", "AXFocusedWindow", "AXFocusedUIElement", "AXMain", "AXEnabled", "AXSelected",
       "AXSelectedText", "AXSelectedChildren", "AXSelectedRows", "AXSelectedColumns", "AXSelectedCells",
@@ -167,12 +196,16 @@ struct AXActionCatalog: Equatable {
       "AXFrontmost", "AXHidden", "AXElementBusy", "AXIdentifier", "AXDocument", "AXAllowedValues",
       "AXMinValue", "AXMaxValue", "AXButton", "AXApplication", "AXRow", "AXMenu", "AXMenuItem",
     ]
-    let parts = setters.keys.flatMap { $0.split(separator: ".").map(String.init) }
+    let parts = setters.keys.flatMap { name -> [String] in
+      let fields = name.split(separator: ".").map(String.init)
+      // Missing separators must not turn a registered write into an action.
+      return fields + [fields.joined(), fields.suffix(2).joined()]
+    }
     return Set(known.union(protectedNames).union(parts).map { $0.lowercased() })
   }()
 
   private static func nativeRoute(_ action: String) -> Route? {
-    guard action.utf8.allSatisfy({ $0 < 128 }),
+    guard wireName(action),
       action.wholeMatch(of: #/[A-Za-z][A-Za-z0-9]*/#) != nil else { return nil }
     if known.contains(action) { return .known }
     let lower = action.lowercased()
@@ -181,6 +214,7 @@ struct AXActionCatalog: Equatable {
   }
 
   static func schema(for action: String) throws -> Object {
+    guard wireName(action) else { throw Refusal.invalidRequest }
     let kind = setters[action]
     guard kind != nil || action == "expand" || action == "collapse" || nativeRoute(action) != nil
     else { throw Refusal.invalidRequest }

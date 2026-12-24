@@ -7,6 +7,57 @@ const vectors: { action: string; kind: string }[] = JSON.parse(
   readFileSync(new URL('./action-schema.json', import.meta.url), 'utf8'),
 )
 
+it('accepts new literal native names up to the signed request limit without granting an effect', () => {
+  const catalog = createProvider().actionCatalog('trusted-build')
+  const limit = `V${'2'.repeat(4095)}`
+  for (const action of ['VendorKey', 'AXVendorPreviewV4', 'VendorDataSet', limit]) {
+    expect(catalog.lookup(action)).toEqual({
+      type: 'object',
+      properties: { argument: { not: {} } },
+      required: [],
+      additionalProperties: false,
+    })
+    expect(catalog.acceptsArgument?.(action, null)).toBe(false)
+    expect(catalog.effect?.(action)).toBeUndefined()
+  }
+  expect(catalog.lookup(`${limit}A`)).toBeUndefined()
+})
+
+it.each([
+  'AXHelp',
+  'AXURL',
+  'AXPlaceholderValue',
+  'AXIndex',
+  'AXRows',
+  'AXModal',
+  'AXNumberOfCharacters',
+  'AXMenuBar',
+  'AXMenuItemCmdChar',
+  'AXMenuItemCmdModifiers',
+  'AXFullScreenButton',
+  'AXExpand',
+  'AXCollapse',
+  'AXValueSet',
+  'axwindowaxpositionset',
+  'AXTextAreaAXSelectedTextRangeSet',
+  'Vendor\u212Aey',
+  'ＡＸPress',
+  'AXPre\u200bss',
+])('keeps protected or confusable %s out of the generic branch', (action) => {
+  const catalog = createProvider().actionCatalog('trusted-build')
+  expect(catalog.lookup(action)).toBeUndefined()
+  expect(catalog.acceptsArgument?.(action, true)).toBe(false)
+  expect(catalog.effect?.(action)).toBeUndefined()
+})
+
+it('does not coerce a non-string key into a registered write', () => {
+  const catalog = createProvider().actionCatalog('trusted-build')
+  const key = ['AXTextField.AXValue.Set'] as unknown as string
+  expect(catalog.lookup(key)).toBeUndefined()
+  expect(catalog.acceptsArgument?.(key, 'new')).toBe(false)
+  expect(catalog.effect?.(key)).toBeUndefined()
+})
+
 it('checks the requested argument against the same static schema before consulting the element', () => {
   const catalog = createProvider().actionCatalog('trusted-build')
   const accepts = (name: string, value: unknown) => catalog.acceptsArgument?.(name, value)

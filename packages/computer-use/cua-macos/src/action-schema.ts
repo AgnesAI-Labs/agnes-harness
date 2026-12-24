@@ -70,6 +70,9 @@ const protectedNames = new Set(
    RestoreWindow MinimizeWindow Paste TypeText Send Submit Delete Overwrite Close
    AXClose AXActivate AXPaste AXSend AXSubmit AXDelete AXOverwrite AXCloseWindow
    AXMoveWindow AXResizeWindow AXMinimizeWindow AXRestoreWindow AXInvoke AXSelectText AXTypeText AXShow
+   AXExpand AXCollapse AXFullScreenButton
+   AXHelp AXURL AXPlaceholderValue AXIndex AXRows AXModal AXNumberOfCharacters
+   AXMenuBar AXMenuItemCmdChar AXMenuItemCmdModifiers
    AXTitle AXDescription AXRole AXSubrole AXParent AXChildren AXWindows
    AXFocused AXFocusedWindow AXFocusedUIElement AXMain AXEnabled AXSelected
    AXSelectedText AXSelectedChildren AXSelectedRows AXSelectedColumns AXSelectedCells
@@ -83,21 +86,32 @@ for (const name of Object.keys(definitions)) {
   const lower = name.toLowerCase()
   if (protectedNames.has(lower)) throw Error('INVALID_ACTION_CATALOG')
   protectedNames.add(lower)
-  for (const part of lower.split('.')) protectedNames.add(part)
+  const parts = lower.split('.')
+  for (const part of parts) protectedNames.add(part)
+  if (parts.length === 3) {
+    // Missing separators must not turn a registered write into an action.
+    protectedNames.add(parts.join(''))
+    protectedNames.add(parts.slice(1).join(''))
+  }
 }
 
-function lookup(action: string): Schema | undefined {
-  let shape = noArgument
-  if (Object.hasOwn(definitions, action)) {
-    const known = definitions[action]
-    if (!known) return
-    shape = known
-  } else if (
+function shapeFor(action: string): Shape | undefined {
+  // The signed Mac request reads at most 4096 UTF-8 bytes. All accepted
+  // names are ASCII. Reject non-strings before property-key coercion.
+  if (typeof action !== 'string' || action.length > 4096) return
+  if (Object.hasOwn(definitions, action)) return definitions[action]
+  if (
     !/^[A-Za-z][A-Za-z0-9]*$/.test(action) ||
     /^(?:AX)?Set/i.test(action) ||
     protectedNames.has(action.toLowerCase())
   )
     return
+  return noArgument
+}
+
+function lookup(action: string): Schema | undefined {
+  const shape = shapeFor(action)
+  if (!shape) return
   return {
     type: 'object',
     properties: { argument: structuredClone(shape.argument) },
@@ -107,7 +121,7 @@ function lookup(action: string): Schema | undefined {
 }
 
 function acceptsArgument(action: string, value: unknown) {
-  return Object.hasOwn(definitions, action) && definitions[action]?.accepts(value) === true
+  return shapeFor(action)?.accepts(value) === true
 }
 
 export function macActionCatalog(providerBuild: string): ActionCatalog {
@@ -119,7 +133,7 @@ export function macActionCatalog(providerBuild: string): ActionCatalog {
     lookup,
     acceptsArgument,
     effect(action: string): 'setValue' | undefined {
-      return Object.hasOwn(definitions, action) ? definitions[action]?.effect : undefined
+      return shapeFor(action)?.effect
     },
   })
 }

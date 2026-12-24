@@ -33,6 +33,39 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertTrue(shadow.names.isEmpty)
   }
 
+  func testRawNamesMatchSignedLookupAndUnicodeCollisionsCannotPickAWinner() throws {
+    let limit = "V" + String(repeating: "2", count: 4095)
+    let tooLong = limit + "A"
+    let names = ["VendorKey", "AXVendorPreviewV4", "VendorDataSet", limit]
+    let live = try AXActionCatalog(role: "AXButton", actions: names + [limit, tooLong])
+    XCTAssertEqual(live.names.map { Array($0.utf8) }, names.map { Array($0.utf8) })
+    for name in names {
+      let schema = try signedCall("getActionSchema", ["action": name]).actionSchema()
+      XCTAssertEqual(schema["required"] as? [String], [])
+      XCTAssertTrue(try schema.object("properties").object("argument").object("not").isEmpty)
+      let entry = try live.resolve(name)
+      XCTAssertTrue(entry.name.utf8.elementsEqual(name.utf8))
+      XCTAssertEqual(entry.route, .native)
+      XCTAssertFalse(entry.canRequest)
+      XCTAssertFalse(entry.canExecute)
+      XCTAssertThrowsError(try live.resolve(name, argument: NSNull()))
+    }
+    XCTAssertThrowsError(try signedCall("getActionSchema", ["action": tooLong]).actionSchema())
+    XCTAssertThrowsError(try AXCatalog.schema(for: tooLong))
+    XCTAssertThrowsError(try live.resolve(tooLong))
+    for (original, lookalike) in [
+      ("VendorKey", "Vendor\u{212A}ey"), ("AXPress", "ＡＸPress"), ("AXPress", "AXPre\u{200B}ss"),
+    ] {
+      XCTAssertThrowsError(try AXCatalog.schema(for: lookalike))
+      for pair in [[original, lookalike], [lookalike, original]] {
+        let list = try AXActionCatalog(role: "AXButton", actions: pair + ["VendorPreview"])
+        XCTAssertEqual(list.names, ["VendorPreview"])
+        XCTAssertThrowsError(try list.resolve(original))
+        XCTAssertThrowsError(try list.resolve(lookalike))
+      }
+    }
+  }
+
   func testInvokePrefersLivePressAndOnlyPicksAnEquivalentSelection() throws {
     let radio = kAXRadioButtonRole
     let press = try XCTUnwrap(AXCommand.read(role: radio, pressed: true, value: false,
@@ -80,6 +113,10 @@ final class AXCatalogTests: XCTestCase {
     let invalid = ["", " AXPress", "axpress", "AXPre\u{0455}s", "ＡＸPress", "AXPre\u{200B}ss",
       "AXCloseButton", "AXSend", "AXDelete", "Submit", "closeWindow", "AXActivate", "SetValue",
       "AXCloseWindow", "Close", "AXMoveWindow", "AXRestoreWindow", "AXInvoke",
+      "AXHelp", "AXURL", "AXPlaceholderValue", "AXFullScreenButton", "AXExpand", "AXCollapse",
+      "AXIndex", "AXRows", "AXModal", "AXNumberOfCharacters", "AXMenuBar",
+      "AXMenuItemCmdChar", "AXMenuItemCmdModifiers",
+      "AXValueSet", "axwindowaxpositionset", "AXTextAreaAXSelectedTextRangeSet",
       "AXValue", "AXSelectedTextRange", "AXMinimized", "AXCloseButton.AXPress", "AXSetValue",
       "AXWindow..Set", ".AXSize.Set", "AXWindow.AXSize.set", "AXWindow.AXSize.Set.more",
       "AXWindow.AXMystery.Set", "AXButton.AXPosition.Set", "AXButton.AXValue.Set", "AXPress\n"]
@@ -106,6 +143,13 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertThrowsError(try group.resolve("collapse"))
     XCTAssertEqual(try group.resolve(setter, argument: true).route, .attribute(role: "AXGroup", name: "AXExpanded"))
     XCTAssertEqual(group.names.filter { $0 == setter }.count, 1)
+    for other in ["axexpanded", "ＡＸExpanded"] {
+      let conflict = try AXActionCatalog(role: "AXGroup", actions: ["VendorPreview"],
+        attributes: ["AXExpanded", other], command: command, writable: { _ in true })
+      XCTAssertEqual(conflict.names, ["VendorPreview"])
+      XCTAssertThrowsError(try conflict.resolve(setter, argument: true))
+      XCTAssertThrowsError(try conflict.resolve("expand"))
+    }
     for value: Any? in [nil, NSNull(), 1, "true"] {
       XCTAssertThrowsError(try group.resolve(setter, argument: value))
     }
