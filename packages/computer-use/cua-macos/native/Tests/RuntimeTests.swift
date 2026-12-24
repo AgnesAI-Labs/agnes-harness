@@ -426,6 +426,121 @@ extension RuntimeTests {
     XCTAssertTrue(ordered.complete)
   }
 
+  func testStateOptionsUseNativeLimitsAndKeepExplicitSmallerRequests() throws {
+    let defaults = try StateOptions([:])
+    XCTAssertEqual(defaults.limit, 5000)
+    XCTAssertEqual(defaults.depth, 50)
+    for (count, depth) in [(1, 1), (201, 13), (5000, 50), (100_000, 512)] {
+      let options = try StateOptions(["maxElements": count, "maxDepth": depth])
+      XCTAssertEqual(options.limit, count)
+      XCTAssertEqual(options.depth, depth)
+    }
+    for (count, depth) in [(100_001, 1), (1, 513), (0, 1), (1, 0), (-1, 1), (1, -1)] {
+      XCTAssertThrowsError(try StateOptions(["maxElements": count, "maxDepth": depth]))
+    }
+  }
+
+  func testStatePagesKeepStableReferencesUnderEscapedUTF8Limits() throws {
+    let pages = StatePages(
+      lease: "lease", app: "app", window: "window", snapshot: "snapshot", windows: [],
+      options: try StateOptions(["details": true]), order: [0, 4, 1, 2, 3, 5],
+      limits: [], unreadable: false)
+    let content = String(repeating: "汉字🪶\n\\\"", count: 12)
+    func page(_ cursor: String? = nil, bytes: Int = 940) throws -> Object {
+      try pages.read(cursor: cursor, byteLimit: bytes, check: {}) { index in
+        ["elementId": "row-\(index)", "role": "AXButton", "enabled": true, "depth": 1,
+          "label": content]
+      }
+    }
+    func rows(_ result: Object) throws -> [Object] {
+      try XCTUnwrap(result["tree"] as? String).split(separator: "\n").map {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? Object)
+      }
+    }
+    XCTAssertThrowsError(try page("forged"))
+    XCTAssertThrowsError(try pages.checkCoverage(count: 5, limits: [], unreadable: false))
+    XCTAssertThrowsError(try pages.checkCoverage(count: 6, limits: ["depth"], unreadable: false))
+    XCTAssertThrowsError(try pages.checkCoverage(count: 6, limits: [], unreadable: true))
+    XCTAssertThrowsError(try page(bytes: 1))
+    XCTAssertFalse(pages.delivered(0))
+    var result = try page()
+    XCTAssertTrue(pages.delivered(0))
+    XCTAssertFalse(pages.delivered(5))
+    var ids = [String]()
+    var cursors = Set<String>()
+    while true {
+      let size = try JSONSerialization.data(withJSONObject: result, options: [.withoutEscapingSlashes]).count
+      XCTAssertLessThanOrEqual(size, 940)
+      XCTAssertTrue(try XCTUnwrap(result["truncated"] as? Bool))
+      XCTAssertEqual(try result.string("snapshotId"), "snapshot")
+      let lines = try rows(result)
+      XCTAssertFalse(lines.isEmpty)
+      for line in lines {
+        XCTAssertEqual(try XCTUnwrap(line["label"] as? String), content)
+        ids.append(try line.string("elementId"))
+      }
+      guard let next = result["nextCursor"] as? String else { break }
+      XCTAssertTrue(cursors.insert(next).inserted)
+      XCTAssertFalse(pages.finished)
+      XCTAssertThrowsError(try page("forged"))
+      result = try page(next)
+      let replay = try page(next, bytes: 8192)
+      XCTAssertEqual(try XCTUnwrap(replay["tree"] as? String), try XCTUnwrap(result["tree"] as? String))
+      XCTAssertEqual(replay["nextCursor"] as? String, result["nextCursor"] as? String)
+      XCTAssertThrowsError(try page(next, bytes: 1))
+    }
+    XCTAssertEqual(ids, ["row-0", "row-4", "row-1", "row-2", "row-3", "row-5"])
+    XCTAssertTrue(pages.finished)
+    XCTAssertTrue(pages.delivered(5))
+    XCTAssertFalse(pages.delivered(6))
+    XCTAssertGreaterThan(cursors.count, 1)
+  }
+
+  func testStatePagesBoundOversizedRecordsAndDiscardInterruptedDelivery() throws {
+    let pages = StatePages(
+      lease: "lease", app: "app", window: "window", snapshot: "snapshot", windows: [],
+      options: try StateOptions([:]), order: [0, 1], limits: ["elements"], unreadable: true)
+    func item(_ index: Int) -> Object {
+      ["elementId": "node-\(index)", "role": "AXTextArea", "enabled": true, "depth": 1,
+        "label": String(repeating: "abc", count: 2000)]
+    }
+    XCTAssertThrowsError(try pages.read(cursor: nil, byteLimit: 1024, check: {
+      throw CancellationError()
+    }, row: item)) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertFalse(pages.delivered(0))
+    let result = try pages.read(cursor: nil, byteLimit: 1024, check: {}, row: item)
+    XCTAssertTrue(try result.string("tree").contains("node-0"))
+    XCTAssertFalse(try result.string("tree").contains("abc"))
+    XCTAssertTrue(try result.string("tree").contains("elements"))
+    XCTAssertEqual(result["truncated"] as? Bool, true)
+    XCTAssertEqual(result["hasUnreadableElements"] as? Bool, true)
+    XCTAssertFalse(pages.delivered(1))
+    let next = try result.string("nextCursor")
+    var projected = false
+    XCTAssertThrowsError(try pages.read(cursor: next, byteLimit: 1024, check: {
+      if projected { throw CancellationError() }
+    }) { index in
+      projected = true
+      return item(index)
+    }) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertFalse(pages.delivered(1))
+    XCTAssertFalse(pages.finished)
+    XCTAssertTrue(pages.accepts(next))
+    _ = try pages.read(cursor: next, byteLimit: 1024, check: {}, row: item)
+    XCTAssertTrue(pages.finished)
+
+    // The last summarized row uses "truncated":true, one byte shorter than false.
+    func single(_ limit: Int) throws -> Object {
+      let one = StatePages(
+        lease: "lease", app: "app", window: "window", snapshot: "snapshot", windows: [],
+        options: try StateOptions([:]), order: [0], limits: [], unreadable: false)
+      return try one.read(cursor: nil, byteLimit: limit, check: {}, row: item)
+    }
+    let size = try JSONSerialization.data(withJSONObject: single(1024), options: [.withoutEscapingSlashes]).count
+    XCTAssertThrowsError(try single(size - 1))
+    XCTAssertEqual(try single(size)["truncated"] as? Bool, true)
+  }
+
   func testAXWideTreeHonorsExactCapacityWithoutChargingRepeatedObjects() throws {
     for count in [200, 5000, 10_000, 100_000] {
       let children = [0: Array(1..<count)]

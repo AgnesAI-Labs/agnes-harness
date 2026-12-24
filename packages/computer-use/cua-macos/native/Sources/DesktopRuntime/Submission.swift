@@ -166,6 +166,7 @@ struct SubmissionActivity {
         draft.element.id == p["elementId"] as? String, draft.state.matchesFixture,
         windows[target]?.window.ax == obs.window.window.ax
       else { throw Refusal.stale }
+      try obs.requireDelivered(draft.element.id)
       switch call.kind {
       case .invoke: break
       case .performAction:

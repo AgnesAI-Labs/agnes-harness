@@ -85,8 +85,18 @@
               }
           }
         }
+        let stateBytes = call.kind == .getState
+          ? try AuthenticatedLane.resultByteLimit(requestID: h.string("requestId"), sequence: h.number("seq"))
+          : nil
         let value = try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
-          admission: admission, check: check)
+          admission: admission, stateBytes: stateBytes, check: check)
+        // A projected page only grants references if the final delivery checks succeed.
+        var accepted = false
+        defer {
+          if !accepted, call.kind == .getState, let target = call.params["windowId"] as? String {
+            desktop?.evidence.discard(target)
+          }
+        }
         do { try check() } catch {
           if (value as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
           throw error
@@ -94,6 +104,7 @@
         let payload: Object = ["result": value]
         let size = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]).count
         guard size < 190 * 1024 else { throw Refusal.unavailable }
+        accepted = true
         trace?.record(dispatched: (value as? Object)?["dispatched"] as? Bool)
         return payload
       } catch {
@@ -106,7 +117,8 @@
     // Launching another instance must never transfer the existing selection.
     private mutating func execute(
       _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
-      tracker: ActivityTracker, admission: WindowAdmission?, check: @escaping () throws -> Void
+      tracker: ActivityTracker, admission: WindowAdmission?, stateBytes: Int?,
+      check: @escaping () throws -> Void
     ) throws -> Any {
       if call.kind == .launchApp || (call.kind == .getApp && desktop == nil) {
         guard let pending, authorizedDesktop, !sample else { throw Refusal.forbidden }
@@ -126,7 +138,7 @@
       }
       guard let desktop else { throw Refusal.stale }
       return try desktop.operate(call, lease: lease, deadline: deadline, admission: admission,
-        tracker: tracker, check: check)
+        tracker: tracker, stateBytes: stateBytes, check: check)
     }
 
     private func makeDesktop(_ process: ProcessRef) throws -> Desktop {

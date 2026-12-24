@@ -4,7 +4,7 @@ extension Desktop {
   func operate(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
     admission: WindowAdmission? = nil, tracker: ActivityTracker? = nil,
-    check: @escaping () throws -> Void
+    stateBytes: Int? = nil, check: @escaping () throws -> Void
   ) throws -> Any {
     if call.kind == .listActions { listedAction = nil }
     try check()
@@ -36,7 +36,7 @@ extension Desktop {
     case .listWindows:
       return try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
     case .getState, .screenshot, .wait:
-      return try observe(call, lease: lease, deadline: deadline, check: check)
+      return try observe(call, lease: lease, deadline: deadline, stateBytes: stateBytes, check: check)
     case .activate, .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
       return try operateWindow(call, lease: lease, deadline: deadline, admission: admission, check: check)
     case .listActions, .getActionSchema, .performAction, .invoke, .toggleMouse, .mouseMove, .click,

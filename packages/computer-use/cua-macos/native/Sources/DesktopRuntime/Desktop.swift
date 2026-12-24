@@ -202,11 +202,12 @@ struct StateOptions {
   let depth, limit: Int
   let details: Bool
 
-  init(_ params: Object) throws {
+  init(_ params: Object, screenshot: Bool = false) throws {
     guard params["includeMenus"] as? Bool != true else { throw Refusal.unavailable }
-    depth = try params["maxDepth"] == nil ? 8 : params.number("maxDepth")
-    limit = try params["maxElements"] == nil ? 200 : params.number("maxElements")
-    try demand((1...12).contains(depth) && (1...200).contains(limit))
+    // Only the isolated screenshot fixture needs the old small checkbox search.
+    depth = try params["maxDepth"] == nil ? (screenshot ? 8 : 50) : params.number("maxDepth")
+    limit = try params["maxElements"] == nil ? (screenshot ? 200 : 5000) : params.number("maxElements")
+    try AXTraversal.validate(depth: depth, limit: limit)
     details = params["details"] as? Bool == true
   }
 }

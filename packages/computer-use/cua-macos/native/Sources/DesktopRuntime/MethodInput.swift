@@ -64,9 +64,14 @@ extension Desktop {
       !minimizedTargets.contains(target), !PixelControl.sensitive(obs.window.title)
     else { throw Refusal.stale }
     try obs.window.check()
+    if let pages = obs.pages, try obs.window.documentStamp() != pages.document {
+      evidence.discard(target)
+      throw Refusal.stale
+    }
     try obs.context.check(obs.window.window)
     try access.requireControl()
     let id = schema ? listedAction?.element : p["elementId"] as? String
+    if let id { try obs.requireDelivered(id) }
     if method == .listActions || schema { return try actions(call, obs, id) }
     let element = obs.elements.first { el in
       if let id { return el.id == id }

@@ -26,12 +26,18 @@ extension WindowStore {
 extension Desktop {
   func observe(
     _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
-    check: @escaping () throws -> Void
+    stateBytes: Int?, check: @escaping () throws -> Void
   ) throws -> Object {
     try access.check(lease, call.epoch)
     try check()
     let params = call.params
     let deadline = min(limit, .now + .seconds(4))
+    if let cursor = params["cursor"] as? String {
+      guard call.kind == .getState, let target = params["windowId"] as? String,
+        let stateBytes else { throw Refusal.stale }
+      return try continueState(call, lease: lease, target: target, cursor: cursor,
+        deadline: limit, byteLimit: stateBytes, check: check)
+    }
     switch call.kind {
     case .getState where params["windowId"] == nil:
       // An app-level read never chooses an arbitrary sibling or authorizes an element.
@@ -83,7 +89,7 @@ extension Desktop {
     }
     let identity = try windowStore.readable(target)
     try identity.check()
-    let options = try StateOptions(params)
+    let options = try StateOptions(params, screenshot: screenshot)
     let readDeadline = screenshot ? deadline : limit
     let checkLease = { [access] in
       try Task.checkCancellation()
@@ -97,6 +103,7 @@ extension Desktop {
     }
     try validate()
     let context = AXContext(identity.window)
+    let document = screenshot ? nil : try identity.documentStamp()
     // Real screenshots always use the independent privacy traversal. The
     // isolated sample needs a private tree to locate its single safe checkbox.
     let tree = screenshot && !ownedSample ? AXSnapshot<ElementState>() :
@@ -148,9 +155,23 @@ extension Desktop {
         thumbnail: frame.thumbnail, inspection: inspection)
       if !ownedSample { pixels = try PixelBaseline(observation: observation.id, frame: frame) }
     }
-    let result = try methodObservation(
-      call.kind, observation, frame, details: options.details, truncated: !tree.limits.isEmpty,
-      unreadable: tree.hasUnreadableElements)
+    let result: Object
+    if let frame {
+      try demand(screenshot)
+      result = frame.result(target)
+    } else {
+      guard call.kind == .getState, try identity.documentStamp() == document else { throw Refusal.stale }
+      let pages = StatePages(
+        lease: lease, app: instance, window: target, snapshot: observation.id, windows: publishedWindows,
+        options: options, order: try observation.pageOrder(check: checkLease),
+        limits: tree.limits, unreadable: tree.hasUnreadableElements, document: document)
+      observation.pages = pages
+      // Direct in-process observations have no transport header.
+      let byteLimit = try stateBytes ?? AuthenticatedLane.resultByteLimit(requestID: call.operation, sequence: 1)
+      result = try pages.read(cursor: nil, byteLimit: byteLimit, check: checkLease) { index in
+        observation.stateRow(index, details: options.details)
+      }
+    }
     observation.windowBaseline = capturedWindow(observation)
     try identity.check()
     if let frame {
@@ -173,43 +194,66 @@ extension Desktop {
     return result
   }
 
-  func methodObservation(
-    _ method: CUAProtocol.Method, _ obs: Observation, _ frame: Frame?, details: Bool,
-    truncated: Bool, unreadable: Bool
+  private func continueState(
+    _ call: MethodCall, lease: String, target: String, cursor: String,
+    deadline: ContinuousClock.Instant, byteLimit: Int, check: @escaping () throws -> Void
   ) throws -> Object {
-    if let frame {
-      try demand(method == .screenshot)
-      return frame.result(obs.target)
+    guard let obs = observations[target], let pages = obs.pages, pages.lease == lease,
+      pages.accepts(cursor), obs.revision["grantRevision"] == call.grant,
+      obs.revision["controlEpoch"] == call.epoch else { throw Refusal.stale }
+    do {
+      let verify = { [access] in
+        try Task.checkCancellation()
+        try check()
+        try access.check(lease, call.epoch)
+        guard .now < obs.expires else { throw Refusal.stale }
+        guard .now < deadline else { throw Refusal.unavailable }
+      }
+      try verify()
+      try access.windowActivity?.select(target)
+      let identity = try windowStore.readable(target)
+      guard obs.window.sameWindow(as: identity) else { throw Refusal.stale }
+      try obs.window.check()
+      try obs.checkPageVersion(pages, deadline: deadline, check: verify)
+      let result = try pages.read(cursor: cursor, byteLimit: byteLimit, check: verify) { index in
+        let element = obs.elements[index]
+        try element.validate()
+        return obs.stateRow(index, details: pages.options.details)
+      }
+      try obs.window.check()
+      guard try obs.window.documentStamp() == pages.document else { throw Refusal.stale }
+      try verify()
+      return result
+    } catch {
+      evidence.discard(target)
+      throw error
     }
-    try demand(method == .getState)
-    let tree = try obs.elements.map { el -> String in
-      var node: Object = [
-        "elementId": el.id, "role": el.control.role, "label": el.label,
-        "enabled": el.enabled, "depth": el.control.depth,
-      ]
-      if let text = el.text {
-        node["hasValue"] = !(el.value ?? "").isEmpty
-        if !obs.restrictedWrite || obs.editor?.matches(el, obs.revision) == true {
-          node["editable"] = text.edit != nil
-        }
-      }
-      if let focus = obs.context.focus, CFEqual(el.control.node, focus) { node["focused"] = true }
-      if let command = el.catalog.command, command.disclosure { node["expanded"] = command.before }
-      if case .toggle(let checked) = el.catalog.setting { node["checked"] = checked }
-      if details {
-        if !obs.restrictedWrite, let setting = el.catalog.setting { node["setting"] = setting.schema() }
-        node["actions"] = !obs.restrictedWrite && el.enabled && obs.submission?.element.id != el.id
-          ? el.catalog.command.map { [$0.name] } ?? [] : []
-        if let rect = el.frame { node["bounds"] = methodBounds(rect) }
-      }
-      if obs.sampleStamp != nil && obs.submission?.element.id == el.id { node["actions"] = [kAXPressAction] }
-      return String(
-        decoding: try JSONSerialization.data(withJSONObject: node, options: [.sortedKeys]),
-        as: UTF8.self)
-    }.joined(separator: "\n")
-    return [
-      "appHandle": instance, "windowId": obs.target, "snapshotId": obs.id, "tree": tree,
-      "windows": publishedWindows, "truncated": truncated, "hasUnreadableElements": unreadable,
+  }
+}
+
+extension Observation {
+  func stateRow(_ index: Int, details: Bool) -> Object {
+    let el = elements[index]
+    var node: Object = [
+      "elementId": el.id, "role": el.control.role, "label": el.label,
+      "enabled": el.enabled, "depth": el.control.depth,
     ]
+    if let text = el.text {
+      node["hasValue"] = !(el.value ?? "").isEmpty
+      if !restrictedWrite || editor?.matches(el, revision) == true {
+        node["editable"] = text.edit != nil
+      }
+    }
+    if let focus = context.focus, CFEqual(el.control.node, focus) { node["focused"] = true }
+    if let command = el.catalog.command, command.disclosure { node["expanded"] = command.before }
+    if case .toggle(let checked) = el.catalog.setting { node["checked"] = checked }
+    if details {
+      if !restrictedWrite, let setting = el.catalog.setting { node["setting"] = setting.schema() }
+      node["actions"] = !restrictedWrite && el.enabled && submission?.element.id != el.id
+        ? el.catalog.command.map { [$0.name] } ?? [] : []
+      if let rect = el.frame { node["bounds"] = methodBounds(rect) }
+    }
+    if sampleStamp != nil && submission?.element.id == el.id { node["actions"] = [kAXPressAction] }
+    return node
   }
 }

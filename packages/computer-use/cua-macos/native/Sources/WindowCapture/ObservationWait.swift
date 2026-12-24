@@ -86,7 +86,7 @@ extension Desktop {
       else { throw Refusal.stale }
     }
     if request.condition == .tree {
-      guard baseline.visual == nil else { throw Refusal.stale }
+      guard baseline.visual == nil, baseline.pages?.finished != false else { throw Refusal.stale }
       let delta = try evidence.consumeTree(target) { observation in
         try live()
         try identity.check()
@@ -103,7 +103,7 @@ extension Desktop {
     retireObservation(target)
     try live()
     if request.source == .tree {
-      guard baseline.complete else { throw Refusal.forbidden }
+      guard baseline.complete, baseline.pages?.finished != false else { throw Refusal.forbidden }
       let initial = try TreeSample(baseline.elements, baseline.context, pid: process.pid)
       return try request.run(baseline: initial, check: live) { validate in
         try identity.check()

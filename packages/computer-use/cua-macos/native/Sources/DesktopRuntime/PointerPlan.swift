@@ -215,6 +215,7 @@ struct PointerPlan {
       let el: ElementState
       switch endpoint {
       case .element(let id):
+        try obs.requireDelivered(id)
         guard let item = obs.elements.first(where: { $0.id == id })
         else { throw Refusal.stale }
         point = try Self.elementPoint(item, in: obs)

@@ -149,7 +149,12 @@ struct Observation {
   var visual: FrameBinding?
   var windowBaseline: WindowSnapshot?
   var allowsPaste = false
+  var pages: StatePages?
 
+  func requireDelivered(_ id: String) throws {
+    guard let index = elements.firstIndex(where: { $0.id == id }),
+      pages?.delivered(index) != false else { throw Refusal.stale }
+  }
 }
 
 struct ScrollRequest {
