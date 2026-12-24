@@ -128,9 +128,11 @@ final class DirectedKeyPress<Event> {
   ) -> KeyGuardian.Result {
     guard claim(), let marker = fence.pressMarker else { return .refused }
     func live() -> Bool { fence.holding(owner, activity: activity) }
-    func revalidate() throws -> KeyEventRoute {
+    func revalidate(releasing: Bool = false) throws -> KeyEventRoute {
       try Task.checkCancellation()
-      let current = try check()
+      // Tab can move focus on key-down. Its releases still belong to the
+      // original route. Only verifyEffect can confirm the expected peer.
+      let current = try releasing && route.chord.route == .focus ? route : check()
       // Only this connection's already registered modifiers may be
       // borrowed. An app command has no window from which to borrow keys.
       if let window = route.target.window {
@@ -160,9 +162,9 @@ final class DirectedKeyPress<Event> {
       if receipt == .completed && attempt == .unconfirmed { return .interrupted }
     case .sequence:
       receipt = fence.keys.press(owner, marker: marker, alive: live) { active in
-        sequence(check: {
+        sequence(check: { releasing in
           guard active() else { throw CancellationError() }
-          let current = try revalidate()
+          let current = try revalidate(releasing: releasing)
           guard active() else { throw CancellationError() }
           return current
         }, pause: pause, canRelease: canRelease, send: send)
@@ -187,12 +189,12 @@ final class DirectedKeyPress<Event> {
     canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> KeyEventAttempt
   ) -> KeyGuardian.Result where Event == KeyEventStep {
     guard route.form == .sequence, claim() else { return .refused }
-    return sequence(check: check, pause: pause, canRelease: canRelease, send: send)
+    return sequence(check: { _ in try check() }, pause: pause, canRelease: canRelease, send: send)
   }
 
   // A failed down acknowledgement can still mean delivery. Never retry it.
   // Even when ordinary input is no longer permitted, release the owned keys.
-  private func sequence(check: () throws -> KeyEventRoute, pause: () -> Void,
+  private func sequence(check: (_ releasing: Bool) throws -> KeyEventRoute, pause: () -> Void,
     canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> KeyEventAttempt
   ) -> KeyGuardian.Result {
     var pressed = 0
@@ -200,7 +202,7 @@ final class DirectedKeyPress<Event> {
     var isolated = false
     for pair in pairs {
       if pressed > 0 { pause() }
-      guard (try? check()) == route else {
+      guard (try? check(false)) == route else {
         interrupted = true
         break
       }
@@ -215,12 +217,12 @@ final class DirectedKeyPress<Event> {
     for pair in pairs.prefix(pressed).reversed() {
       if !interrupted && !isolated {
         pause()
-        if (try? check()) != route { interrupted = true }
+        if (try? check(true)) != route { interrupted = true }
       }
       if !canRelease(route.target, pair.code) || send(route, pair.up) != .sent { isolated = true }
     }
     if isolated { return .isolated }
-    guard !interrupted, (try? check()) == route else { return .interrupted }
+    guard !interrupted, (try? check(true)) == route else { return .interrupted }
     return .completed
   }
 }

@@ -605,7 +605,7 @@ extension KeyChordTests {
 extension KeyChordTests {
   func testDirectedGuardianKeepsTheWholeChordUnderOneMarker() throws {
     for reason in ["revoke", "unsafe", "noEffect", "verified", "borrowed", "missingWindow",
-      "guardianStop", "guardianBeforeDown"] {
+      "guardianStop", "guardianBeforeDown", "focusPeer", "focusOther", "focusEarly", "focusStop"] {
       let url = FileManager.default.temporaryDirectory.appendingPathComponent("stage4-A034-" + ref())
       let login = try LoginLock(path: url.path)
       defer { try? FileManager.default.removeItem(at: url) }
@@ -618,12 +618,16 @@ extension KeyChordTests {
       try fence.protectKeys(login.marker)
       let owner = KeyGuardian.Owner(lease: "lease", action: "press", epoch: 1)
       try fence.open(owner.lease, owner.epoch)
-      let binding = try reason == "borrowed" ? route(held: ["alt"], modifiers: ["shift"]) : route()
+      let focus = reason.hasPrefix("focus")
+      let binding = try focus ? route(modifiers: ["shift"], key: "Tab")
+        : reason == "borrowed" ? route(held: ["alt"], modifiers: ["shift"]) : route()
       let press = try DirectedKeyPress(binding, make: { $0 })
       var sent = [KeyEventStep]()
       let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
         press.perform(in: fence, owner: owner, activity: 0, check: {
           if reason == "guardianBeforeDown" { fence.keys.cancel(owner.action) }
+          // Shift must not move focus. Tab is expected to do so, before its own up.
+          if focus && sent.count >= (reason == "focusEarly" ? 1 : 2) { throw Refusal.stale }
           return binding
         }, pause: {},
           canRelease: { target, code in
@@ -633,9 +637,18 @@ extension KeyChordTests {
             XCTAssertNil(try? login.marker.snapshot())
             sent.append(event)
             if reason == "guardianStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
+            if reason == "focusStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
             if reason == "revoke" && sent.count == 2 { _ = try? fence.stop("lease", epoch: 2) }
             return .sent
-          }, verifyEffect: { reason == "verified" })
+          }, verifyEffect: { reason == "verified" || reason == "focusPeer" || reason == "focusStop" })
+      }
+      if focus {
+        let shift = CGKeyCode(kVK_Shift), tab = CGKeyCode(kVK_Tab)
+        XCTAssertEqual(result, reason == "focusPeer" ? .completed : .interrupted, reason)
+        XCTAssertEqual(sent.map(\.code), reason == "focusEarly" ? [shift, shift] : [shift, tab, tab, shift])
+        XCTAssertEqual(sent.map(\.down), reason == "focusEarly" ? [true, false] : [true, true, false, false])
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+        continue
       }
       if ["borrowed", "missingWindow", "guardianBeforeDown"].contains(reason) {
         XCTAssertEqual(result, .refused)
