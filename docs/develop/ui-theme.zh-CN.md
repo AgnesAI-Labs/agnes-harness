@@ -40,9 +40,9 @@
 | 次要文字 | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
 | 弱化文字 | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
 | 分隔线 | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
-| 强调色 | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
-| 商标 | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |
-| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#2C3133` |
+| 强调色 | `--agnes-brand-primary` | `#373E43` | `#6983FC` |
+| 商标 | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
+| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#252E49` |
 | 成功 | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
 | 警告 | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
 | 危险 | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |

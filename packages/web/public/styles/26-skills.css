@@ -107,6 +107,9 @@
   .skill-popup [role="option"][aria-selected="true"] .skill-option-name {
     color: var(--agnes-brand-primary);
   }
+  .dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name {
+    color: var(--agnes-text-emphasis);
+  }
   .skill-popup small,
   .skill-status {
     display: block;
