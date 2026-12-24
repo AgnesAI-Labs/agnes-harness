@@ -60,13 +60,15 @@ extension InputContext {
     }
     guard live() else { return .refused }
     let clipboard = try ClipboardWatch.start()
-    return PastePlan.run(deadline: deadline, live: live, publish: {
-      try clipboard.begin(content) {
-        try validate()
-        guard Clipboard.permitted, live() else { throw Refusal.forbidden }
-      }
-    }, owned: clipboard.owned, send: {
+    return PastePlan.run(deadline: deadline, live: live, validate: {
       try validate()
+      // Starting the watcher and materializing the backup can outlive the
+      // original foreground, visibility and layout evidence.
+      guard try observation.pasteCode(el, activity: activity) == code else { throw Refusal.stale }
+      guard Clipboard.permitted, live() else { throw Refusal.forbidden }
+    }, publish: { check in
+      try clipboard.begin(content, validate: check)
+    }, owned: clipboard.owned, send: {
       return try paste.send(to: target, in: fence, owner: owner, marker: marker,
         alive: live, ready: {
           Clipboard.permitted && target.isCurrent && desktopAvailable()
@@ -113,22 +115,39 @@ enum PastePlan {
 
   static func run(
     deadline: ContinuousClock.Instant, clock: PasteConsumption.Clock = .init(),
-    live: () -> Bool, publish: () throws -> Void, owned: () -> Bool,
+    live: () -> Bool, validate: () throws -> Void,
+    publish: (_ check: () throws -> Void) throws -> Void, owned: () -> Bool,
     send: () throws -> KeyGuardian.Result, read: () throws -> Bool,
     finish: () -> Clipboard.Cleanup, takeover: () -> Void, isolate: () -> Void
   ) -> Receipt {
     func current() -> Bool {
-      !Task.isCancelled && clock.now() < deadline && live() && clock.now() < deadline
+      !Task.isCancelled && clock.now() < deadline && live() && !Task.isCancelled && clock.now() < deadline
+    }
+    func stillOwned() -> Bool {
+      // A watcher reply can arrive after lease revocation or user input.
+      current() && owned() && current()
     }
     var publication = Publication.notPublished
     let dispatch: KeyGuardian.Result
     do {
       guard current() else { throw Refusal.forbidden }
-      // The watcher can publish before its final acknowledgement arrives.
+      // Both checks in begin precede permission to clear. Once a check
+      // returns, losing the subsequent acknowledgement leaves publication
+      // uncertain. A refusal inside the check proves it never proceeded.
       publication = .unconfirmed
-      try publish()
+      try withoutActuallyEscaping(publish) { begin in
+        try begin {
+          publication = .notPublished
+          guard current() else { throw Refusal.stale }
+          try validate()
+          guard current() else { throw Refusal.stale }
+          publication = .unconfirmed
+        }
+      }
       publication = .published
-      guard current(), owned(), current() else { throw Refusal.stale }
+      guard stillOwned() else { throw Refusal.stale }
+      try validate()
+      guard stillOwned() else { throw Refusal.stale }
       dispatch = try send()
     } catch {
       // A permission refusal from begin precedes the publish handshake.
@@ -139,7 +158,7 @@ enum PastePlan {
     }
     let consumption = dispatch == .completed
       ? PasteConsumption.wait(deadline: deadline, clock: clock, limit: .seconds(1),
-        live: { live() && owned() }, read: read)
+        live: stillOwned, read: read)
       : nil
     // Always settle, even after cancellation or lost ownership. Only the
     // watcher can compare generation, marker and bytes just before restore.

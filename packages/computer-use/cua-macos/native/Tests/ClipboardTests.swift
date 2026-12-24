@@ -326,7 +326,7 @@ final class ClipboardTests: XCTestCase {
   }
 
   // No pasteboard, event or process. The owner alone decides whether to restore.
-  private final class SimulatedPaste {
+  private final class SimulatedPaste: ClipboardTransaction {
     var elapsed = Duration.zero
     var active = true
     var generation = 0
@@ -334,35 +334,105 @@ final class ClipboardTests: XCTestCase {
     var text = "old"
     var sends = 0
     var finishes = 0
+    var checkingOwnership: () -> Void = {}
     var stopped = false
     var isolated = false
     var owned: Bool { generation == 1 && marker && text == "temporary" }
+    var owns: Bool {
+      let acknowledgement = owned
+      checkingOwnership()
+      return acknowledgement
+    }
 
-    func run(deadline: Duration = .seconds(4), publish: () throws -> Void = {}, afterPublish: () -> Void = {},
+    func publish(_ content: String, valid: () -> Bool, beforeClear: () throws -> Void) throws {
+      try beforeClear()
+      guard valid() else { throw Refusal.stale }
+      generation = 1
+      marker = true
+      text = content
+    }
+
+    func finish() -> Clipboard.Cleanup {
+      finishes += 1
+      guard owned else { return generation == 0 ? .restored : .superseded }
+      text = "old"
+      marker = false
+      return .restored
+    }
+
+    func run(deadline: Duration = .seconds(4), validate: () throws -> Void = {}, backup: () -> Void = {},
+      publish: () throws -> Void = {}, afterPublish: () -> Void = {},
       send: () throws -> KeyGuardian.Result = { .completed }, read: () throws -> Bool = { true },
       cleanup: () -> Void = {}, failed: Bool = false
     ) -> PastePlan.Receipt {
       let start = ContinuousClock.now
       let clock = PasteConsumption.Clock(now: { start + self.elapsed }, pause: { self.elapsed += $0 })
-      return PastePlan.run(deadline: start + deadline, clock: clock, live: { active },
-        publish: {
+      return PastePlan.run(deadline: start + deadline, clock: clock, live: { active }, validate: validate,
+        publish: { check in
+          try check()
+          backup()
+          try check()
           try publish()
           generation = 1
           marker = true
           text = "temporary"
           afterPublish()
-        }, owned: { owned }, send: {
+        }, owned: { owns }, send: {
           sends += 1
           return try send()
         }, read: read, finish: {
-          finishes += 1
           cleanup()
-          if failed { return .failed }
-          guard owned else { return generation == 0 ? .restored : .superseded }
-          text = "old"
-          marker = false
-          return .restored
+          if failed { finishes += 1; return .failed }
+          return finish()
         }, takeover: { stopped = true }, isolate: { isolated = true })
+    }
+  }
+
+  func testWatcherKeepsCleanupExclusiveAcrossRevocationAndDisconnect() throws {
+    enum Exit { case busy, disconnected, revoked, lostLock, userCopy, permissionDuringCheck }
+    for exit in [Exit.busy, .disconnected, .revoked, .lostLock, .userCopy, .permissionDuringCheck] {
+      let board = SimulatedPaste()
+      var exclusive = exit != .busy
+      var permitted = true
+      var replies = [UInt8]()
+      var snapshots = 0
+      var checking = false
+      board.checkingOwnership = {
+        if checking && exit == .permissionDuringCheck { permitted = false }
+      }
+      do {
+        try ClipboardWatch.serve(send: { data in
+          replies.append(contentsOf: data)
+          return true
+        }, read: { timeout, limit in
+          if timeout == 0 { return nil }
+          if limit > 1 { return Data("temporary\0".utf8) }
+          if board.generation == 0 { return Data([2]) }
+          if checking { return Data() }
+          checking = true
+          switch exit {
+          case .busy: XCTFail("Busy watcher reached publication")
+          case .disconnected: return Data()
+          case .revoked: board.active = false
+          case .lostLock: exclusive = false
+          case .userCopy: board.generation += 1; board.text = "new"
+          case .permissionDuringCheck: break
+          }
+          return Data([3])
+        }, pump: {}, current: { board.active }, exclusive: { exclusive }, recheck: { permitted }) {
+          snapshots += 1
+          return board
+        }
+      } catch Refusal.stale where exit == .busy {}
+      if exit == .busy {
+        XCTAssertFalse(replies.contains(1))
+        XCTAssertEqual(snapshots, 0)
+        continue
+      }
+      let expected: Clipboard.Cleanup = exit == .lostLock ? .failed : (exit == .userCopy ? .superseded : .restored)
+      XCTAssertEqual(replies, [1, 2, 3, expected.rawValue], "\(exit)")
+      XCTAssertEqual(board.finishes, exit == .lostLock ? 0 : 1, "\(exit)")
+      XCTAssertEqual(board.text, exit == .lostLock ? "temporary" : (exit == .userCopy ? "new" : "old"), "\(exit)")
     }
   }
 
@@ -394,6 +464,25 @@ final class ClipboardTests: XCTestCase {
       return true
     }).result, .interrupted)
     XCTAssertEqual(late.sends, 1)
+
+    // An ownership acknowledgement can block while the executor is
+    // revoked. Neither a new read nor a successful read receipt may escape.
+    for afterRead in [false, true] {
+      let board = SimulatedPaste()
+      var reads = 0
+      board.checkingOwnership = {
+        if board.sends == 1 && (!afterRead || reads > 0) { board.active = false }
+      }
+      let revoked = board.run(read: { reads += 1; return true })
+      board.checkingOwnership = {}
+      XCTAssertEqual(reads, afterRead ? 1 : 0)
+      XCTAssertEqual(revoked.dispatch, .completed)
+      XCTAssertEqual(revoked.consumption, .interrupted)
+      XCTAssertEqual(revoked.cleanup, .restored)
+      XCTAssertEqual(revoked.result, .interrupted)
+      XCTAssertEqual(board.text, "old")
+      XCTAssertEqual(board.finishes, 1)
+    }
   }
 
   func testPastePreservesExternalEditsAndReportsCleanupSeparately() {
@@ -437,6 +526,35 @@ final class ClipboardTests: XCTestCase {
   }
 
   func testPasteRefusesBeforeDispatchAndAlwaysSettles() {
+    let changed = SimulatedPaste()
+    var sameDocument = true
+    let beforeClear = changed.run(validate: {
+      guard sameDocument else { throw Refusal.stale }
+    }, backup: { sameDocument = false })
+    XCTAssertEqual(beforeClear.publication, .notPublished)
+    XCTAssertEqual(beforeClear.result, .refused)
+    XCTAssertEqual(changed.generation, 0)
+    XCTAssertEqual(changed.sends, 0)
+
+    let slow = SimulatedPaste()
+    let timedOut = slow.run(deadline: .milliseconds(10), backup: { slow.elapsed = .milliseconds(10) })
+    XCTAssertEqual(timedOut.publication, .notPublished)
+    XCTAssertEqual(slow.generation, 0)
+    XCTAssertEqual(slow.sends, 0)
+
+    let copy = SimulatedPaste()
+    let atDispatch = copy.run(validate: {
+      if copy.generation == 1 {
+        copy.generation += 1
+        copy.text = "user copy"
+      }
+    })
+    XCTAssertEqual(atDispatch.publication, .published)
+    XCTAssertEqual(atDispatch.dispatch, .refused)
+    XCTAssertEqual(atDispatch.cleanup, .superseded)
+    XCTAssertEqual(copy.sends, 0)
+    XCTAssertEqual(copy.text, "user copy")
+
     let rejected = SimulatedPaste()
     let prior = rejected.run(publish: { throw Refusal.forbidden })
     XCTAssertEqual(prior.publication, .notPublished)

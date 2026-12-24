@@ -1,5 +1,15 @@
 import AppKit
 
+// A snapshot stays in the watcher. Only the owner can decide whether a
+// publication still matches the original marker, generation and contents.
+protocol ClipboardTransaction: AnyObject {
+  var owns: Bool { get }
+  func publish(_ text: String, valid: () -> Bool, beforeClear: () throws -> Void) throws
+  func finish() -> Clipboard.Cleanup
+}
+
+extension Clipboard: ClipboardTransaction {}
+
 // Only a peer of the same signed executable on an inherited socket can
 // request a transaction. EOF, a broken handshake and expiry all run cleanup.
 // The login lease protects the executor. A separate lock covers orphan cleanup.
@@ -109,7 +119,7 @@ public final class ClipboardWatch {
     let lock = try LoginLock(clipboard: true)
     try withExtendedLifetime(lock) {
       try serve(
-        link, current: { control.current && lock.current },
+        link, current: { control.current }, exclusive: { lock.current },
         recheck: {
           lock.current && desktopAvailable() && Clipboard.permitted && Permissions.probe().ready
         }
@@ -124,16 +134,35 @@ public final class ClipboardWatch {
   }
 
   static func serve(
-    _ link: WatchLink, current: () -> Bool, recheck: () -> Bool = { true },
+    _ link: WatchLink, current: () -> Bool, exclusive: () -> Bool = { true }, recheck: () -> Bool = { true },
     snapshot: () throws -> Clipboard
   ) throws {
-    var transaction: Clipboard?
-    defer { _ = link.send(Data([(transaction?.finish() ?? .restored).rawValue])) }
-    guard link.send(Data([1])) else { return }
+    try serve(send: link.send, read: link.read, pump: {
+      CFRunLoopRunInMode(.defaultMode, 0.005, false)
+    }, current: current, exclusive: exclusive, recheck: recheck, snapshot: snapshot)
+  }
+
+  static func serve(
+    send: (Data) -> Bool, read: (Int32, Int) -> Data?, pump: () -> Void,
+    current: () -> Bool, exclusive: () -> Bool, recheck: () -> Bool,
+    snapshot: () throws -> any ClipboardTransaction
+  ) throws {
+    func active() -> Bool { current() && exclusive() }
+    var transaction: (any ClipboardTransaction)?
+    func settle() -> Clipboard.Cleanup {
+      guard let transaction else { return .restored }
+      // Revocation and EOF must still return an owned clipboard. A replaced
+      // lock path, however, may already have admitted a different watcher.
+      guard exclusive() else { return .failed }
+      let result = transaction.finish()
+      return exclusive() ? result : .failed
+    }
+    guard active(), send(Data([1])) else { return }
+    defer { _ = send(Data([settle().rawValue])) }
     var data = Data()
     let deadline = ContinuousClock.now + .seconds(2)
     repeat {
-      guard .now < deadline, let chunk = link.read(1500, limit: 4097), !chunk.isEmpty else {
+      guard .now < deadline, let chunk = read(1500, 4097), !chunk.isEmpty else {
         return
       }
       data.append(chunk)
@@ -142,28 +171,33 @@ public final class ClipboardWatch {
     guard let text = String(data: data.dropLast(), encoding: .utf8) else { return }
     try TextWrite.validate(text)
     func connected() -> Bool {
-      current() && .now < deadline && link.read(0) == nil
+      active() && .now < deadline && read(0, 1) == nil
     }
     guard connected() else { throw Refusal.stale }
     let backup = try snapshot()
     transaction = backup
     try backup.publish(text, valid: connected) {
       // Revalidate in the executor after materializing even a slow backup.
-      guard .now < deadline, link.send(Data([2])), link.read(1000) == Data([2])
+      guard active(), .now < deadline, send(Data([2])), read(1000, 1) == Data([2])
       else { throw Refusal.stale }
       // The socket reply can arrive before AppKit processes the original
       // owner's in-place edits. Pump the watcher before the final permission
       // and byte checks. This does not establish ownership or authorize a write.
-      CFRunLoopRunInMode(.defaultMode, 0.005, false)
+      pump()
       guard recheck(), .now < deadline else { throw Refusal.stale }
     }
-    guard recheck(), backup.owns, connected(), link.send(Data([3])) else { return }
+    // Reading the marker and payload can block. An earlier permission
+    // sample cannot authorize an acknowledgement after that read.
+    func owns() -> Bool {
+      active() && recheck() && backup.owns && recheck() && active()
+    }
+    guard owns(), connected(), send(Data([3])) else { return }
     let expiry = ContinuousClock.now + .seconds(2)
     var idle = ContinuousClock.now + .milliseconds(1200)
-    while .now < min(expiry, idle), current() {
-      guard let request = link.read(20) else { continue }
-      guard request == Data([3]), recheck(), backup.owns, current(), .now < min(expiry, idle),
-        link.send(Data([3])) else { return }
+    while .now < min(expiry, idle), active() {
+      guard let request = read(20, 1) else { continue }
+      guard request == Data([3]), owns(), .now < min(expiry, idle),
+        send(Data([3])) else { return }
       idle = .now + .milliseconds(1200)
     }
   }
