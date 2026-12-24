@@ -389,6 +389,7 @@ describe('side call tree budget', () => {
       vi.spyOn(t.storage, 'settleOrigin').mockRejectedValue(new Error('budget store unavailable'))
       const result = await t.port.invoke(await t.port.prepare(options()), signal())
       expect(result).toMatchObject({ status: 'ok', text: ANSWER, replayed: false })
+      const { finishReason: _, ...recorded } = result as Extract<typeof result, { status: 'ok' }>
       const rows = await t.rows()
       expect(ofType(rows, 'x/core/seam-failed').map(data)).toEqual([
         { seam: 'tree-budget', op: 'settle', effectId: 'side:call-1' },
@@ -396,7 +397,7 @@ describe('side call tree budget', () => {
       expect(terminals(rows)).toHaveLength(1)
       expect(await t.port.status('call-1')).toMatchObject({
         status: 'finished',
-        result: { ...result, replayed: true },
+        result: { ...recorded, replayed: true },
       })
     })
   })

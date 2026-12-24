@@ -36,7 +36,7 @@ export interface ProfileManagedInit {
    * digest. Release assembly decides this; plugins cannot request it. Added in 5.22. */
   readonly bundledApp?: BundledAppGrant
   /** Only the reviewed desktop companion service receives this profile's private directory.
-   * Check assertCurrent() before new work and release the instance in onShutdown. Added in 5.34. */
+   * Check assertCurrent() before new work and release the instance in onShutdown. Added in 5.35. */
   readonly companion?: {
     readonly stateDirectory: string
     readonly models: CompanionModels

@@ -581,6 +581,12 @@ export function inspectVerifiedTree(
   // Content-bound, never a signature: the shipped copy under its canonical source, or nothing.
   const identity = { id: String(pkg.name), version: String(pkg.version), source: input.source }
   const bundledOrigin = provenBundledOrigin({ ...identity, treeIntegrity, rows: plugins })
+  // A release grants its own rows by name; for any other row a half declaration silently yields no port.
+  if (!bundledOrigin && plugins.some((row) => row.inject?.includes('sideCall') && !row.capabilities?.model))
+    warnings.push({
+      code: 'side-call-undeclared',
+      safeMessage: 'A row injects sideCall without declaring the model capability, so it cannot call models.',
+    })
   const reserved = requiredBundledSource({ ...identity, rows: plugins })
   if (reserved) blockers.push({ code: 'policy', references: ['bundled-origin-required', reserved] })
   const preview = {

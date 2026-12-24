@@ -12,7 +12,8 @@
     "testkit/model-adapter.ts",
     "testkit/model.ts",
     "testkit/plugin.ts",
-    "testkit/registration.ts"
+    "testkit/registration.ts",
+    "testkit/side-call.ts"
   ],
   "exclude": ["dist", "node_modules"],
   "references": [

@@ -61,9 +61,61 @@ export async function stopDaemon(child: ChildProcess, exited: Promise<number | n
 // The plugin runs inside the daemon's session worker, so the test drives its `init.sessions` and
 // `init.models` ports through request and reply files in a directory the plugin names; nothing else
 // reaches it. A request is taken once: a plugin started again never repeats it.
-function pluginSource(exchange: string) {
+function pluginSource(exchange: string, tool: boolean) {
+  // Asks one listed model and answers with what came back, or with how the call was refused. The hook
+  // asks only when the test left a question for it.
+  const askModel = `
+    const ask = async (text, call) => {
+      try {
+        const { route, model } = (await ctx.self.sideModels.list()).find((entry) => entry.default)
+        const prepared = await call.sideCall.prepare({
+          label: 'probe.ask',
+          target: { route, model },
+          deadlineMs: 60_000,
+          messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        })
+        return await call.sideCall.invoke(prepared, call.signal)
+      } catch (error) {
+        return { thrown: error?.code ?? String(error), reason: error?.detail?.reason }
+      }
+    }
+    ctx.hooks.register(
+      'turn_stopping',
+      async (_payload, hook) => {
+        const question = join(exchange, 'hook-question')
+        if (!existsSync(question)) return
+        const text = readFileSync(question, 'utf8')
+        unlinkSync(question)
+        reply('hook', await ask(text, hook))
+      },
+      { timeoutMs: 15_000 },
+    )
+    ctx.tools.register({
+      name: 'ask_model',
+      description: 'Ask the default model one question.',
+      parameters: {
+        [Symbol.for('TypeBox.Kind')]: 'Object',
+        type: 'object',
+        properties: { text: { [Symbol.for('TypeBox.Kind')]: 'String', type: 'string' } },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      meta: {
+        isReadOnly: true,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: false,
+        replay: 'never',
+        costHint: undefined,
+        deferLoading: false,
+        requiresApproval: 'never',
+      },
+      async execute({ text }, call) {
+        return { content: [{ type: 'text', text: 'ASKED ' + JSON.stringify(await ask(text, call)) }] }
+      },
+    })`
   return `
-import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const reply = (id, body) => {
@@ -83,8 +135,9 @@ async function answer(init, id, { op, args }) {
   }
 }
 export const main = {
-  inject: ['profileRuntime'],
+  inject: ${JSON.stringify(rowInject(tool))},
   apply(ctx) {
+    ${tool ? askModel : ''}
     ctx.profileRuntime.register({
       id: ${JSON.stringify(SERVICE)},
       configSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -111,7 +164,16 @@ export const main = {
 `
 }
 
-export function writePlugin(directory: string, exchange: string, options: { model?: boolean } = {}) {
+const rowInject = (tool: boolean) => [
+  'profileRuntime',
+  ...(tool ? ['tools', 'hooks', 'self', 'sideCall'] : []),
+]
+
+export function writePlugin(
+  directory: string,
+  exchange: string,
+  options: { model?: boolean; tool?: boolean } = {},
+) {
   mkdirSync(directory, { recursive: true })
   writeFileSync(
     join(directory, 'package.json'),
@@ -123,13 +185,15 @@ export function writePlugin(directory: string, exchange: string, options: { mode
       exports: './index.mjs',
       agnes: {
         provides: ['bundle'],
+        // A package with a bundle keeps its tools to that bundle unless it shares them.
+        ...(options.tool ? { sharedTools: ['ask_model'] } : {}),
         plugins: [
           {
             id: 'ext:acme/managed-probe/main',
             export: 'main',
             apiRange: '^5.0.0',
             runtime: 'in-process',
-            inject: ['profileRuntime'],
+            inject: rowInject(options.tool === true),
             capabilities: {
               store: true,
               ...(options.model ? { model: true } : {}),
@@ -170,7 +234,7 @@ export function writePlugin(directory: string, exchange: string, options: { mode
       },
     }),
   )
-  writeFileSync(join(directory, 'index.mjs'), pluginSource(exchange))
+  writeFileSync(join(directory, 'index.mjs'), pluginSource(exchange, options.tool === true))
 }
 
 export function writeProfile(root: string, baseUrl: string, options: { vision?: boolean } = {}) {
@@ -217,8 +281,8 @@ export function writeProfile(root: string, baseUrl: string, options: { vision?: 
   )
 }
 
-/** Inspects, installs, trusts and enables the probe plugin from its directory. */
-export async function installProbe(client: ReturnType<typeof createClient>, pluginDirectory: string) {
+/** Runs package operations of the test profile to their end. */
+export function packageOperations(client: ReturnType<typeof createClient>) {
   const operation = async (receipt: PackageOperationReceipt, ms = STEP_MS) => {
     const deadline = Date.now() + ms
     while (Date.now() < deadline) {
@@ -238,6 +302,12 @@ export async function installProbe(client: ReturnType<typeof createClient>, plug
     clientId: await client.clientId(),
     commandId: randomUUID(),
   })
+  return { operation, command }
+}
+
+/** Inspects, installs, trusts and enables the probe plugin from its directory. */
+export async function installProbe(client: ReturnType<typeof createClient>, pluginDirectory: string) {
+  const { operation, command } = packageOperations(client)
   const source = { type: 'file' as const, ref: `file:${pluginDirectory}` }
   const preview = (await operation(await client.packages.inspect({ ...(await command()), source }))).preview
   if (!preview?.capabilityHash) throw new Error('plugin preview has no capability hash')

@@ -20,7 +20,7 @@ For startup diagnosis, the cloud frame writes `AGH_WEB_STARTUP` records to its b
 
 The local workbench document permits owner-info discovery and recovery requests to its exact isolated gateway origin. Management documents retain their separate policy; arbitrary remote origins are not added to the local document's connection allowlist.
 
-This guide applies to Harness deployments that provide **Settings → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here requires at least Harness Extension API `5.23.0` (current Extension API is `5.34.0`).
+This guide applies to Harness deployments that provide **Settings → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here requires at least Harness Extension API `5.23.0` (current Extension API is `5.35.0`).
 
 The local workbench (A) serves the browser UI and manages local credentials. The remote Harness (B) owns cloud sessions, workspaces, models, tools and approvals. Only B needs the cloud plugin. The workbench supports one cloud connection at a time.
 

@@ -306,7 +306,7 @@ async function runCall(input: {
         try {
           json = { json: JSON.parse(seen.text) as JsonValue }
         } catch {
-          return failed('invalid-output', { ...finish, text: seen.text, ...spent })
+          return failed('invalid-output', { ...finish, ...(seen.text ? { text: seen.text } : {}), ...spent })
         }
       const { response } = seen.usage ?? {}
       return Object.freeze({

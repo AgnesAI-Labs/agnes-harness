@@ -23,6 +23,8 @@ export type HostCapabilityGrant = Readonly<{
   sessionWork?: true
   autoTitle?: true
   sideCall?: true
+  /** `sideCall` comes from the owner's trust in the plugin, so every call checks that it still stands. */
+  sideCallByTrust?: true
   hookTimeoutMs?: number
   /** Bundled application runtime: state directory, owner-level local client and channel access. */
   bundledApp?: true

@@ -10,7 +10,12 @@ import { BundledAppChannelHub } from '@agnes/host-extensions/profile/bundled-app
 import { ownedStore } from '@agnes/host-extensions/profile/owned-store'
 import type { modelRuntime } from '@agnes/host-providers/assemble/model-runtime'
 import { RuntimePluginCatalogue } from '@agnes/host-providers/runtime-plugin-catalogue'
-import { parseAgnesPluginEntries, readPluginCapabilities } from '@agnes/package-manager'
+import {
+  type HostCapabilityGrant,
+  parseAgnesPluginEntries,
+  readPluginCapabilities,
+} from '@agnes/package-manager'
+import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createSessionWorkAuthority } from '../sessions/session-work-authority.js'
 import { channelState } from './channel-state.js'
 import { companionModelHost } from './companion-models.js'
@@ -243,15 +248,30 @@ function describePluginRow(
  * Optional host grants for installed rows. The package list this container was built with misses
  * a package that an in-place publication enabled or updated later, so a generation host supplies
  * the verified entry of the generation that selected the row's snapshot, as a fresh container has.
+ *
+ * A release grant names its package. Any other installed row may call the owner's models once it
+ * both injects `sideCall` and declares `model`, which the owner accepted by trusting the package.
+ * Its hooks may then ask for the time a model needs: the default of about a second ends most calls.
  */
 function optionalRowGrants(ctx: AssemblyContext, catalogue: RuntimePluginCatalogue) {
   const { generationPackage } = ctx.deps
-  return pinOptionalBundledRowGrants(
+  const released = pinOptionalBundledRowGrants(
     generationPackage
       ? (origin) => generationPackage(origin.packageId, origin.snapshotId)
       : ctx.profile.packages,
     (packageId, snapshotId) => catalogue.get(packageId, snapshotId),
   )
+  return (origin: Readonly<RowOrigin>): HostCapabilityGrant => {
+    const grant = released(origin)
+    if (grant.sideCall || origin.trustTier !== 'third-party') return grant
+    const { packageId, snapshotId, exportName, rowId } = origin
+    const source = catalogue.get(packageId, snapshotId)
+    if (!source?.trusted || source.enabled === false) return grant
+    const row = describePluginRow(catalogue, packageId, snapshotId, exportName, rowId)
+    return row?.sideCallDeclared && row.declaredCapabilities?.model === true
+      ? Object.freeze({ ...grant, sideCall: true, sideCallByTrust: true, hookTimeoutMs: 15_000 })
+      : grant
+  }
 }
 
 /** Where row backends keep their state; channel rows and the bundled app's grant share it. */
