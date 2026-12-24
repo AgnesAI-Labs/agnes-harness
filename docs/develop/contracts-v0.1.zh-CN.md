@@ -278,7 +278,7 @@ Extension API 5.22.0 还为渠道新增可选的 `Sender.kind`（`user` 或 `bot
 
 Extension API 5.25.0 至 5.32.0 陆续新增：按修订号删除主人记忆主题（5.25.0）；v2 profile 级渠道实例、`provides: ['channel']`、交互式 `startAuth`、按实例隔离的 `checkpoint` / `onStateChange`、`channelConformance`，以及面向声明 `wake: true` 且经账本准入的会话效果服务的 `ServiceContext.wake`（5.26.0）；被动回复渲染 `ChannelAdapter.renderPassiveReply`（5.27.0）；`tool_result` 结构化 `reminder`、`ToolContext.fs.writeVersioned` 的第四个词法路径参数与 `x-agnes-authentication` 注解（5.28.0）；`ExtensionContext.info.stateDir` 与 `SessionRef.principal`（5.29.0）；`agnes.sharedTools`、`NavigationCardPayload`（`BoundWakeInput.navigationCard`、`BoundWakes.supportsNavigationCard`）以及面向已审核追加界面任务交接的 `ServiceContext.handoff`（5.31.0）；只读自定义 Intelligent UI 导航卡及 `BoundWakes.supportsCustomNavigationCard` 与失败关闭的 `UNDECLARED_CUSTOM_COMPONENT` 降级信号（5.32.0）。对应的 daemon RPC 方法包括 `_agnes/v1/workspace.ensure`、`_agnes/v1/additiveUi.*`（`preview`、`confirm`、`approve`、`list`、`revoke`）、`_agnes/v1/clientModules.handoff` 与 `_agnes/v1/session.navigationCards`。
 
-5.35.0 为桌面伴生插件引入宿主审核的发行身份。宿主仅向匹配已审核源码、提交、版本、安装内容和能力的受信启用行授予伴生权限。已有插件无需修改。
+5.35.0 为桌面伴生插件引入宿主审核的发行身份。Skypilot 0.1.0 继续按原提交和完整文件摘要核验。后续版本由 AGH 验证 `dist/companion.sig` 中的发行方 Ed25519 签名，核对插件版本、能力摘要和发行内容。包管理器另行核对含签名在内的完整安装目录。插件须已受信且启用，来源须为指定仓库的固定 Git 提交，接口须兼容且能力范围不变。早期宿主需先升级一次，此后更新符合上述条件的插件无需重新构建 AGH。
 
 只有已审核的 profile 托管服务会收到 `ProfileManagedInit.companion`。其 `stateDirectory` 仅当前系统用户可访问，同一包在同一 profile 中重启时沿用该目录。服务在接受新任务前调用 `init.assertCurrent()` 核验发行身份。处理数据流时用 `init.companion.assertActive()` 检查实例及其激活是否仍然有效，无需重新读取发行包。插件行失去授权后，宿主触发 `init.signal` 并在声明的超时内执行 `onShutdown`。
 

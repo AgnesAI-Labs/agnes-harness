@@ -1,6 +1,12 @@
+import { createPublicKey, verify } from 'node:crypto'
 import { join } from 'node:path'
 import { checkedArchiveClientTree, type VerifiedClientTree } from './client-release.js'
-import { hashDirectory, isVerifiedPackageManifest, withFreshDigests } from './directory-digest.js'
+import {
+  hashDirectory,
+  hashSignedDirectory,
+  isVerifiedPackageManifest,
+  withFreshDigests,
+} from './directory-digest.js'
 import { freezeData, readStaticJson } from './integrity.js'
 import { type InstalledPackage, isRuntimePackageEligible } from './inventory.js'
 import { parseAgnesPluginEntries } from './plugin-manifest.js'
@@ -17,6 +23,7 @@ export type ApprovedCompanionRelease = Readonly<{
   rowId: string
   exportName: string
   companion: 'skypilot'
+  publisherKey?: string
 }>
 
 export const APPROVED_COMPANION_RELEASES: readonly ApprovedCompanionRelease[] = freezeData([
@@ -31,8 +38,34 @@ export const APPROVED_COMPANION_RELEASES: readonly ApprovedCompanionRelease[] = 
     rowId: 'ext:yuzigewmy.skypilot/main',
     exportName: 'main',
     companion: 'skypilot',
+    publisherKey: 'Hs-2rZxYUL4owaUV61Tx8hoqaaWE_Aqrh2zL2VlieUc',
   },
 ])
+
+/** Publisher updates retain the reviewed package, repository, owner and capability contract. */
+function signedUpdate(
+  candidate: VerifiedClientTree,
+  approved: readonly ApprovedCompanionRelease[],
+): ApprovedCompanionRelease | undefined {
+  const { source, packageId, capabilityHash, version, directory, integrity, treeIntegrity } = candidate
+  if (source?.type !== 'git' || integrity !== treeIntegrity) return undefined
+  const commit = source.ref.slice(-40)
+  if (!/^[a-f0-9]{40}$/.test(commit)) return undefined
+  const policy = approved.find(
+    (item) =>
+      item.packageId === packageId &&
+      item.publisherKey &&
+      item.capabilityHash === capabilityHash &&
+      source.ref === `git:https://github.com/${item.repository}.git#${commit}`,
+  )
+  if (!policy?.publisherKey || policy.version === version || policy.commit === commit) return undefined
+  const signed = hashSignedDirectory(directory, 'dist/companion.sig')
+  if (signed.integrity !== treeIntegrity || signed.signature?.length !== 64) return undefined
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: policy.publisherKey } })
+  const message = Buffer.from(`skypilot-agh-plugin-v1:${version}:${capabilityHash}:${signed.payload}`)
+  if (!verify(null, message, key, signed.signature)) return undefined
+  return freezeData({ ...policy, commit, version, integrity, treeIntegrity })
+}
 
 /** Recheck the exact reviewed tree and its in-process owner for each grant or projection. */
 export function approvedCompanionRelease(
@@ -41,7 +74,7 @@ export function approvedCompanionRelease(
 ): ApprovedCompanionRelease | undefined {
   const { source, directory, treeIntegrity } = candidate
   if (source?.type !== 'git') return undefined
-  const release = approved.find(
+  const pinned = approved.find(
     (item) =>
       item.packageId === candidate.packageId &&
       item.version === candidate.version &&
@@ -51,10 +84,13 @@ export function approvedCompanionRelease(
       /^[a-f0-9]{40}$/.test(item.commit) &&
       source.ref === `git:https://github.com/${item.repository}.git#${item.commit}`,
   )
-  if (!release) return undefined
   try {
-    if (withFreshDigests(() => hashDirectory(directory, { exclude: [] })) !== treeIntegrity) return undefined
-    if (!checkedArchiveClientTree(candidate)) return undefined
+    const release = pinned ?? signedUpdate(candidate, approved)
+    if (!release) return undefined
+    if (pinned && withFreshDigests(() => hashDirectory(directory, { exclude: [] })) !== treeIntegrity)
+      return undefined
+    const preview = checkedArchiveClientTree(candidate)
+    if (!preview || preview.blockers.length) return undefined
     const manifest = readStaticJson(join(directory, 'package.json'), (bytes) => {
       if (!isVerifiedPackageManifest(directory, treeIntegrity, bytes)) throw new Error('Manifest changed')
     })

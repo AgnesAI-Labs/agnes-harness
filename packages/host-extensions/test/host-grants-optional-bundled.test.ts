@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
 import {
   chmodSync,
   cpSync,
@@ -557,6 +558,55 @@ it('grants only the explicitly approved market companion and rechecks trust, act
   utimesSync(entry, 1, 1)
   expect(grant(row)).toEqual({})
   expect(installedCompanionRelease(installed, [release])).toBeUndefined()
+})
+
+it('admits signed companion updates under the same publisher and capabilities, including rollback', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const { installed, release, entry } = companionFixture()
+  const root = dirname(entry)
+  const publisherKey = publicKey.export({ format: 'jwk' }).x
+  assert.isDefined(publisherKey)
+  const policy = { ...release, publisherKey }
+  const manifest = join(root, 'package.json')
+  const original = JSON.parse(readFileSync(manifest, 'utf8'))
+  const signature = join(root, 'dist/companion.sig')
+  mkdirSync(dirname(signature))
+  for (const version of ['0.1.1', '2.0.0', '0.1.1']) {
+    const commit = (version === '0.1.1' ? 'b' : 'c').repeat(40)
+    const source = { type: 'git' as const, ref: `git:https://github.com/${release.repository}.git#${commit}` }
+    writeFileSync(manifest, JSON.stringify({ ...original, version }))
+    writeFileSync(entry, `export const main = '${version}'`)
+    const payload = hashDirectory(root, { exclude: ['dist/companion.sig'] })
+    const message = Buffer.from(`skypilot-agh-plugin-v1:${version}:${release.capabilityHash}:${payload}`)
+    function candidate() {
+      const integrity = hashDirectory(root, { exclude: [] })
+      return {
+        ...installed,
+        entry: { ...installed.entry, version, source, integrity, treeIntegrity: integrity },
+      }
+    }
+    writeFileSync(signature, sign(null, message, privateKey))
+    const updated = candidate()
+    expect(installedCompanionRelease(updated, [policy])).toMatchObject({
+      version,
+      commit,
+      integrity: updated.entry.integrity,
+    })
+    expect(installedCompanionRelease(updated, [release])).toBeUndefined()
+    expect(
+      installedCompanionRelease(updated, [{ ...policy, capabilityHash: '0'.repeat(64) }]),
+    ).toBeUndefined()
+    expect(installedCompanionRelease(updated, [{ ...policy, repository: 'other/fork' }])).toBeUndefined()
+    expect(installedCompanionRelease({ ...updated, trusted: false }, [policy])).toBeUndefined()
+    expect(installedCompanionRelease({ ...updated, enabled: false }, [policy])).toBeUndefined()
+    writeFileSync(signature, sign(null, message, generateKeyPairSync('ed25519').privateKey))
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+    writeFileSync(signature, sign(null, message, privateKey))
+    writeFileSync(entry, 'export const main = 0')
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+    rmSync(signature)
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+  }
 })
 
 it('denies a same-name fork, unreviewed commit, short pin or mismatched release evidence', () => {

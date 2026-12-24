@@ -143,6 +143,25 @@ function rememberDigest(
 }
 
 export function hashDirectory(dir: string, opts: { exclude?: string[]; signal?: AbortSignal } = {}): string {
+  return digestDirectory(dir, opts)
+}
+
+/** Capture the detached signature and the digest it covers from the same reads as the installed digest. */
+export function hashSignedDirectory(dir: string, signaturePath: string) {
+  const payload = createHash('sha256')
+  let signature: Buffer | undefined
+  const integrity = digestDirectory(dir, { exclude: [] }, (path, bytes, leaf) => {
+    if (path === signaturePath) signature = bytes
+    else payload.update(leaf)
+  })
+  return { integrity, signature, payload: `sha256-${payload.digest('hex')}` }
+}
+
+function digestDirectory(
+  dir: string,
+  opts: { exclude?: string[]; signal?: AbortSignal },
+  observe?: (path: string, bytes: Buffer, leaf: Buffer) => void,
+): string {
   const started = Date.now()
   checkCancelled(opts.signal)
   let root: string
@@ -183,7 +202,7 @@ export function hashDirectory(dir: string, opts: { exclude?: string[]; signal?: 
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
   const key = treeKey(root, rules),
     signature = treeSignature(files)
-  const known = knownDigest(key, rootStat, signature)
+  const known = observe ? undefined : knownDigest(key, rootStat, signature)
   if (known !== undefined) return known
   const outer = createHash('sha256')
   // Unlike the async walk this read does not refuse a file that changes under it; it only declines
@@ -199,7 +218,9 @@ export function hashDirectory(dir: string, opts: { exclude?: string[]; signal?: 
       throw sourceError('package file changed while hashing', 'tree-changed')
     }
     if (!contained(root, actual)) throw sourceError('package file escapes its source tree', 'path-escape')
-    const inner = leafHash(rel).update(readFileSync(file)).digest()
+    const bytes = readFileSync(file)
+    const inner = leafHash(rel).update(bytes).digest()
+    observe?.(rel, bytes, inner)
     if (rel === 'package.json') manifest = inner
     outer.update(inner)
     const after = lstatSync(file)
