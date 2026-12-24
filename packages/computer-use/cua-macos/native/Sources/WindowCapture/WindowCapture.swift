@@ -9,6 +9,9 @@ struct Frame {
   let width, height: Int
   let regions: [CGRect]
   let thumbnail: ObservationThumbnail?
+  // Only the transient frame retains the independent AX proof and call deadline.
+  // Neither the serialized result nor a wait digest can carry this closure.
+  var verifyPrivacy: (() throws -> Void)? = nil
 
   static func fresh(_ start: ContinuousClock.Instant, now: ContinuousClock.Instant = .now) -> Bool {
     start <= now && start > now - .seconds(3)
@@ -21,6 +24,8 @@ struct Frame {
   {
     guard window != kCGNullWindowID, window == id, self.bounds == bounds, current,
       Self.fresh(captured, now: now) else { throw Refusal.stale }
+    try verifyPrivacy?()
+    try Task.checkCancellation()
   }
 }
 
@@ -147,24 +152,30 @@ extension WindowRef {
 extension Frame {
   static func encode(
     _ image: CGImage, window: CGWindowID, bounds: CGRect, captured start: ContinuousClock.Instant,
-    reveals: [CGRect], numbered: Bool, thumbnail: Bool, maxBytes: Int = 4 * 1024 * 1024,
+    reveals: [CGRect], numbered: Bool, thumbnail: Bool, maxBytes: Int = FrameStorage.maxPNGBytes,
     check: () throws -> Void
   ) throws -> Frame {
     let originalEdge = max(image.width, image.height)
-    guard originalEdge <= 1456, (1...(4 * 1024 * 1024)).contains(maxBytes) else {
+    guard originalEdge <= 1456, (1...FrameStorage.maxPNGBytes).contains(maxBytes) else {
       throw Refusal.forbidden
     }
-    guard window != kCGNullWindowID, FrameStorage.fits(image),
-      FrameGeometry(bounds: bounds, width: image.width, height: image.height).validSource
+    let source = FrameGeometry(bounds: bounds, width: image.width, height: image.height)
+    guard window != kCGNullWindowID, FrameStorage.fits(image), source.validSource,
+      reveals.count <= PixelControl.nodeLimit
     else { throw Refusal.unavailable }
     func validate() throws {
       try Task.checkCancellation()
       try check()
+      try Task.checkCancellation()
       guard fresh(start) else { throw Refusal.stale }
     }
 
-    // Retry only a byte overflow. Keep the same capture, deadline and AX rectangles.
-    // Round both axes from the original, never from a previous mask or numbered copy.
+    // Only the first draw may touch raw pixels. Resampling must never blend
+    // hidden neighbors into a visible region. Recompute each output clip from AX.
+    try validate()
+    let sourceRegions = try reveals.map { try source.pixels($0, inset: 2) }
+    try source.validateRegions(sourceRegions)
+    let protected = try maskedWindow(image, geometry: source, regions: sourceRegions)
     var edge = originalEdge
     while edge >= 8 {
       try validate()
@@ -172,18 +183,14 @@ extension Frame {
       let height = image.height * edge / originalEdge
       guard min(width, height) >= 8 else { throw Refusal.unavailable }
       let geometry = FrameGeometry(bounds: bounds, width: width, height: height)
-      let regions = try reveals.map { try geometry.pixels($0, inset: 2) }
-      try geometry.validateRegions(regions)
+      let regions = try edge == originalEdge ? sourceRegions : reveals.map { try geometry.pixels($0, inset: 2) }
+      if edge != originalEdge { try geometry.validateRegions(regions) }
       let frame: Frame? = try autoreleasepool {
-        let masked = try maskedWindow(image, geometry: geometry, regions: regions)
+        let masked = try edge == originalEdge ? protected :
+          maskedWindow(protected, geometry: geometry, regions: regions)
         let safe = numbered ? try numberedWindow(masked, geometry: geometry, boxes: regions) : masked
-        guard var png = NSBitmapImageRep(cgImage: safe).representation(using: .png, properties: [:]),
-          !png.isEmpty
-        else { throw Refusal.unavailable }
-        guard png.count <= maxBytes else {
-          png.resetBytes(in: 0..<png.count)
-          return nil
-        }
+        try validate()
+        guard let png = try FrameStorage.png(safe, maxBytes: maxBytes) else { return nil }
         return Frame(
           window: window, bounds: bounds, captured: start, png: png, width: width, height: height,
           regions: regions, thumbnail: thumbnail ? ObservationThumbnail(masked) : nil)
@@ -230,22 +237,28 @@ final class CaptureGate {
     func validate() throws {
       try Task.checkCancellation()
       try check()
+      try Task.checkCancellation()
       guard DispatchTime.now() < end else { throw Refusal.unavailable }
     }
     try validate()
     guard slot.wait(timeout: .now()) == .success else { throw Refusal.unavailable }
     let box = ResultBox()
-    let task = Task.detached { [slot] in
+    let task = Task.detached { [slot, weak box] in
       defer {
         slot.signal()
-        box.done.signal()
+        box?.done.signal()
       }
       do {
         try Task.checkCancellation()
         guard DispatchTime.now() < end else { throw Refusal.unavailable }
-        box.result = .success(try await work())
+        let frame = try await work()
+        // An SDK callback can succeed after its caller stopped waiting. Never
+        // keep that frame in the mailbox or release the slot before it returns.
+        try Task.checkCancellation()
+        guard DispatchTime.now() < end else { throw Refusal.unavailable }
+        box?.result = .success(frame)
       } catch {
-        box.result = .failure(error)
+        box?.result = .failure(error)
       }
     }
     defer { task.cancel() }
@@ -261,7 +274,7 @@ final class CaptureGate {
 extension WindowRef {
   func captureBlocking(
     maxEdge: Int, policy: CaptureSource, numbered: Bool, thumbnail: Bool,
-    maxBytes: Int = 4 * 1024 * 1024, deadline: DispatchTime, check: @escaping () throws -> Void
+    maxBytes: Int = FrameStorage.maxPNGBytes, deadline: DispatchTime, check: @escaping () throws -> Void
   ) throws -> Frame {
     // The worker must observe the same cutoff even if the caller is still
     // inside a permission check and has not yet cancelled the detached task.
@@ -272,6 +285,7 @@ extension WindowRef {
       ) {
         try Task.checkCancellation()
         try check()
+        try Task.checkCancellation()
         guard DispatchTime.now() < end else { throw Refusal.unavailable }
       }
     }

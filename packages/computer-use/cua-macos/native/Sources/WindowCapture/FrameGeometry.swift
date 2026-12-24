@@ -1,9 +1,13 @@
 import AppKit
 import CoreText
+import ImageIO
+import UniformTypeIdentifiers
 
 // Bound the raster working set before requesting an image, then check the
 // actual backing stride before even drawing the content probe.
 enum FrameStorage {
+  static let maxPNGBytes = 4 * 1024 * 1024
+
   static func rgbaStride(_ width: Int) -> Int? {
     guard (1...1456).contains(width) else { return nil }
     return (width * 4 + 63) & ~63
@@ -14,16 +18,61 @@ enum FrameStorage {
       bitsPerPixel > 0, let stride = rgbaStride(width) else { return false }
     let (bits, overflow) = width.multipliedReportingOverflow(by: bitsPerPixel)
     guard !overflow, bytesPerRow > (bits - 1) / 8 else { return false }
-    // Reserve both canvases and snapshots (mask and numbers), the bitmap
-    // representation and a PNG buffer, plus thumbnail copies and the probe.
+    // Reserve the masked source, two canvases and snapshots (resize and
+    // numbers), a PNG buffer, thumbnail copies and the content probe.
     // Only the source stride is unbounded. Divide before multiplying it.
-    let copies = 6 * stride * height + 4 * 320 * 320 * 4 + 32 * 32 * 4
+    let raster = stride * height
+    let copies = 5 * raster + max(raster, maxPNGBytes) + 4 * 320 * 320 * 4 + 32 * 32 * 4
     return bytesPerRow <= (64 * 1024 * 1024 - copies) / height
   }
 
   static func fits(_ image: CGImage) -> Bool {
     fits(width: image.width, height: image.height,
       bitsPerPixel: image.bitsPerPixel, bytesPerRow: image.bytesPerRow)
+  }
+}
+
+// ImageIO can produce a PNG larger than the raster. Stop accumulating bytes
+// as soon as the encoded limit is crossed, without allocating a second copy
+// to clear an oversized result. Only a size overflow permits a smaller retry.
+private final class PNGBuffer {
+  let limit: Int
+  var data = Data()
+  var overflow = false
+
+  init(_ limit: Int) {
+    self.limit = limit
+    data.reserveCapacity(limit)
+  }
+
+  func append(_ bytes: UnsafeRawBufferPointer) {
+    guard !overflow, bytes.count <= limit - data.count else {
+      overflow = true
+      return
+    }
+    data.append(contentsOf: bytes)
+  }
+}
+
+extension FrameStorage {
+  static func png(_ image: CGImage, maxBytes: Int) throws -> Data? {
+    guard (1...maxPNGBytes).contains(maxBytes), fits(image) else { throw Refusal.unavailable }
+    let output = PNGBuffer(maxBytes)
+    var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, size in
+      guard let info else { return 0 }
+      let buffer = Unmanaged<PNGBuffer>.fromOpaque(info).takeUnretainedValue()
+      buffer.append(UnsafeRawBufferPointer(start: bytes, count: size))
+      return size
+    }, releaseConsumer: nil)
+    guard let consumer = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
+      let destination = CGImageDestinationCreateWithDataConsumer(
+        consumer, UTType.png.identifier as CFString, 1, nil)
+    else { throw Refusal.unavailable }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { throw Refusal.unavailable }
+    if output.overflow { return nil }
+    guard !output.data.isEmpty else { throw Refusal.unavailable }
+    return output.data
   }
 }
 
@@ -213,7 +262,8 @@ final class ObservationThumbnail {
     else { return nil }
     canvas.draw(masked, in: CGRect(x: 0, y: 0, width: width, height: height))
     guard let image = canvas.makeImage() else { return nil }
-    bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    guard let png = try? FrameStorage.png(image, maxBytes: 320 * 320 * 4) else { return nil }
+    bytes = png
     DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
       self?.lock.withLock { self?.bytes = nil }
     }

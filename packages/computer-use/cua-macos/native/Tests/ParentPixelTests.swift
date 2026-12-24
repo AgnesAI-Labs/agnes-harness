@@ -26,7 +26,7 @@ extension ParentPixelTests {
     func children(_ status: AXError, _ values: [Int]?, role: String = "AXButton",
       count: (AXError, Int) = (.success, 0)) throws -> [Int]
     {
-      try PixelScan<Int>.children(status, values, role: role) { count }
+      try PixelScan<Int>.children(role: role, remaining: 499, count: { count }) { _ in (status, values) }
     }
     XCTAssertEqual(try children(.attributeUnsupported, nil, count: (.attributeUnsupported, 0)), [])
     XCTAssertEqual(try children(.noValue, nil), [])
@@ -38,6 +38,20 @@ extension ParentPixelTests {
     XCTAssertThrowsError(try children(.attributeUnsupported, nil, count: (.success, 1)))
     XCTAssertThrowsError(try children(.success, [1], count: (.success, 2)))
     XCTAssertThrowsError(try children(.success, [], count: (.cannotComplete, 0)))
+    for size in [-1, 2, Int.max] {
+      XCTAssertThrowsError(try PixelScan<Int>.children(role: "AXWindow", remaining: 1,
+        count: { (.success, size) }) { _ in
+          XCTFail("requested children outside the privacy budget")
+          return (.success, [])
+        })
+    }
+    var size = 1
+    XCTAssertThrowsError(try PixelScan<Int>.children(role: "AXGroup", remaining: 1,
+      count: { (.success, size) }) { limit in
+        XCTAssertEqual(limit, 1)
+        size = 2
+        return (.success, [1])
+      }) { XCTAssertEqual($0 as? Refusal, .stale) }
   }
 
   func testIndependentScanRequiresCompleteStableEvidenceWithinItsOwnBudget() throws {
@@ -51,7 +65,8 @@ extension ParentPixelTests {
       late: Bool = false, check: () throws -> Void = {}) throws -> PixelScan<Int>
     {
       var time = ContinuousClock.now
-      return try PixelScan(root: 0, bounds: bounds, now: { time }, check: check) { node, _, _ in
+      return try PixelScan(root: 0, bounds: bounds, now: { time }, check: check) { node, _, level, remaining in
+        if level == 12 { XCTAssertEqual(remaining, 0) }
         if node == leaf {
           if late { time += .seconds(2) }
           var item = button
@@ -73,11 +88,11 @@ extension ParentPixelTests {
       XCTAssertEqual($0 as? Refusal, .stale)
     }
     for children in [[1, 1], [0], Array(1...500)] {
-      XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _ in
+      XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _, _ in
         node == 0 ? (root, children) : (button, [])
       })
     }
-    XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _ in
+    XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _, _ in
       if node == 2 { throw Refusal.unavailable }
       return node == 0 ? (root, [1, 2]) : (button, [])
     })

@@ -5,7 +5,7 @@ import XCTest
 
 // Synthetic RGB noise exercises actual PNG compression without a screen or an AX session.
 final class FrameEncodingTests: XCTestCase {
-  private func image(_ width: Int, _ height: Int) throws -> CGImage {
+  private func image(_ width: Int, _ height: Int, hidden: UInt32? = nil) throws -> CGImage {
     let canvas = try XCTUnwrap(
       CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 4 * width,
@@ -18,6 +18,7 @@ final class FrameEncodingTests: XCTestCase {
       seed ^= seed >> 17
       seed ^= seed << 5
       pixels[i] = seed | 0xff00_0000
+      if let hidden, i % width < 40 { pixels[i] = hidden }
     }
     return try XCTUnwrap(canvas.makeImage())
   }
@@ -37,6 +38,12 @@ final class FrameEncodingTests: XCTestCase {
       XCTAssertEqual(frame.window, 71)
       XCTAssertEqual(frame.captured, started)
       XCTAssertNil(frame.thumbnail)
+      let small = try Frame.encode(
+        original, window: 71, bounds: bounds, captured: .now, reveals: [bounds],
+        numbered: false, thumbnail: false, maxBytes: 128 * 1024, check: {})
+      XCTAssertLessThanOrEqual(small.png.count, 128 * 1024)
+      let reduced = try XCTUnwrap(NSBitmapImageRep(data: small.png))
+      XCTAssertEqual([reduced.pixelsWide, reduced.pixelsHigh], [small.width, small.height])
       let geometry = FrameGeometry(bounds: bounds, width: frame.width, height: frame.height)
       XCTAssertEqual(frame.regions, [CGRect(x: 2, y: 2, width: 1088, height: 1088)])
       func point(_ x: Int, _ y: Int) throws -> CGPoint {
@@ -57,6 +64,25 @@ final class FrameEncodingTests: XCTestCase {
     }
   }
 
+  func testReducedFrameAndThumbnailIgnoreChangesOutsideTheReveal() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 240)
+    let reveal = CGRect(x: 40, y: 0, width: 360, height: 240)
+    func encode(_ hidden: UInt32) throws -> Frame {
+      try Frame.encode(image(400, 240, hidden: hidden), window: 74, bounds: bounds,
+        captured: .now, reveals: [reveal], numbered: false, thumbnail: true,
+        maxBytes: 32 * 1024, check: {})
+    }
+    let a = try encode(0xff00_00ff)
+    let b = try encode(0xffff_0000)
+    XCTAssertLessThan(a.width, 400)
+    XCTAssertEqual(a.regions, b.regions)
+    XCTAssertEqual(a.png, b.png)
+    let first = try XCTUnwrap(a.thumbnail)
+    let second = try XCTUnwrap(b.thumbnail)
+    XCTAssertEqual(try first.take(), try second.take())
+    XCTAssertThrowsError(try first.take())
+  }
+
   func testRepeatedReductionRebuildsNumberedRegionsFromOriginal() throws {
     for (w, h) in [(201, 151), (151, 201)] {
       let original = try image(w, h)
@@ -73,6 +99,9 @@ final class FrameEncodingTests: XCTestCase {
       let first = try encode(4 * 1024 * 1024)
       XCTAssertEqual([first.width, first.height], [w, h])
       XCTAssertEqual(try encode(first.png.count).width, w)
+      let oneOver = try encode(first.png.count - 1)
+      XCTAssertLessThan(oneOver.width, w)
+      XCTAssertLessThan(oneOver.png.count, first.png.count)
       let limit = first.png.count * 2 / 5
       let reduced = try encode(limit)
       XCTAssertLessThanOrEqual(reduced.png.count, limit)

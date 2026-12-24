@@ -58,6 +58,7 @@ final class PixelBudget: Sendable {
     let result = try read()
     try Task.checkCancellation()
     try check()
+    try Task.checkCancellation()
     return result
   }
 }
@@ -110,7 +111,7 @@ extension Desktop {
     }
     try check()
     // Both the PNG and the authenticated envelope use Base64 in a 256 KiB frame.
-    let frame = try identity.window.captureBlocking(
+    var frame = try identity.window.captureBlocking(
       maxEdge: maxEdge, policy: source, numbered: false, thumbnail: false,
       maxBytes: 128 * 1024, deadline: deadline, check: check)
     try identity.check()
@@ -121,6 +122,19 @@ extension Desktop {
     try check()
     guard Frame.fresh(frame.captured), frame.bounds == identity.rect,
       CGPreflightScreenCaptureAccess() else { throw Refusal.stale }
+    if case .authorized = source {
+      // Observation assembly and focus checks may run after the last encoder
+      // check. Reinspect immediately before publishing screenshots or history.
+      let captured = frame.captured
+      frame.verifyPrivacy = {
+        try source.verify {
+          try check()
+          guard Frame.fresh(captured) else { throw Refusal.stale }
+        }
+        try check()
+        guard Frame.fresh(captured) else { throw Refusal.stale }
+      }
+    }
     return (frame, inspection)
   }
 }
@@ -260,7 +274,7 @@ struct PixelScan<Node: Hashable> {
   let regions: [PixelControl.Region]
 
   init(root: Node, bounds: CGRect, now: () -> ContinuousClock.Instant = { .now },
-    check: () throws -> Void, read: (Node, Node?, Int) throws -> (PixelControl, [Node])) throws
+    check: () throws -> Void, read: (Node, Node?, Int, Int) throws -> (PixelControl, [Node])) throws
   {
     let deadline = now() + .seconds(2)
     func validate() throws {
@@ -276,8 +290,9 @@ struct PixelScan<Node: Hashable> {
       let index = facts.count
       let (node, depth, parent) = queue[index]
       guard depth <= 12, seen.insert(node).inserted else { throw Refusal.unavailable }
-      var (fact, children) = try read(node, parent.map { queue[$0].node }, depth)
-      guard children.count <= PixelControl.nodeLimit - queue.count else { throw Refusal.unavailable }
+      let remaining = depth == 12 ? 0 : PixelControl.nodeLimit - queue.count
+      var (fact, children) = try read(node, parent.map { queue[$0].node }, depth, remaining)
+      guard children.count <= remaining else { throw Refusal.unavailable }
       fact.parent = parent
       try demand(!fact.containsSensitiveContent)
       facts.append(fact)
@@ -297,38 +312,58 @@ struct PixelScan<Node: Hashable> {
 
   // Only a known leaf may omit AXChildren. A contradictory count or a
   // failed read could hide a secure field, even below a standard button.
-  static func children(_ status: AXError, _ values: [Node]?, role: String,
-    count: () -> (AXError, Int)) throws -> [Node]
+  static func children(role: String, remaining: Int, count: () throws -> (AXError, Int),
+    read: (Int) throws -> (AXError, [Node]?)) throws -> [Node]
   {
+    let (result, size) = try count()
+    if result != .attributeUnsupported { try requireAXSuccess(result) }
+    guard size >= 0, size <= remaining, result == .success || size == 0
+    else { throw Refusal.unavailable }
+    // A full AXChildren copy can allocate an arbitrary tree before we reject it.
+    // Bound the slice even when probing an empty or unsupported leaf.
+    let (status, values) = try read(max(1, size))
     let children = try axValue((status, values))
-    let (result, size) = count()
     if let children {
       try requireAXSuccess(result)
       guard children.count == size else { throw Refusal.unavailable }
-      return children
+    } else {
+      guard values == nil, size == 0,
+        ![kAXWindowRole, kAXGroupRole, kAXScrollAreaRole].contains(role),
+        result == .success || status == .attributeUnsupported
+      else { throw Refusal.unavailable }
     }
-    guard values == nil, ![kAXWindowRole, kAXGroupRole, kAXScrollAreaRole].contains(role),
-      (result == .success && size == 0)
-        || (status == .attributeUnsupported && result == .attributeUnsupported)
-    else { throw Refusal.unavailable }
-    return []
+    let (after, current) = try count()
+    if after != .attributeUnsupported { try requireAXSuccess(after) }
+    guard after == result, current == size else { throw Refusal.stale }
+    return children ?? []
   }
 }
 
 extension AXUIElement {
-  fileprivate func pixelChildren(_ role: String) throws -> [AXUIElement] {
+  fileprivate func pixelChildren(_ role: String, remaining: Int, budget: AXReadBudget) throws -> [AXUIElement] {
     let name = kAXChildrenAttribute as CFString
-    var raw: CFTypeRef?
-    let status = AXUIElementCopyAttributeValue(self, name, &raw)
-    return try PixelScan<AXUIElement>.children(status, raw as? [AXUIElement], role: role) {
+    func prepare() throws {
+      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, budget.timeout()))
+      try budget.checkDeadline()
+    }
+    return try PixelScan<AXUIElement>.children(role: role, remaining: remaining, count: {
+      try prepare()
       var count = 0
       let result = AXUIElementGetAttributeValueCount(self, name, &count)
       return (result, count)
+    }) { limit in
+      try prepare()
+      var raw: CFArray?
+      let status = AXUIElementCopyAttributeValues(self, name, 0, limit, &raw)
+      if let raw {
+        guard status == .success, CFArrayGetCount(raw) <= limit else { throw Refusal.unavailable }
+      }
+      return (status, raw as? [AXUIElement])
     }
   }
 
-  fileprivate func pixelString(_ name: String) throws -> String? {
-    guard let raw = try checkedRead(name) else { return nil }
+  fileprivate func pixelString(_ name: String, budget: AXReadBudget) throws -> String? {
+    guard let raw = try checkedRead(name, budget: budget) else { return nil }
     if let number = raw as? NSNumber, name == kAXValueAttribute { return number.stringValue }
     guard let text = raw as? String, text.utf8.count <= 512 else { throw Refusal.forbidden }
     return text
@@ -354,14 +389,18 @@ struct PixelInspection {
     }
     try check()
     try identity.check()
+    let budget = AXReadBudget(deadline: deadline)
     var controls = [Control]()
-    scan = try PixelScan(root: window.ax, bounds: identity.rect, check: validate) { node, parent, depth in
+    scan = try PixelScan(root: window.ax, bounds: identity.rect, check: validate) { node, parent, depth, remaining in
+      func string(_ name: String) throws -> String? {
+        try node.pixelString(name, budget: budget)
+      }
       guard node.belongs(to: window.owner.pid),
-        let role = node.read(kAXRoleAttribute) as? String,
-        depth == 0 || node.same(kAXWindowAttribute, window.ax),
+        let role = try string(kAXRoleAttribute),
+        try depth == 0 || node.checkedElement(kAXWindowAttribute, budget: budget) == window.ax,
         let frame = node.bounds
       else { throw Refusal.unavailable }
-      let subrole = try node.pixelString(kAXSubroleAttribute)
+      let subrole = try string(kAXSubroleAttribute)
       guard subrole != kAXSecureTextFieldSubrole,
         [
           kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXCheckBoxRole, kAXButtonRole,
@@ -369,23 +408,25 @@ struct PixelInspection {
           kAXRadioButtonRole, kAXSliderRole, kAXValueIndicatorRole,
         ].contains(role)
       else { throw Refusal.forbidden }
-      if let parent { try demand(node.same(kAXParentAttribute, parent)) }
+      if let parent, try node.checkedElement(kAXParentAttribute, budget: budget) != parent {
+        throw Refusal.forbidden
+      }
       try validate()
-      let title = try node.pixelString(kAXTitleAttribute)
-      let description = try node.pixelString(kAXDescriptionAttribute)
+      let title = try string(kAXTitleAttribute)
+      let description = try string(kAXDescriptionAttribute)
       let metadata = try [
-        description, node.pixelString(kAXHelpAttribute), node.pixelString(kAXIdentifierAttribute),
-        node.pixelString(kAXPlaceholderValueAttribute),
+        description, string(kAXHelpAttribute), string(kAXIdentifierAttribute),
+        string(kAXPlaceholderValueAttribute),
       ]
       let control = Control(window: window, node: node, role: role, depth: depth)
-      var value = try node.pixelString(kAXValueAttribute)
+      var value = try string(kAXValueAttribute)
       if role == kAXTextAreaRole && value == nil && control.textAreaValue == "" { value = "" }
       let fact = PixelControl(
         role: role, subrole: subrole, frame: frame,
         label: title ?? description ?? "", value: value, metadata: metadata)
       try validate()
       controls.append(control)
-      return (fact, try node.pixelChildren(role))
+      return (fact, try node.pixelChildren(role, remaining: remaining, budget: budget))
     }
     try identity.check()
     try validate()

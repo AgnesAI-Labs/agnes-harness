@@ -221,6 +221,11 @@ extension FrameTests {
     let frame = Frame(window: 6, bounds: bounds, captured: .now, png: Data(),
       width: 400, height: 300, regions: [bounds], thumbnail: nil)
     XCTAssertNoThrow(try frame.checkDelivery(id: 6, bounds: bounds, current: capture([covered, target])))
+    var changed = frame
+    changed.verifyPrivacy = { throw Refusal.stale }
+    XCTAssertThrowsError(try changed.checkDelivery(id: 6, bounds: bounds, current: true)) {
+      XCTAssertEqual($0 as? Refusal, .stale)
+    }
     XCTAssertThrowsError(try frame.checkDelivery(id: 7, bounds: bounds, current: true))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: other.bounds, current: true))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: capture([conflict, target])))
@@ -421,6 +426,21 @@ extension FrameTests {
     // The capture itself can finish on time while the final permission check runs late.
     let ready = Frame(window: 7, bounds: CGRect(x: 0, y: 0, width: 40, height: 40),
       captured: .now, png: Data([1]), width: 40, height: 40, regions: [], thumbnail: nil)
+    let interrupted = expectation(description: "caller cancelled during validation")
+    Task.detached {
+      defer { interrupted.fulfill() }
+      let completed = OSAllocatedUnfairLock(initialState: false)
+      do {
+        _ = try CaptureGate().run(check: {
+          if completed.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+        }) {
+          completed.withLock { $0 = true }
+          return ready
+        }
+        XCTFail("returned pixels after cancellation during validation")
+      } catch { XCTAssertTrue(error is CancellationError) }
+    }
+    wait(for: [interrupted], timeout: 2)
     let cancelled = expectation(description: "cancelled admission checked")
     Task.detached {
       defer { cancelled.fulfill() }
@@ -464,7 +484,7 @@ extension FrameTests {
           }
         }
         finished.fulfill()
-        throw Refusal.stale
+        return ready
       })
     XCTAssertThrowsError(
       try gate.run(check: {}) {
@@ -476,6 +496,15 @@ extension FrameTests {
     try fence.check("next", 2)
     release.finish()
     wait(for: [finished], timeout: 2)
+    let retryEnd = ContinuousClock.now + .seconds(2)
+    var next: Frame?
+    repeat {
+      next = try? gate.run(check: {}) {
+        Frame(window: 8, bounds: ready.bounds, captured: .now, png: Data([2]),
+          width: 40, height: 40, regions: [], thumbnail: nil)
+      }
+    } while next == nil && ContinuousClock.now < retryEnd
+    XCTAssertEqual(next?.png, Data([2]))
     var polled = false
     XCTAssertThrowsError(
       try CaptureGate().run(check: {
