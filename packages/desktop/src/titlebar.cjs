@@ -157,50 +157,28 @@ function installMhsReveal() {
   }
 
   window.addEventListener('message', (event) => {
-    if (event.origin !== origin || event.data !== 'agh:mhs-presentation-ready') return
+    if (event.origin !== origin) return
     const frame = document.querySelector(selector)
     if (!frame || event.source !== frame.contentWindow) return
-    sendColors(frame)
-    reveal(frame)
-  })
-
-  function sendColors(frame) {
-    // Custom properties do not cross the iframe boundary. Share only presentation colors.
-    const style = window.getComputedStyle(document.documentElement)
-    const colors = {}
-    for (const role of [
-      'mhs-navigation',
-      'mhs-outline',
-      'mhs-control-icon',
-      'mhs-indicator',
-      'bg-subtle',
-      'bg-page',
-      'bg-surface',
-      'icon-secondary',
-      'line-primary',
-      'text-primary',
-      'text-secondary',
-      'text-inverse',
-    ]) {
-      const name = `--agnes-${role}`
-      colors[name] = style.getPropertyValue(name).trim()
+    if (event.data === 'agh:mhs-colors-applied') reveal(frame)
+    if (event.data !== 'agh:mhs-presentation-ready') return
+    // Astro uses a fixed light canvas even when the workbench is dark.
+    const colors = {
+      '--agnes-mhs-navigation': '#424656',
+      '--agnes-mhs-outline': '#e2e4ed',
+      '--agnes-mhs-control-icon': '#686f84',
+      '--agnes-mhs-indicator': '#000',
+      '--agnes-bg-subtle': '#f3f3f1',
+      '--agnes-bg-page': '#fff',
+      '--agnes-bg-surface': '#fff',
+      '--agnes-icon-secondary': '#4b4f58',
+      '--agnes-line-primary': '#e4e4e0',
+      '--agnes-text-primary': '#1b1d22',
+      '--agnes-text-secondary': '#4b4f58',
+      '--agnes-text-inverse': '#fff',
     }
     frame.contentWindow.postMessage({ type: 'agh:mhs-colors', colors }, origin)
-  }
-
-  // Electron preload can run before the HTML parser creates the root element.
-  function observeTheme() {
-    new MutationObserver(() => {
-      const frame = document.querySelector(selector)
-      if (frame?.hasAttribute(readyAttribute)) sendColors(frame)
-    }).observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class', 'data-theme', 'data-agnes-palette'],
-    })
-  }
-  if (document.readyState === 'loading')
-    document.addEventListener('DOMContentLoaded', observeTheme, { once: true })
-  else observeTheme()
+  })
 
   window.addEventListener(
     'load',

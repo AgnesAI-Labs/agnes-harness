@@ -87,6 +87,11 @@ test('injects one stylesheet and one icon, preserves product names and accepts o
     send('https://unrelated.test')
     expect(root.style.getPropertyValue('--agnes-text-primary')).toBe('')
     send(workbenchOrigin)
+    expect(post).toHaveBeenCalledWith('agh:mhs-colors-applied', workbenchOrigin)
+    root.removeAttribute('style')
+    root.removeAttribute('data-agh-mhs-desktop')
+    document.dispatchEvent(new window.Event('astro:after-swap'))
+    expect(root.hasAttribute('data-agh-mhs-desktop')).toBe(true)
     expect(root.style.getPropertyValue('--agnes-text-primary')).toBe('red')
   } finally {
     await window.happyDOM.close()
@@ -217,6 +222,8 @@ test('reveals only the retained MHS frame on trusted readiness or the load fallb
     listeners.emit('message', { ...ready, source: {} })
     expect(frame.ready).toBe(false)
     listeners.emit('message', ready)
+    expect(frame.ready).toBe(false)
+    listeners.emit('message', { ...ready, data: 'agh:mhs-colors-applied' })
     expect(frame.ready).toBe(true)
     expect(frame.contentWindow.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'agh:mhs-colors' }),

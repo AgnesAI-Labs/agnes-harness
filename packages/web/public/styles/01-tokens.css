@@ -6,6 +6,8 @@
    ═══════════════════════════════════════════════════════════════════════ */
   :root {
     /* 灰：浅色界面取 0–200 作表面与线，400–900 作边界与文字；深色界面取 700–950 作表面。 */
+    --agnes-color-accent-dark-surface: var(--agnes-color-accent-dark-surface-base);
+    --agnes-color-accent-dark-content: var(--agnes-color-accent-dark-content-base);
     --agnes-color-gray-0: #ffffff;
     --agnes-color-gray-25: #fbfaf8;
     --agnes-color-gray-50: #f3f3f1;

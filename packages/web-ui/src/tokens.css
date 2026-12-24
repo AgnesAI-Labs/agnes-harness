@@ -16,8 +16,10 @@
     --agnes-mhs-outline: #e2e4ed;
     --agnes-mhs-control-icon: #686f84;
     --agnes-mhs-indicator: #000;
-    --agnes-color-accent-dark-surface: #252e49;
-    --agnes-color-accent-dark-content: #b4c4ff;
+    --agnes-color-accent-dark-surface-base: #252e49;
+    --agnes-color-accent-dark-surface: var(--agnes-color-accent-dark-surface-base);
+    --agnes-color-accent-dark-content-base: #b4c4ff;
+    --agnes-color-accent-dark-content: var(--agnes-color-accent-dark-content-base);
     /* Shared dialog chrome: native settings and React dialogs use the same edge inset. */
     --agh-dialog-inset: var(--s20, 20px);
     --settings-gutter: var(--agh-dialog-inset);

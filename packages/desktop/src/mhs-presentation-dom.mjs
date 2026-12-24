@@ -59,11 +59,17 @@ export function applyMhsPresentation({ css, pages, siteOrigin, workbenchOrigin }
     button.toggleAttribute('data-motion-paused', !/^(?:暂停|Pause\b)/i.test(label))
   }
 
+  const colors = new Map()
+  function applyColors() {
+    for (const [name, value] of colors) document.documentElement.style.setProperty(name, value)
+  }
+
   function apply() {
     const root = document.documentElement
     root.toggleAttribute(marker, Boolean(pageMatches()))
     motionObserver.disconnect()
     if (!root.hasAttribute(marker)) return
+    applyColors()
 
     const header = document.querySelector('.hero-header')
     const nav = header.querySelector('.primary-navigation')
@@ -129,8 +135,10 @@ export function applyMhsPresentation({ css, pages, siteOrigin, workbenchOrigin }
       return
     for (const [name, value] of Object.entries(event.data.colors ?? {})) {
       if (/^--agnes-[a-z-]+$/.test(name) && typeof value === 'string' && CSS.supports('color', value))
-        document.documentElement.style.setProperty(name, value)
+        colors.set(name, value)
     }
+    applyColors()
+    window.parent.postMessage('agh:mhs-colors-applied', workbenchOrigin)
   })
   apply()
   function reveal() {

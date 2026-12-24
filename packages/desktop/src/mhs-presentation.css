@@ -6,17 +6,17 @@
 @layer app {
   /* global.css */
   html[data-agh-mhs-desktop] {
-    --agnes-color-wash: var(--agnes-bg-subtle);
+    --agnes-color-wash: var(--agnes-bg-subtle) !important;
     --agnes-color-selected: var(--agnes-bg-page);
     --agnes-icon-muted: var(--agnes-mhs-control-icon);
-    --agnes-color-line: var(--agnes-mhs-outline);
-    --agnes-color-ink: var(--agnes-text-primary);
-    --agnes-color-surface: var(--agnes-bg-surface);
-    --agnes-color-hover: var(--agnes-text-secondary);
-    --agnes-text-body: var(--agnes-text-secondary);
-    --agnes-text-muted: var(--agnes-text-body);
+    --agnes-color-line: var(--agnes-mhs-outline) !important;
+    --agnes-color-ink: var(--agnes-text-primary) !important;
+    --agnes-color-surface: var(--agnes-bg-surface) !important;
+    --agnes-color-hover: var(--agnes-text-secondary) !important;
+    --agnes-text-body: var(--agnes-text-secondary) !important;
+    --agnes-text-muted: var(--agnes-text-body) !important;
     --agnes-radius-control: 12px;
-    --agnes-font-display: var(--agnes-font-sans);
+    --agnes-font-display: var(--agnes-font-sans) !important;
     --agnes-font-sans:
       "PingFang SC", "Inter", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif !important;
     --agnes-font-heading: -apple-system, "SF Pro", var(--agnes-font-sans);
@@ -635,8 +635,8 @@
 
   /* Embedded content follows the desktop UI type and spacing scale. */
   html[data-agh-mhs-desktop]:not([data-site-page="home"]) {
-    --agnes-radius-card: 12px;
-    --agnes-text-heading-muted: var(--agnes-text-body);
+    --agnes-radius-card: 12px !important;
+    --agnes-text-heading-muted: var(--agnes-text-body) !important;
   }
 
   html[data-agh-mhs-desktop]:not([data-site-page="home"]) main {

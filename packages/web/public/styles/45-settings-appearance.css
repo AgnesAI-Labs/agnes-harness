@@ -354,17 +354,13 @@
   :where(.settings-shell, .runtime-settings, #account-dialog)
     .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)
     :is(.ant-btn-icon > .icon, .ant-btn-icon > svg, .icon) {
-    width: var(--s16);
-    height: var(--s16);
+    width: var(--s12);
+    height: var(--s12);
     color: currentColor;
     flex-shrink: 0;
   }
   :where(.settings-shell, .runtime-settings, #account-dialog)
     .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
-    & :is(.ant-btn-icon > svg, .icon) {
-      width: var(--s12);
-      height: var(--s12);
-    }
     &:not(:where(.agh-btn--loading-no-icon)) > .ant-btn-icon {
       width: var(--s12);
       height: var(--s12);
