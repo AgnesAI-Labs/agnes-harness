@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { InferenceEvent } from '@agnes/protocol'
+import type { InferenceEvent, RequestBody } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { sha256Hex } from '../src/hash.js'
 import {
@@ -287,3 +287,84 @@ it.each(['empty', 'throw'] as const)(
     expect(JSON.stringify(events)).not.toContain('private-secret')
   },
 )
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
+const picture = { type: 'image' as const, data: PNG, mimeType: 'image/png' }
+type Message = RequestBody['messages'][number]
+const called: Message[] = [
+  { role: 'user', content: [{ type: 'text', text: 'look' }] },
+  {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'looking' }],
+    toolCalls: [{ toolUseId: 'c1', name: 'read', args: {}, ordinal: 0 }],
+  },
+]
+const result = (content: Message['content']) =>
+  ({ role: 'tool_result', toolUseId: 'c1', isError: false, content }) as Message
+
+it.each<[string, Message[], boolean]>([
+  ['an image a tool returned', [...called, result([{ type: 'text', text: 'a picture' }, picture])], true],
+  ['a tool result without an image', [...called, result([{ type: 'text', text: 'plain' }])], false],
+  // The user's own text beside an image is a message of the ledger.
+  [
+    'an image the user sent after a tool result',
+    [
+      ...called,
+      result([{ type: 'text', text: 'plain' }]),
+      { role: 'user', content: [{ type: 'text', text: 'and this one' }, picture] },
+    ],
+    false,
+  ],
+])('reports the line the wire format adds: %s', async (_name, messages, added) => {
+  installLoopbackOnly()
+  const bodies: string[] = []
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    bodies.push(Buffer.concat(chunks).toString('utf8'))
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      `data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 0, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+    )
+  })
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('missing port')
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+    const provider = createProvider({
+      adapters: [
+        new PiAdapter({
+          manualRoutes: [
+            {
+              route: 'r',
+              api: 'openai-completions',
+              baseUrl,
+              credentialRef: 'test-marker',
+              models: [fakeModel({ route: 'r', id: 'm', baseUrl, input: ['text', 'image'] })],
+            },
+          ],
+          maxRetries: 0,
+        }),
+      ],
+      routes: { primary: { route: 'r', model: 'm' } },
+      contract: new NullContractStore(),
+      secrets: () => 'secret-marker-not-in-stamp',
+      clock: () => 0,
+    })
+    const [first] = await collect(provider.infer(fakeRequest({ route: 'r', model: 'm', messages }), run))
+    // What the user messages of the sent body say, less what the request itself says.
+    const own = new Set(messages.flatMap((m) => m.content.map((b) => (b.type === 'text' ? b.text : ''))))
+    const sentTexts = (JSON.parse(bodies[0] ?? '{}').messages as { role: string; content: unknown }[])
+      .filter((m) => m.role === 'user')
+      .flatMap((m) => (Array.isArray(m.content) ? (m.content as { text?: string }[]) : []))
+      .flatMap((b) => (b.text && !own.has(b.text) ? [b.text] : []))
+    expect(sentTexts).toEqual(added ? ['Attached image(s) from tool result:'] : [])
+    const stamp = (first as Extract<InferenceEvent, { type: 'sent' }>).stamp
+    expect(stamp.wireText).toEqual(added ? sentTexts : undefined)
+    assertLoopbackOnly()
+  } finally {
+    restoreLoopbackOnly()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})

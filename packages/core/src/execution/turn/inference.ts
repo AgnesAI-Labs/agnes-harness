@@ -125,6 +125,7 @@ import { progressCheckNote } from './progress-check.js'
 import { summaryBridgeRows } from './summary-bridge.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
+import { toolImageLabelRows } from './tool-image-labels.js'
 import { turnLimitRule, turnLimitSection, turnTimeNote } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
@@ -707,7 +708,7 @@ export async function prepareInferenceRequest(
       : out.request.maxTokens,
   )
   const prepared = attachAssembly({ ...out, stamp }, assembly)
-  prepared.notes.push(...(await summaryBridgeRows(s, surface)))
+  prepared.notes.push(...(await summaryBridgeRows(s, surface)), ...(await toolImageLabelRows(s, out.media)))
   // A request normally asks for the preset's thinking level. One that asks for another says so.
   const preset = s.preset.model.thinking[slot]
   if (thinking !== preset)

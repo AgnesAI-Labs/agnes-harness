@@ -30,6 +30,8 @@ export function attemptTransport(
     prefix: ReturnType<typeof physicalPrefixCapture>
     drained: Promise<void>
     signal: AbortSignal
+    /** Text the wire format added to the payload of the attempt in flight. */
+    added: { readonly text: string[] }
   }>,
 ) {
   const missingUsage = new WeakSet<ResponseMeta>()
@@ -54,7 +56,8 @@ export function attemptTransport(
       checkPayloadBytes(bytes.byteLength)
       const body = decodedOutputBody(bytes, request.headers.get('content-encoding'), physical.localLimit)
       const sentHash = sha256Hex(bytes)
-      opts.reportSent?.({ sentHash, transforms })
+      const wireText = physical.added.text
+      opts.reportSent?.({ sentHash, transforms, ...(wireText.length > 0 ? { wireText } : {}) })
       const reportRequest = opts.reportRequest
       if (reportRequest) {
         try {

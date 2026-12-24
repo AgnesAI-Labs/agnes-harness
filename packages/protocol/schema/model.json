@@ -351,6 +351,12 @@
             }
           }
         },
+        "wireText": {
+          "description": "Text the wire format added to the request: sent to the model and part of no message.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
         "requestTraceId": {
           "type": "string",
           "pattern": "^[a-f0-9-]{36}$"

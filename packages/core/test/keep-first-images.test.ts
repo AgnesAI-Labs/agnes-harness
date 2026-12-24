@@ -185,6 +185,18 @@ async function turnOf(
   const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
   expect(result.reason).toBe('completed')
   expect(provider.requests).toHaveLength(replies.length + 1)
+  // Whatever is sent and however often: the ledger has each image's label word for word, once.
+  const LABEL = /^\[untrusted tool image; .*node_seq=(\d+); artifact_sha256=([0-9a-f]{64});/
+  const labels = provider.requests.flatMap((request) =>
+    request.messages.flatMap((message) =>
+      message.content.flatMap((b) => (b.type === 'text' && LABEL.test(b.text) ? [b.text] : [])),
+    ),
+  )
+  const rows = (await session.d.log.scan({ type: 'x/core/tool-image-label', limit: 100 })).map(
+    (row) => row.data as { toolResultSeq: number; sha256: string; text: string },
+  )
+  expect(rows.map((row) => row.text)).toEqual([...new Set(labels)])
+  for (const row of rows) expect(LABEL.exec(row.text)?.slice(1)).toEqual([`${row.toolResultSeq}`, row.sha256])
   return provider.requests
 }
 

@@ -29,7 +29,12 @@ export type ModelAdapterStreamOptions = Pick<
   reportAttempt?: (event: import('./system-prompt.js').ModelAdapterAttemptObservation) => Promise<void>
   /** Observe actual transport dispatch after any local request capture; absent means unknown. */
   reportDispatch?: () => void
-  reportSent?: (report: { sentHash: string; transforms: ContractStamp['transforms'] }) => void
+  /** `wireText`: text the wire format added to the request, which no message of it holds. */
+  reportSent?: (report: {
+    sentHash: string
+    transforms: ContractStamp['transforms']
+    wireText?: string[]
+  }) => void
 }
 
 /** Structural WireAdapter contract; authors need not inherit from a framework class. */
