@@ -54,6 +54,9 @@ export type RowExtensionApiInput = {
   sessionWorkDeclared?: boolean
   sessionWorkAuthority?: () => import('./ports.js').SessionWorkAuthority & { dispose(): void }
   sideCallDeclared?: boolean
+  sideCallAuthority?: () => NonNullable<import('@agnes/core').ToolSource['sideCallAuthority']> & {
+    dispose(): void
+  }
   sideModels?: () => readonly import('@agnes/extension-api').SideModelEntry[]
   subscribeSideModels?: (listener: () => void) => () => void
   store?: (assertInvocation?: () => void) => OwnedStore
@@ -136,7 +139,7 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
   const grant = input.hostGrants?.()
   // A grant that follows the owner's trust is worth nothing without the check of that trust.
   const sideCallAuthority =
-    input.sideCallDeclared && grant?.sideCallByTrust ? input.sessionWorkAuthority?.() : undefined
+    input.sideCallDeclared && grant?.sideCallByTrust ? input.sideCallAuthority?.() : undefined
   const sideCall = input.sideCallDeclared && grant?.sideCall && (!grant.sideCallByTrust || sideCallAuthority)
   if (sideCallAuthority) signal.addEventListener('abort', () => sideCallAuthority.dispose(), { once: true })
   const sideCallMeta = {

@@ -16,7 +16,7 @@ it('ties a grant that follows the owner trust to a live authority for hooks and 
       disposed++
     },
   }
-  const f = rowApiFixture(grant, { sideCallDeclared: true, sessionWorkAuthority: () => authority })
+  const f = rowApiFixture(grant, { sideCallDeclared: true, sideCallAuthority: () => authority })
   f.api.registerHook('turn_stopping', () => ({ action: 'stop' }))
   expect(f.registrations[0]?.meta).toMatchObject({ sideCall: true, sideCallAuthority: authority })
   f.controller.abort()

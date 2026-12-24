@@ -34,7 +34,16 @@ export function createScopedSideCallPort(
   }
   // The session keeps the plugin version it opened with; its right to spend ends with the owner's trust.
   const assertAllowed = () => {
-    if (scope.authority && !scope.authority.check())
+    if (!scope.authority) return
+    let allowed: boolean
+    try {
+      allowed = scope.authority.check()
+    } catch {
+      throw new CoreError('E_CLOSED', 'Whether the plugin is still enabled could not be read; try again', {
+        reason: 'plugin-state-unknown',
+      })
+    }
+    if (!allowed)
       throw new CoreError('E_CLOSED', 'The plugin was disabled, updated or is no longer trusted', {
         reason: 'plugin-inactive',
       })

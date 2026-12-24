@@ -34,7 +34,11 @@ export type ActionRoles = Readonly<{
   }>
   readSource?: Readonly<{ tool: string; argument: string; resource: string; body: string; complete: string }>
 }>
-/** Host's live check that a plugin may still call models. Its signal aborts once it may not. */
+/**
+ * Host's live check that a plugin may still call models. `check` throws when it cannot tell, which
+ * refuses one call and ends none. `signal` aborts once the plugin may not; read it after `check`,
+ * because a plugin the owner enables again gets a new one.
+ */
 export type SideCallAuthority = Readonly<{ check(): boolean; signal: AbortSignal }>
 export type ToolSource = {
   action?: ActionRoles

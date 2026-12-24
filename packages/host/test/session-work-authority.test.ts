@@ -1,11 +1,12 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeSeamInit } from '@agnes/base/testkit'
 import { ProfileActivations } from '@agnes/host-extensions/profile/activation'
-import { createPackageManager, emptyLock, parseSource, writeLock } from '@agnes/package-manager'
+import { createPackageManager, emptyLock, lockPath, parseSource, writeLock } from '@agnes/package-manager'
 import { expect, it } from 'vitest'
 import * as authority from '../src/runtime/sessions/session-work-authority.js'
+import { createSideCallAuthority } from '../src/runtime/sessions/side-call-authority.js'
 
 it.each(['disable', 'untrust', 'remove'] as const)(
   'revokes retained background authority after an actual package %s',
@@ -70,18 +71,46 @@ it.each(['disable', 'untrust', 'remove'] as const)(
         { owner: 'other', integrity: 'other', revision: 'other-code' },
       ])
       expect(gate.signal.aborted).toBe(false)
+      const calls = createSideCallAuthority({
+        activations: retained,
+        packageId: preview.id,
+        integrity: preview.integrity,
+        profileDir,
+        profile: 'local-dev',
+        agnesVersion: '0.1.0',
+      })
+      const running = calls.signal
+      expect(calls.check()).toBe(true)
+      // A lock that cannot be read refuses the call that asked, and nothing else.
+      const lock = readFileSync(lockPath(profileDir))
+      writeFileSync(lockPath(profileDir), '{')
+      expect(() => calls.check()).toThrow()
+      retained.recheck()
+      expect(running.aborted).toBe(false)
+      writeFileSync(lockPath(profileDir), lock)
+      expect(calls.check()).toBe(true)
       if (operation === 'disable') await manager.setEnabled(profileDir, preview.id, false)
       else if (operation === 'untrust') await manager.untrust(profileDir, preview.id, decision)
       else await manager.remove(profileDir, preview.id)
       // The installed lock closes the commit-before-publication window too.
       expect(gate.check()).toBe(false)
       expect(gate.signal.aborted).toBe(true)
+      retained.recheck()
+      expect(running.aborted).toBe(true)
+      expect(calls.check()).toBe(false)
       publisher.publish([])
       if (operation === 'disable') {
         await manager.setEnabled(profileDir, preview.id, true)
         publisher.publish([identity])
         expect(gate.check()).toBe(false)
+        // Model calls follow the owner's current decision; the calls that ended stay ended.
+        expect(calls.check()).toBe(true)
+        expect(calls.signal.aborted).toBe(false)
+        expect(running.aborted).toBe(true)
       }
+      calls.dispose()
+      expect(calls.check()).toBe(false)
+      expect(calls.signal.aborted).toBe(true)
     } finally {
       dispose?.()
       rmSync(root, { recursive: true, force: true })

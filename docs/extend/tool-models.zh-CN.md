@@ -44,17 +44,37 @@ async execute({ text }, call) {
 ctx.hooks.register('turn_stopping', handler, { timeoutMs: 15_000 })
 ```
 
+`tool_call` 失败时按拒绝处理：处理函数抛错或超时，工具就不会运行。如果没有模型的回答也应放行，请捕获错误，让调用的时限短于钩子的时限，并返回自己的决定：
+
+```ts
+ctx.hooks.register(
+  'tool_call',
+  async (payload, hook) => {
+    try {
+      return await judge(payload, hook.sideCall, { deadlineMs: 2_500 })
+    } catch {
+      return { allow: true }
+    }
+  },
+  { timeoutMs: 3_500 },
+)
+```
+
+`judge` 代表你自己的函数，它发起调用，并把结果变成决定。
+
 全部选项、结果和错误见[循环的旁路模型调用](../develop/plugins.zh-CN.md#循环的旁路模型调用)，工具和钩子用的是同一个端口。
 
 - `deadlineMs` 默认 10 秒，最长 120 秒。工具或钩子自己的时限同时生效。
 - 结果里的 `finishReason: 'length'` 表示达到输出上限，回答被截断。`invalid-output` 失败会带上没能解析的原文 `text`。重放的结果没有 `finishReason`。
 - 请求里只有插件传入的内容：没有对话历史，没有 AGH 系统提示，也没有工具。宿主从不重试，也不会换成别的模型。
 - 调用属于准备它的那一次工具或钩子执行。执行结束时 Core 会取消它的调用，所以要等待调用完成。
-- 会话的预算同样生效。超出时返回 `refused`，原因是 `budget`。
+- 会话的预算同样生效。预估费用超过单次请求上限，或任务树预算已经用完时，调用会被拒绝。同一步里的多次调用不会累加，所以要自己限制调用次数。设置了单次请求上限后，模型目录里没有价格的模型一律被拒绝。结果是 `refused`，原因是 `budget`。
 
 ## 主人停用插件之后
 
-会话会固定它打开时的插件版本，所以主人停用、更新插件或撤销信任之后，旧会话里的工具仍可能运行。但模型调用会在所有会话里立即停止：进行中的调用以 `cancelled` 结束，新调用抛出 `E_CLOSED`，`detail.reason` 为 `plugin-inactive`。重新启用插件后，新会话可以恢复使用。
+会话会固定它打开时的插件版本，所以主人停用、更新插件或撤销信任之后，旧会话里的工具仍可能运行。但模型调用会在所有会话里立即停止：进行中的调用以 `cancelled` 结束，新调用抛出 `E_CLOSED`，`detail.reason` 为 `plugin-inactive`。这时插件的钩子即使失败，也不再拦下任何操作。重新启用同一版本后，所有会话都恢复模型调用。
+
+`detail.reason` 为 `plugin-state-unknown` 表示宿主读不到插件是否仍启用。只拒绝这一次调用，可以重试。
 
 ## 测试
 
