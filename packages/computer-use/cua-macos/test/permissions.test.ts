@@ -1,9 +1,11 @@
 import { expect, it, vi } from 'vitest'
-import { probe } from '../src/runtime/mac-device.js'
+import { probe } from '../src/device.js'
 
 const state = vi.hoisted(() => ({ app: [false, false], worker: 'denied', calls: [] as string[] }))
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
+vi.mock('node:child_process', () => ({
+  execFile() {
+    throw Error('Unexpected native command')
+  },
   execFileSync(file: string, args: string[]) {
     if (file === '/usr/bin/open') throw new Error('unexpected fallback probe')
     state.calls.push(args.join(' '))

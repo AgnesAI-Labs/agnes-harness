@@ -66,7 +66,7 @@ try {
   for (const step of mode ? ['verify'] : ['build:native', 'stage', 'verify']) {
     run('--filter', '@agnes/cua-macos', step, '--configuration', 'debug')
   }
-  const document = 'packages/computer-use/computer-use/test/mac-install.e2e.test.ts'
+  const document = 'packages/computer-use/cua-macos/test/install.e2e.test.ts'
   const matrix = 'packages/computer-use/cua/test/action-matrix.test.ts'
   const client = 'packages/computer-use/cua/test/native-client.test.ts'
   const paths = {
@@ -76,7 +76,11 @@ try {
       'packages/computer-use/computer-use/test/platforms/macos/summary.e2e.test.ts',
       '--retry=0',
     ],
-    '--document': [document, '-t', 'creates one isolated document'],
+    '--document': [
+      document,
+      '-t',
+      '^creates one isolated document and verifies its text through the signed helper$',
+    ],
     '--actions': [
       matrix,
       client,

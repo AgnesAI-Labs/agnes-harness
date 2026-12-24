@@ -17,31 +17,19 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
-import { verifyDebug } from '../../cua-macos/scripts/artifact.mjs'
-import { capabilityStatus, probe } from '../src/runtime/mac-device.js'
-import { type MacPayload, macInstaller } from '../src/runtime/mac-install.js'
+import { verifyDebug } from '../scripts/artifact.mjs'
+import { capabilityStatus, probe } from '../src/device.js'
+import { macInstaller as installForOwner, type MacPayload } from '../src/install.js'
 
-const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
+function macInstaller(payload: MacPayload, home: string) {
+  return installForOwner(payload, home, { home: join(home, 'fixture-home'), profile: 'local-dev' })
+}
 
 function temporaryHome() {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'agh-mac-install-'))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   return home
 }
-
-it('reports absence without creating a directory and refuses a redirected Applications folder', () => {
-  const home = temporaryHome()
-  const installer = macInstaller(empty, home)
-  expect(installer.app).toBe(join(home, 'Applications/AGH Computer Use.app'))
-  expect(installer.verify).toThrow(/^NOT_INSTALLED$/)
-  expect(installer.install).toThrow()
-  expect(readdirSync(home)).toEqual([])
-  const foreign = temporaryHome()
-  symlinkSync(foreign, join(home, 'Applications'))
-  expect(installer.verify).toThrow('UNVERIFIED_HELPER')
-  expect(installer.uninstall).toThrow('UNVERIFIED_HELPER')
-  expect(readdirSync(foreign)).toEqual([])
-})
 
 const live = process.env.AGH_CUA_MACOS_LIVE === '1' || (process.platform === 'darwin' && !!process.env.CI)
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -165,8 +153,8 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   async () => {
     const installer = macInstaller(verifyDebug(), temporaryHome())
     installer.install()
-    const { withMacSession } = await import('../src/runtime/mac-session.js')
-    const { consoleSession, demo } = await import('../src/runtime/mac-console.js')
+    const { withMacSession } = await import('../src/session.js')
+    const { consoleSession, demo } = await import('../src/console.js')
     const result = await withMacSession(
       installer.verify(),
       { kind: 'sample' },
@@ -216,7 +204,7 @@ it.skipIf(!notes)(
 )
 
 async function documentScenario(attended: boolean) {
-  const { withMacSession } = await import('../src/runtime/mac-session.js')
+  const { withMacSession } = await import('../src/session.js')
   const installer = macInstaller(verifyDebug(), temporaryHome())
   installer.install()
   const marker = `AGH 电脑控制验收 ${randomUUID().slice(0, 8)}`
@@ -234,7 +222,7 @@ async function documentScenario(attended: boolean) {
     AbortSignal.timeout(attended ? 120000 : 24000),
 
     async (act, appHandle, selected) => {
-      const { inspect } = await import('../src/runtime/mac-console.js')
+      const { inspect } = await import('../src/console.js')
       const capture = (id: string) => inspect(act, appHandle, id)
       if (attended) expect(selected.bundleId).toBe('com.apple.Notes')
       const list = () => act({ method: 'listWindows', params: { appHandle } })

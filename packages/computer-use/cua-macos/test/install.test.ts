@@ -2,8 +2,8 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -14,24 +14,18 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
 import { crc32 } from 'node:zlib'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { runMacCommand } from '../src/runtime/mac.js'
-import { withLease } from '../src/runtime/mac-device.js'
-import { executable, name } from '../src/runtime/mac-files.js'
-import { type MacPayload, macInstaller } from '../src/runtime/mac-install.js'
-import { ownerRef } from '../src/runtime/mac-registry.js'
+import { withLease } from '../src/device.js'
+import { executable, name } from '../src/files.js'
+import { type MacPayload, macInstaller } from '../src/install.js'
+import { ownerRef } from '../src/registry.js'
 
 const system = vi.hoisted(() => ({ leaf: '', busy: false, healthy: true, trusted: true, interrupt: false }))
-const local = vi.hoisted(() => ({ home: '', execute: vi.fn() }))
-vi.mock('node:os', async (load) => {
-  const os = await load<typeof import('node:os')>()
-  return { ...os, userInfo: () => (local.home ? { ...os.userInfo(), homedir: local.home } : os.userInfo()) }
-})
-vi.mock('node:child_process', async (original) => ({
-  ...(await original<typeof import('node:child_process')>()),
-  execFileSync: local.execute,
+vi.mock('node:child_process', () => ({
+  execFile() {
+    throw Error('Unexpected native command')
+  },
   spawnSync(command: string, args: string[]) {
     const result = (status: number, stdout = '') => ({
       status,
@@ -74,7 +68,6 @@ vi.mock('node:child_process', async (original) => ({
 
 function temporaryHome() {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'agh-mac-owner-'))
-  mkdirSync(join(home, 'Library/Application Support'), { recursive: true, mode: 0o700 })
   onTestFinished(() => {
     Object.assign(system, { leaf: '', busy: false, healthy: true, trusted: true, interrupt: false })
     rmSync(home, { recursive: true, force: true })
@@ -181,76 +174,24 @@ function fixture(
   }
 }
 
-const mac = it.skipIf(process.platform !== 'darwin')
 const owner = { home: '/fixture/a', profile: 'local-dev' }
 
-mac('never starts a local application pairing without an interactive user or in release builds', async () => {
-  const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }
-  for (const command of [
-    { method: 'list', params: {} },
-    { method: 'quit', params: { query: 'Example' } },
-  ] as const) {
-    await expect(runMacCommand(command, fixture(1, 1, 'debug'), io, true)).rejects.toThrow('TTY_REQUIRED')
-    await expect(runMacCommand(command, fixture(1, 1, 'release'), io, true)).rejects.toThrow(
-      'DESKTOP_REQUIRED',
-    )
-  }
-  expect(io.stdout.read()).toBeNull()
-  expect(io.stderr.read()).toBeNull()
+it('reports absence without creating a directory and refuses a redirected Applications folder', () => {
+  const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
+  const home = temporaryHome()
+  const installer = macInstaller(empty, home, owner)
+  expect(installer.app).toBe(join(home, 'Applications/AGH Computer Use.app'))
+  expect(installer.verify).toThrow(/^NOT_INSTALLED$/)
+  expect(installer.install).toThrow()
+  expect(readdirSync(home)).toEqual([])
+  const foreign = temporaryHome()
+  symlinkSync(foreign, join(home, 'Applications'))
+  expect(installer.verify).toThrow('UNVERIFIED_HELPER')
+  expect(installer.uninstall).toThrow('UNVERIFIED_HELPER')
+  expect(readdirSync(foreign)).toEqual([])
 })
 
-mac('stops through a verified local helper under an existing installation lease without a page', async () => {
-  const home = temporaryHome()
-  local.home = home
-  onTestFinished(() => {
-    local.home = ''
-    local.execute.mockReset()
-  })
-  const payload = fixture(1, 1, 'debug')
-  const installer = macInstaller(payload, home, { home, profile: 'fixture' })
-  installer.install()
-  const stdout = new PassThrough()
-  const run = () =>
-    runMacCommand(
-      'stop-all',
-      payload,
-      {
-        env: { AGH_HOME: home, AGNES_PROFILE: 'fixture' },
-        stdin: new PassThrough(),
-        stdout,
-      },
-      true,
-    )
-  await withLease(home, false, async () => {
-    for (const isolated of [false, true]) {
-      const receipt = {
-        stopped: true,
-        controlEpoch: 7,
-        inFlight: 'unknown',
-        outcome: 'unknown',
-        isolated,
-        cleanup: isolated ? 'unknown' : 'clear',
-      }
-      local.execute.mockReturnValueOnce(Buffer.from(JSON.stringify(receipt)))
-      expect(await run()).toBe(isolated ? 1 : 0)
-      expect(JSON.parse(stdout.read().toString())).toEqual(receipt)
-      expect(local.execute).toHaveBeenLastCalledWith(
-        join(installer.app, executable),
-        ['--stop-all'],
-        expect.objectContaining({ env: {}, timeout: 3000 }),
-      )
-    }
-    for (const reply of ['', '{}', '{"stopped":true,"cleanup":"clear"}']) {
-      local.execute.mockReturnValueOnce(Buffer.from(reply))
-      await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
-      expect(stdout.read()).toBeNull()
-    }
-    local.execute.mockClear()
-    system.trusted = false
-    await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
-    expect(local.execute).not.toHaveBeenCalled()
-  })
-})
+const mac = it.skipIf(process.platform !== 'darwin')
 
 mac('retires only the verified history owner before releasing a shared app', () => {
   const home = temporaryHome()
@@ -259,7 +200,7 @@ mac('retires only the verified history owner before releasing a shared app', () 
   const b = { home, profile: 'two' }
   const first = macInstaller(payload, home, a)
   const second = macInstaller(payload, home, b)
-  const epoch = (scope: typeof a) => join(home, 'desktop-history-' + ownerRef(scope) + '.epoch')
+  const epoch = (scope: typeof a) => join(home, `desktop-history-${ownerRef(scope)}.epoch`)
   for (const scope of [a, b]) writeFileSync(epoch(scope), Buffer.alloc(32), { mode: 0o600 })
   first.install()
   const stale = first.removal()
@@ -308,6 +249,10 @@ mac('binds removal to one owner and revision and defers changes under a session 
   expect(a.uninstall()).toBe('retained')
   expect(a.verify).toThrow('DENIED')
   await withLease(home, false, async () => {
+    expect(b.verify().app).toBe(b.app)
+    system.trusted = false
+    expect(b.verify).toThrow('UNVERIFIED_HELPER')
+    system.trusted = true
     expect(b.uninstall).toThrow('HELPER_RUNNING')
     expect(a.install).toThrow('HELPER_RUNNING')
   })

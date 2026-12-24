@@ -196,7 +196,7 @@ mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/
 **此命令会新建一条真实笔记，可能同步至 iCloud。** 仅在本人同意后单次执行。先在备忘录保留一个主窗口，选中一条有文字且无敏感内容的笔记。关闭其他含敏感信息的窗口。不要把环境变量持久化。
 
 ```sh
-AGH_CUA_NOTES_WRITE=create-one mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/mac-install.e2e.test.ts -t 'creates one attended Notes document' --maxWorkers=1
+AGH_CUA_NOTES_WRITE=create-one mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/cua-macos/test/install.e2e.test.ts -t '^creates one attended Notes document through the signed helper$' --maxWorkers=1
 ```
 
 核对本机选择器中的启动进程，选择 `com.apple.Notes`。依次核对并确认新建和写入两次“允许一次”，每次约 7 秒内完成。此调试会话独立于 Desktop 对话授权。笔记内容为“AGH 电脑控制验收 ”加随机后缀，测试结束后保留。若出现 `CHECK_EFFECT` 或无法确定结果，先人工检查笔记，不要直接重跑。CI 禁用此项。
@@ -371,7 +371,7 @@ AX 投递不代表接收成功。`receipt.business` 为 `confirmed` 表示隔离
 私有观测扩展使用已有协议的 `getState` 和 `listActions`，仅供 Host 校验，不改变模型参数。契约摘要变化后须成套重建 Helper 和 Host。可在仓库根目录运行以下隔离回归，无需登录。
 
 ```sh
-mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/diagnostics/submission.test.ts packages/computer-use/computer-use/test/mac-sample-review.test.ts packages/computer-use/computer-use/src/diagnostics/submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
+mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/diagnostics/submission.test.ts packages/desktop/test/computer-review.test.ts packages/computer-use/computer-use/test/platforms/macos/review.test.ts packages/computer-use/computer-use/src/diagnostics/submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
 swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$(mktemp -d)" --filter 'SubmissionTests|SubmissionActivityTests'
 ```
 
