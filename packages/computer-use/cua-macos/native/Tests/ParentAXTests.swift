@@ -22,6 +22,24 @@ final class ParentAXTests: XCTestCase {
     XCTAssertThrowsError(try up.keyboardTarget(focused: 10, windows: windows))
   }
 
+  func testSignedInvocationCannotReplaceAnExplicitActionWithAnotherDefault() throws {
+    let target: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    let invoke = try signedCall("invoke", target)
+    let pick = try XCTUnwrap(AXCommand.activation(role: kAXRadioButtonRole, action: kAXPickAction, value: false))
+    let catalog = try AXActionCatalog(role: kAXRadioButtonRole, actions: [kAXPickAction], command: pick)
+    let none = try AXActionCatalog(role: kAXRadioButtonRole, actions: [])
+    XCTAssertNil(try invoke.activation(in: none, lease: "lab"))
+    XCTAssertEqual(try invoke.activation(in: catalog, lease: "lab"), pick)
+    let explicit = try signedCall("performAction", target.merging(["action": kAXPickAction]) { $1 })
+    XCTAssertEqual(try explicit.activation(in: catalog, lease: "lab"), pick)
+    XCTAssertThrowsError(try explicit.activation(in: catalog, lease: "other"))
+    XCTAssertThrowsError(try explicit.activation(in: none, lease: "lab"))
+    let press = try signedCall("performAction", target.merging(["action": kAXPressAction]) { $1 })
+    XCTAssertThrowsError(try press.activation(in: catalog, lease: "lab"))
+    let both = try AXActionCatalog(role: kAXRadioButtonRole, actions: [kAXPressAction, kAXPickAction], command: pick)
+    XCTAssertThrowsError(try invoke.activation(in: both, lease: "lab"))
+  }
+
   func testSignedExecutionChecksTheOriginalLeaseAndLiveSetBeforeOneCall() throws {
     let target: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
     let params = target.merging(["action": "AXPress"]) { $1 }

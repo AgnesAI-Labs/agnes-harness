@@ -142,19 +142,19 @@ extension Desktop {
     }
     guard let el = element, el.enabled, el.id != obs.submission?.element.id,
       !PixelControl.sensitive(el.label) else { throw Refusal.forbidden }
+    var activation: AXCommand?
     if method == .performAction || method == .invoke {
       try demand(obs.permitsElement(el))
       try obs.checkTreePath(el)
       try el.validate()
       let catalog = try AXCatalog.live(el)
-      if method == .performAction {
-        _ = try call.boundAction(lease: lease, catalog: catalog)
-      } else if !catalog.names.contains(kAXPressAction) && !catalog.names.contains(kAXPickAction) {
+      activation = try call.activation(in: catalog, lease: lease)
+      if method == .invoke && activation == nil {
         return ["dispatched": false]
       }
     }
     let approved = try confirmLocal(call, observation: obs, element: el, deadline: deadline)
-    try apply(input(), element: el, shortcut: shortcut, approvalClick: approved)
+    try apply(input(), element: el, shortcut: shortcut, activation: activation, approvalClick: approved)
     if obs.editor != nil && obs.requiresCreatedEditor { finishDocumentWrite() }
     return ["dispatched": true]
   }

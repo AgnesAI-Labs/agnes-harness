@@ -20,6 +20,8 @@ struct AXActionCatalog: Equatable {
   let entries: [Entry]
   var names: [String] { entries.map(\.name) }
   private let role: String
+  private let advertisedDefault: String?
+  private let command: AXCommand?
   private let setting: AXSetting?
   private let text: String?
 
@@ -36,6 +38,11 @@ struct AXActionCatalog: Equatable {
     admission: (String, Route) -> Admission = { _, _ in .unverified }
   ) throws {
     self.role = role
+    self.command = command
+    // Select before filtering. A shadowed or disabled Press must fail its
+    // own checks, never turn into permission to try a different action.
+    advertisedDefault = actions.contains(kAXPressAction) ? kAXPressAction
+      : actions.contains(kAXPickAction) ? kAXPickAction : nil
     self.setting = setting
     self.text = text
     var rows = [Entry]()
@@ -77,11 +84,21 @@ struct AXActionCatalog: Equatable {
       if kind == .range && text == nil { continue }
       append(name, .attribute(role: role, name: key))
     }
-    if let command,
+    if let command, command.mechanism != kAXPickAction,
       command.mechanism == kAXPressAction ? seen.contains(kAXPressAction) : settable.contains(command.mechanism) {
       append(command.name, .known)
     }
     entries = rows
+  }
+
+  // Only absence is a no-op. A present default still requires the matching
+  // snapshot effect and the caller's normal review and dispatch checks.
+  func defaultCommand() throws -> AXCommand? {
+    guard let action = advertisedDefault else { return nil }
+    guard try resolve(action).route == .known, let command,
+      AXCommand.activation(role: role, action: action, value: command.before) == command
+    else { throw Refusal.forbidden }
+    return command
   }
 
   // Preparation only. The caller verifies the same live catalog, target,

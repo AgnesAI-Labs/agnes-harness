@@ -183,6 +183,17 @@ extension NativeWriteTests {
     }
     XCTAssertNil(command(kAXRadioButtonRole, true))
     XCTAssertEqual(command(kAXRadioButtonRole, false)?.name, "AXPress")
+    XCTAssertNil(command(kAXRadioButtonRole, false, press: false))
+    let pick = AXCommand(mechanism: kAXPickAction, attribute: kAXValueAttribute, before: false)
+    XCTAssertEqual(pick.name, "AXPick")
+    XCTAssertEqual(AXCommand.activation(role: kAXRadioButtonRole, action: kAXPickAction, value: 0), pick)
+    for value: Any? in [true, 2, "0", NSNull(), nil] {
+      XCTAssertNil(AXCommand.activation(role: kAXRadioButtonRole, action: kAXPickAction, value: value))
+    }
+    for role in [kAXButtonRole, kAXMenuItemRole, kAXCheckBoxRole, kAXDisclosureTriangleRole, kAXRowRole] {
+      XCTAssertNil(AXCommand.activation(role: role, action: kAXPickAction, value: false))
+    }
+    XCTAssertNil(AXCommand.activation(role: kAXRadioButtonRole, action: "AXConfirm", value: false))
     XCTAssertNil(command(kAXCheckBoxRole, 2))
     XCTAssertNil(command(kAXCheckBoxRole, false, press: false))
     XCTAssertEqual(command(kAXCheckBoxRole, 0)?.name, "AXPress")
@@ -191,6 +202,42 @@ extension NativeWriteTests {
     XCTAssertEqual(command(kAXRowRole, false)?.mechanism, kAXDisclosingAttribute)
     XCTAssertEqual(command(kAXRowRole, false)?.name, "expand")
     XCTAssertEqual(command(kAXGroupRole, true)?.name, "collapse")
+  }
+
+  func testDefaultCommandsSendOnceAndRequireTheExpectedReadback() throws {
+    let press = try XCTUnwrap(AXCommand.activation(role: kAXCheckBoxRole, action: kAXPressAction, value: 1))
+    let pick = try XCTUnwrap(AXCommand.activation(role: kAXRadioButtonRole, action: kAXPickAction, value: 0))
+    var effects = [String]()
+    func run(_ command: AXCommand, observed: Any?, fail: Bool = false) throws -> Bool {
+      effects = []
+      func send(_ name: String) throws {
+        effects.append(name)
+        if fail { throw Refusal.unconfirmed }
+      }
+      return try command.execute(press: { try send("AXPress") }, pick: { try send("AXPick") },
+        write: { try send("\($0)=\($1)") },
+        readBack: {
+          effects.append("read \($0)")
+          return observed
+        })
+    }
+    for command in [press, pick] {
+      XCTAssertTrue(try run(command, observed: !command.before))
+      XCTAssertEqual(effects, [command.mechanism, "read AXValue"])
+      for invalid: Any? in [command.before, nil, 2, "1"] {
+        XCTAssertFalse(try run(command, observed: invalid))
+        XCTAssertEqual(effects, [command.mechanism, "read AXValue"])
+      }
+      XCTAssertThrowsError(try run(command, observed: !command.before, fail: true))
+      XCTAssertEqual(effects, [command.mechanism])
+    }
+    let group = try XCTUnwrap(AXCommand.read(role: kAXGroupRole, pressed: false, value: nil,
+      read: { _ in false }, writable: { _ in true }))
+    XCTAssertTrue(try run(group, observed: true))
+    XCTAssertEqual(effects, ["AXExpanded=true", "read AXExpanded"])
+    let unknown = AXCommand(mechanism: "AXShowMenu", attribute: kAXValueAttribute, before: false)
+    XCTAssertThrowsError(try run(unknown, observed: true))
+    XCTAssertTrue(effects.isEmpty)
   }
 
   func testClosedSettersCheckTypeRangeOrderingAndOptionIdentity() throws {

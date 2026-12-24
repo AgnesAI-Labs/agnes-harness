@@ -1,6 +1,17 @@
 import AppKit
 
 extension MethodCall {
+  // Only invoke may choose a default. A named action may share the
+  // executor, but must independently prove exact membership and effect.
+  func activation(in catalog: AXActionCatalog, lease: String) throws -> AXCommand? {
+    if kind == .invoke { return try catalog.defaultCommand() }
+    let binding = try boundAction(lease: lease, catalog: catalog)
+    guard binding.name == kAXPressAction || binding.name == kAXPickAction else { return nil }
+    guard let command = try catalog.defaultCommand(), command.mechanism == binding.name
+    else { throw Refusal.forbidden }
+    return command
+  }
+
   // The signature covers the exact request, rule revision, operation and lease.
   // A successful schema lookup or a remembered list is never an execution grant.
   func boundAction(lease: String, catalog: AXActionCatalog) throws -> AXActionCatalog.Entry {
@@ -23,7 +34,7 @@ extension MethodCall {
 }
 
 extension Desktop {
-  func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?,
+  func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?, activation: AXCommand?,
     approvalClick: Bool) throws {
     let obs = input.observation
     let method = input.call.kind
@@ -49,7 +60,10 @@ extension Desktop {
       }
       try obs.checkTreePath(el)
       try el.validate(editing: el.text != nil)
-      if let binding {
+      if let activation {
+        guard try input.call.activation(in: AXCatalog.live(el), lease: input.lease) == activation
+        else { throw Refusal.stale }
+      } else if let binding {
         guard try input.call.boundAction(lease: input.lease, catalog: AXCatalog.live(el)) == binding
         else { throw Refusal.stale }
       }
@@ -63,7 +77,9 @@ extension Desktop {
       guard let binding else { throw Refusal.forbidden }
       switch binding.route {
       case .known:
-        guard let command = el.catalog.command, binding.name == command.name else { throw Refusal.forbidden }
+        guard let command = activation ?? el.catalog.command,
+          binding.name == command.name || binding.name == activation?.mechanism
+        else { throw Refusal.forbidden }
         perform = { try el.executeCommand(command, beforeSend: verify) }
       case .attribute(_, kAXValueAttribute):
         // Text replacement needs the independent body review used by setValue.
@@ -86,7 +102,10 @@ extension Desktop {
       default:
         throw Refusal.forbidden
       }
-    case .invoke, .click:
+    case .invoke:
+      guard let activation else { throw Refusal.forbidden }
+      perform = { try el.executeCommand(activation, beforeSend: verify) }
+    case .click:
       guard let command = el.catalog.command, command.mechanism == kAXPressAction
       else { throw Refusal.forbidden }
       perform = { try el.executeCommand(command, beforeSend: verify) }

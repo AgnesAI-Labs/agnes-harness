@@ -33,6 +33,49 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertTrue(shadow.names.isEmpty)
   }
 
+  func testInvokePrefersLivePressAndOnlyPicksAnEquivalentSelection() throws {
+    let radio = kAXRadioButtonRole
+    let press = try XCTUnwrap(AXCommand.read(role: radio, pressed: true, value: false,
+      read: { _ in nil }, writable: { _ in false }))
+    let pick = try XCTUnwrap(AXCommand.activation(role: radio, action: kAXPickAction, value: false))
+    func live(_ names: [String], _ command: AXCommand?, role: String = kAXRadioButtonRole,
+      enabled: Bool = true, attributes: [String] = []) throws -> AXActionCatalog {
+      try AXActionCatalog(role: role, actions: names, attributes: attributes, enabled: enabled, command: command)
+    }
+    let both = ["AXPick", "AXPress"]
+    for names in [both, Array(both.reversed()), both + ["AXPress"]] {
+      XCTAssertEqual(try live(names, press).defaultCommand(), press)
+      XCTAssertThrowsError(try live(names, pick).defaultCommand())
+    }
+    let onlyPick = try live(["AXPick"], pick)
+    XCTAssertEqual(try onlyPick.defaultCommand(), pick)
+    XCTAssertEqual(onlyPick.names, ["AXPick"])
+    XCTAssertFalse(try onlyPick.resolve("AXPick").canExecute)
+    XCTAssertThrowsError(try onlyPick.resolve("AXPress"))
+    XCTAssertNil(try live([], pick).defaultCommand())
+    XCTAssertNil(try live(["axpress", "AXPICK"], pick).defaultCommand())
+    XCTAssertNil(try live(["VendorPreview", "AXShowMenu", "AXConfirm"], press).defaultCommand())
+    XCTAssertThrowsError(try live(["AXPick"], press).defaultCommand())
+    XCTAssertThrowsError(try live(["AXPick"], nil).defaultCommand())
+    XCTAssertThrowsError(try live(["AXPress"], nil).defaultCommand())
+    XCTAssertThrowsError(try live(both, nil, role: kAXButtonRole).defaultCommand())
+    XCTAssertThrowsError(try live(both, press, enabled: false).defaultCommand())
+    XCTAssertThrowsError(try live(["AXPick"], pick, enabled: false).defaultCommand())
+    // Filtering a colliding Press out of listActions must never authorize Pick.
+    for conflict in [try live(both + ["axpress"], pick), try live(both, pick, attributes: ["AXPress"])] {
+      XCTAssertEqual(conflict.names, ["AXPick"])
+      XCTAssertThrowsError(try conflict.defaultCommand())
+    }
+    XCTAssertThrowsError(try live(["AXPick", "axpick"], pick).defaultCommand())
+    for role in [kAXButtonRole, kAXMenuItemRole, kAXCheckBoxRole, kAXDisclosureTriangleRole, kAXGroupRole] {
+      XCTAssertThrowsError(try live(["AXPick"], pick, role: role).defaultCommand(), role)
+    }
+    let triangle = try XCTUnwrap(AXCommand.read(role: kAXDisclosureTriangleRole, pressed: true,
+      value: false, read: { _ in nil }, writable: { _ in false }))
+    XCTAssertEqual(try live(both, triangle, role: kAXDisclosureTriangleRole).defaultCommand(), triangle)
+    XCTAssertEqual(triangle.name, "expand")
+  }
+
   func testProtectedSpellingsNeverFallThroughToNative() throws {
     let invalid = ["", " AXPress", "axpress", "AXPre\u{0455}s", "ＡＸPress", "AXPre\u{200B}ss",
       "AXCloseButton", "AXSend", "AXDelete", "Submit", "closeWindow", "AXActivate", "SetValue",

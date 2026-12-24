@@ -78,9 +78,8 @@ struct AXCommand: Equatable {
   let before: Bool
   var disclosure = false
   var name: String {
-    !disclosure && mechanism == kAXPressAction
-      ? "AXPress"
-      : before ? "collapse" : "expand"
+    if !disclosure && (mechanism == kAXPressAction || mechanism == kAXPickAction) { return mechanism }
+    return before ? "collapse" : "expand"
   }
 
   static func mechanism(for role: String) -> String? {
@@ -92,21 +91,42 @@ struct AXCommand: Equatable {
     }
   }
 
+  // Only an unselected radio has the same observable transition for Pick
+  // and Press. A checkbox toggle or disclosure cannot be inferred from Pick.
+  static func activation(role: String, action: String, value: Any?) -> Self? {
+    guard mechanism(for: role) == kAXPressAction,
+      action == kAXPressAction || (action == kAXPickAction && role == kAXRadioButtonRole),
+      let bit = AXSetting.bit(value), role != kAXRadioButtonRole || !bit
+    else { return nil }
+    return Self(mechanism: action, attribute: kAXValueAttribute, before: bit,
+      disclosure: role == kAXDisclosureTriangleRole)
+  }
+
   static func read(
     role: String, pressed: Bool, value: Any?,
     read: (String) -> Any?, writable: (String) -> Bool
   ) -> Self? {
     guard let key = mechanism(for: role) else { return nil }
     if key == kAXPressAction {
-      guard pressed, let bit = AXSetting.bit(value), role != kAXRadioButtonRole || !bit else {
-        return nil
-      }
-      return Self(
-        mechanism: kAXPressAction, attribute: kAXValueAttribute, before: bit,
-        disclosure: role == kAXDisclosureTriangleRole)
+      return pressed ? activation(role: role, action: key, value: value) : nil
     }
     guard let bit = AXSetting.bit(read(key)), writable(key) else { return nil }
     return Self(mechanism: key, attribute: key, before: bit)
+  }
+
+  func execute(
+    press: () throws -> Void, pick: () throws -> Void,
+    write: (String, Bool) throws -> Void, readBack: (String) throws -> Any?
+  ) throws -> Bool {
+    switch mechanism {
+    case kAXPressAction: try press()
+    case kAXPickAction: try pick()
+    case kAXDisclosingAttribute, kAXExpandedAttribute:
+      guard mechanism == attribute else { throw Refusal.forbidden }
+      try write(attribute, !before)
+    default: throw Refusal.forbidden
+    }
+    return try AXSetting.bit(readBack(attribute)) == !before
   }
 }
 
@@ -115,6 +135,8 @@ struct AXCatalog: Equatable {
   var subrole: String?
   var command: AXCommand?
   var setting: AXSetting?
+  // Keep invoke-only evidence out of click, pointer and performAction admission.
+  fileprivate var pickCandidate: AXCommand?
 
   // Discovery is on demand. Building a tree must not probe every attribute
   // of every node or turn a transient AX failure into an empty action list.
@@ -136,7 +158,8 @@ struct AXCatalog: Equatable {
     let keys = try AXActionCatalog.strings(attributeStatus, attributes)
     return try AXActionCatalog(
       role: role, actions: names, attributes: keys, enabled: element.enabled,
-      command: element.catalog.command, setting: element.catalog.setting, text: element.value,
+      command: element.catalog.command ?? element.catalog.pickCandidate,
+      setting: element.catalog.setting, text: element.value,
       writable: { key in
         var flag = DarwinBoolean(false)
         try requireAXSuccess(AXUIElementIsAttributeSettable(node, key as CFString, &flag))
@@ -169,16 +192,21 @@ struct AXCatalog: Equatable {
     command = AXCommand.read(
       role: control.role, pressed: pressed, value: raw,
       read: { node.read($0) }, writable: node.writable)
+    if !pressed {
+      pickCandidate = AXCommand.activation(role: control.role, action: kAXPickAction, value: raw)
+    }
     guard
-      command != nil
+      command != nil || pickCandidate != nil
         || [kAXCheckBoxRole, kAXSliderRole, kAXIncrementorRole, kAXPopUpButtonRole].contains(
           control.role)
     else { return }
     guard let path = try? AXPath.catalog(control) else {
       command = nil
+      pickCandidate = nil
       return
     }
     self.path = path
+    guard pickCandidate == nil else { return }
     guard node.writable(kAXValueAttribute) else { return }
     do {
       setting = AXSetting.read(
@@ -200,14 +228,22 @@ extension AXUIElement {
 
 extension ElementState {
   func executeCommand(_ command: AXCommand, beforeSend: () throws -> Void) throws -> Bool {
-    if command.mechanism == kAXPressAction {
-      try control.invoke(beforeSend: beforeSend)
-    } else {
-      try control.node.write(
-        command.attribute, NSNumber(value: !command.before), beforeSend: beforeSend)
-    }
-    try verifyReceiver()
-    return AXSetting.bit(control.node.read(command.attribute)) == !command.before
+    guard command == catalog.command || command == catalog.pickCandidate else { throw Refusal.forbidden }
+    return try command.execute(
+      press: { try control.invoke(beforeSend: beforeSend) },
+      pick: {
+        try control.window.validate()
+        try validate()
+        guard try AXCatalog.live(self).defaultCommand() == command else { throw Refusal.stale }
+        try beforeSend()
+        guard AXUIElementPerformAction(control.node, kAXPickAction as CFString) == .success
+        else { throw Refusal.unconfirmed }
+      },
+      write: { try control.node.write($0, NSNumber(value: $1), beforeSend: beforeSend) },
+      readBack: {
+        try verifyReceiver()
+        return control.node.read($0)
+      })
   }
 
   func setScalar(_ request: Object, beforeSend: () throws -> Void) throws -> Bool {
