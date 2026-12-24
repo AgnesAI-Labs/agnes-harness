@@ -405,8 +405,18 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     let sawToken = false
     let writing: Promise<void> | undefined
     const ledger = session.events()[Symbol.asyncIterator]()
+    // A blocked opening frame is output backpressure, just like a blocked live frame.
+    // The drain loop must wait for both before starting its idle timeout.
+    const writeEvent = async (event: EventEnvelope) => {
+      writing = stdout.write(cliEventLine(event))
+      await writing
+      writing = undefined
+    }
     const collector = (async () => {
-      for (const row of firstRows) await stdout.write(cliEventLine(row))
+      for (const row of firstRows) {
+        if (!streaming) break
+        await writeEvent(row)
+      }
       for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
         if (e.seq <= lastEventSeq) continue
         lastEventSeq = e.seq
@@ -425,11 +435,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
         }
         transcript.observe(e)
         // Pull the next cursor only once this frame has drained.
-        if (streaming) {
-          writing = stdout.write(cliEventLine(e))
-          await writing
-          writing = undefined
-        }
+        if (streaming) await writeEvent(e)
         if (!machine) {
           if (e.type === 'tool/call') {
             const call = e.data as ToolCall

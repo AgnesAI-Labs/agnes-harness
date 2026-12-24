@@ -235,25 +235,38 @@ describe('runPrint in text mode', () => {
     await cancel()
     await result
   })
-  it('drains slow streaming output in order even when the pipe exceeds the ledger idle deadline', async () => {
-    const lines: string[] = []
-    const stdout = new Writable({
-      write(chunk, _encoding, done) {
-        lines.push(chunk.toString())
-        setTimeout(done, lines.length === 2 ? 1200 : 1)
-      },
-    })
-    const streams = io()
-    expect(
-      await runPrint(await booted(), parseArgs(['-p', 'q', '--mode', 'stream-json']), { ...streams, stdout }),
-    ).toBe(0)
-    const frames = lines.map((line) => JSON.parse(line))
-    expect(frames.at(-1)).toMatchObject({ v: 'agnes-cli-result/v1' })
-    const sequences = frames.slice(0, -1).map((frame) => frame.event.seq)
-    expect(sequences).toEqual(Array.from({ length: sequences.length }, (_, i) => sequences[0] + i))
-    expect(frames.at(-2)?.event.type).toBe('turn/end')
-    expect(streams.err()).not.toContain('no turn/end')
-  })
+  it.each([1, 2, 3])(
+    'drains slow streaming output in order when frame %i exceeds the ledger idle deadline',
+    async (slowFrame) => {
+      const lines: string[] = []
+      const stdout = new Writable({
+        write(chunk, _encoding, done) {
+          lines.push(chunk.toString())
+          setTimeout(done, lines.length === slowFrame ? 1200 : 1)
+        },
+      })
+      const streams = io()
+      const ep = scriptedEndpoint({
+        opening: [
+          ['session/start', sessionStart],
+          ['x/agnes/code-mode/kernel', { alive: false, reason: 'session-start' }],
+        ],
+        reply: 'today',
+      })
+      expect(
+        await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode', 'stream-json']), {
+          ...streams,
+          stdout,
+        }),
+      ).toBe(0)
+      const frames = lines.map((line) => JSON.parse(line))
+      expect(frames.at(-1)).toMatchObject({ v: 'agnes-cli-result/v1', text: 'today' })
+      const sequences = frames.slice(0, -1).map((frame) => frame.event.seq)
+      expect(sequences).toEqual(Array.from({ length: sequences.length }, (_, i) => sequences[0] + i))
+      expect(frames.at(-2)?.event.type).toBe('turn/end')
+      expect(streams.err()).not.toContain('no turn/end')
+    },
+  )
   it('finishes cleanly when a stream-json reader closes its pipe', async () => {
     const stdout = new Writable({
       write(_chunk, _encoding, callback) {
@@ -768,9 +781,18 @@ describe('runPrint in text mode', () => {
   // What a run did before its prompt is in its log too: which build and preset, which permission, which
   // model. The attach replays those rows before it answers, not after.
   it('stream-json prints the whole ledger of a new session, from its first row', async () => {
+    const systemPrompt = {
+      config: {
+        personaPrefix: 'private-prefix',
+        personaSuffix: 'private-suffix',
+        replyStyle: 'private-style',
+      },
+      provider: { id: 'agnes.system-prompt', version: '1' },
+      hash: 'b'.repeat(64),
+    }
     const ep = scriptedEndpoint({
       opening: [
-        ['session/start', sessionStart],
+        ['session/start', { ...sessionStart, systemPrompt }],
         ['x/agnes/code-mode/kernel', { alive: false, reason: 'session-start' }],
       ],
       reply: 'today',
@@ -779,6 +801,10 @@ describe('runPrint in text mode', () => {
     expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode', 'stream-json']), o)).toBe(0)
     const events = streamed(o.out())
     expect(events[0]).toMatchObject({ type: 'session/start', data: sessionStart })
+    expect(events[0]?.data).toMatchObject({
+      systemPrompt: { provider: systemPrompt.provider, hash: systemPrompt.hash },
+    })
+    expect(o.out()).not.toContain('private-')
     expect(events[1]).toMatchObject({ type: 'x/agnes/code-mode/kernel' })
     expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index + 1))
   })

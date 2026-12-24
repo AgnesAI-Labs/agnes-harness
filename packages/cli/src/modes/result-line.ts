@@ -1,4 +1,4 @@
-import type { DecisionSnapshot, EventEnvelope, ToolCall, TurnEndReason } from '@agnes/protocol'
+import type { DecisionSnapshot, EventEnvelope, SessionStart, ToolCall, TurnEndReason } from '@agnes/protocol'
 
 export const RESULT_V = 'agnes-cli-result/v1' as const
 
@@ -125,6 +125,16 @@ export const EVENT_V = 'agnes-cli-event/v1' as const
 
 /** One session event per line, as it arrives: what `--mode stream-json` writes before the result line. */
 export function cliEventLine(event: EventEnvelope): string {
+  // Keep the public envelope valid without exposing private, pinned prompt text.
+  // The stored session and the model still use the original configuration.
+  if (event.type === 'session/start') {
+    const data = event.data as SessionStart
+    if (data.systemPrompt) {
+      const { hash, provider } = data.systemPrompt
+      const safe = { ...data, systemPrompt: { provider, hash, config: {} } }
+      return `${JSON.stringify({ schema: EVENT_V, event: { ...event, data: safe } })}\n`
+    }
+  }
   return `${JSON.stringify({ schema: EVENT_V, event })}\n`
 }
 
