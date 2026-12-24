@@ -15,6 +15,7 @@ struct PointerPair: Codable {
   let start: CGPoint
   let end: CGPoint?
   var drag: PointerRequest.DragTiming? = nil
+  var window: PointerWindow? = nil
 
   var valid: Bool {
     let allowed: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
@@ -24,11 +25,15 @@ struct PointerPair: Codable {
       && (end == nil ? drag == nil : drag?.valid == true)
       && [start, end].compactMap { $0 }.allSatisfy {
         $0.x.isFinite && $0.y.isFinite && abs($0.x) < 1e6 && abs($0.y) < 1e6
+          && (window?.contains($0) ?? true)
       }
   }
 
   func acceptsAtomicHold(_ milliseconds: Int) -> Bool {
-    if end == nil { return drag == nil && PointerRequest.clickHold.contains(milliseconds) }
+    if end == nil {
+      return drag == nil && PointerRequest.clickHold.contains(milliseconds)
+        && (clicks == 1 || milliseconds < KeyWatch.heldLimit)
+    }
     return drag?.valid == true && drag?.duration == milliseconds
   }
 
@@ -88,11 +93,17 @@ final class PointerReceipt: PressReceipt {
   let tag: Int64
   private(set) var position: CGPoint
   private var moves = [CGPoint]()
+  private let target: PointerDelivery.Target?
+  private let acknowledgeMove: () -> Bool
   private(set) var held = false
   private var up = false
   private var failed = false
   var finished: Bool { up || failed }
-  init(_ pair: PointerPair, sender: pid_t, tag: Int64) {
+  init(_ pair: PointerPair, sender: pid_t, tag: Int64, pid: pid_t? = nil,
+    acknowledgeMove: @escaping () -> Bool = { false })
+  {
+    self.target = pair.window.map { .init(pid: pid ?? 0, window: $0.number) }
+    self.acknowledgeMove = acknowledgeMove
     self.pair = pair
     self.sender = sender
     self.tag = tag
@@ -113,19 +124,34 @@ final class PointerReceipt: PressReceipt {
       failed = true
       return
     }
-    observeTagged(type, pid: pid, point: event.location)
+    observeTagged(type, pid: pid, point: event.location,
+      destination: event.getIntegerValueField(.eventTargetUnixProcessID),
+      under: event.getIntegerValueField(.mouseEventWindowUnderMousePointer),
+      handler: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
   }
 
-  func observeTagged(_ type: CGEventType, pid: pid_t, point: CGPoint) {
+  func observeTagged(_ type: CGEventType, pid: pid_t, point: CGPoint,
+    destination: Int64 = 0, under: Int64 = 0, handler: Int64 = 0)
+  {
+    if let target, target.pid <= 1 || !target.matches(pid: destination, under: under, handler: handler) {
+      failed = true
+      return
+    }
     if type == pair.button.down, pid == sender, !held, !finished, point == pair.start {
       held = true
     } else if type == pair.button.drag, pid == sender, held, !finished, let end = pair.end,
       advances(to: point, end: end)
     {
+      if target != nil {
+        guard let path = PointerDragPath(from: pair.start, to: end, drag: pair.drag),
+          moves.count < path.steps, point == path.point(moves.count + 1)
+        else { failed = true; return }
+      }
       position = point
       // Even if a tap missed a step, cleanup must follow the last owned
       // point. Retain at most one extra move to detect an overlong path.
       if moves.count <= PointerRequest.DragTiming.maxSteps { moves.append(point) }
+      if target != nil && !acknowledgeMove() { failed = true }
     } else if type == pair.button.up, pid == getpid(), held, !up, point == position {
       held = false
       up = true
@@ -158,7 +184,9 @@ final class PointerReceipt: PressReceipt {
   }
 
   static func run(_ link: WatchLink, config: KeyWatch.Binding, pair: PointerPair) throws {
-    let receipt = PointerReceipt(pair, sender: config.parent, tag: config.tag)
+    let windowRelease = try WindowPointerPress.prepare(config, releasing: true)
+    let receipt = PointerReceipt(pair, sender: config.parent, tag: config.tag, pid: config.target,
+      acknowledgeMove: { link.send(Data([5])) })
     let release = try pair.event(pair.button.up, at: pair.start, tag: config.tag)
     let mask = [pair.button.down, pair.button.drag, pair.button.up].reduce(CGEventMask(0)) {
       $0 | (1 << $1.rawValue)
@@ -182,12 +210,17 @@ final class PointerReceipt: PressReceipt {
     let ok = KeyWatch.monitor(
       link, hold: config.hold, receipt: receipt, dragging: pair.end != nil,
       canRelease: {
-        config.current && !CGEventSource.buttonState(.hidSystemState, button: pair.button.cg)
+        CGPreflightPostEventAccess() && !CGEventSource.buttonState(.hidSystemState, button: pair.button.cg)
+          && config.current
       }
     ) {
-      release.location = receipt.position
-      release.timestamp = DispatchTime.now().uptimeNanoseconds
-      release.postToPid(config.target)
+      if let windowRelease {
+        _ = windowRelease.post(pair.button.up, at: receipt.position)
+      } else {
+        release.location = receipt.position
+        release.timestamp = DispatchTime.now().uptimeNanoseconds
+        release.postToPid(config.target)
+      }
     }
     guard ok, config.current, PointerPair.released else { throw Refusal.unconfirmed }
     let complete = receipt.complete(hold: config.hold)

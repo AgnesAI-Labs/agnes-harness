@@ -104,6 +104,7 @@ public final class KeyWatch {
   private let link: WatchLink
   private let child: Process
   private let down: CGEvent
+  private let windowPress: WindowPointerPress?
   private let config: Binding
 
   static func helper() -> Process {
@@ -137,6 +138,7 @@ public final class KeyWatch {
     self.child = child
     guard config.parent == getpid(), config.valid, config.current, let own = Self.identity(getpid())
     else { throw Refusal.unavailable }
+    windowPress = try WindowPointerPress.prepare(config, releasing: false)
     if let pair = config.pointer {
       down = try pair.event(pair.button.down, at: pair.start, tag: config.tag)
     } else {
@@ -168,8 +170,12 @@ public final class KeyWatch {
     let now = DispatchTime.now()
     guard allowed(now) else { throw WatchLink.NotPosted() }
     try link.beginPost()
-    down.timestamp = now.uptimeNanoseconds
-    down.postToPid(config.target)
+    if let windowPress {
+      guard windowPress.post(down.type, at: down.location) else { throw WatchLink.NotPosted() }
+    } else {
+      down.timestamp = now.uptimeNanoseconds
+      down.postToPid(config.target)
+    }
     return now
   }
 
@@ -181,7 +187,7 @@ public final class KeyWatch {
   private var ended = false
 
   func postHeld() -> Bool {
-    guard config.hold == Self.heldLimit, config.pointer?.end == nil, ready, state.withLock({
+    guard windowPress == nil, config.hold == Self.heldLimit, config.pointer?.end == nil, ready, state.withLock({
       guard !posted, !ended, link.send(Data([1])) else { return false }
       posted = true
       return true
@@ -210,8 +216,15 @@ public final class KeyWatch {
       guard link.read(60) == Data([4]) else { return false }
       acceptedDrag = true
     }
-    guard let pair = config.pointer, pair.end != nil,
-      let event = try? pair.event(pair.button.drag, at: point, tag: config.tag),
+    guard let pair = config.pointer, pair.end != nil else { return false }
+    if let windowPress {
+      guard ready, check(), link.send(Data([1])),
+        windowPress.post(pair.button.drag, at: point) else { return false }
+      // No subsequent segment until the independent watcher saw this
+      // exact tagged step at the original window.
+      return link.read(60) == Data([5])
+    }
+    guard let event = try? pair.event(pair.button.drag, at: point, tag: config.tag),
       ready, check(), link.send(Data([1])) else { return false }
     event.timestamp = DispatchTime.now().uptimeNanoseconds
     event.postToPid(config.target)

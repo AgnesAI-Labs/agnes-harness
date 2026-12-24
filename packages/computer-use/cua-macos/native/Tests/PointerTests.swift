@@ -59,8 +59,8 @@ final class PointerTests: XCTestCase {
     let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b,
       drag: .init(duration: 2000, steps: 32))
     let click = PointerPair(button: .right, flags: 0, clicks: 1, start: a, end: nil)
-    XCTAssertTrue(click.acceptsAtomicHold(1000))
-    XCTAssertFalse(click.acceptsAtomicHold(1001))
+    XCTAssertTrue(click.acceptsAtomicHold(5000))
+    XCTAssertFalse(click.acceptsAtomicHold(5001))
     XCTAssertTrue(pair.acceptsAtomicHold(2000))
     XCTAssertFalse(pair.acceptsAtomicHold(2001))
     XCTAssertFalse(PointerPair(button: .left, flags: CGEventFlags.maskSecondaryFn.rawValue,
@@ -168,8 +168,16 @@ final class PointerTests: XCTestCase {
 
   func testButtonsModifiersAndIPCRejectPartialGestures() throws {
     let p = base.merging(["x": 8, "y": 9]) { $1 }
-    XCTAssertEqual(try PointerRequest(method: "click", params: p).press?.duration, 35)
-    for hold in [0, 1, 35, 1000] {
+    for (button, duration) in [("left", 1), ("right", 28), ("middle", 28)] {
+      let request = try PointerRequest(method: "click", params: p.merging(["mouseButton": button]) { $1 })
+      XCTAssertEqual(request.press?.duration, duration)
+      XCTAssertEqual(request.press?.extended, false)
+      let zero = try PointerRequest(method: "click",
+        params: p.merging(["mouseButton": button, "holdMs": 0]) { $1 })
+      XCTAssertEqual(zero.press?.duration, 0)
+      XCTAssertFalse(PointerPlan.plainClick(zero))
+    }
+    for hold in [0, 1, 35, 1000, 5000] {
       let request = try PointerRequest(method: "click", params: p.merging(["holdMs": hold]) { $1 })
       XCTAssertEqual(request.press?.duration, hold)
       XCTAssertEqual(request.press?.extended, true)
@@ -191,7 +199,7 @@ final class PointerTests: XCTestCase {
         (200..<300).contains(elapsed))
     }
     for patch: Object in [["clickCount": 3], ["mouseButton": "wrong"], ["modifiers": ["meta"]],
-      ["modifiers": ["shift", "shift"]], ["x": -1], ["holdMs": 1001],
+      ["modifiers": ["shift", "shift"]], ["x": -1], ["holdMs": 5001],
       ["mouseButton": "right", "clickCount": 2], ["elementId": "e"], ["space": "window"]] {
       XCTAssertThrowsError(try PointerRequest(method: "click", params: p.merging(patch) { $1 }))
     }
@@ -205,6 +213,8 @@ final class PointerTests: XCTestCase {
       let press = try XCTUnwrap(request.press)
       for role in [kAXTextAreaRole, kAXSliderRole, kAXCheckBoxRole, kAXRowRole] {
         XCTAssertEqual(PointerPlan.canVerifyClick(press, role: role), button == "left")
+        XCTAssertEqual(PointerPlan.canVerifyClick(press, role: role, directed: true),
+          button == "left" || role == kAXSliderRole)
       }
     }
     let double = try XCTUnwrap(PointerRequest(
@@ -306,6 +316,11 @@ final class PointerTests: XCTestCase {
   }
 
   func testScrollRequiresBoundedNonzeroAxesAndNeverPresses() throws {
+    let roles = [kAXTextAreaRole, kAXScrollAreaRole, kAXGroupRole, kAXScrollAreaRole]
+    XCTAssertEqual(try PointerPlan.scrollReceiver(path: Array(roles.indices)) { roles[$0] }, 1)
+    XCTAssertThrowsError(try PointerPlan.scrollReceiver(path: Array(roles.indices)) {
+      $0 == 1 ? nil : roles[$0]
+    })
     let p = base.merging(["x": 5, "y": 3, "deltaLinesX": -10, "deltaLinesY": 10]) { $1 }
     XCTAssertNil(try PointerRequest(method: "scroll", params: p).press)
     for patch: Object in [["deltaLinesX": -11], ["deltaLinesY": 11], ["deltaLinesX": 0, "deltaLinesY": 0],
@@ -478,16 +493,15 @@ final class PointerTests: XCTestCase {
       let remote = try WatchLink(sockets[1])
       let mid = CGPoint(x: 20, y: 15)
       if held {
-        receipt.observe(.leftMouseDown, try pair.event(.leftMouseDown, at: a, tag: 77))
-        receipt.observe(.leftMouseDragged, try pair.event(.leftMouseDragged, at: mid, tag: 77))
+        receipt.observeTagged(.leftMouseDown, pid: getpid(), point: a)
+        receipt.observeTagged(.leftMouseDragged, pid: getpid(), point: mid)
       }
-      let up = try pair.event(.leftMouseUp, at: mid, tag: 77)
       try demand(remote.send(Data([1])))
       remote.end()
       var releases = [CGPoint]()
       let ok = KeyWatch.monitor(link, hold: duration, receipt: receipt, dragging: true, canRelease: { true }) {
         releases.append(receipt.position)
-        receipt.observe(.leftMouseUp, up)
+        receipt.observeTagged(.leftMouseUp, pid: getpid(), point: mid)
       }
       XCTAssertEqual(releases, held ? [mid] : [])
       XCTAssertEqual(remote.read(0, limit: 3), held ? Data([4]) : nil)

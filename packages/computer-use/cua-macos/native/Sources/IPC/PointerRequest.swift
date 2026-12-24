@@ -5,7 +5,7 @@ struct PointerRequest {
     case relative, pixel
   }
 
-  static let clickHold = 0...1000
+  static let clickHold = 0...5000
   static let dragDuration = 1...5000
 
   // Runtime policy, never part of the model's drag parameters. Check it
@@ -62,7 +62,7 @@ struct PointerRequest {
       self.button = button
       flags = try HeldKey.flags((p["modifiers"] as? [String] ?? []).map(methodKey))
       count = try p["clickCount"] == nil ? 1 : p.number("clickCount")
-      let hold = try p["holdMs"] == nil ? 35 : p.number("holdMs")
+      let hold = try p["holdMs"] == nil ? (button == .left ? 1 : 28) : p.number("holdMs")
       try demand((1...(button == .left ? 2 : 1)).contains(count))
       try demand(PointerRequest.clickHold.contains(hold))
       extended = p["holdMs"] != nil

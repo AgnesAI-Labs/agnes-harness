@@ -141,7 +141,7 @@ extension PointerPlan {
 
   var mechanism: String {
     if receiver.usesAX { return kAXPressAction }
-    return directedTracking ? "SLEventPostToPid" : "CGEventToPid"
+    return directedTracking || pressWindow != nil ? "SLEventPostToPid" : "CGEventToPid"
   }
 
   func send(
@@ -165,7 +165,7 @@ extension PointerPlan {
       if let slot, !delivered { feedback.clear(slot) }
     }
     let live = { [self] in
-      guard plan.fence.holding(owner, activity: activity) else { return false }
+      guard !Task.isCancelled, plan.fence.holding(owner, activity: activity) else { return false }
       guard CGEvent(source: nil)?.location == cursor, PointerPair.released,
         (try? KeyboardPlan.released(nil)) != nil
       else {
@@ -210,7 +210,7 @@ extension PointerPlan {
         for index in 1...press.count {
           let pair = PointerPair(
             button: press.button, flags: press.flags.rawValue, clicks: index,
-            start: start.point, end: end?.point, drag: press.drag)
+            start: start.point, end: end?.point, drag: press.drag, window: pressWindow)
           guard pair.acceptsAtomicHold(press.duration) else { return .refused }
           let config = KeyWatch.Binding(
             parent: getpid(), target: process.pid, launched: process.launched,
@@ -248,8 +248,7 @@ extension PointerPlan {
             heartbeat: {
               let pulse = motion.advance { point, current in
                 watch.drag(to: point) {
-                  (try? self.check(unchanged: false)) != nil
-                    && (try? self.observation.window.hit(point)) != nil && live() && current()
+                  current() && (try? self.checkDragPoint(point, live: live)) != nil && current()
                 }
               }
               switch pulse {

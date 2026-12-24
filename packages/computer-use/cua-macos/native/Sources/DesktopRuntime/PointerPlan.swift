@@ -129,6 +129,7 @@ struct PointerPlan {
 
   let input: PointerRequest
   let receiver: PointerReceiver<AXUIElement>
+  let pressWindow: PointerWindow?
   let start: Anchor
   let end: Anchor?
   let bars: [(ScrollBar, Int)]
@@ -164,8 +165,10 @@ struct PointerPlan {
 
   // Require a supported postcondition before arming a physical click. A
   // successful PID tap cannot establish a context menu or a second toggle.
-  static func canVerifyClick(_ press: PointerRequest.Press, role: String) -> Bool {
-    guard press.button == .left else { return false }
+  static func canVerifyClick(_ press: PointerRequest.Press, role: String, directed: Bool = false) -> Bool {
+    // Only a bound slider offers an independent numeric readback for
+    // secondary buttons. Never infer a menu, selection or activation.
+    guard press.button == .left else { return directed && role == kAXSliderRole }
     switch role {
     case kAXCheckBoxRole, kAXRadioButtonRole: return press.count == 1
     case kAXTextFieldRole, kAXTextAreaRole, kAXSliderRole, kAXRowRole, kAXGroupRole, kAXImageRole:
@@ -320,15 +323,29 @@ struct PointerPlan {
     }
     let source = try resolve(r.start)
     if receiver.usesAX && !Self.pressable(source.element) { throw Refusal.forbidden }
+    if r.press != nil, !receiver.usesAX, identity.window.routesTrackingByWindow {
+      let number = try identity.window.binding.trackingNumber(identity.screenID)
+      guard identity.catalogID == number, identity.window.numberIsCurrent,
+        !identity.window.readOnly else { throw Refusal.stale }
+      pressWindow = PointerWindow(number: number, bounds: identity.rect)
+    } else { pressWindow = nil }
+    if let press = r.press, press.button != .left {
+      guard pressWindow != nil, source.element.control.role == kAXSliderRole,
+        let value = source.element.value.flatMap(Double.init), value.isFinite else { throw Refusal.unavailable }
+    }
     if case .click(let press) = r.operation,
-      !Self.canVerifyClick(press, role: source.element.control.role) { throw Refusal.unavailable }
+      !Self.canVerifyClick(press, role: source.element.control.role, directed: pressWindow != nil)
+    { throw Refusal.unavailable }
     let destination: Anchor?
     if case .drag(_, let to) = r.operation {
       let last = try resolve(to)
+      // Only these controls have a drag postcondition. A different
+      // receiver would need its own independently reviewed drop effect.
+      guard source.element.control.node == last.element.control.node,
+        [kAXSliderRole, kAXTextFieldRole, kAXTextAreaRole].contains(source.element.control.role),
+        floor(source.point.x) != floor(last.point.x) || floor(source.point.y) != floor(last.point.y)
+      else { throw Refusal.forbidden }
       destination = last
-      try demand(
-        floor(source.point.x) != floor(last.point.x)
-          || floor(source.point.y) != floor(last.point.y))
     } else { destination = nil }
     var expected = [(ScrollBar, Int)]()
     var scrolling: ElementState?
@@ -369,8 +386,25 @@ struct PointerPlan {
     }
   }
 
+  func checkDragPoint(_ point: CGPoint, live: () -> Bool) throws {
+    guard end != nil, live() else { throw Refusal.stale }
+    try check(unchanged: false)
+    let identity = observation.window
+    if let visual = observation.visual {
+      guard let inspection = visual.inspection, live() else { throw Refusal.stale }
+      try inspection.verify(PixelInspection(identity, check: { try demand(live()) }))
+    }
+    guard live(), try identity.hit(point) == start.element.control.node,
+      start.element.frame?.contains(point) == true, live()
+    else { throw Refusal.stale }
+  }
+
   func check(unchanged: Bool) throws {
     let identity = observation.window
+    if let pressWindow {
+      guard identity.window.numberIsCurrent, identity.window.binding.number == pressWindow.number,
+        identity.rect == pressWindow.bounds else { throw Refusal.stale }
+    }
     guard try identity.pointerWindow() == receiver, !receiver.usesAX || observation.focusedDocument
     else { throw Refusal.stale }
     try observation.context.check(identity.window)
@@ -416,8 +450,10 @@ struct PointerPlan {
         return lines > 0 ? now < bar.position : now > bar.position
       }
     }
-    guard let press = input.press, press.button == .left else { return false }
+    guard let press = input.press else { return false }
     let old = start.element
+    guard press.button == .left || (pressWindow != nil && old.control.role == kAXSliderRole)
+    else { return false }
     if old.folder != nil {
       // check(unchanged: false) already proved the exact new selection.
       guard let before = observation.folderCollection(old)?.selection else { return false }
