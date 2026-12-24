@@ -158,11 +158,12 @@ struct Observation {
   func permitsElement(_ element: ElementState) -> Bool {
     guard !requiresCreatedEditor, visual == nil, element.enabled,
       !PixelControl.sensitive(element.label), element.id != submission?.element.id else { return false }
-    if complete { return true }
     let control = element.control
-    guard let identity = control.identity, identity.node == control.node,
+    guard window.window.readScope?.readOnly == false, !control.menu,
+      let identity = control.identity, identity.hasPathEvidence, identity.node == control.node,
       identity.role == control.role, control.window.binding == window.window.binding
     else { return false }
+    if complete { return true }
     return identity.independentTarget(control.position, root: window.window.ax, depth: control.depth)
   }
 

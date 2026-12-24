@@ -245,8 +245,9 @@ final class ParentAXTests: XCTestCase {
       if name == kAXParentAttribute, node > 9 { return (.success, 2) }
       return nil
     }
-    for limit in [6, 5000] {
-      let snapshot = try tree.project(depth: 2, limit: limit, budget: AXReadBudget(), focusPath: [3]) {
+    for (depth, limit) in [(2, 6), (4, 32), (3, 60), (50, 5000)] {
+      let snapshot = try tree.project(depth: depth, limit: limit,
+        budget: AXReadBudget(recoveryCalls: limit), focusPath: [3]) {
         row, depth, position in (row: row, depth: depth, position: position)
       }
       XCTAssertFalse(snapshot.complete)
@@ -270,13 +271,29 @@ final class ParentAXTests: XCTestCase {
       XCTAssertFalse(button.row.independentTarget(nil, root: 0, depth: 2))
       XCTAssertFalse(button.row.independentTarget(button.position, root: 99, depth: 2))
       XCTAssertFalse(button.row.independentTarget(field.position, root: 0, depth: 2))
+      var invalid = button.row
+      invalid.childCountUnknown = true
+      XCTAssertFalse(invalid.independentTarget(button.position, root: 0, depth: 2))
+      invalid = button.row
+      invalid.unreadableChildRanges = [0..<1]
+      XCTAssertFalse(invalid.independentTarget(button.position, root: 0, depth: 2))
+      invalid = button.row
+      invalid.originalIndex = 1
+      XCTAssertFalse(invalid.independentTarget(button.position, root: 0, depth: 2))
+      let click: Object = ["appHandle": "editor", "windowId": "doc", "snapshotId": "page", "elementId": "create"]
+      XCTAssertTrue(try signedCall("click", click).targetsPartialElement("create", focused: false, axInsertion: false))
+      for extra: Object in [["holdMs": 0], ["mouseButton": "right"], ["clickCount": 2], ["modifiers": ["shift"]]] {
+        let gesture = try signedCall("click", click.merging(extra) { $1 })
+        XCTAssertFalse(gesture.targetsPartialElement("create", focused: false, axInsertion: false))
+      }
       let range = tree.range
       var dispatched = 0
       func send() throws {
         guard button.row.independentTarget(button.position, root: 0, depth: button.depth),
           let position = button.position,
           NewDocument.matches(role: button.row.role, label: "New Document") else { throw Refusal.stale }
-        try tree.revalidate(position, node: 4, role: button.row.role, depth: 2, budget: AXReadBudget())
+        try tree.checkTarget(button.row, position: position, depth: button.depth,
+          in: snapshot.controls.lazy.map { Optional($0.row) }, budget: AXReadBudget(recoveryCalls: limit))
         dispatched += 1
       }
       try send()
@@ -292,6 +309,133 @@ final class ParentAXTests: XCTestCase {
       secure = false
       XCTAssertEqual(dispatched, 1)
     }
+  }
+
+  func testPathRejectsGapsOnTheReceiverOrAncestorsButIgnoresUnrelatedRows() throws {
+    typealias Row = TreeIdentity<Int>
+    let original = [
+      Row(node: 0, role: kAXWindowRole, parent: nil),
+      Row(node: 1, role: kAXToolbarRole, parent: 0),
+      Row(node: 2, role: kAXButtonRole, parent: 1),
+      Row(node: 3, role: kAXListRole, parent: 0, unreadableChildRanges: [349..<350]),
+    ]
+    func check(_ rows: [Row]) throws {
+      try Row.checkPath(2, in: rows) { $0 }
+    }
+    try check(original)
+    for index in 0...2 {
+      var rows = original
+      rows[index].childCountUnknown = true
+      XCTAssertThrowsError(try check(rows))
+      rows = original
+      rows[index].unreadableChildRanges = [0..<1]
+      XCTAssertThrowsError(try check(rows))
+      rows = original
+      rows.remove(at: index)
+      XCTAssertThrowsError(try check(rows))
+    }
+    for role in [kAXSheetRole, kAXWindowRole] {
+      var rows = original
+      rows[1] = Row(node: 1, role: role, parent: 0)
+      XCTAssertThrowsError(try check(rows))
+    }
+    XCTAssertThrowsError(try check(original + [original[1]]))
+  }
+
+  func testRecoveredToolbarKeepsItsOriginalOrderWhenTheWholeRangeStillFails() throws {
+    let toolbar = Array(4...9)
+    let reordered = Array(toolbar.reversed())
+    let children = [0: [1, 2, 3], 1: toolbar, 2: Array(10...5010)]
+    let roles = [1: kAXToolbarRole, 2: kAXListRole, 3: kAXTextAreaRole, 4: kAXButtonRole]
+    var tree = reader(children: children) { node, name in
+      if name == kAXRoleAttribute, let role = roles[node] { return (.success, role) }
+      if name == kAXSelectedChildrenAttribute { return (.success, [Int]()) }
+      if name == kAXParentAttribute, node >= 10 { return (.success, 2) }
+      if name == kAXModalAttribute { return (.success, false) }
+      return nil
+    }
+    let range = tree.range
+    var changed = false
+    var failure: AXError?
+    var failedRanges = Set<Range<Int>>()
+    var replaying = false
+    tree.range = { node, indices in
+      if node == 1, let failure {
+        if failure == .success { return (.success, [4]) }
+        if indices.count == 1 { return (failure, nil) }
+      }
+      if node == 1 && indices.count > 1 {
+        guard failedRanges.insert(indices).inserted else { return (.invalidUIElement, nil) }
+        return (.cannotComplete, nil)
+      }
+      if node == 1 && changed && replaying { return (.success, Array(reordered[indices])) }
+      if node == 1 && indices.upperBound == toolbar.count { replaying = true }
+      return range(node, indices)
+    }
+    for (depth, limit) in [(4, 32), (3, 60)] {
+      failedRanges.removeAll()
+      let sample = try tree.project(depth: depth, limit: limit, budget: AXReadBudget(recoveryCalls: limit),
+        focusPath: [3]) { row, depth, position in (row: row, depth: depth, position: position) }
+      XCTAssertFalse(sample.complete)
+      let button = try XCTUnwrap(sample.controls.first { $0.row.node == 4 })
+      let path = try XCTUnwrap(button.position)
+      XCTAssertTrue(button.row.independentTarget(path, root: 0, depth: button.depth))
+      func validate(_ budget: AXReadBudget) throws {
+        failedRanges.removeAll()
+        replaying = false
+        try tree.checkTarget(button.row, position: path, depth: button.depth,
+          in: sample.controls.lazy.map { Optional($0.row) }, budget: budget)
+      }
+      let budget = AXReadBudget(recoveryCalls: limit)
+      XCTAssertNoThrow(try validate(budget))
+      // apply verifies at the dispatch fence and again immediately before
+      // the selected AX mechanism. Both checks share the original budget.
+      XCTAssertNoThrow(try validate(budget))
+      XCTAssertLessThan(budget.recoveryCalls, limit)
+      changed = true
+      XCTAssertThrowsError(try validate(AXReadBudget(recoveryCalls: limit)))
+      changed = false
+      XCTAssertThrowsError(try validate(AXReadBudget(recoveryCalls: 0)))
+      failure = .success // A short successful range may not be repaired.
+      XCTAssertThrowsError(try validate(AXReadBudget(recoveryCalls: limit)))
+      failure = .apiDisabled
+      XCTAssertThrowsError(try validate(AXReadBudget(recoveryCalls: limit))) {
+        XCTAssertTrue($0 is AXPermissionDenied)
+      }
+      failure = .cannotComplete
+      XCTAssertThrowsError(try validate(AXReadBudget(recoveryCalls: limit)))
+      failure = nil
+      weak var observed: AXReadBudget?
+      let cancel = AXReadBudget(recoveryCalls: limit, check: {
+        if observed?.inRecovery == true { throw CancellationError() }
+      })
+      observed = cancel
+      XCTAssertThrowsError(try validate(cancel)) { XCTAssertTrue($0 is CancellationError) }
+    }
+  }
+
+  func testLocalActionRequiresTheOriginalWindowAndExplicitNonmodalEvidence() throws {
+    var modal: (AXError, Any?) = (.success, false)
+    let tree = reader { node, name in
+      node == 0 && name == kAXModalAttribute ? modal : nil
+    }
+    func check(_ roots: [Int] = [0], listed: Bool = true, menu: Int? = nil) throws {
+      let scope = AXReadScope(roots: roots, listed: listed, menu: menu, receiver: nil)
+      try tree.checkModalScope(scope, budget: AXReadBudget())
+    }
+    try check()
+    XCTAssertThrowsError(try check([0, 8]))
+    XCTAssertThrowsError(try check([9]))
+    XCTAssertThrowsError(try check(listed: false))
+    XCTAssertThrowsError(try check(menu: 5))
+    for reply: (AXError, Any?) in [
+      (.success, true), (.success, 0), (.success, "false"), (.noValue, nil), (.failure, nil),
+    ] {
+      modal = reply
+      XCTAssertThrowsError(try check())
+    }
+    modal = (.apiDisabled, nil)
+    XCTAssertThrowsError(try check()) { XCTAssertTrue($0 is AXPermissionDenied) }
   }
 
   func testSnapshotPositionsFitLinearBudgetAndReplayAcrossPages() throws {

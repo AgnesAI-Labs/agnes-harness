@@ -49,7 +49,13 @@ extension MethodCall {
   func targetsPartialElement(_ id: String, focused: Bool, axInsertion: Bool) -> Bool {
     switch kind {
     case .typeText: return focused && axInsertion
-    case .invoke, .performAction, .click, .setValue, .selectText:
+    case .click:
+      // Only the ordinary one-click AX branch reaches this verifier.
+      return params["elementId"] as? String == id && params["holdMs"] == nil
+        && (params["mouseButton"] as? String ?? "left") == "left"
+        && (params["clickCount"] as? Int ?? 1) == 1
+        && (params["modifiers"] as? [String] ?? []).isEmpty
+    case .invoke, .performAction, .setValue, .selectText:
       return params["elementId"] as? String == id
     default: return false
     }
@@ -67,6 +73,8 @@ extension Desktop {
       ? input.call.boundAction(lease: input.lease, catalog: AXCatalog.live(el)) : nil
     let replacement = try input.call.replacementText(binding, role: el.control.role,
       expected: el.value, edit: el.text?.edit, caret: el.text?.caret)
+    let pathBudget = AXReadBudget(recoveryCalls: obs.limit, deadline: min(obs.expires, input.deadline),
+      check: input.check)
     let verify = {
       if obs.requiresCreatedEditor {
         guard self.needsCreatedEditor, [.typeText, .setValue, .paste].contains(method),
@@ -83,7 +91,7 @@ extension Desktop {
           try obs.requireDelivered(el.id)
         }
       }
-      try obs.checkTreePath(el)
+      try obs.checkTreePath(el, budget: pathBudget)
       try el.validate(editing: el.text != nil)
       if let activation {
         guard try input.call.activation(in: AXCatalog.live(el), lease: input.lease) == activation
