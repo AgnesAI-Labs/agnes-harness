@@ -51,9 +51,9 @@
   }
   /* The local macOS conversation header shares the caption's center with the sidebar controls. */
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-  body[data-agnes-region="app"]:not([data-agh-active-backend="cloud"]):has(
-    > #agh-desktop-chrome:not([hidden])
-  ):has(
+  body[data-agnes-region="app"]:not([data-sidebar-layout="drawer"]):not(
+    [data-agh-active-backend="cloud"]
+  ):has(> #agh-desktop-chrome:not([hidden])):has(
     > #app-root > #main-content:not([data-home-page]) > .workbench-split > #conversation-shell:not(:empty)
   ):not(:has(#empty-state:not([hidden]))) {
     & > #app-root > #main-content {
@@ -365,13 +365,11 @@
     }
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 901px) {
     body:not(.sidebar-collapsed) .sidebar-toggle {
       display: none;
     }
-  }
 
-  @media (min-width: 1024px) {
     body:not(.sidebar-collapsed) .sidebar-close {
       display: inline-flex;
     }

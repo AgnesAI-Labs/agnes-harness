@@ -2381,11 +2381,10 @@ describe('web session selection', () => {
     expect(model.querySelector('[data-model-label]')?.textContent).toBe('model-a')
     expect(model.getAttribute('aria-label')).toBe('当前会话模型：model-a')
     model.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    await vi.waitFor(() =>
-      expect(document.getElementById(model.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
-        '当前会话模型：model-a',
-      ),
-    )
+    await vi.waitFor(() => {
+      const tooltip = document.getElementById(model.getAttribute('aria-describedby') ?? '')
+      expect(tooltip?.textContent).toBe('当前会话模型：model-a')
+    })
     model.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
 
     old.detach.mockRejectedValueOnce(new Error('detach cleanup failed'))

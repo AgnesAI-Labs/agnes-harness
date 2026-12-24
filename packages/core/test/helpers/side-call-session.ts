@@ -64,12 +64,12 @@ export const sideUsage = (): InferenceEvent => ({
   billing: { usdMicros: 420, source: 'gateway', subscription: false },
   response: { id: 'gen-1', model: 'side-model-2026' },
 })
-export const answer = (text = ANSWER): SideScript =>
+export const answer = (text = ANSWER, reason: 'stop' | 'length' = 'stop'): SideScript =>
   async function* (request) {
     yield sentFor(request)
     yield { type: 'text_delta', delta: text }
     yield sideUsage()
-    yield { type: 'done', reason: 'stop' }
+    yield { type: 'done', reason }
   }
 export const never = () => new Promise<never>(() => undefined)
 /** A non-streaming adapter whose response never arrives: not even the sent stamp is seen. */

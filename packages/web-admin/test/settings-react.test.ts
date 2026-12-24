@@ -188,7 +188,7 @@ it('operates the React settings pane and account dialog without losing native fo
         ?.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: id, bubbles: true })),
     )
     expect(dialog.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('model')
-    expect(dialog.querySelector('#settings-section-tabs')?.hasAttribute('hidden')).toBe(true)
+    expect(dialog.querySelector<HTMLElement>('#settings-section-tabs')?.hidden).toBe(true)
     expect(dialog.querySelectorAll('#settings-section-tabs [role="tab"]')).toHaveLength(0)
     expect(
       dialog.querySelector('#settings-everyday [aria-current="page"]')?.getAttribute('data-settings-section'),
@@ -215,7 +215,7 @@ it('operates the React settings pane and account dialog without losing native fo
   const paneRoot = createRoot(paneSlot)
   flushSync(() => paneRoot.render(createElement(SettingsPaneBuiltin, { pane: 'model' })))
   const runtime = dialog.querySelector<HTMLButtonElement>(
-    '#settings-everyday [data-settings-group="run-configuration"]',
+    '#settings-everyday [data-settings-group="run-configuration"][data-settings-section="models"]',
   )
   if (!runtime) throw new Error('runtime configuration navigation missing')
   runtime.focus()

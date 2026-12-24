@@ -316,6 +316,13 @@ export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
 export { createSessionWorkSideCall } from './loop/background-side-call.js'
 export { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
 export {
+  checkSideCallImages,
+  type SideCallContent,
+  sideCallContent,
+  sideCallEnvelope,
+  sideCallLabel,
+} from './loop/side-call-options.js'
+export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,
   type AuxiliaryVisionImageLimits,

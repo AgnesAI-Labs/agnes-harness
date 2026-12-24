@@ -661,7 +661,9 @@ it('uses shared pickers for transport, permitted credentials and headers, then r
     'HTTP API Key',
     'OAuth',
   ])
-  options.find((option) => option.textContent === 'HTTP API Key')?.click()
+  const apiKey = options.find((option) => option.textContent === 'HTTP API Key')
+  if (!apiKey) throw new Error('Missing HTTP API Key credential option')
+  apiKey.click()
   expect(byId('mcp-header-row').hidden).toBe(false)
   byId('mcp-header-name-trigger').click()
   byId('mcp-header-name-listbox-1').click()

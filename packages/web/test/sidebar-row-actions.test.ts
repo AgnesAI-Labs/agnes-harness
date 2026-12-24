@@ -165,26 +165,15 @@ describe('sidebar row actions', () => {
 
   it('keeps row actions and heading tools visible on devices without hover', () => {
     // Match whole source blocks at their original indentation to retain each rule's media scope.
-    const touchBlocks = [
+    const touchRules = [
       ...css.matchAll(/^([ \t]*)@media \(max-width: 720px\), \(hover: none\) \{([\s\S]*?)^\1\}/gm),
-    ].map(([, , block = '']) => block)
-    const headingRules = touchBlocks.flatMap((block) =>
-      rules(
-        block.match(
-          /^([ \t]*):where\(html:not\(\[data-agh-desktop-chrome="mac"\]\)\) \{([\s\S]*?)^\1\}/m,
-        )?.[2] ?? '',
-      ),
-    )
+    ].flatMap(([, , block = '']) => rules(block))
     for (const selector of ['.workspace-heading-row .workspace-row-actions', SECTION_TOOLS, LIST_TOOLS]) {
-      const heading = headingRules.find((rule) => rule.selectors.includes(selector))
+      const heading = touchRules.find((rule) => rule.selectors.includes(selector))
       expect(heading?.body).toMatch(/opacity: 1;/)
       expect(heading?.body).toMatch(/pointer-events: auto;/)
     }
-    const sessionMenu = touchBlocks
-      .flatMap((block) => rules(block))
-      .find((rule) =>
-        rule.selectors.includes(':where(html:not([data-agh-desktop-chrome="mac"])) .session-menu'),
-      )
+    const sessionMenu = touchRules.find((rule) => rule.selectors.includes('.session-menu'))
     expect(sessionMenu?.body).toMatch(/width: 1\.5rem;/)
     expect(sessionMenu?.body).toMatch(/opacity: 1;/)
     expect(sessionMenu?.body).toMatch(/pointer-events: auto;/)

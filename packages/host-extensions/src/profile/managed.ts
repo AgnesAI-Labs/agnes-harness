@@ -22,9 +22,11 @@ import {
   allocateListeners,
   automaticReconciliation,
   bundledAppFence,
+  type CompanionProvision,
   createActiveResourceHandle,
   deadline,
   managedRevision,
+  openCompanion,
   startupErrorCode,
 } from './managed-helpers.js'
 import {
@@ -35,6 +37,7 @@ import {
   managedMarkerBinding,
   markShutdown,
 } from './managed-marker.js'
+import { type ManagedModelsFactory, managedModels } from './managed-models.js'
 import {
   managedProcessGone,
   managedProcessOwner,
@@ -61,8 +64,9 @@ type Resource = ManagedPredecessor & {
     code?: string
     endpoints?: Record<string, { host: '127.0.0.1'; port: number }>
   }
-  /** Holds a release bundled-app grant: it is stopped as soon as its row is dropped (see `retireAbsent`). */
-  bundledApp?: true
+  /** A release-granted app stops as soon as its row is dropped (see `retireAbsent`). */
+  retireOnDrop?: true
+  companionCurrent?(verifyRelease?: boolean): boolean
   /** Channel plugin also declared the 3 legacy session services (channel.session/bind/unbind). */
   legacyChannelServices?: true
   /** Host-recorded channel provider metadata populated only by `registerChannel`. */
@@ -105,6 +109,7 @@ export class ProfileManagedResources {
         profiles.get(this.key)?.resources.includes(resource) !== true ||
         resource.lifetime.signal.aborted ||
         resource.status.state !== 'ready' ||
+        resource.companionCurrent?.() === false ||
         (this.current && !this.current(resource.owner, resource.integrity, resource.revision))
       )
         throw rpcError('CAPABILITY_DENIED')
@@ -114,13 +119,14 @@ export class ProfileManagedResources {
     assert()
     return value as T
   }
-  private isResourceLive(row: ActiveResourceRow): boolean {
+  private isResourceLive(row: ActiveResourceRow, verifyRelease = true): boolean {
     return (
       !this.closed &&
       !row.retired &&
       profiles.get(this.key)?.resources.includes(row as Resource) === true &&
       !row.lifetime.signal.aborted &&
-      (!this.current || Boolean(this.current(row.owner, row.integrity, row.revision)))
+      (row.companionCurrent?.(verifyRelease) ??
+        (!this.current || Boolean(this.current(row.owner, row.integrity, row.revision))))
     )
   }
   /** Resolve the current live ready resource for `(owner, id)` in this profile, across generations. */
@@ -140,20 +146,7 @@ export class ProfileManagedResources {
     }
     return out
   }
-  private readonly definitions: {
-    owner: string
-    packageId: string
-    integrity: string
-    revision: string
-    definition: ProfileManagedDefinition<unknown>
-    descriptor: ManagedServiceDescriptor
-    store: OwnedStore
-    wakesAllowed?: boolean
-    legacyChannelServices?: boolean
-    channelMeta?: Readonly<{ providerId: string; platformName: string }>
-    bundledApp?: BundledAppProvision
-    assert(): void
-  }[] = []
+  private readonly definitions: Parameters<ProfileManagedResources['register']>[0][] = []
   private closed = false
   constructor(
     private readonly key: string,
@@ -162,6 +155,7 @@ export class ProfileManagedResources {
     private readonly processIdentity?: ProcessQuery,
     private readonly sessions?: ManagedSessionsFactory,
     private readonly targets?: ChannelTargets,
+    private readonly models?: ManagedModelsFactory,
   ) {}
   register<T>(input: {
     owner: string
@@ -172,10 +166,13 @@ export class ProfileManagedResources {
     definition: ProfileManagedDefinition<T>
     store: OwnedStore
     wakesAllowed?: boolean
+    /** The row id to call models for; absent when the reviewed declaration lacks `model: true`. */
+    modelsRow?: string
     legacyChannelServices?: boolean
     channelMeta?: Readonly<{ providerId: string; platformName: string }>
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
     bundledApp?: BundledAppProvision
+    companion?: CompanionProvision
     assert(): void
   }) {
     if (
@@ -214,7 +211,7 @@ export class ProfileManagedResources {
           r.integrity === input.integrity &&
           r.id === input.definition.id,
       )
-      if (!current) throw rpcError('CAPABILITY_DENIED')
+      if (!current || current.companionCurrent?.() === false) throw rpcError('CAPABILITY_DENIED')
       return current
     }
     return {
@@ -339,7 +336,8 @@ export class ProfileManagedResources {
     return null
   }
   private async start(input: (typeof this.definitions)[number], predecessor?: Resource): Promise<Resource> {
-    const epoch = this.current?.(input.owner, input.integrity, input.revision)
+    const current = () => this.current?.(input.owner, input.integrity, input.revision)
+    const epoch = current()
     input.assert()
     if (this.current && !epoch) throw rpcError('CAPABILITY_DENIED')
     const activation = typeof epoch === 'string' ? epoch : input.revision
@@ -350,6 +348,14 @@ export class ProfileManagedResources {
       predecessor,
     )
     const lifetime = new AbortController()
+    const approved = input.companion?.current
+    const companionCurrent = approved && ((verify = true) => current() === epoch && (!verify || approved()))
+    const assertLive = (verifyRelease: boolean) => {
+      lifetime.signal.throwIfAborted()
+      input.assert()
+      if (approved && !this.isResourceLive(r, verifyRelease)) throw rpcError('CAPABILITY_DENIED')
+    }
+    const assertCurrent = () => assertLive(true)
     let shutdown: Parameters<ProfileManagedInit['onShutdown']>[0] | undefined
     let ready = false
     let started = false
@@ -359,8 +365,7 @@ export class ProfileManagedResources {
     let app: ReturnType<typeof openBundledApp> | undefined
     const appFence = bundledAppFence(lifetime.signal, () => {
       input.assert()
-      if (this.current && !this.current(input.owner, input.integrity, input.revision))
-        throw rpcError('CAPABILITY_DENIED')
+      if (this.current && !current()) throw rpcError('CAPABILITY_DENIED')
     })
     const closeApp = async () => {
       appFence.close()
@@ -391,6 +396,8 @@ export class ProfileManagedResources {
       ...(confirmation ? { shutdownConfirmation: confirmation } : {}),
       revision: input.revision,
       id: input.definition.id,
+      ...(input.companion || input.bundledApp ? { retireOnDrop: true } : {}),
+      ...(companionCurrent ? { companionCurrent } : {}),
       ...(input.legacyChannelServices ? { legacyChannelServices: true } : {}),
       ...(input.channelMeta ? { channelMeta: input.channelMeta } : {}),
       lifetime,
@@ -442,6 +449,7 @@ export class ProfileManagedResources {
       if (input.bundledApp) app = openBundledApp(input.bundledApp, appFence, input.integrity, r.incarnation)
       const owner = await managedProcessOwner(process.pid, this.processIdentity)
       lifetime.signal.throwIfAborted()
+      const companion = openCompanion(input, assertLive, lifetime.signal)
       input.store.transaction(() => {
         input.store.set(ownerKey, owner)
         input.store.set(`managed-incarnation:${r.id}`, r.incarnation)
@@ -456,7 +464,6 @@ export class ProfileManagedResources {
         current: input.store,
       }
       started = true
-      if (input.bundledApp) r.bundledApp = true
       const value = await input.definition.start({
         signal: lifetime.signal,
         listeners,
@@ -503,21 +510,17 @@ export class ProfileManagedResources {
                     service: input.definition.id,
                   }).status(sessionId)
                 },
-                assertCurrent: () => {
-                  lifetime.signal.throwIfAborted()
-                  input.assert()
-                },
+                assertCurrent,
               })
             : deniedChannelTargets,
-        assertCurrent: () => {
-          lifetime.signal.throwIfAborted()
-          input.assert()
-        },
+        models: managedModels(this.models, input, lifetime.signal, () => this.assertOwner(input)),
+        assertCurrent,
         onShutdown: (handler) => {
           if (shutdown) throw new Error('shutdown already registered')
           shutdown = handler
         },
         ...(app ? { bundledApp: app.grant } : {}),
+        ...(companion ? { companion } : {}),
         ready: () => {
           if (!shutdown) throw new Error('shutdown required')
           lifetime.signal.throwIfAborted()
@@ -621,7 +624,9 @@ export class ProfileManagedResources {
     if (this.closed) return Promise.reject(rpcError('CAPABILITY_DENIED'))
     const previous = profiles.get(this.key)
     const definitions = this.definitions.filter(
-      (d) => !this.current || this.current(d.owner, d.integrity, d.revision),
+      (d) =>
+        (!this.current || this.current(d.owner, d.integrity, d.revision)) &&
+        (!d.companion || d.companion.current()),
     )
     const stamp = definitions
       .map((d) => `${d.owner}/${d.revision}/${d.integrity}/${d.definition.id}`)
@@ -633,6 +638,7 @@ export class ProfileManagedResources {
     const now = Date.now()
     const live = (r: Resource) =>
       !r.retired &&
+      r.companionCurrent?.() !== false &&
       (!r.lifetime.signal.aborted ||
         r.status.state === 'starting' ||
         (r.status.state === 'failed' &&
@@ -711,15 +717,15 @@ export class ProfileManagedResources {
     return next.draining
   }
   /**
-   * Stops the bundled-app resources whose plugin row is not among `owners`, the rows of a runtime target
+   * Stops the release-granted apps whose plugin row is not among `owners`, the rows of a runtime target
    * about to be applied, without waiting for that target's generation to be built: a disabled, removed or
-   * untrusted bundled app stops its sessions as soon as the change reaches this process. A stopped
+   * untrusted app stops its sessions as soon as the change reaches this process. A stopped
    * resource leaves the publication, so a later publication that still defines it starts it again.
    */
   async retireAbsent(owners: ReadonlySet<string>): Promise<void> {
     const profile = profiles.get(this.key)
     if (!profile || profile.manager !== this || this.closed) return
-    const retiring = profile.resources.filter((r) => r.bundledApp && !owners.has(r.owner))
+    const retiring = profile.resources.filter((r) => r.retireOnDrop && !owners.has(r.owner))
     if (!retiring.length) return
     profile.resources = profile.resources.filter((r) => !retiring.includes(r))
     profile.stamp = ''

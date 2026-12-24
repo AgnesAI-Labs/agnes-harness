@@ -39,6 +39,8 @@ profile 页面从 `react` 导入 React，通过 `ctx.profile.services.query/effe
 
 Extension API 5.29.0 至 5.32.0 通过 `@agnes/extension-api`（以及 `@agnes/plugin-runtime` 再导出）新增了 `ExtensionContext.info.stateDir`（插件在当前 profile 下的私有持久化目录，跨版本保持不变）、`SessionRef.principal`（Host 解析的可选会话所有者），以及转出的 `NavigationCardPayload` 与 `NavigationCardTarget` 类型。
 
+Extension API 5.33.0 新增 `ProfileModelsPort` 与 `ProfileModelCall` 类型，用于[后台模型调用](background-models.zh-CN.md)。`@agnes/host/author-testkit` 的 `fakeSideCall` 是[工具和钩子模型调用](tool-models.zh-CN.md)的替身。
+
 ## Kind token
 
 IM 适配器作者使用 `@agnes/plugin-runtime/channel-contract` 和底座持有的

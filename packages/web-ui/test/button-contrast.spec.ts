@@ -150,7 +150,7 @@ for (const theme of ['light', 'dark'])
     const defaults =
       theme === 'light'
         ? (['rgb(50, 72, 175)', 'rgb(255, 255, 255)', 'rgba(50, 72, 175, 0.05)', 'rgb(50, 72, 175)'] as const)
-        : (['rgb(196, 205, 209)', 'rgb(32, 37, 36)', 'rgb(44, 49, 51)', 'rgb(210, 218, 240)'] as const)
+        : (['rgb(105, 131, 252)', 'rgb(32, 37, 36)', 'rgb(37, 46, 73)', 'rgb(180, 196, 255)'] as const)
     const [primaryFill, primaryText, secondaryFill, secondaryText] = defaults
     const expectDefaults = async () => {
       for (const button of primaryButtons) {

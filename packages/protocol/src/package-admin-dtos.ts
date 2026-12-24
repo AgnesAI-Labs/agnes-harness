@@ -75,6 +75,7 @@ export type {
   PackageListResult,
   PackageMcpId,
   PackageMcpRequirement,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationCancelParams,
   PackageOperationGetParams,

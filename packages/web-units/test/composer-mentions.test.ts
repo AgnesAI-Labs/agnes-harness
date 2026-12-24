@@ -551,7 +551,9 @@ describe('voice handle', () => {
     }
     act(() => handle.render(view))
     expect(host.querySelector('#session-action-slot')).toBeTruthy()
-    const send = host.querySelector('.composer-controls > [role="group"] > button#send[type="submit"]')
+    const send = host.querySelector(
+      '.composer-controls > .agh-tooltip-anchor[role="group"] > button#send[type="submit"]',
+    )
     expect(send?.parentElement?.previousElementSibling?.id).toBe('voice-slot')
     act(() => handle.render({ ...view, readOnly: true }))
     expect(host.querySelector('#voice-slot')).toBeNull()

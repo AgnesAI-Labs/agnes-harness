@@ -3,8 +3,39 @@
   .sidebar-close {
     display: none;
   }
-  body.sidebar-collapsed {
-    grid-template-columns: 3.5rem minmax(0, 1fr);
+  body.sidebar-collapsed:not([data-sidebar-layout="drawer"]) {
+    grid-template-columns: 0px minmax(0, 1fr);
+
+    & > #app-root > :is(#main-content, .backend-cloud-stage) {
+      grid-area: 1 / 2;
+    }
+
+    & > #app-root > #main-content {
+      border-radius: 0;
+    }
+
+    &:not([data-sidebar-motion]) > #app-root > .sidebar {
+      display: none;
+    }
+  }
+  body[data-sidebar-motion] {
+    & > #app-root > .sidebar {
+      grid-area: 1 / 1;
+      width: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial));
+      pointer-events: none;
+    }
+
+    &:not(.sidebar-collapsed) > #app-root > #main-content {
+      box-shadow: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) 0
+        var(--agnes-bg-app-content);
+    }
+
+    & > #app-root > #main-content {
+      grid-area: 1 / 2;
+      will-change: translate;
+      overflow: clip;
+      overflow-clip-margin: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial));
+    }
   }
   @media (min-width: 768px) and (max-width: 900px) {
     body[data-agnes-region="app"]
@@ -35,130 +66,69 @@
     .sidebar {
       overflow-x: clip;
     }
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      /* The contents keep their left and top anchors as the track shrinks. */
-      body.sidebar-collapsed .sidebar {
-        padding-inline: var(--s12);
-        overflow: hidden;
-      }
-      body.sidebar-collapsed
-        .sidebar
-        :is(#new, .home-entry, #session-search, .sidebar-footer button, .application-footer-item) {
-        width: 100%;
-        min-width: 0;
-        justify-content: flex-start;
-      }
-      body.sidebar-collapsed .sidebar-actions #new {
-        border-color: transparent;
-        background: transparent;
-        border-radius: var(--radius-control);
-        box-shadow: none;
-      }
-      body.sidebar-collapsed .sidebar-actions #new:hover:not(:disabled) {
-        background: var(--agnes-bg-hover);
-      }
-      body.sidebar-collapsed .sidebar-search #session-search {
-        background: transparent;
-      }
-      body.sidebar-collapsed .sidebar-section-heading,
-      body.sidebar-collapsed .sidebar-leading,
-      body.sidebar-collapsed #sessions {
-        display: none;
-      }
-      body.sidebar-collapsed .sidebar-footer {
-        min-height: 0;
-        margin: auto 0 0;
-        padding: var(--s8) 0 var(--s12);
-        border-top: 0;
-      }
-      .sidebar
-        :is(
-          .brand-wordmark-text,
-          .home-entry-label,
-          .home-entry-badge,
-          .application-footer-item > span,
-          .sidebar-footer button span,
-          #new :is(span, kbd),
-          #session-search :is(span, kbd)
-        ) {
-        opacity: 1;
-        white-space: nowrap;
-      }
-      body.sidebar-collapsed
-        .sidebar
-        :is(
-          .brand-wordmark-text,
-          .home-entry-label,
-          .home-entry-badge,
-          .application-footer-item > span,
-          .sidebar-footer button span,
-          #new :is(span, kbd),
-          #session-search :is(span, kbd)
-        ) {
-        display: none;
-        opacity: 0;
-        pointer-events: none;
-      }
+    .sidebar
+      :is(
+        .brand-wordmark-text,
+        .home-entry-label,
+        .home-entry-badge,
+        .application-footer-item > span,
+        .sidebar-footer button span,
+        #new :is(span, kbd),
+        #session-search :is(span, kbd)
+      ) {
+      opacity: 1;
+      white-space: nowrap;
     }
   }
 
   @media (max-width: 900px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      body,
-      body.sidebar-collapsed {
-        display: block;
-      }
-      .sidebar {
-        position: fixed;
-        z-index: var(--agh-z-drawer);
-        inset: 0 auto 0 0;
-        width: min(17rem, calc(100vw - 3.25rem));
-        transform: translateX(-105%);
-        transition: transform var(--transition);
-        box-shadow: var(--shadow-dialog);
-      }
-      body:not(.sidebar-open) .sidebar {
-        visibility: hidden;
-        pointer-events: none;
-        box-shadow: none;
-      }
-      body:not(.sidebar-open) .sidebar-close {
-        display: none;
-      }
-      body.sidebar-open .sidebar {
-        transform: translateX(0);
-        visibility: visible;
-        pointer-events: auto;
-      }
-      body.sidebar-open .sidebar-backdrop {
-        display: block;
-      }
-      body.sidebar-collapsed .sidebar {
-        display: flex;
-        width: min(17rem, calc(100vw - 3.25rem));
-        padding: var(--s20) var(--s16);
-        /* 与宽屏同口径：覆盖层也不做滚动容器，底部行不随列表滚走。 */
-        overflow: hidden;
-        border-right: 1px solid var(--agnes-line-primary);
-      }
-      .sidebar-close,
-      .sidebar-toggle {
-        display: inline-flex;
-      }
-      .sidebar-backdrop {
-        position: fixed;
-        z-index: calc(var(--agh-z-drawer) - 1);
-        inset: 0;
-        width: 100%;
-        min-height: 100%;
-        padding: 0;
-        border: 0;
-        border-radius: 0;
-        background: var(--agnes-bg-scrim);
-      }
-      body:not(.sidebar-open) .sidebar-backdrop {
-        display: none;
-      }
+    body {
+      display: block;
+    }
+    .sidebar {
+      position: fixed;
+      z-index: var(--agh-z-drawer);
+      inset: 0 auto 0 0;
+      width: min(17rem, calc(100vw - 3.25rem));
+      transform: translateX(-105%);
+      transition:
+        transform var(--transition-model),
+        visibility var(--transition-model);
+      box-shadow: var(--shadow-dialog);
+    }
+    body:not(.sidebar-open) .sidebar {
+      visibility: hidden;
+      pointer-events: none;
+      box-shadow: none;
+    }
+    body:not(.sidebar-open) .sidebar-close {
+      display: none;
+    }
+    body.sidebar-open .sidebar {
+      transform: translateX(0);
+      visibility: visible;
+      pointer-events: auto;
+    }
+    body.sidebar-open .sidebar-backdrop {
+      display: block;
+    }
+    .sidebar-close,
+    .sidebar-toggle {
+      display: inline-flex;
+    }
+    .sidebar-backdrop {
+      position: fixed;
+      z-index: calc(var(--agh-z-drawer) - 1);
+      inset: 0;
+      width: 100%;
+      min-height: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: var(--agnes-bg-scrim);
+    }
+    body:not(.sidebar-open) .sidebar-backdrop {
+      display: none;
     }
     :where(body, #app-root) > main {
       height: 100dvh;
@@ -191,8 +161,7 @@
     .secondary-button.compact {
       min-height: 2.75rem;
     }
-    :where(html:not([data-agh-desktop-chrome="mac"]))
-      :is(.sidebar-actions :where(#new), .sidebar-footer button, .application-footer-item, .session),
+    :is(.sidebar-actions :where(#new), .sidebar-footer button, .application-footer-item, .session),
     .code-copy,
     .tool-detail {
       min-height: 2.75rem;
@@ -265,16 +234,14 @@
 @layer app {
   /* Narrow screens keep actions reachable while content owns its scrolling. */
   @media (max-width: 900px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      /* Keep headings and actions reachable in the browser drawer. */
-      .sidebar .workspace-heading-row .workspace-heading,
-      :is(.sidebar-section-heading, .sidebar-section-tools, .sidebar-section > .workspace-heading-row)
-        .agh-btn--icon,
-      .sidebar-section > .workspace-heading-row .workspace-row-actions .agh-btn {
-        min-width: var(--control-height-sm);
-        min-height: var(--control-height-sm);
-        height: auto;
-      }
+    /* Keep headings and actions reachable in the drawer. */
+    .sidebar .workspace-heading-row .workspace-heading,
+    :is(.sidebar-section-heading, .sidebar-section-tools, .sidebar-section > .workspace-heading-row)
+      .agh-btn--icon,
+    .sidebar-section > .workspace-heading-row .workspace-row-actions .agh-btn {
+      min-width: var(--control-height-sm);
+      min-height: var(--control-height-sm);
+      height: auto;
     }
     :is(#composer-workspace, #composer-permission, #model, #config-close) {
       min-width: 32px;
@@ -396,14 +363,12 @@
     }
   }
   @media (max-width: 767px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      .sidebar .workspace-heading-row .workspace-heading,
-      :is(.sidebar-section-heading, .sidebar-section-tools, .sidebar-section > .workspace-heading-row)
-        .agh-btn--icon,
-      .sidebar-section > .workspace-heading-row .workspace-row-actions .agh-btn {
-        min-width: var(--control-height-touch);
-        min-height: var(--control-height-touch);
-      }
+    .sidebar .workspace-heading-row .workspace-heading,
+    :is(.sidebar-section-heading, .sidebar-section-tools, .sidebar-section > .workspace-heading-row)
+      .agh-btn--icon,
+    .sidebar-section > .workspace-heading-row .workspace-row-actions .agh-btn {
+      min-width: var(--control-height-touch);
+      min-height: var(--control-height-touch);
     }
   }
 }

@@ -6,6 +6,8 @@
    ═══════════════════════════════════════════════════════════════════════ */
   :root {
     /* 灰：浅色界面取 0–200 作表面与线，400–900 作边界与文字；深色界面取 700–950 作表面。 */
+    --agnes-color-accent-dark-surface: var(--agnes-color-accent-dark-surface-base);
+    --agnes-color-accent-dark-content: var(--agnes-color-accent-dark-content-base);
     --agnes-color-gray-0: #ffffff;
     --agnes-color-gray-25: #fbfaf8;
     --agnes-color-gray-50: #f3f3f1;
@@ -43,16 +45,13 @@
     --agnes-color-black-a64: rgb(8 9 12 / 64%);
     --agnes-color-black-a85: rgb(0 0 0 / 85%);
 
-    /* 靛蓝：唯一的强调色。500 是浅色主色，300 是深色主色，50/900 是各自的软底。 */
+    /* 靛蓝：500 是浅色主色，50 是浅色软底，950 是深色高亮控件上的文字色。 */
     --agnes-color-indigo-50: #eef0fc;
-    --agnes-color-indigo-200: #a5acff;
-    --agnes-color-indigo-300: #8a93ff;
     --agnes-color-indigo-500: #4f5bd5;
     --agnes-color-indigo-600: #4450cb;
-    --agnes-color-indigo-900: #252845;
     --agnes-color-indigo-950: #14152a;
 
-    /* 品牌蓝：只给品牌图形标和字标用，与强调色分开。600 用于浅色底，400 用于深色底。 */
+    /* 品牌蓝：600 用于浅色标识，400 用于深色标识和强调色。 */
     --agnes-color-brand-blue-400: #6983fc;
     --agnes-color-brand-blue-600: #3248af;
 
@@ -272,10 +271,10 @@
     color-scheme: dark;
 
     /* Brand */
-    --agnes-brand-primary: var(--agnes-color-indigo-300);
+    --agnes-brand-primary: var(--agnes-color-brand-blue-400);
     --agnes-brand-mark: var(--agnes-color-brand-blue-400);
-    --agnes-brand-focus-ring: var(--agnes-color-indigo-300);
-    --agnes-brand-emphasis-soft: var(--agnes-color-indigo-900);
+    --agnes-brand-focus-ring: var(--agnes-color-brand-blue-400);
+    --agnes-brand-emphasis-soft: var(--agnes-color-accent-dark-surface);
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 36%, transparent);
     --agnes-scrollbar-thumb: color-mix(in srgb, var(--agnes-text-tertiary) 75%, transparent);
 
@@ -284,9 +283,9 @@
     --agnes-text-secondary: var(--agnes-color-gray-250);
     --agnes-text-tertiary: var(--agnes-color-gray-300);
     --agnes-text-disabled: var(--agnes-text-tertiary);
-    /* 深色强调色是亮靛蓝，其上的内容必须是近黑。 */
+    /* 深色强调色是品牌蓝，其上的内容必须是近黑。 */
     --agnes-text-inverse: var(--agnes-color-indigo-950);
-    --agnes-text-emphasis: var(--agnes-color-indigo-200);
+    --agnes-text-emphasis: var(--agnes-color-accent-dark-content);
 
     /* Icon —— 同浅色：只有 secondary 有非继承消费点（连接状态灯） */
     --agnes-icon-secondary: var(--agnes-text-secondary);
@@ -314,15 +313,15 @@
     --agnes-input-placeholder: var(--agnes-text-tertiary);
     --agnes-input-border: var(--agnes-color-gray-450);
     --agnes-input-border-emphasis: var(--agnes-color-gray-300);
-    --agnes-input-border-focus: var(--agnes-color-indigo-300);
+    --agnes-input-border-focus: var(--agnes-color-brand-blue-400);
 
     /* Line */
     --agnes-line-emphasis: var(--agnes-color-gray-650);
     --agnes-line-primary: var(--agnes-color-gray-750);
 
     /* Button —— 同浅色：secondary 是描边按钮，disabled 沿用 tertiary + bg-card */
-    --agnes-button-primary-bg: var(--agnes-color-indigo-300);
-    --agnes-button-primary-bg-hover: var(--agnes-color-indigo-200);
+    --agnes-button-primary-bg: var(--agnes-color-brand-blue-400);
+    --agnes-button-primary-bg-hover: var(--agnes-color-blue-300);
     --agnes-button-primary-content: var(--agnes-color-indigo-950);
     --agnes-button-outline-content: var(--agnes-color-gray-125);
 
@@ -362,8 +361,8 @@
     /* Refinement layer */
     --agnes-line-hairline: color-mix(in srgb, var(--agnes-text-primary) 12%, transparent);
     --agnes-bg-popover-material: color-mix(in srgb, var(--agnes-bg-popover) 94%, transparent);
-    /* 深色的高亮行是亮靛蓝，其上的内容是近黑。 */
-    --agnes-menu-active-bg: var(--agnes-color-indigo-300);
+    /* 深色的高亮行是品牌蓝，其上的内容是近黑。 */
+    --agnes-menu-active-bg: var(--agnes-color-brand-blue-400);
     --agnes-menu-active-text: var(--agnes-color-indigo-950);
     --agnes-switch-track: var(--agnes-icon-muted);
     --agnes-switch-knob: var(--agnes-color-gray-0);
@@ -389,14 +388,14 @@
     --agnes-trace-lane-input: #5a5e68;
     --agnes-trace-lane-user: #9a9ea8;
     --agnes-trace-lane-context: #5cc28a;
-    --agnes-trace-lane-model: #8a93ff;
+    --agnes-trace-lane-model: var(--agnes-color-brand-blue-400);
     --agnes-trace-lane-tool: #e0a84a;
     --agnes-trace-badge-user-text: var(--agnes-text-secondary);
     --agnes-trace-badge-user-bg: rgb(154 158 168 / 16%);
     --agnes-trace-badge-context-text: #7fd3a4;
     --agnes-trace-badge-context-bg: rgb(92 194 138 / 14%);
-    --agnes-trace-badge-assistant-text: #aab0ff;
-    --agnes-trace-badge-assistant-bg: rgb(138 147 255 / 16%);
+    --agnes-trace-badge-assistant-text: var(--agnes-color-blue-300);
+    --agnes-trace-badge-assistant-bg: color-mix(in srgb, var(--agnes-color-brand-blue-400) 16%, transparent);
     --agnes-trace-badge-tool-text: #e8bb6f;
     --agnes-trace-badge-tool-bg: rgb(224 168 74 / 15%);
     --agnes-trace-badge-approval-text: #f29a94;
@@ -568,7 +567,7 @@
     --transition-model: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
   /* Docked macOS navigation keeps desktop control sizes when tablet tokens change on the root. */
-  :where(html[data-agh-desktop-chrome="mac"]) .sidebar {
+  :where(html[data-agh-desktop-chrome="mac"] body:not([data-sidebar-layout="drawer"])) .sidebar {
     --control-height: 1.75rem;
     --control-height-sm: 28px;
     --control-height-xs: 1.5rem;

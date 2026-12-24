@@ -4,7 +4,7 @@ English | [简体中文](sidebar-action-menu-ui.zh-CN.md)
 
 <a id="侧栏操作菜单-ui-规格"></a>
 
-This specification covers the ellipsis menus on project and session rows and the **View options** menu in the workbench sidebar. All three use the same menu component and sidebar styles. Dimensions are in CSS pixels. The project menu is the visual reference. [Sidebar menu styles](../../packages/web/public/styles/41-sidebar-appearance.css) · [Shared Menu component](../../packages/web-ui/src/ui/menu.tsx) · [Figma reference](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
+The ellipsis menus on project and session rows and the project section's **View options** menu share the same component and sidebar styles. Measurements use CSS pixels. The project menu design provides the visual reference. [Sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) · [Shared Menu component](../../packages/web-ui/src/ui/menu.tsx) · [Project menu design](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
 
 | Element | Specification |
 | --- | --- |
@@ -24,6 +24,6 @@ The project menu offers **New session**, an action to reveal the folder, and **R
 
 The session menu groups pin or unpin, rename and fork together, followed by the folder and runtime details, then archive or restore. Sessions in the managed chats workspace omit the folder action. Archived sessions offer restore and omit pin and unpin.
 
-**View options** has three groups named **Group by**, **Filter sessions**, and **Order**. Group headings and action icons start 20 px from the menu edge. The current grouping and filter options each show a checkmark aligned to the end of the row. **Reset order** is a regular action row. The three groups with six rows have a reference height of 324 px.
+**View options** has three groups named **Group by**, **Filter sessions**, and **Order**. Group headings and action icons start 20 px from the menu edge. The current grouping and filter options each show a checkmark aligned to the end of the row. **Reset order** is a regular action row. With all three groups and six rows, the reference height is 324 px.
 
 Reference sizes in Simplified Chinese are 170 × 139 px for a project menu with three actions and one divider, and 170 × 264 px for a session menu with a project folder, six actions and two dividers. Width can grow with translated labels. Height follows the available rows and dividers.

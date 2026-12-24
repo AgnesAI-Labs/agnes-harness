@@ -1,8 +1,14 @@
 @layer app {
   :root {
     --agh-desktop-sidebar-width-default: 288px;
-    --agh-desktop-sidebar-width-min: 240px;
+    --agh-desktop-sidebar-width-min: var(--agh-desktop-sidebar-width-default);
     --agh-desktop-sidebar-width-max: 420px;
+    --agh-desktop-sidebar-width-saved: var(--agh-desktop-sidebar-width-default);
+    --agh-desktop-sidebar-width-initial: clamp(
+      var(--agh-desktop-sidebar-width-min),
+      var(--agh-desktop-sidebar-width-saved),
+      var(--agh-desktop-sidebar-width-max)
+    );
   }
 
   .sidebar {
@@ -153,22 +159,22 @@
     height: 0.9375rem;
     color: var(--agnes-icon-secondary);
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:not(:disabled) {
+  body .sidebar-actions #new:not(:disabled) {
     border-color: transparent;
     border-radius: var(--radius-sm);
     background: transparent;
     box-shadow: none;
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled),
-  body:not(.sidebar-collapsed) .sidebar-actions #new:focus-visible:not(:disabled) {
+  body .sidebar-actions #new:hover:not(:disabled),
+  body .sidebar-actions #new:focus-visible:not(:disabled) {
     border-color: transparent;
     background: var(--agnes-bg-hover);
     box-shadow: none;
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled) > .icon {
+  body .sidebar-actions #new:hover:not(:disabled) > .icon {
     color: var(--agnes-text-primary);
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:disabled {
+  body .sidebar-actions #new:disabled {
     border-radius: var(--radius-sm);
   }
   .sidebar-actions :where(#new) > kbd {
@@ -516,7 +522,7 @@
     padding: 0;
   }
   @media (max-width: 900px) {
-    :where(html:not([data-agh-desktop-chrome="mac"]))
+    :where([data-sidebar-layout="drawer"], html:not([data-agh-desktop-chrome="mac"]) body)
       .workspace-heading-row
       :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-sm);
@@ -526,7 +532,7 @@
     }
   }
   @media (max-width: 767px) {
-    :where(html:not([data-agh-desktop-chrome="mac"]))
+    :where([data-sidebar-layout="drawer"], html:not([data-agh-desktop-chrome="mac"]) body)
       .workspace-heading-row
       :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-touch);
@@ -536,17 +542,15 @@
     }
   }
   @media (max-width: 720px), (hover: none) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) {
-      .workspace-heading-row .workspace-row-actions,
-      .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
-      .sidebar-section-heading > :not(.section-label) {
-        opacity: 1;
-        pointer-events: auto;
-      }
-      .workspace-tail[data-has-actions="true"] .workspace-count {
-        opacity: 0;
-        pointer-events: none;
-      }
+    .workspace-heading-row .workspace-row-actions,
+    .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
+    .sidebar-section-heading > :not(.section-label) {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .workspace-tail[data-has-actions="true"] .workspace-count {
+      opacity: 0;
+      pointer-events: none;
     }
   }
   /* The name takes the room before the count; its text still starts at the left edge. */
@@ -718,7 +722,7 @@
    sidebar made the menu unreachable by an ordinary tap; expose the already-reserved action slot
    there while retaining the compact hover treatment for pointer desktops. */
   @media (max-width: 720px), (hover: none) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .session-menu {
+    .session-menu {
       width: 1.5rem;
       margin-right: var(--s4);
       opacity: 1;
@@ -768,7 +772,10 @@
       border-right: 0;
     }
     body[data-agnes-region="app"]:not(.sidebar-collapsed) {
-      grid-template-columns: 288px minmax(0, 1fr);
+      grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(
+          0,
+          1fr
+        );
     }
   }
 }
@@ -945,12 +952,15 @@
   .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
     opacity: 1;
   }
-  .home-entries:has(> .agh-tooltip-anchor .home-entry[data-secondary="true"]) {
+  .home-entries:has(
+    > .home-entry[data-secondary="true"],
+    > .agh-menu-anchor .home-entry[data-secondary="true"]
+  ) {
     --home-group-spacing: var(--s12);
   }
   .home-entries
-    > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
-      .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
+    > :nth-child(
+      1 of :is(.home-entry[data-secondary="true"], .agh-menu-anchor:has(.home-entry[data-secondary="true"]))
     ) {
     margin-block-start: var(--home-group-spacing);
     padding-block-start: 0;

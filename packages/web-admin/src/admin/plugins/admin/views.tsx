@@ -213,7 +213,7 @@ export function renderPluginView(this: PluginAdminViewContext): void {
             actions={
               <Menu
                 label={this.t('ux.add')}
-                tone="neutral"
+                tone="text"
                 trigger={
                   <Button id="install-source" appearance="primary" icon={<Icon name="plus" />}>
                     {this.t('ux.add')}

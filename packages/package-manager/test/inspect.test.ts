@@ -975,3 +975,26 @@ it('rejects invalid agnes.sharedTools declarations and enforces static capabilit
   const open = await m.inspect(profile, source)
   expect(open.sharedTools).toEqual(['any_tool'])
 })
+
+it.each([
+  ['injects sideCall without declaring model', ['tools', 'sideCall'], {}, true],
+  ['injects sideCall and declares model', ['tools', 'sideCall'], { model: true }, false],
+  ['declares model without injecting sideCall', ['tools'], { model: true }, false],
+] as const)('warns only about a row that %s', async (_name, inject, capabilities, warned) => {
+  pkg({
+    agnes: {
+      plugins: [
+        {
+          apiRange: '^5.0.0',
+          export: 'main',
+          id: 'ext:acme/pkg-a/main',
+          runtime: 'in-process',
+          inject,
+          capabilities,
+        },
+      ],
+    },
+  })
+  const { warnings } = await manager().inspect(profile, source)
+  expect(warnings.some((warning) => warning.code === 'side-call-undeclared')).toBe(warned)
+})

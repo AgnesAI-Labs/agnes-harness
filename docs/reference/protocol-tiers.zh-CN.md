@@ -241,6 +241,7 @@
 - `_agnes/v1/packages.catalog.refresh`
 - `_agnes/v1/packages.catalog.get`
 - `_agnes/v1/packages.provenance`
+- `_agnes/v1/packages.modelUsage`
 - `_agnes/v1/packages.docs.get`
 - `_agnes/v1/packages.sourcePolicy`
 - `_agnes/v1/packages.skillImport`

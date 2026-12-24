@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { NodeClient } from '@agnes/sdk'
 import { expect, root as it, test } from './fixtures.js'
 import {
   checkHomeLayouts,
@@ -15,6 +16,15 @@ import {
   settings,
   turn,
 } from './ui.js'
+
+function createWorkspaceSession(client: NodeClient, workspace: string) {
+  return client.session.new({
+    sessionKey: randomUUID(),
+    cwd: workspace,
+    preset: 'standard',
+    permission: 'full-access',
+  })
+}
 
 test('permissions never flash a fallback selection when returning from application settings', async ({
   page,
@@ -77,12 +87,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
   const localTab = local.getByRole('tab', { name: 'Local', exact: true })
   const query = (name: string) => new URL(page.url()).searchParams.get(name)
@@ -210,15 +215,8 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   const alternateWorkspace = join(dirname(runtime.workspace), 'alternate-workspace')
   await mkdir(alternateWorkspace)
   const { workspace: alternate } = await client.workspace.add(alternateWorkspace)
-  const newSession = () =>
-    client.session.new({
-      sessionKey: randomUUID(),
-      cwd: runtime.workspace,
-      preset: 'standard',
-      permission: 'full-access',
-    })
-  const older = await newSession()
-  const newer = await newSession()
+  const older = await createWorkspaceSession(client, runtime.workspace)
+  const newer = await createWorkspaceSession(client, runtime.workspace)
   const link = (session: string) => `${runtime.url}/?session=${encodeURIComponent(session)}`
   const query = (name: string) => new URL(page.url()).searchParams.get(name)
   const local = page
@@ -537,12 +535,7 @@ it('v3 home entries restore the draft when Back interrupts a pending session loa
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
   const query = (key: string) => new URL(page.url()).searchParams.get(key)
   let release: (() => void) | undefined
@@ -656,12 +649,7 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await preferences(page, 'zh-CN', 'dark')
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
   const navigation = local.getByTestId('settings-navigation')
   const route = () => new URL(page.url()).searchParams.get('settings')
@@ -680,14 +668,19 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'paused'])
+  const outline = await local.locator('#composer').evaluate((el) => {
+    const style = getComputedStyle(el, '::before')
+    return [style.animationDuration, style.animationIterationCount, style.backgroundImage]
+  })
+  expect(outline).toEqual(['5s', 'infinite', expect.stringContaining('repeating-linear-gradient(')])
   await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('none')
   await local.locator('#config-close').click()
   await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('home-glow-drift')
   await expect.poll(brandAnimation).toEqual(['running', 'running'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'running'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'running'])
   await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
   await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
   // Both backgrounds must share a screen-space origin throughout the sweep.
@@ -705,10 +698,10 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
 
   const prompt = local.locator('#prompt')
   await prompt.fill('开始输入')
-  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
   await expect.poll(async () => (await composerFlow())[0]).toBe('none')
   await prompt.fill('')
-  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')

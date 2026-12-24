@@ -113,6 +113,7 @@ export type WorkerMethod =
   | 'boundWake.read'
   | 'boundWake.require'
   | 'profileManaged.status'
+  | 'profileManaged.modelUsage'
   | 'profileManaged.superagentUpgradeSessions'
   | 'sessionEnvironment.write'
   | 'sessionEnvironment.release'

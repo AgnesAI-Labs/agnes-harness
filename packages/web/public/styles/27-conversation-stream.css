@@ -1,3 +1,9 @@
+@property --composer-flow-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
 @layer app {
   /* Conversation stream on Ant Design X. The components bring structure and state glyphs; these
    rules place them in the AGH layout and map their surfaces to the theme tokens. */
@@ -629,40 +635,41 @@
       }
       @supports (mask-composite: exclude) {
         #main-content:has(:where(#empty-state:not([hidden]) .empty-state-welcome))
-          #composer:not([data-outline-settled])::before {
-          content: "";
-          position: absolute;
-          inset: -1px;
-          padding: 1px;
-          border-radius: inherit;
-          pointer-events: none;
-          mask:
-            linear-gradient(white 0 0) content-box,
-            linear-gradient(white 0 0);
-          mask-composite: exclude;
-          background-image: linear-gradient(
-            112deg,
-            transparent 34%,
-            color-mix(in srgb, var(--agnes-brand-flow-blue) 28%, transparent) 41%,
-            var(--agnes-brand-flow-azure) 47%,
-            var(--agnes-brand-flow-sky) 49%,
-            var(--agnes-brand-flow-glint) 50%,
-            var(--agnes-brand-flow-sky) 51%,
-            var(--agnes-brand-flow-azure) 53%,
-            color-mix(in srgb, var(--agnes-brand-flow-blue) 28%, transparent) 59%,
-            transparent 66%
-          );
-          /* Move one full tile per cycle to keep the loop seamless. */
-          background-size: 200% 100%;
-          --brand-flow-start: 119%;
-          --brand-flow-end: -81%;
-          animation: home-brand-flow 3.8s linear infinite;
+          #composer:not([data-outline-settled]) {
+          container-type: inline-size;
+          &::before {
+            content: "";
+            position: absolute;
+            inset: -1px;
+            padding: 1px;
+            border-radius: inherit;
+            pointer-events: none;
+            mask:
+              linear-gradient(white 0 0) content-box,
+              linear-gradient(white 0 0);
+            mask-composite: exclude;
+            /* The SVG rotates a repeating 780.66px gradient around a 768px-wide frame. */
+            --flow-period: calc((100cqw + 2px) * 0.50825);
+            background-image: repeating-linear-gradient(
+              calc(79.64deg + var(--composer-flow-angle)),
+              var(--agnes-composer-flow-edge) 50%,
+              var(--agnes-composer-flow-blue) calc(50% + 0.44 * var(--flow-period)),
+              var(--agnes-composer-flow-sky) calc(50% + 0.76 * var(--flow-period)),
+              var(--agnes-composer-flow-edge) calc(50% + var(--flow-period))
+            );
+            animation: composer-outline-rotate 5s linear infinite;
+          }
         }
       }
       #empty-state[data-settings-paused] .empty-state-lockup :is(.empty-brand-mark, .empty-state-heading),
       body:has(#empty-state[data-settings-paused]) #composer::before {
         animation-play-state: paused;
       }
+    }
+  }
+  @keyframes composer-outline-rotate {
+    to {
+      --composer-flow-angle: 1turn;
     }
   }
   @keyframes home-brand-flow {

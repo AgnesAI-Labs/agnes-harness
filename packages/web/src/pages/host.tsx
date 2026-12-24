@@ -146,13 +146,26 @@ export function HomePageHost({
   // component lifetime even when it reuses the same ID and component function.
   const mounted = useRef({ entry, version: 0 })
   if (mounted.current.entry !== entry) mounted.current = { entry, version: mounted.current.version + 1 }
+  // Detaching an iframe discards its browsing context, even if the element is later reused.
+  const retainedMhs = useRef<typeof mounted.current | undefined>(undefined)
+  if (
+    entry?.id === 'mhs' &&
+    isBuiltinHomeEntry(entry) &&
+    document.documentElement.hasAttribute('data-agh-desktop-chrome')
+  ) {
+    if (retainedMhs.current?.entry !== entry) retainedMhs.current = mounted.current
+  } else if (retainedMhs.current && homeEntries.get('mhs') !== retainedMhs.current.entry) {
+    retainedMhs.current = undefined
+  }
+  const retained = retainedMhs.current
+  const RetainedMhsPage = retained?.entry?.component
   const quiet = useWorkLaunchQuiet()
   const active = sidebar ? 'declarative:sidebar' : quiet ? undefined : entry?.id
   useEffect(() => onActive(active), [active, onActive])
   const Page = entry?.component
   return (
     <UiLocaleProvider source={source}>
-      {entry && Page && (
+      {entry && Page && entry !== retained?.entry && (
         <RegionErrorBoundary key={`${entry.id}:${mounted.current.version}`} region={`home-page-${entry.id}`}>
           <Page
             context={{
@@ -162,6 +175,13 @@ export function HomePageHost({
             }}
           />
         </RegionErrorBoundary>
+      )}
+      {RetainedMhsPage && (
+        <div key={retained?.version} className="retained-mhs-page" hidden={active !== 'mhs'}>
+          <RegionErrorBoundary region="home-page-mhs">
+            <RetainedMhsPage context={{ t: (key, vars) => locale.t(key, vars), data }} />
+          </RegionErrorBoundary>
+        </div>
       )}
       {sidebar && (
         <article className="home-page declarative-ui-sidebar-page">

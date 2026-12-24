@@ -37,6 +37,8 @@ The **MHS** sidebar entry embeds the online MHS website in the main area (`https
 
 Because the MHS page loads external online sites, it requires network access and is not bundled with Harness. The main Web page admits only explicit site and Hub origins in `frame-src` (never wildcards); `AGNES_MHS_SITE_URL` and `AGNES_MHS_HUB_URL` can configure explicit `https:` (or loopback/private-IPv4 `http:`) origins for local or staging environments. `cos-agent-default.agnes-ai.cn` and `cos-agent-default.agnes-ai.com` remain permitted only for images and media; scripts and API connections retain their existing policy.
 
+Harness Desktop applies bundled presentation styles to the embedded MHS website at its official origin. The browser workbench, Hub console, and configured alternate sites use their own styles. The overview’s chapter list and the contents of Collaboration, Capabilities, Learning, Delivery and Business Contact follow the desktop UI typography and spacing scales. After opening MHS, Desktop keeps its page loaded while you use another part of the workbench.
+
 ```sh
 node agnes.mjs serve
 ```
@@ -89,7 +91,7 @@ Rows show **Default / Application / Your choice**. **Restore default** removes j
 Unavailable choices remain unresolved and fall back to the application or host. `/?admin` and
 `agh app clear` clear the application and all role choices without changing execution settings.
 
-On desktop, collapsing the sidebar keeps an icon rail for New conversation, Plugins, Agents, Scheduled tasks, MHS, RSI, Search sessions and Settings. The icons keep the same actions, show their labels on hover or keyboard focus, and mark the current page. On narrow screens, closing the sidebar hides the drawer instead.
+On wide screens, collapsing the sidebar hides navigation and gives the workbench the full width. Use the top-left toggle to reopen it. In the macOS app, the toggle sits beside the window controls. At 900px or less, both the browser and desktop app open navigation over the workbench as a drawer. Close it with the close button, the backdrop, or Escape.
 
 The thin ticks along the left edge of the conversation are the prompt navigator: one per prompt you sent, with the one you are reading drawn darker. All ticks stay short until the pointer enters the navigator, then nearby ticks lengthen; hover one to preview that prompt and the start of its answer, and click to jump to it with a brief highlight. Press Option+↑ / Option+↓ (Alt+↑ / Alt+↓ on Windows and Linux) for the previous or next prompt; when the window is narrow or the workbench leaves no room on the left, the ticks hide and the shortcuts still work. The bookmark button on the preview marks a prompt; bookmarks are saved with the session and show as a small dot beside the tick.
 
@@ -163,6 +165,8 @@ The local artifacts provider promotes inline image/file inputs to durable refere
 The composer, model settings, scheduled tasks and RSI use the same model list controls. With more than seven choices, type a model name, ID or account label to filter the list. Use the arrow keys to highlight a model, Enter to select it and Esc to close. Each field keeps its own available models and save scope.
 
 Open the model picker beside the composer. Models are grouped by account, with each model's capacity on the right. As you scroll through multiple accounts, the current account stays at the top of the list. The number beside it shows how many models in that account match your search. The “This session” rows show the current reasoning level, context window and auxiliary models. Open a row to edit it inside the same popover; Enter or Right opens it, Escape or Left returns, and Escape from the main panel closes it. Reasoning choices come from the current model. For context, choose automatic sizing, a capacity-valid preset or Custom. The custom field has a fixed K unit: `100` means 100,000 tokens. Clear it to restore automatic sizing. A choice applies immediately and closes the menu; a typed budget is committed on Enter or when leaving the field. Validation enforces the model's capacity. Settings apply to later requests and survive reopening.
+
+Hover over the ring beside the model picker to see the tokens used and remaining in the current context window. Click the ring for context details.
 
 When `@agnes/fusion-x` is enabled, the composer model picker includes a **Fusion** option for dual-model orchestration. Selecting **Fusion** opens separate **Planner** and **Worker** selectors (Auto or manual) with stepped **Thinking** sliders for each role. Once a session starts with a `lockPreset: true` bundle such as `fusion-x`, the composer replaces the interactive model picker with a read-only locked indicator showing the locked Planner and Worker pair.
 

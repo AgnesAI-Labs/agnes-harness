@@ -460,7 +460,7 @@
     gap: var(--s10);
     color: var(--agnes-text-primary);
   }
-  #composer :is(#composer-attach, #composer-permission, #model, .composer-voice-button, #send, #cancel),
+  #composer :is(#composer-attach, #composer-permission, #model, .composer-voice-button, #cancel),
   .composer-meta #composer-workspace {
     border-radius: var(--radius-control);
   }

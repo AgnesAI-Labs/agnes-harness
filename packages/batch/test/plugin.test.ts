@@ -310,6 +310,9 @@ describe('batch plugin connector', () => {
         get channels() {
           return unused()
         },
+        get models() {
+          return unused()
+        },
       })
     let other: DatabaseSync | undefined
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })

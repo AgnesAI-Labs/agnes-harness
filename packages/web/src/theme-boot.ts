@@ -19,6 +19,7 @@ import {
   watchSystemTheme,
 } from '@agnes/web-foundation/theme'
 import { appearanceStorage, rememberLocale, syncAppearanceStorage } from './appearance-storage.js'
+import { restoreNavigationWidth } from './navigation-resize.js'
 
 /**
  * First-frame entry to prevent theme flicker.
@@ -31,9 +32,16 @@ import { appearanceStorage, rememberLocale, syncAppearanceStorage } from './appe
  * All actions tolerate failure: unavailable storage or `matchMedia` only degrades and must not block page loading.
  */
 
+const storage = safeThemeStorage(window)
+if (
+  document.documentElement.dataset.agnesShell === 'workbench' &&
+  (window as Window & { agnesMacDesktop?: boolean }).agnesMacDesktop === true
+) {
+  document.documentElement.dataset.aghDesktopChrome = 'mac'
+  restoreNavigationWidth(document.documentElement, storage)
+}
 // Retire preferences whose switches were removed before the workbench reads them.
 try {
-  const storage = safeThemeStorage(window)
   storage.removeItem(PALETTE_STORAGE_KEY)
   storage.removeItem('agnes.settings.advanced')
 } catch {

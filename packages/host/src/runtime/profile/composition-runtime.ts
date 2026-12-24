@@ -671,6 +671,9 @@ export async function createCompositionHost(
       }),
     applyRuntimeTarget: (target) =>
       calls.enqueue(async () => {
+        // The lock already holds the owner's decision. A package whose rows only a bundle or preset
+        // enables changes nothing the boot composition publishes, so ask its open sessions to look.
+        initial.host.profileServices?.recheckGrants()
         const sources = await refreshTrust()
         const { current: nextCatalog } = await admission(target.tree.rows)
         const publication = await broadcast('runtime-target', async (container) => {

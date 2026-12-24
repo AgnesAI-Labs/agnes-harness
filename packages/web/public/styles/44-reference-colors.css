@@ -1,4 +1,13 @@
 @layer app {
+  :root:not(.dark) .automation-run-action {
+    --agnes-button-primary-bg: var(--agnes-brand-mark);
+    --agnes-button-primary-content: var(--agnes-brand-mark-content);
+    --agnes-button-primary-bg-hover: color-mix(
+      in srgb,
+      var(--agnes-button-primary-bg) 88%,
+      var(--agnes-text-primary)
+    );
+  }
   :root:not(.dark) .automation-history-action {
     --agnes-action-soft-text: var(--agnes-brand-mark);
     /* The reference fill uses 13/255 alpha. */
@@ -49,12 +58,15 @@
   :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
     background: var(--agnes-new-conversation-canvas);
   }
+  .dark #main-content:has(#empty-state:not([hidden])) {
+    --agnes-new-conversation-placeholder: var(--agnes-input-placeholder);
+  }
   #main-content:has(#empty-state:not([hidden])) .composer-example-hint,
   #main-content:has(#empty-state:not([hidden])) #composer:not([data-example-hint]) #prompt::placeholder {
-    color: var(--agnes-input-placeholder);
+    color: var(--agnes-new-conversation-placeholder, var(--agnes-input-placeholder));
   }
-  :root:not(.dark) #main-content:has(#empty-state:not([hidden])) #send:disabled {
-    background-color: var(--agnes-button-disabled-bg);
+  #main-content:has(#empty-state:not([hidden])) #send:disabled {
+    background-color: var(--agnes-new-conversation-send-disabled, var(--agnes-bg-fill));
   }
   :root:not(.dark) #composer {
     background: var(--agnes-bg-surface);

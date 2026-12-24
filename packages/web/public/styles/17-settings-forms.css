@@ -126,6 +126,7 @@
   }
   /* An account is one row: monochrome squircle, name + inline badge over model summary, then toggle + menu. */
   .config-account {
+    flex-wrap: wrap;
     border-radius: var(--radius-menu-item);
     background: transparent;
     transition: background-color var(--transition-fast);
@@ -139,6 +140,9 @@
   }
   .config-account:hover {
     background: var(--agnes-bg-hover);
+  }
+  .config-account > .agnes-settings-item-copy {
+    flex-basis: 9rem;
   }
   .config-account-title {
     display: flex;
@@ -155,7 +159,7 @@
     justify-content: flex-start;
     gap: var(--s8);
     padding: 0;
-    overflow: hidden;
+    max-width: 100%;
     border: 0;
     border-radius: var(--radius-sm);
     color: var(--agnes-text-primary);
@@ -164,8 +168,8 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
     text-align: start;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
   .config-account .agnes-ui-button.config-account-select {
     height: auto;
@@ -187,17 +191,11 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s2) 0.375rem;
-    overflow: hidden;
+    gap: var(--s2) var(--s8);
+    overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-caption);
     line-height: 1.5;
-  }
-  .config-account-meta > :first-child {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .config-account-status {
     flex: 0 0 auto;
@@ -208,7 +206,8 @@
     line-height: 1.125rem;
   }
   .config-account-actions {
-    flex: 0 0 auto;
+    max-width: 100%;
+    margin-inline-start: auto;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -1073,8 +1072,9 @@
   .config-accounts-summary-title {
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
+    gap: var(--s8);
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
@@ -1084,8 +1084,9 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.375rem;
+    gap: var(--s8);
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     line-height: 1.45;
@@ -1236,12 +1237,6 @@
       flex: 1 1 9rem;
       max-width: none;
     }
-    .config-account {
-      flex-wrap: wrap;
-    }
-    .config-account-actions {
-      margin-inline-start: auto;
-    }
   }
   .config-account-list {
     overflow: hidden;
@@ -1296,7 +1291,7 @@
   .config-accounts-demo {
     display: inline-flex;
   }
-  .config-accounts-actions .agnes-ui-button {
+  .config-accounts-demo .agnes-ui-button {
     min-height: 26px;
     height: auto;
     padding: var(--s4) var(--s12);
@@ -1307,7 +1302,6 @@
   }
   .config-accounts-actions #config-add-account:not(:disabled) {
     border: 0;
-    border-radius: var(--radius-control);
     color: var(--agnes-action-soft-text);
     background: var(--agnes-action-soft-bg);
     box-shadow: none;

@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import { serveCompanionAttestations } from './companion.mjs'
 
 const DEFAULT_PORT = 4182
 // Chromium 156.0.8078.109 (Electron 45.5.0), net/base/port_util.cc, kRestrictedPorts >= 1024.
@@ -152,6 +153,7 @@ export function startWorkbench(paths, port, locale) {
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
+  if (process.platform === 'darwin') serveCompanionAttestations(child) // guards-allow-platform: macOS signed peer.
 
   const startup = Promise.withResolvers()
   const { promise: ended, resolve: resolveEnded } = Promise.withResolvers()

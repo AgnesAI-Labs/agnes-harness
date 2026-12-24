@@ -119,7 +119,9 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   const details = required<HTMLElement>('.agh-disclosure.turn-usage')
   const summary = required<HTMLElement>('.turn-meta')
   expect(summary.textContent).toContain(model)
-  expect(text('.turn-meta-text')).toContain('继承历史')
+  expect(text('.turn-meta-text > span')).toBe('继承历史')
+  // The model opens the disclosure. Duration, cost and token totals stay inside it.
+  expect(summary.textContent).not.toMatch(/输入|输出|\$|用时/)
   expect(text('.turn-meta-text')).not.toMatch(/输入|输出|\$|用时/)
   expect(host.querySelector('[data-testid="turn-usage-panel"]')).toBeNull()
   await click(summary)
@@ -200,8 +202,10 @@ it('shows the localized time beside the model button and treats it as outside th
     localeTag,
   })
   const summary = required<HTMLButtonElement>('.turn-meta')
-  const time = required<HTMLElement>('.turn-meta-text > time')
-  expect(summary.textContent).toBe('deepseek-flash')
+  const facts = required('.turn-meta-facts').textContent
+  expect(facts).toBe('deepseek-flash')
+  expect(summary.textContent).toBe(facts)
+  const time = required<HTMLTimeElement>('.turn-meta-text > time')
   expect(time.getAttribute('datetime')).toBe(endedAt)
   expect(time.textContent).toBe(
     new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(new Date(endedAt)),

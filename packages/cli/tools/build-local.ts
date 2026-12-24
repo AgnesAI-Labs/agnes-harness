@@ -320,6 +320,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'admin.html',
       'resources.html',
       'brand-mark.png',
+      'skypilot.png',
       'welcome-brand-mark.svg',
       'schedules-empty.svg',
       'favicon.png',

@@ -10,8 +10,14 @@ const rule = (selector: string) => {
 
 describe('deliverable open split button', () => {
   it('is one 28px frame with a divider; the halves draw no outline, corner or shadow of their own', () => {
+    expect(rule('  .deliverable-actions')).toContain('align-self: center')
     const frame = rule('  .deliverable-actions:where(:has(.deliverable-open-with))')
-    for (const declaration of ['height: 1.75rem', 'border: 1px solid', 'overflow: hidden'])
+    for (const declaration of [
+      'height: 1.75rem',
+      'border: 1px solid',
+      'overflow: hidden',
+      'display: inline-flex',
+    ])
       expect(frame).toContain(declaration)
     expect(rule('  .deliverable-actions > .agh-menu-anchor')).toContain('border-inline-start: 1px solid')
     const halves = rule(

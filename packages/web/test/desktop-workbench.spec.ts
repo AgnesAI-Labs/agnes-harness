@@ -4,7 +4,9 @@ import { expect, test } from '@playwright/test'
 import { buildSync } from 'esbuild'
 import { readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 
-test('aligns the macOS workbench sheet across conversation and sidebar views', async ({ page }) => {
+test('shares sidebar motion and drawer behavior across browser and desktop window controls', async ({
+  page,
+}) => {
   const web = resolve(import.meta.dirname, '..')
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.route('https://workbench.test/', (route) =>
@@ -30,7 +32,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
               </div>
               <span class="agh-tooltip-anchor"><button id="sidebar-close" class="sidebar-close" aria-label="Close sidebar"></button></span>
             </div>
-            <div class="sidebar-actions"><button id="new">New session <kbd>⌘T</kbd></button></div>
+            <div class="sidebar-actions"><button id="new"><svg class="icon"></svg>New session <kbd>⌘T</kbd></button></div>
             <div class="sidebar-search">
               <span class="agh-tooltip-anchor"><button id="session-search" aria-label="Search"></button></span>
             </div>
@@ -67,7 +69,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
               </section>
             </div>
             <div class="sidebar-footer">
-              <span class="agh-tooltip-anchor"><button id="settings" aria-label="Settings"><span>Settings</span></button></span>
+              <span class="agh-tooltip-anchor"><button id="settings" aria-label="Settings"><svg class="icon"></svg><span>Settings</span></button></span>
             </div>
           </aside>
           <main id="main-content">
@@ -99,6 +101,16 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   )
   await page.goto('https://workbench.test/')
   await page.addStyleTag({ content: readWebStyleSource(resolve(web, 'public/style.css')) })
+  const firstTrack = await page.locator('body').evaluate((body) => {
+    const root = body.ownerDocument.documentElement
+    const tracks = ['336px', '240px'].map((saved) => {
+      root.style.setProperty('--agh-desktop-sidebar-width-saved', saved)
+      return getComputedStyle(body).gridTemplateColumns.split(' ')[0]
+    })
+    root.style.removeProperty('--agh-desktop-sidebar-width-saved')
+    return tracks
+  })
+  expect(firstTrack).toEqual(['336px', '288px'])
   await page.addStyleTag({ content: readWebUiStyleSource(resolve(web, '../web-ui/src/tokens.css')) })
   await page.addStyleTag({
     content: readFileSync(resolve(web, '../superagent-ui/src/superagent.css'), 'utf8'),
@@ -209,9 +221,9 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   for (const collapsed of [false, true]) {
     await setWideCollapsed(collapsed)
     for (const [width, height] of [
-      [900, 600],
+      [901, 600],
       [1680, 1050],
-      [900, 880],
+      [901, 880],
       [1280, 800],
     ] as const) {
       await page.setViewportSize({ width, height })
@@ -257,7 +269,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await expect(divider).toHaveAttribute('aria-valuenow', '420')
   expect(await sheet.boundingBox()).toEqual({ x: 420, y: 0, width: 860, height: 800 })
   await page.mouse.move(220, 300)
-  await expect(divider).toHaveAttribute('aria-valuenow', '240')
+  await expect(divider).toHaveAttribute('aria-valuenow', '288')
   await page.mouse.move(130, 300)
   await expect(divider).toBeHidden()
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
@@ -291,6 +303,27 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     shortcut: 'none',
     settingsLabel: 'none',
   })
+  const settingsIcon = page.locator('#settings > .icon')
+  const navigationIcon = page.locator('#new > .icon')
+  const footer = page.locator('.sidebar-footer')
+  const checkSettingsAlignment = async () => {
+    expect((await settingsIcon.boundingBox())?.x).toBe((await navigationIcon.boundingBox())?.x)
+  }
+  await checkSettingsAlignment()
+  await footer.evaluate((element) => {
+    const slot = document.createElement('div')
+    slot.dataset.slot = 'sidebar.footer.action'
+    slot.dataset.slotState = 'empty'
+    element.prepend(slot)
+  })
+  await checkSettingsAlignment()
+  const account = footer.locator('[data-slot="sidebar.footer.action"]')
+  await account.evaluate((element) => {
+    element.setAttribute('data-slot-state', 'ready')
+    element.textContent = 'Account'
+  })
+  expect((await page.locator('#settings').boundingBox())?.x).toBeGreaterThan(360)
+  await account.evaluate((element) => element.remove())
   const resizeGeometry = () =>
     page.locator('body').evaluate((body) =>
       Array.from(
@@ -307,13 +340,6 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   for (const [width, height] of [
     [902, 800],
     [901, 799],
-    [900, 798],
-    [899, 797],
-    [767, 760],
-    [720, 720],
-    [540, 690],
-    [720, 760],
-    [900, 800],
     [1280, 800],
   ] as const) {
     await page.setViewportSize({ width, height })
@@ -325,15 +351,42 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.getByRole('button', { name: 'Search' }).click({ trial: true })
   await page.getByRole('button', { name: 'Close sidebar' }).click({ trial: true })
   await divider.press('ArrowRight')
-  await expect(divider).toHaveAttribute('aria-valuenow', '248')
-  await page.setViewportSize({ width: 900, height: 600 })
-  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 652, height: 600 })
+  await expect(divider).toHaveAttribute('aria-valuenow', '296')
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.locator('#sidebar-close').click()
+  await page.setViewportSize({ width: 900, height: 600 })
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
+  await expect(page.locator('.sidebar')).toBeHidden()
+  await expect(page.locator('.sidebar')).toHaveCSS('position', 'fixed')
+  const drawerInset = await page
+    .locator('body')
+    .evaluate((body) => parseFloat(getComputedStyle(body).paddingTop))
+  expect(drawerInset).toBe(46)
+  expect(await sheet.boundingBox()).toEqual({
+    x: 0,
+    y: drawerInset,
+    width: 900,
+    height: 600 - drawerInset,
+  })
   await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(divider).toBeVisible()
+  await page.locator('#sidebar-close').click()
+  for (const width of [900, 899, 767, 720, 540]) {
+    await page.setViewportSize({ width, height: 600 })
+    await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
+    await expect(page.locator('.sidebar')).toBeHidden()
+    expect(await sheet.boundingBox()).toMatchObject({ x: 0, width })
+    await toggle.click()
+    await expect(page.locator('.sidebar')).toBeVisible()
+    await expect(sheet).toHaveAttribute('inert', '')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.sidebar')).toBeHidden()
+    await expect(toggle).toBeFocused()
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'docked')
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
   await toggle.click()
-  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 1032, height: 800 })
+  expect(await sheet.boundingBox()).toEqual({ x: 296, y: 0, width: 984, height: 800 })
   await page.addScriptTag({
     content: `
     window.testSidebar.dispose();
@@ -341,7 +394,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     window.testSidebar = window.bindTestSidebar();
   `,
   })
-  await expect(divider).toHaveAttribute('aria-valuenow', '248')
+  await expect(divider).toHaveAttribute('aria-valuenow', '296')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
 
   const pauseToggle = () =>
@@ -368,7 +421,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     return { main: main.getBoundingClientRect().x, sidebar: rail.getBoundingClientRect().right }
   })
   expect(halfClose.main).toBeGreaterThan(0)
-  expect(halfClose.main).toBeLessThan(248)
+  expect(halfClose.main).toBeLessThan(296)
   expect(halfClose.sidebar).toBeCloseTo(halfClose.main)
   expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
   await toggle.click({ trial: true })
@@ -381,7 +434,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     }
   })
   await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
-  expect(await sheet.boundingBox()).toMatchObject({ x: 248, width: 1032 })
+  expect(await sheet.boundingBox()).toMatchObject({ x: 296, width: 984 })
 
   await page.locator('#sidebar-close').click()
   await expect(sidebar).toBeHidden()
@@ -399,6 +452,51 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   expect(await sheet.boundingBox()).toMatchObject({ y: captionBottom, height: 800 - captionBottom })
   expect(await progress.boundingBox()).toMatchObject({ y: captionBottom })
 
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  expect(await sheet.boundingBox()).toMatchObject({ x: 0, width: 1280 })
+  await page.setViewportSize({ width: 900, height: 800 })
+  await expect(body).toHaveAttribute('data-sidebar-layout', 'drawer')
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
+  expect((await sidebar.boundingBox())?.y).toBe(captionBottom)
+  await page.locator('#sidebar-backdrop').click({ position: { x: 620, y: 180 } })
+  await expect(sidebar).toBeHidden()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(body).toHaveAttribute('data-sidebar-layout', 'docked')
+  await toggle.click()
+
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.aghDesktopChrome
+    document.getElementById('agh-desktop-chrome')?.setAttribute('hidden', '')
+  })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await pauseToggle()
+  await expect(body).toHaveAttribute('data-sidebar-motion', '')
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.finish()
+    }
+  })
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  await expect(sidebar).toBeHidden()
+  await expect(sidebar).toHaveAttribute('inert', '')
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+  await expect(sheet).toHaveCSS('border-radius', '0px')
+  await expect(toggle).toBeFocused()
+  await pauseToggle()
+  await expect(sheet).toHaveCSS('box-shadow', /296px 0px/)
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.finish()
+    }
+  })
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  await expect(sheet).toHaveCSS('box-shadow', 'none')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(sidebar).toBeVisible()
+  await page.locator('#sidebar-close').click()
+
   await page.setViewportSize({ width: 800, height: 800 })
   await expect(body).toHaveAttribute('data-sidebar-layout', 'drawer')
   await expect(sidebar).toBeHidden()
@@ -408,4 +506,45 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.locator('#sidebar-close').click()
   await expect(sidebar).toBeHidden()
   await expect(sheet).not.toHaveAttribute('inert', '')
+  expect(await sheet.boundingBox()).toMatchObject({ x: 0, width: 800 })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(sidebar).toBeHidden()
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
+
+  await page.evaluate(() => {
+    const appRoot = document.getElementById('app-root')
+    const stage = document.createElement('section')
+    stage.className = 'backend-cloud-stage'
+    const button = document.createElement('button')
+    button.className = 'backend-cloud-menu'
+    button.type = 'button'
+    button.setAttribute('aria-label', 'Menu')
+    button.textContent = 'Menu'
+    button.addEventListener('click', () => document.getElementById('sidebar-toggle')?.click())
+    stage.append(button)
+    appRoot?.append(stage)
+    document.body.dataset.aghActiveBackend = 'cloud'
+  })
+  const cloudMenu = page.locator('.backend-cloud-menu')
+  await expect(sheet).toBeHidden()
+  await expect(cloudMenu).toBeHidden()
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  await expect(sidebar).toHaveAttribute('inert', '')
+  await expect(cloudMenu).toBeVisible()
+  await expect(cloudMenu).toBeFocused()
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.aghDesktopChrome = 'mac'
+    document.getElementById('agh-desktop-chrome')?.removeAttribute('hidden')
+  })
+  const cloudMenuBox = await cloudMenu.boundingBox()
+  expect(cloudMenuBox?.y).toBeGreaterThanOrEqual(46)
+
+  await cloudMenu.click()
+  await expect(sidebar).toBeVisible()
+  await expect(sidebar).not.toHaveAttribute('inert', '')
+  await expect(cloudMenu).toBeHidden()
+  await expect(page.locator('#sidebar-close')).toBeFocused()
 })

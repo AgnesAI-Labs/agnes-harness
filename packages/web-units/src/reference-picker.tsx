@@ -3,7 +3,7 @@ import {
   type ReferenceCandidate,
   type ReferenceSearchResult,
 } from '@agnes/protocol'
-import { Button, fileMentionIcon, Icon } from '@agnes/web-ui'
+import { Button, fileMentionIcon, Icon, Segmented } from '@agnes/web-ui'
 import {
   type RefObject,
   useCallback,
@@ -153,6 +153,10 @@ export function withFolders(result: ReferenceSearchResult, query: string): Refer
 const FILE_SOURCES = new Set(['file', 'folder'])
 type ReferenceLayout = 'overview' | 'tabs' | 'sources'
 type ReferenceSourceView = 'file' | 'session' | 'all'
+
+const REFERENCE_LAYOUTS = ['overview', 'tabs', 'sources'] as const
+const REFERENCE_SOURCES = ['file', 'session', 'all'] as const
+const SOURCE_ICONS = { file: 'folder', session: 'message-square', all: 'search' } as const
 
 const sourceItems = (items: readonly ReferenceCandidate[], source: ReferenceSourceView) =>
   source === 'all'
@@ -407,7 +411,7 @@ export function ReferencePicker({
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         event.stopPropagation()
-        const length = sourceMenu ? 3 : items.length
+        const length = sourceMenu ? REFERENCE_SOURCES.length : items.length
         setActive(length ? (index + (event.key === 'ArrowDown' ? 1 : length - 1)) % length : 0)
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
@@ -415,7 +419,7 @@ export function ReferencePicker({
         if (sourceMenu) {
           event.preventDefault()
           event.stopPropagation()
-          changeSource((['file', 'session', 'all'] as const)[index] ?? 'file')
+          changeSource(REFERENCE_SOURCES[index] ?? 'file')
           return
         }
         if (event.key === 'Tab' && !items[index]) {
@@ -504,44 +508,61 @@ export function ReferencePicker({
         </ul>
       )}
       {opened && !disabled && (
-        <div className="reference-popup" data-layout={emptyBrowse ? layout : 'search'}>
+        // biome-ignore lint/a11y/noStaticElementInteractions: delegates native radio activation and preserves the draft focus.
+        <div
+          className="reference-popup"
+          data-layout={emptyBrowse ? layout : 'search'}
+          onClickCapture={(event) => {
+            const radio = event.target
+            if (!(radio instanceof HTMLInputElement)) return
+            // A native radio only emits change when its value changes. Reactivating the
+            // current option still resets the picker, including returning from a source list.
+            if (radio.value === layout && radio.closest('.reference-layout-switch')) changeLayout(layout)
+            if (radio.value === sourceView && radio.closest('.reference-source-tabs'))
+              changeSource(sourceView)
+          }}
+          onMouseDown={(event) => {
+            // Keep typing in the draft after pointer selection. Keyboard users can focus the radios.
+            if (
+              event.button === 0 &&
+              document.activeElement === textarea.current &&
+              (event.target as Element).closest('.agh-segmented')
+            )
+              event.preventDefault()
+          }}
+        >
           {emptyBrowse ? (
             <div className="reference-popup-header">
               <div>
                 <strong>{t('composer.reference.title')}</strong>
                 <p>{t('composer.reference.subtitle')}</p>
               </div>
-              <fieldset className="reference-layout-switch" aria-label={t('composer.reference.layout')}>
-                {(['overview', 'tabs', 'sources'] as const).map((mode) => (
-                  <Button
-                    key={mode}
-                    htmlType="button"
-                    aria-pressed={layout === mode}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => changeLayout(mode)}
-                  >
-                    {t(`composer.reference.layout.${mode}`)}
-                  </Button>
-                ))}
-              </fieldset>
+              <Segmented
+                className="reference-layout-switch"
+                label={t('composer.reference.layout')}
+                value={layout}
+                options={REFERENCE_LAYOUTS.map((mode) => ({
+                  value: mode,
+                  label: t(`composer.reference.layout.${mode}`),
+                }))}
+                onChange={changeLayout}
+              />
             </div>
           ) : (
             <p className="reference-help">{t('composer.reference.help')}</p>
           )}
           {emptyBrowse && layout === 'tabs' && (
-            <fieldset className="reference-source-tabs" aria-label={t('composer.reference.source')}>
-              {(['file', 'session', 'all'] as const).map((source) => (
-                <Button
-                  key={source}
-                  htmlType="button"
-                  aria-pressed={sourceView === source}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => changeSource(source)}
-                >
-                  {t(`composer.reference.source.${source}`)}
-                </Button>
-              ))}
-            </fieldset>
+            <Segmented
+              className="reference-source-tabs"
+              label={t('composer.reference.source')}
+              value={sourceView}
+              options={REFERENCE_SOURCES.map((source) => ({
+                value: source,
+                label: t(`composer.reference.source.${source}`),
+              }))}
+              onChange={changeSource}
+              block
+            />
           )}
           <ul
             id={listId}
@@ -551,7 +572,7 @@ export function ReferencePicker({
             data-testid="reference-options"
           >
             {choosingSource
-              ? (['file', 'session', 'all'] as const).map((source, index) => (
+              ? REFERENCE_SOURCES.map((source, index) => (
                   <li
                     key={source}
                     id={`${listId}-${index}`}
@@ -567,15 +588,13 @@ export function ReferencePicker({
                     }}
                   >
                     <span className="reference-source-icon" aria-hidden="true">
-                      {source === 'session' ? '◷' : source === 'file' ? '▣' : '⌕'}
+                      <Icon name={SOURCE_ICONS[source]} />
                     </span>
                     <span>
                       <strong>{t(`composer.reference.choice.${source}`)}</strong>
                       <small>{t(`composer.reference.choice.${source}.description`)}</small>
                     </span>
-                    <span className="reference-source-arrow" aria-hidden="true">
-                      →
-                    </span>
+                    <Icon className="reference-source-arrow" name="arrow-right" />
                   </li>
                 ))
               : groups.map((group) => (
@@ -586,6 +605,8 @@ export function ReferencePicker({
                         {group.total > group.items.length && (
                           <Button
                             htmlType="button"
+                            appearance="ghost"
+                            size="small"
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => {
                               setExpanded((current) => [
@@ -595,7 +616,8 @@ export function ReferencePicker({
                               setActive(0)
                             }}
                           >
-                            {t('composer.reference.viewAll')} →
+                            {t('composer.reference.viewAll')}
+                            <Icon name="arrow-right" />
                           </Button>
                         )}
                       </div>

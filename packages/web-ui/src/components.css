@@ -4334,10 +4334,11 @@
     padding: var(--s8) var(--s16);
     gap: var(--s8);
     border-width: 0;
-    border-radius: var(--s12);
+    border-radius: var(--radius-control);
     font-size: 13px;
     font-weight: 400;
     line-height: 20px;
+    box-shadow: none;
   }
   .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)
     :is(.ant-btn-icon > .icon, .ant-btn-icon > svg, .icon) {
@@ -4345,5 +4346,32 @@
     height: var(--s16);
     color: currentColor;
     flex-shrink: 0;
+  }
+  :is(.agh-btn.agh-btn--md.agh-btn--secondary, .secondary-button):not(
+    .agh-btn--icon,
+    .agh-btn--sm,
+    .compact,
+    :disabled,
+    [aria-disabled="true"]
+  ) {
+    color: var(--agnes-button-outline-content);
+    background: var(--agnes-bg-control);
+  }
+  :is(.agh-btn.agh-btn--md.agh-btn--secondary, .secondary-button):hover:not(
+    .agh-btn--icon,
+    .agh-btn--sm,
+    .compact,
+    :disabled,
+    [aria-disabled="true"]
+  ) {
+    background: color-mix(in srgb, var(--agnes-bg-control) 84%, var(--agnes-bg-control-hover));
+  }
+  :is(
+    .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary),
+    .primary-button,
+    .secondary-button
+  ):not(.agh-btn--icon, .agh-btn--sm, .compact):focus-visible {
+    outline-offset: var(--s2);
+    box-shadow: none;
   }
 }

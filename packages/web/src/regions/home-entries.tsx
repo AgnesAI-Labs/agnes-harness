@@ -9,8 +9,8 @@ import {
   resolveHomeEntry,
 } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, Icon, type IconName, icons, Menu, Tooltip, useBadgePresence } from '@agnes/web-ui'
-import { type ReactElement, type ReactNode, useSyncExternalStore } from 'react'
+import { Button, Icon, type IconName, icons, Menu, useBadgePresence } from '@agnes/web-ui'
+import { type ReactNode, useSyncExternalStore } from 'react'
 import { type PluginUiCard, pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiMenu, pluginUiLabels, pluginUiMenuItems } from '../declarative-ui/presentation.js'
 import { useWorkLaunchQuiet } from '../pages/work-launch.js'
@@ -53,10 +53,6 @@ const entryIcon = (entry: HomeEntry): IconName =>
 const entryLabel = (entry: HomeEntry, t: Translate): string =>
   entry.subtitleKey ? `${t(entry.titleKey)} · ${t(entry.subtitleKey)}` : t(entry.titleKey)
 
-/** Sidebar nav items only show hover/focus tooltips when the rail is collapsed to icon-only width. */
-const collapsedTooltipTitle = (label: string) => () =>
-  typeof document !== 'undefined' && document.body.classList.contains('sidebar-collapsed') ? label : ''
-
 /** The home entries above the session list: the three built-in pages, then the ones plugins add. */
 export function HomeEntriesNav({
   t,
@@ -70,7 +66,7 @@ export function HomeEntriesNav({
   useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
   const requested = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
   const ui = useSyncExternalStore(pluginUiEntries.subscribe, pluginUiEntries.getSnapshot)
-  const sidebarExtensions = ui.entries.filter((entry) => entry.placement === 'sidebar')
+  const sidebarExtensions = ui.entries.filter((entry) => entry.placement === 'sidebar' && !entry.companion)
   const extensionLabel = pluginUiLabels().extensions
   const openExtension = (entry: PluginUiCard) => {
     if (!pluginUiEntries.isCurrent(entry)) return
@@ -127,42 +123,32 @@ export function HomeEntriesNav({
     else homeNavigation.open(entry.id)
     onSelect?.()
   }
-  const wrapCollapsedTooltip = (
-    title: string,
-    node: ReactElement<{ 'aria-describedby'?: string | undefined }>,
-    key?: string,
-  ) => (
-    <Tooltip key={key} title={collapsedTooltipTitle(title)}>
-      {node}
-    </Tooltip>
-  )
   const renderEntry = (entry: HomeEntry, ref?: string) => (
-    <Tooltip key={ref ?? entry.id} title={collapsedTooltipTitle(entryLabel(entry, t))}>
-      <Button
-        appearance="ghost"
-        className="home-entry"
-        data-secondary={grouped && !daily.has(entry.id) ? 'true' : undefined}
-        data-testid={`home-entry-${entry.id}`}
-        aria-label={entryLabel(entry, t)}
-        aria-current={isCurrent(entry, ref) ? 'page' : undefined}
-        onClick={() => open(entry, ref)}
-      >
-        <Icon name={entryIcon(entry)} />
-        <span className="home-entry-label">
-          {t(entry.titleKey)}
-          {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
-        </span>
-        {entry.badge && (
-          <EntryBadge
-            badge={entry.badge}
-            spelled={entry.id === 'plugins'}
-            label={(count) =>
-              entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
-            }
-          />
-        )}
-      </Button>
-    </Tooltip>
+    <Button
+      key={ref ?? entry.id}
+      appearance="ghost"
+      className="home-entry"
+      data-secondary={grouped && !daily.has(entry.id) ? 'true' : undefined}
+      data-testid={`home-entry-${entry.id}`}
+      aria-label={entryLabel(entry, t)}
+      aria-current={isCurrent(entry, ref) ? 'page' : undefined}
+      onClick={() => open(entry, ref)}
+    >
+      <Icon name={entryIcon(entry)} />
+      <span className="home-entry-label">
+        {t(entry.titleKey)}
+        {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
+      </span>
+      {entry.badge && (
+        <EntryBadge
+          badge={entry.badge}
+          spelled={entry.id === 'plugins'}
+          label={(count) =>
+            entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
+          }
+        />
+      )}
+    </Button>
   )
   if (!entries.length && !additivePages.length && !children && !sidebarExtensions.length) return null
   const navigation =
@@ -173,38 +159,36 @@ export function HomeEntriesNav({
         data-testid="home-entries"
       >
         {inline.map((entry) => renderEntry(entry, references.get(entry.id)))}
-        {more.length > 0 &&
-          wrapCollapsedTooltip(
-            t('home.entry.more'),
-            <Menu
-              label={t('home.entry.more')}
-              trigger={
-                <Button
-                  appearance="ghost"
-                  className="home-entry"
-                  data-secondary={grouped ? 'true' : undefined}
-                  data-testid="home-entry-more"
-                  aria-label={t('home.entry.more')}
-                  aria-current={
-                    ui.sidebar || more.some((entry) => isCurrent(entry, references.get(entry.id)))
-                      ? 'page'
-                      : undefined
-                  }
-                >
-                  <Icon name="ellipsis" />
-                  <span className="home-entry-label">{t('home.entry.more')}</span>
-                </Button>
-              }
-              items={[
-                ...more.map((entry) => ({
-                  id: entry.id,
-                  label: t(entry.titleKey),
-                  onSelect: () => open(entry, references.get(entry.id)),
-                })),
-                ...pluginUiMenuItems(sidebarExtensions, openExtension, extensionLabel),
-              ]}
-            />,
-          )}
+        {more.length > 0 && (
+          <Menu
+            label={t('home.entry.more')}
+            trigger={
+              <Button
+                appearance="ghost"
+                className="home-entry"
+                data-secondary={grouped ? 'true' : undefined}
+                data-testid="home-entry-more"
+                aria-label={t('home.entry.more')}
+                aria-current={
+                  ui.sidebar || more.some((entry) => isCurrent(entry, references.get(entry.id)))
+                    ? 'page'
+                    : undefined
+                }
+              >
+                <Icon name="ellipsis" />
+                <span className="home-entry-label">{t('home.entry.more')}</span>
+              </Button>
+            }
+            items={[
+              ...more.map((entry) => ({
+                id: entry.id,
+                label: t(entry.titleKey),
+                onSelect: () => open(entry, references.get(entry.id)),
+              })),
+              ...pluginUiMenuItems(sidebarExtensions, openExtension, extensionLabel),
+            ]}
+          />
+        )}
         {children}
         {additivePages.map(({ entry, ref }) => renderEntry(entry, ref))}
       </nav>

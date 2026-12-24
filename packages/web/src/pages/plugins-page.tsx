@@ -288,7 +288,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const action = (
     <Menu
       label={actionLabel}
-      tone="neutral"
+      tone="text"
       trigger={
         <Button
           appearance="secondary"

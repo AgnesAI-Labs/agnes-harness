@@ -7,7 +7,7 @@
      its place above the page and below that dialog. */
     z-index: calc(var(--agh-z-dropdown) - 1);
     /* Layered settings keep a stable frame; only their content scrolls. */
-    width: min(640px, calc(100vw - 48px));
+    width: min(700px, calc(100vw - 48px));
     max-width: calc(100vw - 48px);
     height: min(560px, calc(100dvh - 48px));
     max-height: calc(100dvh - 48px);
@@ -97,7 +97,7 @@
     body {
       grid-template-columns: minmax(0, 1fr);
     }
-    :where(html:not([data-agh-desktop-chrome="mac"])) .sidebar {
+    .sidebar {
       width: min(19rem, calc(100vw - 2.5rem));
     }
     #transcript-content {

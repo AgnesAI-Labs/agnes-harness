@@ -194,6 +194,7 @@ export const publicFiles = [
   'settings-add.svg',
   'settings-chevron.svg',
   'settings-close.svg',
+  'skypilot.png',
   'welcome-brand-mark.svg',
 ]
 export const styleManifest = join(root, 'public', 'style.css')

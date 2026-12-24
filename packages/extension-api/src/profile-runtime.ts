@@ -1,9 +1,25 @@
-import type { JsonValue } from '@agnes/protocol'
+import type { JsonValue, RequestBody, ToolCall } from '@agnes/protocol'
 import type { BundledAppGrant } from './bundled-app.js'
 import type { ManagedChannelTargets } from './channel-targets.js'
 import type { ManagedSessions } from './managed-sessions.js'
+import type { ProfileModelsPort } from './profile-models.js'
 import type { BoundWakes, OwnedStore } from './profile-services.js'
+import type { AvailableSessionModel } from './session-model.js'
 import type { PluginStreamsPort, StreamContext } from './streams.js'
+
+/** Profile-owned multimodal inference. The companion receives neither credentials nor a session. */
+export interface CompanionModels {
+  catalog(): readonly Pick<AvailableSessionModel, 'route' | 'id' | 'name' | 'thinkingLevels'>[]
+  /** Empty thinking uses the model default. Collect tool calls until the stream completes successfully.
+   * A truncated or cancelled response throws. The Host never runs these tools. */
+  infer(
+    input: Pick<RequestBody, 'route' | 'model' | 'system' | 'messages' | 'tools'> & { thinking: string },
+    signal: AbortSignal,
+  ): AsyncIterable<
+    | { type: 'text_delta'; delta: string }
+    | { type: 'toolcall_end'; call: Pick<ToolCall, 'name' | 'args' | 'toolUseId' | 'ordinal'> }
+  >
+}
 
 /** A trusted backend resource in the current profile worker. It is never session-owned. */
 export interface ProfileManagedInit {
@@ -14,9 +30,19 @@ export interface ProfileManagedInit {
   readonly sessions: ManagedSessions
   /** Refuses every call unless the reviewed declaration sets `channelTargets: true`. Added in 5.12. */
   readonly channels: ManagedChannelTargets
+  /** Refuses every call unless the reviewed declaration sets `model: true`. Added in 5.33. */
+  readonly models: ProfileModelsPort
   /** Present only for a release-whitelisted bundled package whose payload matches the shipped
    * digest. Release assembly decides this; plugins cannot request it. Added in 5.22. */
   readonly bundledApp?: BundledAppGrant
+  /** Only the reviewed desktop companion service receives this profile's private directory.
+   * Check assertCurrent() before new work and release the instance in onShutdown. Added in 5.35. */
+  readonly companion?: {
+    readonly stateDirectory: string
+    readonly models: CompanionModels
+    /** Check the live instance and activation on each frame without rereading the release tree. */
+    assertActive(): void
+  }
   readonly config: JsonValue
   readonly listeners: Readonly<Record<string, { host: '127.0.0.1'; port: number }>>
   assertCurrent(): void

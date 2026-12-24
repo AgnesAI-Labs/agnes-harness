@@ -112,7 +112,8 @@ describe('rendered sidebar region', () => {
       document.getElementById('sidebar-toggle')?.click()
       expect(document.body.classList.contains('sidebar-collapsed')).toBe(collapsed)
       // happy-dom does not suppress clicks on inert trees, so assert the browser gate explicitly.
-      expect((sidebar as HTMLElement).inert).toBe(false)
+      expect((sidebar as HTMLElement).inert).toBe(collapsed)
+      if (collapsed) continue
       for (const name of ['New conversation', 'Search sessions', 'Settings']) {
         const button = getByRole(sidebar as HTMLElement, 'button', { name })
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
@@ -125,9 +126,9 @@ describe('rendered sidebar region', () => {
         button.click()
       }
     }
-    expect(newSession).toHaveBeenCalledTimes(2)
+    expect(newSession).toHaveBeenCalledOnce()
     expect(addWorkspace).toHaveBeenCalledOnce()
-    expect(openSettings).toHaveBeenCalledTimes(2)
+    expect(openSettings).toHaveBeenCalledOnce()
     flushSync(() => sidebar?.querySelector<HTMLButtonElement>('.session-menu-trigger')?.click())
     await vi.waitFor(() =>
       expect(sidebar?.querySelector('.session-menu-trigger')?.getAttribute('aria-expanded')).toBe('true'),
@@ -730,7 +731,7 @@ describe('rendered sidebar region', () => {
     const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
     toggle.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
-    expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(false)
+    expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(true)
     toggle.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
     expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(false)
@@ -829,33 +830,26 @@ describe('rendered sidebar region', () => {
         (entries?.compareDocumentPosition(sidebar?.querySelector('#sessions') as Node) ?? 0) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
-      for (const collapsed of [true, false]) {
-        document.getElementById('sidebar-toggle')?.click()
-        expect(document.body.classList.contains('sidebar-collapsed')).toBe(collapsed)
-        expect((sidebar as HTMLElement).inert).toBe(false)
-        for (const id of BUILTIN_HOME_ENTRIES) {
-          const title = runtime.locale.t(`home.entry.${id}`)
-          const name = title
-          const button = getByRole(sidebar as HTMLElement, 'button', { name })
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
-          flushSync(() => button.focus())
-          expect(document.activeElement).toBe(button)
-          if (collapsed) {
-            await vi.waitFor(() => {
-              const tooltip = document.getElementById(button.getAttribute('aria-describedby') ?? '')
-              expect(tooltip?.textContent).toBe(name)
-            })
-          } else {
-            expect(button.getAttribute('aria-describedby')).toBeNull()
-          }
-          flushSync(() => button.click())
-          expect(homeNavigation.getSnapshot()).toEqual({ id })
-          expect(sidebar?.querySelectorAll('.home-entry[aria-current="page"]')).toHaveLength(1)
-          expect(button.getAttribute('aria-current')).toBe('page')
-        }
-        flushSync(() => homeNavigation.close())
-        expect(sidebar?.querySelector('.home-entry[aria-current="page"]')).toBeNull()
+      const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
+      toggle.click()
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      expect((sidebar as HTMLElement).inert).toBe(true)
+      toggle.click()
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect((sidebar as HTMLElement).inert).toBe(false)
+      for (const id of BUILTIN_HOME_ENTRIES) {
+        const name = runtime.locale.t(`home.entry.${id}`)
+        const button = getByRole(sidebar as HTMLElement, 'button', { name })
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+        flushSync(() => button.focus())
+        expect(document.activeElement).toBe(button)
+        flushSync(() => button.click())
+        expect(homeNavigation.getSnapshot()).toEqual({ id })
+        expect(sidebar?.querySelectorAll('.home-entry[aria-current="page"]')).toHaveLength(1)
+        expect(button.getAttribute('aria-current')).toBe('page')
       }
+      flushSync(() => homeNavigation.close())
+      expect(sidebar?.querySelector('.home-entry[aria-current="page"]')).toBeNull()
       // The overflow entry keeps its menu keyboard contract when wrapped in a tooltip.
       flushSync(() => {
         for (let index = 0; index < 3; index++) {
@@ -886,7 +880,7 @@ describe('rendered sidebar region', () => {
     }
   })
 
-  it('inerts only the off-screen narrow drawer and resyncs when the viewport changes', async () => {
+  it('inerts hidden navigation and resyncs when the viewport changes', async () => {
     const media = window.matchMedia('(max-width: 900px)')
     let narrow = true
     Object.defineProperty(media, 'matches', { get: () => narrow })
@@ -911,7 +905,7 @@ describe('rendered sidebar region', () => {
     document.body.classList.add('sidebar-collapsed')
     narrow = false
     media.dispatchEvent(new Event('change'))
-    expect(sidebar.inert).toBe(false)
+    expect(sidebar.inert).toBe(true)
     expect(main.inert).toBe(false)
     narrow = true
     media.dispatchEvent(new Event('change'))

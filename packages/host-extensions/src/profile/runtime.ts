@@ -76,6 +76,8 @@ export function createProfileServiceRuntime(deps: {
   hostOwners?: ReadonlyMap<string, HostDecisionOwner>
   streams?: import('./streams.js').ProfileStreams
   managed?: import('./managed.js').ProfileManagedResources
+  /** What background model calls of one plugin used. */
+  modelUsage?: (packageId: string) => Promise<import('@agnes/protocol').PackageModelUsageResult>
   barrier?: import('../ext-host/activation-barrier.js').ExtensionActivationBarrier
   journalKey?: string
   publishCurrent?: () => void
@@ -655,9 +657,9 @@ export function createProfileServiceRuntime(deps: {
     signal: deps.signal,
     streams: deps.streams,
     managed: deps.managed,
-    publishCurrent() {
-      deps.publishCurrent?.()
-    },
+    modelUsage: deps.modelUsage,
+    recheckGrants: () => deps.activations.recheck(),
+    publishCurrent: () => deps.publishCurrent?.(),
     call,
     readOperation,
     async serviceIdentity(
