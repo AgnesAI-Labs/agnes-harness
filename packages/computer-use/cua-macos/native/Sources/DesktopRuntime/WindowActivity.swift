@@ -43,7 +43,10 @@ final class WindowActivity {
 
   private let lock = NSLock()
   private var windows = [String: Recipient]()
-  private var changed = Set<String>()
+  // Keep the first invalidation until a fresh reference replaces this one.
+  // A user interruption of the selected operation differs from a stale plan.
+  enum Conflict { case targetInput, uncertainInput, peerWrite, invalidated }
+  private var changed = [String: Conflict]()
   private var selected: String?
   // Selection can change without user input. Keep it separate from the
   // review counter, since the work lane selects a target after review starts.
@@ -61,10 +64,19 @@ final class WindowActivity {
     }
   }
 
+  func attempted(_ selection: Int) -> Bool {
+    lock.withLock { dispatchedSelection == selection }
+  }
+
   func matches(selection: Int?, activity: Int, verifying: Bool = false) -> Bool {
     lock.withLock {
       guard let selection, activity == revision else { return false }
-      if selection == selectionRevision { return selected.map(changed.contains) != true }
+      if selection == selectionRevision {
+        // Metadata-only reads may select an unpublished reference, but it
+        // cannot authorize a window dispatch or a held route.
+        guard let selected else { return true }
+        return windows[selected] != nil && changed[selected] == nil
+      }
       // New-document creation retires its own catalog after didDispatch.
       // Only its result check can cross that single withdrawal, never a hold.
       return verifying && dispatchedSelection == selection && selectionRevision == selection + 1
@@ -78,11 +90,12 @@ final class WindowActivity {
     }
   }
 
-  var stale: Bool { lock.withLock { selected.map(changed.contains) == true } }
+  var conflict: Conflict? { lock.withLock { selected.flatMap { changed[$0] } } }
+  var stale: Bool { conflict != nil }
   // Dropping an old token during relisting cannot revive a held route.
   func isStale(_ ref: String, activity: Int? = nil) -> Bool {
     lock.withLock {
-      windows[ref] == nil || changed.contains(ref) || (activity != nil && activity != revision)
+      windows[ref] == nil || changed[ref] != nil || (activity != nil && activity != revision)
     }
   }
 
@@ -91,12 +104,16 @@ final class WindowActivity {
       // A repeated enumeration of the same token must not drop an event
       // still queued on the main run loop.
       var updated = next
+      changed = changed.filter { next[$0.key] != nil }
       for (ref, prior) in windows {
         guard let fresh = next[ref] else { continue }
+        if fresh.pid != prior.pid || fresh.ax != prior.ax
+          || (fresh.id != nil && prior.id != nil && fresh.id != prior.id) {
+          changed[ref] = .invalidated
+        }
         updated[ref] = Recipient(pid: fresh.pid, id: fresh.id, ax: fresh.ax, since: prior.since)
       }
       windows = updated
-      changed.formIntersection(next.keys)
       selectionRevision += 1
       selected = nil
       reviewing = false
@@ -105,7 +122,7 @@ final class WindowActivity {
 
   func select(_ ref: String?) throws {
     try lock.withLock {
-      if let ref, changed.contains(ref) { throw Refusal.stale }
+      if let ref, changed[ref] != nil { throw Refusal.stale }
       if selected != ref { selectionRevision += 1 }
       selected = ref
     }
@@ -122,7 +139,7 @@ final class WindowActivity {
 
   func retireAll() {
     lock.withLock {
-      changed.formUnion(windows.keys)
+      for ref in windows.keys { changed[ref] = .invalidated }
       revision += 1
     }
   }
@@ -131,7 +148,7 @@ final class WindowActivity {
   // unknown PID still allows a WindowServer ID to narrow the candidates.
   @discardableResult
   func record(pid: pid_t, id: CGWindowID?, targetAX: AXUIElement? = nil,
-    time: TimeInterval = .infinity) -> Bool {
+    time: TimeInterval = .infinity, external: Bool = false) -> Bool {
     lock.withLock {
       // A parked sibling can lack a CG number. Only a unique published
       // binding can distinguish it from the numbered recipient.
@@ -148,7 +165,10 @@ final class WindowActivity {
         } else if let resolved, let ax = recipient.ax, !CFEqual(ax, resolved) {
           continue
         }
-        changed.insert(ref)
+        if changed[ref] == nil {
+          let exact = pid > 1 && id != nil && id == recipient.id
+          changed[ref] = external ? (exact ? .targetInput : .uncertainInput) : .peerWrite
+        }
         if ref == selected { active = true }
       }
       if active { revision += 1 }
@@ -199,14 +219,12 @@ final class WindowActivity {
     let id = windowNumber > 0 ? CGWindowID(exactly: windowNumber) : nil
     let timestamp = time > 0 ? time : .infinity
     switch type {
-    case .keyDown, .keyUp, .flagsChanged:
-      // Focus at delivery time cannot identify the recipient of a queued
-      // key. Without its own window number, keep every matching PID candidate.
-      return record(pid: pid, id: id, time: timestamp)
-    case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged,
-      .rightMouseDragged, .otherMouseDragged, .scrollWheel:
-      let raw = cg?.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
-      return record(pid: pid, id: id ?? raw.flatMap(CGWindowID.init(exactly:)), time: timestamp)
+    case .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+      .leftMouseUp, .rightMouseUp, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
+      .otherMouseDragged, .scrollWheel:
+      // Neither current focus nor a hit under a moving pointer proves the
+      // destination of a queued event. Keep all plausible recipients.
+      return record(pid: pid > 1 ? pid : 0, id: id, time: timestamp, external: true)
     default:
       return false
     }

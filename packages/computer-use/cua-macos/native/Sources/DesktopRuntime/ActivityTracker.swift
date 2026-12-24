@@ -37,8 +37,8 @@ final class ActivityTracker {
   // account for a step review. Missing or ambiguous evidence never exempts it.
   func beginReviewMonitoring(_ desktop: pid_t, fence: SessionFence) {
     let mask: NSEvent.EventTypeMask = fence.windowActivity == nil ? .leftMouseDown : [
-      .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged,
-      .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged,
+      .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged,
     ]
     monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self, weak fence] event in
       guard let self, let fence else { return }

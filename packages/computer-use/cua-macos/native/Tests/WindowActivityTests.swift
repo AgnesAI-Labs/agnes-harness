@@ -21,6 +21,15 @@ final class WindowActivityTests: XCTestCase {
     XCTAssertTrue(events.record(pid: 7, id: 42, time: 2))
     events.publish(["w": .init(pid: 7, id: 33, since: 4)])
     assertStale(try events.select("w"))
+
+    // Reusing the token for a different window cannot transfer a held route.
+    for replacement in [WindowActivity.Recipient(pid: 8, id: 33), .init(pid: 7, id: 34)] {
+      let activity = WindowActivity()
+      activity.publish(["w": .init(pid: 7, id: 33)])
+      activity.publish(["w": replacement])
+      XCTAssertTrue(activity.isStale("w"))
+      assertStale(try activity.select("w"))
+    }
   }
 
   // Integer AX objects only. No process discovery, security framework,
@@ -54,9 +63,9 @@ final class WindowActivityTests: XCTestCase {
     try events.select("host")
     var source = panelSource()
     var writes = 0
-    func dispatch(_ id: String, window: Int, target: Int) throws {
+    func dispatch(_ id: String, window: Int, target: Int, focus: Int? = nil) throws {
       try fence.guarding(activity: events.count, {
-        try source.requireHost(host, focusedWindow: window, target: target)
+        try source.requireHost(host, focusedWindow: window, target: target, focus: focus)
       }) {
         try fence.dispatch("lease", epoch: 1, action: id, activity: events.count) { writes += 1 }
       }
@@ -64,6 +73,10 @@ final class WindowActivityTests: XCTestCase {
     try dispatch("local", window: 1, target: 4)
     for kind in ["open-panel", "save-panel"] {
       source.identifier = { $0 == 2 ? kind : nil }
+      XCTAssertThrowsError(try dispatch(kind, window: 1, target: 4, focus: 3)) {
+        XCTAssertEqual($0 as? Refusal, .forbidden)
+      }
+      assertStale(try dispatch("\(kind)-service", window: 1, target: 51))
       for (window, target) in [(2, 4), (1, 3), (2, 3)] {
         XCTAssertThrowsError(try dispatch("\(kind)-\(window)-\(target)", window: window, target: target)) {
           XCTAssertEqual($0 as? Refusal, .forbidden)
@@ -224,6 +237,34 @@ final class WindowActivityTests: XCTestCase {
     try events.select("later")
     XCTAssertTrue(events.receive(.keyDown, windowNumber: 0, time: .nan, cg: nil))
     assertStale(try events.select("later"))
+  }
+
+  func testWindowInputBeforeAndAfterDispatchCannotBeReplayed() throws {
+    for sent in [false, true] {
+      let events = WindowActivity()
+      let fence = SessionFence(windowActivity: events)
+      try fence.open("lease", 1)
+      events.publish(["w": .init(pid: 71, id: 11, since: 1)])
+      try events.select("w")
+      let before = fence.activity
+      var writes = 0
+      func run() throws {
+        try fence.dispatch("lease", epoch: 1, action: "op", activity: before) {
+          if sent {
+            writes += 1
+            events.didDispatch("w")
+          }
+          XCTAssertTrue(events.receive(.keyDown, windowNumber: 0, time: 2, cg: nil))
+          try fence.checkDispatch("lease", epoch: 1, action: "op", activity: before)
+          writes += 1
+        }
+      }
+      XCTAssertThrowsError(try run()) {
+        XCTAssertEqual(DiagnosticSession.failureCode($0), sent ? "UNKNOWN_OUTCOME" : "USER_BUSY")
+      }
+      XCTAssertThrowsError(try run())
+      XCTAssertEqual(writes, sent ? 1 : 0)
+    }
   }
 
   func testInputDuringFinalGuardRefusesAsStaleWithoutLatchingSibling() throws {
@@ -421,12 +462,16 @@ final class WindowActivityTests: XCTestCase {
     XCTAssertTrue(reader.record(pid: 81, id: 12))
   }
 
-  func testDelayedKeyboardWithoutWindowRetiresAllCandidatesInRecipientProcess() throws {
+  func testDelayedInputWithoutWindowRetiresAllCandidatesInRecipientProcess() throws {
     let external = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false))
     external.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
     external.setIntegerValueField(.eventTargetUnixProcessID, value: 71)
-    for type: NSEvent.EventType in [.keyDown, .keyUp, .flagsChanged] {
-      // Focus may have moved by the time the monitor receives a queued key.
+    // The pointer may have crossed a sibling while the original window
+    // still owns the drag. The hit under the pointer cannot prove delivery.
+    external.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: 12)
+    for type: NSEvent.EventType in [.keyDown, .keyUp, .flagsChanged,
+      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+      .leftMouseUp, .rightMouseUp, .otherMouseUp] {
       let delayed = WindowActivity()
       delayed.publish([
         "first": .init(pid: 71, id: 11, ax: AXUIElementCreateApplication(71), since: 1),
@@ -457,7 +502,8 @@ final class WindowActivityTests: XCTestCase {
     XCTAssertFalse(try WindowActivity.isOwn(release(child + 1)))
     let parent = try release(getpid()), watcher = try release(child), external = try release(0)
     for type: NSEvent.EventType in [.keyDown, .keyUp, .flagsChanged, .leftMouseDown,
-      .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged,
+      .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+      .leftMouseDragged, .rightMouseDragged,
       .otherMouseDragged, .scrollWheel] {
       let events = WindowActivity()
       events.publish(["one": .init(pid: 71, id: 11, since: 1), "two": .init(pid: 71, id: 12, since: 1)])

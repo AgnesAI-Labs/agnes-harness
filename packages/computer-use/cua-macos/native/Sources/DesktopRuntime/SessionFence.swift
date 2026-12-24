@@ -88,9 +88,17 @@ final class SessionFence {
     }
   }
 
+  private func checkConflict() throws {
+    switch windowActivity?.conflict {
+    case .targetInput, .uncertainInput: throw UserBusy()
+    case .peerWrite, .invalidated: throw Refusal.stale
+    case nil: return
+    }
+  }
+
   func requireControl() throws {
     try checkDesktop()
-    if windowActivity?.stale == true { throw Refusal.stale }
+    try checkConflict()
     guard !keys.blocked else { throw Refusal.unavailable }
     try lock.withLock {
       guard !takenOver else { throw UserBusy() }
@@ -105,7 +113,7 @@ final class SessionFence {
   }
 
   func acceptReview(_ original: Int, current count: Int, allowed: Bool) throws {
-    if windowActivity?.stale == true { throw Refusal.stale }
+    try checkConflict()
     try lock.withLock {
       guard !takenOver, allowed, windowActivity != nil || observed == nil || observed == original else {
         takenOver = true
@@ -261,7 +269,7 @@ final class SessionFence {
       else { throw UserBusy() }
     } catch is UserBusy {
       // Input may have arrived while the final AX guard was running.
-      if windowActivity?.stale == true { throw Refusal.stale }
+      try checkConflict()
       takeover()
       throw UserBusy()
     }
@@ -291,7 +299,15 @@ final class SessionFence {
         lease?.selection = nil
       }
     }
-    return try body()
+    do {
+      return try body()
+    } catch {
+      // After a possible send, USER_BUSY would incorrectly promise zero
+      // delivery. Preserve the pending outcome even after catalog withdrawal.
+      if error is UserBusy || error is InputYield,
+        let selection, windowActivity?.attempted(selection) == true { throw Refusal.unconfirmed }
+      throw error
+    }
   }
 }
 
