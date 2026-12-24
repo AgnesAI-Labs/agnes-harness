@@ -72,7 +72,7 @@ Progress checks are off by default. A preset turns them on with `loop: { progres
 
 ### Auditing a headless run
 
-For a fresh `--mode stream-json` run the opening event includes the preset and, when available, the build commit, platform and model settings. Look for the requested thinking level in model settings and `x/core/request-thinking` overrides. An external gateway may apply different settings. The original system text stays in private request snapshots. The digest in `request/header.prompt_prefix_hash` covers `turn`, one LF and the system text, including its exact whitespace.
+For a fresh `--mode stream-json` run the opening event includes the preset and, when available, the build commit, platform and model settings. The `x/core/request-thinking` event records differences from the preset after loop sampling and request hooks, at dispatch to the provider. An external gateway may apply different settings. The original system text stays in private request snapshots. The digest in `request/header.prompt_prefix_hash` covers `turn`, one LF and the system text, including its exact whitespace.
 
 The log also records the summary bridge in `x/core/summary-bridge`, closing text in `x/core/closing-request`, and tool image labels in `x/core/tool-image-label`. Adapters that add an image heading can include `wireText` in `request/sent`. Treat these as audit records, never as new user instructions. Preserve the untrusted status of tool data.
 

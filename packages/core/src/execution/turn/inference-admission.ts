@@ -115,6 +115,9 @@ export async function commitInferenceDispatch(
   slot: 'primary',
 ) {
   const effect = startInferenceEffect(s, wire)
+  // Loop sampling and request hooks may override the continuation's initial choice.
+  const thinking = wire.sampling?.thinking
+  const preset = s.preset.model.thinking[slot]
   const header: RequestHeaderData = out.header
   const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
   const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
@@ -137,6 +140,9 @@ export async function commitInferenceDispatch(
     // transaction, and a second copy here would record one recount as two.
     ...(cal.event && !cal.deny ? [cal.event] : []),
     ...out.notes,
+    ...(thinking !== preset
+      ? [s.ev('x/core/request-thinking', { slot, thinking, preset }, { ignorable: true })]
+      : []),
     ...(headerEvent ? [headerEvent] : []),
     effect.intent,
   ]

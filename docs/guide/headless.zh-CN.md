@@ -72,7 +72,7 @@ SDK 调用方可向 `runHeadless` 传入 `onClarification({ questions, context }
 
 ### 核对无界面运行日志
 
-新会话使用 `--mode stream-json` 时，开头事件包含预设，以及可用的构建提交、运行平台和模型设置。可对照模型设置与 `x/core/request-thinking` 中的调整记录检查请求的推理档位。外部代理可能另行调整。系统提示词原文保存在私有请求快照中。日志的 `request/header.prompt_prefix_hash` 对应 `turn`、一个 LF 和原始系统文本，包含所有空白。
+新会话使用 `--mode stream-json` 时，开头事件包含预设，以及可用的构建提交、运行平台和模型设置。循环采样和请求钩子执行后，交给模型提供方的推理档位与预设不同时会写入 `x/core/request-thinking`。外部代理可能另行调整。系统提示词原文保存在私有请求快照中。日志的 `request/header.prompt_prefix_hash` 对应 `turn`、一个 LF 和原始系统文本，包含所有空白。
 
 `x/core/summary-bridge` 记录摘要后的衔接语，`x/core/closing-request` 记录收尾文本，`x/core/tool-image-label` 记录工具图片标签。适配器添加的图片标题可见于 `request/sent` 的 `wireText`。这些审计事件不作为新用户指令。工具数据仍不可信。
 

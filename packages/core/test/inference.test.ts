@@ -230,14 +230,15 @@ const imageModel: ModelRecord = {
 describe('Inference segment', () => {
   it('captures the post-hook primary prefix for later summary requests', async () => {
     const registry = readRegistry()
-    const { session, provider } = await primed([toolTurn('read', { path: 'x' })], registry)
+    const { session, log, provider } = await primed([toolTurn('read', { path: 'x' })], registry)
     session.preset.model.maxTokens = 32768
+    session.preset.model.thinking.primary = 'high'
     session.hooks = {
       ...session.hooks,
       beforeRequest: async (out) => {
         expect(out.request.maxTokens).toBe(32768)
         return applyBeforeRequestPatches(out, [
-          { ext: 'test', patch: { maxTokens: 512, samplingParams: { temperature: 0.2 } } },
+          { ext: 'test', patch: { maxTokens: 512, samplingParams: { temperature: 0.2, thinking: 'low' } } },
         ])
       },
     }
@@ -246,7 +247,10 @@ describe('Inference segment', () => {
     expect(prefix?.samplingParams?.temperature).toBe(0.2)
     expect(prefix?.sections[0]?.id).toBe('core:untrusted-envelope')
     expect(prefix?.tools.map((tool) => tool.name)).toContain('read')
-    expect(provider.requests[0]?.sampling?.maxTokens).toBe(512)
+    expect(provider.requests[0]?.sampling).toMatchObject({ maxTokens: 512, thinking: 'low' })
+    expect(await log.scan({ type: 'x/core/request-thinking', limit: 2 })).toMatchObject([
+      { data: { slot: 'primary', thinking: 'low', preset: 'high' } },
+    ])
   })
 
   it('preflights surface artifacts and sends native images only to an image-capable primary model', async () => {

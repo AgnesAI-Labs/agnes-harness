@@ -688,9 +688,6 @@ export async function prepareInferenceRequest(
     }
   }
   prepared.notes.push(...(await summaryBridgeRows(s, surface)), ...(await toolImageLabelRows(s, out.media)))
-  const preset = s.preset.model.thinking[slot]
-  if (thinking !== preset)
-    prepared.notes.push(s.ev('x/core/request-thinking', { slot, thinking, preset }, { ignorable: true }))
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
     prepareToolAvailability(prepared, {
