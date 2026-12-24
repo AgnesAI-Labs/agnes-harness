@@ -336,7 +336,8 @@ export class ProfileManagedResources {
     return null
   }
   private async start(input: (typeof this.definitions)[number], predecessor?: Resource): Promise<Resource> {
-    const epoch = this.current?.(input.owner, input.integrity, input.revision)
+    const current = () => this.current?.(input.owner, input.integrity, input.revision)
+    const epoch = current()
     input.assert()
     if (this.current && !epoch) throw rpcError('CAPABILITY_DENIED')
     const activation = typeof epoch === 'string' ? epoch : input.revision
@@ -348,10 +349,7 @@ export class ProfileManagedResources {
     )
     const lifetime = new AbortController()
     const approved = input.companion?.current
-    const companionCurrent =
-      approved &&
-      ((verify = true) =>
-        this.current?.(input.owner, input.integrity, input.revision) === epoch && (!verify || approved()))
+    const companionCurrent = approved && ((verify = true) => current() === epoch && (!verify || approved()))
     const assertLive = (verifyRelease: boolean) => {
       lifetime.signal.throwIfAborted()
       input.assert()
@@ -367,8 +365,7 @@ export class ProfileManagedResources {
     let app: ReturnType<typeof openBundledApp> | undefined
     const appFence = bundledAppFence(lifetime.signal, () => {
       input.assert()
-      if (this.current && !this.current(input.owner, input.integrity, input.revision))
-        throw rpcError('CAPABILITY_DENIED')
+      if (this.current && !current()) throw rpcError('CAPABILITY_DENIED')
     })
     const closeApp = async () => {
       appFence.close()
