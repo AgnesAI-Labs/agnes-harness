@@ -484,9 +484,9 @@ test('V6 R2 remediation: FactList bounds LTR/RTL, 3:1 boundaries, rollback parit
     { top: '1px', bottom: '0px' },
   ])
 
-  // 7. Sequoia Precision contrast & differentiation: >= 4.5:1 text contrast on inputs/buttons,
-  // >= 3:1 focus ring & active search option indicator, and distinct enabled vs disabled secondary buttons
-  // (surface, hairline border, and micro-bevel shadow) in BOTH light and dark themes.
+  // 7. In both themes, check >= 4.5:1 text contrast on inputs/buttons and >= 3:1 contrast on the focus ring
+  // and active search option indicator. Both secondary button states are flat, with distinct surfaces,
+  // border colors, and text colors.
   await page.setViewportSize({ width: 1280, height: 900 })
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate((dark) => {
@@ -556,6 +556,8 @@ test('V6 R2 remediation: FactList bounds LTR/RTL, 3:1 boundaries, rollback parit
         disabledBg: disabledBtn.backgroundColor,
         enabledBorder: enabledBtn.borderTopColor,
         disabledBorder: disabledBtn.borderTopColor,
+        enabledColor: enabledBtn.color,
+        disabledColor: disabledBtn.color,
         enabledShadow: enabledBtn.boxShadow,
         disabledShadow: disabledBtn.boxShadow,
         activeMarkerWidth: Number.parseFloat(activeMarker.width),
@@ -572,9 +574,11 @@ test('V6 R2 remediation: FactList bounds LTR/RTL, 3:1 boundaries, rollback parit
     expect(contrastMetrics.enabledBg, `${theme} enabled vs disabled surface`).not.toBe(
       contrastMetrics.disabledBg,
     )
-    expect(contrastMetrics.enabledShadow, `${theme} enabled vs disabled shadow`).not.toBe(
-      contrastMetrics.disabledShadow,
+    expect(contrastMetrics.enabledColor, `${theme} enabled vs disabled text color`).not.toBe(
+      contrastMetrics.disabledColor,
     )
+    expect(contrastMetrics.enabledShadow, `${theme} enabled secondary button shadow`).toBe('none')
+    expect(contrastMetrics.disabledShadow, `${theme} disabled secondary button shadow`).toBe('none')
     expect(contrastMetrics.activeMarkerWidth, `${theme} search active marker width`).toBeGreaterThanOrEqual(3)
     expect(
       contrastMetrics.activeMarkerContrast,
