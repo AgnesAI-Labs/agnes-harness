@@ -52,7 +52,8 @@ if (result.status === 'ok') {
 - `output: 'json'` parses the answer. The whole answer must be JSON; text around it, a Markdown code fence included, fails with `invalid-output`.
 - `label` names the purpose, for example `report.summarize`.
 - Abort `signal` to cancel. The call ends at once; tokens the provider already used still count.
-- The Host never retries. Retry from the plugin when `retryable` is true, after `retryAfterMs` when it is present.
+- The Host never retries. Retry from the plugin when `retryable` is true, after `retryAfterMs` when it is present. When a provider asks for a longer wait, the plugin's other calls to that model end unsent with `RATE_LIMIT` and the time left.
+- Leave `sampling.maxTokens` out unless you need it. Some routes, Amazon Bedrock today, refuse a call that sets it.
 
 ## Read the result
 
@@ -62,7 +63,7 @@ if (result.status === 'ok') {
 | `failed` | `reason` is `adapter-error`, `deadline`, `cancelled` or `invalid-output`. `dispatch: 'not-sent'` means nothing left the machine and nothing was charged. For `invalid-output`, `text` holds the answer that did not parse, and `finishReason` tells whether it was cut off. |
 | `refused` | `usage-unrecorded`: the Host could not write its usage record, so it sent nothing. |
 
-`usage.tokens` holds input, output, cache read and cache write tokens. When the provider reported none, for example after a cancel, they are an estimate. `usage.unpriced: true` means the price is unknown; `credits` is then 0 and does not mean the call was free.
+`usage.tokens` holds input, output, cache read and cache write tokens. When the provider reported none, for example after a cancel, they are an estimate; a request the provider rejected counts 0. `usage.unpriced: true` means the price is unknown; `credits` is then 0 and does not mean the call was free.
 
 An option out of range is thrown before anything is sent, as `E_ENVELOPE` with `detail.reason`, and an unknown target as `E_MODEL_UNKNOWN`. After the plugin is disabled, updated or no longer trusted, calls throw `CAPABILITY_DENIED` and running calls are cancelled.
 
@@ -75,7 +76,7 @@ An option out of range is thrown before anything is sent, as `E_ENVELOPE` with `
 | Longest call | 30 minutes, not counting the wait for a slot | the longest model stream of a conversation |
 | `deadlineMs` | optional, 100 to 1,800,000; counts the wait for a slot | your own deadline |
 | `system`, `payload`, answer | 1 MiB each | the limits of session side calls |
-| Output tokens | `maxOutputTokens` of the model | the model |
+| Output tokens | your `sampling.maxTokens`, at most `maxOutputTokens`; without it the default AGH has for the model | the model |
 
 Input length is limited by the model's `contextWindow`. The Host does not cut your text; a provider that refuses it ends the call with `adapter-error`.
 

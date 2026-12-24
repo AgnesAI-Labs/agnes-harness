@@ -21,6 +21,7 @@ import {
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import { publicSideModel } from '@agnes/host-extensions/ext-host/side-models'
 import type { ManagedModelsCaller, ManagedModelsFactory } from '@agnes/host-extensions/profile/managed-models'
+import { reportsPhysicalDispatch } from '@agnes/host-providers/assemble/provider'
 import {
   type InferenceEvent,
   type JsonValue,
@@ -53,12 +54,14 @@ type Failure = Extract<InferenceEvent, { type: 'error' }>
 /** What one stream showed until it ended or was cut. */
 type Seen = {
   text: string
+  thinking: string
   sent: boolean
   usage?: Usage
   error?: Failure
   done?: Extract<InferenceEvent, { type: 'done' }>['reason']
 }
 
+const NO_TOKENS = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 const stopped = () => new Error('cancelled')
 
 /** First come, first served slots. */
@@ -107,13 +110,15 @@ export function createPluginModels(input: {
   clock(): number
 }) {
   const slots = new Map<string, Slots>()
+  const waits = new Map<string, number>()
   let bind!: (source: PluginModelSource) => void
   const bound = new Promise<PluginModelSource>((resolve) => {
     bind = resolve
   })
 
   const factory: ManagedModelsFactory = (caller) => {
-    void input.usage.sweep()
+    // Billing is ready once the models are; a call counted earlier would never reach it.
+    void bound.then(() => input.usage.sweep())
     const authorize = () => {
       caller.assertCurrent()
       if (!input.trusted(caller.packageId, caller.integrity)) throw rpcError('CAPABILITY_DENIED')
@@ -131,7 +136,7 @@ export function createPluginModels(input: {
         const call = checkCall(options, signal)
         const queue = slots.get(caller.packageId) ?? new Slots()
         slots.set(caller.packageId, queue)
-        return runCall({ call, caller, signal, bound, queue, authorize, ...input })
+        return runCall({ call, caller, signal, bound, queue, waits, authorize, ...input })
       },
     })
   }
@@ -173,12 +178,12 @@ function resolveModel(provider: Provider, { target, content }: CheckedCall): Mod
 /** The request as the adapter receives it: the plugin's text, no tools, within the model's output limit. */
 function requestOf(record: ModelRecord, call: CheckedCall, rowId: string): RequestBody {
   const { system, messages, payload, sampling: requested } = call.content
-  const limit = Math.min(record.maxTokens, record.contextWindow)
-  // An adapter that reads a payload takes its options from there.
+  // Without the plugin's own limit the adapter applies its default for the model; some wires refuse
+  // any explicit one.
   const sampling =
-    payload === undefined
-      ? { ...requested, maxTokens: Math.min(requested?.maxTokens ?? limit, limit) }
-      : requested
+    requested?.maxTokens === undefined
+      ? requested
+      : { ...requested, maxTokens: Math.min(requested.maxTokens, record.maxTokens, record.contextWindow) }
   const body = {
     system,
     messages,
@@ -204,6 +209,8 @@ async function runCall(input: {
   signal: AbortSignal
   bound: Promise<PluginModelSource>
   queue: Slots
+  /** Until when a vendor asked for no more requests, by session key, route and model. */
+  waits: Map<string, number>
   usage: PluginModelUsage
   authorize(): void
   clock(): number
@@ -252,7 +259,8 @@ async function runCall(input: {
       input.authorize()
       const record = resolveModel(provider, call)
       const wire = requestOf(record, call, caller.rowId)
-      const expected = { input: estimateRequestTokens(wire), output: 0, cacheRead: 0, cacheWrite: 0 }
+      const payload = wire.payload === undefined ? 0 : estimateTokens(JSON.stringify(wire.payload))
+      const expected = { ...NO_TOKENS, input: estimateRequestTokens(wire) + payload }
       let id: string
       try {
         const { packageId, rowId } = caller
@@ -264,14 +272,23 @@ async function runCall(input: {
         usage.discard(id)
         return failed(cut())
       }
-      const seen = await stream(provider, wire, signal)
+      const seen = await stream(provider, wire, signal, reportsPhysicalDispatch(record.api))
+      const error = adapterError(
+        seen,
+        input.waits,
+        `${caller.rowId}\0${record.route}\0${record.id}`,
+        input.clock(),
+      )
       if (!seen.sent) {
         usage.discard(id)
-        return signal.aborted ? failed(cut()) : failed('adapter-error', adapterError(seen.error))
+        return signal.aborted ? failed(cut()) : failed('adapter-error', error)
       }
       const completed = seen.done !== undefined
       const spend: PluginModelSpend = {
-        tokens: seen.usage?.tokens ?? { ...expected, output: estimateTokens(seen.text) },
+        tokens: seen.usage?.tokens ?? {
+          ...(rejected(seen) ? NO_TOKENS : expected),
+          output: estimateTokens(seen.text + seen.thinking),
+        },
         ...(seen.usage?.credits === undefined ? {} : { credits: seen.usage.credits }),
         creditSource: seen.usage?.creditSource ?? 'unknown',
         ...(seen.usage?.billing ? { billing: seen.usage.billing } : {}),
@@ -280,9 +297,7 @@ async function runCall(input: {
       usage.settle(id, spend)
       const spent = { dispatch: 'may-have-sent' as const, usage: usageOf(spend, seen.usage) }
       if (!completed)
-        return signal.aborted
-          ? failed(cut(), spent)
-          : failed('adapter-error', { ...adapterError(seen.error), ...spent })
+        return signal.aborted ? failed(cut(), spent) : failed('adapter-error', { ...error, ...spent })
       const finish: { finishReason?: SideCallFinish } =
         seen.done === 'stop' || seen.done === 'length' ? { finishReason: seen.done } : {}
       if (seen.text.length > MAX_OUTPUT_TEXT) return failed('invalid-output', { ...finish, ...spent })
@@ -320,9 +335,13 @@ async function runCall(input: {
 }
 
 /** Reads one stream to its end. A cut stream keeps what arrived; it may already have cost money. */
-async function stream(provider: Provider, wire: RequestBody, signal: AbortSignal): Promise<Seen> {
-  // Until the provider refuses it, a request that was started may have left.
-  const seen: Seen = { text: '', sent: true }
+async function stream(
+  provider: Provider,
+  wire: RequestBody,
+  signal: AbortSignal,
+  reportsDispatch: boolean,
+): Promise<Seen> {
+  const seen: Seen = { text: '', thinking: '', sent: false }
   let opened = false
   let iterator: AsyncIterator<InferenceEvent> | undefined
   try {
@@ -340,16 +359,16 @@ async function stream(provider: Provider, wire: RequestBody, signal: AbortSignal
       const next = await abortable(iterator.next(), signal, stopped)
       if (next.done) break
       const event = next.value
-      if (event.type === 'sent') opened = true
+      // The facade also yields `sent` before an adapter's own refusal, so it proves nothing here.
+      if (event.type === 'sent') continue
+      if (event.type === 'error') seen.error = event
+      else opened = true
       // Text past the limit fails the call; it is read on for the usage that follows it.
-      else if (event.type === 'text_delta') {
+      if (event.type === 'text_delta') {
         if (seen.text.length <= MAX_OUTPUT_TEXT) seen.text += event.delta
-      } else if (event.type === 'usage') seen.usage = event
+      } else if (event.type === 'thinking_delta') seen.thinking += event.delta
+      else if (event.type === 'usage') seen.usage = event
       else if (event.type === 'done') seen.done = event.reason
-      else if (event.type === 'error') {
-        seen.error = event
-        seen.sent = opened
-      }
     }
     // One more read lets the provider finish its own records after the last event.
     if (seen.done)
@@ -359,17 +378,40 @@ async function stream(provider: Provider, wire: RequestBody, signal: AbortSignal
   } finally {
     void Promise.resolve(iterator?.return?.()).catch(() => undefined)
   }
+  // A wire that does not report the moment of sending may have sent before a loss or a rate limit.
+  seen.sent = opened || (!reportsDispatch && (!rejected(seen) || seen.error?.code === 'RATE_LIMIT'))
   return seen
 }
 
-function adapterError(error: Failure | undefined) {
+/** Whether the vendor or the adapter turned the request down; only a lost stream may have used tokens. */
+function rejected({ error, text, thinking }: Seen): boolean {
+  if (!error || error.reason === 'aborted' || text || thinking) return false
+  return error.code !== 'TRANSPORT' && error.code !== 'TIMEOUT'
+}
+
+/**
+ * The error of a call and when to try again. The adapter shares a wait the vendor asked for among all
+ * calls to one model, and ends a call that would wait too long with a final timeout, unsent; here the
+ * plugin decides, so it learns that it may try again and when.
+ */
+function adapterError({ error, sent }: Seen, waits: Map<string, number>, key: string, now: number) {
   const wait = error?.retryAfterMs
   const hint = typeof wait === 'number' && Number.isFinite(wait) && wait >= 0 ? Math.ceil(wait) : undefined
-  return {
-    code: error?.code ?? ('TRANSPORT' as const),
-    retryable: error?.retryable ?? true,
-    ...(hint !== undefined && hint <= MAX_RETRY_AFTER_MS ? { retryAfterMs: hint } : {}),
+  if (hint !== undefined && hint <= MAX_RETRY_AFTER_MS) {
+    waits.set(key, now + hint)
+    return {
+      code: error?.code ?? ('TRANSPORT' as const),
+      retryable: error?.retryable ?? true,
+      retryAfterMs: hint,
+    }
   }
+  const rest = (waits.get(key) ?? 0) - now
+  if (rest <= 0) waits.delete(key)
+  if (!sent && error?.code === 'TIMEOUT')
+    return rest > 0
+      ? { code: 'RATE_LIMIT' as const, retryable: true, retryAfterMs: rest }
+      : { code: error.code, retryable: true }
+  return { code: error?.code ?? ('TRANSPORT' as const), retryable: error?.retryable ?? true }
 }
 
 function usageOf(spend: PluginModelSpend, seen: Usage | undefined): SideCallUsage {

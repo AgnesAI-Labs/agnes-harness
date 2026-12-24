@@ -12,6 +12,7 @@ import {
   NullContractStore,
   openAiAudioUnits,
   PARSER_VERSION,
+  reportsPhysicalDispatch,
   subscriptionAuth,
   wavHeader,
 } from '@agnes/ai'
@@ -41,6 +42,8 @@ import {
   type ModelAdapterRegistry,
 } from './model-adapters.js'
 import { verifyRoutes } from './routes.js'
+
+export { reportsPhysicalDispatch }
 
 /**
  * The profile limit that says what one credit is worth. `limits` is the deployment's own numeric
