@@ -5,7 +5,7 @@ import AppKit
 protocol ClipboardTransaction: AnyObject {
   var owns: Bool { get }
   func publish(_ text: String, valid: () -> Bool, beforeClear: () throws -> Void) throws
-  func finish() -> Clipboard.Cleanup
+  func finish(exclusive: () -> Bool) -> Clipboard.Cleanup
 }
 
 extension Clipboard: ClipboardTransaction {}
@@ -21,6 +21,7 @@ public final class ClipboardWatch {
   private enum Phase { case idle, starting, published, ended }
   private var phase = Phase.idle
   private var pendingReply: UInt8?
+  private var timeout: Task<Void, Never>?
 
   private func expect(_ value: UInt8, timeout: Int32) -> Bool {
     pendingReply = value
@@ -53,7 +54,21 @@ public final class ClipboardWatch {
     return try ClipboardWatch(child: child)
   }
 
-  func begin(_ text: String, validate: () throws -> Void) throws {
+  // A blocked AX call must not keep the temporary pasteboard alive.
+  // Half-close only our single-use socket. The watcher still performs the
+  // ownership checks and sends the independent cleanup acknowledgement.
+  func expire(at deadline: ContinuousClock.Instant) {
+    lock.withLock {
+      timeout?.cancel()
+      timeout = Task.detached { [weak link] in
+        do { try await Task.sleep(until: deadline, clock: .continuous) }
+        catch { return }
+        link?.end()
+      }
+    }
+  }
+
+  func begin(_ text: String, willPublish: () -> Void = {}, validate: () throws -> Void) throws {
     try lock.withLock {
       guard phase == .idle else { throw Refusal.stale }
       phase = .starting
@@ -66,7 +81,9 @@ public final class ClipboardWatch {
     }
     try validate()
     try lock.withLock {
-      guard phase == .starting, link.send(Data([2])), expect(3, timeout: 500)
+      guard phase == .starting else { throw Refusal.stale }
+      willPublish()
+      guard link.send(Data([2])), expect(3, timeout: 500)
       else { throw Refusal.stale }
       phase = .published
     }
@@ -88,6 +105,7 @@ public final class ClipboardWatch {
     lock.withLock {
       phase = .ended
       link.end()
+      timeout?.cancel()
       if let settled { return settled }
       // Only one reply can be in flight. A late acknowledgement is neither
       // renewed ownership nor the watcher's final cleanup status.
@@ -154,7 +172,7 @@ public final class ClipboardWatch {
       // Revocation and EOF must still return an owned clipboard. A replaced
       // lock path, however, may already have admitted a different watcher.
       guard exclusive() else { return .failed }
-      let result = transaction.finish()
+      let result = transaction.finish(exclusive: exclusive)
       return exclusive() ? result : .failed
     }
     guard active(), send(Data([1])) else { return }
@@ -173,7 +191,7 @@ public final class ClipboardWatch {
     func connected() -> Bool {
       active() && .now < deadline && read(0, 1) == nil
     }
-    guard connected() else { throw Refusal.stale }
+    guard connected(), recheck(), connected() else { throw Refusal.stale }
     let backup = try snapshot()
     transaction = backup
     try backup.publish(text, valid: connected) {

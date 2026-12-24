@@ -180,6 +180,28 @@ final class ClipboardTests: XCTestCase {
     XCTAssertEqual(board.string(forType: .string), "replacement")
   }
 
+  func testBackupPreservesEveryRepresentationWithinOneBudget() throws {
+    let formats: [[NSPasteboard.PasteboardType]] = [[.string, .rtf], [.string]]
+    let advertised: [NSPasteboard.PasteboardType] = [.rtf, .string]
+    let large = Data(repeating: 7, count: 32 * 1024 * 1024 - 2)
+    let backup = try Clipboard.snapshot(formats, advertised: advertised) { index, type in
+      type == .rtf ? large : Data([UInt8(index)])
+    }
+    XCTAssertEqual(backup.map { $0.map(\.type) }, formats)
+    XCTAssertEqual(backup.map { $0.map(\.bytes) }, [[Data([0]), large], [Data([1])]])
+    XCTAssertThrowsError(try Clipboard.snapshot(formats, advertised: advertised) { _, type in
+      type == .rtf ? large : Data([1, 2])
+    })
+    XCTAssertThrowsError(try Clipboard.snapshot(formats, advertised: advertised) { _, _ in nil })
+    for invalid in [formats + [[Clipboard.owner]], [[.string]], [[.string, .rtf, .rtf]],
+      [[.string], [.init("org.nspasteboard.ConcealedType")]], [[.string], [.fileURL, .init("filePromise")]]] {
+      XCTAssertThrowsError(try Clipboard.snapshot(invalid, advertised: advertised) { _, _ in
+        XCTFail("Unsafe or incomplete format inventory")
+        return nil
+      })
+    }
+  }
+
   func testMissingOwnershipAndUnsafeBackups() throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
@@ -195,7 +217,7 @@ final class ClipboardTests: XCTestCase {
       Clipboard.owner, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"), .rtf,
     ] {
       board.clearContents()
-      board.setData(Data(repeating: 1, count: type == .rtf ? 1_048_577 : 8), forType: type)
+      board.setData(Data(repeating: 1, count: type == .rtf ? 32 * 1024 * 1024 + 1 : 8), forType: type)
       let before = board.changeCount
       XCTAssertThrowsError(try Clipboard(board))
       XCTAssertEqual(board.changeCount, before)
@@ -365,8 +387,9 @@ final class ClipboardTests: XCTestCase {
       text = content
     }
 
-    func finish() -> Clipboard.Cleanup {
+    func finish(exclusive: () -> Bool = { true }) -> Clipboard.Cleanup {
       finishes += 1
+      guard exclusive() else { return .failed }
       if let loss { return loss }
       text = "old"
       html = nil
@@ -375,7 +398,7 @@ final class ClipboardTests: XCTestCase {
     }
 
     func run(plan: PastePlan = SimulatedPaste.plain, deadline: Duration = .seconds(4),
-      validate: () throws -> Void = {}, backup: () -> Void = {},
+      validate: () throws -> Void = {}, backup: () throws -> Void = {},
       publish: () throws -> Void = {}, afterPublish: () -> Void = {},
       send: () throws -> KeyGuardian.Result = { .completed }, read: () throws -> Bool = { true },
       editor: () throws -> PastePlan.Readback? = {
@@ -386,10 +409,11 @@ final class ClipboardTests: XCTestCase {
       let start = ContinuousClock.now
       let clock = PasteConsumption.Clock(now: { start + self.elapsed }, pause: { self.elapsed += $0 })
       return plan.run(deadline: start + deadline, clock: clock, live: { active }, validate: validate,
-        publish: { payload, check in
+        publish: { payload, check, willPublish in
           try check()
-          backup()
+          try backup()
           try check()
+          willPublish()
           published = payload.item(marker: Data([1]))
           try publish()
           generation = 1
@@ -397,10 +421,10 @@ final class ClipboardTests: XCTestCase {
           html = published.first { $0.type == .html }?.bytes
           text = String(decoding: published.first { $0.type == .string }?.bytes ?? Data(), as: UTF8.self)
           afterPublish()
-        }, owned: { owns }, send: {
+        }, owned: { owns }, send: { _ in
           sends += 1
           return try send()
-        }, read: { try read() ? editor() : nil }, finish: {
+        }, read: { _ in try read() ? editor() : nil }, finish: {
           cleanup()
           if failed { finishes += 1; return .failed }
           return finish()
@@ -409,11 +433,13 @@ final class ClipboardTests: XCTestCase {
   }
 
   func testWatcherKeepsCleanupExclusiveAcrossRevocationAndDisconnect() throws {
-    enum Exit { case busy, disconnected, revoked, lostLock, userCopy, permissionDuringCheck }
-    for exit in [Exit.busy, .disconnected, .revoked, .lostLock, .userCopy, .permissionDuringCheck] {
+    enum Exit: CaseIterable {
+      case busy, denied, disconnected, revoked, lostLock, userCopy, permissionDuringCheck, lostDuringCleanup
+    }
+    for exit in Exit.allCases {
       let board = SimulatedPaste()
       var exclusive = exit != .busy
-      var permitted = true
+      var permitted = exit != .denied
       var replies = [UInt8]()
       var snapshots = 0
       var checking = false
@@ -431,28 +457,31 @@ final class ClipboardTests: XCTestCase {
           if checking { return Data() }
           checking = true
           switch exit {
-          case .busy: XCTFail("Busy watcher reached publication")
-          case .disconnected: return Data()
+          case .busy, .denied: XCTFail("Unavailable watcher reached publication")
+          case .disconnected, .lostDuringCleanup: return Data()
           case .revoked: board.active = false
           case .lostLock: exclusive = false
           case .userCopy: board.generation += 1; board.text = "new"
           case .permissionDuringCheck: break
           }
           return Data([3])
-        }, pump: {}, current: { board.active }, exclusive: { exclusive }, recheck: { permitted }) {
+        }, pump: {}, current: { board.active }, exclusive: {
+          exclusive && !(exit == .lostDuringCleanup && board.finishes > 0)
+        }, recheck: { permitted }) {
           snapshots += 1
           return board
         }
-      } catch Refusal.stale where exit == .busy {}
-      if exit == .busy {
-        XCTAssertFalse(replies.contains(1))
+      } catch Refusal.stale where exit == .denied {}
+      if exit == .busy || exit == .denied {
+        XCTAssertEqual(replies, exit == .busy ? [] : [1, Clipboard.Cleanup.restored.rawValue])
         XCTAssertEqual(snapshots, 0)
         continue
       }
-      let expected: Clipboard.Cleanup = exit == .lostLock ? .failed : (exit == .userCopy ? .superseded : .restored)
+      let lost = exit == .lostLock || exit == .lostDuringCleanup
+      let expected: Clipboard.Cleanup = lost ? .failed : (exit == .userCopy ? .superseded : .restored)
       XCTAssertEqual(replies, [1, 2, 3, expected.rawValue], "\(exit)")
       XCTAssertEqual(board.finishes, exit == .lostLock ? 0 : 1, "\(exit)")
-      XCTAssertEqual(board.text, exit == .lostLock ? "temporary" : (exit == .userCopy ? "new" : "old"), "\(exit)")
+      XCTAssertEqual(board.text, lost ? "temporary" : (exit == .userCopy ? "new" : "old"), "\(exit)")
     }
   }
 
@@ -552,7 +581,14 @@ final class ClipboardTests: XCTestCase {
   func testPasteWaitsForTheOriginalEditorAndFinalizesOnce() throws {
     let original: TextWrite.SelectionState = ("a😀", [1], NSRange(location: 1, length: 0))
     let body = "中\ne\u{301}👩🏽‍💻"
-    let plan = try PastePlan(.init(text: body), replacing: original, purpose: .insert)
+    let plan = try PastePlan(inserting: body, into: original, edit: "typeText", created: false)
+    let empty: TextWrite.SelectionState = ("", nil, NSRange(location: 0, length: 0))
+    XCTAssertNoThrow(try PastePlan(inserting: body, into: empty, edit: "setValue", created: true))
+    XCTAssertThrowsError(try PastePlan(inserting: body, into: empty, edit: "setValue", created: false))
+    XCTAssertThrowsError(try PastePlan(inserting: body, into: original, edit: nil, created: false))
+    XCTAssertThrowsError(try PastePlan(inserting: body, into: original, edit: "setValue", created: false))
+    XCTAssertThrowsError(try PastePlan(inserting: body, into: ("a", [1], NSRange(location: 0, length: 1)),
+      edit: "typeText", created: false))
     for value in ["a" + body + "😀", "a中\né👩🏽‍💻😀", "a中\ne\u{301}👩🏽‍💻"] {
       let board = SimulatedPaste()
       let receipt = board.run(plan: plan, send: {
@@ -574,6 +610,19 @@ final class ClipboardTests: XCTestCase {
     }
     XCTAssertNoThrow(try Clipboard.Payload(text: String(repeating: "😀", count: 1024)))
 
+    for changed in ["document", "selection", "partial"] {
+      let moved = SimulatedPaste()
+      let outcome = moved.run(plan: plan, editor: {
+        let value = changed == "partial" ? "a中😀" : "a" + body + "😀"
+        let caret = NSRange(location: changed == "selection" ? 1 : 1 + body.utf16.count, length: 0)
+        return .init(state: (value, changed == "document" ? [2] : [1], caret), format: .text)
+      })
+      XCTAssertEqual(outcome.result, .interrupted, changed)
+      XCTAssertEqual(outcome.cleanup, .restored)
+      XCTAssertEqual(moved.sends, 1)
+      XCTAssertEqual(moved.elapsed, .zero)
+    }
+
     let delayed = SimulatedPaste()
     let success = delayed.run(read: { delayed.elapsed >= .milliseconds(750) })
     XCTAssertEqual(success.result, .completed)
@@ -594,6 +643,22 @@ final class ClipboardTests: XCTestCase {
       XCTAssertEqual(unread.sends, 1)
       XCTAssertEqual(unread.finishes, 1)
       XCTAssertEqual(unread.text, "old")
+    }
+    // A blocking AXPress can return after the consumption deadline.
+    // Its acknowledgement must not buy another second of polling.
+    for cost in [Duration.milliseconds(950), .seconds(1)] {
+      let blocked = SimulatedPaste()
+      let outcome = blocked.run(send: {
+        blocked.elapsed += cost
+        return .completed
+      }, read: {
+        return blocked.elapsed >= .seconds(1)
+      })
+      XCTAssertEqual(blocked.elapsed, .seconds(1))
+      XCTAssertEqual(outcome.dispatch, .completed)
+      XCTAssertEqual(outcome.consumption, .interrupted)
+      XCTAssertEqual(outcome.cleanup, .restored)
+      XCTAssertEqual(blocked.sends, 1)
     }
     let late = SimulatedPaste()
     XCTAssertEqual(late.run(read: {
@@ -694,25 +759,33 @@ final class ClipboardTests: XCTestCase {
     XCTAssertEqual(copy.text, "user copy")
 
     let rejected = SimulatedPaste()
-    let prior = rejected.run(publish: { throw Refusal.forbidden })
+    let prior = rejected.run(backup: { throw Refusal.forbidden })
     XCTAssertEqual(prior.publication, .notPublished)
     XCTAssertEqual(prior.result, .refused)
     XCTAssertNil(prior.consumption)
     XCTAssertEqual(rejected.sends, 0)
     XCTAssertEqual(rejected.finishes, 1)
-    let uncertain = SimulatedPaste()
-    let lost = uncertain.run(publish: {
-      uncertain.generation = 1
-      uncertain.marker = true
-      uncertain.text = "temporary"
-      throw Refusal.stale
-    })
-    XCTAssertEqual(lost.publication, .unconfirmed)
-    XCTAssertEqual(lost.result, .interrupted)
-    XCTAssertEqual(lost.cleanup, .restored)
-    XCTAssertEqual(uncertain.text, "old")
-    XCTAssertEqual(uncertain.sends, 0)
-    XCTAssertEqual(uncertain.finishes, 1)
+    let unreadable = SimulatedPaste()
+    let missed = unreadable.run(backup: { throw Refusal.unavailable })
+    XCTAssertEqual(missed.publication, .notPublished)
+    XCTAssertEqual(missed.result, .refused)
+    XCTAssertEqual(unreadable.generation, 0)
+    XCTAssertEqual(unreadable.sends, 0)
+    for error in [Refusal.stale, .forbidden] {
+      let uncertain = SimulatedPaste()
+      let lost = uncertain.run(publish: {
+        uncertain.generation = 1
+        uncertain.marker = true
+        uncertain.text = "temporary"
+        throw error
+      })
+      XCTAssertEqual(lost.publication, .unconfirmed)
+      XCTAssertEqual(lost.result, .interrupted)
+      XCTAssertEqual(lost.cleanup, .restored)
+      XCTAssertEqual(uncertain.text, "old")
+      XCTAssertEqual(uncertain.sends, 0)
+      XCTAssertEqual(uncertain.finishes, 1)
+    }
     let expired = SimulatedPaste()
     let late = expired.run(deadline: .milliseconds(20), cleanup: { expired.elapsed = .milliseconds(20) })
     XCTAssertEqual(late.consumption, .completed)

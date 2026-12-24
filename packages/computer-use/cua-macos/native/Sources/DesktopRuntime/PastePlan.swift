@@ -46,6 +46,7 @@ extension Observation {
     let control = el.control
     let owner = control.window.owner
     guard allowsPaste, submission == nil, control.role == kAXTextAreaRole, el.text?.purpose != nil,
+      control.window.binding == window.window.binding, visual == nil,
       el.insertionPoint != nil, el.insertionPoint == control.insertionPoint,
       context.window == control.window.ax, context.focus == control.node,
       control.node.read(kAXFocusedAttribute) as? Bool == true, !control.window.readOnly
@@ -55,16 +56,18 @@ extension Observation {
         throw Refusal.stale
       }
     } else {
-      guard complete, let raw = el.text?.document,
-        let url = URL(string: String(decoding: raw, as: UTF16.self)),
-        url.isFileURL, (url.host ?? "").isEmpty, url.path.hasPrefix("/"),
-        elements.filter({ $0.control.role == kAXTextAreaRole }).count == 1,
-        !elements.contains(where: {
-          [kAXTextFieldRole, "AXWebArea", kAXSheetRole].contains($0.control.role)
-            || ($0.control.role == kAXButtonRole && $0.enabled
-              && (try? $0.control.node.subrole()) == nil)
-        })
-      else { throw Refusal.forbidden }
+      // A second editor or submit control can appear outside the original
+      // path. Only known window chrome is exempt from the button veto.
+      let latest = try control.window.snapshotResult(depth: depth, limit: limit, readBudget: budget)
+      guard latest.complete, latest.controls.map(\.identity) == elements.map({ $0.control.identity })
+      else { throw Refusal.stale }
+      let roles = latest.controls.compactMap { item -> String? in
+        if item.role == kAXButtonRole, let role = try? item.node.subrole(),
+          [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole,
+            kAXFullScreenButtonSubrole].contains(role) { return nil }
+        return item.role
+      }
+      guard DocumentNavigation.accepts(el.text?.document, roles: roles) else { throw Refusal.forbidden }
     }
     try context.check(control.window)
     let keyboard = try KeyboardPlan(nil, el, self)
@@ -94,11 +97,12 @@ extension InputContext {
     _ content: String, into el: ElementState, action id: String,
     menu: Bool, validate: () throws -> Void
   ) throws -> KeyGuardian.Result {
-    guard !Thread.isMainThread, let value = el.value, let caret = el.insertionPoint,
-      let marker = fence.pressMarker
+    guard !Thread.isMainThread, mechanism == "NSPasteboard", let value = el.value,
+      let text = el.text, let selection = text.selection, !text.unicodeOnly,
+      let marker = fence.pressMarker, let source = observation.inputSource
     else { throw Refusal.forbidden }
-    let plan = try PastePlan(.init(text: content),
-      replacing: (value, el.text?.document, NSRange(location: caret, length: 0)), purpose: .insert)
+    let plan = try PastePlan(inserting: content, into: (value, text.document, selection),
+      edit: text.purpose, created: observation.requiresCreatedEditor)
     let owner = KeyGuardian.Owner(lease: lease, action: id, epoch: epoch)
     let target = el.control.window.owner
     let live = {
@@ -112,61 +116,74 @@ extension InputContext {
       try observation.pasteRoute(el, activity: activity, menu: menu, budget: budget)
     }
     let route = try resolve()
-    guard live() else { return .refused }
+    guard live(), Clipboard.permitted else { return .refused }
     let clipboard = try ClipboardWatch.start()
+    clipboard.expire(at: deadline)
     func current() -> Bool {
       guard live() else { return false }
-      if case .menu = route, !route.unchanged(target.pid) {
+      if !route.unchanged(target.pid) {
         fence.takeover()
         return false
       }
       return live()
     }
-    return plan.run(deadline: deadline, live: current, validate: {
+    func verifyRoute() throws {
       try validate()
-      // Starting the watcher and materializing the backup can outlive the
-      // original foreground, visibility and layout evidence.
-      guard try resolve() == route else { throw Refusal.stale }
-      guard Clipboard.permitted, live() else { throw Refusal.forbidden }
-    }, publish: { payload, check in
+      // Watcher startup, materialization and key preparation can each
+      // outlive the original menu, receiver or foreground evidence.
+      guard try resolve() == route, Clipboard.permitted, desktopAvailable(),
+        Permissions.probe().ready, current() else { throw Refusal.stale }
+      try source.requireSame(KeyboardSource.current())
+    }
+    return plan.run(deadline: deadline, live: current, validate: verifyRoute, publish: { payload, check, willPublish in
       // The signed watcher protocol has no HTML grant or rich readback.
       guard payload.style == nil else { throw Refusal.forbidden }
-      try clipboard.begin(payload.text, validate: check)
-    }, owned: clipboard.owned, send: {
+      try clipboard.begin(payload.text, willPublish: willPublish, validate: check)
+    }, owned: clipboard.owned, send: { until in
+      clipboard.expire(at: until)
+      func ready() -> Bool {
+        guard .now < until, (try? validate()) != nil,
+          (try? observation.context.check(el.control.window, receiver: el.control.node)) != nil,
+          el.control.node.read(kAXFocusedAttribute) as? Bool == true,
+          (try? KeyboardSource.current()) == source, Clipboard.permitted,
+          desktopAvailable(), Permissions.probe().ready, current() else { return false }
+        if case .menu(let item, _) = route {
+          guard item.belongs(to: target.pid), item.enabled(for: kAXMenuItemRole),
+            (try? KeyboardPlan.released(nil)) != nil else { return false }
+        }
+        return .now < until && clipboard.owned() && current() && .now < until
+      }
       if case .menu(let item, let front) = route {
         return front.perform(item, current: {
           let state = PasteMenuState.current()
           if state != front { fence.takeover() }
-          return live() ? state : nil
-        }, ready: {
-          live() && Clipboard.permitted && desktopAvailable() && Permissions.probe().ready
-            && (try? validate()) != nil && (try? KeyboardSource.current()) == observation.inputSource
-            && (try? observation.context.check(el.control.window)) != nil && clipboard.owned() && live()
-        }, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
+          return live() && .now < until ? state : nil
+        }, ready: ready, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
       }
       guard case .key(let code) = route else { return .refused }
       return try KeyStroke(code: code, flags: .maskCommand).send(
         to: target, in: fence, owner: owner, marker: marker,
-        alive: live, ready: {
-          Clipboard.permitted && target.isCurrent && desktopAvailable()
-            && Permissions.probe().ready
-            && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
-            && (try? el.validate(editing: true)) != nil
-            && el.control.node.read(kAXFocusedAttribute) as? Bool == true
-            && (try? KeyboardLayout.current()) == observation.inputLayout && clipboard.owned()
-        })
-    }, read: {
+        alive: { live() && .now < until }, ready: ready)
+    }, read: { until in
       guard Clipboard.permitted, desktopAvailable(), Permissions.probe().ready,
-        route.unchanged(target.pid),
-        (try? observation.context.check(el.control.window)) != nil,
-        (try? observation.window.check()) != nil, live()
-      else { throw Refusal.stale }
+        current(), .now < until else { throw Refusal.stale }
+      try source.requireSame(KeyboardSource.current())
+      try observation.window.check()
+      let readBudget = AXReadBudget(recoveryCalls: observation.limit, deadline: until, check: budget.check)
+      try observation.checkTreePath(el, budget: readBudget)
+      try observation.context.check(el.control.window, receiver: el.control.node)
+      try readBudget.spend(0)
       let after = ElementState(el.control)
       guard let text = after.text, let value = after.value, let selection = text.selection,
         CFEqual(text.window, el.control.window.ax), CFEqual(text.focus, el.control.node),
         el.control.node.same(kAXWindowAttribute, el.control.window.ax),
-        route.unchanged(target.pid), live()
+        el.control.node.read(kAXRoleAttribute) as? String == kAXTextAreaRole,
+        el.control.node.read(kAXFocusedAttribute) as? Bool == true,
+        after.rawLabel.map({ Array($0.utf16) }) == el.rawLabel.map({ Array($0.utf16) }),
+        after.frame == el.frame, current()
       else { throw Refusal.stale }
+      try readBudget.spend(0)
+      try observation.context.check(el.control.window, receiver: el.control.node)
       return .init(state: (value, text.document, selection), format: .text)
     }, finish: clipboard.finish, takeover: fence.takeover, isolate: fence.invalidate).result
   }
@@ -190,6 +207,15 @@ struct PastePlan {
   private let expected: String
   private let caret: NSRange
   private let format: Format
+
+  // The live request supplies a literal and a collapsed selection only.
+  // AX editability is receiver evidence, never a grant to replace a range.
+  init(inserting content: String, into original: TextWrite.SelectionState, edit: String?, created: Bool) throws {
+    guard edit == (original.value.isEmpty ? "setValue" : "typeText"),
+      original.document?.isEmpty == false || (created && original.value.isEmpty)
+    else { throw Refusal.forbidden }
+    try self.init(.init(text: content), replacing: original, purpose: .insert)
+  }
 
   init(_ payload: Clipboard.Payload, replacing original: TextWrite.SelectionState,
     purpose: Purpose, verifiesHTML: Bool = false
@@ -258,8 +284,10 @@ struct PastePlan {
   func run(
     deadline: ContinuousClock.Instant, clock: PasteConsumption.Clock = .init(),
     live: () -> Bool, validate: () throws -> Void,
-    publish: (Clipboard.Payload, _ check: () throws -> Void) throws -> Void, owned: () -> Bool,
-    send: () throws -> KeyGuardian.Result, read: () throws -> Readback?,
+    publish: (Clipboard.Payload, _ check: () throws -> Void, _ willPublish: () -> Void) throws -> Void,
+    owned: () -> Bool,
+    send: (ContinuousClock.Instant) throws -> KeyGuardian.Result,
+    read: (ContinuousClock.Instant) throws -> Readback?,
     finish: () -> Clipboard.Cleanup, takeover: () -> Void, isolate: () -> Void
   ) -> Receipt {
     func current() -> Bool {
@@ -271,36 +299,32 @@ struct PastePlan {
     }
     var publication = Publication.notPublished
     let dispatch: KeyGuardian.Result
+    var until = deadline
     do {
       guard current() else { throw Refusal.forbidden }
-      // Both checks in begin precede permission to clear. Once a check
-      // returns, losing the subsequent acknowledgement leaves publication
-      // uncertain. A refusal inside the check proves it never proceeded.
-      publication = .unconfirmed
+      // Backup failure precedes the clear grant. From the moment the
+      // executor tries to send that grant, a lost reply is inconclusive.
       try withoutActuallyEscaping(publish) { begin in
-        try begin(payload) {
-          publication = .notPublished
+        try begin(payload, {
           guard current() else { throw Refusal.stale }
           try validate()
           guard current() else { throw Refusal.stale }
-          publication = .unconfirmed
-        }
+        }, { publication = .unconfirmed })
       }
       publication = .published
       guard stillOwned() else { throw Refusal.stale }
       try validate()
       guard stillOwned() else { throw Refusal.stale }
-      dispatch = try send()
+      until = min(deadline, clock.now() + .seconds(1))
+      dispatch = try send(until)
     } catch {
-      // A permission refusal from begin precedes the publish handshake.
-      if publication == .unconfirmed && error as? Refusal == .forbidden { publication = .notPublished }
       // KeyStroke throws only during preparation. After a down it returns
       // a delivery result, including any release failure.
       dispatch = .refused
     }
     let consumption = dispatch == .completed
-      ? PasteConsumption.wait(deadline: deadline, clock: clock, limit: .seconds(1),
-        live: stillOwned, read: { try confirmed(read()) })
+      ? PasteConsumption.wait(deadline: until, clock: clock, limit: .seconds(1),
+        live: stillOwned, read: { try confirmed(read(until)) })
       : nil
     // Always settle, even after cancellation or lost ownership. Only the
     // watcher can compare generation, marker and bytes just before restore.
@@ -331,7 +355,7 @@ enum PasteConsumption {
   ) -> KeyGuardian.Result {
     let until = min(deadline, clock.now() + limit)
     func current() -> Bool {
-      !Task.isCancelled && clock.now() < until && live() && clock.now() < until
+      !Task.isCancelled && clock.now() < until && live() && !Task.isCancelled && clock.now() < until
     }
     while current() {
       do {
