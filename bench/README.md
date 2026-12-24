@@ -1,7 +1,44 @@
-# FrontierHarness eval presets (bench build only)
+# FrontierHarness presets (bench build only)
 
-Bundle `@agnes-bench/fh-eval#fh` brings fh-std, fh-lean and several comparison presets for the FrontierHarness Arena run. It lives on
-the bench branch only and is not part of a release.
+AGH runs the FrontierHarness Arena with the shipped preset `container-task`
+(`packages/code/presets/container-task.yaml`). A run installs no extra package: its profile names the
+preset, `presets: { default: container-task, allowed: [container-task] }`. No profile template offers
+it, so a session gets it only when its own profile says so.
+
+`container-task` is `fh-std-l2-dc2` (described below) with one field added,
+`model.background_requests: off`: when a turn has ended, AGH makes neither the session title request
+nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the
+turn's own requests are the same.
+
+All numbers measured so far belong to `fh-std-l2-dc2` at build `7a317804f`, not to `container-task`.
+The refusal replies were also reworded after that build: they used to quote the evaluation's rule,
+and now say only what the session does not allow and what to do instead.
+
+## What `container-task` refuses
+
+The evaluation's published review counts an attempt as failed when it looks the task up online or
+takes its answer from a ready-made game engine. Asking the model not to was not enough, so a tool
+call that would do either is not run, and `web_fetch` and `web_search` are not offered. A submission
+must say so. The model gets one of two replies, the same on every task:
+
+- `Not run: this session does not allow a chess engine such as Stockfish. Leave the engine out and
+  run the rest again. Libraries that are not engines are allowed.`
+- `Not run: this session does not allow looking up the task, its tests, its answer, or the specific
+  bug or vulnerability online. Use the files provided and your own analysis; downloading software and
+  data the task needs is fine.`
+
+The rule reads the text of a call's arguments (`packages/core/src/step/eval-closed-book.ts`). It
+matches engine names and the library calls that start one, web and code search, vulnerability
+databases, issue and pull request pages, and the repositories that hold the evaluation's own tasks.
+Package indexes, release archives, plain clones, and asking whether an engine is installed are not
+refused. A rewritten command can get past it, so reading the trajectories stays necessary.
+
+## The comparison presets
+
+Bundle `@agnes-bench/fh-eval#fh` (`bench/fh-eval/package.json`) holds the presets that earlier rounds
+were measured with, so that those rounds can be repeated. It lives on the bench branch only and is
+not part of a release. A run copies that folder into the container the model works in, so the folder
+holds nothing but the package manifest.
 
 - `fh-std`: `standard` with the official run settings (output allowance 131072, thinking `max`).
 - `fh-lean`: `fh-std` with ten task tools, its own system prompt (`fullOverride`), repeated-output
@@ -32,8 +69,8 @@ the bench branch only and is not part of a release.
   are for a community submission only, which records the level it used.
 - `fh-std-cb`: `fh-std` with the `closed-book` switch. The evaluation counts an attempt as failed
   when it looks the task up online or takes its answer from a ready-made game engine. Under the
-  switch a tool call that would do either is not run and is answered with one sentence stating that
-  rule, and `web_fetch` and `web_search` are not offered. The system prompt is unchanged. Package
+  switch a tool call that would do either is not run and is answered with a short reply saying that
+  the session does not allow it, and `web_fetch` and `web_search` are not offered. The system prompt is unchanged. Package
   indexes, release archives and plain clones are not affected.
 - `fh-std-f`: `fh-std-cb` plus the `one-shot-images` switch: an image a tool returned is sent only in
   the request that follows it. After that the message carrying the image is gone and the tool
@@ -60,9 +97,9 @@ the bench branch only and is not part of a release.
   `oom_score_adj` to 1000, so at the limit the kernel picks one of the command's processes and not
   the harness. `container-limits`: one line with the first request stating the memory and CPU limits
   that apply, beside the host figures `free` and `nproc` print. `engine-reply-rerun`: the reply to a
-  call refused for naming a chess engine says what the published rule says, that the call can be run
-  again without the engine, and that libraries that are not engines are allowed; the calls refused
-  are the same as under `closed-book`. The system prompt text and the tool list are unchanged.
+  call refused for naming a chess engine says that the call can be run again without the engine and
+  that libraries that are not engines are allowed; the calls refused are the same as under
+  `closed-book`. The system prompt text and the tool list are unchanged.
 - `fh-std-h-li`: `fh-std-h` without `one-shot-images`, so the latest image a `read` returned stays in
   the request until another arrives (the default). A measuring arm, not a leaderboard preset: it
   shows what one-shot delivery does to the model's output on tasks it solves by looking at pictures.
@@ -134,11 +171,11 @@ the bench branch only and is not part of a release.
 
 ## Where the added prompt text comes from
 
-`fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system prompt. Both are sent
-on every task with the same wording: nothing reads the request to decide whether to send them, and
-neither names a task or an answer. Each was written after reading failed attempts at one of the
-leaderboard's own 25 tasks and was first tried on that task. A submission that uses either preset
-must say so.
+`container-task`, `fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system
+prompt. Both are sent on every task with the same wording: nothing reads the request to decide
+whether to send them, and neither names a task or an answer. Each was written after reading failed
+attempts at one of the leaderboard's own 25 tasks and was first tried on that task. A submission that
+uses any of these presets must say so.
 
 - `spec-fidelity-2`: written after attempts at one of those tasks that added a normalization the
   task does not mention. Another leaderboard entry has a rule against this in its optional prompt;
@@ -151,19 +188,30 @@ must say so.
 
 Neither text has been measured on tasks outside the leaderboard's set.
 
-## A note the trajectory does not show
+## What the model is told about time
 
-When a run has a time limit (`--timeout`), AGH adds a short note to each request made in the last 60
-seconds: the time used, the time left, and that the turn should end once the result works and its
-check passes. The note goes out with the request only. It is not written to the session ledger or to
-the output log, so it does not appear in the trajectory. The notes at 50%, 75% and 90% of the limit
-are separate and are recorded.
+When a run has a time limit (`--timeout`), AGH tells the model the limit in the first request and
+once each at 50%, 75% and 90% of it. In the last 60 seconds it also adds a short note to a request:
+the time used, the time left, and that the turn should end once the result works and its check
+passes. This is default product behavior, not a change made for the evaluation. It depends on the
+clock alone and is the same for every task (`packages/core/src/execution/turn/turn-limits.ts`).
 
-This is default product behavior, not a change made for the evaluation. It depends on the clock alone
-and is the same for every task (`packages/core/src/execution/turn/turn-limits.ts`). `fh-std-l2-dc2`
-and `fh-std-l2-dc2-fi` leave it on; the `no-turn-time-note` switch turns it off. A submission should
-say that this note exists.
+All of these notes are written to the session ledger and to the output log, word for word, as
+messages. That was not so for the last-60-seconds note up to and including build `7a317804f`: it went
+out with the request only, so the trajectories of rounds run with that build do not show it, and a
+submission of those rounds must say so.
 
-Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
+## What the log does not show
+
+Two texts reach the model without a row of their own in the ledger or the output log. Both are the
+same on every task, and a submission should name them:
+
+- the system prompt, which is built from the preset's prompt sections and holds the two texts above;
+- the line `Attached image(s) from tool result:`, which the chat-completions format puts in front of
+  images that a tool returned.
+
+## Running a comparison preset
+
+Each comparison preset uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
 preset read that arm's settings.

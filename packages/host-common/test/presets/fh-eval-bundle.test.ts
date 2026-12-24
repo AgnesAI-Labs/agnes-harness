@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { resolvePreset } from '../../src/presets/resolve.js'
@@ -14,6 +14,17 @@ const standard: PresetDoc = {
   name: 'standard',
   model: { route: { primary: { route: 'gw', model: 'm' }, fast: 'fast' } },
 }
+
+// A run mounts this folder into the container the model works in, so nothing beside the preset
+// definitions belongs in it. The description of the presets is in bench/README.md.
+describe('fh-eval package folder', () => {
+  it('holds the package manifest alone', () => {
+    expect(readdirSync(fileURLToPath(new URL('../../../../bench/fh-eval/', import.meta.url)))).toEqual([
+      'package.json',
+    ])
+    expect((bundle as unknown as { files?: unknown }).files).toEqual([])
+  })
+})
 
 describe('fh-eval bundle: fh-mh', () => {
   it('turns on the minimal-harness switch with the five minimal tools', () => {

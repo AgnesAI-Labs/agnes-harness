@@ -4,9 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "description": "FrontierHarness Arena eval presets (bench build only): fh-std, fh-lean and comparison arms.",
-  "files": [
-    "README.md"
-  ],
+  "files": [],
   "agnes": {
     "bundles": {
       "fh": {

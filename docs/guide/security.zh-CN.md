@@ -83,6 +83,7 @@ Windows 保留工具审批、只读限制、文件工具的工作区与保护路
 | `standard`（默认） | 标准工具集，模型直接调用工具 |
 | `minimal` | 只向模型展示 `read`、`grep`、`find`、`ls`，其他工具（包括扩展和 MCP 工具）都不可见。这只限制模型能看到什么，这些工具能做什么仍由权限决定 |
 | `minimal-code` | 继承 `standard`，只提供 `read`、`write`、`edit`、`shell` 和可用的 `job_output`、`job_list`、`job_kill`。工具发现、其他扩展工具和 MCP 工具不可见。文件修改与命令执行仍由会话权限和沙箱决定 |
+| `container-task` | AGH 跑 FrontierHarness Arena 用的配方：在容器里无人值守地完成一个任务，提供十个任务工具，不开子智能体。它会拦截一部分调用，并在系统提示词里加两段文字，都列在 [bench/README.md](../../bench/README.md)。各个 profile 模板都不提供它，只有自己的 profile 写明时会话才会用到 |
 | `ptc` | 程序化工具调用：模型编写代码，通过 `run_code` 调用工具，见[程序化工具调用与工作流](code-workflows.zh-CN.md) |
 | `channel` | 聊天频道的部署配方：回复适合聊天场景，审批以卡片形式在会话中等待 |
 | `claw` | 无人值守的部署配方：无人能回答的审批会停等。它要求 L1 隔离，因此 `claw` 搭配 `full-access` 会被拒绝 |

@@ -24,6 +24,7 @@ export const PRESET_NAMES = [
   'minimal',
   'ptc',
   'minimal-code',
+  'container-task',
   'permission-read-only',
   'permission-workspace-write',
   'permission-full-access',

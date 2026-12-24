@@ -146,6 +146,39 @@ describe('resolving a recipe under a chosen permission', () => {
     }
   })
 
+  // The recipe of the leaderboard runs, shipped so that a run needs no extra package. The bundle in
+  // bench/fh-eval keeps the preset the rounds so far were measured with, and the two may differ in
+  // this one field only.
+  it('container-task is the measured leaderboard preset without background requests, nothing else', () => {
+    const bundle = JSON.parse(
+      readFileSync(new URL('../../../bench/fh-eval/package.json', import.meta.url), 'utf8'),
+    ) as { agnes: { bundles: { fh: { presets: Record<string, PresetDoc> } } } }
+    const all = { ...docs, ...bundle.agnes.bundles.fh.presets }
+    for (const permission of ['read-only', 'workspace-write', 'full-access'] as const) {
+      const measured = resolvePreset('fh-std-l2-dc2', all, { permission }).doc
+      const shipped = resolvePreset('container-task', docs, { permission })
+      expect(shipped.chain).toEqual(['base', 'standard', 'container-task'])
+      expect(shipped.doc).toEqual({
+        ...measured,
+        name: 'container-task',
+        model: { ...(measured.model as object), background_requests: 'off' },
+      })
+      expect(shipped.view.model.backgroundRequests).toBe('off')
+    }
+  })
+
+  it('leaves every other shipped recipe without bench switches and with both background requests', () => {
+    for (const [name, doc] of Object.entries(docs)) {
+      if (name === 'container-task') continue
+      expect((doc.tools as { eval_tweaks?: unknown } | undefined)?.eval_tweaks, name).toBeUndefined()
+      expect(
+        (doc.model as { background_requests?: unknown } | undefined)?.background_requests,
+        name,
+      ).toBeUndefined()
+    }
+    expect(resolvePreset('standard', docs).view.model.backgroundRequests).toBeUndefined()
+  })
+
   it('is deterministic about which document it hashes', () => {
     expect(resolvePreset('ptc', docs, { permission: 'read-only' }).hash).not.toBe(
       resolvePreset('ptc', docs, { permission: 'workspace-write' }).hash,

@@ -288,13 +288,17 @@ describe('standard.yaml', () => {
       expect(() => loadPreset(name)).toThrow(/Retired.*clean home/)
   })
 
-  // The bench switch that adds a paragraph to the system prompt is for the eval presets only.
-  it('ships no recipe that turns on a bench switch that adds a paragraph to the system prompt', () => {
+  // The bench switches that add a paragraph to the system prompt are for the evaluation only. The
+  // recipe of the leaderboard runs names two of them, and no profile template offers that recipe
+  // (packages/host/test/owners/host-common/test/profile/templates.test.ts).
+  it('ships the bench switches that add a paragraph to the system prompt in container-task alone', () => {
+    const adds = ['spec-fidelity', 'spec-fidelity-2', 'delivery-check-2']
     for (const name of PRESET_NAMES) {
       const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
-      expect(tweaks, name).not.toContain('spec-fidelity')
-      expect(tweaks, name).not.toContain('spec-fidelity-2')
-      expect(tweaks, name).not.toContain('delivery-check-2')
+      expect(
+        tweaks.filter((tweak) => adds.includes(tweak)),
+        name,
+      ).toEqual(name === 'container-task' ? ['spec-fidelity-2', 'delivery-check-2'] : [])
     }
   })
 
@@ -411,6 +415,7 @@ describe('standard.yaml', () => {
       'minimal',
       'ptc',
       'minimal-code',
+      'container-task',
       'permission-read-only',
       'permission-workspace-write',
       'permission-full-access',
