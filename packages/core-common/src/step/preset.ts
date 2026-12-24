@@ -6,7 +6,6 @@ import { type PolicyRule, readCommandRules } from '../command-table/rules.js'
 export type EvalTweak =
   | 'no-retry-hint'
   | 'short-shell-text'
-  | 'no-write-chunk-advice'
   | 'minimal-harness'
   | 'minimal-harness-limits'
   | 'closed-book'

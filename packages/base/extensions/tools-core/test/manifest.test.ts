@@ -121,44 +121,6 @@ describe('tools-core manifest', () => {
     expect(standard.modelParameters).toBeUndefined()
     expect((await shellOf({})).modelParameters).toBeUndefined()
   })
-  // FrontierHarness bench build, Group A ablation arm D: the only change is the chunking advice.
-  it('drops the chunking advice from write and edit only when the preset names no-write-chunk-advice', async () => {
-    const descriptionsOf = async (preset: Record<string, unknown>) => {
-      const tools = new Map<string, ToolDef>()
-      const api = {
-        registerHook: () => () => {},
-        registerTool: (tool: ToolDef) => {
-          tools.set(tool.name, tool)
-          return () => {}
-        },
-      } as unknown as ExtensionAPI
-      const dispose = await extensionFactoryOf(createToolsCoreExtension(new ShellJobs(), undefined, preset))(
-        api,
-      )
-      if (typeof dispose === 'function') await dispose()
-      return { write: tools.get('write')?.description ?? '', edit: tools.get('edit')?.description ?? '' }
-    }
-    const original = (name: string) => TOOLS_CORE.find((tool) => tool.name === name)?.description
-    for (const logical of [false, true]) {
-      const off = await descriptionsOf({
-        tools: { logical_changes: logical, eval_tweaks: ['no-write-chunk-advice'] },
-      })
-      for (const text of [off.write, off.edit]) {
-        expect(text).not.toContain('8 KiB')
-        expect(text).not.toContain('scaffold')
-        expect(text).not.toContain('incrementally')
-      }
-      expect(off.write).toBe(
-        'Create or overwrite a file with the given content. Read a nonempty file in this session before overwriting it, or use edit with a unique search string. Overwriting an existing file is destructive, and content that looks like a partial copy of what is already there is refused rather than written.',
-      )
-      expect(off.edit.endsWith(logical ? 'to make it unique.' : 'applied in the order given.')).toBe(true)
-    }
-    for (const preset of [{}, { tools: { eval_tweaks: ['short-shell-text'] } }]) {
-      const on = await descriptionsOf(preset)
-      expect(on.write).toBe(original('write'))
-      expect(on.edit).toBe(original('edit'))
-    }
-  })
   it('declares the core tool names with no prefix', () => {
     expect(manifest.id).toBe('agnes/tools-core')
     expect(manifest.capabilities.tools.prefix).toBe('')

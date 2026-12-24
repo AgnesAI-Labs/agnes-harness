@@ -31,19 +31,13 @@ const EDIT_HEAD_LOGICAL =
   'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique.'
 const EDIT_HEAD =
   'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given.'
-// Bench build only: dropped by `tools.eval_tweaks: [no-write-chunk-advice]` (Group A ablation, arm D).
 const EDIT_CHUNK_ADVICE =
   ' Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
 
-export function createEditTool(
-  record?: FileChangeRecorder,
-  lsp?: LspSessions,
-  logicalChanges = false,
-  noChunkAdvice = false,
-) {
+export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, logicalChanges = false) {
   return defineTool({
     name: 'edit',
-    description: `${logicalChanges ? EDIT_HEAD_LOGICAL : EDIT_HEAD}${noChunkAdvice ? '' : EDIT_CHUNK_ADVICE}`,
+    description: `${logicalChanges ? EDIT_HEAD_LOGICAL : EDIT_HEAD}${EDIT_CHUNK_ADVICE}`,
     parameters: EditParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],

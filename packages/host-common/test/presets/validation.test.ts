@@ -55,6 +55,7 @@ describe('merged preset production validation', () => {
       'no-turn-time-note',
       'plain-turn-limits',
       'arg-aliases',
+      'no-write-chunk-advice',
     ]
     for (const name of [
       ...retired,

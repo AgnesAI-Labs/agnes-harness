@@ -141,7 +141,6 @@
                 "enum": [
                   "no-retry-hint",
                   "short-shell-text",
-                  "no-write-chunk-advice",
                   "minimal-harness",
                   "minimal-harness-limits",
                   "closed-book",

@@ -41,7 +41,6 @@ export function createToolsCoreExtension(
   // Bench build only: the eval-harness changes this preset turns on (`tools.eval_tweaks`).
   const presetTools = preset.tools as { eval_tweaks?: readonly string[]; timeout_ms?: number } | undefined
   const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
-  const noChunkAdvice = tweak('no-write-chunk-advice')
   // `minimal-harness`: the reference harness's tools replace the standard ones of the same names.
   const minimal = tweak('minimal-harness')
   const shellTweaks = {
@@ -62,8 +61,8 @@ export function createToolsCoreExtension(
           ? createMinTools(record, jobs)
           : [
               readTool,
-              withStaleWriteHint(createWriteTool(record, lsp, noChunkAdvice)),
-              createEditTool(record, lsp, logicalChanges, noChunkAdvice),
+              withStaleWriteHint(createWriteTool(record, lsp)),
+              createEditTool(record, lsp, logicalChanges),
               createShellTool(jobs, observationMs, shellTweaks),
             ]),
         todoTool,
