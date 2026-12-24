@@ -88,12 +88,9 @@ function fakeFs(initial: string[] = []) {
       path,
       recursive,
       closed: false,
-      emit: (file) => {
-        if (!handle.closed) onEvent(file)
-      },
-      fail: (error) => {
-        if (!handle.closed) onError(error)
-      },
+      // Tests can also deliver callbacks queued before the handle was closed.
+      emit: onEvent,
+      fail: onError,
     }
     handles.push(handle)
     return {
@@ -244,6 +241,131 @@ describe('createSkillWatcher', () => {
     await watcher.close()
   })
 
+  describe('missing built-in user Skill root', () => {
+    const target = { rootKey: 'user-agnes' }
+    const fixtureRoot = '/fixture-root'
+    const skills = `${fixtureRoot}/skills`
+    const custom = `${fixtureRoot}/custom`
+    let watcher: SkillWatcher
+
+    afterEach(async () => {
+      await watcher.close()
+      vi.useRealTimers()
+    })
+
+    function start(
+      initial: string[],
+      existsOverride?: (fs: ReturnType<typeof fakeFs>, path: string) => boolean,
+    ) {
+      vi.useFakeTimers()
+      const fs = fakeFs(initial)
+      const exists = vi.fn((path: string) => (existsOverride ? existsOverride(fs, path) : fs.exists(path)))
+      const rec = recorder()
+      watcher = createSkillWatcher({
+        refresh: rec.refresh,
+        debounceMs: 10,
+        retryMs: 100,
+        watch: fs.watch,
+        exists,
+        log: { warn: vi.fn() },
+      })
+      return { fs, exists, calls: rec.calls }
+    }
+
+    it('recovers a missed create despite ancestor noise and stops probing once present', async () => {
+      const { fs, exists, calls } = start([fixtureRoot, '/workspace'])
+      watcher.watchRoot(target, [skills, custom])
+      watcher.watchWorkspace('w', '/workspace/skills', { refresh: false })
+
+      for (let elapsed = 0; elapsed < 180; elapsed += 30) {
+        await vi.advanceTimersByTimeAsync(30)
+        for (const handle of fs.live(fixtureRoot)) handle.emit('unrelated')
+      }
+      expect(calls).toEqual([])
+      fs.existing.add(skills)
+      fs.existing.add(custom)
+      fs.existing.add('/workspace/skills')
+      await vi.advanceTimersByTimeAsync(19)
+      expect(fs.live(skills)).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      expect(calls).toEqual([])
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+      expect(fs.live(custom)).toHaveLength(0)
+      expect(fs.live('/workspace/skills')).toHaveLength(0)
+      exists.mockClear()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(exists).not.toHaveBeenCalled()
+      expect(calls).toEqual([target])
+    })
+
+    it('refreshes when the root appears between the ancestor event probe and rearm', async () => {
+      let appearOnProbe = false
+      const { fs, calls } = start(['/'], (fs, path) => {
+        const exists = fs.exists(path)
+        if (appearOnProbe && path === skills) {
+          appearOnProbe = false
+          fs.existing.add(path)
+        }
+        return exists
+      })
+      watcher.watchRoot(target, skills)
+      fs.existing.add(fixtureRoot)
+      appearOnProbe = true
+      fs.live('/')[0]?.emit('fixture-root')
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+    })
+
+    it('detects the new root during error recovery and ignores late ancestor callbacks', async () => {
+      const { fs, calls } = start([fixtureRoot])
+      watcher.watchRoot(target, skills)
+      const [ancestor] = fs.live(fixtureRoot)
+      ancestor?.fail(new Error('EMFILE'))
+      fs.existing.add(skills)
+      await vi.advanceTimersByTimeAsync(110)
+      expect(calls).toEqual([target])
+      ancestor?.emit('skills')
+      ancestor?.fail(new Error('late'))
+      expect(fs.live(skills)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(calls).toEqual([target])
+    })
+
+    it.each(['close', 'replace'])('stops probing the old root on %s', async (action) => {
+      const { fs, exists, calls } = start([fixtureRoot, '/replacement'])
+      watcher.watchRoot(target, skills)
+      const [ancestor] = fs.live(fixtureRoot)
+      if (action === 'close') await watcher.close()
+      else watcher.watchRoot(target, '/replacement')
+      fs.existing.add(skills)
+      exists.mockClear()
+      ancestor?.emit('skills')
+      ancestor?.fail(new Error('late'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(exists).not.toHaveBeenCalled()
+      expect(fs.live(skills)).toHaveLength(0)
+      expect(calls).toEqual([])
+    })
+
+    it('drops a queued discovery when the root is replaced during debounce', async () => {
+      const { fs, calls } = start([fixtureRoot, '/replacement'])
+      watcher.watchRoot(target, skills)
+      fs.existing.add(skills)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      expect(calls).toEqual([])
+      watcher.watchRoot(target, '/replacement')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(calls).toEqual([])
+      fs.live('/replacement')[0]?.emit('new/SKILL.md')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+    })
+  })
+
   it('falls back to the ancestor and refreshes when the Skill root is deleted', async () => {
     const fs = fakeFs(['/u', '/'])
     const rec = recorder()
@@ -347,18 +469,23 @@ describe('createSkillWatcher', () => {
       links: () => links,
     })
     watcher.watchRoot({ rootKey: 'user-claude' }, '/u', { followLinks: true })
-    expect(fs.live('/elsewhere/linked')[0]?.recursive).toBe(true)
+    const [linked] = fs.live('/elsewhere/linked')
+    expect(linked?.recursive).toBe(true)
     expect(fs.live('/elsewhere/solo.md')[0]?.recursive).toBe(false)
-    fs.live('/elsewhere/linked')[0]?.emit('.git/HEAD')
+    linked?.emit('.git/HEAD')
     await settle()
     expect(rec.calls).toEqual([])
-    fs.live('/elsewhere/linked')[0]?.emit('SKILL.md')
+    linked?.emit('SKILL.md')
     await settle()
     expect(rec.calls).toEqual([{ rootKey: 'user-claude' }])
     links = []
     fs.live('/u')[0]?.emit('linked')
     expect(fs.live('/elsewhere/linked')).toHaveLength(0)
     expect(fs.live('/elsewhere/solo.md')).toHaveLength(0)
+    await settle()
+    linked?.emit('SKILL.md')
+    await settle()
+    expect(rec.calls).toHaveLength(2)
     await watcher.close()
   })
 
