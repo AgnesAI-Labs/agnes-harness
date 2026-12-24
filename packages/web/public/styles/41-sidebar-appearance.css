@@ -158,7 +158,12 @@
       &
         .sidebar
         .home-entries
-        > :nth-child(1 of :is(.home-entry[data-secondary="true"], .agh-menu-anchor:has(.home-entry[data-secondary="true"]))) {
+        > :nth-child(
+          1 of :is(
+            .home-entry[data-secondary="true"],
+            .agh-menu-anchor:has(.home-entry[data-secondary="true"])
+          )
+        ) {
         margin-block-start: 0;
       }
       & .sidebar .home-entry[data-secondary="true"] .icon {
