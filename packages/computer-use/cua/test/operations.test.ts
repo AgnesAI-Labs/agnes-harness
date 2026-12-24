@@ -1,6 +1,7 @@
+import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
-import { createCuaApi } from '../src/index.js'
-import type { CuaOperation } from '../src/protocol.js'
+import { approvalFor, createCuaApi, permitsInteraction } from '../src/index.js'
+import { type CuaOperation, operationKind, validateOperation } from '../src/protocol.js'
 
 it('snapshots parameters before handing a method to the invocation port', async () => {
   const seen: CuaOperation[] = []
@@ -39,4 +40,76 @@ it('checks the current scope on every invocation and refuses visual requests in 
     'INVALID_REQUEST',
   )
   await expect(api.invoke({ ...element, method: 'getState' } as never)).rejects.toThrow('INVALID_REQUEST')
+})
+
+const window = { appHandle: 'app', windowId: 'window' }
+
+it.each([
+  ['getApp', { selector: 'Editor' }, 'covered', 'human_once'],
+  ['launchApp', { appHandle: 'app' }, 'human_once', 'human_once'],
+  ['closeWindow', window, 'human_once', 'human_once'],
+  ['paste', { ...window, text: 'hello' }, 'human_once', 'human_once'],
+  ['toggleMouse', { ...window, direction: 'up', mouseButton: 'left' }, 'covered', 'covered'],
+  ['sendKeyEvent', { ...window, direction: 'up', key: 'shift' }, 'covered', 'covered'],
+  ['sendKeyEvent', { ...window, direction: 'down', key: 'shift' }, 'covered', 'human_once'],
+  ['click', { ...window, x: 1, y: 1 }, 'covered', 'human_once'],
+] as const)('classifies side effects and approvals for %s %j', (method, params, app, step) => {
+  const op = validateOperation({ method, params })
+  expect(operationKind(op.method)).toBe('write')
+  expect(approvalFor('app', 'ordinary', op)).toBe(app)
+  expect(approvalFor('step', 'ordinary', op)).toBe(step)
+  expect(approvalFor('app', 'outward', op)).toBe('outward_once')
+})
+
+it('requires an independent clipboard decision', () => {
+  const {
+    state: { facts },
+  } = syntheticDesktop()
+  const paste: CuaOperation = { method: 'paste', params: { ...window, text: 'hello' } }
+  expect(permitsInteraction(paste, facts)).toBe(false)
+  expect(permitsInteraction(paste, { ...facts, allowClipboard: true })).toBe(true)
+})
+
+it.each(['darwin', 'win32'] as const)('never escalates directed input on %s', (platform) => {
+  const system = {
+    way: 'system_input',
+    maxWay: 'system_input',
+    allowClipboard: true,
+    allowSystemInput: false,
+  } as const
+  const op = validateOperation(
+    { method: 'pressKey', params: { ...window, key: 'A', useSystemInput: true } },
+    'vision',
+    { platform, systemInput: ['pressKey'] },
+  )
+  expect(permitsInteraction(op, system)).toBe(false)
+  expect(permitsInteraction(op, { ...system, allowSystemInput: true })).toBe(true)
+  expect(
+    permitsInteraction(
+      { method: 'pressKey', params: { ...window, key: 'A' } },
+      { ...system, allowSystemInput: true },
+    ),
+  ).toBe(false)
+})
+
+it.each([
+  ['activate', { appHandle: 'app' }, 'focus', 'allowActivation'],
+  ['restoreWindow', window, 'focus', 'allowWindowRestore'],
+  ['show', window, 'restore', 'allowWindowRestore'],
+  ['show', window, 'restore', 'allowUnhide'],
+  ['show', { appHandle: 'app' }, 'restore', 'allowReopen'],
+] as const)('checks %s against %s and its own scope (%s, %s)', (method, params, way, permission) => {
+  const op = validateOperation({ method, params })
+  const facts = {
+    ...syntheticDesktop().state.facts,
+    way,
+    allowActivation: true,
+    allowWindowRestore: true,
+    allowUnhide: true,
+    allowReopen: true,
+  }
+  expect(permitsInteraction(op, facts)).toBe(true)
+  for (const value of [false, undefined, 'false', 1])
+    expect(permitsInteraction(op, { ...facts, [permission]: value })).toBe(false)
+  expect(permitsInteraction(op, { ...facts, way: 'background' })).toBe(false)
 })

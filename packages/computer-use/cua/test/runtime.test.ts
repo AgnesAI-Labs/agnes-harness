@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { createRuntime, interactionLimits, interactionPlan } from '@agnes/cua'
+import { createRuntime, createRuntimeFor, interactionLimits, interactionPlan } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 const signal = new AbortController().signal
 const window = { appHandle: 'app', windowId: 'window' }
@@ -1575,4 +1575,114 @@ it.each(['view', 'permissions'])('drops a frame after a late %s change', async (
   await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toThrow()
   expect(state.operations).toEqual([capture])
   await service.close()
+})
+
+describe.each(['darwin', 'win32'] as const)('operation authority on %s', (platform) => {
+  const backend = platform === 'darwin' ? 'macos' : 'windows'
+  const profile = { platform, backend } as const
+  const mount = createRuntimeFor({ platform, backends: [backend] })
+
+  it.each([
+    'missing',
+    'weak',
+    'denied',
+    'wrong mode',
+    'foreign session',
+    'other identity',
+    'persistent',
+  ] as const)('scopes grants to the live identity (%s)', async (reason) => {
+    const { state, ports, helper } = syntheticDesktop(call, profile)
+    const grant = state.grant
+    if (grant.access !== 'granted') throw Error('fixture')
+    if (reason === 'missing' || reason === 'weak' || reason === 'denied')
+      state.grant = { access: reason === 'denied' ? 'denied' : 'missing', revision: 1 }
+    if (reason === 'wrong mode') Object.assign(grant.scope, { mode: 'app' })
+    if (reason === 'foreign session') Object.assign(grant.term, { session: 'other' })
+    if (reason === 'other identity') Object.assign(grant, { identity: 'other' })
+    if (reason === 'persistent') Object.assign(grant, { term: { lifetime: 'persistent' } })
+    if (reason === 'weak' || reason === 'persistent') state.facts.strong = false
+    const runtime = mount(ports, helper)
+    const result = await runtime.prepare(
+      call,
+      { method: 'listWindows', params: { appHandle: 'app' } },
+      signal,
+    )
+    expect(result).toMatchObject(
+      ['denied', 'persistent'].includes(reason)
+        ? { kind: 'deny' }
+        : { kind: 'access', options: { canPersist: reason !== 'weak' } },
+    )
+    expect(state.opens).toBe(0)
+    await runtime.close()
+  })
+
+  it.each([
+    ['pressKey', { ...window, key: 'w', modifiers: [platform === 'darwin' ? 'command' : 'control'] }],
+    ['invoke', { ...window, snapshotId: 'obs', elementId: 'close' }],
+    ['click', { ...window, x: 2, y: 3, relative: true }],
+    [
+      'performAction',
+      {
+        ...window,
+        snapshotId: 'obs',
+        elementId: 'close',
+        action: platform === 'darwin' ? 'AXPress' : 'Window.Close',
+      },
+    ],
+  ] as const)('enforces denied effects and rechecks the grant for %s', async (method, params) => {
+    const owner = { ...call, permissionMode: 'app' as const }
+    const { ports, helper, state } = syntheticDesktop(owner, profile)
+    const runtime = mount(ports, helper)
+    const deniedEffects: string[] = ['closeWindow']
+    Object.assign(state.facts, { way: 'focus', deniedEffects })
+    state.subject.effects = ['closeWindow']
+    try {
+      const input = { method, params }
+      expect(await runtime.prepare(owner, input, signal)).toMatchObject({ kind: 'deny' })
+      deniedEffects.length = 0
+      const ready = await runtime.prepare(owner, input, signal)
+      expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+      if (ready.kind !== 'write') throw Error('missing approval')
+      deniedEffects.push('closeWindow')
+      await expect(runtime.recheck(owner, ready.reviewId, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([])
+    } finally {
+      await runtime.close()
+      expect(state.stopped).toBe(true)
+    }
+  })
+
+  it.each(['confirmed', 'disconnect', 'malformed', 'cancel', 'cleanup'])(
+    'dispatches a write only once and never replays an uncertain write (%s)',
+    async (mode) => {
+      const { ports, helper, state } = syntheticDesktop(call, profile)
+      const service = mount(ports, helper)
+      const controller = new AbortController()
+      const { signal } = controller
+      const write = { method: 'typeText', params: { appHandle: 'app', windowId: 'window', text: 'body' } }
+      const ready = await service.prepare(call, write, signal)
+      if (ready.kind !== 'write') throw Error('not prepared')
+      const { operate } = helper
+      helper.operate = async (...args) => {
+        const value = await operate(...args)
+        if (mode === 'cancel') controller.abort()
+        if (mode === 'cleanup') throw Error('CLEANUP_FAILED')
+        if (mode === 'malformed') return { ok: true }
+        if (mode === 'disconnect') throw Error('CONTROL_LOST')
+        signal.throwIfAborted()
+        return value
+      }
+      const invoke = () => service.invokeOnce(call, proof(ready), signal)
+      if (mode === 'confirmed') await expect(invoke()).resolves.toEqual({ dispatched: true })
+      else
+        await expect(invoke()).rejects.toMatchObject(
+          mode === 'cleanup' ? { code: 'CLEANUP_FAILED' } : { code: 'UNKNOWN_OUTCOME', next: 'verify' },
+        )
+      await expect(invoke()).rejects.toThrow()
+      expect(state.operations).toEqual([write])
+      if (mode === 'cleanup') await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
+      else await service.close()
+      expect(state.stopped).toBe(true)
+    },
+  )
 })
