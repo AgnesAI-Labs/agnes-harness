@@ -87,12 +87,13 @@
         }
         let stateBytes: Int?
         if call.kind == .getState {
-          let frameLimit = try AuthenticatedLane.resultByteLimit(
+          stateBytes = try AuthenticatedLane.resultByteLimit(
             requestID: h.string("requestId"), sequence: h.number("seq"))
-          stateBytes = min(frameLimit, call.stateBytes ?? frameLimit)
         } else { stateBytes = nil }
-        let value = try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
-          admission: admission, stateBytes: stateBytes, check: check)
+        let value = try StatePages.$textByteLimit.withValue(call.stateBytes) {
+          try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
+            admission: admission, stateBytes: stateBytes, check: check)
+        }
         // A projected page only grants references if the final delivery checks succeed.
         var accepted = false
         defer {
@@ -104,13 +105,14 @@
           if (value as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
           throw error
         }
+        try call.validateReply(value)
         let payload: Object = ["result": value]
         let size = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]).count
         guard size < 190 * 1024 else { throw Refusal.unavailable }
         // App and metadata-only results have no tree rows to split across pages.
-        if let stateBytes, size > stateBytes {
-          let resultSize = try JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]).count
-          guard resultSize <= stateBytes else { throw Refusal.unavailable }
+        if let stateBytes {
+          guard try StatePages.Size(value).fits(wireLimit: stateBytes, textLimit: call.stateBytes)
+          else { throw Refusal.unavailable }
         }
         accepted = true
         trace?.record(dispatched: (value as? Object)?["dispatched"] as? Bool)

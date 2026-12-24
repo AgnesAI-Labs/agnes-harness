@@ -1,8 +1,47 @@
 import AppKit
 
+extension TreeIdentity {
+  // Offsets are zero-based in the original AX parent. Ranges are half-open.
+  // None of these fields supplies an element reference or write authority.
+  func describeCoverage(in row: inout Object) {
+    if let originalIndex { row["originalIndex"] = originalIndex }
+    if childCountUnknown { row["childCountUnknown"] = true }
+    if !unreadableChildRanges.isEmpty {
+      row["unreadableChildRanges"] = unreadableChildRanges.map { [$0.lowerBound, $0.upperBound] }
+    }
+  }
+}
+
 // Owned by one observation on the serial desktop worker. Keep indices and page
 // boundaries, not a second copy of the tree or the serialized tool responses.
 final class StatePages {
+  // Scoped to the signed work request, never to the snapshot. A continuation
+  // can have a different allowance, and direct reads only pay the wire cost.
+  @TaskLocal static var textByteLimit: Int?
+
+  struct Size {
+    let wire: Int
+    let text: Int
+
+    init(_ object: Any) throws {
+      let data = try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+      wire = data.count
+      // The plugin encodes the StateResult as a JSON string. The serialized
+      // value already contains no raw controls. Escape quotes and backslashes
+      // once more, and account for the plugin's literal \u003c in place of <.
+      var count = data.count + 2
+      for byte in data {
+        if byte == 34 || byte == 92 { count += 1 }
+        if byte == 60 { count += 6 }
+      }
+      text = count
+    }
+
+    func fits(wireLimit: Int, textLimit: Int?) -> Bool {
+      wire <= wireLimit && text <= (textLimit ?? Int.max)
+    }
+  }
+
   private struct Page {
     let range: Range<Int>
     let next: String?
@@ -61,7 +100,10 @@ final class StatePages {
   private func line(_ row: Object, at offset: Int, start: Int, summarized: Bool) throws -> String {
     var item = row
     if summarized {
-      item = row.filter { ["role", "elementId", "depth", "enabled"].contains($0.key) }
+      item = row.filter {
+        ["role", "elementId", "depth", "enabled", "originalIndex", "unreadableChildRanges", "childCountUnknown"]
+          .contains($0.key)
+      }
       item["label"] = ""
       item["summarized"] = true
     }
@@ -77,12 +119,8 @@ final class StatePages {
     return String(decoding: data, as: UTF8.self)
   }
 
-  private func bytes(_ object: Any) throws -> Int {
-    try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]).count
-  }
-
-  // Count the escaped representation of each line inside the outer JSON string.
-  // Account for both possible envelopes, including the actual cursor on non-final pages.
+  // Price rows incrementally against both envelopes, including the actual
+  // cursor on non-final pages. Only the final, checked projection grants IDs.
   func read(cursor: String?, byteLimit: Int, check: () throws -> Void,
     row: (Int) throws -> Object) throws -> Object
   {
@@ -96,35 +134,36 @@ final class StatePages {
     let end = saved?.range.upperBound ?? order.count
     let continuation = saved?.next ?? ref()
     var summarized = saved?.summarized ?? false
-    let partial = try bytes(response("", start: start, next: continuation, summarized: false))
-    let last = try bytes(response("", start: start, next: nil, summarized: summarized))
+    let partial = try Size(response("", start: start, next: continuation, summarized: false))
+    let last = try Size(response("", start: start, next: nil, summarized: summarized))
+    let textLimit = Self.textByteLimit
     var lines = [String]()
-    var used = 0
+    var wireUsed = 0
+    var textUsed = 0
     for offset in start..<end {
       try check()
       let item = try row(order[offset])
       let overhead = offset + 1 == order.count ? last : partial
-      var text = try line(item, at: offset, start: start, summarized: summarized)
-      // ["..."] has four bytes of framing. A line separator encodes as \n.
-      let separator = lines.isEmpty ? 0 : 2
-      var cost = try bytes([text]) - 4 + separator
-      if overhead + used + cost > byteLimit {
+      let text = try line(item, at: offset, start: start, summarized: summarized)
+      let cost = try Size([text])
+      // [""] costs 4 bytes on the wire and 8 as a quoted string.
+      // Each row separator costs 2 bytes on the wire and 3 in the tool text.
+      wireUsed += cost.wire - 4 + (lines.isEmpty ? 0 : 2)
+      textUsed += cost.text - 8 + (lines.isEmpty ? 0 : 3)
+      if !overhead.fits(wireLimit: byteLimit - wireUsed, textLimit: textLimit.map { $0 - textUsed }) {
         guard saved == nil else { throw Refusal.unavailable }
         if !lines.isEmpty { break }
-        text = try line(item, at: offset, start: start, summarized: true)
-        cost = try bytes([text]) - 4
-        // The summary also changes the final envelope's truncated flag.
-        // Check the exact encoded result below, before advancing the cursor.
+        lines.append(try line(item, at: offset, start: start, summarized: true))
         summarized = true
+        break
       }
-      used += cost
       lines.append(text)
       if summarized { break }
     }
     let stop = start + lines.count
     let next = stop < order.count ? continuation : nil
     let result = response(lines.joined(separator: "\n"), start: start, next: next, summarized: summarized)
-    guard try bytes(result) <= byteLimit else { throw Refusal.unavailable }
+    guard try Size(result).fits(wireLimit: byteLimit, textLimit: textLimit) else { throw Refusal.unavailable }
     try check()
     if let saved {
       guard saved.range == start..<stop, saved.next == next else { throw Refusal.stale }
@@ -181,13 +220,13 @@ extension Observation {
 
   // A later page can project the original snapshot only. Re-enumeration checks
   // structure and identity. It must never replace the original element handles.
-  func checkPageVersion(_ pages: StatePages, deadline: ContinuousClock.Instant,
+  func checkPageVersion(_ pages: StatePages, budget: AXReadBudget,
     check: @escaping () throws -> Void) throws
   {
     try check()
     guard try window.documentStamp() == pages.document else { throw Refusal.stale }
     let latest = try window.window.snapshotResult(
-      depth: depth, limit: limit, deadline: min(expires, deadline), check: check)
+      depth: depth, limit: limit, readBudget: budget)
     try pages.checkCoverage(count: latest.controls.count, limits: latest.limits,
       unreadable: latest.hasUnreadableElements)
     for (index, control) in latest.controls.enumerated() {

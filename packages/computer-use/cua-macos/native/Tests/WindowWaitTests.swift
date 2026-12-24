@@ -4,6 +4,25 @@ import XCTest
 @testable import CUAFeatures
 
 final class WindowWaitTests: XCTestCase {
+  func testShortTreeWaitLeavesTimeForReadsAndDoesNotRefreshRecoveryOnPoll() throws {
+    var time = ContinuousClock.now
+    let deadline = time + .milliseconds(100)
+    let budget = AXReadBudget.wait(limit: 2, deadline: deadline, check: {}, now: { time })
+    budget.reserved = 1
+    XCTAssertGreaterThan(try budget.timeout(), 0)
+    XCTAssertLessThanOrEqual(try budget.timeout(), 0.05)
+    try budget.recovering { try budget.spend(2) }
+    time += .milliseconds(10)
+    XCTAssertThrowsError(try budget.recovering { try budget.spend() })
+    XCTAssertNoThrow(try budget.spend())
+    time += .milliseconds(45)
+    XCTAssertThrowsError(try budget.spend())
+    budget.reserved = 0
+    XCTAssertGreaterThan(try budget.timeout(), 0)
+    time = deadline
+    XCTAssertThrowsError(try budget.timeout())
+  }
+
   func testTreeChangesFitTheSharedWaitContractAndRetireTheBaseline() throws {
     struct Sample: Decodable {
       let kind: String

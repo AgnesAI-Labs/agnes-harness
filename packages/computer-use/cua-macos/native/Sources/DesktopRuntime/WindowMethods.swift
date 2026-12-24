@@ -16,6 +16,12 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
 }
 
 extension WindowStore {
+  func explicitTarget(_ id: String) throws -> String {
+    if catalog.values.contains(id) { throw WindowDiscovery.NoExposedWindow() }
+    guard identities[id] != nil else { throw Refusal.stale }
+    return id
+  }
+
   // Only app-scoped show can report a freshly observed metadata row.
   // No explicit token survives a CG-only refresh.
   func displayedForShow() throws -> String {
@@ -61,9 +67,7 @@ extension Desktop {
   ) throws -> String {
     // A stale explicit target must never fall back to another document or reopen.
     if let id = call.params["windowId"] as? String {
-      if call.kind == .show, windowStore.catalog.values.contains(id) { throw WindowDiscovery.NoExposedWindow() }
-      guard windows[id] != nil else { throw Refusal.stale }
-      return id
+      return try windowStore.explicitTarget(id)
     }
     guard authorizedDesktop, !ownedSample, call.kind == .show || call.kind == .activate
     else { throw Refusal.forbidden }
@@ -123,9 +127,18 @@ extension Desktop {
       else { throw Refusal.stale }
       _ = try layout.destination(argument, from: identity.rect, display: display.bounds)
     }
-    guard access.held.releaseAll() else { throw Refusal.cleanupFailed }
     let effect = call.kind.rawValue
-    let mechanism = try windowOperation(effect, target: target)
+    func resolve() throws -> WindowOperation {
+      if call.kind == .show, let identity = windows[target],
+        !minimizedTargets.contains(target), identity.placement?.state == "unknown" {
+        return try identity.verifyOtherSpace()
+      }
+      return try windowOperation(effect, target: target)
+    }
+    let mechanism = try resolve()
+    if mechanism != .satisfied || call.kind != .show {
+      guard access.held.releaseAll() else { throw Refusal.cleanupFailed }
+    }
     let plan = WindowCommand(
       lease: lease, operation: call.operation, action: effect,
       target: target, epoch: call.epoch, mechanism: mechanism, deadline: deadline,
@@ -135,7 +148,7 @@ extension Desktop {
     try admission?.admit(plan, access: access, activity: activity)
     let attempt = try plan.run(access: access, activity: activity, resolve: {
       try check()
-      let resolved = try windowOperation(effect, target: target)
+      let resolved = try resolve()
       try checkShow()
       return resolved
     }) { attempt in

@@ -168,6 +168,77 @@ final class WindowDiscoveryTests: XCTestCase {
     }
     let missing = WindowStore()
     XCTAssertThrowsError(try missing.metadataState(app: "app", requested: second, after: shown))
+    XCTAssertThrowsError(try missing.displayedForShow(after: shown))
+  }
+
+  func testShowContractOnOriginalSpace() throws {
+    struct Scenario: Decodable {
+      let name: String
+      let current: Bool?
+      let explicit, metadata, allowed: Bool
+    }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../test/window-show.json")
+    let cases = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: file))
+    XCTAssertFalse(cases.isEmpty)
+    for sample in cases {
+      let bounds = CGRect(x: 10, y: 20, width: 300, height: 200)
+      let layer = WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 1,
+        onScreen: sample.current == true)
+      let space = WindowSpace(current: sample.current, orderedIn: true)
+      func inventory() throws -> WindowStore {
+        var store = WindowStore()
+        try store.supplement([(layer, "Document")], pid: 42, app: "Lab",
+          stageManager: false, space: { _ in space })
+        return store
+      }
+      let prior = try inventory()
+      let token = sample.metadata ? try XCTUnwrap(prior.catalog[7]) : "doc"
+      var params: Object = ["appHandle": "app"]
+      if sample.explicit { params["windowId"] = token }
+      let request = try signedCall("show", params)
+      if sample.metadata {
+        let fresh = try inventory()
+        if request.params["windowId"] != nil {
+          XCTAssertFalse(sample.allowed)
+          XCTAssertThrowsError(try prior.explicitTarget(token)) {
+            XCTAssertEqual(DiagnosticSession.failureCode($0), "WINDOW_NOT_EXPOSED")
+          }
+          XCTAssertThrowsError(try fresh.explicitTarget(token)) { XCTAssertEqual($0 as? Refusal, .stale) }
+          XCTAssertThrowsError(try fresh.metadataShow(token))
+        } else if sample.allowed {
+          let result = try fresh.metadataShow(fresh.displayedForShow(after: prior))
+          XCTAssertNotEqual(try result.string("windowId"), token)
+          XCTAssertEqual(result["dispatched"] as? Bool, false)
+          XCTAssertEqual(result["foregroundChanged"] as? Bool, false)
+        } else {
+          XCTAssertThrowsError(try fresh.displayedForShow(after: prior))
+        }
+        continue
+      }
+      let fence = SessionFence(activity: { 0 })
+      try fence.open("lab", 1)
+      let plan = WindowCommand(lease: "lab", operation: request.operation, action: request.method,
+        target: token, epoch: 1, mechanism: .satisfied, deadline: .now + .seconds(1))
+      let match = try WindowLayer.associations([(layer, "Document")], pid: 42,
+        peers: [bounds], numbers: [nil])[0]
+      if layer.onScreen {
+        let cover = WindowLayer(id: 8, pid: 43, bounds: bounds, layer: 0, alpha: 1)
+        XCTAssertEqual(WindowLayer.visibility([cover, layer], pid: 42, bounds: bounds), .occluded)
+      }
+      for unbound in [WindowLayer.Association.metadataOnly, .presentation(7), .axOnly] {
+        XCTAssertFalse(WindowDiscovery.displayed(unbound, id: 7, bounds: bounds, space: space, stageManager: false))
+      }
+      XCTAssertFalse(WindowDiscovery.displayed(match, id: 8, bounds: bounds, space: space, stageManager: false))
+      XCTAssertFalse(WindowDiscovery.displayed(match, id: 7, bounds: bounds, space: space, stageManager: true))
+      let attempt = try plan.run(access: fence, activity: 0, resolve: {
+        guard WindowDiscovery.displayed(match, id: 7, bounds: bounds, space: space, stageManager: false)
+        else { throw Refusal.unavailable }
+        return .satisfied
+      }) { _ in XCTFail("An idempotent show must not send an event") }
+      XCTAssertEqual(attempt.dispatch, .notSent, sample.name)
+      XCTAssertEqual(attempt.focusChanged, false)
+    }
   }
 
   func testParkedSiblingVetoesHandoffWithoutHidingVisibleTarget() throws {

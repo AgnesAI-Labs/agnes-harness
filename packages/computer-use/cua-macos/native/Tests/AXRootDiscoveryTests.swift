@@ -26,6 +26,9 @@ final class AXRootDiscoveryTests: XCTestCase {
   }
 
   func testOriginalObjectAcrossSourcesAndMissingOrReplacedWindow() throws {
+    let sources = AXRootSources(appChildren: [0, 1, 1, 3], windows: [], focused: 2)
+    let documents = try sources.documents { [1, 2].contains($0) ? kAXWindowRole : kAXSheetRole }
+    XCTAssertEqual(documents, [1, 2])
     XCTAssertEqual(try roots(app: [0, 1, 1, 2], windows: [], focused: 2), [1])
     XCTAssertEqual(try roots(app: [0, 2], windows: [], focused: 1), [1])
     XCTAssertEqual(try roots(app: [1, 2], windows: [1, 1], focused: 1), [1])
@@ -42,6 +45,13 @@ final class AXRootDiscoveryTests: XCTestCase {
   }
 
   func testNestedSheetsRequireSameDocumentAndVerifiedParent() throws {
+    let request = try signedCall("getState", ["appHandle": "app", "windowId": "doc",
+      "maxDepth": 4, "maxElements": 8, "includeMenus": true])
+    let options = try StateOptions(request.params)
+    XCTAssertTrue(options.includeMenus)
+    XCTAssertFalse(try StateOptions(["details": true]).includeMenus)
+    XCTAssertEqual(options.depth, 4)
+    XCTAssertEqual(options.limit, 8)
     XCTAssertEqual(try roots(app: [2, 3, 4, 5, 6], focused: 3,
       edges: [1: [3, 3], 3: [4]], parents: [3: 1, 4: 3, 5: 2], owners: [3: 1, 4: 1, 5: 2]),
       [1, 3, 4])
@@ -59,7 +69,98 @@ final class AXRootDiscoveryTests: XCTestCase {
     XCTAssertThrowsError(try roots(edges: [1: [2]]))
   }
 
+  func testWindowAndMenuProjectionShareBoundsAndKeepReadEvidenceSeparate() throws {
+    let roles = [1: kAXWindowRole, 2: kAXWindowRole, 3: kAXSheetRole, 4: kAXSheetRole,
+      5: kAXButtonRole, 6: kAXMenuBarRole, 7: kAXMenuBarItemRole, 8: kAXMenuRole, 9: kAXMenuItemRole]
+    let parents = [1: 0, 2: 0, 3: 1, 4: 3, 5: 4, 6: 0, 7: 6, 8: 7, 9: 8]
+    let edges = [1: [3], 3: [4], 4: [5], 6: [7], 7: [8], 8: [9]]
+    var owners = [1: 1, 2: 2, 3: 1, 4: 1, 5: 1]
+    func scope(focus: Int = 1, menu: Int? = 6, listed: Bool = false) throws -> AXReadScope<Int> {
+      try AXRootSources(appChildren: [1, 2, 3, 4, 6], windows: listed ? [1, 2] : [], focused: focus)
+        .scope(to: 1, application: 0, menu: menu, ownedRole: { roles[$0] },
+          links: { (parents[$0], owners[$0]) }, children: { edges[$0] ?? [] })
+    }
+    let reader = AXTreeReader<Int>(root: 1, verify: { $0 == 2 ? .invalidUIElement : .success },
+      attribute: { node, name in
+        switch name {
+        case kAXChildrenAttribute: return (.success, edges[node] ?? [])
+        case kAXRoleAttribute: return (.success, roles[node])
+        case kAXWindowAttribute: return owners[node].map { (.success, $0) } ?? (.noValue, nil)
+        case kAXParentAttribute: return (.success, parents[node])
+        default: return (.attributeUnsupported, nil)
+        }
+      }, count: { (.success, edges[$0]?.count ?? 0) },
+      range: { (.success, Array((edges[$0] ?? [])[$1])) })
+    func project(_ scope: AXReadScope<Int>, depth: Int = 4, limit: Int = 8) throws -> AXSnapshot<Int> {
+      try scope.project(reader, depth: depth, limit: limit, budget: AXReadBudget(recoveryCalls: limit),
+        focusPath: [3, 4, 5]) { identity, _, position, menu in
+          if menu { XCTAssertNil(position) }
+          return identity.node
+        }
+    }
+    let all = try scope()
+    XCTAssertTrue(all.readOnly)
+    XCTAssertTrue(try scope(menu: nil, listed: true).readOnly)
+    let tree = try project(all)
+    XCTAssertTrue(tree.complete)
+    XCTAssertEqual(tree.controls, [1, 3, 4, 5, 6, 7, 8, 9])
+    let request = try signedCall("getState", ["appHandle": "app", "windowId": "doc",
+      "includeMenus": true, "maxElements": 8, "maxDepth": 4])
+    let pages = StatePages(lease: "lab", app: "app", window: "doc", snapshot: "original", windows: [],
+      options: try StateOptions(request.params), order: Array(tree.controls.indices),
+      limits: tree.limits, unreadable: tree.hasUnreadableElements)
+    var cursor: String?
+    var delivered = [String]()
+    repeat {
+      if let cursor {
+        let next = try signedCall("getState", ["appHandle": "app", "windowId": "doc", "cursor": cursor])
+        XCTAssertNil(next.params["includeMenus"])
+        XCTAssertTrue(pages.options.includeMenus)
+        let latest = try project(all, depth: pages.options.depth, limit: pages.options.limit)
+        try pages.checkCoverage(count: latest.controls.count, limits: latest.limits,
+          unreadable: latest.hasUnreadableElements)
+        XCTAssertEqual(latest.controls, tree.controls)
+      }
+      let page = try pages.read(cursor: cursor, byteLimit: 640, check: {}) { index in
+        let id = tree.controls[index]
+        return ["elementId": "node-\(id)", "role": roles[id]!, "label": "", "enabled": true]
+      }
+      XCTAssertEqual(page["snapshotId"] as? String, "original")
+      // A page is JSON Lines. Object.string rejects embedded line breaks.
+      delivered.append(try XCTUnwrap(page["tree"] as? String))
+      cursor = page["nextCursor"] as? String
+    } while cursor != nil
+    XCTAssertGreaterThan(delivered.count, 1)
+    XCTAssertTrue(try XCTUnwrap(delivered.last).contains(kAXMenuItemRole))
+    XCTAssertTrue(pages.finished)
+    XCTAssertEqual(try project(scope(focus: 2, menu: nil)).controls, [1, 3, 4, 5])
+    XCTAssertThrowsError(try pages.checkCoverage(count: 4, limits: [], unreadable: false))
+    let short = try project(all, limit: 5)
+    XCTAssertEqual(short.controls, [1, 3, 4, 5, 6])
+    XCTAssertEqual(short.limits, ["elements"])
+    XCTAssertEqual(try project(all, limit: 1).controls, [1])
+    let shallow = try project(all, depth: 1)
+    XCTAssertEqual(shallow.controls, [1, 3, 6, 7])
+    XCTAssertEqual(shallow.limits, ["depth"])
+    XCTAssertThrowsError(try scope(focus: 2))
+    XCTAssertThrowsError(try scope(menu: 2))
+    owners[9] = 2
+    XCTAssertThrowsError(try project(all))
+    owners[3] = 2
+    XCTAssertThrowsError(try scope(menu: nil))
+  }
+
   func testDiscoveryDoesNotTurnLostAccessOrCancellationIntoAbsence() {
+    var now = ContinuousClock.now
+    let budget = AXReadBudget(deadline: now + .milliseconds(20), now: { now })
+    XCTAssertThrowsError(try AXUIElement.checkedRead(budget: budget, setTimeout: {
+      XCTAssertGreaterThan($0, 0)
+      XCTAssertLessThanOrEqual($0, 0.020)
+      return .success
+    }) {
+      now += .milliseconds(21)
+      return (.success, 1)
+    }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
     XCTAssertThrowsError(try roots(edges: [1: [3]]) { if $0 == 3 { throw AXPermissionDenied() } }) {
       XCTAssertTrue($0 is AXPermissionDenied)
     }

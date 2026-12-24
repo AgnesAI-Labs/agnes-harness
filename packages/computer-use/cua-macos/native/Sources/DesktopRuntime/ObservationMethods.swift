@@ -23,6 +23,29 @@ extension WindowStore {
   }
 }
 
+extension WindowIdentity {
+  func forTree(includeMenus: Bool, budget: AXReadBudget) throws -> WindowIdentity {
+    let scope = try window.validateTreeRoot(includeMenus: includeMenus, budget: budget)
+    if let prior = window.readScope {
+      guard scope.roots == prior.roots, scope.listed == prior.listed else { throw Refusal.stale }
+    }
+    var ref = window
+    ref.readScope = scope
+    var result = try WindowIdentity(ref, catalogID: catalogID)
+    guard result.rect == rect, result.title == title else { throw Refusal.stale }
+    result.layout = layout && !scope.readOnly
+    result.placement = placement
+    result.priorID = priorID
+    return result
+  }
+
+  func checkTree(budget: AXReadBudget) throws {
+    guard let scope = window.readScope,
+      try window.validateTreeRoot(includeMenus: scope.menu != nil, budget: budget) == scope,
+      attributesCurrent else { throw Refusal.stale }
+  }
+}
+
 extension Desktop {
   func observe(
     _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
@@ -41,6 +64,7 @@ extension Desktop {
     switch call.kind {
     case .getState where params["windowId"] == nil:
       // An app-level read never chooses an arbitrary sibling or authorizes an element.
+      guard params["includeMenus"] as? Bool != true else { throw Refusal.forbidden }
       let rows = try listWindows(baseline: call.toolUseId, deadline: limit, check: check)
       return [
         "appHandle": instance, "windowId": NSNull(), "snapshotId": ref(),
@@ -87,9 +111,9 @@ extension Desktop {
       _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
       try access.windowActivity?.select(target)
     }
-    let identity = try windowStore.readable(target)
-    try identity.check()
+    let listed = try windowStore.readable(target)
     let options = try StateOptions(params, screenshot: screenshot)
+    guard !options.includeMenus || (authorizedDesktop && !ownedSample) else { throw Refusal.forbidden }
     let readDeadline = screenshot ? deadline : limit
     let checkLease = { [access] in
       try Task.checkCancellation()
@@ -102,14 +126,20 @@ extension Desktop {
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
     try validate()
+    let budget = AXReadBudget(recoveryCalls: options.limit, deadline: readDeadline, check: checkLease)
+    let identity: WindowIdentity
+    if screenshot {
+      try listed.check()
+      identity = listed
+    } else {
+      identity = try listed.forTree(includeMenus: options.includeMenus, budget: budget)
+    }
     let context = AXContext(identity.window)
     let document = screenshot ? nil : try identity.documentStamp()
     // Real screenshots always use the independent privacy traversal. The
     // isolated sample needs a private tree to locate its single safe checkbox.
     let tree = screenshot && !ownedSample ? AXReadResult(controls: SnapshotRows<ElementState>()) :
-      try readTree(
-        identity, context: context, options: options, deadline: readDeadline, check: checkLease,
-        validate: validate)
+      try readTree(identity, context: context, options: options, budget: budget, validate: validate)
     let frame: Frame?
     let inspection: PixelInspection?
     if screenshot {
@@ -122,7 +152,7 @@ extension Desktop {
     try validate()
     let revision = evidence.nextRevision(grant: call.grant, epoch: call.epoch)
     let complete = !screenshot && tree.complete
-    let editor = screenshot ? nil : createdEditor
+    let editor = screenshot || identity.window.readOnly ? nil : createdEditor
     let verified = editor.map { candidate in
       tree.controls.filter { candidate.matches($0, revision) }.count == 1
         && candidate.current(access.activity)
@@ -133,8 +163,8 @@ extension Desktop {
       depth: options.depth, limit: options.limit, revision: revision,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       requiresCreatedEditor: needsCreatedEditor, context: context, complete: complete)
-    observation.allowsPaste = clipboard && !screenshot
-    if complete {
+    observation.allowsPaste = clipboard && !screenshot && !identity.window.readOnly
+    if complete && !identity.window.readOnly {
       observation.submission = Submission.capture(
         tree.controls, owned: ownedSample, context: context, revision: revision["observationSeq"]!)
     }
@@ -173,7 +203,7 @@ extension Desktop {
       }
     }
     observation.windowBaseline = capturedWindow(observation)
-    try identity.check()
+    if screenshot { try identity.check() } else { try identity.checkTree(budget: budget) }
     if let frame {
       try demand(frame.captured + .seconds(3) > .now)
       if !ownedSample {
@@ -213,14 +243,15 @@ extension Desktop {
       try access.windowActivity?.select(target)
       let identity = try windowStore.readable(target)
       guard obs.window.sameWindow(as: identity) else { throw Refusal.stale }
-      try obs.window.check()
-      try obs.checkPageVersion(pages, deadline: deadline, check: verify)
+      let budget = AXReadBudget(recoveryCalls: obs.limit, deadline: min(obs.expires, deadline), check: verify)
+      try obs.window.checkTree(budget: budget)
+      try obs.checkPageVersion(pages, budget: budget, check: verify)
       let result = try pages.read(cursor: cursor, byteLimit: byteLimit, check: verify) { index in
         let element = obs.elements[index]
         try element.validate()
         return obs.stateRow(index, details: pages.options.details)
       }
-      try obs.window.check()
+      try obs.window.checkTree(budget: budget)
       guard try obs.window.documentStamp() == pages.document else { throw Refusal.stale }
       try verify()
       return result
@@ -234,11 +265,12 @@ extension Desktop {
 extension Observation {
   func stateRow(_ index: Int, details: Bool) -> Object {
     let el = elements[index]
-    let addressable = permitsElement(el)
+    let addressable = !window.window.readOnly && permitsElement(el)
     var node: Object = [
       "elementId": el.id, "role": el.control.role, "label": el.label,
       "enabled": el.enabled, "depth": el.control.depth,
     ]
+    el.control.identity?.describeCoverage(in: &node)
     if let text = el.text {
       node["hasValue"] = !(el.value ?? "").isEmpty
       if addressable || editor?.matches(el, revision) == true {

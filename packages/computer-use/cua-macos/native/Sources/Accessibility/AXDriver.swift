@@ -13,11 +13,23 @@ extension AXUIElement {
   }
 
   func checkedRead(_ attr: String, budget: AXReadBudget? = nil) throws -> CFTypeRef? {
-    try budget?.spend(2)
-    try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
-    var out: CFTypeRef?
-    let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
-    return try axValue((status, out))
+    try Self.checkedRead(budget: budget, setTimeout: { AXUIElementSetMessagingTimeout(self, $0) }) {
+      var out: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
+      return (status, out)
+    }
+  }
+
+  static func checkedRead<T>(budget: AXReadBudget?, setTimeout: (Float) -> AXError,
+    copy: () -> (AXError, T?)) throws -> T?
+  {
+    let timeout = try budget?.timeout(cost: 2) ?? 0.25
+    try requireAXSuccess(setTimeout(timeout))
+    try budget?.spend(0)
+    let response = copy()
+    if response.0 == .apiDisabled { throw AXPermissionDenied() }
+    try budget?.spend(0)
+    return try axValue(response)
   }
   func read(_ attr: String) -> CFTypeRef? {
     try? checkedRead(attr)
@@ -178,6 +190,8 @@ struct AXWindowBinding<Element: Equatable>: Equatable {
 struct WindowRef {
   let owner: ProcessRef
   let binding: AXWindowBinding<AXUIElement>
+  var readScope: AXReadScope<AXUIElement>?
+  var readOnly: Bool { readScope?.readOnly == true }
   var ax: AXUIElement { binding.element }
   private let accepted: PrivateAcceptance?
   private static let server = WindowServerAPI()
@@ -220,7 +234,7 @@ struct WindowRef {
   ) throws {
     do {
       try budget.spend(0)
-      guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) })
+      guard !readOnly, try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) })
       else { throw Refusal.stale }
       try validateAttributes(minimized: minimized, knownStandard: knownStandard, budget: budget)
       // Partial reads cannot rule out a modal sheet.
@@ -236,19 +250,17 @@ struct WindowRef {
     }
   }
 
-  private func validateTreeRoot(budget: AXReadBudget) throws {
+  func validateTreeRoot(includeMenus: Bool, budget: AXReadBudget) throws -> AXReadScope<AXUIElement> {
     do {
       try budget.spend(0)
       guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
       _ = try owner.validate()
-      let roots = try treeRoots(budget: budget)
-      // The current projector can only represent a single non-modal document.
-      // Never publish the underlying controls as a complete tree under a sheet.
-      guard roots == [ax] else { throw Refusal.stale }
+      let scope = try treeRoots(includeMenus: includeMenus, budget: budget)
       try validateAttributes(minimized: false, knownStandard: false, budget: budget)
       try budget.spend(0)
       guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
       guard owner.isCurrent else { throw Refusal.stale }
+      return scope
     } catch is AXReadBudget.Exhausted {
       throw Refusal.unavailable
     }
@@ -259,22 +271,26 @@ struct WindowRef {
   }
   func snapshotResult(
     depth: Int, limit: Int, deadline: ContinuousClock.Instant = .now + .seconds(2),
+    readBudget: AXReadBudget? = nil,
     check: @escaping () throws -> Void = {}
   ) throws
     -> AXSnapshot<Control>
   {
     try AXTraversal.validate(depth: depth, limit: limit)
-    let budget = AXReadBudget(deadline: deadline, check: check)
+    let budget = readBudget ?? AXReadBudget(recoveryCalls: limit, deadline: deadline, check: check)
     let initial = budget.calls
-    try validateTreeRoot(budget: budget)
+    let includeMenus = readScope?.menu != nil
+    let scope = try validateTreeRoot(includeMenus: includeMenus, budget: budget)
+    // A write-side reread has no read scope and cannot acquire one here.
+    guard readScope.map({ $0 == scope }) ?? !scope.readOnly else { throw Refusal.stale }
     // Leave room for the same mandatory window checks after traversal.
     budget.reserved = initial - budget.calls
     let path = try focusPath(depth: depth, budget: budget)
-    let result = try reader.project(depth: depth, limit: limit, budget: budget, focusPath: path) {
-      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0, position: $2)
+    let result = try scope.project(reader, depth: depth, limit: limit, budget: budget, focusPath: path) {
+      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0, position: $2, menu: $3)
     }
     budget.reserved = 0
-    try validateTreeRoot(budget: budget)
+    guard try validateTreeRoot(includeMenus: includeMenus, budget: budget) == scope else { throw Refusal.stale }
     return result
   }
 }
@@ -286,6 +302,7 @@ struct Control {
   let depth: Int
   var identity: TreeIdentity<AXUIElement>?
   var position: AXPosition<AXUIElement>?
+  var menu = false
   private func validate() throws {
     try window.validate()
     guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax),

@@ -77,6 +77,17 @@ enum WindowDiscovery {
   // Such a reference never enters the AX identity or input dictionaries.
   struct NoExposedWindow: Error {}
 
+  // A presentation-only association (for example a same-frame twin) cannot
+  // attest to ordering, size or the original window on another Space.
+  static func displayed(
+    _ association: WindowLayer.Association, id: CGWindowID, bounds: CGRect,
+    space: WindowSpace, stageManager: Bool
+  ) -> Bool {
+    guard case .bound(let layer) = association, layer.id == id, layer.bounds == bounds,
+      layer.layer == 0, layer.alpha == 1 else { return false }
+    return space.displayed(onScreen: layer.onScreen, stageManager: stageManager)
+  }
+
   static func row(_ token: String, app: String, title: String, bounds: CGRect,
     onScreen: Bool, currentSpace: Bool?) -> Object
   {
@@ -161,7 +172,7 @@ struct WindowStore {
   }
 
   var previous: [WindowIdentity] {
-    var values = Array(identities.values)
+    var values = identities.values.filter { !$0.window.readOnly }
     if let lastMinimized { values.append(lastMinimized) }
     return values
   }
@@ -219,7 +230,7 @@ struct WindowStore {
   ) -> String {
     identities.first { target, prior in
       activity?.isStale(target) != true && minimized.contains(target) == isMinimized
-        && prior.sameWindow(as: identity)
+        && prior.sameWindow(as: identity) && prior.window.readScope == identity.window.readScope
     }?.key ?? ref()
   }
 }
@@ -266,7 +277,7 @@ extension Desktop {
           }
         }
         return try enumerate(found, catalog: catalog, root: root, baseline: baseline,
-          axIdentity: authorizedDesktop ? axIdentity : nil, validate: validate)
+          deadline: deadline, axIdentity: authorizedDesktop ? axIdentity : nil, validate: validate)
       }
     } catch {
       if process.isCurrent { withdrawWindows() } else { invalidateWindows() }
@@ -275,10 +286,20 @@ extension Desktop {
   }
 
   private func enumerate(
-    _ found: [AXUIElement], catalog: [WindowLayer.Record]?, root: AXUIElement,
-    baseline: String, axIdentity: PrivateAcceptance?, validate: () throws -> Void
+    _ listed: [AXUIElement], catalog: [WindowLayer.Record]?, root: AXUIElement,
+    baseline: String, deadline: ContinuousClock.Instant, axIdentity: PrivateAcceptance?,
+    validate: () throws -> Void
   ) throws -> [Object] {
     try validate()
+    let budget = AXReadBudget(deadline: deadline)
+    func documents(_ windows: [AXUIElement]) throws -> [AXUIElement] {
+      guard authorizedDesktop && !ownedSample else { return windows }
+      return try root.rootSources(windows: windows, budget: budget).documents {
+        try validate()
+        return try $0.ownedRole(pid: process.pid, budget: budget)
+      }
+    }
+    let found = try documents(listed)
     let previousStore = priorWindows ?? windowStore
     var associated = [CGWindowID: Object]()
     func publish(_ result: WindowStore) throws -> [Object] {
@@ -309,7 +330,7 @@ extension Desktop {
     if found.isEmpty {
       if catalog?.isEmpty == true {
         guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
-          final.isEmpty else { throw WindowDiscovery.Conflict() }
+          try documents(final).isEmpty else { throw WindowDiscovery.Conflict() }
       }
       let empty = WindowSnapshot(
         id: baseline, instance: instance, rows: [:], inventoryConsistent: authorizedDesktop)
@@ -344,7 +365,7 @@ extension Desktop {
     var bound = Set<CGWindowID>()
     for (index, ref) in refs.enumerated() {
       try validate()
-      guard let w = ref else { continue }
+      guard var w = ref else { continue }
       let record: WindowLayer?
       let catalogID: CGWindowID?
       switch associations[index] {
@@ -361,15 +382,26 @@ extension Desktop {
       }
       guard !authorizedDesktop || w.ax.read(kAXModalAttribute) as? Bool == false,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
-        !isMinimized || authorizedDesktop,
-        var identity = try? WindowIdentity(w, catalogID: catalogID,
-          previous: isMinimized || hidden ? previous : [])
+        !isMinimized || authorizedDesktop
+      else { continue }
+      let identityBefore = isMinimized || hidden ? previous : []
+      guard var identity = try? WindowIdentity(w, catalogID: catalogID, previous: identityBefore)
       else { continue }
       do {
+        guard listed.contains(w.ax) else { throw Refusal.stale }
         try w.validate(minimized: isMinimized, knownStandard: identity.knownStandard)
       } catch Refusal.stale {
         try validate()
-        continue
+        guard authorizedDesktop, !ownedSample, !isMinimized else { continue }
+        // An omitted document or a document under a sheet can be inspected
+        // only with independent, current read evidence. Never reuse its token
+        // if AXWindows membership or the modal chain subsequently changes.
+        do {
+          let scope = try w.validateTreeRoot(includeMenus: false, budget: budget)
+          guard scope.readOnly, scope.listed == listed.contains(w.ax) else { continue }
+          w.readScope = scope
+          identity = try WindowIdentity(w, catalogID: catalogID)
+        } catch Refusal.stale { continue }
       }
       guard peers[index] == identity.rect else { throw WindowDiscovery.Conflict() }
       if let record { bound.insert(record.id) }
@@ -379,7 +411,7 @@ extension Desktop {
         singleDisplay: identity.pointerDisplay != nil)
       if let id = placement.id, id != record?.id { throw WindowDiscovery.Conflict() }
       identity.placement = placement
-      identity.layout = authorizedDesktop && !ownedSample
+      identity.layout = authorizedDesktop && !ownedSample && !w.readOnly
       let token = previousStore.token(for: identity, minimized: isMinimized, activity: access.windowActivity)
       if let prior = previousStore.identities[token] {
         identity.priorID = prior.screenID ?? prior.priorID
@@ -397,9 +429,14 @@ extension Desktop {
       let onScreen = record.map { !hidden && !isMinimized && $0.onScreen } ?? WindowDiscovery.isOnScreen(
         pid: process.pid, bounds: identity.rect, peers: peers, layers: inventory,
         hidden: hidden, minimized: isMinimized)
-      let current = record.flatMap { WindowSpace.read($0.id).current }
-      let row = WindowDiscovery.row(token, app: label, title: identity.title, bounds: identity.rect,
-        onScreen: onScreen, currentSpace: current)
+      let space = record.map { WindowSpace.read($0.id) }
+      var row = WindowDiscovery.row(token, app: label, title: identity.title, bounds: identity.rect,
+        onScreen: onScreen, currentSpace: space?.current)
+      if !hidden, !isMinimized, let record, let space,
+        WindowDiscovery.displayed(associations[index], id: record.id, bounds: identity.rect,
+          space: space, stageManager: WindowSpace.stageManager) {
+        row["displayedOnSpace"] = true
+      }
       if let id = identity.catalogID {
         guard associated.updateValue(row, forKey: id) == nil else { throw WindowDiscovery.Conflict() }
       } else {
@@ -408,7 +445,8 @@ extension Desktop {
     }
     try validate()
     guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
-      try WindowSnapshot.membership(final) == membership, app.isHidden == hidden
+      Set(final) == Set(listed), try WindowSnapshot.membership(documents(final)) == membership,
+      app.isHidden == hidden
     else { throw WindowDiscovery.Conflict() }
     for (index, peer) in refs.enumerated() {
       try validate()
@@ -419,6 +457,10 @@ extension Desktop {
     }
     for (token, identity) in next {
       try validate()
+      if let scope = identity.window.readScope,
+        try identity.window.validateTreeRoot(includeMenus: false, budget: budget) != scope {
+        throw WindowDiscovery.Conflict()
+      }
       let ax = identity.window.ax
       guard !authorizedDesktop || ax.read(kAXModalAttribute) as? Bool == false,
         ax.read(kAXMinimizedAttribute) as? Bool == minimized.contains(token),
@@ -432,7 +474,7 @@ extension Desktop {
     }
     try validate()
     var snapshot: WindowSnapshot?
-    if authorizedDesktop && states.count == found.count,
+    if authorizedDesktop && states.count == found.count && !next.values.contains(where: { $0.window.readOnly }),
       WindowDiscovery.inventoryMatches(inventory, pid: process.pid, associated: bound) {
       snapshot = WindowSnapshot(
         id: baseline, instance: instance, rows: states, inventoryConsistent: true)
@@ -444,6 +486,26 @@ extension Desktop {
 }
 
 extension WindowIdentity {
+  // A parked document has no screen placement. Verify it in place without
+  // manufacturing a screen ID or enabling any of the screen/input routes.
+  func verifyOtherSpace() throws -> WindowOperation {
+    guard let id = catalogID, !PixelControl.sensitive(title) else { throw Refusal.stale }
+    try check()
+    let owner = window.owner
+    guard try !owner.validate().isHidden else { throw Refusal.stale }
+    let root = AXUIElementCreateApplication(owner.pid)
+    try checkPeers(root, activating: window.binding.number == nil, matchingScreen: true)
+    let records = try WindowLayer.catalog(pid: owner.pid)
+    let association = try WindowLayer.associations(records, pid: owner.pid,
+      peers: [rect], numbers: [window.binding.number])[0]
+    let space = WindowSpace.read(id)
+    guard space.current == false,
+      WindowDiscovery.displayed(association, id: id, bounds: rect, space: space,
+        stageManager: WindowSpace.stageManager)
+    else { throw Refusal.unavailable }
+    return .satisfied
+  }
+
   func checkPeers(_ root: AXUIElement, activating: Bool, matchingScreen: Bool = false) throws {
     let budget = AXReadBudget()
     guard let peers = try root.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]

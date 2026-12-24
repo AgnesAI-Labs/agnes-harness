@@ -127,12 +127,13 @@ extension Observation {
     // not materialize a full duplicate of the retained ElementState table.
     let originals = elements.indices.filter { elements[$0].control.identity != nil }
     let before = originals.compactMap { elements[$0].control.identity }
+    let budget = AXReadBudget.wait(limit: limit, deadline: min(until, expires), check: verify)
     var result = TreeDelta(partial: true)
     do {
       repeat {
         try verify()
         try window.check()
-        let latest = try window.window.snapshotResult(depth: depth, limit: limit, check: verify)
+        let latest = try window.window.snapshotResult(depth: depth, limit: limit, readBudget: budget)
         try verify()
         let current = AXContext(window.window)
         let after = latest.controls.compactMap(\.identity)

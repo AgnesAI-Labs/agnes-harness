@@ -98,6 +98,60 @@ final class RuntimeTests: XCTestCase {
   }
 
   func testAXRecoversSiblingsInOrderWithoutIssuingMissingReferences() throws {
+    let rows = Array(1...1000)
+    var repeatedWhole = false
+    var large = tree(children: [0: [1001], 1001: rows], roles: [1001: kAXGroupRole]) { node, name in
+      if name == kAXParentAttribute { return (.success, node == 1001 ? 0 : 1001) }
+      return node == 1001 && name == kAXChildrenAttribute ? (.failure, nil) : nil
+    }
+    let range = large.range
+    large.range = { node, indices in
+      guard node == 1001 else { return range(node, indices) }
+      if indices == 0..<1000 { repeatedWhole = true }
+      if indices.contains(349) { return (.cannotComplete, nil) }
+      return (.success, Array(rows[indices]))
+    }
+    let call = try signedCall("getState", ["appHandle": "app", "windowId": "doc",
+      "maxDepth": 2, "maxElements": 1002])
+    let options = try StateOptions(call.params)
+    let budget = AXReadBudget(recoveryCalls: options.limit)
+    XCTAssertEqual(try large.windowChildren(budget: budget), [1001])
+    let sample = try large.project(depth: options.depth, limit: options.limit,
+      budget: budget, focusPath: []) {
+      row, _, position in (row: row, position: position)
+    }
+    XCTAssertEqual(try large.windowChildren(budget: budget), [1001])
+    XCTAssertFalse(repeatedWhole)
+    XCTAssertTrue(sample.hasUnreadableElements)
+    let located = sample.controls.dropFirst(2)
+    XCTAssertEqual(located.map(\.row.node), rows.filter { $0 != 350 })
+    XCTAssertTrue(located.allSatisfy { $0.position == nil })
+    XCTAssertEqual(sample.controls[1].row.unreadableChildRanges, [349..<350])
+    XCTAssertTrue(located.allSatisfy { $0.row.originalIndex == $0.row.node - 1 })
+    let stored = try SnapshotRows(sample.controls, limit: options.limit) { $0.row }
+    XCTAssertEqual(stored[351].originalIndex, 350)
+    XCTAssertFalse(stored[351].independentTarget(nil, root: 0, depth: 2))
+    let pages = StatePages(lease: "lab", app: "app", window: "doc", snapshot: "snapshot",
+      windows: [], options: options, order: Array(stored.indices), limits: sample.limits,
+      unreadable: sample.hasUnreadableElements)
+    let page = try pages.read(cursor: nil, byteLimit: 160_000, check: {}) { index in
+      var row: Object = ["elementId": "id-\(stored[index].node)", "role": stored[index].role]
+      stored[index].describeCoverage(in: &row)
+      return row
+    }
+    XCTAssertEqual(page["truncated"] as? Bool, true)
+    XCTAssertEqual(page["hasUnreadableElements"] as? Bool, true)
+    let lines = try XCTUnwrap(page["tree"] as? String).split(separator: "\n")
+    let ids = try lines.map { try Wire.object(Data($0.utf8)).string("elementId") }
+    XCTAssertEqual(ids, ["id-0", "id-1001"] + rows.filter { $0 != 350 }.map { "id-\($0)" })
+    let parent = try Wire.object(Data(lines[1].utf8))
+    XCTAssertEqual(parent["unreadableChildRanges"] as? [[Int]], [[349, 350]])
+    XCTAssertEqual(try Wire.object(Data(lines[351].utf8))["originalIndex"] as? Int, 350)
+    let delta = TreeIdentity.delta(Array(stored), Array(stored.prefix(350)), complete: sample.complete,
+      reference: { String($0) }) { _, _ in nil }
+    XCTAssertTrue(delta.partial)
+    XCTAssertEqual(delta.removed, 0)
+
     let children = Array(10...19)
     var reader = tree(children: [0: [1], 1: children]) { node, name in
       node == 1 && name == kAXChildrenAttribute ? (.failure, nil) : nil
@@ -135,6 +189,23 @@ final class RuntimeTests: XCTestCase {
     let unknown = try reader.snapshot(depth: 2, limit: 12) { n, _, _ in n }
     XCTAssertTrue(unknown.hasUnreadableElements)
     XCTAssertEqual(unknown.controls, [0, 1])
+    let incomplete = try reader.project(depth: 2, limit: 12, budget: AXReadBudget(), focusPath: []) {
+      row, _ in row
+    }
+    // An unavailable count and a verified empty list cannot share a page version.
+    let empty = try tree(children: [0: [1]]).project(
+      depth: 2, limit: 12, budget: AXReadBudget(), focusPath: []) { row, _ in row }
+    XCTAssertNotEqual(incomplete.controls, empty.controls)
+
+    var short = tree(children: [0: [1, 2], 1: [3, 4, 5]]) { node, name in
+      node == 1 && name == kAXChildrenAttribute ? (.failure, nil) : nil
+    }
+    let original = short.range
+    short.range = { node, range in node == 1 ? (.success, []) : original(node, range) }
+    let invalid = try short.project(depth: 2, limit: 6, budget: AXReadBudget(), focusPath: []) { row, _ in row }
+    XCTAssertEqual(invalid.controls.map(\.node), [0, 1, 2])
+    XCTAssertTrue(invalid.hasUnreadableElements)
+    XCTAssertEqual(invalid.controls[1].unreadableChildRanges, [0..<3])
   }
 
   func testAXDiscardsChangedRangesAndStopsOnPermissionLoss() throws {
@@ -166,6 +237,48 @@ final class RuntimeTests: XCTestCase {
     XCTAssertThrowsError(try reader.snapshot(depth: 2, limit: 4) { n, _, _ in n }) {
       XCTAssertTrue($0 is AXPermissionDenied)
     }
+    // Change the recovered branch only once traversal has left its parent.
+    for change in ["role", "owner", "parent", "secure", "short", "count", "order", "permission"] {
+      var leftParent = false
+      let rows = [3, 4, 5, 6, 7, 8]
+      var current = tree(children: [0: [1, 2], 1: rows, 2: [9]]) { node, name in
+        if node == 2 { leftParent = true }
+        if node == 1 && name == kAXChildrenAttribute { return (.cannotComplete, nil) }
+        guard leftParent && node == 1 else { return nil }
+        switch (change, name) {
+        case ("role", kAXRoleAttribute): return (.success, kAXGroupRole)
+        case ("owner", kAXWindowAttribute): return (.success, 99)
+        case ("parent", kAXParentAttribute): return (.success, 2)
+        case ("secure", kAXSubroleAttribute): return (.success, kAXSecureTextFieldSubrole)
+        case ("permission", kAXRoleAttribute): return (.apiDisabled, nil)
+        default: return nil
+        }
+      }
+      let read = current.range
+      current.range = { node, indices in
+        guard node == 1 else { return read(node, indices) }
+        if indices.contains(2) { return (.failure, nil) }
+        if leftParent && change == "short" { return (.success, []) }
+        if leftParent && change == "order" { return (.success, Array([4, 3, 5, 6, 7, 8][indices])) }
+        return read(node, indices)
+      }
+      let count = current.count
+      current.count = { node in
+        if leftParent && node == 1 && change == "count" { return (.success, 7) }
+        return count(node)
+      }
+      func capture() throws -> AXSnapshot<Int> {
+        try current.project(depth: 2, limit: 10, budget: AXReadBudget(), focusPath: []) { row, _ in row.node }
+      }
+      if change == "permission" {
+        XCTAssertThrowsError(try capture()) { XCTAssertTrue($0 is AXPermissionDenied) }
+      } else {
+        let invalid = try capture()
+        XCTAssertTrue(invalid.hasUnreadableElements)
+        XCTAssertTrue(invalid.controls.contains(9))
+        XCTAssertTrue(rows.allSatisfy { !invalid.controls.contains($0) }, change)
+      }
+    }
   }
 
   func testAXWindowRequiresAllDirectChildrenToRuleOutSheets() throws {
@@ -185,6 +298,20 @@ final class RuntimeTests: XCTestCase {
     XCTAssertEqual(try wide.windowChildren(budget: AXReadBudget()), Array(1...5000))
     let oversized = tree(children: [0: Array(1...100_001)])
     XCTAssertThrowsError(try oversized.windowChildren(budget: AXReadBudget()))
+    var changed = false
+    var replaced = tree(children: [0: [1, 2]]) { node, name in
+      if node == 0 && name == kAXChildrenAttribute { return (.failure, nil) }
+      if node == 0 && name == kAXRoleAttribute && changed { return (.success, kAXSheetRole) }
+      return nil
+    }
+    let original = replaced.range
+    replaced.range = { node, range in
+      changed = true
+      return original(node, range)
+    }
+    XCTAssertThrowsError(try replaced.windowChildren(budget: AXReadBudget())) {
+      XCTAssertEqual($0 as? Refusal, .stale)
+    }
   }
 
   func testAXPathRechecksUniquePositionAcrossPagesBeforeWriting() throws {
@@ -255,6 +382,158 @@ final class RuntimeTests: XCTestCase {
     XCTAssertThrowsError(try reader.snapshot(depth: 3, limit: 7, budget: budget) { n, _, _ in n }) {
       XCTAssertEqual($0 as? Refusal, .forbidden)
     }
+    for failure in [CancellationError() as Error, Refusal.forbidden, AXPermissionDenied()] {
+      var revoked = false
+      reader.range = { _, _ in
+        XCTAssertFalse(revoked)
+        revoked = true
+        return (.cannotComplete, nil)
+      }
+      let shared = AXReadBudget { if revoked { throw failure } }
+      XCTAssertThrowsError(try reader.snapshot(depth: 3, limit: 7, budget: shared) { n, _, _ in n }) {
+        XCTAssertEqual(ObjectIdentifier(type(of: $0)), ObjectIdentifier(type(of: failure)))
+        if let refusal = failure as? Refusal { XCTAssertEqual($0 as? Refusal, refusal) }
+      }
+    }
+  }
+
+  func testAXRecoveryCountsOnlyExtraRequestsAndIsolatesExhaustedParents() throws {
+    var normal = 0
+    let width = 1100
+    var reader = tree(children: [0: Array(1...width), width: [2000, 2001]]) { node, name in
+      normal += 1
+      if name == kAXParentAttribute { return (.success, node > width ? width : 0) }
+      if node == width && name == kAXChildrenAttribute {
+        XCTAssertGreaterThan(normal, 4096)
+        return (.cannotComplete, nil)
+      }
+      return nil
+    }
+    let budget = AXReadBudget(recoveryCalls: 12)
+    let full = try reader.project(depth: 2, limit: width + 3, budget: budget, focusPath: []) {
+      row, _, position in (node: row.node, index: position?.index)
+    }
+    XCTAssertTrue(full.complete)
+    XCTAssertEqual(full.controls.last?.index, 1)
+    XCTAssertEqual(full.controls.last?.node, 2001)
+    XCTAssertGreaterThan(budget.recoveryCalls, 0)
+    XCTAssertLessThan(budget.recoveryCalls, 12)
+    // Two singletons after a failed bulk read. Discovery and replay each
+    // need two ranges and a count, including at the exact budget boundary.
+    for allowance in [5, 6] {
+      let edge = AXReadBudget(recoveryCalls: allowance)
+      let result = try reader.project(depth: 2, limit: width + 3, budget: edge, focusPath: []) { row, _ in row }
+      XCTAssertEqual(edge.recoveryCalls, 0)
+      XCTAssertEqual(result.complete, allowance == 6)
+      XCTAssertEqual(result.controls.contains { $0.node == 2001 }, allowance == 6)
+    }
+
+    let call = try signedCall("getState", ["appHandle": "app", "windowId": "doc",
+      "maxElements": 12, "maxDepth": 2])
+    let options = try StateOptions(call.params)
+    var extra = 0
+    reader = tree(children: [0: [1, 2, 3], 1: Array(10...15), 2: [20], 3: [30]]) { node, name in
+      if node == 1 || node == 2, name == kAXChildrenAttribute { return (.failure, nil) }
+      return nil
+    }
+    let count = reader.count
+    reader.count = { node in
+      if node == 1 || node == 2 { extra += 1 }
+      return count(node)
+    }
+    let read = reader.range
+    reader.range = { node, indices in
+      if node == 1 || node == 2 {
+        extra += 1
+        return (.failure, nil)
+      }
+      return read(node, indices)
+    }
+    let shared = AXReadBudget(recoveryCalls: options.limit)
+    let partial = try reader.project(depth: options.depth, limit: options.limit, budget: shared, focusPath: []) {
+      row, _, position in (row: row, position: position)
+    }
+    XCTAssertLessThanOrEqual(extra, options.limit)
+    XCTAssertEqual(shared.recoveryCalls, 0)
+    XCTAssertTrue(partial.hasUnreadableElements)
+    XCTAssertTrue(partial.limits.contains("recovery"))
+    let good = try XCTUnwrap(partial.controls.first { $0.row.node == 30 })
+    XCTAssertTrue(good.row.independentTarget(good.position, root: 0, depth: 2))
+    try reader.revalidate(XCTUnwrap(good.position), node: 30, role: kAXButtonRole, depth: 2, budget: shared)
+    let virtual = tree(children: [0: [1], 1: Array(2...100)], roles: [1: kAXTableRole]) { node, name in
+      if name == kAXSelectedRowsAttribute { return (.success, [Int]()) }
+      if node == 1 && name == kAXChildrenAttribute { XCTFail("Read whole virtual list") }
+      return nil
+    }
+    let paged = try virtual.project(depth: 2, limit: 4, budget: shared, focusPath: []) { row, _ in row }
+    XCTAssertEqual(paged.controls.map(\.node), [0, 1, 2, 3])
+    XCTAssertEqual(paged.limits, ["elements"])
+    XCTAssertFalse(paged.hasUnreadableElements)
+    var reordered = false
+    let direct = tree(children: [0: [1, 2, 3]]) { node, name in
+      if node == 3 { reordered = true }
+      if node == 0 && name == kAXChildrenAttribute && reordered { return (.success, [1, 3, 2]) }
+      return nil
+    }
+    let stale = try direct.project(depth: 1, limit: 2, budget: shared, focusPath: [3]) { row, _ in row }
+    XCTAssertTrue(stale.hasUnreadableElements)
+    XCTAssertFalse(stale.controls.contains { $0.node == 3 && $0.originalIndex != nil })
+  }
+
+  func testAXRecoveryTimeAccumulatesOnlyDuringRecoveryAndCapsEachMessage() throws {
+    var now = ContinuousClock.now
+    var timeout: Float = 0
+    var extra = [Int]()
+    var reader = tree(children: [0: [1, 2, 3, 4], 1: [5], 2: [6], 3: [7], 4: [8]]) { node, name in
+      if node == 0 && name == kAXChildrenAttribute { now += .seconds(4) }
+      if (1...3).contains(node), name == kAXChildrenAttribute { return (.failure, nil) }
+      return nil
+    }
+    reader.setTimeout = { _, seconds in timeout = seconds; return .success }
+    reader.count = { node in
+      extra.append(node)
+      if node == 1 { now += .milliseconds(2950) }
+      if node == 2 {
+        XCTAssertGreaterThan(timeout, 0)
+        XCTAssertLessThanOrEqual(timeout, 0.05)
+        now += .milliseconds(51)
+      }
+      return (.cannotComplete, nil)
+    }
+    let shared = AXReadBudget(recoveryCalls: 9, deadline: now + .seconds(10), now: { now })
+    let sample = try reader.snapshot(depth: 2, limit: 9, budget: shared) { node, _, _ in node }
+    XCTAssertEqual(extra, [1, 2])
+    XCTAssertEqual(sample.controls, [0, 1, 2, 3, 4, 8])
+    XCTAssertTrue(sample.limits.contains("recovery"))
+    XCTAssertTrue(sample.hasUnreadableElements)
+
+    // A permission failure cannot be downgraded to a local timeout.
+    reader.count = { _ in
+      now += .seconds(3)
+      return (.apiDisabled, nil)
+    }
+    let revoked = AXReadBudget(recoveryCalls: 9, deadline: now + .seconds(10), now: { now })
+    XCTAssertThrowsError(try reader.snapshot(depth: 2, limit: 9, budget: revoked) { n, _, _ in n }) {
+      XCTAssertTrue($0 is AXPermissionDenied)
+    }
+    reader.count = { _ in (.invalidUIElement, nil) }
+    let replaced = AXReadBudget(recoveryCalls: 9, deadline: now + .seconds(10), now: { now })
+    XCTAssertThrowsError(try reader.snapshot(depth: 2, limit: 9, budget: replaced) { n, _, _ in n }) {
+      XCTAssertEqual($0 as? Refusal, .stale)
+    }
+
+    let end = now + .milliseconds(390)
+    let closing = AXReadBudget(deadline: end, now: { now })
+    closing.reserved = 1
+    var leaf = tree(children: [:])
+    leaf.setTimeout = { _, seconds in
+      XCTAssertGreaterThan(seconds, 0)
+      XCTAssertLessThanOrEqual(seconds, 0.04)
+      return .success
+    }
+    XCTAssertTrue(try leaf.snapshot(depth: 1, limit: 1, budget: closing) { n, _, _ in n }.complete)
+    now = end
+    XCTAssertThrowsError(try leaf.snapshot(depth: 1, limit: 1, budget: closing) { n, _, _ in n })
   }
 
   #if DEBUG

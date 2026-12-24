@@ -26,6 +26,11 @@ struct TreeIdentity<Node: Hashable>: Equatable {
   let parent: Node?
   var rowID: Data?
   var selection: [Node]?
+  // Sparse observations retain the original AX offsets for relocation only.
+  // Complete paths already carry their verified index in AXPosition.
+  var originalIndex: Int?
+  var unreadableChildRanges = [Range<Int>]()
+  var childCountUnknown = false
 
   func sameObject(as other: Self) -> Bool {
     node == other.node && role == other.role && rowID == other.rowID

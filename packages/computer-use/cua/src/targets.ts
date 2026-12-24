@@ -265,8 +265,8 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
   function require(id: string, method: CuaMethod) {
     const scope = known.get(id)
     if (!scope) throw Error('STALE_TARGET')
-    if (scope !== 'window' && method !== 'getState' && !(scope === 'displayed' && method === 'show'))
-      throw Error('WINDOW_NOT_EXPOSED')
+    // Display evidence alone cannot distinguish a recycled window number.
+    if (scope !== 'window' && method !== 'getState') throw Error('WINDOW_NOT_EXPOSED')
   }
 
   /** Resolve a signed app-only preflight read without publishing its private references. */
@@ -279,12 +279,11 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       found.set(row.windowId, windowScope(row, known))
     }
     const scopes = new Set(found.values())
-    if (!(method === 'show' && scopes.has('displayed'))) {
-      if (scopes.has('metadata') || scopes.has('displayed')) throw Error('WINDOW_NOT_EXPOSED')
-      if (found.size > 1 || (method === 'activate' && !found.size)) throw Error('AMBIGUOUS')
-    }
-    known = found
     displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
+    if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight))
+      throw Error('WINDOW_NOT_EXPOSED')
+    if (found.size > 1 || (method === 'activate' && !found.size)) throw Error('AMBIGUOUS')
+    known = found
   }
 
   /** Call immediately before sending. Commit once, only after validating the live connection and grant. */
@@ -292,6 +291,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     const prior = known
     const appDisplay = displayedPreflight && op.method === 'show' && !('windowId' in op.params)
     displayedPreflight = false
+    if (op.method === 'show' && op.params.windowId) require(op.params.windowId, 'show')
     const target = op.method === 'getState' && op.params.windowId
     if (target) require(target, 'getState')
     const limited = !!target && prior.get(target) !== 'window'
@@ -317,13 +317,13 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.
           check(!dispatched && windowId !== null && foregroundChanged === false, 'STALE_TARGET')
-          updates.set(windowId, prior.has(windowId) ? 'displayed' : 'metadata')
+          updates.set(windowId, 'metadata')
         } else {
           if (dispatched || windowId === null) return
           // An already displayed window keeps its old scope. A restore needs a fresh enumeration.
           const scope = prior.get(windowId)
           if (!scope) throw Error('STALE_TARGET')
-          if (scope === 'metadata') throw Error('WINDOW_NOT_EXPOSED')
+          if (scope !== 'window') throw Error('WINDOW_NOT_EXPOSED')
           updates.set(windowId, scope)
         }
       } else if (request.method === 'listWindows') {

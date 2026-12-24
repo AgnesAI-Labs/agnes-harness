@@ -179,22 +179,23 @@ final class Desktop {
 
   func readTree(
     _ identity: WindowIdentity, context: AXContext, options: StateOptions,
-    deadline: ContinuousClock.Instant, check: @escaping () throws -> Void, validate: () throws -> Void
+    budget: AXReadBudget, validate: () throws -> Void
   ) throws -> AXReadResult<SnapshotRows<ElementState>> {
     // AX checks cancellation and lease ownership at every attribute. Probe
     // desktop and screen access at the traversal boundaries and per control.
     let tree = try identity.window.snapshotResult(
-      depth: options.depth, limit: options.limit, deadline: deadline, check: check)
+      depth: options.depth, limit: options.limit, readBudget: budget)
     let nodes = try SnapshotRows(tree.controls, limit: options.limit) { control in
       try validate()
       if authorizedDesktop {
         try demand(
           control.node.belongs(to: process.pid)
-            && (CFEqual(control.node, identity.window.ax)
+            && ((control.menu && options.includeMenus && identity.window.readOnly)
+              || CFEqual(control.node, identity.window.ax)
               || control.node.same(kAXWindowAttribute, identity.window.ax)))
       }
       var state = ElementState(control)
-      if authorizedDesktop, !ownedSample, tree.complete, state.enabled,
+      if authorizedDesktop, !ownedSample, !identity.window.readOnly, tree.complete, state.enabled,
         control.identity?.parent == context.focus {
         state.folder = FolderPointer(control, label: state.rawLabel)
       }
@@ -210,10 +211,11 @@ final class Desktop {
 // traversal ceilings locally. showDiff can always return a fresh full tree.
 struct StateOptions {
   let depth, limit: Int
-  let details: Bool
+  let details, includeMenus: Bool
 
   init(_ params: Object, screenshot: Bool = false) throws {
-    guard params["includeMenus"] as? Bool != true else { throw Refusal.unavailable }
+    includeMenus = params["includeMenus"] as? Bool == true
+    guard !screenshot || !includeMenus else { throw Refusal.forbidden }
     // Only the isolated screenshot fixture needs the old small checkbox search.
     depth = try params["maxDepth"] == nil ? (screenshot ? 8 : 50) : params.number("maxDepth")
     limit = try params["maxElements"] == nil ? (screenshot ? 200 : 5000) : params.number("maxElements")

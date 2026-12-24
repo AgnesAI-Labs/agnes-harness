@@ -3,22 +3,30 @@ import AppKit
 extension WindowRef {
   func focusPath(depth: Int, budget: AXReadBudget) throws -> [AXUIElement] {
     let app = AXUIElementCreateApplication(owner.pid)
-    try budget.spend(4)
-    guard app.same(kAXFocusedWindowAttribute, ax),
-      var current = app.element(kAXFocusedUIElementAttribute)
-    else { return [] }
-    var reversed = [AXUIElement]()
-    var visited = Set<AXUIElement>()
-    while !CFEqual(current, ax) {
-      try budget.spend(5)
-      guard reversed.count < depth, visited.insert(current).inserted,
-        current.belongs(to: owner.pid), current.same(kAXWindowAttribute, ax),
-        let parent = current.element(kAXParentAttribute)
-      else { return [] }
-      reversed.append(current)
-      current = parent
+    let source = reader
+    func element(_ node: AXUIElement, _ key: String) throws -> AXUIElement? {
+      guard let raw = try source.read(node, key, budget: budget) as CFTypeRef?,
+        CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+      return (raw as! AXUIElement)
     }
-    return reversed.reversed()
+    do {
+      guard try element(app, kAXFocusedWindowAttribute) == ax,
+        var current = try element(app, kAXFocusedUIElementAttribute)
+      else { return [] }
+      var reversed = [AXUIElement]()
+      var visited = Set<AXUIElement>()
+      while current != ax {
+        guard reversed.count < depth, visited.insert(current).inserted else { return [] }
+        try source.checkOwner(current, budget: budget)
+        guard try element(current, kAXWindowAttribute) == ax,
+          let parent = try element(current, kAXParentAttribute) else { return [] }
+        reversed.append(current)
+        current = parent
+      }
+      return reversed.reversed()
+    } catch is AXTreeReader<AXUIElement>.BranchFailure {
+      return []
+    }
   }
 }
 
@@ -117,40 +125,69 @@ struct AXPosition<Node: Hashable>: Equatable {
 }
 
 extension AXTreeReader {
+  func checkedRole(_ node: Node, budget: AXReadBudget) throws -> String {
+    try checkOwner(node, budget: budget)
+    guard try node == root || read(node, kAXWindowAttribute, budget: budget) as? Node == root,
+      let role = try read(node, kAXRoleAttribute, budget: budget) as? String, !role.isEmpty
+    else { throw BranchFailure(.stale) }
+    if let raw = try read(node, kAXSubroleAttribute, budget: budget) {
+      guard let subrole = raw as? String, subrole != kAXSecureTextFieldSubrole
+      else { throw BranchFailure(.stale) }
+    }
+    return role
+  }
+
+  // The parent itself may have been recycled while its descendants were read.
+  func checkParent(_ parent: TreeIdentity<Node>, budget: AXReadBudget) throws {
+    let node = parent.node
+    guard try checkedRole(node, budget: budget) == parent.role else { throw BranchFailure(.stale) }
+    if node != root {
+      guard let expected = parent.parent,
+        try read(node, kAXParentAttribute, budget: budget) as? Node == expected
+      else { throw BranchFailure(.stale) }
+    }
+    if parent.role == kAXRowRole {
+      let key = try read(node, kAXIdentifierAttribute, budget: budget) as? String
+      guard let id = parent.rowID, !id.isEmpty, let key, key.utf8.elementsEqual(id)
+      else { throw BranchFailure(.stale) }
+    }
+    if let selection = selectionAttribute(parent.role) {
+      guard try read(node, selection, budget: budget) as? [Node] == parent.selection
+      else { throw BranchFailure(.stale) }
+    }
+  }
+
   // Check every sibling, including later pages that could contain a second
   // occurrence. Replay in order to catch recycling without a count change.
   func verifiedSiblings(in parent: Node, budget: AXReadBudget, expectedCount: Int? = nil) throws -> [Node] {
-    try budget.spend()
     let siblings: [Node]
-    if let size = try value(count(parent)) {
+    if let size = try value(request(parent, budget: budget, { count(parent) })) {
       guard (1...AXTraversal.maxElements).contains(size), expectedCount == nil || expectedCount == size
       else { throw BranchFailure(.stale) }
       var first = [Node]()
       first.reserveCapacity(size)
       for start in stride(from: 0, to: size, by: 256) {
         let indices = start..<min(start + 256, size)
-        try budget.spend()
-        guard let page = try value(range(parent, indices)), page.count == indices.count
+        let response = try request(parent, budget: budget) { range(parent, indices) }
+        guard let page = try value(response), page.count == indices.count
         else { throw BranchFailure(.stale) }
         first.append(contentsOf: page)
       }
       for start in stride(from: 0, to: size, by: 256) {
         let indices = start..<min(start + 256, size)
-        try budget.spend()
-        guard let page = try value(range(parent, indices)), first[indices].elementsEqual(page)
+        let response = try request(parent, budget: budget) { range(parent, indices) }
+        guard let page = try value(response), first[indices].elementsEqual(page)
         else { throw BranchFailure(.stale) }
       }
-      try budget.spend()
-      guard try value(count(parent)) == size else { throw BranchFailure(.stale) }
+      guard try value(request(parent, budget: budget, { count(parent) })) == size
+      else { throw BranchFailure(.stale) }
       siblings = first
     } else {
       // Some providers expose AXChildren only as a single attribute.
-      try budget.spend()
-      guard let first = try value(attribute(parent, kAXChildrenAttribute)) as? [Node],
+      guard let first = try read(parent, kAXChildrenAttribute, budget: budget) as? [Node],
         first.count <= AXTraversal.maxElements, expectedCount == nil || expectedCount == first.count
       else { throw BranchFailure(.stale) }
-      try budget.spend()
-      guard try value(attribute(parent, kAXChildrenAttribute)) as? [Node] == first
+      guard try read(parent, kAXChildrenAttribute, budget: budget) as? [Node] == first
       else { throw BranchFailure(.stale) }
       siblings = first
     }
@@ -187,22 +224,15 @@ extension AXTreeReader {
       position.matches(node, root: root, depth: depth)
     else { throw Refusal.stale }
     func check(_ node: Node, role: String) throws {
-      try budget.spend(2)
-      try requireAXSuccess(verify(node))
-      try budget.spend()
-      guard try axValue(attribute(node, kAXRoleAttribute)) as? String == role else { throw Refusal.stale }
-      if node != root {
-        try budget.spend()
-        guard try axValue(attribute(node, kAXWindowAttribute)) as? Node == root else { throw Refusal.stale }
-      }
-      try budget.spend()
-      if let raw = try axValue(attribute(node, kAXSubroleAttribute)) {
-        guard let subrole = raw as? String, subrole != kAXSecureTextFieldSubrole else { throw Refusal.stale }
+      do {
+        guard try checkedRole(node, budget: budget) == role else { throw Refusal.stale }
+      } catch let failure as BranchFailure {
+        throw failure.reason
       }
     }
     func checkParent(_ child: Node, _ parent: Node) throws {
-      try budget.spend()
-      guard try axValue(attribute(child, kAXParentAttribute)) as? Node == parent else { throw Refusal.stale }
+      guard try axValue(request(child, budget: budget) { attribute(child, kAXParentAttribute) }) as? Node == parent
+      else { throw Refusal.stale }
     }
     try check(node, role: role)
     var child = node

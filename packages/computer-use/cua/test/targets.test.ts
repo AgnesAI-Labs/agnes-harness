@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { describe, expect, it } from 'vitest'
-import { createWindowTargets } from '../src/index.js'
+import { createRuntimeFor, createWindowTargets } from '../src/index.js'
 import { type CuaOperation, type CuaResult, parseResult, StateResult } from '../src/protocol.js'
 
 const app = { appHandle: 'a' }
@@ -38,6 +40,81 @@ function fixture() {
 }
 
 describe('connection window targets', () => {
+  const scenarios: {
+    name: string
+    current: boolean | null
+    explicit: boolean
+    metadata: boolean
+    allowed: boolean
+  }[] = JSON.parse(readFileSync(new URL('../../cua-macos/test/window-show.json', import.meta.url), 'utf8'))
+
+  it.each(scenarios)('reviews show against the original reference for $name', async (scenario) => {
+    const { refs } = fixture()
+    const { connection, state, ports } = syntheticDesktop()
+    const signal = new AbortController().signal
+    const receipts: unknown[] = []
+    let reviewing = true
+    const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(
+      {
+        ...ports,
+        async resolveTarget(call, op) {
+          // Application authorization precedes the single send. Rechecks must
+          // not republish preflight rows after begin() has retired them.
+          if (reviewing && op.method === 'show') {
+            if (op.params.windowId) refs.require(op.params.windowId, op.method)
+            else refs.resolve(op.method, windows)
+          }
+          return ports.resolveTarget(call, op)
+        },
+        async around(_call, op, _id, _signal, send) {
+          const publish = refs.begin(op)
+          publish(await send())
+        },
+        recordReceipt: (_call, receipt) => receipts.push(receipt),
+      },
+      connection,
+    )
+    const windows = [
+      {
+        ...row('w'),
+        isOnScreen: scenario.current === true,
+        onCurrentSpace: scenario.current,
+        ...(scenario.metadata && { metadataOnly: true as const }),
+        ...(scenario.current !== null && { displayedOnSpace: true as const }),
+      },
+    ]
+    const request = scenario.explicit ? show : ({ method: 'show', params: app } as const)
+    state.subject.effects = ['show']
+    state.result = { ...shown, windowId: scenario.metadata ? 'rotated' : 'w' }
+    try {
+      refs.begin(list)(windows)
+      const ready = await service.prepare(syntheticCall, request, signal)
+      reviewing = false
+      if (!scenario.allowed) {
+        expect(ready).toMatchObject({ kind: 'deny', code: 'WINDOW_NOT_EXPOSED' })
+        expect(state.operations).toEqual([])
+        expect(receipts).toEqual([])
+        refs.require('w', 'getState')
+        return
+      }
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      const commit = proof(ready)
+      await expect(service.invokeOnce(syntheticCall, commit, signal)).resolves.toEqual(state.result)
+      await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([request])
+      expect(receipts).toMatchObject([{ dispatch: 'not_sent', cleanup: 'clear' }])
+      if (scenario.metadata) {
+        expect(refs.has('w')).toBe(false)
+        refs.require('rotated', 'getState')
+        expect(() => refs.require('rotated', 'show')).toThrow('WINDOW_NOT_EXPOSED')
+        expect(() => refs.require('rotated', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
+      } else refs.require('w', 'show')
+    } finally {
+      await service.close()
+      expect(state.stopped).toBe(true)
+    }
+  })
+
   it('rotates displayed metadata on an app-only no-op and again on a limited state read', () => {
     const { refs, remembered } = fixture()
     const appShow = { method: 'show', params: app } as const
@@ -68,10 +145,14 @@ describe('connection window targets', () => {
     const { refs, remembered } = fixture()
     const appShow = { method: 'show', params: app } as const
     const changed = { ...shown, windowId: 'fresh' }
-    for (const rows of [[row('w')], [row('w'), displayed], [displayed, metadata]]) {
-      refs.resolve('show', rows)
-      expect(() => refs.begin(appShow)(changed)).toThrow('STALE_TARGET')
-    }
+    refs.resolve('show', [row('w')])
+    expect(() => refs.begin(appShow)(changed)).toThrow('STALE_TARGET')
+    for (const rows of [
+      [row('w'), displayed],
+      [displayed, metadata],
+      [displayed, { ...displayed, windowId: 'x' }],
+    ])
+      expect(() => refs.resolve('show', rows)).toThrow('WINDOW_NOT_EXPOSED')
     for (const foregroundChanged of [true, null]) {
       refs.resolve('show', [displayed])
       expect(() => refs.begin(appShow)({ ...changed, foregroundChanged })).toThrow()
@@ -125,6 +206,36 @@ describe('connection window targets', () => {
     expect(refs.has('d')).toBe(false)
   })
 
+  it('carries approved menu reads through a window cursor and denies a missing live capability', async () => {
+    const request = { method: 'getState', params: { ...target, includeMenus: true, maxElements: 8 } } as const
+    const next = { method: 'getState', params: { ...target, cursor: 'page-2' } } as const
+    for (const menus of [false, true]) {
+      const { connection, state, ports, probe } = syntheticDesktop()
+      if (!menus) probe.live.features = probe.live.features.filter((feature) => feature !== 'menus')
+      const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(ports, connection)
+      const signal = new AbortController().signal
+      try {
+        const first = await service.prepare(syntheticCall, request, signal)
+        if (!menus) {
+          expect(first.kind).toBe('deny')
+          expect(state.operations).toEqual([])
+          continue
+        }
+        if (first.kind !== 'read') throw Error(JSON.stringify(first))
+        const reply = { ...observed('w', [row('w')]), truncated: true }
+        state.result = { ...reply, tree: 'AXWindow', nextCursor: 'page-2' }
+        await expect(service.invokeOnce(syntheticCall, proof(first), signal)).resolves.toEqual(state.result)
+        state.result = { ...reply, tree: 'AXMenuItem' }
+        const more = await service.prepare(syntheticCall, next, signal)
+        if (more.kind !== 'read') throw Error(JSON.stringify(more))
+        await expect(service.invokeOnce(syntheticCall, proof(more), signal)).resolves.toEqual(state.result)
+        expect(state.operations).toEqual([request, next])
+      } finally {
+        await service.close()
+      }
+    }
+  })
+
   it('does not let a continuation grant window access or discard a sibling', () => {
     const remembered: string[] = []
     const refs = createWindowTargets((id) => remembered.push(id), { platform: 'darwin', statePages: true })
@@ -156,7 +267,7 @@ describe('connection window targets', () => {
       expect(() => refs.begin({ method: 'getState', params })).toThrow('STALE_TARGET')
     }
     refs.require('m', 'getState')
-    refs.require('d', 'show')
+    expect(() => refs.require('d', 'show')).toThrow('WINDOW_NOT_EXPOSED')
     refs.require('w', 'click')
   })
 
@@ -172,7 +283,10 @@ describe('connection window targets', () => {
         expect(() => refs.require(id, method)).toThrow('WINDOW_NOT_EXPOSED')
     }
     refs.require('w', 'typeText')
-    refs.require('d', 'show')
+    expect(() => refs.require('d', 'show')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.begin({ method: 'show', params: { ...app, windowId: 'd' } })).toThrow(
+      'WINDOW_NOT_EXPOSED',
+    )
     expect(() => refs.require('m', 'show')).toThrow('WINDOW_NOT_EXPOSED')
   })
 
@@ -205,13 +319,16 @@ describe('connection window targets', () => {
     expect(refs.has('w')).toBe(true)
     refs.resolve('show', [])
     expect(refs.has('w')).toBe(false)
-    refs.resolve('show', [row('other'), metadata, displayed])
+    expect(() => refs.resolve('show', [row('other'), metadata, displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    refs.resolve('show', [displayed])
     expect(remembered).toEqual([])
     refs.begin({ method: 'show', params: app })({ ...shown, windowId: 'd' })
     expect(remembered).toEqual(['d'])
     expect(refs.has('other')).toBe(false)
     expect(refs.has('m')).toBe(false)
-    refs.require('d', 'show')
+    refs.require('d', 'getState')
+    expect(() => refs.require('d', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.require('d', 'show')).toThrow('WINDOW_NOT_EXPOSED')
     expect(() => refs.require('d', 'screenshot')).toThrow('WINDOW_NOT_EXPOSED')
   })
 
@@ -251,9 +368,13 @@ describe('connection window targets', () => {
     expect(() => refs.begin(show)({ ...shown, windowId: 'other' })).toThrow()
     expect(refs.has('w')).toBe(false)
     expect(() => refs.begin({ method: 'show', params: app })(shown)).toThrow()
-    refs.resolve('show', [metadata, displayed])
-    expect(() => refs.begin({ method: 'show', params: app })({ ...shown, windowId: 'm' })).toThrow()
-    expect(remembered).toEqual(['w'])
+    expect(() => refs.resolve('show', [metadata, displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    refs.begin(list)([row('replacement')])
+    expect(() => refs.begin(show)).toThrow('STALE_TARGET')
+    refs.require('replacement', 'show')
+    refs.begin(list)([])
+    expect(() => refs.begin(show)).toThrow('STALE_TARGET')
+    expect(remembered).toEqual(['w', 'replacement'])
   })
 
   it('rejects duplicate or malformed evidence atomically and binds state to the original request', () => {

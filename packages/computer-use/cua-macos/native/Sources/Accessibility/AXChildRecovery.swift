@@ -40,30 +40,97 @@ struct AXReadResult<Rows> {
 
 final class AXReadBudget {
   private(set) var calls: Int
-  var reserved = 0
+  private(set) var recoveryCalls: Int
+  private let now: () -> ContinuousClock.Instant
+  private var recoveryTime: Duration = .milliseconds(3000)
+  private var recoveryEnd: ContinuousClock.Instant?
+  var inRecovery: Bool { recoveryEnd != nil }
+  // A short wait may have less time than a normal snapshot reserves for
+  // window validation. Each poll must leave room for both reads and checks.
+  private var polling = false
+  private var validationTime: Duration = .milliseconds(350)
+  var reserved = 0 {
+    didSet {
+      if polling && reserved > 0 {
+        validationTime = min(.milliseconds(350), max(.zero, now().duration(to: deadline) / 2))
+      }
+    }
+  }
+
+  static func wait(limit: Int, deadline: ContinuousClock.Instant, check: @escaping () throws -> Void,
+    now: @escaping () -> ContinuousClock.Instant = { .now }) -> AXReadBudget
+  {
+    let budget = AXReadBudget(recoveryCalls: limit, deadline: deadline, check: check, now: now)
+    budget.polling = true
+    return budget
+  }
   let deadline: ContinuousClock.Instant
   let check: () throws -> Void
 
   init(
-    calls: Int = .max, deadline: ContinuousClock.Instant = .now + .seconds(2),
-    check: @escaping () throws -> Void = {}
+    calls: Int = .max, recoveryCalls: Int = AXTraversal.maxElements,
+    deadline: ContinuousClock.Instant = .now + .seconds(2),
+    check: @escaping () throws -> Void = {},
+    now: @escaping () -> ContinuousClock.Instant = { .now }
   ) {
     self.calls = calls
+    self.recoveryCalls = recoveryCalls
+    self.now = now
     self.deadline = deadline
     self.check = check
   }
 
-  func spend(_ cost: Int = 1) throws {
+  @discardableResult
+  func checkDeadline() throws -> ContinuousClock.Instant {
     try Task.checkCancellation()
     try check()
-    // A partial traversal still needs time for the mandatory final window
-    // validation. A slow AX call can exhaust even that reserve, which fails closed.
-    let limit = reserved > 0 ? deadline - .milliseconds(350) : deadline
-    guard calls - reserved >= cost, ContinuousClock.now < limit else { throw Exhausted() }
+    let instant = now()
+    guard instant < deadline else { throw Refusal.unavailable }
+    return instant
+  }
+
+  private func remaining(charging cost: Int) throws -> Duration {
+    let instant = try checkDeadline()
+    let limit = reserved > 0 ? deadline - validationTime : deadline
+    guard instant < limit else { throw Exhausted() }
+    if let recoveryEnd {
+      guard instant < recoveryEnd, recoveryCalls >= cost else { throw RecoveryExhausted() }
+      recoveryCalls -= cost
+      return instant.duration(to: min(limit, recoveryEnd))
+    }
+    guard calls - reserved >= cost else { throw Exhausted() }
     calls -= cost
+    return instant.duration(to: limit)
+  }
+
+  // Charge elapsed monotonic time only inside a failed read's fallback or
+  // replay. All parents and both passes draw on the same request budget.
+  func recovering<T>(_ body: () throws -> T) throws -> T {
+    if recoveryEnd != nil { return try body() }
+    let start = now()
+    recoveryEnd = start + recoveryTime
+    defer {
+      recoveryTime = max(.zero, recoveryTime - start.duration(to: now()))
+      recoveryEnd = nil
+    }
+    try spend(0)
+    let result = try body()
+    try spend(0)
+    return result
+  }
+
+  func spend(_ cost: Int = 1) throws {
+    _ = try remaining(charging: cost)
+  }
+
+  func timeout(cost: Int = 0) throws -> Float {
+    let parts = try remaining(charging: cost).components
+    let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    return min(0.25, Float(seconds).nextDown)
   }
 
   struct Exhausted: Error {}
+  struct RecoveryExhausted: Error {}
 }
 
 enum AXTraversal {
@@ -82,6 +149,30 @@ struct AXTreeReader<Node: Hashable> {
   let attribute: (Node, String) -> (AXError, Any?)
   var count: (Node) -> (AXError, Int?)
   var range: (Node, Range<Int>) -> (AXError, [Node]?)
+  var setTimeout: (Node, Float) -> AXError = { _, _ in .success }
+
+  // Recompute the timeout on each message, including a replay on an object
+  // previously used with a longer deadline. Do not publish late replies.
+  func request<T>(_ node: Node, budget: AXReadBudget, cost: Int = 1,
+    _ read: () -> (AXError, T?)) throws -> (AXError, T?)
+  {
+    try requireAXSuccess(setTimeout(node, budget.timeout(cost: cost)))
+    try budget.spend(0)
+    let response = read()
+    if response.0 == .apiDisabled { throw AXPermissionDenied() }
+    if response.0 == .invalidUIElement && budget.inRecovery { throw Refusal.stale }
+    try budget.spend(0)
+    return response
+  }
+
+  func read(_ node: Node, _ name: String, budget: AXReadBudget) throws -> Any? {
+    try value(request(node, budget: budget) { attribute(node, name) })
+  }
+
+  func checkOwner(_ node: Node, budget: AXReadBudget) throws {
+    guard try value(request(node, budget: budget, cost: 2) { (verify(node), true) }) == true
+    else { throw BranchFailure(.stale) }
+  }
 
   // Only an AX failure can be local to one branch. Never catch an error from the
   // lease check as a local failure, even when it has the same refusal code.
@@ -96,168 +187,259 @@ struct AXTreeReader<Node: Hashable> {
     }
   }
 
+  private typealias Child = (index: Int, node: Node)
+
+  private struct Slice {
+    let indices: Range<Int>
+    let nodes: [Node]
+    let recovered: Bool
+  }
+
+  private struct Replay {
+    enum Source { case attribute, pages, recovery }
+    let count: Int
+    let source: Source
+    var slices = [Slice]()
+  }
+
+  private struct ChildList {
+    var entries = [Child]()
+    var total = 0
+    var repeated = false
+    var gaps = [Range<Int>]()
+    var replay: Replay?
+    var exhausted = false
+    var missing = 0
+
+    mutating func invalidate(_ count: Int) {
+      entries.removeAll()
+      gaps = count > 0 ? [0..<count] : []
+      replay = nil
+    }
+
+    mutating func miss(_ index: Int) {
+      missing += 1
+      if let last = gaps.last, last.upperBound == index {
+        gaps[gaps.count - 1] = last.lowerBound..<(index + 1)
+      } else {
+        gaps.append(index..<(index + 1))
+      }
+    }
+  }
+
+  private func size(_ node: Node, budget: AXReadBudget) throws -> Int {
+    guard let n = try value(request(node, budget: budget) { count(node) }), n >= 0
+    else { throw BranchFailure() }
+    return n
+  }
+
   private func children(
     _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil,
     collection: Bool = false, excluding seen: Set<Node>? = nil
-  )
-    throws
-    -> (nodes: [Node], total: Int, repeated: Bool)
-  {
-    // Prefer slices on virtualized collections. Never materialize a whole large
-    // list just to verify the selected child or a depth cutoff.
+  ) throws -> ChildList {
     var knownSize: Int?
     if collection {
-      try budget.spend()
-      let response = count(node)
+      let response = try request(node, budget: budget) { count(node) }
       if response.0 != .failure && response.0 != .cannotComplete {
         knownSize = try value(response)
         if let knownSize, knownSize < 0 { throw BranchFailure() }
       }
     }
-    let raw: (AXError, Any?)
-    if (knownSize ?? 0) > room {
-      raw = (.cannotComplete, nil)
-    } else {
-      try budget.spend()
-      raw = attribute(node, kAXChildrenAttribute)
-    }
-    guard raw.0 == .failure || raw.0 == .cannotComplete else {
-      guard let list = try value(raw) else {
-        if required || (knownSize ?? 0) > 0 { throw BranchFailure() }
-        return ([], 0, false)
-      }
-      guard let nodes = list as? [Node] else { throw BranchFailure() }
-      if let knownSize, knownSize != nodes.count { throw BranchFailure() }
-      guard let seen else { return (Array(nodes.prefix(room)), nodes.count, false) }
-      var siblings = Set<Node>()
-      var repeated = false
-      var chosen = [Node]()
-      for (offset, child) in nodes.enumerated() {
-        if offset.isMultiple(of: 256) { try budget.spend(0) }
-        if seen.contains(child) || !siblings.insert(child).inserted {
-          repeated = true
-          continue
-        }
-        if chosen.count == room { break }
-        chosen.append(child)
-      }
-      if let preferred, room > 0, chosen.count == room, !seen.contains(preferred), !chosen.contains(preferred),
-        nodes.contains(preferred) {
-        chosen[room - 1] = preferred
-      }
-      return (chosen, siblings.count, repeated)
-    }
-
-    func size() throws -> Int {
-      try budget.spend()
-      guard let n = try value(count(node)), n >= 0 else { throw BranchFailure() }
-      return n
-    }
-    let total = try knownSize ?? size()
-    guard total >= 0 else { throw BranchFailure() }
-    var slices = [(Range<Int>, [Node])]()
-    var focus: Node?
-    var chosen = [Node]()
+    var list = ChildList()
     var siblings = Set<Node>()
     var duplicates = 0
-    var holes = 0
-    // A failed large range may split down to individual children. Bound the
-    // extra search and leave calls to recheck the count and each saved slice.
+    func append(_ child: Node, at index: Int) {
+      if let seen, seen.contains(child) || !siblings.insert(child).inserted {
+        list.repeated = true
+        duplicates += 1
+      } else if list.entries.count < room {
+        list.entries.append((index, child))
+      }
+    }
+
+    // Paging a known large collection is normal work. Only a failed AX
+    // attribute or page permits (and pays for) smaller recovery requests.
+    let paging = (knownSize ?? 0) > room
+    if !paging {
+      let raw = try request(node, budget: budget) { attribute(node, kAXChildrenAttribute) }
+      if raw.0 != .failure && raw.0 != .cannotComplete {
+        guard let value = try value(raw) else {
+          if required || (knownSize ?? 0) > 0 { throw BranchFailure() }
+          return list
+        }
+        guard let nodes = value as? [Node], knownSize == nil || knownSize == nodes.count else {
+          throw BranchFailure()
+        }
+        for (offset, child) in nodes.enumerated() {
+          if offset.isMultiple(of: 256) { try budget.spend(0) }
+          append(child, at: offset)
+          if offset + 1 - duplicates > room { break }
+        }
+        if let preferred, room > 0, list.entries.count == room, seen?.contains(preferred) != true,
+          !list.entries.contains(where: { $0.node == preferred }), let index = nodes.firstIndex(of: preferred)
+        {
+          list.entries[room - 1] = (index, preferred)
+        }
+        list.total = nodes.count - duplicates
+        if seen != nil, !list.entries.isEmpty, list.entries.count < nodes.count {
+          list.replay = Replay(count: nodes.count, source: .attribute)
+        }
+        return list
+      }
+    }
+
+    // An attribute failure needs a fresh count. A preceding virtual-list
+    // sample cannot establish that the collection is still the same size.
+    let total: Int
+    if !paging {
+      total = try budget.recovering { try size(node, budget: budget) }
+      if let knownSize, knownSize != total { throw BranchFailure() }
+    } else {
+      guard let knownSize else { throw BranchFailure() }
+      total = knownSize
+    }
+    var replay = Replay(count: total, source: paging ? .pages : .recovery)
+    var focus: Child?
     var probes = 64
     var canProbe: Bool {
-      focus == nil && probes > 0 && budget.calls - budget.reserved >= slices.count + 3
+      focus == nil && probes > 0 && budget.calls - budget.reserved >= replay.slices.count + 3
     }
-    func collect(_ indices: Range<Int>, searching: Bool = false) throws {
-      guard !indices.isEmpty else { return }
+    func split(_ indices: Range<Int>, searching: Bool) throws {
+      if indices.count <= 5 {
+        for index in indices {
+          try collect(index..<(index + 1), searching: searching, recovered: true)
+        }
+      } else {
+        let middle = indices.lowerBound + indices.count / 2
+        try collect(indices.lowerBound..<middle, searching: searching, recovered: true)
+        try collect(middle..<indices.upperBound, searching: searching, recovered: true)
+      }
+    }
+    func collect(_ indices: Range<Int>, searching: Bool = false, recovered: Bool) throws {
       if searching {
         guard canProbe else { return }
         probes -= 1
       }
-      try budget.spend()
-      let response = range(node, indices)
+      let response = try request(node, budget: budget) { range(node, indices) }
       if response.0 == .failure || response.0 == .cannotComplete {
-        guard indices.count > 1 else {
-          if !searching { holes += 1 }
-          return
+        if indices.count == 1 {
+          if !searching { list.miss(indices.lowerBound) }
+        } else {
+          try budget.recovering { try split(indices, searching: searching) }
         }
-        let middle = indices.lowerBound + indices.count / 2
-        try collect(indices.lowerBound..<middle, searching: searching)
-        try collect(middle..<indices.upperBound, searching: searching)
         return
       }
-      guard let nodes = try value(response), nodes.count == indices.count else {
-        throw BranchFailure()
-      }
+      guard let nodes = try value(response), nodes.count == indices.count else { throw BranchFailure() }
       if searching {
-        guard let preferred, let match = nodes.first(where: { $0 == preferred }) else { return }
-        focus = match
-      } else if let seen {
+        guard let preferred, let offset = nodes.firstIndex(of: preferred) else { return }
+        focus = (indices.lowerBound + offset, nodes[offset])
+      } else {
         for (offset, child) in nodes.enumerated() {
           if offset.isMultiple(of: 256) { try budget.spend(0) }
-          if seen.contains(child) || !siblings.insert(child).inserted {
-            duplicates += 1
+          append(child, at: indices.lowerBound + offset)
+        }
+      }
+      replay.slices.append(Slice(indices: indices, nodes: nodes, recovered: recovered))
+    }
+    func page(_ indices: Range<Int>, searching: Bool = false) throws {
+      if !paging {
+        try budget.recovering {
+          if indices.count == total && total > 1 {
+            try split(indices, searching: searching)
           } else {
-            chosen.append(child)
+            try collect(indices, searching: searching, recovered: true)
           }
         }
       } else {
-        chosen.append(contentsOf: nodes)
+        try collect(indices, searching: searching, recovered: false)
       }
-      slices.append((indices, nodes))
     }
-    // Unreadable slots cost one visit. A cycle or repeated object costs none.
-    // Keep the original intervals until their membership has been replayed.
-    var next = 0
-    while next < total && chosen.count + holes < room {
-      let end = next + min(total - next, room - chosen.count - holes)
-      try collect(next..<end)
-      next = end
-    }
-    if let preferred, room > holes, seen?.contains(preferred) != true, !chosen.contains(preferred) {
-      // AXIndex is only a hint. Match the actual child in this window and
-      // replay the range below, even if the provider recycles a row object.
-      if collection && canProbe {
-        try budget.spend(2)
-        let verified = try value((verify(preferred), true))
-        try budget.spend()
-        if verified == true, try value(attribute(preferred, kAXWindowAttribute)) as? Node == root {
-          try budget.spend()
-          let hint = attribute(preferred, kAXIndexAttribute)
-          if hint.0 == .apiDisabled { throw AXPermissionDenied() }
-          if hint.0 == .success, let index = hint.1 as? Int, index >= next && index < total {
-            try collect(index..<(index + 1), searching: true)
-          }
-        } else {
-          probes = 0
-        }
-      }
-      while next < total && canProbe {
-        let end = next + min(64, total - next)
-        try collect(next..<end, searching: true)
+
+    do {
+      var next = 0
+      while next < total && list.entries.count + list.missing < room {
+        let end = next + min(total - next, room - list.entries.count - list.missing)
+        try page(next..<end)
         next = end
       }
-      if let focus {
-        if chosen.count + holes == room { chosen.removeLast() }
-        chosen.append(focus)
+      if let preferred, room > list.missing, seen?.contains(preferred) != true,
+        !list.entries.contains(where: { $0.node == preferred })
+      {
+        // AXIndex is only a hint. Match the object and replay the original range.
+        if collection && canProbe {
+          try checkOwner(preferred, budget: budget)
+          if try read(preferred, kAXWindowAttribute, budget: budget) as? Node == root {
+            let hint = try request(preferred, budget: budget) { attribute(preferred, kAXIndexAttribute) }
+            if hint.0 == .invalidUIElement { throw BranchFailure(.stale) }
+            if hint.0 == .success, let index = hint.1 as? Int, index >= next && index < total {
+              try page(index..<(index + 1), searching: true)
+            }
+          } else {
+            probes = 0
+          }
+        }
+        while next < total && canProbe {
+          let end = next + min(64, total - next)
+          try page(next..<end, searching: true)
+          next = end
+        }
+        if let focus {
+          if list.entries.count + list.missing == room { list.entries.removeLast() }
+          list.entries.append(focus)
+        }
       }
+      list.replay = replay
+    } catch is AXReadBudget.RecoveryExhausted {
+      // Do not charge unvisited slots or publish slices we cannot replay.
+      list.invalidate(total)
+      list.exhausted = true
+    } catch let failure as BranchFailure where failure.reason == .unavailable && !required {
+      // A short read cannot establish even the offsets of its returned prefix.
+      list.invalidate(total)
     }
-    // The list may have shifted between calls, even if its length did not change.
-    // Publish only actual node identities, never a saved positional reference.
-    guard try size() == total else { throw BranchFailure() }
-    for (indices, nodes) in slices {
-      try budget.spend()
-      guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
+    list.total = total - duplicates
+    return list
+  }
+
+  private func replay(_ saved: Replay, in node: Node, budget: AXReadBudget,
+    children: ArraySlice<Visit> = []) throws
+  {
+    if saved.source == .attribute {
+      guard let nodes = try read(node, kAXChildrenAttribute, budget: budget) as? [Node],
+        nodes.count == saved.count else { throw BranchFailure() }
+      for (offset, child) in children.enumerated() {
+        if offset.isMultiple(of: 256) { try budget.spend(0) }
+        guard let index = child.originalIndex, nodes.indices.contains(index), nodes[index] == child.node
+        else { throw BranchFailure() }
+      }
+      return
     }
-    return (chosen, total - duplicates, duplicates > 0)
+    // Check opposite ends first to catch shifts between adjacent slices.
+    for slice in saved.slices.reversed() {
+      func compare() throws {
+        let reply = try request(node, budget: budget) { range(node, slice.indices) }
+        guard try value(reply) == slice.nodes else { throw BranchFailure() }
+      }
+      if slice.recovered { try budget.recovering(compare) } else { try compare() }
+    }
+    let latest = try saved.source == .recovery
+      ? budget.recovering { try size(node, budget: budget) }
+      : size(node, budget: budget)
+    guard latest == saved.count else { throw BranchFailure() }
   }
 
   func windowChildren(budget: AXReadBudget) throws -> [Node] {
     do {
+      let role = try checkedRole(root, budget: budget)
       let list = try children(root, room: AXTraversal.maxElements, budget: budget, required: true)
-      guard list.nodes.count == list.total else { throw Refusal.unavailable }
-      return list.nodes
+      guard !list.exhausted, list.entries.count == list.total else { throw Refusal.unavailable }
+      if let saved = list.replay { try replay(saved, in: root, budget: budget) }
+      guard try checkedRole(root, budget: budget) == role else { throw Refusal.stale }
+      return list.entries.map(\.node)
     } catch let failure as BranchFailure {
       throw failure.reason
+    } catch is AXReadBudget.RecoveryExhausted {
+      throw Refusal.unavailable
     }
   }
 
@@ -276,8 +458,10 @@ struct AXTreeReader<Node: Hashable> {
     let node: Node
     let parent: Int?
     let depth: Int
+    var originalIndex: Int?
     var children = 0..<0
     var wholeList = false
+    var replay: Replay?
     var position: AXPosition<Node>?
     var evidence: TreeIdentity<Node>?
   }
@@ -305,6 +489,10 @@ struct AXTreeReader<Node: Hashable> {
     var queue = [0]
     var missing = 0
     var result = AXSnapshot<Element>(controls: [])
+    func recoveryLimit() {
+      result.hasUnreadableElements = true
+      if !result.limits.contains("recovery") { result.limits.append("recovery") }
+    }
     var index = 0
     while index < queue.count {
       let slot = queue[index]
@@ -313,22 +501,11 @@ struct AXTreeReader<Node: Hashable> {
       let parent = visits[slot].parent.map { visits[$0].node }
       index += 1
       func read(_ name: String) throws -> Any? {
-        try budget.spend()
-        return try value(attribute(node, name))
+        try self.read(node, name, budget: budget)
       }
       var verified: TreeIdentity<Node>?
       do {
-        try budget.spend(2)  // PID and messaging timeout
-        guard try value((verify(node), true)) == true,
-          try level == 0 || read(kAXWindowAttribute) as? Node == root,
-          let role = try read(kAXRoleAttribute) as? String, !role.isEmpty
-        else { throw BranchFailure(.stale) }
-        // Never descend through an unverified ancestor or issue a control for it.
-        if let raw = try read(kAXSubroleAttribute) {
-          guard let subrole = raw as? String, subrole != kAXSecureTextFieldSubrole else {
-            throw BranchFailure(.stale)
-          }
-        }
+        let role = try checkedRole(node, budget: budget)
         if level > 0 {
           guard try read(kAXParentAttribute) as? Node == parent else { throw BranchFailure(.stale) }
         }
@@ -370,7 +547,7 @@ struct AXTreeReader<Node: Hashable> {
         {
           throw BranchFailure(.stale)
         }
-        let found = preferred.map { list.nodes.contains($0) } ?? false
+        let found = list.entries.contains { $0.node == preferred }
         if borrow && found { queue.removeLast() }
         if preferred != nil && !found {
           reserved = 0
@@ -380,29 +557,36 @@ struct AXTreeReader<Node: Hashable> {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
-        let gaps = max(0, min(room, list.total) - list.nodes.count)
-        missing += gaps
-        if list.repeated || gaps > 0 { result.hasUnreadableElements = true }
+        missing += min(room, list.missing)
+        if list.repeated || !list.gaps.isEmpty { result.hasUnreadableElements = true }
+        if list.exhausted { recoveryLimit() }
+        verified?.unreadableChildRanges = list.gaps
+        if positions || list.replay?.source != .attribute { visits[slot].replay = list.replay }
         let start = visits.count
-        for child in list.nodes where !borrow || found {
+        for (offset, child) in list.entries where !borrow || found {
           if !seen.insert(child).inserted {
             result.hasUnreadableElements = true
           } else {
             // Reserve time as well as node slots for the verified focus chain.
             let entry = visits.count
-            visits.append(Visit(node: child, parent: slot, depth: level + 1))
+            visits.append(Visit(node: child, parent: slot, depth: level + 1, originalIndex: offset))
             if child == preferred { queue.insert(entry, at: index) } else { queue.append(entry) }
           }
         }
         visits[slot].children = start..<visits.count
         // The ordinal in a deduplicated prefix or a recovered list with
         // gaps is not an AX position. A preferred tail is no exception.
-        visits[slot].wholeList = !list.repeated && visits.count - start == list.total
+        visits[slot].wholeList = !list.exhausted && !list.repeated && visits.count - start == list.total
+      } catch is AXReadBudget.RecoveryExhausted {
+        recoveryLimit()
+        verified?.childCountUnknown = true
+        if level < path.count && (level == 0 || node == path[level - 1]) { reserved = 0 }
       } catch let failure as BranchFailure {
         if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true
         // The receiver can become invalid even after its role was verified.
         if failure.reason == .stale { continue }
+        verified?.childCountUnknown = true
       } catch is AXReadBudget.Exhausted {
         guard visits[0].evidence != nil else { throw Refusal.unavailable }
         result.hasUnreadableElements = true
@@ -410,8 +594,7 @@ struct AXTreeReader<Node: Hashable> {
       }
       visits[slot].evidence = verified
     }
-    try Task.checkCancellation()
-    try budget.check()
+    try budget.checkDeadline()
     // Scheduling must not turn a focus change into a sibling reorder.
     var order = [0]
     index = 0
@@ -420,34 +603,66 @@ struct AXTreeReader<Node: Hashable> {
       let slot = order[index]
       let visit = visits[slot]
       index += 1
-      guard let evidence = visit.evidence else { continue }
-      if index.isMultiple(of: 256) {
-        try Task.checkCancellation()
-        try budget.check()
-      }
-      if checking, visit.wholeList, !visit.children.isEmpty,
-        slot == 0 ? evidence.role == kAXWindowRole : visit.position != nil {
+      guard var evidence = visit.evidence else { continue }
+      if index.isMultiple(of: 256) { try budget.checkDeadline() }
+      var stable = true
+      if let saved = visit.replay {
         do {
-          let nodes = try verifiedSiblings(in: visit.node, budget: budget, expectedCount: visit.children.count)
-          guard visits[visit.children].lazy.map(\.node).elementsEqual(nodes)
-          else { throw BranchFailure(.stale) }
-          let group = AXPosition<Node>.Siblings(parent: evidence, path: visit.position, nodes: nodes)
-          for (offset, child) in visit.children.enumerated() {
-            if offset.isMultiple(of: 256) { try budget.spend(0) }
-            visits[child].position = AXPosition(siblings: group, index: offset)
-          }
-        } catch is BranchFailure {
-          result.hasUnreadableElements = true
+          try checkParent(evidence, budget: budget)
+          try replay(saved, in: visit.node, budget: budget, children: visits[visit.children])
+          try checkParent(evidence, budget: budget)
+        } catch is AXReadBudget.RecoveryExhausted {
+          recoveryLimit()
+          stable = false
         } catch is AXReadBudget.Exhausted {
           result.hasUnreadableElements = true
           checking = false
+          stable = false
+        } catch let failure as BranchFailure {
+          result.hasUnreadableElements = true
+          if failure.reason == .stale {
+            if slot == 0 { throw failure.reason }
+            continue
+          }
+          stable = false
+        }
+        if !stable && saved.count > 0 { evidence.unreadableChildRanges = [0..<saved.count] }
+      }
+      if stable, checking, visit.wholeList, !visit.children.isEmpty,
+        slot == 0 ? evidence.role == kAXWindowRole : visit.position != nil {
+        do {
+          // A recovered list has just replayed all its original ranges. Do
+          // not retry it as ordinary paging outside its recovery allowance.
+          let nodes = visits[visit.children].map(\.node)
+          if visit.replay == nil {
+            guard try verifiedSiblings(in: visit.node, budget: budget, expectedCount: nodes.count) == nodes
+            else { throw BranchFailure(.stale) }
+          }
+          guard visit.children.allSatisfy({ visits[$0].originalIndex == $0 - visit.children.lowerBound })
+          else { throw BranchFailure(.stale) }
+          let group = AXPosition<Node>.Siblings(parent: evidence, path: visit.position, nodes: nodes)
+          for child in visit.children {
+            if child.isMultiple(of: 256) { try budget.checkDeadline() }
+            if let index = visits[child].originalIndex {
+              visits[child].position = AXPosition(siblings: group, index: index)
+            }
+          }
+        } catch is BranchFailure {
+          result.hasUnreadableElements = true
+          for child in visit.children { visits[child].originalIndex = nil }
+        } catch is AXReadBudget.Exhausted {
+          result.hasUnreadableElements = true
+          for child in visit.children { visits[child].originalIndex = nil }
+          checking = false
         }
       }
+      if visit.position == nil { evidence.originalIndex = visit.originalIndex }
       result.controls.append(make(evidence, visit.depth, visit.position))
-      order.append(contentsOf: visit.children)
+      if stable { order.append(contentsOf: visit.children) }
     }
     if !TreeIdentity.reliable(order.compactMap { visits[$0].evidence }) { result.hasUnreadableElements = true }
     result.limits.sort()
+    try budget.checkDeadline()
     return result
   }
 }
@@ -460,8 +675,7 @@ extension WindowRef {
         var pid: pid_t = 0
         let status = AXUIElementGetPid(node, &pid)
         guard status == .success else { return status }
-        guard pid == owner.pid else { return .invalidUIElement }
-        return AXUIElementSetMessagingTimeout(node, 0.25)
+        return pid == owner.pid ? .success : .invalidUIElement
       },
       attribute: { node, name in
         if name == kAXSelectedRowsAttribute || name == kAXSelectedChildrenAttribute {
@@ -487,7 +701,8 @@ extension WindowRef {
         let status = AXUIElementCopyAttributeValues(
           node, kAXChildrenAttribute as CFString, indices.lowerBound, indices.count, &raw)
         return (status, raw as? [AXUIElement])
-      })
+      },
+      setTimeout: { AXUIElementSetMessagingTimeout($0, $1) })
   }
 }
 
