@@ -18,6 +18,30 @@ it.each<[string, string, Record<string, JsonValue>]>([
   ['禁止恢复窗口', 'invoke', element],
   ['禁止覆盖', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
   ['禁止激活', 'performAction', { ...element, action: 'AXRaise' }],
+  ['仅后台操作', 'performAction', { ...element, action: 'AXZoomWindow' }],
+  ['不要调整窗口大小', 'performAction', { ...element, action: 'AXZoomWindow' }],
+  ['禁止缩放窗口', 'resizeWindow', { ...window, width: 1024, height: 768 }],
+  [
+    'do not resize the window',
+    'performAction',
+    {
+      ...element,
+      action: 'AXWindow.AXSize.Set',
+      argument: { width: 1024, height: 768 },
+    },
+  ],
+  [
+    '不要移动窗口',
+    'performAction',
+    {
+      ...element,
+      action: 'AXWindow.AXPosition.Set',
+      argument: { x: 24, y: 48 },
+    },
+  ],
+  ['do not move the window', 'moveWindow', { ...window, x: 24, y: 48 }],
+  ['不要最小化', 'performAction', { ...element, action: 'AXWindow.AXMinimized.Set', argument: true }],
+  ['不要改变窗口布局', 'minimizeWindow', window],
   ['不要恢复窗口', 'show', window],
   ['禁止恢复窗口', 'performAction', restore],
   ['不要取消隐藏', 'show', window],
@@ -41,6 +65,26 @@ it.each<[string, string, Record<string, JsonValue>]>([
   const { prepare, review, invoke } = session('app')
   try {
     expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it('reviews zoom and AX size setters as layout changes even when the text contains a quoted exclusion', async () => {
+  const { prepare, review, invoke } = session()
+  try {
+    for (const params of [
+      { ...element, action: 'AXZoomWindow' },
+      { ...element, action: 'AXWindow.AXSize.Set', argument: { width: 1024, height: 768 } },
+    ] as const) {
+      const { ready } = await prepare('performAction', params, '调整窗口大小，保留「禁止缩放窗口」')
+      expect(ready).toMatchObject({
+        kind: 'write',
+        approval: 'human_once',
+        summary: expect.stringMatching(/L2.*resizeWindow.*performAction/),
+      })
+    }
     expect(invoke).not.toHaveBeenCalled()
   } finally {
     await review.close()

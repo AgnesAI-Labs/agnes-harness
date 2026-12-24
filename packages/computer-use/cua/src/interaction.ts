@@ -22,6 +22,11 @@ export function interactionLimits(instruction: string) {
   const deniedEffects: string[] = []
   if (denied(/激活|前台|聚焦|焦点|activate|focus/iu)) deniedEffects.push('activate')
   if (denied(/恢复|还原|restore/iu)) deniedEffects.push('restoreWindow')
+  const layout = denied(/窗口布局|window layout/iu)
+  if (layout || denied(/移动窗口|窗口位置|\bmove (?:the )?window\b/iu)) deniedEffects.push('moveWindow')
+  if (layout || denied(/缩放窗口|最大化|窗口(?:大小|尺寸)|\b(?:resize|zoom|maximi[sz]e)\b/iu))
+    deniedEffects.push('resizeWindow')
+  if (layout || denied(/最小化|\bminimi[sz]e\b/iu)) deniedEffects.push('minimizeWindow')
   if (denied(/关闭|关掉|退出|close|quit/iu)) deniedEffects.push('closeWindow')
   if (denied(/删除|删掉|清空|delete|erase/iu)) deniedEffects.push('delete')
   if (denied(/覆盖|替换|overwrite|replace/iu)) deniedEffects.push('setValue')
@@ -61,7 +66,8 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
       if (action === 'AXWindow.AXMinimized.Set' && typeof argument === 'boolean')
         return argument ? 'minimizeWindow' : 'restoreWindow'
       if (action === 'AXWindow.AXPosition.Set' || action === 'Transform.Move') return 'moveWindow'
-      if (action === 'AXWindow.AXSize.Set' || action === 'Transform.Resize') return 'resizeWindow'
+      if (action === 'AXWindow.AXSize.Set' || action === 'AXZoomWindow' || action === 'Transform.Resize')
+        return 'resizeWindow'
       if (action === 'AXTextArea.AXSelectedTextRange.Set' || action === 'AXTextField.AXSelectedTextRange.Set')
         return 'selectText'
       if (/\.AXValue\.Set$|^(?:Range)?Value\.SetValue$/u.test(action)) return 'setValue'
