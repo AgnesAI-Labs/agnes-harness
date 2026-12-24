@@ -42,6 +42,7 @@ export function computerFrameRoute(s: SessionImpl) {
   )
     return
   return {
+    target,
     key: JSON.stringify([
       s.key,
       s.lane,
@@ -122,6 +123,15 @@ class TransientComputerFrames {
     const { limits, maxEdge } = route
     const { width, height, until, settle } = frame
     const remaining = until - performance.now()
+    const valid = () => {
+      try {
+        // The Host check itself can outlive the frame's monotonic deadline.
+        return performance.now() < until && current() === true && performance.now() < until
+      } catch {
+        // A disconnected host cannot confirm the grant or window.
+        return false
+      }
+    }
     if (
       this.#pending.has(id) ||
       this.#delivered.has(frame.frame) ||
@@ -131,7 +141,7 @@ class TransientComputerFrames {
       !(remaining > 0 && remaining <= 10000) ||
       width > maxEdge ||
       height > maxEdge ||
-      !current()
+      !valid()
     )
       throw Error('Invalid computer frame')
     const maxBytes = Math.min(limits.maxBytes, 4 * 1024 * 1024)
@@ -166,14 +176,7 @@ class TransientComputerFrames {
       settle,
       timer,
       consumed: false,
-      current: () => {
-        try {
-          return performance.now() < until && current()
-        } catch {
-          // A disconnected host cannot confirm the grant or window.
-          return false
-        }
-      },
+      current: valid,
       candidate: { toolUseId: id, seq: 0, bytes: image.bytes.length, pixels: image.pixels, selected: false },
     })
   }
@@ -189,8 +192,11 @@ class TransientComputerFrames {
         seq &&
         !entry.candidate.seq &&
         row.origin === 'tool:computer_use' &&
+        row.trust === 'untrusted' &&
         data.isError === false &&
-        row.sourceEventSeqs?.some((s) => s === entry.callSeq)
+        row.sourceEventSeqs?.length === 1 &&
+        row.sourceEventSeqs[0] === entry.callSeq &&
+        entry.current()
       )
         entry.candidate.seq = seq
       else this.drop(data.toolUseId)
@@ -226,15 +232,28 @@ class TransientComputerFrames {
   bind(s: SessionImpl, wire: RequestBody, selection: readonly FrameCandidate[]) {
     const route = computerFrameRoute(s)
     if (!route) throw Error('VISION_UNAVAILABLE')
+    const matchesRequest = () =>
+      wire.kind === 'inference' &&
+      wire.slot === 'primary' &&
+      wire.sessionKey === s.key &&
+      wire.route === route.target.route &&
+      wire.model === route.target.model
+    if (!matchesRequest()) throw Error('FRAME_EXPIRED')
     route.bind(
       wire,
       selection.map((c) => ({
         toolUseId: c.toolUseId,
         consume: () => {
           const entry = this.#pending.get(c.toolUseId)
-          if (!entry || entry.candidate !== c || !c.selected || entry.consumed || !entry.current())
-            throw Error('FRAME_EXPIRED')
+          if (!entry || entry.candidate !== c || !c.selected || entry.consumed) throw Error('FRAME_EXPIRED')
+          // Claim the handle before consulting the Host. A failed check retires it permanently.
           entry.consumed = true
+          const valid = entry.current()
+          if (this.#pending.get(c.toolUseId) !== entry) throw Error('FRAME_EXPIRED')
+          if (!valid || !matchesRequest()) {
+            this.drop(c.toolUseId)
+            throw Error('FRAME_EXPIRED')
+          }
           try {
             return Buffer.from(entry.bytes.buffer, entry.bytes.byteOffset, entry.bytes.byteLength).toString(
               'base64',

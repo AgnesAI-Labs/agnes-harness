@@ -14,9 +14,9 @@ import { modelToolSchema, prepareToolSchema } from '../request/tool-schema.js'
 
 export type TrustTier = 'builtin' | 'trusted'
 export type ExecutionDomain = 'workspace' | 'host-computer-use' | 'host-native-action'
-const reviews = new WeakMap<RegisteredTool, ActionReviewPort>()
+const reviews = new WeakMap<RegisteredTool, () => ActionReviewPort | undefined>()
 export function actionReviewFor(tool: RegisteredTool) {
-  return reviews.get(tool)
+  return reviews.get(tool)?.()
 }
 /** Execution provenance is set by Host registration, never by a ToolDef or model argument. */
 export type ToolExecutionBinding = Readonly<{
@@ -55,6 +55,8 @@ export type ToolSource = {
   executionDomain?: ExecutionDomain
   /** Private Host assembly capability. Neither the visible definition nor its source carries it. */
   actionReview?: ActionReviewPort
+  /** Only the issuing Host can attest that the original profile service is still mounted. */
+  actionReviewCurrent?: () => boolean
   /**
    * Fixed dispatch position among the built-in hook layer (third-party-transform-directive-hooks
    * design §3). Only Host assembly may set this, and only for a registration it has attested as
@@ -178,7 +180,19 @@ export class ToolRegistry {
         ? Object.freeze({ ...registeredSource.executionBinding })
         : undefined,
     })
-    if (registeredSource.actionReview) reviews.set(entry, registeredSource.actionReview)
+    const { actionReview, actionReviewCurrent } = registeredSource
+    if (actionReview) {
+      const { instanceId, generation, integrity } = actionReview
+      reviews.set(entry, () => {
+        if (actionReviewCurrent && !actionReviewCurrent()) return
+        if (
+          actionReview.instanceId === instanceId &&
+          actionReview.generation === generation &&
+          actionReview.integrity === integrity
+        )
+          return actionReview
+      })
+    }
     prepareToolSchema(entry)
     const dispose = this.#table.add(registeredSource.source, registeredDefinition.name, entry)
     return dispose
@@ -194,7 +208,7 @@ export class ToolRegistry {
   /** Preserve the original immutable registration and its private review on a generation copy.
    * A structural clone or author-supplied ToolDef carries no authority. */
   adoptNative(registration: RegisteredTool): Disposer {
-    if (!reviews.has(registration) || registration.executionDomain !== 'host-native-action')
+    if (!actionReviewFor(registration) || registration.executionDomain !== 'host-native-action')
       throw new CoreError('E_TOOLDEF_META', 'missing Host registration')
     if (this.#table.get(registration.name)) throw new CoreError('E_REGISTRY_DUPLICATE', registration.name)
     return this.#table.add(registration.source.source, registration.name, registration)
@@ -434,7 +448,7 @@ function attestExecutionDomain(meta: ToolSource): ExecutionDomain {
     return domain
   }
   // The legacy domain remains readable on persisted calls only.
-  if (port !== undefined || domain !== 'workspace')
+  if (port !== undefined || meta.actionReviewCurrent !== undefined || domain !== 'workspace')
     throw new CoreError('E_TOOLDEF_META', 'invalid execution domain')
   return domain
 }

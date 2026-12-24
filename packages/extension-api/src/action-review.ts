@@ -45,6 +45,8 @@ export type ActionReady = Readonly<
         planRevision: string
         risk: 'ordinary' | 'outward' | 'critical'
         approval: 'covered' | 'outward_once' | 'human_once'
+        /** Require a witnessed presentation on the original private channel. */
+        localPreview?: true
         mode: 'app' | 'step'
         summary: string
       }
@@ -106,6 +108,8 @@ export interface ActionReviewPort {
         maxBytes?: number
       },
       turnSignal?: AbortSignal,
+      /** Kernel text output limit for this read, independent of any image allowance. */
+      outputMaxBytes?: number,
     ): Promise<JsonValue>
   }
 }

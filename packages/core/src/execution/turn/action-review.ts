@@ -185,7 +185,7 @@ function validate(ready: ActionReady, call: PlannedCall, now: number) {
   )
     stale()
   if (ready.kind === 'read' || ready.kind === 'handoff') {
-    if ('risk' in ready || 'approval' in ready || 'planRevision' in ready) stale()
+    if ('risk' in ready || 'approval' in ready || 'planRevision' in ready || 'localPreview' in ready) stale()
     return
   }
   if (
@@ -198,16 +198,21 @@ function validate(ready: ActionReady, call: PlannedCall, now: number) {
     !['ordinary', 'outward', 'critical'].includes(ready.risk)
   )
     stale()
+  if ('localPreview' in ready) {
+    if (ready.localPreview !== true || ready.risk !== 'critical' || ready.approval !== 'human_once') stale()
+    return
+  }
   const action = nativeRequest(call)?.method
-  const required =
-    call.name === 'computer_use' && (action === 'paste' || action === 'closeWindow')
-      ? 'human_once'
-      : ready.mode === 'app' || ready.risk === 'ordinary'
-        ? 'covered'
-        : ready.risk === 'outward'
-          ? 'outward_once'
-          : 'human_once'
-  if (ready.approval !== required) stale()
+  const independent = call.name === 'computer_use' && (action === 'paste' || action === 'closeWindow')
+  // An application grant cannot authorize an outward effect. A trusted
+  // reviewer can also require a fresh human decision for a narrower scope.
+  if (ready.risk === 'outward') {
+    if (independent || ready.approval !== 'outward_once') stale()
+    return
+  }
+  if (ready.approval === 'human_once') return
+  if (ready.approval !== 'covered' || independent || (ready.mode === 'step' && ready.risk !== 'ordinary'))
+    stale()
 }
 
 // Private review input only. Never copy user text into the call, permit or plugin context.
@@ -290,12 +295,8 @@ function reviewedRegistration(s: SessionImpl, call: PlannedCall) {
     def?.definitionFingerprint !== call.definitionFingerprint
   )
     throw new ReviewRefusal('NOT_CURRENT')
-  const { generation, instanceId, integrity } = port
-  const registrationCurrent = () =>
-    current() === def &&
-    generation === port.generation &&
-    instanceId === port.instanceId &&
-    integrity === port.integrity
+  const { generation } = port
+  const registrationCurrent = () => current() === def && actionReviewFor(def) === port
   return { def, port, generation, registrationCurrent }
 }
 
@@ -356,6 +357,8 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
   const ready = Object.freeze(structuredClone(result))
   validate(ready, call, s.d.clock())
   const requiresPerson = ready.kind === 'write' && ready.approval !== 'covered'
+  const present = port.present?.bind(port)
+  if (ready.kind === 'write' && ready.localPreview && !present) stale()
   if (requiresPerson) computerFrames(s).stopFeedback()
   if (requiresPerson) await progress?.waiting()
   const digest = sha256Hex(canonicalJson({ domain: 'action-review-v1', identity, ready }))
@@ -385,10 +388,10 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
         }
       : undefined,
     present:
-      ready.kind === 'write' && ready.approval === 'outward_once' && port.present
+      ready.kind === 'write' && (ready.approval === 'outward_once' || ready.localPreview) && present
         ? (decision: { id: string; revision: number; expires: number }) => {
             commitCheck()
-            return port.present!(identity, ready, decision, signal)
+            return present(identity, ready, decision, signal)
           }
         : undefined,
     summary: ready.kind === 'write' ? ready.summary : undefined,
@@ -491,6 +494,7 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
                     ? frameSink(s, call, route, Date.parse(ready.expiresAt), registrationCurrent, combined)
                     : undefined,
                   feedback ? computerFrames(s).feedbackSignal(s.ac.signal) : undefined,
+                  ready.kind === 'read' ? ctx.outputMaxBytes : undefined,
                 ),
               nativeRead,
             )

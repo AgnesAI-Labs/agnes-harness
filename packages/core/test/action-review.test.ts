@@ -49,14 +49,15 @@ const exampleParams = {
 async function run(
   scenario: string,
   denial = 'private-failure-detail',
-  native?: { method: keyof typeof exampleParams; result?: JsonValue },
+  native?: { method: keyof typeof exampleParams; result?: JsonValue; review?: ActionReady },
 ) {
   const args = native ? { method: native.method, params: exampleParams[native.method] } : {}
   const requested = new AbortController()
   let current = true
   let grants = 0
   const prepared: ActionReady =
-    scenario === 'read' || scenario === 'handoff'
+    native?.review ??
+    (scenario === 'read' || scenario === 'handoff'
       ? {
           kind: scenario,
           reviewId: 'r',
@@ -66,21 +67,32 @@ async function run(
           cancelEpoch: 0,
           expiresAt: ready.expiresAt,
         }
-      : scenario === 'human'
-        ? { ...ready, risk: 'critical', approval: 'human_once' }
-        : scenario === 'ordinary'
-          ? { ...ready, risk: 'ordinary', approval: 'covered' }
-          : scenario === 'expired'
-            ? { ...ready, expiresAt: '2020-01-01T00:00:00Z' }
-            : scenario === 'covered' || scenario === 'mandatory'
-              ? ({ ...ready, mode: 'app', approval: 'covered' } as const)
-              : scenario.startsWith('local')
-                ? { ...ready, expiresAt: new Date(1_757_203_210_000).toISOString() }
-                : ready
+      : scenario === 'local-edit'
+        ? {
+            ...ready,
+            mode: 'app',
+            risk: 'critical',
+            approval: 'human_once',
+            localPreview: true,
+            expiresAt: new Date(1_757_203_210_000).toISOString(),
+          }
+        : scenario === 'human'
+          ? { ...ready, risk: 'critical', approval: 'human_once' }
+          : scenario === 'ordinary'
+            ? { ...ready, risk: 'ordinary', approval: 'covered' }
+            : scenario === 'expired'
+              ? { ...ready, expiresAt: '2020-01-01T00:00:00Z' }
+              : scenario === 'covered' || scenario === 'mandatory'
+                ? ({ ...ready, mode: 'app', risk: 'critical', approval: 'covered' } as const)
+                : scenario.startsWith('local')
+                  ? { ...ready, expiresAt: new Date(1_757_203_210_000).toISOString() }
+                  : ready)
   const previews: string[] = []
   const approvals: string[] = []
   const proofs: ActionPermitProof[] = []
   const sent: string[] = []
+  let toolBytes: number | undefined
+  let reviewedBytes: number | undefined
   const sources: unknown[] = []
   const port: ActionReviewPort = {
     ...(scenario.startsWith('local')
@@ -118,7 +130,8 @@ async function run(
       return 'private-permit'
     },
     invocation: (permit) => ({
-      invoke: () => {
+      invoke: (_id, _args, _signal, _stage, _turn, outputMaxBytes) => {
+        reviewedBytes = outputMaxBytes
         sent.push(permit)
         if (native?.method === 'findApps' && scenario === 'read') throw Error(denial)
         if (scenario === 'sync failure') throw Error('private-failure-detail')
@@ -129,6 +142,7 @@ async function run(
   }
   const registry = new ToolRegistry()
   const def: ToolDef = readTool(async (_, ctx: ToolContext) => {
+    toolBytes = ctx.outputMaxBytes
     const facet = ctx.nativeActionInvocation
     if (!facet || Object.keys(ctx).includes('nativeActionInvocation')) throw Error('missing private binding')
     const raw = await facet.invoke(
@@ -242,10 +256,13 @@ async function run(
     ? (await projectUI(rows, { sessionKey: session.key })).nodes.find((n) => n.kind === 'tool')
     : undefined
   return {
+    decisions: rows.filter((e) => e.type === 'decision/state').map((e) => e.data),
     projected: projected?.kind === 'tool' ? projected.computerAction : undefined,
     phases: rows.filter((e) => e.type === 'x/core/computer-action').map((e) => e.data),
     callSeq: rows.find((e) => e.type === 'tool/call')?.seq,
     sources,
+    toolBytes,
+    reviewedBytes,
     previews,
     approvals,
     proofs,
@@ -256,105 +273,152 @@ async function run(
   }
 }
 
-it.each(['current', 'revoked', 'missing gate'] as const)(
-  'checks layered authorization at the native boundary when the request is %s',
-  async (status) => {
-    const registry = new ToolRegistry()
-    const registration = reviewedAction()
-    const sent: JsonValue[] = []
-    const args = { method: 'typeText', params: { appHandle: 'a', text: 'sample' } }
-    const params = Type.Object({ appHandle: Type.String(), text: Type.String() })
-    const parameters = Type.Object({ method: Type.String(), params })
-    const textOnly = Type.Object({ method: Type.Literal('typeText'), params })
-    const tool: ToolDef = readTool(async (_, ctx) => {
-      if (!ctx.nativeActionInvocation) throw Error('missing invocation')
-      await ctx.nativeActionInvocation.invoke(ctx.session.toolUseId, args, ctx.signal)
-      return { content: [{ type: 'text', text: 'sent' }] }
-    })
-    registry.add(
-      {
-        ...tool,
-        name: 'computer_use',
-        parameters,
-        meta: {
-          ...tool.meta,
-          isReadOnly: false,
-          isDestructive: true,
-          isConcurrencySafe: false,
-          replay: 'never',
-          requiresApproval: 'never',
+it.each([
+  'current',
+  'revoked',
+  'missing gate',
+  'unmounted',
+  'replaced at recheck',
+  'replaced at permit',
+] as const)('checks layered authorization at the native boundary when the request is %s', async (status) => {
+  const registry = new ToolRegistry()
+  const registration = reviewedAction()
+  let active = status !== 'unmounted'
+  let prepared = false
+  const sent: JsonValue[] = []
+  const args = { method: 'typeText', params: { appHandle: 'a', text: 'sample' } }
+  const params = Type.Object({ appHandle: Type.String(), text: Type.String() })
+  const parameters = Type.Object({ method: Type.String(), params })
+  const textOnly = Type.Object({ method: Type.Literal('typeText'), params })
+  const tool: ToolDef = readTool(async (_, ctx) => {
+    if (!ctx.nativeActionInvocation) throw Error('missing invocation')
+    await ctx.nativeActionInvocation.invoke(ctx.session.toolUseId, args, ctx.signal)
+    return { content: [{ type: 'text', text: 'sent' }] }
+  })
+  registry.add(
+    {
+      ...tool,
+      name: 'computer_use',
+      parameters,
+      meta: {
+        ...tool.meta,
+        isReadOnly: false,
+        isDestructive: true,
+        isConcurrencySafe: false,
+        replay: 'never',
+        requiresApproval: 'never',
+      },
+    },
+    {
+      ...registration,
+      packageIdentity: '@agnes/computer-use',
+      actionReviewCurrent: () => active,
+      actionReview: {
+        ...registration.actionReview,
+        async prepare(...args) {
+          prepared = true
+          return registration.actionReview.prepare(...args)
+        },
+        async recheck(...args) {
+          if (status === 'replaced at recheck') active = false
+          return registration.actionReview.recheck(...args)
+        },
+        async issuePermit(...args) {
+          if (status === 'replaced at permit') active = false
+          return registration.actionReview.issuePermit(...args)
+        },
+        textModelParameters: () => textOnly,
+        invocation: () => ({
+          invoke: async (_, input) => {
+            sent.push(input)
+            return { dispatched: true }
+          },
+        }),
+      },
+    },
+  )
+  const { session, fake, revoke, log } = await fixture([toolTurn('computer_use', args)], {
+    deps: {
+      registry,
+      hostToolDispatch: {
+        dispatch: async () => {
+          throw Error('missing physical gate')
         },
       },
-      {
-        ...registration,
-        packageIdentity: '@agnes/computer-use',
-        actionReview: {
-          ...registration.actionReview,
-          textModelParameters: () => textOnly,
-          invocation: () => ({
-            invoke: async (_, input) => {
-              sent.push(input)
-              return { dispatched: true }
+      ...(status === 'missing gate'
+        ? {}
+        : {
+            dispatchContextTool: async (input, authorize) => {
+              const check = await authorize()
+              check()
+              return { phase: 'responded', result: await input.invoke() }
             },
           }),
-        },
-      },
-    )
-    const { session, fake, revoke, log } = await fixture([toolTurn('computer_use', args)], {
-      deps: {
-        registry,
-        hostToolDispatch: {
-          dispatch: async () => {
-            throw Error('missing physical gate')
-          },
-        },
-        ...(status === 'missing gate'
-          ? {}
-          : {
-              dispatchContextTool: async (input, authorize) => {
-                const check = await authorize()
-                check()
-                return { phase: 'responded', result: await input.invoke() }
-              },
-            }),
-      },
-    })
-    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
-    await session.acceptInput()
-    await session.runInference()
-    const offered = fake.requests[0]?.tools.find((t) => t.name === 'computer_use')
-    expect(offered?.parameters).toMatchObject({ properties: { method: { const: 'typeText' } } })
-    expect(registry.resolve('computer_use')?.parameters).toEqual(parameters)
-    if (status === 'revoked')
-      session.onAppended((events) => {
-        if (
-          events.some(
-            (e) => e.type === 'x/core/computer-action' && (e.data as { phase: string }).phase === 'executing',
-          )
-        )
-          revoke()
-      })
+    },
+  })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+  await session.acceptInput()
+  await session.runInference()
+  const offered = fake.requests[0]?.tools.find((t) => t.name === 'computer_use')
+  if (status === 'unmounted') {
+    expect(offered).toBeUndefined()
     await session.runToolsPhase()
-    if (status === 'missing gate') {
-      expect(sent).toEqual([])
-      expect((await log.scan({ type: 'tool/result', limit: 1 }))[0]?.data).toMatchObject({
-        code: 'HOST_DISPATCH_UNAVAILABLE',
-      })
-      const intents = await log.scan({ type: 'effect/intent', fromSeq: 1, toSeq: log.lastSeq })
-      expect(intents.some((e) => (e.data as { kind: string }).kind === 'tool')).toBe(false)
-      return
-    }
-    const phases = await log.scan({ type: 'x/core/computer-action', fromSeq: 1, toSeq: log.lastSeq })
-    expect(phases.map((e) => e.data)).toMatchObject([
-      { phase: 'executing' },
-      { phase: 'settled', outcome: status === 'current' ? 'sent' : 'not_sent' },
-    ])
-    expect(sent).toEqual(status === 'current' ? [args] : [])
-  },
-)
+    expect(prepared).toBe(false)
+    expect(sent).toEqual([])
+    return
+  }
+  expect(offered?.parameters).toMatchObject({ properties: { method: { const: 'typeText' } } })
+  expect(registry.resolve('computer_use')?.parameters).toEqual(parameters)
+  if (status === 'revoked')
+    session.onAppended((events) => {
+      if (
+        events.some(
+          (e) => e.type === 'x/core/computer-action' && (e.data as { phase: string }).phase === 'executing',
+        )
+      )
+        revoke()
+    })
+  await session.runToolsPhase()
+  if (status === 'replaced at recheck' || status === 'replaced at permit') {
+    expect(prepared).toBe(true)
+    expect(active).toBe(false)
+    expect(sent).toEqual([])
+    return
+  }
+  if (status === 'missing gate') {
+    expect(sent).toEqual([])
+    expect((await log.scan({ type: 'tool/result', limit: 1 }))[0]?.data).toMatchObject({
+      code: 'HOST_DISPATCH_UNAVAILABLE',
+    })
+    const intents = await log.scan({ type: 'effect/intent', fromSeq: 1, toSeq: log.lastSeq })
+    expect(intents.some((e) => (e.data as { kind: string }).kind === 'tool')).toBe(false)
+    return
+  }
+  const phases = await log.scan({ type: 'x/core/computer-action', fromSeq: 1, toSeq: log.lastSeq })
+  expect(phases.map((e) => e.data)).toMatchObject([
+    { phase: 'executing' },
+    { phase: 'settled', outcome: status === 'current' ? 'sent' : 'not_sent' },
+  ])
+  expect(sent).toEqual(status === 'current' ? [args] : [])
+})
+
+it('requires the same witnessed decision for a private edit in application mode', async () => {
+  const r = await run('local-edit', undefined, { method: 'typeText', result: { dispatched: true } })
+  expect(r.approvals).toEqual([ready.summary])
+  expect(r.sent).toHaveLength(1)
+  expect(r.previews).toEqual([r.proofs[0]?.decisionId])
+  expect(r.decisions[0]).toMatchObject({ request: { spec: { subject: { localPreview: true } } } })
+  expect(JSON.stringify(r.decisions)).not.toContain(exampleParams.typeText.text)
+})
 
 it('requires a human decision for paste and reports only dispatch', async () => {
   const r = await run('human', undefined, { method: 'paste', result: { dispatched: true } })
+  expect(r.decisions[0]).toMatchObject({
+    request: {
+      spec: { subject: { call: { args: { contentRef: { seq: r.callSeq, hash: expect.any(String) } } } } },
+    },
+  })
+  expect(JSON.stringify(r.decisions)).not.toContain(exampleParams.paste.text)
   expect(r.approvals).toEqual([ready.summary])
   expect(r.phases).toMatchObject([
     { phase: 'waiting' },
@@ -386,6 +450,7 @@ it.each([
   ['covered', 'invoke', { ok: true, receipt: { dispatch: 'sent' } }, 'unknown'],
   ['covered', 'typeText', { dispatched: true }, 'sent'],
   ['covered', 'show', { dispatched: false }, 'not_sent'],
+  ['covered', 'show', { dispatched: false, windowId: 'parked-B', foregroundChanged: false }, 'not_sent'],
   ['handoff', 'handoff', { handoffId: 'ticket', state: 'waiting_for_user' }, 'waiting_for_user'],
   ['handoff', 'handoff', { state: 'waiting_for_user' }, 'unknown'],
   ['handoff', 'handoff', { handoffId: 'ticket', state: 'paused' }, 'unknown'],
@@ -393,6 +458,10 @@ it.each([
   'reports native %s progress for %s without persisting its result (case %#)',
   async (scenario, method, result, outcome) => {
     const r = await run(scenario, undefined, { method, result: structuredClone(result) as JsonValue })
+    if (scenario === 'read') {
+      expect(r.toolBytes).toBeGreaterThan(0)
+      expect(r.reviewedBytes).toBe(r.toolBytes)
+    }
     expect(r.phases.at(-1)).toMatchObject({ phase: 'settled', action: method, outcome })
     expect(r.projected).toMatchObject({ phase: 'settled', action: method, outcome })
     expect(JSON.stringify(r.phases)).not.toContain('ticket')
@@ -420,6 +489,30 @@ it.each([
     expect(JSON.stringify([r.result, r.phases])).not.toContain('private-failure-detail')
   },
 )
+
+it.each([
+  ['outward', 'covered', false],
+  ['outward', 'human_once', false],
+  ['outward', 'outward_once', true],
+  ['ordinary', 'human_once', true],
+  ['critical', 'human_once', true],
+  ['critical', 'outward_once', false],
+] as const)('checks app approval against the reviewed effect (%s %s)', async (risk, approval, accepted) => {
+  const r = await run('app', undefined, {
+    method: 'invoke',
+    review: { ...ready, mode: 'app', risk, approval },
+    result: { dispatched: true },
+  })
+  if (accepted) {
+    expect(r.approvals).toEqual([ready.summary])
+    expect(r.proofs).toMatchObject([{ decisionId: expect.any(String) }])
+    expect(r.sent).toEqual(['private-permit'])
+  } else {
+    expect(r.result).toMatchObject({ isError: true, code: 'ACTION_REVIEW_DENIED' })
+    expect(r.proofs).toEqual([])
+    expect(r.sent).toEqual([])
+  }
+})
 
 it.each(['paste', 'closeWindow'] as const)('refuses covered approval for %s', async (action) => {
   const r = await run('covered', undefined, { method: action })

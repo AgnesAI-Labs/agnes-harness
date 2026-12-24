@@ -318,6 +318,21 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
               : copy.name.toLowerCase().replace(/^_+|_+$/g, '') === 'computer_use'
           )
             refuse('native tool requires authenticated release and active review')
+          // Disclosure and each approval stage must resolve the same service
+          // the Host authenticated for this registration, including after awaits.
+          const actionReviewCurrent = () => {
+            try {
+              input.assertCurrent?.()
+              lease.assertInvocationAlive()
+              return (
+                !signal.aborted &&
+                input.hostGrants?.().nativeAction === true &&
+                input.nativeReview?.() === actionReview
+              )
+            } catch {
+              return false
+            }
+          }
           const projections = projectionReader(
             ports.projections,
             meta,
@@ -433,10 +448,7 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
                   const invocation = tctx.nativeActionInvocation
                   if (!invocation) throw new Error('Native action review expired')
                   const assertReviewed = () => {
-                    input.assertCurrent?.()
-                    lease.assertInvocationAlive()
-                    if (input.hostGrants?.().nativeAction !== true || input.nativeReview?.() !== actionReview)
-                      throw new Error('Native action review expired')
+                    if (!actionReviewCurrent()) throw new Error('Native action review expired')
                   }
                   assertReviewed()
                   Object.defineProperty(context, 'nativeActionInvocation', {
@@ -459,7 +471,9 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
           }
           return ports.tools.add(
             wrapped,
-            actionReview ? { ...toolMeta, executionDomain: 'host-native-action', actionReview } : toolMeta,
+            actionReview
+              ? { ...toolMeta, executionDomain: 'host-native-action', actionReview, actionReviewCurrent }
+              : toolMeta,
           )
         })
       },

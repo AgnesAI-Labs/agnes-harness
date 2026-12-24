@@ -86,9 +86,12 @@ export async function requestToolDecision(
     throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
   const original = s.state.toolCalls.get(call.toolUseId)
   if (!original || original.seq !== call.argsSeq) throw new CoreError('E_RELATION', 'DECISION_CALL_MISSING')
-  const args = inspectJsonData(call.args, 96000).ok
-    ? (call.args as JsonValue)
-    : { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
+  // Native action arguments may contain a private draft, clipboard data or
+  // target identifiers. Bind the exact call without copying it into a decision.
+  const args =
+    call.executionDomain !== 'host-native-action' && inspectJsonData(call.args, 96000).ok
+      ? (call.args as JsonValue)
+      : { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
   const bound =
     call.executionDomain === 'host-native-action'
       ? { ...source, expiresBy: Date.parse(offered.deadline) }

@@ -32,7 +32,13 @@ import {
 } from './action-evidence.js'
 import { currentPlanNote } from './plan.js'
 import { freezeRequestModel } from './request-freeze.js'
-import { prepareTurnMedia } from './request-media.js'
+import {
+  type FrameOffer,
+  frameOffer,
+  prepareTurnMedia,
+  recordFrameOffer,
+  transientToolImages,
+} from './request-media.js'
 import { bindCallRows } from './request-offer.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
 
@@ -429,6 +435,7 @@ const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze
 export type PreparedInferenceRequest = DeriveOutput & {
   stamp: ExperienceStamp | undefined
   sentPrefix: ReturnType<typeof preparePrefix>
+  offeredFrames: FrameOffer | undefined
 }
 
 function activeRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
@@ -519,6 +526,7 @@ export async function prepareInferenceRequest(
   const offeredDefs = assembly
     ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
     : disclosed
+  const offeredFrames = options === PRIMARY && computerUseAllowed ? frameOffer(s, offeredDefs) : undefined
   const preparedMedia = await prepareTurnMedia(s, op, t, {
     step,
     attempt,
@@ -562,18 +570,7 @@ export async function prepareInferenceRequest(
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
     inlineImages: {
-      ...(options === PRIMARY && attempt === 0 && s.d.requestMedia?.toolImages && !auxiliaryVision
-        ? {
-            computer: {
-              frames: computerFrames(s).candidates(surface),
-              limits: s.d.requestMedia.mediaLimits,
-              maxCaptures: s.d.requestMedia.toolImages.capture.maxImagesPerModelRequest,
-              captureSeqs: new Set(
-                surface.filter((n) => n.event.origin === 'tool:computer_use').map((n) => n.seq),
-              ),
-            },
-          }
-        : {}),
+      ...(attempt === 0 && !auxiliaryVision ? transientToolImages(s, surface, model, offeredFrames) : {}),
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
@@ -638,7 +635,7 @@ export async function prepareInferenceRequest(
       : out.request.maxTokens,
   )
   if (attempt > 0 && s.d.requestMedia && t.lastHeader) verifyInlineRetry(t.lastHeader, out.header)
-  const prepared = attachAssembly({ ...out, stamp, sentPrefix }, assembly)
+  const prepared = attachAssembly({ ...out, stamp, sentPrefix, offeredFrames }, assembly)
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
     prepareToolAvailability(prepared, {
@@ -1168,7 +1165,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     for await (const ev of execution.stream()) {
       if (ev.type === 'sent') {
         preparedOutput.sentPrefix?.(out.request)
-        t.lastPrefix = mintedPrefix
+        t.lastPrefix = recordFrameOffer(mintedPrefix, preparedOutput.offeredFrames)
         sentWritten = true
       } else if (ev.type === 'text_delta') {
         text += ev.delta

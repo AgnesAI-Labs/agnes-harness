@@ -27,19 +27,24 @@ function nativeModelView(s: SessionImpl, snapshot: RegistrySnapshot, images: boo
   let byName: Map<string, import('../../registry/tools.js').RegisteredTool> | undefined
   for (const [name, def] of snapshot.byName) {
     if (def.executionDomain !== 'host-native-action') continue
+    const review = actionReviewFor(def)
+    if (!review) {
+      byName ??= new Map(snapshot.byName)
+      byName.delete(name)
+      continue
+    }
     if (
       images &&
       (name !== 'computer_use' || def.packageIdentity !== '@agnes/computer-use' || computerFrameRoute(s))
     )
       continue
-    const review = actionReviewFor(def)
-    const text = review?.textModelParameters?.()
+    const text = review.textModelParameters?.()
     if (!text) continue
     byName ??= new Map(snapshot.byName)
     byName.set(name, {
       ...def,
       modelParameters: text,
-      description: review?.textModelDescription?.() ?? def.description,
+      description: review.textModelDescription?.() ?? def.description,
     })
   }
   return byName ? { ...snapshot, byName, defs: [...byName.values()] } : snapshot
