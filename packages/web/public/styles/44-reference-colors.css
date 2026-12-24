@@ -116,13 +116,6 @@
     & .composer-meta #composer-workspace [data-workspace-label] {
       color: var(--agnes-text-primary);
     }
-    & #composer #send[data-mode="idle"]:not(:disabled) {
-      color: var(--agnes-text-inverse);
-      background: var(--agnes-brand-primary);
-    }
-    & #composer #send[data-mode="idle"]:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--agnes-brand-primary) 88%, var(--agnes-text-primary));
-    }
   }
   @media (min-width: 541px) {
     :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) #composer {

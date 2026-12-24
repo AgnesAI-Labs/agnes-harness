@@ -685,7 +685,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     <span className="composer-session-controls">{slots.sessionControls}</span>
                   )}
                 {slots?.model}
-                {/* Context use sits with the model it measures: a ring and a share, details on hover. */}
                 <section id="session-usage" aria-label={t('composer.usage.label')} hidden={!showUsage}>
                   <dependencies.UsagePanel usage={view.usage} connected={view.connected} t={t} />
                 </section>

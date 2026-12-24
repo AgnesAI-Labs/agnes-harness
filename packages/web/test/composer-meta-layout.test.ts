@@ -33,8 +33,9 @@ describe('composer rows', () => {
   })
 
   it('keeps 16px text/peer gaps and 8px action-edge clearance', () => {
-    expect(rule('.composer-content')).toContain('padding: var(--s16) var(--s16) var(--s4)')
+    expect(rule('.composer-content')).toContain('padding: var(--s12) var(--s16) 0')
     expect(rule('.composer-footer')).toContain('padding: var(--s4) var(--s8) var(--s8) var(--s16)')
+    expect(rule('#send[data-mode="idle"]:not(:disabled)')).toContain('background: var(--agnes-brand-primary)')
     expect(rule('.composer-controls')).toContain('gap: var(--s16)')
   })
 

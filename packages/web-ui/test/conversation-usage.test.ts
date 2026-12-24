@@ -38,14 +38,12 @@ const rows = () =>
 
 it('renders only actual context fields with the existing ring, values and labels', async () => {
   await render(usage)
-  // The gauge shows the share; the full reading is the tooltip and the accessible name.
-  expect(host.querySelector('.usage-percent')?.textContent).toBe('1%')
-  expect(host.querySelector('.usage-summary-label')?.textContent).toBe('上下文约 1.5K / 128.0K · 1.2%')
+  expect(host.querySelector('.agh-disclosure-summary')?.textContent).toBe('')
   expect(host.querySelector('.agh-tooltip-anchor > .agh-disclosure-summary')?.hasAttribute('title')).toBe(
     false,
   )
   expect(host.querySelector<HTMLElement>('.agh-disclosure-summary')?.getAttribute('aria-label')).toBe(
-    '查看上下文约 1.5K / 128.0K · 1.2%. 上下文占用为后台估算。',
+    '查看上下文用量。已用 1.5k token，剩余 126.5k token. 上下文占用为后台估算。',
   )
   expect(host.querySelector<HTMLElement>('.usage-ring')?.style.getPropertyValue('--usage-pct')).toBe('1.2%')
   expect(host.querySelector<HTMLElement>('.usage-bar > span')?.style.width).toBe('1.2%')
@@ -65,8 +63,8 @@ it('renders only actual context fields with the existing ring, values and labels
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     trigger.focus()
   })
-  expect(document.getElementById(trigger.getAttribute('aria-describedby') ?? '')?.textContent).toContain(
-    '上下文约 1.5K / 128.0K · 1.2%. 上下文占用为后台估算。',
+  expect(document.getElementById(trigger.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+    '已用 1.5k token，剩余 126.5k token',
   )
   await act(async () => trigger.click())
   expect(trigger.getAttribute('aria-expanded')).toBe('true')
@@ -153,6 +151,9 @@ it('clears missing usage and restarts closed with current fields for another ses
 
 it('shows truthful over-window numbers while capping the ring and bar', async () => {
   await render({ ...usage, context: { ...usage.context, tokens: 256000 } })
+  expect(host.querySelector('.agh-disclosure-summary')?.getAttribute('aria-label')).toContain(
+    '已用 256k token，剩余 0 token',
+  )
   expect(host.querySelector('.usage-context-value')?.textContent).toBe('200.0%')
   expect(host.querySelector<HTMLElement>('.usage-ring')?.style.getPropertyValue('--usage-pct')).toBe('100%')
   expect(host.querySelector<HTMLElement>('.usage-bar > span')?.style.width).toBe('100%')

@@ -156,14 +156,11 @@
       & #composer {
         width: min(calc(100% - 2.5rem), calc(var(--composer-card-max-width) - 0.5rem));
       }
-      & .composer-content {
-        min-height: 5.75rem;
-      }
       & #prompt {
         align-self: flex-start;
       }
       & .composer-footer {
-        padding: var(--s8);
+        padding-inline: var(--s8);
       }
       & .composer-voice-button[data-testid="voice-mic"] {
         width: 2.5rem;
@@ -950,7 +947,7 @@
   /* Insets follow the card's larger radius, so text and controls clear its corners. */
   .composer-content {
     position: relative;
-    padding: var(--s16) var(--s16) var(--s4);
+    padding: var(--s12) var(--s16) 0;
   }
   .composer-footer {
     padding: var(--s4) var(--s8) var(--s8) var(--s16);
@@ -964,7 +961,7 @@
     display: flex;
     align-items: start;
     position: absolute;
-    top: var(--s16);
+    top: var(--s12);
     inset-inline: var(--s16);
     z-index: 2;
     max-height: 3.2em;
@@ -1314,7 +1311,10 @@
       background-color var(--transition-fast),
       transform var(--transition-fast);
   }
-  #send:hover:not(:disabled) {
+  #send[data-mode="idle"]:not(:disabled) {
+    background: var(--agnes-brand-primary);
+  }
+  #send:not([data-mode="idle"]):hover:not(:disabled) {
     border-color: transparent;
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
@@ -1490,38 +1490,24 @@
     height: var(--s32);
     display: inline-flex;
     align-items: center;
-    gap: var(--s8);
+    justify-content: center;
     padding: 0;
     border-radius: var(--radius-control);
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    font-variant-numeric: tabular-nums;
-    width: auto;
+    width: var(--s24);
     cursor: pointer;
-  }
-  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary:hover,
-  .session-usage[data-open="true"] > .agh-tooltip-anchor > .agh-disclosure-summary {
-    color: var(--agnes-text-primary);
   }
   .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary > .agh-disclosure-marker {
     display: none;
   }
-  /* The ring takes the status colour through currentColor; the percentage keeps the text colour. */
+  /* The ring uses the brand colour until context pressure increases. */
   .session-usage .usage-ring {
-    color: var(--agnes-status-success-solid);
+    color: var(--agnes-brand-primary);
   }
   .session-usage[data-pressure="medium"] .usage-ring {
     color: var(--agnes-status-warning-solid);
   }
   .session-usage[data-pressure="high"] .usage-ring {
     color: var(--agnes-status-danger-solid);
-  }
-  .usage-summary-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
 
   /* Approval mode list, inside the shared popover surface. */

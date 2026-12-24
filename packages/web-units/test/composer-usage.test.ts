@@ -98,7 +98,7 @@ it('renders the injected pickers and usage gauge in its own tree and feeds them 
     const usage = host.querySelector<HTMLElement>('#session-usage')
     expect(usage?.closest('#composer .composer-controls')).toBeTruthy()
     expect(usage?.hidden).toBe(false)
-    expect(usage?.querySelector('.usage-percent')?.textContent).toBe('1%')
+    expect(usage?.querySelector('.usage-ring')).toBeTruthy()
     expect(usage?.textContent).toContain('上次同步')
 
     expect(model.mock.lastCall?.[0]).toMatchObject({
