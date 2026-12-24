@@ -84,8 +84,7 @@ function trainingTask(request: string) {
   )
 }
 
-// Adapt the ordering of fh-std-l2-dc2 (7a317804f) to the existing turn-scoped
-// unattended note. Only a visible owner request selects the fixed text.
+// Keep the trusted turn note free of text copied from the request.
 export function taskGuidance(s: SessionImpl, trigger: number, disclosed: readonly string[]) {
   if (
     s.preset.name !== 'minimal-code' ||

@@ -14,7 +14,7 @@ export function unattendedMinimalCode(s: SessionImpl): boolean {
   )
 }
 
-/** Restrict additional guidance to an unmodified recipe and one visible owner request. */
+/** Only the current owner's single visible text block can select additional guidance. */
 export function minimalRequest(s: SessionImpl, surface: readonly SurfaceNode[], trigger?: number) {
   const binding = s.d.systemPrompt
   if (!unattendedMinimalCode(s) || binding?.config.fullOverride !== undefined) return
@@ -70,7 +70,6 @@ function downloadsSamples(text: string) {
   return false
 }
 
-// Adapted from the closed-book policy in bench_1214-fh-w3 (7a317804f).
 // Classify executable positions and explicit calls, never a name in arbitrary prose.
 // This preflight is guidance for independent work. Authorization and confinement still apply.
 const engine = /^(?:stockfish|fairy-stockfish|lc0|lczero|gnuchess|crafty)(?:\.exe)?$/i

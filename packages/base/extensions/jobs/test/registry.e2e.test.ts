@@ -284,10 +284,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await jobs.dispose()
     }
   })
-  // Unattended service tasks: `agh -p` started the server the task asked for, said it would be
-  // left running, and closing the session at exit killed it before the verifier connected. Jobs an
-  // unattended turn listed as still running are now let go at close (both default and
-  // shell-foreground / minimal-code guidance); anything else is still stopped.
+  // Foreground guidance changes the reminder text. Both modes keep listed jobs alive on close.
   it('lets the jobs an unattended turn listed outlive session close, and still stops the rest', async () => {
     const jobs = new ShellJobs()
     const ctx = context('kept')

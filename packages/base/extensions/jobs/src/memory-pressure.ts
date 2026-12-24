@@ -26,7 +26,6 @@ export function memorySource(read: (file: string) => string | undefined = readTe
   }
 }
 
-// Based on the foreground/bounded-cgroup observations in bench_1214-fh-w3 (7a317804f).
 // Only wake the waiter. The caller still owns the process and its original deadline.
 export class MemoryPressure {
   private last: number | undefined
