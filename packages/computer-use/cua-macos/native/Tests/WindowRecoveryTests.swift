@@ -58,6 +58,13 @@ final class WindowRecoveryTests: XCTestCase {
     let explicit = try signedCall("show", ["appHandle": "app", "windowId": "a"], tool: "review")
     var reviews = Reviews()
     XCTAssertNil(try reviews.take(show, lease: "lab"))
+    // Queue admission, grant verification or reply validation can fail
+    // outside Desktop.operate. None may leave this sample consumable.
+    reviews.record(list, lease: "lab", sample: pair(now))
+    reviews.retire()
+    XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+    reviews.record(list, lease: "lab", sample: pair(now))
+    XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
     for other in [try signedCall("getApp", ["selector": "selected"]), explicit,
       try signedCall("listWindows", app, tool: "replacement")] {
       reviews = Reviews()

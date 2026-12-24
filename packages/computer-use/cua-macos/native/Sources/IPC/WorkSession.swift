@@ -26,7 +26,10 @@
     mutating func handle(_ h: Object, _ p: Object, ticket: RequestScheduler.Ticket?) throws -> Object {
       let start = ticket?.received ?? .now
       var entered = false
+      var keepShowPreflight = false
       defer {
+        // Include queue refusals and launch paths that never reach Desktop.
+        if !keepShowPreflight { desktop?.showPreflights.retire() }
         if let context, let ticket {
           if entered { context.scheduler.leave(ticket, isolated: fence.keys.blocked) }
           else { context.scheduler.discard(ticket) }
@@ -115,6 +118,7 @@
           else { throw Refusal.unavailable }
         }
         accepted = true
+        keepShowPreflight = call.kind == .listWindows
         trace?.record(dispatched: (value as? Object)?["dispatched"] as? Bool)
         return payload
       } catch {

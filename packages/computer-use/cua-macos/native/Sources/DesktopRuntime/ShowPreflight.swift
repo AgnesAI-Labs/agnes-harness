@@ -78,8 +78,14 @@ struct ShowPreflights<Front: Equatable, Element: Hashable> {
   // this set. A retired multi-window request must never become a single or reopen.
   private var reserved = Set<String>()
 
-  mutating func record(_ call: MethodCall, lease: String, sample: Sample?) {
+  mutating func retire() {
+    // Never let a failed reply turn an old multi-window review into a
+    // single-window request or an implicit reopen.
     pending = nil
+  }
+
+  mutating func record(_ call: MethodCall, lease: String, sample: Sample?) {
+    retire()
     guard call.kind == .listWindows, reserved.insert(sha(Data(call.toolUseId.utf8))).inserted,
       let sample, sample.id.utf8.elementsEqual(call.toolUseId.utf8),
       sample.instance == call.params["appHandle"] as? String else { return }
@@ -88,7 +94,7 @@ struct ShowPreflights<Front: Equatable, Element: Hashable> {
 
   // Consume before any fallible work, including for unrelated or rejected calls.
   mutating func take(_ call: MethodCall, lease: String) throws -> Sample? {
-    defer { pending = nil }
+    defer { retire() }
     guard call.kind == .show, call.params["windowId"] == nil else { return nil }
     guard let pending else {
       guard !reserved.contains(sha(Data(call.toolUseId.utf8))) else { throw Refusal.stale }
