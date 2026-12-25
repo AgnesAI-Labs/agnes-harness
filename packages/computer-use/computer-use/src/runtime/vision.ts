@@ -50,7 +50,10 @@ export function createVision(
         bytes.readUInt32BE(16) === width &&
         bytes.readUInt32BE(20) === height,
     )
-    const until = started + 7000
+    // The model normally spends several seconds generating the next step after
+    // a capture. Keep the frame alive for the full bounded transient window so
+    // it can still reach that next request and authorize frame coordinates.
+    const until = Math.max(started + 7000, performance.now() + 9900)
     const valid = (): boolean =>
       active === entry && performance.now() < until && current() && revision() === grantRevision && readable()
     const entry = { windowId, valid, delivered: false }
