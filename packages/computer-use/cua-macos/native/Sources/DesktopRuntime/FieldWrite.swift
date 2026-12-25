@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import OSLog
 
 // An authenticated write receipt, never an independent permission. The next
 // key needs a new observation and a permit naming this exact operation.
@@ -28,7 +29,22 @@ struct FieldWrite {
     self.activity = activity
   }
 
+  // History is an independent read, including the automatic before/after
+  // thumbnails. It cannot extend this deadline or grant access to a peer.
+  func retained(by call: MethodCall) -> Bool {
+    .now < expires && call.params["windowId"] as? String == window &&
+      (call.confirmsField || call.kind == .getState || call.history)
+  }
+
   func confirm(_ input: InputDispatch, _ element: ElementState) throws {
+    enum Phase: String { case receipt, observation, dispatch, path, labels, space, cover, fence, key, complete }
+    var phase = Phase.receipt
+    defer {
+      if phase != .complete {
+        Logger(subsystem: "ai.agnes.computer-use", category: "input")
+          .error("fieldConfirmation failed stage=\(phase.rawValue, privacy: .public)")
+      }
+    }
     let obs = input.observation
     let receiver = obs.window.window
     let process = receiver.owner
@@ -40,20 +56,30 @@ struct FieldWrite {
       let marker = input.access.pressMarker, let source = obs.inputSource,
       let number = obs.window.screenID, number == obs.window.catalogID
     else { throw Refusal.stale }
+    phase = .observation
     try obs.requireDelivered(element.id)
     let owner = KeyGuardian.Owner(lease: input.lease, action: input.call.operation, epoch: input.call.epoch)
     let app = try process.validate()
     let stroke = KeyStroke(code: CGKeyCode(kVK_Return), flags: [])
+    phase = .dispatch
     try input.send {
+      phase = .path
       try obs.checkTreePath(element)
       try element.validate()
       try source.requireSame(KeyboardSource.current())
-      guard try node.safeKeyboardLabels(), receiver.numberIsCurrent, let field = element.frame,
-        WindowSpace.read(number).displayed(onScreen: true, stageManager: WindowSpace.stageManager),
-        try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: obs.window.rect,
+      phase = .labels
+      guard try node.safeKeyboardLabels(), receiver.numberIsCurrent, let field = element.frame
+      else { throw Refusal.forbidden }
+      phase = .space
+      guard WindowSpace.read(number).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
+      else { throw Refusal.forbidden }
+      phase = .cover
+      guard try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: obs.window.rect,
           id: number, field: field) == .visible
       else { throw Refusal.forbidden }
+      phase = .fence
       try input.beforeSend()
+      phase = .key
       // The pair and its release stay on the original PID. Navigation may
       // immediately replace the editor. Only the caller observes that outcome.
       return try requireDelivery(stroke.send(to: process, in: input.access, owner: owner,
@@ -68,5 +94,6 @@ struct FieldWrite {
             && (node.read(kAXValueAttribute) as? String)?.utf8.elementsEqual(value.utf8) == true
         }))
     }
+    phase = .complete
   }
 }
