@@ -119,6 +119,7 @@ enum WindowRecovery: String {
   // lost receiver all retire the old targets. A later list must issue new ones.
   static func once<Result: Equatable>(
     attempt: WindowAttempt, check: () throws -> Void, invalidate: () -> Void,
+    sameTarget: (Result, Result) -> Bool = (==),
     send: () throws -> Void, read: () throws -> Result?, verify: (Result) throws -> Void = { _ in },
     pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
   ) throws -> Result {
@@ -128,7 +129,7 @@ enum WindowRecovery: String {
     defer { invalidate() }
     try send()
     attempt.dispatched = true
-    let result = try landing(check: check, read: read, pause: pause)
+    let result = try landing(check: check, sameTarget: sameTarget, read: read, pause: pause)
     // Invalidation publishes an empty selection. Finish the live lease
     // check first, including for reopen where there was no selected token.
     try verify(result)
@@ -138,13 +139,13 @@ enum WindowRecovery: String {
   // Pin the first complete result, even across gaps. Require two consecutive
   // observations, never settling on a replacement after a transient window.
   static func landing<Result: Equatable>(
-    check: () throws -> Void, read: () throws -> Result?,
+    check: () throws -> Void, sameTarget: (Result, Result) -> Bool = (==), read: () throws -> Result?,
     pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) },
     now: () -> ContinuousClock.Instant = { .now }
   ) throws -> Result {
     let end = now() + .seconds(1)
-    var first: Result?
-    var consecutive = false
+    var pinned: Result?
+    var previous: Result?
     for i in 0..<20 {
       try check()
       guard now() < end else { break }
@@ -152,11 +153,12 @@ enum WindowRecovery: String {
       try check()
       guard now() < end else { break }
       if let result {
-        if let first, result != first { throw Refusal.stale }
-        if consecutive { return result }
-        first = result
+        if let pinned {
+          guard sameTarget(pinned, result) else { throw Refusal.stale }
+        } else { pinned = result }
+        if previous == result { return result }
       }
-      consecutive = result != nil
+      previous = result
       if i < 19 { pause() }
     }
     throw Refusal.unconfirmed
@@ -197,7 +199,7 @@ enum WindowRecovery: String {
     checkShow: (WindowAttempt) throws -> Void
   ) throws -> Readback {
     // Keep diagnostics local and free of identifiers and window content.
-    enum Phase: String { case admission, focus, dispatch, roots, window, feedback }
+    enum Phase: String { case admission, focus, dispatch, roots, window, feedback, stability }
     var phase = Phase.admission
     defer {
       if attempt.dispatched != false && attempt.onCurrentSpace != true {
@@ -214,12 +216,13 @@ enum WindowRecovery: String {
       if desktop.access.windowActivity != nil, attempt.dispatched == false,
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
-      phase = .focus
+      phase = attempt.feedback == nil ? .focus : .feedback
       try checkShow(attempt)
       guard .now < deadline, desktopAvailable(), Permissions.accessibilityGranted else {
         throw Refusal.stale
       }
       _ = try owner.validate()
+      phase = .stability
       // checkShow pins the front process, receiver and Spaces together.
       // A second foreground read here could race the first AX publication.
     }
@@ -228,7 +231,16 @@ enum WindowRecovery: String {
     guard route == self else { throw Refusal.stale }
     if desktop.access.windowActivity == nil && !ActivityTracker.idle { throw InputYield() }
     var firstWindow = selected?.window.ax
-    let result: Readback = try Self.once(attempt: attempt, check: validate, invalidate: desktop.invalidateWindows) {
+    // A new window can change its title and placement during creation. Pin
+    // identity across those changes and still require two identical samples.
+    func sameTarget(_ first: Readback, _ next: Readback) -> Bool {
+      guard self == .reopen else { return first == next }
+      let a = first.window, b = next.window
+      return a.window.binding == b.window.binding && a.screenID != nil && a.screenID == b.screenID
+        && a.pointerDisplay == b.pointerDisplay
+    }
+    let result: Readback = try Self.once(attempt: attempt, check: validate,
+      invalidate: desktop.invalidateWindows, sameTarget: sameTarget) {
       phase = .dispatch
       if let event {
         _ = try event.sendEvent(options: [.neverInteract, .noReply], timeout: 0)

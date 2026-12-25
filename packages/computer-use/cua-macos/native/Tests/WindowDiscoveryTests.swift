@@ -966,6 +966,11 @@ extension WindowDiscoveryTests {
       attempt: attempt, check: {}, invalidate: { retired = true },
       send: { sends += 1 }, read: { windows.removeFirst() }, pause: {})
     XCTAssertEqual(result, "fresh")
+    var frames = ["1:opening", "1:visible", "1:visible"]
+    let final = try WindowRecovery.landing(check: {}, sameTarget: { $0.first == $1.first },
+      read: { frames.removeFirst() }, pause: {})
+    XCTAssertEqual(final, "1:visible")
+    XCTAssertTrue(frames.isEmpty)
     XCTAssertEqual(attempt.dispatched, true)
     XCTAssertTrue(retired)
     XCTAssertEqual(sends, 1)
