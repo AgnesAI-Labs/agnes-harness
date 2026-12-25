@@ -386,7 +386,11 @@ export function createMcpRowRuntime(
           statuses: settled,
           ...(bootTargets && invitation
             ? {
-                bootRegistration: () => bootTargets()?.map(({ row }) => row),
+                bootRegistration() {
+                  const targets = bootTargets()
+                  if (targets?.some(({ row }) => row.remainingMs !== null && row.remainingMs <= 0)) return
+                  return targets?.map(({ row }) => row)
+                },
                 confirmBoot(issued: readonly McpBootRegistrationRow[]): McpBootConfirmReply | undefined {
                   const targets = bootTargets()
                   const report = deps.onStatus
@@ -400,6 +404,12 @@ export function createMcpRowRuntime(
                     })
                   )
                     return undefined
+                  // Only an otherwise valid confirmation may request ordinary recovery.
+                  // Do not publish even a partial set of observations for an expired batch.
+                  if (targets.some(({ row }) => row.remainingMs !== null && row.remainingMs <= 0))
+                    throw Object.assign(new Error('MCP boot attempt expired'), {
+                      code: 'E_MCP_BOOT_CONFIRM_EXPIRED',
+                    })
                   const rows = targets.map(({ row, status, isCurrent }) => {
                     // Keep the original status and timestamp. Only its transmission has a new sequence.
                     const observation = { id: invitation, revision: row.revision, sequence: ++sequence }

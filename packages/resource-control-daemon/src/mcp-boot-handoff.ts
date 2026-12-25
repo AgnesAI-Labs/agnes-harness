@@ -166,11 +166,25 @@ export function createMcpBootHandoff({ store, profile, pool }: ResourceAdapterOp
         ]),
       )
       const sentAt = performance.now()
-      const raw = await link.command(
-        'resourceMcpConfirmBoot',
-        { mcpObservation: invitation, mcpBootRegistration: registration },
-        { timeoutMs: 31_000, signal: requestSignal },
-      )
+      let raw: unknown
+      try {
+        raw = await link.command(
+          'resourceMcpConfirmBoot',
+          { mcpObservation: invitation, mcpBootRegistration: registration },
+          { timeoutMs: 31_000, signal: requestSignal },
+        )
+      } catch (error) {
+        requestSignal.throwIfAborted()
+        // A registration with only settled rows has no outstanding attempt to expire.
+        if (
+          (error as { code?: unknown } | null)?.code === 'E_MCP_BOOT_CONFIRM_EXPIRED' &&
+          registration.rows.some((row) => row.remainingMs !== null) &&
+          selected.live() &&
+          targets.every(({ serverId }) => witness.bootIsCurrent(serverId))
+        )
+          return
+        throw error
+      }
       requestSignal.throwIfAborted()
       const rows = confirmedRows(raw, registration)
       if (!rows || rows.some(({ serverId, sequence }) => sequence <= (before.get(serverId) ?? 0)))

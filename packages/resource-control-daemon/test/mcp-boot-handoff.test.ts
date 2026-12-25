@@ -282,9 +282,18 @@ it.each([
   'wrong profile',
   'malformed reply',
   'same-version remount',
+  'expiry without a pending attempt',
 ])('refuses a handoff with %s without dispatching an apply against the old proof', async (mode) => {
   const f = await fixture()
   if (mode === 'wrong profile') f.link.hello = Promise.resolve({ ...f.hello, profileHash: 'c'.repeat(64) })
+  if (mode === 'expiry without a pending attempt')
+    f.link.hello = Promise.resolve({
+      ...f.hello,
+      mcpBootRegistration: {
+        ...f.registration,
+        rows: f.registration.rows.map((row) => ({ ...row, remainingMs: null })),
+      },
+    })
   if (mode === 'unrelated snapshot') {
     const snapshotRevision = 'd'.repeat(64)
     f.link.hello = Promise.resolve({
@@ -294,6 +303,8 @@ it.each([
     })
   }
   f.command.mockImplementation(async () => {
+    if (mode === 'expiry without a pending attempt')
+      throw Object.assign(new Error('MCP boot attempt expired'), { code: 'E_MCP_BOOT_CONFIRM_EXPIRED' })
     if (mode === 'same-version remount')
       throw Object.assign(new Error('MCP boot confirmation refused'), { code: 'E_MCP_BOOT_CONFIRM_REFUSED' })
     if (mode === 'malformed reply') return { rows: [] }
@@ -324,34 +335,44 @@ it.each([
   }
 })
 
-it('falls back once after expiry of a verified confirmation', async () => {
-  const f = await fixture()
-  let clockOffsetMs = 0
-  const now = performance.now.bind(performance)
-  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffsetMs)
-  f.command.mockImplementation(async (method) => {
-    if (method === 'resourceMcpApply')
-      return {
-        status: f.state('slow', 'ready'),
-        observation: { id: invitation, revision: f.revisionOf('slow'), sequence: 5 },
+it.each(['worker', 'daemon'])(
+  'falls back once after the %s verifies expiry of the same installation',
+  async (side) => {
+    const f = await fixture()
+    let clockOffsetMs = 0
+    const now = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffsetMs)
+    f.command.mockImplementation(async (method) => {
+      if (method === 'resourceMcpApply')
+        return {
+          status: f.state('slow', 'ready'),
+          observation: { id: invitation, revision: f.revisionOf('slow'), sequence: 5 },
+        }
+      expect(method).toBe('resourceMcpConfirmBoot')
+      if (side === 'worker') {
+        f.report('offline', 'unavailable', 4)
+        await vi.waitFor(async () =>
+          expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable')),
+        )
+        throw Object.assign(new Error('MCP boot attempt expired'), { code: 'E_MCP_BOOT_CONFIRM_EXPIRED' })
       }
-    expect(method).toBe('resourceMcpConfirmBoot')
-    const proof = f.confirm()
-    clockOffsetMs = 10_000
-    return proof
-  })
-  try {
-    await f.start()
-    expect(f.command.mock.calls.map(([method]) => method)).toEqual([
-      'resourceMcpConfirmBoot',
-      'resourceMcpApply',
-    ])
-    expect(await f.status('slow')).toEqual(f.state('slow', 'ready'))
-    expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
-  } finally {
-    clock.mockRestore()
-  }
-})
+      const proof = f.confirm()
+      clockOffsetMs = 10_000
+      return proof
+    })
+    try {
+      await f.start()
+      expect(f.command.mock.calls.map(([method]) => method)).toEqual([
+        'resourceMcpConfirmBoot',
+        'resourceMcpApply',
+      ])
+      expect(await f.status('slow')).toEqual(f.state('slow', 'ready'))
+      expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
 
 it('propagates journal corruption encountered after a complete worker reply', async () => {
   const f = await fixture()
