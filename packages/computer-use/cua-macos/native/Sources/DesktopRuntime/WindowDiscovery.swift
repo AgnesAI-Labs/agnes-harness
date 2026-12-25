@@ -247,7 +247,7 @@ extension Desktop {
       try Task.checkCancellation()
       try check()
       _ = try process.validate()
-      guard .now < deadline, desktopAvailable(), Permissions.probe().ready else {
+      guard .now < deadline, desktopAvailable(), Permissions.accessibilityGranted else {
         throw Refusal.unavailable
       }
     }

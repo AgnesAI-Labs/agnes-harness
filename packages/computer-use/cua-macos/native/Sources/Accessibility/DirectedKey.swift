@@ -86,7 +86,7 @@ extension KeyboardPlan {
       plan.deadline > .now && process.isCurrent && plan.fence.holding(owner, activity: activity)
     }
     func ready() -> Bool {
-      desktopAvailable() && Permissions.probe().ready && app.isActive
+      desktopAvailable() && Permissions.accessibilityGranted && app.isActive
         && NSWorkspace.shared.frontmostApplication == app
         && control.node.read(kAXFocusedAttribute) as? Bool == true
         && (try? plan.observation.context.check(control.window)) != nil
@@ -98,7 +98,7 @@ extension KeyboardPlan {
       let verified = PasteConsumption.wait(deadline: plan.deadline, live: {
         live() && app.isActive && NSWorkspace.shared.frontmostApplication == app
       }) {
-        try demand(desktopAvailable() && Permissions.probe().ready)
+        try demand(desktopAvailable() && Permissions.accessibilityGranted)
         try inputSource.requireSame(KeyboardSource.current())
         try plan.observation.window.check()
         if let effect { return try effect.verify(el, plan.observation) }

@@ -264,7 +264,7 @@
     // Keep approval on this connection's worker, outside the execution slot.
     static func startShared(_ context: ConnectionContext, reservation: LoginLock) throws {
       try demand(Bundle.main.bundleIdentifier == InstalledApp.identifier && context.host > 1
-        && desktopAvailable() && Permissions.probe().ready)
+        && desktopAvailable() && Permissions.accessibilityGranted)
       try context.receiveTimeout(4, seconds: 3)
       let bootstrap = try DiagnosticSession.readBootstrap(context.file(4), shared: true)
       let control = try bootstrap.bindControl()
@@ -273,7 +273,7 @@
       let stamp = try reservation.marker.snapshot()
       func validate() throws {
         try demand(!context.expired && control.current && reservation.current
-          && desktopAvailable() && Permissions.probe().ready)
+          && desktopAvailable() && Permissions.accessibilityGranted)
         try reservation.marker.validate(stamp)
       }
       var peer: pid_t?

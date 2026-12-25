@@ -81,7 +81,7 @@ extension WindowStore {
 
 extension Desktop {
   func showContext() throws -> ShowContext<NSRunningApplication, AXUIElement> {
-    guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
+    guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
     guard !WindowSpace.stageManager else { throw Refusal.unavailable }
     let app = try process.validate()

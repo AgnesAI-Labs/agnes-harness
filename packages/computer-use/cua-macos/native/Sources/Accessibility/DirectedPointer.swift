@@ -17,7 +17,7 @@ extension InputDispatch {
         defer { if attempted { access.windowActivity?.didDispatch(scope.target) } }
         return try hover.move(in: scope, path: target.path, inspect: target.inspect,
           validate: target.validate, check: {
-            guard desktopAvailable(), Permissions.probe().ready, PointerPair.released,
+            guard desktopAvailable(), Permissions.accessibilityGranted, PointerPair.released,
               try access.held.inputs(target: scope.target).isEmpty else { throw Refusal.forbidden }
             try KeyboardPlan.released(nil)
             try beforeSend()
@@ -172,7 +172,7 @@ extension PointerPlan {
         plan.fence.takeover()
         return false
       }
-      return desktopAvailable() && Permissions.probe().ready
+      return desktopAvailable() && Permissions.accessibilityGranted
         && CGPreflightPostEventAccess() && CGPreflightListenEventAccess()
         && process.isCurrent && plan.deadline > .now
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == process.pid

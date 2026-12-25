@@ -132,7 +132,7 @@ extension InputContext {
       // Watcher startup, materialization and key preparation can each
       // outlive the original menu, receiver or foreground evidence.
       guard try resolve() == route, Clipboard.permitted, desktopAvailable(),
-        Permissions.probe().ready, current() else { throw Refusal.stale }
+        Permissions.accessibilityGranted, current() else { throw Refusal.stale }
       try source.requireSame(KeyboardSource.current())
     }
     return plan.run(deadline: deadline, live: current, validate: verifyRoute, publish: { payload, check, willPublish in
@@ -146,7 +146,7 @@ extension InputContext {
           (try? observation.context.check(el.control.window, receiver: el.control.node)) != nil,
           el.control.node.read(kAXFocusedAttribute) as? Bool == true,
           (try? KeyboardSource.current()) == source, Clipboard.permitted,
-          desktopAvailable(), Permissions.probe().ready, current() else { return false }
+          desktopAvailable(), Permissions.accessibilityGranted, current() else { return false }
         if case .menu(let item, _) = route {
           guard item.belongs(to: target.pid), item.enabled(for: kAXMenuItemRole),
             (try? KeyboardPlan.released(nil)) != nil else { return false }
@@ -165,7 +165,7 @@ extension InputContext {
         to: target, in: fence, owner: owner, marker: marker,
         alive: { live() && .now < until }, ready: ready)
     }, read: { until in
-      guard Clipboard.permitted, desktopAvailable(), Permissions.probe().ready,
+      guard Clipboard.permitted, desktopAvailable(), Permissions.accessibilityGranted,
         current(), .now < until else { throw Refusal.stale }
       try source.requireSame(KeyboardSource.current())
       try observation.window.check()

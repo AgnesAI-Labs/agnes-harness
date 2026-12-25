@@ -181,7 +181,7 @@ struct WindowSnapshot {
     let root = AXUIElementCreateApplication(owner.pid)
     let check = { [expires] in
       try validate()
-      guard .now < expires, desktopAvailable(), Permissions.probe().ready else {
+      guard .now < expires, desktopAvailable(), Permissions.accessibilityGranted else {
         throw Refusal.stale
       }
       _ = try owner.validate()

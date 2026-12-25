@@ -139,10 +139,10 @@ public final class ClipboardWatch {
       try serve(
         link, current: { control.current }, exclusive: { lock.current },
         recheck: {
-          lock.current && desktopAvailable() && Clipboard.permitted && Permissions.probe().ready
+          lock.current && desktopAvailable() && Clipboard.permitted && Permissions.accessibilityGranted
         }
       ) {
-        guard lock.current, desktopAvailable(), Permissions.probe().ready, Clipboard.permitted
+        guard lock.current, desktopAvailable(), Permissions.accessibilityGranted, Clipboard.permitted
         else {
           throw Refusal.unavailable
         }

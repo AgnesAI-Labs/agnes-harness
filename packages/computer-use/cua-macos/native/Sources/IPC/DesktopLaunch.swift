@@ -22,7 +22,7 @@
 
     struct Workspace {
       var installed: () throws -> Void = { _ = try InstalledApp().current() }
-      var available: () -> Bool = { desktopAvailable() && Permissions.probe().ready }
+      var available: () -> Bool = { desktopAvailable() && Permissions.accessibilityGranted }
       var open: (DesktopInstallation, DesktopInstallation.Request, ContinuousClock.Instant,
                  () -> Void, () throws -> Void) throws -> ProcessRef = {
         try $0.open($1, deadline: $2, onDispatch: $3, checkSession: $4)

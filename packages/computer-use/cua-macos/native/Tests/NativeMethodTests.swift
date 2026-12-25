@@ -5,6 +5,28 @@ import XCTest
 @testable import CUAFeatures
 
 final class NativeMethodTests: XCTestCase {
+  func testDesktopPermissionsSeparateAXFromPixelOperations() {
+    let ax = Permissions(accessibility: true, screen: false)
+    let all = Permissions(accessibility: true, screen: true)
+    let pixelsOnly = Permissions(accessibility: false, screen: true)
+    let branches: [(CUAProtocol.Method, Object, Bool)] = [
+      (.getApp, [:], true), (.listWindows, [:], true), (.getState, [:], true), (.invoke, [:], true),
+      (.pressKey, [:], true), (.wait, ["condition": "tree"], true),
+      (.wait, ["condition": "stable", "source": "tree"], true),
+      (.screenshot, [:], false), (.wait, ["condition": "pixels"], false),
+      (.wait, ["condition": "stable", "source": "pixels"], false),
+      (.click, ["elementId": "id"], true), (.mouseMove, ["x": 1, "relative": true], true),
+      (.click, ["x": 1], false), (.mouseMove, ["x": 1, "relative": false], false),
+      (.scroll, ["x": 0], false), (.drag, ["fromX": 0], false),
+    ]
+    for (kind, params, allowsAX) in branches {
+      XCTAssertEqual(ax.permits(kind, params), allowsAX, kind.rawValue)
+      XCTAssertTrue(all.permits(kind, params))
+      XCTAssertFalse(pixelsOnly.permits(kind, params))
+      XCTAssertFalse(Permissions.denied.permits(kind, params))
+    }
+  }
+
   func testMethodBindsUnmodifiedRequestToLeaseAndGrant() throws {
     let key = SymmetricKey(size: .bits256)
     let id = UUID().uuidString

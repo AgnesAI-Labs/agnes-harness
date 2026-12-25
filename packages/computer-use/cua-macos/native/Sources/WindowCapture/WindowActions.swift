@@ -73,7 +73,7 @@ extension Desktop {
   // The selected AX element must remain unique. Never use an app activation
   // to pick among siblings, or raise a document over a modal window.
   func windowOperation(_ action: String, target: String) throws -> WindowOperation {
-    guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
+    guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
     if target == instance && action == "show" {
       guard let snapshot = windowSnapshot, snapshot.instance == instance, snapshot.inventoryConsistent,
@@ -170,7 +170,7 @@ extension Desktop {
     func check() throws {
       try Task.checkCancellation()
       try access.checkDispatch(plan.lease, epoch: plan.epoch, action: actionID, activity: activity)
-      guard plan.deadline > .now, desktopAvailable(), Permissions.probe().ready,
+      guard plan.deadline > .now, desktopAvailable(), Permissions.accessibilityGranted,
         process.isCurrent else { throw Refusal.stale }
       if plan.mechanism == .restore {
         try checkShow(attempt)
@@ -262,7 +262,7 @@ extension Desktop {
       attempt.receiver = receiver == rebound.window.ax
     }
     guard after == NSWorkspace.shared.frontmostApplication, desktopAvailable(),
-      Permissions.probe().ready,
+      Permissions.accessibilityGranted,
       try process.validate().isActive == (after == app),
       after == app && root.same(kAXFocusedWindowAttribute, rebound.window.ax)
     else { throw Refusal.unconfirmed }

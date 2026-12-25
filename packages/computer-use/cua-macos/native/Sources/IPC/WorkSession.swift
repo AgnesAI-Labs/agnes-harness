@@ -2,6 +2,22 @@
   import AppKit
   import CryptoKit
 
+  extension Permissions {
+    // The signed request already passed the method schema. A frame can only
+    // supply pixels or absolute pointer coordinates while its grant is live.
+    func permits(_ method: CUAProtocol.Method, _ params: Object) -> Bool {
+      guard accessibility else { return false }
+      switch method {
+      case .screenshot: return screen
+      case .wait:
+        return screen || (params["condition"] as? String != "pixels" && params["source"] as? String != "pixels")
+      case .click, .mouseMove, .drag, .scroll:
+        return screen || params["relative"] as? Bool == true || (params["x"] == nil && params["fromX"] == nil)
+      default: return true
+      }
+    }
+  }
+
   /// A connection can own one live lease. Control invalidates it through
   /// SessionFence independently of the serial work lane.
   struct WorkSession {
@@ -65,8 +81,9 @@
           try fence.check(lease, call.epoch)
           try context?.verifyGrant(call.grant)
           try arbiter.check()
-          guard Permissions.probe().ready else {
-            fence.invalidate()
+          let permissions = Permissions.probe()
+          guard permissions.permits(call.kind, call.params) else {
+            if !permissions.accessibility { fence.invalidate() }
             throw AXPermissionDenied()
           }
           guard .now < limit else { throw Refusal.unavailable }

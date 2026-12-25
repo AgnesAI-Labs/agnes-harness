@@ -51,7 +51,7 @@ enum KeyboardInput {
     func current() throws {
       try budget.spend(0)
       try source.requireSame(KeyboardSource.current())
-      guard desktopAvailable(), Permissions.probe().ready, process.isCurrent, window.numberIsCurrent,
+      guard desktopAvailable(), Permissions.accessibilityGranted, process.isCurrent, window.numberIsCurrent,
         NSWorkspace.shared.frontmostApplication == foreground else { throw Refusal.stale }
     }
     func resolve() throws -> KeyEventRoute {

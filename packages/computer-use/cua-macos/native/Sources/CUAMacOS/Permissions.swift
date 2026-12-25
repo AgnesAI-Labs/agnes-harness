@@ -11,9 +11,11 @@ public struct Permissions: Codable {
     self.screen = screen
   }
   public static let denied = Permissions(accessibility: false, screen: false)
+  package static var accessibilityGranted: Bool { AXIsProcessTrusted() }
+
   public static func probe() -> Permissions {
     Permissions(
-      accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess())
+      accessibility: accessibilityGranted, screen: CGPreflightScreenCaptureAccess())
   }
 
   public static func capabilityStatus() -> [String: Bool] {

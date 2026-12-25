@@ -205,7 +205,7 @@ enum WindowRecovery: String {
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
       try checkShow(attempt)
-      guard .now < deadline, desktopAvailable(), Permissions.probe().ready else {
+      guard .now < deadline, desktopAvailable(), Permissions.accessibilityGranted else {
         throw Refusal.stale
       }
       _ = try owner.validate()

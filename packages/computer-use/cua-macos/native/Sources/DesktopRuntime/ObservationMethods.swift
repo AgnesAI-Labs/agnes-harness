@@ -123,7 +123,7 @@ extension Desktop {
     }
     let validate = {
       try checkLease()
-      try demand(desktopAvailable() && Permissions.probe().ready)
+      try demand(desktopAvailable() && Permissions.probe().permits(call.kind, params))
     }
     try validate()
     let budget = AXReadBudget(recoveryCalls: options.limit, deadline: readDeadline, check: checkLease)

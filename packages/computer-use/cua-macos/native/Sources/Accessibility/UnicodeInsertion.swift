@@ -102,7 +102,7 @@ extension InputContext {
       deadline > .now && process.isCurrent && fence.holding(owner, activity: activity)
     }
     func check(_ state: UnicodeInsertion.State) throws {
-      try demand(live() && desktopAvailable() && Permissions.probe().ready)
+      try demand(live() && desktopAvailable() && Permissions.accessibilityGranted)
       try keyboard.layout.requireSame(KeyboardLayout.current())
       try observation.window.check()
       try observation.checkTreePath(el)

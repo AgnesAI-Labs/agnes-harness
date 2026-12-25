@@ -170,7 +170,7 @@
             let handshake = try LocalHandshake(socket, runtime: ready.binding,
               command: "--desktop-session", timeout: min(remaining, .seconds(3)))
             let status = try handshake.query()
-            try demand(status["accessibility"] == true && status["screen"] == true && status["locked"] == false)
+            try demand(status["accessibility"] == true && status["locked"] == false)
             try demand(getppid() > 1 && agh_send_lanes(socket, files, Int32(files.count)))
             return socket
           } catch {

@@ -91,9 +91,11 @@ extension Desktop {
       baseline.revision["controlEpoch"] == epoch, baseline.revision["grantRevision"] == grant,
       identity.window.ax == baseline.window.window.ax
     else { throw Refusal.stale }
+    let readsPixels = request.condition == .pixels || request.source == .pixels
     let live = {
       try validate()
-      guard .now < baseline.expires, desktopAvailable(), Permissions.probe().ready
+      guard .now < baseline.expires, desktopAvailable(),
+        readsPixels ? Permissions.probe().ready : Permissions.accessibilityGranted
       else { throw Refusal.stale }
     }
     if request.condition == .tree {
