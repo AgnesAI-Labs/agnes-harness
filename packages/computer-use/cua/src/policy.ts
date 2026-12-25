@@ -49,6 +49,15 @@ export function accessFor(mode: Mode, identity: Ref, grant: GrantState, session:
   return grant.scope.operations === (mode === 'app' ? 'all' : 'ordinary') ? 'granted' : 'missing'
 }
 
+// Shared restrictions run before either mode can cover an operation.
+const modeApproval = {
+  app: () => 'covered',
+  step: (op) =>
+    (op.method === 'sendKeyEvent' || op.method === 'toggleMouse') && op.params.direction === 'up'
+      ? 'covered'
+      : 'human_once',
+} satisfies Record<Mode, (op: CuaOperation) => Approval>
+
 export function approvalFor(
   mode: Mode,
   risk: Exclude<Risk, 'unknown' | 'blocked'>,
@@ -64,9 +73,7 @@ export function approvalFor(
     ('useSystemInput' in op.params && op.params.useSystemInput)
   )
     return 'human_once'
-  const release =
-    (op.method === 'sendKeyEvent' || op.method === 'toggleMouse') && op.params.direction === 'up'
-  return mode === 'step' && !release ? 'human_once' : 'covered'
+  return modeApproval[mode](op)
 }
 
 const impact: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }

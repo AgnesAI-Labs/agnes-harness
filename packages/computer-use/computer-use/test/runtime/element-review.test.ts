@@ -159,36 +159,39 @@ it.each([
   ).rejects.toThrow()
   expect(invoke).not.toHaveBeenCalled()
 })
-it.each(['typeText', 'paste', 'setValue'])('requires exact approved content for %s', async (method) => {
-  const { prepare, invoke } = session('app')
-  const params = method === 'setValue' ? { ...element, value: 'hello' } : { ...window, text: 'hello' }
-  for (const text of ['inspect', 'type "other"', '请粘贴「other」', '输入「password」'])
-    expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
-  const text = method === 'paste' ? '请粘贴「hello」' : 'type "hello"'
-  const valid = await prepare(method, params, text)
-  expect(valid.ready).toMatchObject({ approval: 'human_once', localPreview: true })
-  await expect(valid.issue()).rejects.toThrow()
-  const confirmed = await prepare(method, params, text)
-  {
-    const view = await confirmed.present()
-    expect(view.displayed).toMatchObject({ source: 'user', action: method, content: 'hello' })
-    expect(await view.verify()).toBe(false)
-    view.click()
-    expect(await view.verify()).toBe(true)
-  }
-  await expect(confirmed.run()).resolves.toEqual({ dispatched: true })
-  expect(invoke).toHaveBeenCalledOnce()
-})
+it.each(['typeText', 'paste', 'setValue'])(
+  'requires exact approved content in step mode for %s',
+  async (method) => {
+    const { prepare, invoke } = session('step')
+    const params = method === 'setValue' ? { ...element, value: 'hello' } : { ...window, text: 'hello' }
+    for (const text of ['inspect', 'type "other"', '请粘贴「other」', '输入「password」'])
+      expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+    const text = method === 'paste' ? '请粘贴「hello」' : 'type "hello"'
+    const valid = await prepare(method, params, text)
+    expect(valid.ready).toMatchObject({ approval: 'human_once', localPreview: true })
+    await expect(valid.issue()).rejects.toThrow()
+    const confirmed = await prepare(method, params, text)
+    {
+      const view = await confirmed.present()
+      expect(view.displayed).toMatchObject({ source: 'user', action: method, content: 'hello' })
+      expect(await view.verify()).toBe(false)
+      view.click()
+      expect(await view.verify()).toBe(true)
+    }
+    await expect(confirmed.run()).resolves.toEqual({ dispatched: true })
+    expect(invoke).toHaveBeenCalledOnce()
+  },
+)
 it.each(['app', 'step'] as const)(
   'reviews a new insertion separately after an unsent replacement in %s mode',
   async (mode) => {
     const { prepare, invoke, review } = session(mode)
     const instruction = 'type "hello"'
-    const approval = 'human_once'
+    const approval = mode === 'app' ? 'covered' : 'human_once'
     try {
       const replacement = await prepare('setValue', { ...element, value: 'hello' }, instruction)
       expect(replacement.ready).toMatchObject({ kind: 'write', approval })
-      {
+      if (mode === 'step') {
         const view = await replacement.present()
         expect(view.displayed).toMatchObject({ action: 'setValue', content: 'hello' })
         view.click()
@@ -210,7 +213,7 @@ it.each(['app', 'step'] as const)(
       await expect(observation.run()).resolves.toMatchObject({ snapshotId: 'new' })
       const insertion = await prepare('typeText', { ...window, text: 'hello' }, instruction)
       expect(insertion.ready).toMatchObject({ kind: 'write', approval })
-      {
+      if (mode === 'step') {
         const view = await insertion.present()
         expect(view.displayed).toMatchObject({ action: 'typeText', content: 'hello' })
         expect(await view.verify()).toBe(false)
@@ -241,12 +244,15 @@ it('retires the previous content approval even when a changed body is rejected',
 })
 
 it.each(['app', 'step'] as const)(
-  'does not let visible proposals authorize themselves in %s mode',
+  'checks the current grant for visible proposals in %s mode',
   async (mode) => {
-    const { prepare, invoke, review } = session(mode)
+    const { prepare, invoke, review, live } = session(mode)
     const draft = { seq: 6, text: '晨灯\n👩🏿‍🚀 on the quay' }
     const proposed = await prepare('typeText', { ...window, text: draft.text }, 'write', 5, draft)
-    expect(proposed.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
+    if (mode === 'app') {
+      expect(proposed.ready).toMatchObject({ kind: 'write', approval: 'covered' })
+      live.revision++
+    } else expect(proposed.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
     expect(JSON.stringify(proposed.ready)).not.toContain('晨灯')
     await expect(proposed.issue()).rejects.toThrow('STALE_REVIEW')
     expect(invoke).not.toHaveBeenCalled()
@@ -290,7 +296,7 @@ it('rejects a draft replaced during device authorization even if its text is unc
 it.each(['write', 'window', 'decision', 'purpose', 'text', 'revision', 'policy during dispatch'] as const)(
   'binds a proposal to one witnessed decision, original receiver and purpose (%s)',
   async (change) => {
-    const { prepare, invoke, review, live, device } = session('app')
+    const { prepare, invoke, review, live, device } = session('step')
     const draft = { seq: 6, text: '俯瞰\n👩🏿‍🚀 harbour' }
     const params = { ...window, text: draft.text }
     const task = await prepare('typeText', params, 'write', 5, draft)

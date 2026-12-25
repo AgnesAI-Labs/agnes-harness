@@ -119,6 +119,7 @@ export type Subject = Readonly<
     actionBinding?: ActionBinding & { readonly native?: NativeActionScope }
     /** Verified semantic effects, never raw action names from the element. */
     effects: readonly string[]
+    /** Private edit content is available for a required one-use decision. */
     localPreview?: true
   } & (
     | { risk: 'outward'; evidence: SendEvidence }
@@ -344,7 +345,7 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
   if (
     effects.has('closeWindow') ||
     effects.has('paste') ||
-    subject.localPreview ||
+    (subject.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||
     (op.method === 'show' && !('windowId' in op.params) && facts.allowReopen === true)
   ) {
     check(subject.risk !== 'outward', 'BLOCKED')

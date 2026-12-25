@@ -21,7 +21,7 @@ import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
-import { editPreview } from './input.js'
+import { editContent } from './input.js'
 import { bindService, type Prepared } from './service-binding.js'
 
 type Report = Parameters<ActionReviewPort['prepare']>[4]
@@ -272,7 +272,7 @@ export function methodReview(
         const kind = operationKind(op.method)
         if (kind === 'write' && scope.isolated) return { kind: 'deny', code: 'INPUT_ISOLATED' }
         if (kind === 'write' && scope.inFlight) return { kind: 'deny', code: 'RESOURCE_BUSY' }
-        const body = editPreview(op, source)
+        const body = editContent(op, source)
         if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
         const sourceHash = digest(source)
         const request = digest(op)

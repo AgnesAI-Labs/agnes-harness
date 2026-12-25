@@ -273,6 +273,11 @@ it.each([
   expect(attempt.result).toEqual({ dispatched: true })
   expect(attempt.issued).toBe(true)
   expect(attempt.writes).toEqual([edit])
+  if (mode === 'app') {
+    expect(attempt.approvals).toEqual([])
+    expect(attempt.previews).toEqual([])
+    return
+  }
   expect(attempt.approvals).toHaveLength(1)
   expect(attempt.previews).toEqual([
     {
@@ -288,7 +293,7 @@ it.each([
 })
 
 it('does not issue a permit after rejection of a visible proposal', async () => {
-  const attempt = await exercise('write', 'app', text, true)
+  const attempt = await exercise('write', 'step', text, true)
   expect(attempt.previews).toMatchObject([{ source: 'proposal', content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
 })
@@ -412,7 +417,9 @@ it.each([
   '禁止向当前文档写入「你好」',
   '这只是一个示例，请勿实际输入「你好」',
 ])('never treats matching text or draft as consent for %s', async (instruction) => {
-  const attempt = await exercise(instruction, 'app', text, true)
+  const denied = await exercise(instruction, 'app', text, false, undefined, ['typeText'])
+  expect(denied).toMatchObject({ approvals: [], previews: [], issued: false, writes: [] })
+  const attempt = await exercise(instruction, 'step', text, true)
   expect(attempt.previews).toMatchObject([{ content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
 })

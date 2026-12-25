@@ -4,7 +4,7 @@ import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 type Input = Parameters<ActionReviewPort['prepare']>[3]
 const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|api.?key/i
 
-// A source identifies bytes for a private, one-use preview. Neither a match
+// A source binds the bytes of an edit to this call. Neither a match
 // in the current direct message nor a committed proposal is permission.
 export function contentSource(input: NonNullable<Input>, value: string) {
   if (
@@ -22,7 +22,7 @@ export function contentSource(input: NonNullable<Input>, value: string) {
   return sourceSeq
 }
 
-export function editPreview(op: CuaOperation, input: NonNullable<Input>) {
+export function editContent(op: CuaOperation, input: NonNullable<Input>) {
   if (
     op.method !== 'paste' &&
     op.method !== 'typeText' &&
@@ -53,4 +53,4 @@ export function editPreview(op: CuaOperation, input: NonNullable<Input>) {
   }
 }
 
-export type EditPreview = Exclude<ReturnType<typeof editPreview>, false | undefined>
+export type EditPreview = Exclude<ReturnType<typeof editContent>, false | undefined>

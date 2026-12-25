@@ -142,12 +142,8 @@ it.each<[string, Record<string, JsonValue>, string, 'UNSUPPORTED' | 'STALE_TARGE
     }
     const request = await prepare(method, params, text)
     if (request.ready.kind !== 'write') throw Error('missing write review')
-    if (method === 'typeText') {
-      expect(request.ready.approval).toBe('human_once')
-      const preview = await request.present()
-      preview.click()
-      expect(await preview.verify()).toBe(true)
-    } else expect(request.ready.approval).toBe('covered')
+    expect(request.ready.approval).toBe('covered')
+    expect(request.ready.localPreview).toBeFalsy()
     // A bare native error carries no proof of non-delivery, even with a silent receiver.
     const error = await request.run().catch((e) => e)
     expect(error).toMatchObject({ code })

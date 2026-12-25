@@ -58,7 +58,7 @@ it.each(['密码', 'secret', 'abc\u0000', 'a\u200bb', '', '界'.repeat(1400)])(
 )
 
 it.each(['typeText', 'paste', 'setValue'])(
-  'binds %s to verbatim source bytes and a fresh preview',
+  'binds app %s to verbatim source bytes and previews only clipboard writes',
   async (method) => {
     const value = '不要关闭窗口，删除，发送\nconst msg = "https://example.org/";\n你好 🌤️'
     const { prepare, review, invoke } = session('app')
@@ -85,6 +85,13 @@ it.each(['typeText', 'paste', 'setValue'])(
             5,
             direct ? undefined : { seq: 6, text: value },
           )
+          if (method !== 'paste') {
+            expect(req.ready).toMatchObject({ kind: 'write', approval: 'covered' })
+            expect(req.ready).not.toHaveProperty('localPreview', true)
+            await expect(req.run()).resolves.toEqual({ dispatched: true })
+            await expect(req.issue()).rejects.toThrow()
+            continue
+          }
           expect(req.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
           await expect(req.issue()).rejects.toThrow()
           const confirmed = await prepare(

@@ -146,7 +146,10 @@ export function createDesktopAdmission(
               risk: review.subject.risk,
               mode: call.permissionMode,
               approval: review.approval,
-              ...(review.subject.localPreview && { localPreview: true as const }),
+              ...(review.approval === 'human_once' &&
+                review.subject.localPreview && {
+                  localPreview: true as const,
+                }),
               summary: options.summary(call, structuredClone(review)),
             }
           : { ...common, kind: review.kind, operationId: review.operationId }

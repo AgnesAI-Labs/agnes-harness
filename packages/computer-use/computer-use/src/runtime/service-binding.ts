@@ -116,7 +116,7 @@ function summary(r: Prepared, ready: Extract<Ready, { kind: 'write' }>) {
     return text
   }
   if (r.sample?.present) return r.sample.summary(revision)
-  if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
+  if (r.edit && ready.approval === 'human_once') return `Computer Use · 本机核对正文 · ${revision}`
   const { way, effect, reopen, semanticHover } = r.plan
   return [
     interactionLevel[way],
@@ -330,7 +330,8 @@ export function bindService(
     summary: (call, ready) => summary(state(call), ready),
     async issue(call, proof, signal) {
       const r = state(call)
-      if (r.edit) check(r.decision && r.decision.id === proof.decisionId)
+      if (r.ready?.kind === 'write' && r.ready.localPreview)
+        check(r.decision && r.decision.id === proof.decisionId)
       if (r.sample?.approve) await r.sample.approve(proof.decisionId, signal)
       check(state(call) === r && !r.permit)
       r.permit = randomUUID()
