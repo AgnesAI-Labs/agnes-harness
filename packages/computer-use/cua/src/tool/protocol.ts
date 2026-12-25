@@ -176,6 +176,9 @@ function scrollRequest<I extends TProperties>(input: I) {
 }
 export const SystemOnlyScroll = scrollRequest({ useSystemInput: Type.Literal(true) })
 
+const paste = { ...surface, text: Type.String() }
+export const PlainPaste = operation('paste', strict({ ...paste, format: optional(Type.Literal('text')) }))
+
 function requestSchema<I extends TProperties>(input: I) {
   return Type.Union([
     operation('getCapabilities', strict({})),
@@ -220,8 +223,7 @@ function requestSchema<I extends TProperties>(input: I) {
     operation(
       'paste',
       strict({
-        ...surface,
-        text: Type.String(),
+        ...paste,
         format: optional(Type.Union([Type.Literal('text'), Type.Literal('html')])),
       }),
     ),

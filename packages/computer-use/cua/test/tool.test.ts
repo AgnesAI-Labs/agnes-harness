@@ -45,7 +45,10 @@ it('distinguishes recoverable failures from refusals and uncertain writes', () =
 })
 
 it('projects only approved per-method variants into the tool and typed client', async () => {
-  const wheel = { method: 'scroll', params: { ...window, x: 1, y: 2, deltaLinesX: 0, deltaLinesY: 1 } }
+  const wheel = {
+    method: 'scroll',
+    params: { ...window, x: 1, y: 2, relative: true, deltaLinesX: 0, deltaLinesY: 1 },
+  }
   const key = { method: 'pressKey', params: { ...window, key: 'a' } }
   const win = { platform: 'win32', systemInput: ['scroll'] } as const
   const mac = { platform: 'darwin', systemInput: ['pressKey', 'scroll'] } as const
@@ -99,6 +102,10 @@ it('shares Mac read limits and cursor vectors with Swift while keeping the porta
 })
 it.each([
   { method: 'screenshot', params: window },
+  { method: 'mouseMove', params: { ...window, x: 1, y: 2 } },
+  { method: 'click', params: { ...window, x: 1, y: 2, relative: false } },
+  { method: 'scroll', params: { ...window, x: 1, y: 2, deltaLinesX: 0, deltaLinesY: 1 } },
+  { method: 'drag', params: { ...window, fromX: 1, fromY: 2, toX: 3, toY: 4 } },
   { method: 'wait', params: { ...window, after: 'frame', condition: 'pixels', timeoutMs: 1 } },
   {
     method: 'wait',
