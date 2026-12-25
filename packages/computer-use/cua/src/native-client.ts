@@ -154,6 +154,7 @@ function session(
   const owners = new Set<string>()
   const closing = new Map<string, { lease: Lease; done: Promise<StopResult> }>()
   const writes = new Set<string>()
+  const draining = new Set<Lease>()
   const lifetime = new AbortController()
   const inputIsolation = new AbortController()
   const inputs = createHeldInputs()
@@ -179,7 +180,7 @@ function session(
   function dispose() {
     if (disposed) return
     disposed = true
-    if (inputs.pending) inputIsolation.abort()
+    if (inputs.pending || draining.size) inputIsolation.abort()
     lifetime.abort()
     clearInterval(timer)
     keys.work.destroy()
@@ -305,6 +306,7 @@ function session(
     requireWire(performance.now() < deadline && !signal?.aborted)
     if (writeId !== undefined) {
       if (inputIsolation.signal.aborted) throw new Error('CLEANUP_FAILED')
+      if (draining.size) throw new Error('RESOURCE_BUSY')
       requireWire(!writes.has(writeId))
     }
     const bytes = keys[channel].seal(clean as WireFrame)
@@ -393,8 +395,16 @@ function session(
   ) {
     const leaseId = state.lease.id
     const epoch = state.epoch
+    // The first stop owns the interrupted write. A late work reply or a
+    // concurrent close cannot release its fence ahead of that stop's receipt.
+    let interrupted = false
+    for (const p of pending.values()) {
+      if (p.leaseId !== leaseId || p.channel !== 'work') continue
+      if (!state.stopped && p.writeId) interrupted = true
+      p.abandon()
+    }
     state.stopped = true
-    for (const p of pending.values()) if (p.leaseId === leaseId && p.channel === 'work') p.abandon()
+    if (interrupted) draining.add(state.lease)
     try {
       const result = await rpc<StopResult>(method, scope ?? {}, {
         leaseId,
@@ -402,12 +412,15 @@ function session(
         ...(scope?.actionId !== undefined ? { actionId: scope.actionId } : {}),
       })
       if (result.epoch !== epoch) throw new Error('CLEANUP_FAILED')
+      if (interrupted && result.cleanup === 'failed') nativeWrites.get(state.lease)?.active?.cleanupFailed()
       if (result.cleanup === 'clear' && !result.inFlight.length) inputs.cleared(state.lease)
       // Cancel and close can have multiple observers. Preserve the authenticated receipt for all of them.
       return Object.freeze({ ...result, inFlight: Object.freeze(result.inFlight) })
     } catch (error) {
       inputIsolation.abort()
       throw error
+    } finally {
+      if (interrupted) draining.delete(state.lease)
     }
   }
   // Aborting operate and draining its session can request the same stop on two different signals.
@@ -460,7 +473,12 @@ function session(
               !closing.has(lease.id) &&
               start + lease.ttlMs > performance.now(),
           )
-          nativeWrites.set(lease, { check: inputs.check })
+          nativeWrites.set(lease, {
+            check: inputs.check,
+            get draining() {
+              return draining.has(lease)
+            },
+          })
           leases.set(lease.id, {
             lease,
             until: start + lease.ttlMs,

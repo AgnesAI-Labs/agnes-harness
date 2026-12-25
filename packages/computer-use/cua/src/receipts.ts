@@ -22,6 +22,7 @@ export const nativeWrites = new WeakMap<
   Lease,
   {
     check: ReturnType<typeof createHeldInputs>['check']
+    readonly draining: boolean
     active?: {
       call: Readonly<MethodCall>
       sending(): void
@@ -123,7 +124,7 @@ export function trackWrite(lease: Lease, operationId: string) {
         epoch: lease.epoch,
         dispatch,
         effect,
-        cleanup: isolated && cleanup === 'clear' ? 'unknown' : cleanup,
+        cleanup: cleanup === 'clear' && (isolated || nativeWrites.get(lease)?.draining) ? 'unknown' : cleanup,
         ...(detail && { detail }),
         ...(evidence && { evidence }),
       }

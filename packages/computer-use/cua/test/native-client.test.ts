@@ -1110,6 +1110,55 @@ describe('private native client', () => {
       },
     )
 
+    it.each(['clear', 'failed', 'unclean', 'in-flight'] as const)(
+      'keeps a cancelled write fenced through a late work reply and %s cleanup',
+      async (fault) => {
+        const peer = nativePeer(
+          target,
+          ({ payload }, reply) => {
+            const read = (payload as typeof op).request === op.request
+            reply({ result: read ? [] : { dispatched: true } })
+          },
+          fault,
+        )
+        const conn = await peer.dial(target, signal)
+        try {
+          const owner = await conn.open(ctx, signal)
+          const sibling = await conn.open({ ...ctx, session: 'other' }, signal)
+          if (fault === 'failed') peer.script.failCleanup(owner)
+          const late = peer.hold('operate')
+          const drain = peer.hold('cancel')
+          const controller = new AbortController()
+          const result = conn.operate(owner, write, controller.signal)
+          controller.abort()
+          await expect(result).rejects.toThrow('UNKNOWN_OUTCOME')
+          late()
+          await expect(conn.operate(sibling, op, signal)).resolves.toEqual([])
+          const next = { ...write, operationId: 'next' }
+          await expect(conn.operate(sibling, next, signal)).rejects.toThrow('RESOURCE_BUSY')
+          expect(peer.script.dispatches).toEqual([write.operationId, op.operationId])
+          drain()
+          await expect(conn.interrupt({ leaseId: owner.id, epoch: 1 }, 'cancel', signal)).resolves.toEqual({
+            epoch: 1,
+            cleanup: fault === 'unclean' ? 'unknown' : fault === 'failed' ? 'failed' : 'clear',
+            inFlight: fault === 'in-flight' ? ['pending'] : [],
+          })
+          expect(conn.peer?.inputIsolation?.aborted).toBe(fault !== 'clear')
+          await expect(conn.operate(sibling, write, signal)).rejects.toThrow('INVALID_REQUEST')
+          if (fault === 'clear') {
+            await expect(conn.operate(sibling, next, signal)).resolves.toEqual({ dispatched: true })
+          } else {
+            await expect(conn.operate(sibling, next, signal)).rejects.toThrow('CLEANUP_FAILED')
+            await expect(conn.close(sibling, signal)).resolves.toEqual({ ...stop, epoch: sibling.epoch })
+            expect(conn.peer?.inputIsolation?.aborted).toBe(true)
+            expect(peer.script.dispatches).toEqual([write.operationId, op.operationId])
+          }
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
+
     it.each(['stale', 'unclean', 'failed', 'in-flight', 'timeout'])(
       'isolates input on %s cleanup while allowing independent cleanup',
       async (fault) => {

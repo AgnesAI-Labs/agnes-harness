@@ -87,9 +87,10 @@ export function createHelperScript(disconnect: () => void) {
 
       // Never deduplicate in the fixture. A client replay must be observable.
       dispatches.push(id)
-      // A prefix or an interrupted readback has crossed the effect boundary.
-      if (fault === 'PARTIAL' || fault === 'READBACK_FAILED' || fault === 'TIMEOUT') return refuse(fault)
       dispatch((payload) => {
+        // Let the receiver observe the actual request (including any prefix)
+        // before replacing its response with the scripted failure.
+        if (fault === 'PARTIAL' || fault === 'READBACK_FAILED' || fault === 'TIMEOUT') return refuse(fault)
         // Only the peer can see which interruption followed the effect. The
         // sender must not get a refusal that implies it is safe to retry.
         if (typeof fault === 'object') {
