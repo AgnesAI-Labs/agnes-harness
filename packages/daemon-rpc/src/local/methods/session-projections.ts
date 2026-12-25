@@ -306,14 +306,7 @@ export function registerSessionProjections(
     const principalId = c.conn.principalId
     const denied = () => rpcError('CAPABILITY_DENIED', { method: uiPatchReadMethod, sessionId: p.sessionId })
     let ownerRevoked = false
-    const authorize = () => {
-      if (ownerRevoked) throw denied()
-      try {
-        requireOwner(uiPatchReadMethod, p.sessionId, c)
-      } catch (error) {
-        ownerRevoked = true
-        throw error
-      }
+    const requireCurrentEntry = () => {
       const current = cx.registry.get(p.sessionId)
       if (
         c.conn !== ep.conn ||
@@ -329,7 +322,18 @@ export function registerSessionProjections(
       )
         throw denied()
     }
-    authorize()
+    const authorize = () => {
+      if (ownerRevoked) throw denied()
+      try {
+        requireOwner(uiPatchReadMethod, p.sessionId, c)
+      } catch (error) {
+        ownerRevoked = true
+        throw error
+      }
+      requireCurrentEntry()
+    }
+    // Ownership was checked at the request boundary. No asynchronous work has run yet.
+    requireCurrentEntry()
     const cancellation =
       requestId === undefined
         ? undefined
@@ -409,14 +413,16 @@ export function registerSessionProjections(
       return replace(timeline)
     }
 
-    verify()
     if (
       !previous ||
       previous.sessionId !== p.sessionId ||
       previous.generation !== generation ||
       previous.upto !== p.after
     ) {
-      if (previous?.mode === 'windowed') throw projectionResyncRequired()
+      if (previous?.mode === 'windowed') {
+        verify()
+        throw projectionResyncRequired()
+      }
       return rebuild()
     }
     const patchWithCancellation = session.projectUIPatch as (
