@@ -336,3 +336,90 @@ it('releases an unrecorded operation after denial and never replays on its own',
   expect(sent[1]).toMatchObject({ read: true, operationId: sent[0].operationId })
   expect(sent[2].operationId).not.toEqual(sent[0].operationId)
 })
+
+it('validates manualOffTargets and manual off provider boundaries across reads and saves', async () => {
+  const manualOffTargets = [
+    { baseUrls: ['https://api.deepseek.com'], models: ['deepseek-flash'] },
+    { baseUrls: ['https://api.openai.com/v1'], models: ['gpt-5.4'] },
+  ]
+  const validRead = {
+    ...settings,
+    live: { ...live, hasKey: true },
+    manual: { ...manual, reasoningEffort: 'off' as const, hasKey: true },
+    profiles: {
+      live: [],
+      manual: [
+        {
+          provider: 'aliyun' as const,
+          baseUrl: 'https://example.org/v1',
+          model: 'qwen',
+          reasoningEffort: 'low' as const,
+          hasKey: false,
+        },
+      ],
+    },
+    manualOffTargets,
+  }
+  const validInactiveOffRead = {
+    ...validRead,
+    manual: {
+      provider: 'gemini' as const,
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      model: 'gem',
+      reasoningEffort: 'low' as const,
+      hasKey: true,
+    },
+    profiles: {
+      live: [],
+      manual: [{ ...manual, reasoningEffort: 'off' as const, hasKey: true }],
+    },
+  }
+  const invalidReads = [
+    { ...validRead, manual: { ...validRead.manual, provider: 'aliyun', reasoningEffort: 'off' } },
+    {
+      ...validRead,
+      manual: {
+        ...validRead.manual,
+        provider: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        reasoningEffort: 'off',
+      },
+    },
+    { ...validRead, manualOffTargets: [{ ...manualOffTargets[0], wire: 'deepseek' }] },
+    { ...validRead, manualOffTargets: [{ baseUrls: ['x'.repeat(2049)], models: ['deepseek-flash'] }] },
+    {
+      ...validRead,
+      manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['m'.repeat(257)] }],
+    },
+    { ...validRead, manualOffTargets: 'invalid' },
+  ]
+  const sent = receipts(
+    { output: validRead },
+    { output: validInactiveOffRead },
+    ...invalidReads.map((output) => ({ output })),
+    { state: 'completed', output: { action: 'saved' } },
+  )
+  const client = companionClient(target)
+  await expect(client.config()).resolves.toEqual(validRead)
+  await expect(client.config()).resolves.toEqual(validInactiveOffRead)
+  for (const _ of invalidReads) await expect(client.config()).rejects.toThrow('unavailable')
+
+  for (const badWrite of [
+    { ...settings, manualOffTargets } as unknown as Parameters<typeof client.save>[0],
+    { ...settings, manual: { ...manual, provider: 'aliyun' as const, reasoningEffort: 'off' as const } },
+    {
+      ...settings,
+      manual: {
+        ...manual,
+        provider: 'gemini' as const,
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        reasoningEffort: 'off' as const,
+      },
+    },
+  ]) {
+    await expect(client.save(badWrite)).resolves.toEqual({ action: 'invalid' })
+  }
+  const offSave = { ...settings, manual: { ...manual, reasoningEffort: 'off' as const } }
+  await expect(client.save(offSave)).resolves.toEqual({ action: 'saved' })
+  expect(sent.filter((q) => q.input).map((q) => q.input)).toEqual([offSave])
+})
