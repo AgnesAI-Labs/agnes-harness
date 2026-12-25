@@ -21,7 +21,7 @@ import {
   sameDeliveryTarget,
 } from './ref-store.js'
 import type { SessionCache } from './session-cache.js'
-import { chunkText, TokenBucket } from './throttle.js'
+import { chunkText, replaceLoneSurrogates, TokenBucket } from './throttle.js'
 
 type Log = {
   info(message: string, meta?: Record<string, unknown>): void
@@ -197,11 +197,7 @@ export class Outbound {
    */
   async sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef> {
     this.dependencies.assertSendable?.()
-    return this.sendThrottled(
-      chat,
-      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
-      deliveryKey,
-    )
+    return this.sendThrottled(chat, this.renderDirect(block), deliveryKey)
   }
 
   /**
@@ -259,10 +255,15 @@ export class Outbound {
   async updateDirect(ref: MessageRef, block: Block): Promise<void> {
     this.dependencies.assertSendable?.()
     if (this.stopped || this.halted) throw new Error('channel outbound stopped')
-    await this.dependencies.adapter.update(
-      ref,
-      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
-    )
+    await this.dependencies.adapter.update(ref, this.renderDirect(block))
+  }
+
+  private renderDirect(block: Block): ChannelMessage {
+    const { msg } = degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits })
+    const [rendered] = msg.blocks
+    if (rendered?.kind === 'text')
+      return { ...msg, blocks: [{ ...rendered, markdown: replaceLoneSurrogates(rendered.markdown) }] }
+    return msg
   }
 
   halt(): void {

@@ -6,6 +6,8 @@ This package contains the channel adapter contract, manifest validation and gene
 
 The runner counts `limits.textChars` in UTF-16 code units across each part’s text blocks, excluding titles of non-text blocks. If only one unit remains, a surrogate pair starts the next part. If the effective limit is one unit (including after applying the approval card budget) and a text block contains a surrogate pair, the runner rejects the entire message before sending any part. Single-unit characters still fit. Raise the effective limit to at least two and retry the original message.
 
+Rendered text replaces each isolated UTF-16 surrogate with the visible replacement character `�`. It occupies one code unit and encodes to three UTF-8 bytes. The original session text is retained.
+
 通用 Runner 按 UTF-16 码元累计每片所有文本块的长度，非文本块的标题不计入 `limits.textChars`。当前片只剩一个码元时，代理对会完整移到下一片。若有效上限只有一个码元（包括审批卡片预算导致的限制），且文本块含有代理对，Runner 会在发送任何分片前拒绝整条消息。单码元字符仍可发送。将有效上限调至至少两个码元后，可用原文重试。
 
 Cancelling a send while it waits for a rate limit takes effect immediately, even behind another send. The cancelled wait consumes no token, and the remaining sends keep their order.

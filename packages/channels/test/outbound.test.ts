@@ -11,7 +11,7 @@ import {
 } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChannelAdapter, ChannelMessage, MessageRef } from '../src/adapter.js'
+import type { ApprovalBlock, ChannelAdapter, ChannelMessage, MessageRef } from '../src/adapter.js'
 import type { ReadChannelArtifact } from '../src/artifact-delivery.js'
 import { contentHash } from '../src/runner/draw.js'
 import { Outbound } from '../src/runner/outbound.js'
@@ -995,6 +995,46 @@ describe('Outbound', () => {
       }
     },
   )
+
+  it('shows malformed UTF-16 as replacement characters on chunked, direct and edited output', async () => {
+    const { adapter, client, outbound, refs } = await setup({ textChars: 4, sessionPerSec: 200 })
+    const text = 'A\ud800😀\udc00B'
+    const chat = { chatId: 'direct' }
+    try {
+      client.setTimeline('k', timeline([assistantNode(1, text)]))
+      await outbound.flush('k')
+      const chunked = adapter.sent.flatMap(({ msg }) => msg.blocks)
+      expect(chunked).toEqual([
+        { kind: 'text', markdown: 'A�😀' },
+        { kind: 'text', markdown: '�B' },
+      ])
+      const block = { kind: 'text' as const, markdown: 'C\ud800D' }
+      const ref = await outbound.sendDirect(chat, block, 'malformed')
+      expect(adapter.sent.at(-1)?.msg.blocks).toEqual([{ kind: 'text', markdown: 'C�D' }])
+      await outbound.updateDirect(ref, { kind: 'text', markdown: '\udc00😀' })
+      expect(adapter.updates.at(-1)?.msg.blocks).toEqual([{ kind: 'text', markdown: '�😀' }])
+      expect(block.markdown).toBe('C\ud800D')
+
+      adapter.manifest.limits.cardBytes = 1048
+      const priorParts = adapter.sent.length
+      const approval: ApprovalBlock = {
+        kind: 'approval',
+        title: 'Review',
+        summary: 'Plan',
+        risk: 'always',
+        options: ['allow_once'],
+      }
+      await outbound.sendMessage(chat, { blocks: [{ kind: 'text', markdown: '\ud800😀' }, approval] })
+      expect(adapter.sent.slice(priorParts).map(({ msg }) => msg.blocks)).toEqual([
+        [{ kind: 'text', markdown: '�' }],
+        [{ kind: 'text', markdown: '😀' }],
+        [approval],
+      ])
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
 
   it('limits cumulative text per payload across text, table, and card degradation on update retry', async () => {
     const { adapter, client, outbound } = await setup({
