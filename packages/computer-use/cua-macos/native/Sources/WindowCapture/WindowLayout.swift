@@ -183,7 +183,7 @@ extension Desktop {
       return (ax, bounds, minimized)
     }
     defer {
-      if attempt.dispatch != .notSent {
+      if attempt.dispatched != false {
         invalidateWindows()
         if layout == .minimize { lastMinimized = identity }
       }
@@ -193,7 +193,7 @@ extension Desktop {
         root.element(kAXFocusedWindowAttribute) == prior else { throw Refusal.stale }
       try beforeSend()
     }
-    attempt.dispatch = .sent
+    attempt.dispatched = true
     func verify() throws {
       try check()
       guard NSWorkspace.shared.frontmostApplication == front, try !process.validate().isHidden

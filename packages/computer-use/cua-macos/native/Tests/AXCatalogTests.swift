@@ -163,9 +163,9 @@ final class AXCatalogTests: XCTestCase {
       XCTAssertNil(preflight.failure(CancellationError()))
       XCTAssertThrowsError(try preflight.payload(["dispatched": true]))
       let trace = InputDiagnostic(call, invocation: preflight)
-      XCTAssertTrue(trace.summary(error: CancellationError()).contains("dispatch=not_sent"))
+      XCTAssertTrue(trace.summary(error: CancellationError()).contains("dispatched=false"))
       XCTAssertTrue(trace.summary(error: CancellationError()).contains("next=stop"))
-      XCTAssertTrue(trace.summary(error: Refusal.stale).contains("dispatch=not_sent"))
+      XCTAssertTrue(trace.summary(error: Refusal.stale).contains("dispatched=false"))
       XCTAssertThrowsError(try AXInvocation.$current.withValue(preflight) {
         try AXInvocation.perform(name == kAXPressAction ? kAXPickAction : kAXPressAction) {
           XCTFail("Mechanism changed"); return .success
@@ -212,7 +212,8 @@ final class AXCatalogTests: XCTestCase {
               XCTAssertEqual(fields["code"] as? String, code)
               XCTAssertEqual(fields["axCode"] as? Int32, failure.status)
               let line = diagnostic.summary(error: failure)
-              XCTAssertTrue(line.contains(fault == "lost" ? "dispatch=may_have_sent" : "dispatch=sent"))
+              XCTAssertEqual(line.contains("dispatched="), fault != "lost")
+              if fault != "lost" { XCTAssertTrue(line.contains("dispatched=true")) }
               if ["cancel", "lost", "cleanup"].contains(fault) { XCTAssertTrue(line.contains("next=stop")) }
               if fault == "cleanup" { XCTAssertTrue(line.contains("readback=verified")) }
               if fault == "mismatch" { XCTAssertTrue(line.contains("readback=mismatch")) }
@@ -224,7 +225,7 @@ final class AXCatalogTests: XCTestCase {
                 XCTAssertEqual(rejected["code"] as? String, "UNKNOWN_OUTCOME")
                 XCTAssertNil(rejected["axCode"])
                 let unrelated = InputDiagnostic(other, invocation: receipt).summary(error: failure)
-                XCTAssertFalse(unrelated.contains("dispatch=sent"))
+                XCTAssertFalse(unrelated.contains("dispatched="))
                 XCTAssertFalse(unrelated.contains("mechanism="))
               }
             }

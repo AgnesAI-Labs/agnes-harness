@@ -119,12 +119,12 @@ enum WindowRecovery: String {
     send: () throws -> Void, read: () throws -> Result?, verify: (Result) throws -> Void = { _ in },
     pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
   ) throws -> Result {
-    guard attempt.dispatch == .notSent else { throw Refusal.stale }
+    guard attempt.dispatched == false else { throw Refusal.stale }
     try check()
-    attempt.dispatch = .pending
+    attempt.dispatched = nil
     defer { invalidate() }
     try send()
-    attempt.dispatch = .sent
+    attempt.dispatched = true
     let result = try landing(check: check, read: read, pause: pause)
     // Invalidation publishes an empty selection. Finish the live lease
     // check first, including for reopen where there was no selected token.
@@ -201,7 +201,7 @@ enum WindowRecovery: String {
     let root = AXUIElementCreateApplication(owner.pid)
     func validate() throws {
       try Task.checkCancellation()
-      if desktop.access.windowActivity != nil, attempt.dispatch == .notSent,
+      if desktop.access.windowActivity != nil, attempt.dispatched == false,
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
       try checkShow(attempt)

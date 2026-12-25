@@ -27,7 +27,7 @@ struct WindowCommand {
     try access.dispatch(lease, epoch: epoch, action: operation, activity: activity) {
       do {
         try send(attempt)
-        guard attempt.dispatch == .sent else { throw Refusal.unconfirmed }
+        guard attempt.dispatched == true else { throw Refusal.unconfirmed }
         if let layout = WindowLayout(rawValue: action) {
           guard layout.mechanism == mechanism, attempt.verifiedLayout else { throw Refusal.unconfirmed }
         } else {
@@ -35,7 +35,7 @@ struct WindowCommand {
           else { throw Refusal.unconfirmed }
         }
       } catch {
-        guard attempt.dispatch == .notSent else { throw Refusal.unconfirmed }
+        guard attempt.dispatched == false else { throw Refusal.unconfirmed }
         throw error
       }
     }
@@ -46,8 +46,8 @@ struct WindowCommand {
 // The last pre-send check, the OS call and postcondition reads are distinct
 // boundaries. Never turn a lost acknowledgement into a reason to send again.
 final class WindowAttempt {
-  enum Dispatch { case notSent, pending, sent }
-  var dispatch = Dispatch.notSent
+  // Drop the pre-call proof at the OS boundary. Only a reply can attest dispatch.
+  var dispatched: Bool? = false
   var feedback: WindowIdentity?
   var verifiedLayout = false
   var bounds: CGRect?

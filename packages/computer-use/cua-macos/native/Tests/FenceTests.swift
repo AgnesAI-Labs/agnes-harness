@@ -281,12 +281,12 @@ extension FenceTests {
     trace.stage = .beforeSend
     trace.waited = .milliseconds(15)
     XCTAssertEqual(trace.summary(error: Refusal.unconfirmed),
-      "method=getApp policy=background stage=verification input=unknown waitedMs=15 dispatch=may_have_sent next=verify")
+      "method=getApp policy=background stage=verification input=unknown waitedMs=15 next=verify")
     XCTAssertFalse(trace.summary(error: NSError(domain: marker, code: 0)).contains(marker))
     XCTAssertTrue(trace.summary(error: RequestScheduler.Timeout()).contains("stage=queue"))
     XCTAssertTrue(trace.summary(error: Refusal.cleanupFailed).contains("stage=cleanup"))
-    XCTAssertTrue(trace.summary(dispatched: false).contains("dispatch=not_sent"))
-    XCTAssertTrue(trace.summary(dispatched: true).contains("dispatch=sent"))
+    XCTAssertTrue(trace.summary(dispatched: false).contains("dispatched=false"))
+    XCTAssertTrue(trace.summary(dispatched: true).contains("dispatched=true"))
 
     for delivered in [false, true] {
       var activity = 0
@@ -298,7 +298,7 @@ extension FenceTests {
       XCTAssertThrowsError(try command.run(access: fence, activity: 0, resolve: { .close }) { attempt in
         if delivered {
           sends += 1
-          attempt.dispatch = .sent
+          attempt.dispatched = true
         }
         activity += 1
         try fence.checkDispatch("lease", epoch: 1, action: "op", activity: 0)
@@ -307,7 +307,8 @@ extension FenceTests {
         XCTAssertEqual(DiagnosticSession.failureCode(error), delivered ? "UNKNOWN_OUTCOME" : "USER_BUSY")
         let line = trace.summary(error: error)
         XCTAssertTrue(line.contains(delivered ? "stage=verification" : "stage=beforeSend"))
-        XCTAssertTrue(line.contains(delivered ? "dispatch=may_have_sent" : "dispatch=not_sent"))
+        XCTAssertEqual(line.contains("dispatched="), !delivered)
+        if !delivered { XCTAssertTrue(line.contains("dispatched=false")) }
       }
       XCTAssertEqual(sends, delivered ? 1 : 0)
     }
@@ -334,7 +335,7 @@ extension FenceTests {
       let failure = try XCTUnwrap(opened.failure(InputYield()))
       let line = InputDiagnostic(call).summary(error: failure)
       XCTAssertTrue(line.contains("stage=verification"))
-      XCTAssertTrue(line.contains("dispatch=sent"))
+      XCTAssertTrue(line.contains("dispatched=true"))
       let fields = DiagnosticSession.failureFields(failure, method: "operate") { call }
       XCTAssertEqual(fields["code"] as? String, "READBACK_FAILED")
       XCTAssertNil(fields["axCode"])

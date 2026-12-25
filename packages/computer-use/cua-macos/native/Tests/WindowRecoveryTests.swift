@@ -44,7 +44,7 @@ final class WindowRecoveryTests: XCTestCase {
       XCTAssertEqual(try review.verify(fresh, now: now), target)
       return .satisfied
     }) { _ in XCTFail("A displayed twin needs no input") }
-    XCTAssertEqual(attempt.dispatch, .notSent)
+    XCTAssertEqual(attempt.dispatched, false)
     XCTAssertThrowsError(try review.verify(pair(now, receiver: 8), now: now))
     XCTAssertThrowsError(try review.verify(fresh, now: original.expires))
     XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
@@ -244,7 +244,7 @@ final class WindowRecoveryTests: XCTestCase {
       attempt.onCurrentSpace = true
       attempt.focusChanged = false
     }
-    XCTAssertEqual(result.dispatch, .sent)
+    XCTAssertEqual(result.dispatched, true)
     XCTAssertEqual(sends, 1)
     XCTAssertNotEqual(prior, activity.selection)
   }
@@ -325,7 +325,7 @@ final class WindowRecoveryTests: XCTestCase {
     var sends = 0
     let attempt = WindowAttempt()
     XCTAssertThrowsError(try WindowRecovery.once(attempt: attempt, check: {
-      if attempt.dispatch == .sent {
+      if attempt.dispatched == true {
         try start.observe(samples.removeFirst(), sent: true, selected: 8, pinned: &pin)
       }
     }, invalidate: {}, send: { sends += 1 }, read: { 8 }, pause: {}))

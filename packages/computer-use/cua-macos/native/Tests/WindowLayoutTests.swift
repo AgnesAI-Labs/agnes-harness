@@ -66,7 +66,7 @@ final class WindowLayoutTests: XCTestCase {
       let command = WindowCommand(lease: "lab", operation: ref(), action: layout.rawValue,
         target: "doc", epoch: 1, mechanism: layout.mechanism, deadline: .now + .seconds(1))
       XCTAssertThrowsError(try command.run(access: fence, activity: 0, resolve: { layout.mechanism }) {
-        $0.dispatch = .sent
+        $0.dispatched = true
       }) { XCTAssertEqual($0 as? Refusal, .unconfirmed) }
       XCTAssertThrowsError(try command.run(access: fence, activity: 0, resolve: { layout.mechanism }) {
         _ in XCTFail("Replayed")

@@ -39,55 +39,64 @@ final class InputDiagnostic {
   }
 
   func summary(dispatched: Bool? = nil, error: Error? = nil) -> String {
-    var phase: Stage
-    var delivery: String
-    var next: String
+    var phase = stage
+    var sent: Bool?
+    let next: String
     switch error {
     case is LaunchAttempt.ReadbackFailure:
-      (phase, delivery, next) = (.verification, "sent", "verify")
+      phase = .verification
+      sent = true
+      next = "verify"
     case let failure as AXInvocation.Failure where invocation?.binding == failure.binding:
       let cleanup = failure.code == "CLEANUP_FAILED"
-      (phase, delivery, next) = (cleanup ? .cleanup : .verification,
-        failure.status == nil ? "may_have_sent" : "sent", cleanup || failure.cancelled ? "stop" : "verify")
+      phase = cleanup ? .cleanup : .verification
+      if failure.status != nil { sent = true }
+      next = cleanup || failure.cancelled ? "stop" : "verify"
     case is CancellationError, Refusal.controlLost?:
-      (phase, delivery, next) = (stage, "unknown", "stop")
+      next = "stop"
     case Refusal.cleanupFailed?:
-      (phase, delivery, next) = (.cleanup, "unknown", "stop")
+      phase = .cleanup
+      next = "stop"
     case is RequestScheduler.Timeout:
-      (phase, delivery, next) = (.queue, "not_sent", "reobserve")
+      phase = .queue
+      sent = false
+      next = "reobserve"
     case Refusal.unconfirmed?:
-      (phase, delivery, next) = (.verification, "may_have_sent", "verify")
+      phase = .verification
+      next = "verify"
     case is UserBusy, is InputYield:
-      (phase, delivery, next) = (stage, "not_sent", "wait_user")
+      sent = false
+      next = "wait_user"
     case nil:
-      phase = stage
-      delivery = dispatched.map { $0 ? "sent" : "not_sent" } ?? "unknown"
+      sent = dispatched
       next = "continue"
     default:
-      (phase, delivery, next) = (stage, "unknown", "verify")
+      next = "verify"
     }
     // Only the two fixed default mechanisms may appear here. Do not log
     // request identifiers, arbitrary AX names or any receiver attributes.
     var detail = ""
     switch invocation?.defaultState {
     case .selected(let action):
-      delivery = "not_sent"
+      sent = false
       if phase != .cleanup { phase = .beforeSend }
       detail = " mechanism=\(action)"
     case .calling(let action):
-      delivery = "may_have_sent"
+      sent = nil
       if phase != .cleanup { phase = .verification }
       detail = " mechanism=\(action)"
     case .returned(let action, let status, let readback):
-      delivery = "sent"
+      sent = true
       if phase != .cleanup { phase = .verification }
       detail = " mechanism=\(action) axCode=\(status.rawValue) readback=\(readback.rawValue)"
     default: break
     }
+    // A missing acknowledgement is not evidence of a refusal.
+    let evidence = sent.map { " dispatched=\($0)" } ?? ""
     let time = waited.components
     let ms = time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000
     return "method=\(method.rawValue) policy=\(policy.rawValue) stage=\(phase.rawValue) input=\(input.rawValue)"
-      + " waitedMs=\(ms) dispatch=\(delivery) next=\(next)" + detail
+      + " waitedMs=\(ms)\(evidence) next=\(next)" + detail
   }
 
   func record(dispatched: Bool? = nil, error: Error? = nil) {

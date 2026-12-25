@@ -173,11 +173,11 @@ extension Desktop {
     var receiver = initial?.receiver
     func checkShow(_ attempt: WindowAttempt? = nil) throws {
       guard let initial else { return }
-      if let showReview, attempt?.dispatch != .sent || attempt?.feedback != nil {
+      if let showReview, attempt?.dispatched != true || attempt?.feedback != nil {
         try checkShowMembers(showReview, deadline: deadline)
       }
       let current = try showContext()
-      try initial.observe(current, sent: attempt?.dispatch == .sent, selected: selected, pinned: &receiver)
+      try initial.observe(current, sent: attempt?.dispatched == true, selected: selected, pinned: &receiver)
       if let showReview {
         guard try showReview.verify(showSample(current), events: access.windowActivity) == target
         else { throw Refusal.stale }
@@ -248,7 +248,7 @@ extension Desktop {
         named: named, checkShow: { try checkShow($0) })
       if initial != nil, attempt.feedback == nil { throw Refusal.unconfirmed }
     }
-    let sent = attempt.dispatch == .sent
+    let sent = attempt.dispatched == true
     if let verified = attempt.feedback {
       VisualCoordinator.shared.slot(access, lease: lease, epoch: call.epoch, actionID: call.operation)?
         .follow(verified, revision: 1, activity: activity)

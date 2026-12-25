@@ -269,7 +269,7 @@ final class WindowDiscoveryTests: XCTestCase {
         else { throw Refusal.unavailable }
         return .satisfied
       }) { _ in XCTFail("An idempotent show must not send an event") }
-      XCTAssertEqual(attempt.dispatch, .notSent, sample.name)
+      XCTAssertEqual(attempt.dispatched, false, sample.name)
       XCTAssertEqual(attempt.focusChanged, false)
     }
   }
@@ -431,7 +431,7 @@ final class WindowDiscoveryTests: XCTestCase {
           try command.run(access: fence, activity: 0, resolve: { fault == "changed" ? .restore : mechanism }) {
             entered = true
             if fault == "notSent" { throw Refusal.stale }
-            $0.dispatch = fault == "pending" ? .pending : .sent
+            $0.dispatched = fault == "pending" ? nil : true
             if fault == "pending" { throw CancellationError() }
             if fault == "verified" {
               $0.onCurrentSpace = true
@@ -442,7 +442,7 @@ final class WindowDiscoveryTests: XCTestCase {
       }
       if fault == "satisfied" || fault == "verified" {
         let result = try run()
-        XCTAssertEqual(result.dispatch, fault == "satisfied" ? .notSent : .sent)
+        XCTAssertEqual(result.dispatched, fault != "satisfied")
         if fault == "satisfied" { XCTAssertNil(result.onCurrentSpace) }
       } else {
         XCTAssertThrowsError(try run()) {
@@ -966,7 +966,7 @@ extension WindowDiscoveryTests {
       attempt: attempt, check: {}, invalidate: { retired = true },
       send: { sends += 1 }, read: { windows.removeFirst() }, pause: {})
     XCTAssertEqual(result, "fresh")
-    XCTAssertEqual(attempt.dispatch, .sent)
+    XCTAssertEqual(attempt.dispatched, true)
     XCTAssertTrue(retired)
     XCTAssertEqual(sends, 1)
   }
@@ -1005,7 +1005,7 @@ extension WindowDiscoveryTests {
       }
       XCTAssertThrowsError(try execute())
       XCTAssertThrowsError(try execute())
-      XCTAssertEqual(attempt.dispatch, lost ? .pending : .sent)
+      XCTAssertEqual(attempt.dispatched, lost ? nil : true)
       XCTAssertNil(attempt.onCurrentSpace)
       XCTAssertEqual(sends, 1)
       XCTAssertEqual(retired, 1)

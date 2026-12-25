@@ -195,7 +195,7 @@ extension Desktop {
       try named?.verify()
       try check()
       if access.windowActivity != nil, !InputAdmission(plan.mechanism).ready { throw InputYield() }
-      attempt.dispatch = .pending
+      attempt.dispatched = nil
       access.windowActivity?.didDispatch(plan.target)
     }
     if let layout = WindowLayout(rawValue: plan.action) {
@@ -205,7 +205,7 @@ extension Desktop {
     }
     // Even a lost reply can mean the layout changed. Require listWindows
     // again, including for siblings whose observations may now be stale.
-    defer { if attempt.dispatch != .notSent { invalidateWindows() } }
+    defer { if attempt.dispatched != false { invalidateWindows() } }
     switch plan.mechanism {
     case .restore:
       try identity.window.ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
@@ -219,7 +219,7 @@ extension Desktop {
     case .satisfied, .unhide, .reopen, .move, .resize, .zoom, .minimize, .restoreSelected, .close:
       throw Refusal.stale
     }
-    attempt.dispatch = .sent
+    attempt.dispatched = true
     if plan.mechanism == .restore {
       try WindowOperation.awaitRestoration(check: check) {
         try identity.window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
