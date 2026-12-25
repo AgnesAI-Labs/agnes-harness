@@ -61,7 +61,8 @@
       if h["method"] as? String == "operate" {
         let id = try h.string("leaseId")
         guard id == lease else { throw Refusal.controlLost }
-        let request = try MethodCall(p, connection: connection, lease: id, key: key)
+        let request = try MethodCall(p, connection: connection, lease: id, key: key,
+          fieldWrite: desktop?.fieldWrite?.operation)
         try fence.check(id, request.epoch)
         try operations.consume(request.operation)
         if let grant { try demand(grant == request.grant) }

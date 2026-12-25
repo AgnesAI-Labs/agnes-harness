@@ -111,7 +111,7 @@ extension WindowLayer {
   }
 
   static func visibility(
-    _ layers: [WindowLayer], pid: pid_t, bounds: CGRect, id: CGWindowID? = nil
+    _ layers: [WindowLayer], pid: pid_t, bounds: CGRect, id: CGWindowID? = nil, field: CGRect? = nil
   ) -> Visibility {
     let matches = layers.indices.filter {
       layers[$0].pid == pid && layers[$0].bounds == bounds && layers[$0].layer == 0
@@ -120,7 +120,9 @@ extension WindowLayer {
       layers[index].id != kCGNullWindowID, layers.filter({ $0.id == layers[index].id }).count == 1,
       layers[index].onScreen, id == nil || layers[index].id == id, layers[index].alpha == 1
     else { return .unknown }
-    for layer in layers[..<index] where layer.onScreen && layer.alpha > 0 && layer.bounds.intersects(bounds) {
+    let region = field ?? bounds
+    guard region.isFiniteRect, !region.isEmpty, bounds.contains(region) else { return .unknown }
+    for layer in layers[..<index] where layer.onScreen && layer.alpha > 0 && layer.bounds.intersects(region) {
       return .occluded
     }
     return .visible

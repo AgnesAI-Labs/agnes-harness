@@ -18,6 +18,7 @@ package struct MethodCall {
   package let stateBytes: Int?
   package let allowReopen: Bool
   package let reopenFocus: Bool
+  package let confirmsField: Bool
   package let semanticHover: Bool
   package let menuPaste: Bool
   package let actionRef: String?
@@ -36,7 +37,7 @@ package struct MethodCall {
     return try sha(JSONSerialization.data(withJSONObject: target + names.sorted(), options: .withoutEscapingSlashes))
   }
 
-  package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
+  package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey, fieldWrite: String? = nil) throws {
     try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
       ["destination", "stateBytes", "allowReopen", "semanticHover", "menuPaste", "actionRef", "schemaRevision"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
@@ -89,12 +90,18 @@ package struct MethodCall {
         permit, authenticating: Data(subject.joined(separator: "\u{0}").utf8), using: key)
     }
     reopenFocus = allowReopen && signed(fields + ["reopenFocus", "true"])
-    try demand(reopenFocus || signed(fields))
+    confirmsField = fieldWrite.map { signed(fields + ["fieldWrite", $0]) } ?? false
+    try demand(reopenFocus || confirmsField || signed(fields))
     let op = try Wire.object(bytes)
     try op.fields(["method", "params"])
     let method = try op.string("method")
     params = try op.object("params")
     guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(params), kind.validCombination(params) else { throw Refusal.forbidden }
+    if confirmsField {
+      try demand(destination == "client" && kind == .pressKey && params["windowId"] != nil
+        && params["key"] as? String == "Enter" && params["useSystemInput"] as? Bool != true
+        && (params["modifiers"] as? [String] ?? []).isEmpty)
+    }
     try demand(!history || kind == .screenshot)
     try demand(stateBytes == nil || kind == .getState)
     try demand(!allowReopen || (kind == .show && params["windowId"] == nil))

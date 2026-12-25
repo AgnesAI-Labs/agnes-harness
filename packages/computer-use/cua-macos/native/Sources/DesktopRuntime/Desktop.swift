@@ -119,6 +119,7 @@ final class Desktop {
     evidence.retain(WindowStore())
   }
   let evidence = EvidenceStore()
+  var fieldWrite: FieldWrite?
   let pixelBudget = PixelBudget.shared
   var documentProtection: DocumentProtection?
   var needsCreatedEditor: Bool { documentProtection != nil }

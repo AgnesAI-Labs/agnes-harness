@@ -47,6 +47,8 @@ extension Desktop {
   ) throws -> Any {
     let p = call.params
     let method = call.kind
+    let prior = fieldWrite
+    fieldWrite = nil
     let snapshot = p["snapshotId"] as? String
     let window = p["windowId"] as? String
     let held: HeldInputs.Input?
@@ -117,6 +119,12 @@ extension Desktop {
     }
     try demand(try access.held.inputs(target: target).isEmpty)
     hover = nil
+    if call.confirmsField {
+      defer { retireObservation(target) }
+      guard directedKeys, let prior, let element else { throw Refusal.forbidden }
+      try prior.confirm(input(), element)
+      return ["dispatched": true]
+    }
     let shortcut = try method == .pressKey ? Shortcut(params: p) : nil
     let semanticClick =
       method == .click && id != nil && (p["mouseButton"] as? String ?? "left") == "left"
@@ -156,6 +164,9 @@ extension Desktop {
     let approved = try confirmLocal(call, observation: obs, element: el, deadline: deadline)
     try apply(input(), element: el, shortcut: shortcut, activation: activation,
       approvalClick: approved, admission: admission)
+    if directedKeys && method == .setValue {
+      fieldWrite = FieldWrite(call, obs, el, activity: access.activity)
+    }
     if obs.editor != nil && obs.requiresCreatedEditor { finishDocumentWrite() }
     return ["dispatched": true]
   }

@@ -6,6 +6,7 @@ extension Desktop {
     admission: WindowAdmission? = nil, tracker: ActivityTracker? = nil,
     stateBytes: Int? = nil, check: @escaping () throws -> Void
   ) throws -> Any {
+    if !call.confirmsField && call.kind != .getState { fieldWrite = nil }
     let showReview = try showPreflights.take(call, lease: lease)
     try check()
     let p = call.params

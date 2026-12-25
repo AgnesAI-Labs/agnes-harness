@@ -1,11 +1,39 @@
 import AppKit
 import Carbon
+import CryptoKit
 import XCTest
 
 @testable import CUAFeatures
 @testable import MacPrivateAPI
 
 final class KeyChordTests: XCTestCase {
+  func testFieldConfirmationRequiresTheExactWriteAndAnUnmodifiedWindowKey() throws {
+    let key = SymmetricKey(size: .bits256)
+    let operation = ref()
+    func call(_ extra: Object = [:], receipt: String? = "previous") throws -> MethodCall {
+      let params: Object = ["appHandle": "a", "windowId": "w", "key": "Enter"]
+      let data = try JSONSerialization.data(withJSONObject: ["method": "pressKey",
+        "params": params.merging(extra) { $1 }] as Object)
+      let fields = ["agh-method-v2", "client", "test", "lease", operation, "tool", "1", "1",
+        sha(data), "fieldWrite", "previous"]
+      let mac = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+      return try MethodCall(["request": String(decoding: data, as: UTF8.self), "grantRevision": 1,
+        "cancelEpoch": 1, "operationId": operation, "toolUseId": "tool", "permit": Data(mac).base64EncodedString()],
+        connection: "test", lease: "lease", key: key, fieldWrite: receipt)
+    }
+    XCTAssertTrue(try call().confirmsField)
+    XCTAssertThrowsError(try call(receipt: nil))
+    XCTAssertThrowsError(try call(receipt: "other"))
+    XCTAssertThrowsError(try call(["modifiers": ["meta"]]))
+    XCTAssertThrowsError(try call(["key": "Tab"]))
+    XCTAssertThrowsError(try call(["useSystemInput": true]))
+    XCTAssertTrue(FieldWrite.accepts("https://example.org/#"))
+    for value in ["http://example.org", "https://a:b@example.org/", "https://example.org/?x",
+      "https://example.org/path", "javascript:void(0)", "https://example.org/\n"] {
+      XCTAssertFalse(FieldWrite.accepts(value))
+    }
+  }
+
   private func layout(_ id: String = "US") throws -> KeyboardLayout {
     let query = [kTISPropertyInputSourceID as String: "com.apple.keylayout." + id] as CFDictionary
     let sources = TISCreateInputSourceList(query, true).takeRetainedValue() as NSArray
