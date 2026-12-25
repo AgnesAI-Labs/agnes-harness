@@ -120,6 +120,19 @@ extension Desktop {
       if windows.count == 1, let only = windows.keys.first { return only }
       return try activationTarget(deadline: deadline)
     }
+    if call.allowReopen {
+      guard review == nil, show?.receiver == nil, windows.isEmpty, windowStore.catalog.isEmpty,
+        let snapshot = windowSnapshot, snapshot.rows.isEmpty, snapshot.instance == instance,
+        snapshot.id == call.toolUseId, snapshot.inventoryConsistent, snapshot.expires > .now
+      else { throw Refusal.stale }
+      // Only the signed, separately reviewed empty-app request can prompt.
+      // Resolution and dispatch revalidate permission without prompting.
+      try check()
+      try access.requireControl()
+      _ = try WindowRecovery.prepare(process, selected: nil, requestPermission: true)
+      try check()
+      return instance
+    }
     if let review, let show {
       // Verify the original publication before refreshing. A new enumeration
       // must neither extend this review nor silently replace the original ID.
@@ -146,11 +159,6 @@ extension Desktop {
     }
     if !windowStore.catalog.isEmpty {
       return try windowStore.displayedForShow()
-    }
-    if windows.isEmpty, windowSnapshot?.rows.isEmpty == true {
-      guard show?.receiver == nil else { throw Refusal.stale }
-      guard call.allowReopen else { throw Refusal.forbidden }
-      return instance
     }
     throw Refusal.ambiguous
   }

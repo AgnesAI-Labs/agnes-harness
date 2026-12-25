@@ -273,6 +273,7 @@ final class WindowRecoveryTests: XCTestCase {
         XCTAssertFalse(error is ShowPreflightStale)
       }
     }
+    XCTAssertEqual(DiagnosticSession.failureCode(WindowRecovery.AutomationRequired()), "PERMISSION_REQUIRED")
     // Zero is a placeholder in the SPI. An entirely empty result is unknown.
     XCTAssertEqual(WindowSpace.membership([0, 7], displaySpace: 7), true)
     XCTAssertEqual(WindowSpace.membership([9, 0], displaySpace: 7), false)

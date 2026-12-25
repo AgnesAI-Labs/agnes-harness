@@ -44,12 +44,14 @@ enum WindowRecovery: String {
   }
 
   // Never fall back to opening a bundle by URL if the selected process exits.
-  private static func event(_ pid: pid_t) throws -> NSAppleEventDescriptor {
+  struct AutomationRequired: Error {}
+
+  private static func event(_ pid: pid_t, requestPermission: Bool) throws -> NSAppleEventDescriptor {
     let target = NSAppleEventDescriptor(processIdentifier: pid)
     let suite = AEEventClass(kCoreEventClass)
     let reopen = AEEventID(kAEReopenApplication)
-    guard AEDeterminePermissionToAutomateTarget(target.aeDesc, suite, reopen, false) == noErr
-    else { throw Refusal.forbidden }
+    guard AEDeterminePermissionToAutomateTarget(target.aeDesc, suite, reopen, requestPermission) == noErr
+    else { throw AutomationRequired() }
     return NSAppleEventDescriptor(
       eventClass: suite, eventID: reopen, targetDescriptor: target,
       returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
@@ -82,7 +84,7 @@ enum WindowRecovery: String {
     }
   }
 
-  private static func prepare(_ owner: ProcessRef, selected: WindowIdentity?) throws
+  static func prepare(_ owner: ProcessRef, selected: WindowIdentity?, requestPermission: Bool = false) throws
     -> (route: Self, event: NSAppleEventDescriptor?)
   {
     let app = try owner.validate()
@@ -109,7 +111,7 @@ enum WindowRecovery: String {
     let route = try select(
       hidden: app.isHidden, active: app.isActive, windowCount: peers.count,
       exact: selected != nil, minimized: false, hasWindowLayer: conflict)
-    return (route, route == .reopen ? try event(owner.pid) : nil)
+    return (route, route == .reopen ? try event(owner.pid, requestPermission: requestPermission) : nil)
   }
 
   // Wait only for readback. A successful send, ambiguous delivery and a

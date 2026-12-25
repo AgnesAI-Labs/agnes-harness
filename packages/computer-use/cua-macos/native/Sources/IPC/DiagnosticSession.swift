@@ -30,7 +30,7 @@
       case is RequestScheduler.Timeout: return "DESKTOP_QUEUE_TIMEOUT"
       case is LeaseBusy: return "RESOURCE_BUSY"
       case is UserBusy, is InputYield: return "USER_BUSY"
-      case is AXPermissionDenied: return "PERMISSION_REQUIRED"
+      case is AXPermissionDenied, is WindowRecovery.AutomationRequired: return "PERMISSION_REQUIRED"
       case is CancellationError: return "CANCELLED"
       case Refusal.cleanupFailed: return "CLEANUP_FAILED"
       case Refusal.unconfirmed: return "UNKNOWN_OUTCOME"
