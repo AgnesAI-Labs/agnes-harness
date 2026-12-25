@@ -8,6 +8,7 @@ import { writeGuard } from './input.js'
 
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
 type Row = { review: ActionReviewPort; lifecycle: Lifecycle }
+type ReviewTarget = { owner: ReturnType<typeof namespace>; row: Row }
 export type BindingOptions = {
   instanceId: string
   local?: boolean
@@ -47,24 +48,30 @@ export function desktopOwners(
   const scope = readOptions(platform)
   const instanceId = randomUUID()
   const owners = new Map<string, ReturnType<typeof namespace>>()
-  const calls = new WeakMap<ActionReviewCall, Row>()
-  const permits = new Map<string, { row: Row; expires: number }>()
+  const calls = new WeakMap<ActionReviewCall, ReviewTarget>()
+  const permits = new Map<string, { target: ReviewTarget; expires: number }>()
+  const temporary = new WeakMap<Row, ReviewTarget>()
+  const closing = new Set<Promise<void>>()
   const lifetime = new AbortController()
   let opened = false
   let uncertain = false
   const enabled = () => opened && !uncertain && !lifetime.signal.aborted && current()
   const children = () => Array.from(owners.values()).flatMap((o) => [...o.children])
+  function live(target: ReviewTarget) {
+    const pending = temporary.get(target.row)
+    return enabled() && target.owner.children.has(target.row) && (!pending || pending === target)
+  }
   function lookup(id: ActionReviewCall) {
-    const row = calls.get(id)
-    if (!row || !enabled()) throw Error('STALE_REVIEW')
-    return row
+    const target = calls.get(id)
+    if (!target || !live(target)) throw Error('STALE_REVIEW')
+    return target
   }
   function forget(owner: ReturnType<typeof namespace>, row: Row) {
     owner.children.delete(row)
     if (owner.local === row) owner.local = undefined
     for (const entries of [owner.selections, owner.bindings])
       for (const [key, item] of entries) if (item === row) entries.delete(key)
-    for (const [key, item] of permits) if (item.row === row) permits.delete(key)
+    for (const [key, item] of permits) if (item.target.row === row) permits.delete(key)
   }
   async function close(
     owner: ReturnType<typeof namespace>,
@@ -78,6 +85,14 @@ export function desktopOwners(
     } catch {
       uncertain = true
     }
+  }
+  function releaseTemporary(target: ReviewTarget) {
+    // A newer review may have taken over the selection, or published a handle.
+    if (temporary.get(target.row) !== target) return
+    temporary.delete(target.row)
+    const done = close(target.owner, target.row)
+    closing.add(done)
+    return done.finally(() => closing.delete(done))
   }
   const lifecycle: Lifecycle = {
     async open(signal) {
@@ -97,9 +112,10 @@ export function desktopOwners(
     async close(reason) {
       opened = false
       lifetime.abort()
-      await Promise.all(
-        [...owners.values()].flatMap((o) => [...o.children].map((row) => close(o, row, reason))),
-      )
+      await Promise.all([
+        ...closing,
+        ...[...owners.values()].flatMap((o) => [...o.children].map((row) => close(o, row, reason))),
+      ])
       owners.clear()
       permits.clear()
       if (!uncertain) retire()
@@ -142,6 +158,7 @@ export function desktopOwners(
           : candidate
             ? owner.selections.get(candidate.app)
             : undefined
+      const fresh = !row
       if (!row) {
         if (!summary && !discovery && !candidate) return { kind: 'deny', code: 'STALE_TARGET' }
         if (candidate && owner.denied.get(candidate.identity) === source.seq)
@@ -166,22 +183,24 @@ export function desktopOwners(
         owner.children.add(row)
         if (useLocal) owner.local = row
         if (candidate) owner.selections.set(candidate.app, row)
-        await row.lifecycle.open(lifetime.signal)
       }
-      calls.set(id, row)
+      const target = { owner, row }
+      if (fresh || temporary.has(row)) temporary.set(row, target)
       try {
+        if (fresh) await row.lifecycle.open(lifetime.signal)
+        calls.set(id, target)
         const decision = await row.review.prepare(id, input, signal, source, report)
         if (decision.kind === 'deny') {
           if (candidate && decision.code === 'ACCESS_CANCELLED')
             owner.denied.set(candidate.identity, source.seq)
-          if (candidate || summary || discovery) await close(owner, row)
-        }
+          await releaseTemporary(target)
+        } else if (useLocal) temporary.delete(row)
         return decision
       } catch (error) {
         if (candidate && error instanceof Error && error.message === 'ACCESS_CANCELLED')
           owner.denied.set(candidate.identity, source.seq)
         if (error instanceof Error && error.message === 'CLEANUP_FAILED') uncertain = true
-        if (candidate || summary || discovery) await close(owner, row)
+        await releaseTemporary(target)
         signal.throwIfAborted()
         if (
           error instanceof Error &&
@@ -210,57 +229,67 @@ export function desktopOwners(
       }
     },
     async present(id, ready, decision, signal) {
-      const { review } = lookup(id)
+      const { review } = lookup(id).row
       if (!review.present) throw Error('UNVERIFIED')
       return review.present(id, ready, decision, signal)
     },
-    recheck: (id, ...args) => lookup(id).review.recheck(id, ...args),
-    commitCheck: (id, ready) => enabled() && !!calls.get(id)?.review.commitCheck(id, ready),
+    recheck: (id, ...args) => lookup(id).row.review.recheck(id, ...args),
+    commitCheck(id, ready) {
+      const target = calls.get(id)
+      return !!target && live(target) && target.row.review.commitCheck(id, ready)
+    },
     async issuePermit(id, proof, signal) {
-      const row = lookup(id)
-      const handle = await row.review.issuePermit(id, proof, signal)
-      if (lookup(id) !== row) throw Error('STALE_REVIEW')
-      for (const [k, item] of permits) if (item.expires <= Date.now()) permits.delete(k)
-      permits.set(handle, { row, expires: Date.parse(proof.expiresAt) })
-      return handle
+      const target = calls.get(id)
+      if (!target) throw Error('STALE_REVIEW')
+      try {
+        const handle = await lookup(id).row.review.issuePermit(id, proof, signal)
+        for (const [k, item] of permits) {
+          if (item.expires > Date.now()) continue
+          permits.delete(k)
+          await releaseTemporary(item.target)
+        }
+        if (lookup(id) !== target) throw Error('STALE_REVIEW')
+        permits.set(handle, { target, expires: Date.parse(proof.expiresAt) })
+        return handle
+      } catch (error) {
+        await releaseTemporary(target)
+        throw error
+      }
     },
     invocation(handle) {
       const item = permits.get(handle)
       permits.delete(handle)
-      if (!enabled() || !item || item.expires <= Date.now()) throw Error('STALE_REVIEW')
-      const { row } = item
-      const owner = [...owners.values()].find((o) => o.children.has(row))
-      if (!owner) throw Error('STALE_REVIEW')
-      const call = row.review.invocation(handle)
+      if (!item) throw Error('STALE_REVIEW')
+      const { target } = item
+      const { owner, row } = target
+      let call: ReturnType<ActionReviewPort['invocation']>
+      try {
+        if (!live(target) || item.expires <= Date.now()) throw Error('STALE_REVIEW')
+        call = row.review.invocation(handle)
+      } catch (error) {
+        void releaseTemporary(target)
+        throw error
+      }
       return {
         async invoke(...args) {
-          const op = validateOperation(args[1], 'vision', scope)
           try {
+            if (!live(target)) throw Error('STALE_REVIEW')
+            const op = validateOperation(args[1], 'vision', scope)
             const value = await call.invoke(...args)
-            if (enabled() && owner.children.has(row)) {
-              if (
-                op.method === 'getApp' &&
-                value &&
-                typeof value === 'object' &&
-                'appHandle' in value &&
-                typeof value.appHandle === 'string'
-              )
-                owner.bindings.set(value.appHandle, row)
+            if (
+              op.method === 'getApp' &&
+              live(target) &&
+              value &&
+              typeof value === 'object' &&
+              'appHandle' in value &&
+              typeof value.appHandle === 'string'
+            ) {
+              owner.bindings.set(value.appHandle, row)
+              temporary.delete(row)
             }
             return value
           } finally {
-            // A selector expires independently of the original app handle.
-            // Keep the bound lease across discovery and new-instance launches.
-            const abandoned =
-              op.method === 'getApp' &&
-              !owner.catalog.resolve(op.params.selector) &&
-              !Array.from(owner.bindings.values()).includes(row)
-            if (
-              owner.local !== row &&
-              (abandoned ||
-                ['listApps', 'findApps', 'getCapabilities', 'getActionSchema'].includes(op.method))
-            )
-              await close(owner, row)
+            await releaseTemporary(target)
           }
         },
       }

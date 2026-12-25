@@ -15,15 +15,27 @@ const platforms = [
 
 function mount(profile: (typeof platforms)[number]) {
   const { origin, id } = setup()
-  const { state, probe, connection } = syntheticDesktop(syntheticCall, profile)
-  const live = { resources: 0, interactive: true, diagnostics: false, stale: false, rev: 1 }
+  const primary = syntheticDesktop(syntheticCall, profile)
+  const live = {
+    resources: 0,
+    interactive: true,
+    diagnostics: false,
+    stale: false,
+    rev: 1,
+    beforePermit: async () => {},
+    afterPermit: async () => {},
+  }
   const unsupported = (): never => {
     throw Error('Unexpected interaction')
   }
   const platform: DesktopPlatform = {
     platform: profile.platform,
     afterHandoff: () => true,
-    async acquire({ options }) {
+    async acquire({ options, id: call }) {
+      const { probe, connection } =
+        call.session === id.session
+          ? primary
+          : syntheticDesktop({ ...syntheticCall, session: call.session }, profile)
       live.resources++
       return {
         target: probe.peer.spec,
@@ -39,6 +51,7 @@ function mount(profile: (typeof platforms)[number]) {
               launch: unsupported,
               confirm: unsupported,
               handoffViewer: unsupported,
+              releasePresenter: unsupported,
             }
           : undefined,
         inspect: () => ({
@@ -97,6 +110,7 @@ function mount(profile: (typeof platforms)[number]) {
     const call = { ...id, session, toolUseId: randomUUID(), generation: review.generation }
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'Inspect Editor' })
     if (!('reviewId' in ready)) return ready
+    if (method === 'getApp') await live.beforePermit()
     const permit = await review.issuePermit(
       call,
       {
@@ -110,16 +124,17 @@ function mount(profile: (typeof platforms)[number]) {
       },
       signal,
     )
+    if (method === 'getApp') await live.afterPermit()
     return review.invocation(permit).invoke(call.toolUseId, input, signal)
   }
-  async function discover() {
-    const apps = await run('listApps', {})
+  async function discover(session = id.session) {
+    const apps = await run('listApps', {}, session)
     const first = Array.isArray(apps) ? apps[0] : undefined
     if (!first || typeof first !== 'object' || !('id' in first) || typeof first.id !== 'string')
       throw Error('missing discovery')
     return first.id
   }
-  return { lifecycle, run, discover, signal, state, live }
+  return { lifecycle, run, discover, signal, state: primary.state, live }
 }
 
 it.each(platforms)('binds discovery, target scope and one native lease on $platform', async (profile) => {
@@ -183,6 +198,15 @@ it.each(platforms)('never publishes a late target after revocation on $platform'
   const { lifecycle, run, discover, signal, state, live } = mount(profile)
   await lifecycle.open(signal)
   try {
+    const other = await discover('other')
+    live.stale = true
+    await expect(run('getApp', { selector: other }, 'other')).rejects.toThrow()
+    expect(live.resources).toBe(0)
+    live.stale = false
+    expect(await run('listWindows', { appHandle: 'app' }, 'other')).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
     const selector = await discover()
     expect(await run('getApp', { selector })).toMatchObject({ appHandle: 'app' })
     state.result = [
@@ -208,3 +232,63 @@ it.each(platforms)('never publishes a late target after revocation on $platform'
   }
   expect(live.resources).toBe(0)
 })
+
+it.each(platforms)('keeps a newer selection after a stale permit on $platform', async (profile) => {
+  const { lifecycle, run, discover, signal, state, live } = mount(profile)
+  await lifecycle.open(signal)
+  let resume!: () => void
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  try {
+    const selector = await discover()
+    let notify!: () => void
+    const prepared = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    live.beforePermit = async () => {
+      notify()
+      await paused
+    }
+    const older = run('getApp', { selector })
+    await prepared
+    live.beforePermit = async () => {
+      resume()
+      await expect(older).rejects.toThrow('STALE_REVIEW')
+    }
+    expect(await run('getApp', { selector })).toMatchObject({ appHandle: 'app' })
+    expect(state.operations.map((op) => op.method)).toEqual(['getApp'])
+  } finally {
+    resume()
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
+})
+
+for (const phase of ['beforePermit', 'afterPermit'] as const) {
+  it.each(platforms)(`releases only unbound selections at ${phase} on $platform`, async (profile) => {
+    const { lifecycle, run, discover, signal, state, live } = mount(profile)
+    await lifecycle.open(signal)
+    try {
+      const selector = await discover()
+      const app = { appHandle: 'app' }
+      expect(await run('getApp', { selector })).toMatchObject(app)
+      const other = await discover('other')
+      live[phase] = async () => {
+        live.rev++
+      }
+      await expect(run('getApp', { selector: other }, 'other')).rejects.toThrow('STALE_REVIEW')
+      expect(live.resources).toBe(1)
+      await expect(run('getApp', { selector })).rejects.toThrow('STALE_REVIEW')
+      expect(await run('listWindows', app)).toEqual([])
+      expect(live.resources).toBe(1)
+      live[phase] = async () => {}
+      expect(state.opens).toBe(1)
+      expect(await run('getApp', { selector: other }, 'other')).toMatchObject(app)
+      expect(live.resources).toBe(2)
+    } finally {
+      await lifecycle.close('exit')
+    }
+    expect(live.resources).toBe(0)
+  })
+}
