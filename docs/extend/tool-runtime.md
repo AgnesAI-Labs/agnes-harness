@@ -4,7 +4,7 @@ English | [简体中文](tool-runtime.zh-CN.md)
 
 [Plugin author kit](README.md) · [Loop events](loop-events.md)
 
-Completion checks preserve an explicit `RepairSeam.decide` result of `complete` without changing the recorded verdict. Core bounds further repair/escalation requests to one correction. Verifier or repair infrastructure failures end the turn with a trusted audit that verification could not be completed; content rejection remains distinct. The retired verifier `park` path no longer creates an unknown-outcome human acceptance request (including its former `always`/`budget` risks). Operation reviews, unknown-effect reconciliation and budget quotes keep their existing decision channels.
+Completion checks preserve an explicit `RepairSeam.decide` result of `complete` without changing the recorded verdict. Core bounds further repair/escalation requests to one correction. Verifier or repair infrastructure failures end the turn with a trusted audit that verification could not be completed; content rejection remains distinct. The retired verifier `park` path no longer creates an unknown-outcome human acceptance request (including its former `always`/`budget` risks). Operation reviews and budget quotes keep their decision channels. Core records uncertain tool outcomes directly and prevents replay, including after a restart.
 
 `@agnes/extension-api` provides two contracts:
 
