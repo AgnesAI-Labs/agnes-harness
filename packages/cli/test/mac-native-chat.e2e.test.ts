@@ -10,7 +10,8 @@ import type { WireEvent } from '@agnes/ai'
 import { readDaemonDiscovery, resolveDaemonScope } from '@agnes/daemon'
 import { initializeHome } from '@agnes/host'
 import { demoProvider } from '@agnes/package-manager'
-import type { ModelRecord } from '@agnes/protocol'
+import { type ModelRecord, validateAgainst } from '@agnes/protocol'
+import { ComputerAction } from '@agnes/protocol/gen/agnes-v1'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { expect, it } from 'vitest'
 import {
@@ -28,9 +29,18 @@ type ProviderMessage = {
 
 const isolated = process.env.AGH_CUA_MACOS_CHAT === 'isolated'
 const live = process.env.AGH_CUA_MACOS_CHAT === 'calibrate'
+// A refusal can be translated or redacted in model-visible text. Use only the
+// matching settled timeline entry. Never interpret AX text as a failure code.
+function sampleFailure(method: string, index: number, rows: readonly (ComputerAction | undefined)[]) {
+  const row = rows[index]
+  if (row?.phase !== 'settled' || row.action !== method || !validateAgainst(ComputerAction, row).ok)
+    return 'INVALID_SAMPLE_RESULT'
+  return [row.action, row.errorCode ?? 'INVALID_SAMPLE_RESULT', row.outcome].filter(Boolean).join(' ')
+}
+
 async function chatProvider(action?: Awaited<ReturnType<typeof calibrate>>) {
   let isolationExplained = false
-  let failure: string | undefined
+  let failure: { method: string; index: number } | undefined
   const sample = macChatSample(action)
   const methods = sample.methods
   let expectedWrite: unknown
@@ -85,14 +95,7 @@ async function chatProvider(action?: Awaited<ReturnType<typeof calibrate>>) {
       if (input && !accepts?.(input)) throw Error('Invalid advertised method')
       if (input?.method === 'setValue') expectedWrite = input
     } catch {
-      // Preserve only a public method and refusal code, never a raw model or AX result.
-      const code =
-        typeof result === 'string'
-          ? result.match(
-              /\b(STALE_TARGET|USER_BUSY|STALE_REVIEW|UNSUPPORTED|VERIFY_REQUIRED|UNKNOWN_OUTCOME|TIMEOUT|DENIED|CONTROL_LOST|UNAVAILABLE|PERMISSION_REQUIRED)\b/,
-            )?.[1]
-          : undefined
-      failure ??= `${methods.at(-1) ?? 'initial'} ${code ?? 'INVALID_SAMPLE_RESULT'}`
+      failure ??= { method: methods.at(-1) ?? 'initial', index: methods.length - 1 }
       res.writeHead(400).end('Invalid sample result')
       return
     }
@@ -138,6 +141,17 @@ async function chatProvider(action?: Awaited<ReturnType<typeof calibrate>>) {
 }
 
 const cli = fileURLToPath(new URL('../dist/local/agnes.mjs', import.meta.url))
+it('reports only settled sample outcomes at the failed step without leaking arbitrary text', () => {
+  const busy = { action: 'setValue', phase: 'settled', outcome: 'not_sent', errorCode: 'USER_BUSY' } as const
+  expect(sampleFailure('setValue', 0, [busy])).toBe('setValue USER_BUSY not_sent')
+  expect(sampleFailure('setValue', 1, [busy])).toBe('INVALID_SAMPLE_RESULT')
+  expect(sampleFailure('getState', 0, [busy])).toBe('INVALID_SAMPLE_RESULT')
+  expect(sampleFailure('setValue', 0, [{ ...busy, phase: 'executing' }])).toBe('INVALID_SAMPLE_RESULT')
+  expect(sampleFailure('setValue', 0, [{ ...busy, errorCode: 'private' } as unknown as ComputerAction])).toBe(
+    'INVALID_SAMPLE_RESULT',
+  )
+})
+
 it('offline calibration rejects extra actions, other targets and unknown fields', async () => {
   const request = calibrationRequest('private-route', 'private-model')
   expect(request.model).toBe('private-model')
@@ -325,24 +339,30 @@ expect {
             : 'rejected',
       }
     })
+    const sampleRows = async () => {
+      const timeline = await session.projectUI(undefined, { surface: 'web' })
+      const rows = timeline.nodes.flatMap((node) =>
+        node.kind === 'tool' && node.name === 'computer_use' ? [node.computerAction] : [],
+      )
+      if (report)
+        report.sample.writesSent = rows.filter(
+          (row) => row?.action === 'setValue' && row.outcome === 'sent',
+        ).length
+      return rows
+    }
     const result = await session
       .prompt('在 AGH Computer Use 测试窗口的新文档中写四行关于月亮的诗')
-      .catch((error) => {
-        const failure = upstream.failure()
-        if (!failure) throw error
+      .catch(async (error) => {
+        const failed = upstream.failure()
+        if (!failed) throw error
+        const rows = await sampleRows().catch(() => [])
+        const failure = sampleFailure(failed.method, failed.index, rows)
         if (report) report.stage = `sample ${failure}`
         throw Error(`Sample refused at ${failure}`)
       })
     expect(result.reason).toBe('completed')
 
-    const timeline = await session.projectUI(undefined, { surface: 'web' })
-    const rows = timeline.nodes.flatMap((node) =>
-      node.kind === 'tool' && node.name === 'computer_use' ? [node.computerAction] : [],
-    )
-    if (report)
-      report.sample.writesSent = rows.filter(
-        (row) => row?.action === 'setValue' && row.outcome === 'sent',
-      ).length
+    const rows = await sampleRows()
     if (isolated) {
       expect(upstream.methods).toEqual(['findApps'])
       expect(approvals).toHaveLength(0)

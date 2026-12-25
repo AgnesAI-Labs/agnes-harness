@@ -143,8 +143,8 @@ Desktop 发起 `handoff` 后，Host 先保存等待记录，关闭原执行租�
 ```sh
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos build:native --configuration debug
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos stage --configuration debug
-mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:document
-mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
+AGH_CUA_MACOS_ACTIONS=1 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:document
+AGH_CUA_MACOS_ACTIONS=1 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 ```
 
 两个测试入口先验证包，使用临时目录和独立的 AppKit 样例，不替换已安装的应用，不启动模型，也不写入真实备忘录。测试期间保持桌面解锁、停留在当前空间，暂缓键鼠输入。不要并发运行两套窗口测试。
