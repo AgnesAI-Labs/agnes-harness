@@ -53,7 +53,7 @@ struct FieldWrite {
       obs.permitsElement(element), element.control.role == kAXTextFieldRole,
       element.control.node == node, let value = element.value, sha(Data(value.utf8)) == digest,
       !KeyboardPlan.sensitive(obs.window.title), !KeyboardPlan.sensitive(element.label),
-      let marker = input.access.pressMarker, let source = obs.inputSource,
+      let marker = input.access.pressMarker,
       let number = obs.window.screenID, number == obs.window.catalogID
     else { throw Refusal.stale }
     phase = .observation
@@ -66,7 +66,6 @@ struct FieldWrite {
       phase = .path
       try obs.checkTreePath(element)
       try element.validate()
-      try source.requireSame(KeyboardSource.current())
       phase = .labels
       guard try node.safeKeyboardLabels(), receiver.numberIsCurrent, let field = element.frame
       else { throw Refusal.forbidden }
@@ -74,8 +73,11 @@ struct FieldWrite {
       guard WindowSpace.read(number).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
       else { throw Refusal.forbidden }
       phase = .cover
+      // The verified field's own application may draw an attached popup over
+      // the frame. Focus and exact value still prove the original field owns
+      // the key; another process covering the field remains a refusal.
       guard try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: obs.window.rect,
-          id: number, field: field) == .visible
+          id: number, field: field, ignoringSameOwner: true) == .visible
       else { throw Refusal.forbidden }
       phase = .fence
       try input.beforeSend()

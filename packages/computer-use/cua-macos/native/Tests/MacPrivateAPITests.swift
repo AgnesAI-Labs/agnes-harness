@@ -386,6 +386,17 @@ final class MacPrivateAPITests: XCTestCase {
     XCTAssertEqual(mixed[.orderedIn], "CGSWindowIsOrderedIn")
   }
 
+  func testDesktopWindowIdentityAcceptanceIsReadOnlyOnly() throws {
+    let proof = try XCTUnwrap(PrivateAcceptance.windowIdentity())
+    XCTAssertEqual(proof.host, .running())
+    XCTAssertEqual(proof.mechanisms, [.axIdentity])
+    let state = PrivateAvailability(host: .running(), symbols: all)
+    XCTAssertTrue(state.allows(.axIdentity, proof))
+    for mechanism in [PrivateMechanism.keyboard, .windowPointer, .privatePID, .publicPID, .exactFocus] {
+      XCTAssertFalse(state.allows(mechanism, proof), "\(mechanism)")
+    }
+  }
+
   func testReadOnlyDependenciesRemainIndependent() {
     for missing in PrivateSymbol.allCases {
       let state = PrivateAvailability(host: host, symbols: all.subtracting([missing]))

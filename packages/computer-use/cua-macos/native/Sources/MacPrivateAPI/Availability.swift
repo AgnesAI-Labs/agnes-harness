@@ -78,6 +78,15 @@ package struct PrivateAcceptance {
     self.mechanisms = mechanisms
     self.receipts = receipts
   }
+
+  // Only the read-only AX-to-CG window identity mapping is enabled here. It
+  // needs a live symbol but no delivery receipt; input mechanisms remain off
+  // until their own verified acceptance exists.
+  package static func windowIdentity() -> PrivateAcceptance? {
+    let host = PrivateAPIHost.running()
+    guard host.supportedABI else { return nil }
+    return PrivateAcceptance(host: host, mechanisms: [.axIdentity])
+  }
 }
 
 package struct PrivateAvailability {

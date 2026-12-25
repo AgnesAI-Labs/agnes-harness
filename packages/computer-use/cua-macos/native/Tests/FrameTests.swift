@@ -208,6 +208,13 @@ extension FrameTests {
     }
     XCTAssertEqual(fieldVisibility(field), .visible)
     XCTAssertEqual(fieldVisibility(field.offsetBy(dx: 0, dy: 3)), .occluded)
+    XCTAssertEqual(
+      WindowLayer.visibility([covered, target], pid: 5, bounds: bounds, id: 6, field: field.offsetBy(dx: 0, dy: 3), ignoringSameOwner: true),
+      .visible)
+    let foreignCover = WindowLayer(id: 9, pid: 9, bounds: bounds.insetBy(dx: 20, dy: 20), layer: 2, alpha: 1)
+    XCTAssertEqual(
+      WindowLayer.visibility([foreignCover, target], pid: 5, bounds: bounds, id: 6, field: field.offsetBy(dx: 0, dy: 3), ignoringSameOwner: true),
+      .occluded)
     XCTAssertEqual(fieldVisibility(field.offsetBy(dx: 0, dy: -3)), .unknown)
     XCTAssertEqual(fieldVisibility(.zero), .unknown)
     XCTAssertEqual(fieldVisibility(field, id: 7), .unknown)
