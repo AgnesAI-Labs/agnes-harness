@@ -36,6 +36,7 @@ export interface Prepared {
   op: CuaOperation
   target: ReplayTarget | undefined
   scope: string
+  confirmation?: { operation: string; address: string }
   edit?: EditPreview['fields']
   decision?: { id: string; expires: number }
   ordinary: boolean
@@ -95,6 +96,8 @@ function replacementRule(r: Prepared, catalog: CuaProvider['actionCatalog']) {
 function summary(r: Prepared, ready: Extract<Ready, { kind: 'write' }>) {
   const { op, device } = r
   const revision = ready.subjectRevision
+  if (r.confirmation)
+    return `L2 · ${device.label} · 仅本次在原前台单行输入框按 Enter，可能提交内容 · ${r.confirmation.address}`
   const native = ready.subject.actionBinding?.native
   if (native) {
     check(op.method === 'performAction')
@@ -195,6 +198,7 @@ export function bindService(
         way: impact.way,
         ...(impact.semanticHover && { semanticHover: true as const }),
         ...r.access,
+        ...(r.confirmation && { fieldWrite: r.confirmation.operation }),
         allowReopen: impact.reopen,
         existingWindowOnly: !impact.reopen,
         allowClipboard: r.access.allowClipboard && device.clipboard?.() === true,

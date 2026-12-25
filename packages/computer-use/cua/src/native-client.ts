@@ -571,7 +571,23 @@ function session(
       try {
         // Keep the local signature scope through the reviewed-call comparison.
         // Only the permit carries it across the frozen wire boundary.
-        const { reopenFocus, ...payload } = op as typeof op & { reopenFocus?: true }
+        const { reopenFocus, fieldWrite, ...payload } = op as typeof op & {
+          reopenFocus?: true
+          fieldWrite?: string
+        }
+        if (fieldWrite !== undefined)
+          requireWire(
+            !!pendingWrite &&
+              spec.platform === 'darwin' &&
+              !op.destination &&
+              typeof fieldWrite === 'string' &&
+              /^[a-zA-Z0-9-]{1,128}$/.test(fieldWrite) &&
+              operation.method === 'pressKey' &&
+              operation.params.key === 'Enter' &&
+              !!operation.params.windowId &&
+              !operation.params.modifiers?.length &&
+              !operation.params.useSystemInput,
+          )
         if (reopenFocus !== undefined)
           requireWire(reopenFocus === true && op.allowReopen === true && !!pendingWrite)
         const reply = await rpc<{ result: unknown }>('operate', payload, {

@@ -97,6 +97,7 @@ export type TargetFacts = Readonly<{
   allowActivation?: boolean
   allowWindowRestore?: boolean
   allowUnhide?: boolean
+  fieldWrite?: string
   allowReopen?: boolean
   existingWindowOnly?: boolean
   allowSemanticHover?: boolean
@@ -339,6 +340,7 @@ function verifyEffects(op: CuaOperation, facts: TargetFacts, subject: Subject) {
   return {
     effects,
     native: !!binding?.native,
+    fieldConfirmation: !!facts.fieldWrite,
     localPreview: !!subject.localPreview,
     reopen,
     restricted: !!facts.deniedEffects?.length,

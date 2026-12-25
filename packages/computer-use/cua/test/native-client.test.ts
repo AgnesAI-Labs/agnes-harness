@@ -288,41 +288,89 @@ describe('private native client', () => {
     }
   })
 
-  it.each(['preserve', 'strip', 'add'])('binds reopen focus before encoding the Mac request (%s)', async (mode) => {
-    const receipt = { dispatched: true, windowId: null, foregroundChanged: true }
-    const peer = nativePeer(mac, (_, reply) => reply({ result: receipt }))
-    const conn = await peer.dial(mac, signal)
-    try {
-      const lease = await conn.open(ctx, signal)
-      const proof = { ...write, allowReopen: true as const, ...(mode !== 'add' && { reopenFocus: true }) }
-      const result = dispatchMethod(
-        {
-          ...conn,
-          operate(owner, request, abort, view) {
-            const signed = { ...request, permit: 'signed-once', ...(mode !== 'strip' && { reopenFocus: true }) }
-            if (mode === 'strip') delete signed.reopenFocus
-            return conn.operate(owner, signed, abort, view)
+  it.each(['preserve', 'strip', 'swap'])(
+    'binds Enter to the reviewed write before encoding (%s)',
+    async (mode) => {
+      const peer = nativePeer(mac, (_, reply) => reply({ result: { dispatched: true } }))
+      const conn = await peer.dial(mac, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const proof = { ...write, fieldWrite: 'original' }
+        const result = dispatchMethod(
+          {
+            ...conn,
+            operate(owner, request, abort, view) {
+              const signed = {
+                ...request,
+                permit: 'signed-once',
+                fieldWrite: mode === 'swap' ? 'other' : 'original',
+              } as typeof request & { fieldWrite?: string }
+              if (mode === 'strip') delete signed.fieldWrite
+              return conn.operate(owner, signed, abort, view)
+            },
           },
-        },
-        lease,
-        { method: 'show', params: { appHandle: 'a' } },
-        proof,
-        signal,
-        { platform: 'darwin' },
-        ids,
-      )
-      if (mode === 'preserve') {
-        await expect(result).resolves.toEqual(receipt)
-        expect(peer.requests.at(-1)?.payload).toMatchObject({ allowReopen: true, permit: 'signed-once' })
-        expect(peer.requests.at(-1)?.payload).not.toHaveProperty('reopenFocus')
-      } else {
-        await expect(result).rejects.toMatchObject({ details: { dispatched: false } })
-        expect(peer.seen).not.toContain('operate')
+          lease,
+          { method: 'pressKey', params: { appHandle: 'a', windowId: 'w', key: 'Enter' } },
+          proof,
+          signal,
+          { platform: 'darwin' },
+          ids,
+        )
+        if (mode === 'preserve') {
+          await expect(result).resolves.toEqual({ dispatched: true })
+          expect(peer.requests.at(-1)?.payload).not.toHaveProperty('fieldWrite')
+        } else {
+          await expect(result).rejects.toMatchObject({ details: { dispatched: false } })
+          expect(peer.seen).not.toContain('operate')
+        }
+      } finally {
+        await conn.dispose()
       }
-    } finally {
-      await conn.dispose()
-    }
-  })
+    },
+  )
+
+  it.each(['preserve', 'strip', 'add'])(
+    'binds reopen focus before encoding the Mac request (%s)',
+    async (mode) => {
+      const receipt = { dispatched: true, windowId: null, foregroundChanged: true }
+      const peer = nativePeer(mac, (_, reply) => reply({ result: receipt }))
+      const conn = await peer.dial(mac, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const proof = { ...write, allowReopen: true as const, ...(mode !== 'add' && { reopenFocus: true }) }
+        const result = dispatchMethod(
+          {
+            ...conn,
+            operate(owner, request, abort, view) {
+              const signed = {
+                ...request,
+                permit: 'signed-once',
+                ...(mode !== 'strip' && { reopenFocus: true }),
+              }
+              if (mode === 'strip') delete signed.reopenFocus
+              return conn.operate(owner, signed, abort, view)
+            },
+          },
+          lease,
+          { method: 'show', params: { appHandle: 'a' } },
+          proof,
+          signal,
+          { platform: 'darwin' },
+          ids,
+        )
+        if (mode === 'preserve') {
+          await expect(result).resolves.toEqual(receipt)
+          expect(peer.requests.at(-1)?.payload).toMatchObject({ allowReopen: true, permit: 'signed-once' })
+          expect(peer.requests.at(-1)?.payload).not.toHaveProperty('reopenFocus')
+        } else {
+          await expect(result).rejects.toMatchObject({ details: { dispatched: false } })
+          expect(peer.seen).not.toContain('operate')
+        }
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
 
   it.each(['preserve', 'add', 'strip', 'retarget', 'windows'])(
     'checks the original menu paste authorization before the wire boundary (%s)',

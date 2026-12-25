@@ -203,6 +203,34 @@ function bindTask(scope: ReviewScope, seq: number, policy: string, current: Inte
   return scope.task
 }
 
+function fieldReceipt(r: Prepared, result: unknown) {
+  if (
+    r.device.target.platform !== 'darwin' ||
+    r.op.method !== 'setValue' ||
+    r.ready?.kind !== 'write' ||
+    !result ||
+    typeof result !== 'object' ||
+    !('dispatched' in result) ||
+    result.dispatched !== true
+  )
+    return
+  const { windowId, value } = r.op.params
+  if (
+    windowId &&
+    typeof value === 'string' &&
+    value.length <= 253 &&
+    /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}\/?#?$/.test(value)
+  ) {
+    return {
+      operation: r.ready.operationId,
+      address: value,
+      window: windowId,
+      revision: r.revision,
+      until: performance.now() + 30000,
+    }
+  }
+}
+
 export function methodReview(
   identity: Pick<ActionReviewPort, 'instanceId' | 'integrity' | 'generation'>,
   scope: ReviewScope,
@@ -220,6 +248,8 @@ export function methodReview(
 ): ActionReviewPort & { close(): Promise<void> } {
   const viewOptions = readOptions(platform)
   let active: Prepared | undefined
+  // One short-lived receipt per bound connection. No arbitrary draft text.
+  let recent: ReturnType<typeof fieldReceipt>
   let runtime: ReturnType<typeof bindService> | undefined
   let busy = false
   function live() {
@@ -301,12 +331,31 @@ export function methodReview(
         if (!plan) return { kind: 'deny', code: 'BLOCKED' }
         if (op.method === 'launchApp') await report?.('waiting', device.label, true)
         const revision = device.revision()
+        const enter = platform === 'darwin' && op.method === 'pressKey' && op.params.key === 'Enter'
+        const confirmation = enter ? recent : undefined
+        if (kind === 'write') recent = undefined
+        if (
+          enter &&
+          (!confirmation ||
+            confirmation.window !== op.params.windowId ||
+            confirmation.revision !== revision ||
+            performance.now() >= confirmation.until ||
+            op.params.modifiers?.length ||
+            op.params.useSystemInput)
+        )
+          return { kind: 'deny', code: 'BLOCKED' }
         const access = interactionScope(limits)
         access.allowClipboard &&= device.clipboard?.() === true
         const inventory = await device.authorize(op, id, signal)
         if (inventory === 'existing') plan.reopen = false
-        if (inventory === 'empty' && plan.reopen && platform === 'darwin' &&
-          access.maxWay === 'focus' && access.allowActivation) plan.way = 'focus'
+        if (
+          inventory === 'empty' &&
+          plan.reopen &&
+          platform === 'darwin' &&
+          access.maxWay === 'focus' &&
+          access.allowActivation
+        )
+          plan.way = 'focus'
         if (inventory === 'empty' && !plan.reopen) return { kind: 'deny', code: 'WINDOW_NOT_EXPOSED' }
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
@@ -337,10 +386,12 @@ export function methodReview(
             revision,
             sourceSeq: seq,
             contentSeq: body?.sourceSeq,
+            fieldWrite: confirmation?.operation,
             identity: device.identity,
             epoch: device.epoch,
             deadline,
           }),
+          ...(confirmation && { confirmation }),
           ...(body && { edit: Object.freeze(body.fields) }),
           ordinary: isInputRelease(op) || (op.method === 'getApp' && device.selected === true),
           deadline,
@@ -411,7 +462,9 @@ export function methodReview(
           r.turnSignal = turnSignal
           r.outputMaxBytes = outputMaxBytes
           try {
-            return await invocation.invoke(toolUseId, input, signal, stage, turnSignal)
+            const result = await invocation.invoke(toolUseId, input, signal, stage, turnSignal)
+            if (write) recent = fieldReceipt(r, result)
+            return result
           } catch (error) {
             if (write && r.attempted && !unsent(error, r)) scope.pending.add(r.target)
             if (error instanceof MethodError && error.code === 'CLEANUP_FAILED') scope.isolated = true

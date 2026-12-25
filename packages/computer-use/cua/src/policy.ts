@@ -61,6 +61,7 @@ export function accessFor(mode: Mode, identity: Ref, grant: GrantState, session:
 type VerifiedEffects = Readonly<{
   effects: ReadonlySet<string>
   native: boolean
+  fieldConfirmation?: boolean
   localPreview: boolean
   reopen: boolean
   restricted: boolean
@@ -91,6 +92,7 @@ export function approvalFor(
       (op.method === 'performAction' && effects.size === 1))
   if (
     verified?.native ||
+    verified?.fieldConfirmation ||
     verified?.reopen ||
     restrictedGesture ||
     (verified?.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||

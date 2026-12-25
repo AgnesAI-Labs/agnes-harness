@@ -255,6 +255,18 @@ async function executeNative(
         !destination && ready.kind === 'write' && ready.approval === 'human_once' && p.facts.allowClipboard,
         'BLOCKED',
       )
+    const fieldWrite = p.facts.fieldWrite
+    if (fieldWrite)
+      check(
+        !destination &&
+          p.facts.platform === 'darwin' &&
+          p.facts.way === 'focus' &&
+          ready.kind === 'write' &&
+          ready.approval === 'human_once' &&
+          op.method === 'pressKey' &&
+          !p.facts.deniedEffects?.includes('outward'),
+        'BLOCKED',
+      )
     started = true
     receipt = await dispatchMethod(
       conn,
@@ -269,6 +281,7 @@ async function executeNative(
         ...(destination ? { destination } : {}),
         ...(stateBytes === undefined ? {} : { stateBytes }),
         ...(menuPaste && { menuPaste: true as const }),
+        ...(fieldWrite && { fieldWrite }),
         ...(op.method === 'mouseMove' &&
           !destination &&
           p.facts.semanticHover && { semanticHover: true as const }),
@@ -287,7 +300,8 @@ async function executeNative(
         p.ready.approval === 'human_once'
           ? {
               allowReopen: true as const,
-              ...(p.facts.platform === 'darwin' && p.facts.way === 'focus' &&
+              ...(p.facts.platform === 'darwin' &&
+                p.facts.way === 'focus' &&
                 p.facts.allowActivation === true && { reopenFocus: true as const }),
             }
           : {}),

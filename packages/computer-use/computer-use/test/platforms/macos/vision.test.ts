@@ -112,6 +112,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   fake.screen = true
   fake.revision = 1
   const seen: unknown[] = []
+  let fieldWrite = ''
   let viewer = ''
   let unavailable = false
   let metadataOnly = true
@@ -221,6 +222,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
           bounds,
         }
       if (op.method === 'wait') return { matched: false, timedOut: true, changed: false }
+      if (op.method === 'setValue') {
+        fieldWrite = method.operationId
+        return { dispatched: true }
+      }
+      if (op.method === 'pressKey' && op.params.key === 'Enter') expect(method).toMatchObject({ fieldWrite })
       if (['click', 'pressKey', 'scroll'].includes(op.method)) return { dispatched: true }
       throw Error('unexpected operation')
     }
@@ -278,6 +284,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   empty = true
   metadataOnly = false
   const output: unknown[] = []
+  const enter = () => ({ method: 'pressKey', params: { appHandle: 'a', windowId: 'w', key: 'Enter' } })
   const commands = [
     () => ({ method: 'findApps', params: { query: 'Editor' } }),
     () => ({ method: 'getApp', params: { selector: (output[0] as { id: string }[])[0]?.id } }),
@@ -286,6 +293,20 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     () => ({ method: 'show', params: { appHandle: 'a' } }),
     () => ({ method: 'listWindows', params: { appHandle: 'a' } }),
     () => ({ method: 'getState', params: { appHandle: 'a', windowId: 'w' } }),
+    enter,
+    () => ({
+      method: 'setValue',
+      params: {
+        appHandle: 'a',
+        windowId: 'w',
+        snapshotId: 'new',
+        elementId: 'field',
+        value: 'https://example.org/#',
+      },
+    }),
+    () => ({ method: 'getState', params: { appHandle: 'a', windowId: 'w' } }),
+    enter,
+    enter,
   ]
   await actionConsole(
     mount,
@@ -294,7 +315,9 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     signal,
     async (prompt) => {
       if (prompt === 'action> ') return JSON.stringify(commands.shift()?.()) ?? 'exit'
-      expect(prompt).toContain('仅本次允许目标应用自行切换到前台')
+      expect(prompt).toContain(
+        output.length === 10 ? 'https://example.org/#' : '仅本次允许目标应用自行切换到前台',
+      )
       return output.length === 3 ? 'cancel' : (prompt.split(' ').at(-3) ?? '')
     },
     (line) => {
@@ -309,6 +332,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     { dispatched: true, foregroundChanged: true },
     windows,
     { snapshotId: 'new' },
+    { code: 'BLOCKED' },
+    { dispatched: true },
+    { snapshotId: 'new' },
+    { dispatched: true },
+    { code: 'BLOCKED' },
   ])
   expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(1)
   expect(macDevelopmentDial).toHaveBeenCalledTimes(1)
