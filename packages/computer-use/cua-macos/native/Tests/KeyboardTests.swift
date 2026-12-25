@@ -264,6 +264,126 @@ final class KeyboardTests: XCTestCase {
     XCTAssertThrowsError(try layout.commandCode("文"))
   }
 
+  func testSignedApplicationCommandWithWindowFocusAndNoEditor() throws {
+    let chord: Object = ["appHandle": "editor", "key": "n", "modifiers": ["command"]]
+    for extra: Object in [["elementId": "button"], ["useSystemInput": true], ["key": "v"]] {
+      XCTAssertThrowsError(try signedCall("pressKey", chord.merging(extra) { $1 }))
+    }
+    let call = try signedCall("pressKey", chord)
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("lab", call.epoch)
+    var documents = [1]
+    func inventory() throws -> DocumentWindows<Int> {
+      try DocumentWindows(.init(appChildren: documents, windows: documents, focused: documents.last),
+        ownedRole: { _ in kAXWindowRole }, document: { $0 == 1 ? "original" : "new" })
+    }
+    let before = try inventory()
+    let roles = [2: kAXMenuBarRole, 3: kAXMenuBarItemRole, 4: kAXMenuRole, 5: kAXMenuItemRole]
+    let edges = [2: [3], 3: [4], 4: [5]]
+    var enabled = true
+    let reader = AXTreeReader<Int>(root: 1, verify: { _ in .success }, attribute: { node, name in
+      switch name {
+      case kAXRoleAttribute: return (.success, roles[node])
+      case kAXChildrenAttribute: return (.success, edges[node] ?? [])
+      case kAXParentAttribute: return (.success, node - 1)
+      case kAXMenuItemCmdCharAttribute: return (.success, "N")
+      case kAXMenuItemCmdModifiersAttribute: return (.success, 0)
+      case kAXEnabledAttribute: return (.success, enabled)
+      default: return (.attributeUnsupported, nil)
+      }
+    }, count: { (.success, edges[$0]?.count ?? 0) },
+      range: { (.success, Array((edges[$0] ?? [])[$1])) })
+    func resolve(_ focused: Int?) throws -> Int {
+      let target = try call.keyboardTarget(focused: focused, windows: ["front": 1, "other": 9])
+      try demand(target == "front" && Shortcut(params: call.params) == .newDocument)
+      let nodes = [reader.root]
+      let anchor = try NewDocument.menuAnchor(nodes, focus: focused, complete: true) { _ in false }
+      let scope = AXReadScope(roots: nodes, listed: true, menu: 2, receiver: nodes[anchor])
+      return try scope.commandItem(call.params.string("key"), in: reader, depth: 8, limit: 12,
+        budget: AXReadBudget(), pressable: {
+          $0 == 5 && NewDocument.matches(role: kAXMenuItemRole, label: "New Document")
+        })
+    }
+    let approved = try resolve(1)
+    var presses = [Int]()
+    func send() throws {
+      try fence.dispatch("lab", epoch: call.epoch, action: call.operation, activity: 0) {
+        let item = try resolve(1)
+        try demand(approved == item)
+        presses.append(item)
+        documents.append(2)
+      }
+    }
+    XCTAssertThrowsError(try resolve(nil))
+    enabled = false
+    XCTAssertThrowsError(try resolve(1))
+    enabled = true
+    try send()
+    XCTAssertThrowsError(try send())
+    XCTAssertEqual(presses, [5])
+    XCTAssertTrue(try before.confirms(inventory(), insertedRow: false))
+
+    let edit = try signedCall("typeText", ["appHandle": "editor", "windowId": "front", "text": "hello"])
+    XCTAssertTrue(edit.targetsPartialElement("field", focused: true, axInsertion: true))
+    XCTAssertFalse(edit.targetsPartialElement("field", focused: true, axInsertion: false))
+    let point: Object = ["appHandle": "editor", "windowId": "front", "relative": true, "x": 25, "y": 40]
+    XCTAssertThrowsError(try signedCall("click", point.merging(["x": 1000]) { $1 }))
+    let click = try signedCall("click", point)
+    var edits = [String](), hits = [CGPoint]()
+    XCTAssertThrowsError(try fence.dispatch("lab", epoch: edit.epoch, action: edit.operation, activity: 0) {
+      try demand(edit.targetsPartialElement("field", focused: false, axInsertion: true))
+      edits.append(try edit.params.string("text"))
+    }) { XCTAssertEqual($0 as? Refusal, .forbidden) }
+    XCTAssertThrowsError(try fence.dispatch("lab", epoch: click.epoch, action: click.operation, activity: 0) {
+      let request = try PointerRequest(method: click.method, params: click.params)
+      guard case .point(let x, let y) = request.start else { return XCTFail() }
+      let frame = FrameGeometry(bounds: .zero, width: 100, height: 100)
+      hits.append(try frame.pointer(x, y, pixel: request.pixel, revealed: []))
+    }) { XCTAssertEqual($0 as? Refusal, .stale) }
+    XCTAssertTrue(edits.isEmpty)
+    XCTAssertTrue(hits.isEmpty)
+  }
+
+  func testSignedApplicationHoldDrainsOnlyTheOriginalReceiverOrIsolates() throws {
+    for confirmed in [true, false] {
+      try withMarker { marker, _ in
+        let scheduler = RequestScheduler()
+        let connection = ConnectionContext(channels: [:], host: 99, scheduler: scheduler)
+        defer { connection.cancel() }
+        let fence = ConnectionContext.$current.withValue(connection) { SessionFence(activity: { 0 }) }
+        try connection.protect(fence)
+        try fence.protectKeys(marker)
+        let call = try signedCall("sendKeyEvent", ["appHandle": "editor", "key": "shift", "direction": "down"])
+        try fence.open("lab", call.epoch)
+        let owner = KeyGuardian.Owner(lease: "lab", action: call.operation, epoch: call.epoch)
+        let windows = ["front": 1, "other": 2]
+        var focus = 1
+        var events = [String]()
+        let target = try call.keyboardTarget(focused: focus, windows: windows)
+        let key = methodKey(try call.params.string("key"))
+        let ticket = try scheduler.enter(connection.connectionId, deadline: .now + .seconds(1))
+        defer { scheduler.leave(ticket) }
+        try fence.dispatch("lab", epoch: call.epoch, action: call.operation, activity: 0) {
+          let route = HeldInputs.Route(down: { events.append("\(target) down"); return true },
+            alive: { true }, heartbeat: {}, release: { events.append("\(target) up"); return confirmed })
+          try requireDelivery(fence.hold(owner, activity: 0, target: target,
+            application: call.params["windowId"] == nil, input: .key(key), route: route))
+        }
+        focus = 2
+        XCTAssertThrowsError(try call.keyboardTarget(focused: nil, windows: windows))
+        XCTAssertEqual(fence.releaseHeld(lease: "lab", epoch: call.epoch,
+          target: try call.keyboardTarget(focused: focus, windows: windows), input: .key(key)), .refused)
+        let stop = try fence.stop("lab", epoch: call.epoch + 1)
+        XCTAssertEqual(stop["cleanup"] as? String, confirmed ? "clear" : "unknown")
+        XCTAssertEqual(fence.held.releaseAll(), confirmed)
+        XCTAssertEqual(events, ["front down", "front up"])
+        XCTAssertEqual(scheduler.unsafe, !confirmed)
+        if confirmed { XCTAssertTrue(try marker.snapshot().isEmpty) }
+        else { XCTAssertThrowsError(try marker.snapshot()) }
+      }
+    }
+  }
+
   func testCancellationExpiryAndTakeoverOnlyReleaseTheOwner() throws {
     for reason in ["cancel", "timeout", "takeover", "disconnect", "none"] {
       try withMarker { marker, _ in

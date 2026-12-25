@@ -499,14 +499,24 @@ final class ClipboardTests: XCTestCase {
 
   func testMenuPasteKeepsTheOriginalCommandAndStopsOnFocusOrPointerChanges() throws {
     let context = PasteMenuState(pid: 42, launched: 12, point: CGPoint(x: 4, y: 6))
-    for outcome in ["ok", "menu", "focus", "pointer", "restart", "busy", "unknown", "ignored"] {
+    for outcome in ["ok", "menu", "focus", "pointer", "restart", "busy", "unknown", "ignored", "copy", "switch"] {
       let board = SimulatedPaste()
       var presses = [Int]()
       var current = context
       let result = board.run(validate: {
         if board.generation == 1 && outcome == "menu" { throw Refusal.stale }
       }, send: {
-        context.perform(7, current: { current }, ready: { outcome != "busy" }, press: {
+        context.perform(7, current: {
+          // A fresh user copy can arrive while sampling the frontmost app and pointer.
+          if outcome == "copy", board.generation == 1 {
+            board.generation += 1
+            board.text = "user copy"
+          }
+          return current
+        }, ready: { outcome != "busy" && board.owns }, owned: {
+          if outcome == "switch" { current = .init(pid: 43, launched: 12, point: context.point) }
+          return board.owns
+        }, press: {
           presses.append($0)
           if outcome == "focus" { current = .init(pid: 43, launched: 12, point: context.point) }
           if outcome == "restart" { current = .init(pid: 42, launched: 13, point: context.point) }
@@ -515,9 +525,11 @@ final class ClipboardTests: XCTestCase {
         })
       }, read: { outcome != "ignored" })
       XCTAssertEqual(result.result, outcome == "ok" ? .completed : .interrupted, outcome)
-      XCTAssertEqual(presses, ["menu", "busy"].contains(outcome) ? [] : [7], outcome)
-      XCTAssertEqual(result.cleanup, .restored)
-      XCTAssertEqual(board.text, "old")
+      XCTAssertEqual(presses, ["menu", "busy", "copy", "switch"].contains(outcome) ? [] : [7], outcome)
+      XCTAssertEqual(result.cleanup, outcome == "copy" ? .superseded : .restored)
+      XCTAssertEqual(board.text, outcome == "copy" ? "user copy" : "old")
+      XCTAssertEqual(board.stopped, outcome == "copy")
+      XCTAssertEqual(board.finishes, 1)
     }
   }
 

@@ -16,9 +16,11 @@ struct PasteMenuState: Equatable {
   }
 
   func perform<Node>(_ item: Node, current: () -> Self?, ready: () -> Bool,
-    press: (Node) -> AXError
+    owned: () -> Bool, press: (Node) -> AXError
   ) -> KeyGuardian.Result {
-    guard ready(), current() == self else { return .refused }
+    // Sampling the foreground can outlive the earlier ownership acknowledgement.
+    // The watcher can also block, so bracket its reply with the same foreground check.
+    guard ready(), current() == self, owned(), current() == self else { return .refused }
     guard press(item) == .success, current() == self else { return .interrupted }
     return .completed
   }
@@ -158,7 +160,8 @@ extension InputContext {
           let state = PasteMenuState.current()
           if state != front { fence.takeover() }
           return live() && .now < until ? state : nil
-        }, ready: ready, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
+        }, ready: ready, owned: { clipboard.owned() && live() && .now < until },
+          press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
       }
       guard case .key(let code) = route else { return .refused }
       return try KeyStroke(code: code, flags: .maskCommand).send(

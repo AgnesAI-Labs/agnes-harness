@@ -1,16 +1,29 @@
 import { randomUUID } from 'node:crypto'
 import { projectUI, ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, fakeSeams, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
+import type { CuaOperation } from '@agnes/cua/protocol'
 import { nativePeer } from '@agnes/cua/testkit'
 import type { Lease, MethodCall } from '@agnes/cua-contract'
+import type { JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { createToolDefinition } from '../src/plugin.js'
 import { element, session, signal, window } from './fixtures/windows.js'
 
-async function connected(fault?: Parameters<typeof nativePeer>[2]) {
+async function connected(
+  fault?: Parameters<typeof nativePeer>[2],
+  receive?: (op: CuaOperation, call: MethodCall) => void,
+) {
   const fixture = session('app')
   const { device, probe } = fixture
-  const peer = nativePeer(device.target, (_, reply) => reply({ result: { dispatched: true } }), fault)
+  const peer = nativePeer(
+    device.target,
+    ({ payload }, reply) => {
+      const call = payload as MethodCall
+      receive?.(JSON.parse(call.request), call)
+      reply({ result: { dispatched: true } })
+    },
+    fault,
+  )
   const connection = await peer.dial(device.target, signal)
   if (!connection.peer) throw Error('missing authenticated peer')
   const peerId = connection.peer.connection
@@ -52,13 +65,27 @@ it.each([
 )
 
 it('keeps app commands free of element selectors and pins app key up to the original scope', async () => {
-  const { prepare, review, peer, connection } = await connected()
+  // The receiving app has an internal window, no button and no focused editor.
+  const documents = ['original']
+  const keys: string[] = []
+  const { prepare, review, peer, connection, invoke } = await connected(undefined, (op) => {
+    if (op.method === 'pressKey' && op.params.key === 'n' && op.params.modifiers?.join() === 'command')
+      documents.push('')
+    if (op.method === 'sendKeyEvent') keys.push(op.params.direction)
+  })
   const app = { appHandle: window.appHandle }
   const chord = { ...app, key: 'n', modifiers: ['command'] }
   const down = { ...app, key: 'shift', direction: 'down' }
   const up = { ...down, direction: 'up' }
   try {
+    await expect(prepare('pressKey', { ...chord, elementId: 'button' })).rejects.toThrow('INVALID_REQUEST')
+    await expect(prepare('pressKey', { ...chord, useSystemInput: true })).rejects.toThrow('INVALID_REQUEST')
     const command = await prepare('pressKey', chord, '新建空白文档')
+    expect(command.ready).toMatchObject({
+      kind: 'write',
+      approval: 'covered',
+      summary: expect.stringContaining('L4'),
+    })
     await expect(command.run()).resolves.toEqual({ dispatched: true })
     await expect(command.run()).rejects.toThrow()
     await expect((await prepare('sendKeyEvent', down)).run()).resolves.toEqual({ dispatched: true })
@@ -68,10 +95,88 @@ it('keeps app commands free of element selectors and pins app key up to the orig
     expect(
       peer.requests
         .filter((r) => r.header.method === 'operate')
-        .map((r) => JSON.parse((r.payload as MethodCall).request).params),
-    ).toEqual([chord, down, up])
+        .map((r) => JSON.parse((r.payload as MethodCall).request)),
+    ).toEqual([
+      { method: 'pressKey', params: chord },
+      { method: 'sendKeyEvent', params: down },
+      { method: 'sendKeyEvent', params: up },
+    ])
+    expect(documents).toEqual(['original', ''])
+    expect(keys).toEqual(['down', 'up'])
+    expect(invoke).not.toHaveBeenCalled()
     expect(peer.script.dispatches).toHaveLength(3)
     expect(connection.peer?.inputIsolation?.aborted).toBe(false)
+  } finally {
+    await review.close()
+    await connection.dispose()
+  }
+})
+
+it.each<[string, Record<string, JsonValue>, string, 'UNSUPPORTED' | 'STALE_TARGET']>([
+  ['pressKey', { appHandle: window.appHandle, key: 'n', modifiers: ['command'] }, '新建空白文档', 'UNSUPPORTED'],
+  ['typeText', { ...window, text: 'hello' }, 'type "hello"', 'STALE_TARGET'],
+  ['typeText', { ...window, text: 'hello' }, 'type "hello"', 'UNSUPPORTED'],
+  ['click', { ...window, x: 25, y: 40, relative: true }, '仅后台操作', 'STALE_TARGET'],
+])('never substitutes input after %s refusal (%j, %s, %s)', async (method, params, text, code) => {
+  const received: CuaOperation[] = []
+  const { prepare, review, peer, connection, invoke } = await connected({ code }, (op) => received.push(op))
+  try {
+    if (method === 'click') {
+      await expect(prepare(method, { ...params, x: 1000 }, text)).rejects.toThrow('INVALID_REQUEST')
+      expect(peer.seen).toEqual([])
+    }
+    const request = await prepare(method, params, text)
+    if (request.ready.kind !== 'write') throw Error('missing write review')
+    expect(request.ready.approval).toBe('covered')
+    // A bare native error carries no proof of non-delivery, even with a silent receiver.
+    await expect(request.run()).rejects.toMatchObject({
+      details: {
+        operationId: request.ready.operationId,
+        dispatch: 'may_have_sent',
+        effect: 'effect_unconfirmed',
+      },
+    })
+    await expect(request.run()).rejects.toThrow()
+    expect(peer.seen).toEqual(['open', 'operate'])
+    const call = peer.requests[1]?.payload as MethodCall
+    expect(call.operationId).toBe(request.ready.operationId)
+    expect(JSON.parse(call.request)).toEqual({ method, params })
+    expect(peer.script.dispatches).toEqual([])
+    expect(received).toEqual([])
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+    await connection.dispose()
+  }
+})
+
+it('keeps a menu paste pending after clipboard takeover without retrying or sending keys', async () => {
+  const publications: string[] = []
+  const { prepare, review, peer, connection, invoke } = await connected(undefined, (op, call) => {
+    if (op.method === 'paste' && call.menuPaste) publications.push(op.params.text)
+  })
+  try {
+    const request = await prepare('paste', { ...window, text: 'hello' }, '请粘贴「hello」')
+    if (request.ready.kind !== 'write') throw Error('missing paste review')
+    expect(request.ready.approval).toBe('human_once')
+    const local = await request.present()
+    expect(local.displayed).toMatchObject({ action: 'paste', content: 'hello', source: 'user' })
+    local.click()
+    expect(await local.verify()).toBe(true)
+    const id = request.ready.operationId
+    peer.script.inject(id, { afterDispatch: 'CONTROL_LOST' })
+    await expect(request.run()).rejects.toMatchObject({
+      code: 'UNKNOWN_OUTCOME',
+      details: { operationId: id, dispatch: 'may_have_sent', effect: 'effect_unconfirmed' },
+    })
+    expect((await prepare('typeText', request.op.params, 'type "hello"', 2)).ready).toMatchObject({
+      kind: 'deny',
+      code: 'VERIFY_REQUIRED',
+    })
+    expect(peer.seen).toEqual(['open', 'operate'])
+    expect(peer.script.dispatches).toEqual([id])
+    expect(publications).toEqual(['hello'])
+    expect(invoke).not.toHaveBeenCalled()
   } finally {
     await review.close()
     await connection.dispose()
@@ -144,7 +249,8 @@ it.each([
 it.each(['lost-receipt', 'cancel', 'revoke', 'disconnect', 'unclean'] as const)(
   'keeps the original input isolated or independently drained after %s',
   async (mode) => {
-    const { prepare, review, peer, connection } = await connected()
+    const received: CuaOperation[] = []
+    const { prepare, review, peer, connection, invoke } = await connected(undefined, (op) => received.push(op))
     const opening = connection.open
     let lease: Lease | undefined
     connection.open = async (...args) => {
@@ -176,6 +282,13 @@ it.each(['lost-receipt', 'cancel', 'revoke', 'disconnect', 'unclean'] as const)(
         expect(peer.seen).toEqual(['open', 'operate', reason])
       }
       expect(peer.script.dispatches).toHaveLength(mode === 'lost-receipt' ? 2 : 1)
+      expect(received).toEqual(
+        (mode === 'lost-receipt' ? ['down', 'up'] : ['down']).map((direction) => ({
+          method: 'sendKeyEvent',
+          params: { ...window, key: 'shift', direction },
+        })),
+      )
+      expect(invoke).not.toHaveBeenCalled()
       expect(connection.peer?.inputIsolation?.aborted).toBe(!['cancel', 'revoke'].includes(mode))
     } finally {
       if (mode === 'cancel' || mode === 'revoke') await review.close()
