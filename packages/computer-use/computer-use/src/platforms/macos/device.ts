@@ -87,11 +87,17 @@ export async function acquireMacPlatform(
             (!summary || inputIsolated !== null),
         }
       },
-      provider(authority, onExit) {
+      provider(authority, onExit, onTargetLost) {
         if (!approval) throw Error('PAIRING_REQUIRED')
         return macProvider(
           verified,
-          { kind: 'desktop', approve: approval.approve, approvalExpiresAt: id.approvalExpiresAt, onExit },
+          {
+            kind: 'desktop',
+            approve: approval.approve,
+            approvalExpiresAt: id.approvalExpiresAt,
+            onExit,
+            onTargetLost,
+          },
           authority,
         )
       },

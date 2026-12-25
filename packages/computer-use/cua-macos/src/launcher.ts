@@ -66,6 +66,7 @@ export type DevelopmentTarget =
       kind: 'desktop'
       readonly approvalExpiresAt?: number | undefined
       onExit: () => void
+      onTargetLost?: () => void
       approve(pipe: Duplex, signal: AbortSignal): Promise<() => Promise<void>>
     }
   | { kind: 'model'; onExit: () => void }
@@ -175,7 +176,14 @@ export function macDevelopmentDial(
             target.kind === 'desktop' && card ? (wait) => target.approve(card, wait) : undefined,
           )
         } finally {
-          confirmation.destroy()
+          if (target.kind !== 'desktop' || !target.onTargetLost) confirmation.destroy()
+        }
+        if (target.kind === 'desktop' && target.onTargetLost) {
+          // After pairing, EOF retires this binding only. It never confirms
+          // helper exit or successful release on the separate control lane.
+          if (confirmation.readableEnded || confirmation.destroyed) throw Error('CONTROL_LOST')
+          confirmation.once('error', close)
+          confirmation.once('end', target.onTargetLost)
         }
       }
       const connection = await createNativeDial(async () => ({

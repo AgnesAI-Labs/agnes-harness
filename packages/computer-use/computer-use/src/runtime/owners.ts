@@ -17,6 +17,7 @@ export type BindingOptions = {
   catalog?: ReturnType<typeof applicationCatalog>
   candidate?: Candidate
   selectionCurrent?: () => boolean
+  retireSelection?: () => void
   ensureRunning?: boolean
   drained(unknown: boolean): void
 }
@@ -178,6 +179,9 @@ export function desktopOwners(
             candidate,
             ensureRunning: !candidate.running,
             selectionCurrent: () => owner.catalog.resolve(candidate.app)?.binding === candidate.binding,
+            retireSelection() {
+              if (owner.selections.get(candidate.app) === row) owner.catalog.purge(candidate.app)
+            },
           }),
         })
         owner.children.add(row)

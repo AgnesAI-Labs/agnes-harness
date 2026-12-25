@@ -221,5 +221,5 @@ export function applicationCatalog(now = () => performance.now()) {
     }
     return apps
   }
-  return { resolve, apps }
+  return { resolve, apps, purge }
 }

@@ -225,6 +225,13 @@ final class SessionFence {
     keys.cancel()
   }
 
+  // Like stop, reject new work immediately. Keep the heartbeat and the
+  // original lease available for authenticated release and close.
+  func retireTarget() {
+    lock.withLock { lease?.closed = true }
+    keys.cancel()
+  }
+
   func invalidate() {
     lock.withLock { live = false }
     keys.cancel()

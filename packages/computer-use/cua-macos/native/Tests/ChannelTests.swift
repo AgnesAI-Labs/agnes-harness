@@ -143,6 +143,41 @@ extension ChannelTests {
 }
 
 extension ChannelTests {
+  func testTargetExitEndsOnlyTheBindingSignalAndKeepsControlForCleanup() throws {
+    var pair: [Int32] = [-1, -1]
+    try demand(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { close(pair[0]) }
+    let control = Pipe()
+    let context = ConnectionContext(channels: [5: pair[1], 3: dup(control.fileHandleForWriting.fileDescriptor)],
+      host: getpid(), scheduler: RequestScheduler())
+    defer { context.cancel() }
+    let fence = SessionFence(activity: { 0 })
+    try context.protect(fence)
+    try fence.open("bound", 1)
+    let input = Pipe()
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/cat")
+    child.standardInput = input
+    child.standardOutput = FileHandle.nullDevice
+    try child.run()
+    defer { try? input.fileHandleForWriting.close(); child.waitUntilExit() }
+    let pid = child.processIdentifier
+    let start = try XCTUnwrap(ProcessRef.started(pid))
+    XCTAssertThrowsError(try context.watchTarget(pid, launched: start &+ 1))
+    try context.watchTarget(pid, launched: start)
+    var event = pollfd(fd: pair[0], events: Int16(POLLIN), revents: 0)
+    XCTAssertEqual(poll(&event, 1, 0), 0)
+    try input.fileHandleForWriting.close()
+    guard poll(&event, 1, 2000) == 1 else { return XCTFail("missing target exit") }
+    var byte: UInt8 = 0
+    XCTAssertEqual(read(pair[0], &byte, 1), 0)
+    XCTAssertThrowsError(try fence.check("bound"))
+    XCTAssertEqual(try fence.stop("bound", epoch: nil)["cleanup"] as? String, "clear")
+    try context.file(3).write(contentsOf: Data([7]))
+    XCTAssertEqual(try control.fileHandleForReading.read(upToCount: 1), Data([7]))
+    XCTAssertFalse(context.expired)
+  }
+
   func testIsolationAfterHandshakeRefusesNewConnection() throws {
     let server = SharedHelperServer()
     let context = ConnectionContext(channels: [:], host: getpid(), scheduler: server.scheduler)

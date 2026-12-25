@@ -193,9 +193,11 @@
     }
 
     private func makeDesktop(_ process: ProcessRef) throws -> Desktop {
-      try Desktop(process: process, ownedSample: sample, access: fence, model: model,
+      let target = try Desktop(process: process, ownedSample: sample, access: fence, model: model,
         authorizedDesktop: authorizedDesktop, clipboard: clipboard, sampleStep: sample && step,
         stepKeys: step, app: pending?.app ?? selectedAppRef ?? "selected")
+      try context?.watchTarget(process.pid, launched: process.launched)
+      return target
     }
 
     private mutating func open(_ p: Object) throws -> Object {

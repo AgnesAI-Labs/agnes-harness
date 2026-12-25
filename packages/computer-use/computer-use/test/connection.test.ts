@@ -5,7 +5,7 @@ import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { windowsCapabilities } from '@agnes/cua-windows'
 import type { ProfileManagedInit, ToolDef } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { main } from '../src/plugin.js'
 import type { DesktopPlatform } from '../src/runtime/platform.js'
 import { createDesktopMount } from '../src/runtime/session.js'
@@ -22,6 +22,8 @@ function mount(profile: (typeof platforms)[number]) {
   let presses = 0
   const live = {
     resources: 0,
+    lost: new Map<string, () => void>(),
+    exited: new Map<string, () => void>(),
     interactive: true,
     diagnostics: false,
     screen: true,
@@ -44,7 +46,7 @@ function mount(profile: (typeof platforms)[number]) {
     afterHandoff: () => true,
     async acquire({ options, id: call }) {
       const { state, probe, connection } =
-        call.session === id.session
+        call.session === id.session && !primary.probe.peer.closed.aborted
           ? primary
           : syntheticDesktop({ ...syntheticCall, session: call.session }, profile)
       live.resources++
@@ -103,7 +105,9 @@ function mount(profile: (typeof platforms)[number]) {
             },
           ]
         },
-        provider(authority) {
+        provider(authority, onExit, onTargetLost) {
+          live.exited.set(call.session, onExit)
+          live.lost.set(call.session, onTargetLost)
           return createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
             ...connection,
             async operate(lease, signed, abort) {
@@ -170,6 +174,7 @@ function mount(profile: (typeof platforms)[number]) {
     },
   } as never)
   const lifecycle = {
+    snapshot: () => row.lifecycle.snapshot(),
     async open(signal: AbortSignal) {
       resource = await start({
         nativeActionLifecycle: row.lifecycle,
@@ -340,6 +345,51 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
   expect(live.resources).toBe(0)
   expect(await run('listApps', {})).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
   expect(state.opens).toBe(1)
+})
+
+it('retires only the lost target and rebinds after cleanup without an idle timeout', async () => {
+  const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+  await lifecycle.open(signal)
+  try {
+    const selector = await discover()
+    await run('getApp', { selector })
+    const [lost] = live.lost.values()
+    await run('getApp', { selector: await discover('other') }, 'other')
+    expect(live.resources).toBe(2)
+    if (!lost) throw Error('Missing target lifecycle')
+    lost()
+    await vi.waitFor(() => expect(live.resources).toBe(1))
+    expect(state.stopped).toBe(true)
+    expect(await run('listWindows', { appHandle: 'app' })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
+    expect(await run('getApp', { selector })).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    live.replaced = true
+    expect(await run('getApp', { selector: await discover() })).toMatchObject({ appHandle: 'app' })
+    lost()
+    expect(live.resources).toBe(2)
+    expect(state.operations.map((op) => op.method)).toEqual(['getApp'])
+  } finally {
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
+})
+
+it('keeps an unconfirmed target release isolated even when its broker exits', async () => {
+  const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+  await lifecycle.open(signal)
+  try {
+    await run('getApp', { selector: await discover() })
+    state.cleanup = 'unknown'
+    for (const lost of live.lost.values()) lost()
+    for (const exited of live.exited.values()) exited()
+    await vi.waitFor(() => expect(lifecycle.snapshot()).toMatchObject({ cleanup: 'unknown' }))
+    expect(await run('listApps', {})).toMatchObject({ kind: 'deny', code: 'NOT_CURRENT' })
+  } finally {
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
 })
 
 it('keeps the shipped Windows diagnostics declaration and an untrusted desktop out of execution', async () => {

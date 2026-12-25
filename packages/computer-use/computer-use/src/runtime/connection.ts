@@ -128,12 +128,17 @@ export async function connectDesktop(
     const exited = new Promise<void>((resolve) => {
       confirmExit = resolve
     })
-    function onExit() {
-      confirmExit()
+    function onTargetLost() {
       if (live && !retiring) {
         live = false
+        options.retireSelection?.()
         scope.stop()
       }
+    }
+
+    function onExit() {
+      confirmExit()
+      onTargetLost()
     }
 
     if (candidate) {
@@ -155,7 +160,7 @@ export async function connectDesktop(
           revision,
           target,
           capabilities,
-          provider: (authority) => device.provider(authority, onExit),
+          provider: (authority) => device.provider(authority, onExit, onTargetLost),
         },
         signal,
       )

@@ -221,7 +221,6 @@
     }
 
     private func watch(_ source: DispatchSourceProtocol) {
-      source.setEventHandler { [weak self] in self?.cancel() }
       lock.withLock {
         monitors.append(source)
         source.resume()
@@ -231,9 +230,36 @@
 
     func watchDesktop(_ pid: pid_t) throws {
       try demand(pid > 1)
-      watch(DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit,
-        queue: .global(qos: .userInteractive)))
+      let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit,
+        queue: .global(qos: .userInteractive))
+      source.setEventHandler { [weak self] in self?.cancel() }
+      watch(source)
       try demand(kill(pid, 0) == 0)
+    }
+
+    // Only a confirmed process exit retires the target. Preserve the control
+    // lane so the owner can close the lease and verify its cleanup receipt.
+    func watchTarget(_ pid: pid_t, launched: UInt64) throws {
+      try demand(pid > 1 && ProcessRef.started(pid) == launched)
+      let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit,
+        queue: .global(qos: .userInteractive))
+      source.setEventHandler { [weak self] in self?.targetExited() }
+      // Registration is asynchronous. A reused PID or a vanished process can
+      // predate the kernel watch. An inconclusive query is not an exit.
+      source.setRegistrationHandler { [weak self] in
+        if let start = ProcessRef.started(pid) {
+          if start != launched { self?.targetExited() }
+        } else if kill(pid, 0) != 0 && errno == ESRCH {
+          self?.targetExited()
+        }
+      }
+      watch(source)
+    }
+
+    private func targetExited() {
+      let owner = lock.withLock { stopped ? nil : fence }
+      owner?.retireTarget()
+      if let signal = channels[5] { shutdown(signal.fileDescriptor, SHUT_WR) }
     }
 
     func cancel() {
@@ -251,7 +277,7 @@
       }
       cancelWork()
       for source in sources { source.cancel() }
-      // Bootstrap and ready close early. Only interrupt long-lived sockets.
+      // Bootstrap closes early. Keep the binding signal until the connection unwinds.
       for lane: Int32 in [0, 1, 3, 6] {
         if let channel = channels[lane] { shutdown(channel.fileDescriptor, SHUT_RDWR) }
       }
@@ -307,7 +333,7 @@
       try context.receiveTimeout(0, seconds: 3)
       let ready = context.file(5)
       try ready.write(contentsOf: Data([1]))
-      try ready.close()
+      // Keep lane 5 open as a one-way binding lifetime signal.
       try DiagnosticSession.serve(reservation: reservation, desktopPID: peer, target: target,
         bootstrap: bootstrap, model: true, authorizedDesktop: true, pending: pending,
         clipboard: clipboard, context: context, selectedAppRef: selectedAppRef)

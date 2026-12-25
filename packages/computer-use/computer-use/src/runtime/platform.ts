@@ -71,7 +71,7 @@ export interface DesktopDevice {
   capabilities: ProviderCapabilities
   approval: Approval | undefined
   inspect(): DesktopStatus
-  provider(authority: NativeAuthority, onExit: () => void): CuaProvider
+  provider(authority: NativeAuthority, onExit: () => void, onTargetLost: () => void): CuaProvider
   catalog(op: CuaOperation<'listApps' | 'findApps'>, signal: AbortSignal): Promise<CatalogEntry[]>
   feedback(channel: NativeChannel): {
     begin(lease: Lease, turn: AbortSignal): Promise<void>
