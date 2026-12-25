@@ -21,10 +21,10 @@ struct KeyEventRoute: Equatable {
   private let isolatedOwnedSample: Bool
   private(set) var receiver: PrivateAcceptance.Stroke?
 
-  // Receipt numbers can be recycled. Retain the AX object and the input
-  // source even for fixed keys whose translation table is unnecessary.
+  // Receipt numbers can be recycled. Always bind the AX object and source
+  // identity. Only character-based chords also bind the layout above.
   private var originalWindow: AnyHashable?
-  private var inputSource: KeyboardSource?
+  private var inputSource: KeyboardSource.Identity?
   private var applicationWindow: String?
   var recipientWindow: String? { target.window ?? applicationWindow }
 
@@ -51,7 +51,7 @@ struct KeyEventRoute: Equatable {
       verifiedReceiver: { $0.chord == chord && $0.form == form ? target : nil })
     receiver = receipt
     originalWindow = AnyHashable(binding.element)
-    inputSource = source
+    inputSource = source.identity
     if approvedCreation != nil { applicationWindow = window }
   }
 

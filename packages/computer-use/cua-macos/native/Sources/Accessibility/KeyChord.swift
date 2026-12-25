@@ -67,7 +67,7 @@ struct KeyChord: Equatable {
     case "Enter", "Escape":
       try demand(flags.isEmpty)
       route = .consequence
-    case "o", "s", "w", "z", "f", "g":
+    case "o", "s", "w", "z", "f", "g", "l":
       try demand(flags == .maskCommand || (key == "z" && base == .maskCommand))
       route = .consequence
     default:

@@ -4,9 +4,14 @@ import Carbon
 // Fixed virtual keys still require a stable, non-IME source. Only
 // character-based paths need its translation table.
 struct KeyboardSource: Equatable {
+  struct Identity: Equatable {
+    let id: String
+    let keyboard: UInt32
+  }
   let id: String
   let keyboard: UInt32
   private let data: Data?
+  var identity: Identity { Identity(id: id, keyboard: keyboard) }
 
   init(kind: String, id: String, keyboard: UInt32, data: Data?) throws {
     guard KeyboardLayout.acceptsSource(kind), !id.isEmpty else { throw Refusal.unavailable }
@@ -22,8 +27,15 @@ struct KeyboardSource: Equatable {
     }
   }
 
-  func requireSame(_ observed: Self?) throws {
-    guard self == observed else { throw Refusal.stale }
+  func requireSame(_ observed: Self?, for shortcut: Shortcut? = nil) throws {
+    guard let observed, identity == observed.identity else { throw Refusal.stale }
+    // Only an already classified fixed stroke can ignore translation data.
+    // Unspecified clients (including paste) retain the full source check.
+    switch shortcut {
+    case .move: return
+    case .directed(let chord) where !chord.requiresLayout: return
+    default: guard data == observed.data else { throw Refusal.stale }
+    }
   }
 
   static func current() throws -> Self {
@@ -220,7 +232,7 @@ struct KeyboardPlan {
     case .selectAll, .document: inputSource = nil
     default:
       let current = try KeyboardSource.current()
-      try current.requireSame(obs.inputSource)
+      try current.requireSame(obs.inputSource, for: key)
       inputSource = current
     }
     shortcut = key
@@ -323,7 +335,8 @@ struct KeyboardPlan {
 
   func check(_ el: ElementState, _ obs: Observation) throws {
     let current = try Self(shortcut, el, obs)
-    guard current.inputSource == inputSource, current.stroke == stroke, expected == current.expected,
+    try inputSource?.requireSame(current.inputSource, for: shortcut)
+    guard current.stroke == stroke, expected == current.expected,
       effect == current.effect
     else { throw Refusal.stale }
   }

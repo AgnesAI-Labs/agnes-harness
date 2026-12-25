@@ -90,7 +90,7 @@ extension KeyboardPlan {
         && NSWorkspace.shared.frontmostApplication == app
         && control.node.read(kAXFocusedAttribute) as? Bool == true
         && (try? plan.observation.context.check(control.window)) != nil
-        && (try? KeyboardSource.current()) == inputSource
+        && (try? inputSource.requireSame(KeyboardSource.current(), for: shortcut)) != nil
     }
     // Posted events do not prove an edit. Poll the original target, never
     // replay the key if the editor updates asynchronously or focus changes.
@@ -99,7 +99,7 @@ extension KeyboardPlan {
         live() && app.isActive && NSWorkspace.shared.frontmostApplication == app
       }) {
         try demand(desktopAvailable() && Permissions.accessibilityGranted)
-        try inputSource.requireSame(KeyboardSource.current())
+        try inputSource.requireSame(KeyboardSource.current(), for: shortcut)
         try plan.observation.window.check()
         if let effect { return try effect.verify(el, plan.observation) }
         guard let expected, let now = try? control.readEditor(expected: value, selection: expected)

@@ -32,6 +32,20 @@ final class KeyChordTests: XCTestCase {
     let short = try KeyboardSource(kind: kind, id: "fixed", keyboard: 40, data: Data([1]))
     XCTAssertThrowsError(try short.layout)
     XCTAssertEqual(try KeyChord("ArrowLeft", ["shift"]).resolve(short.layout), arrow)
+    let changed = try KeyboardSource(kind: kind, id: "fixed", keyboard: 41, data: nil)
+    for key in ["ArrowLeft", "Tab", "PageDown"] {
+      let shortcut = try Shortcut(params: ["appHandle": "a", "windowId": "w", "key": key])
+      XCTAssertNoThrow(try source.requireSame(short, for: shortcut))
+      XCTAssertThrowsError(try source.requireSame(changed, for: shortcut))
+      XCTAssertThrowsError(try source.requireSame(nil, for: shortcut))
+    }
+    let controlF = try Shortcut(params: ["appHandle": "a", "key": "f", "modifiers": ["control"]])
+    let original = try commandSource(kVK_ANSI_F, character: 102)
+    let remapped = try commandSource(kVK_ANSI_F, character: 108)
+    XCTAssertNoThrow(try original.requireSame(original, for: controlF))
+    XCTAssertThrowsError(try original.requireSame(remapped, for: controlF))
+    XCTAssertThrowsError(try original.requireSame(remapped, for: .newDocument))
+    XCTAssertThrowsError(try source.requireSame(short))
     XCTAssertThrowsError(try KeyboardSource(kind: kind, id: "", keyboard: 40, data: nil))
     XCTAssertThrowsError(try KeyboardSource(
       kind: kTISTypeKeyboardInputMode as String, id: "composing", keyboard: 40, data: nil))
@@ -215,6 +229,25 @@ final class KeyChordTests: XCTestCase {
   }
 
   func testConsequenceAndOwnershipAreNotInferredFromMapping() throws {
+    // Layout resolution alone must not authorize an app or window command.
+    let address = try KeyChord("l", ["meta"])
+    XCTAssertEqual(address.route, .consequence)
+    XCTAssertFalse(address.directed)
+    for code in [kVK_ANSI_L, kVK_ANSI_Q] {
+      let source = try commandSource(code, character: 108)
+      XCTAssertEqual(try address.resolve(source.layout).code, CGKeyCode(code))
+      let binding = KeyWatch.Binding(parent: 11, target: 12, launched: 1, tag: 13,
+        code: CGKeyCode(code), hold: KeyWatch.heldLimit, key: "l", modifiers: ["meta"])
+      XCTAssertThrowsError(try binding.heldKey(layout: { try source.layout }))
+    }
+    for key in ["l", "f", "s"] {
+      var params: Object = ["appHandle": "app", "key": key, "modifiers": ["command"]]
+      for window in [nil, "window"] {
+        params["windowId"] = window
+        let call = try signedCall("pressKey", params)
+        XCTAssertThrowsError(try Shortcut(params: call.params))
+      }
+    }
     for (name, mods) in [
       ("Enter", []), ("Return", []), ("Escape", []), ("Tab", ["meta"]),
       ("Tab", ["meta", "shift"]), ("ArrowUp", ["alt"]), ("ArrowDown", ["alt", "shift"]),
@@ -226,6 +259,7 @@ final class KeyChordTests: XCTestCase {
       XCTAssertThrowsError(try Shortcut(params: ["appHandle": "a", "key": name, "modifiers": mods]))
     }
     for (key, mods) in [
+      ("l", ["meta", "shift"]), ("l", ["ctrl"]), ("l", ["meta", "meta"]),
       ("Tab", ["shift", "shift"]), ("ArrowLeft", ["ctrl"]), ("q", ["meta"]),
       ("Space", ["meta"]), ("F13", []), ("v", ["command"]),
       ("Escape", ["meta", "alt"]), ("q", ["meta", "ctrl"]), ("3", ["meta", "shift"]),
@@ -449,6 +483,12 @@ extension KeyChordTests {
     // Even the same process, catalog number and fixed key cannot rebind a prepared event.
     XCTAssertNotEqual(original, try resolve([.flags], element: 2))
     XCTAssertNotEqual(original, try resolve([.flags], input: switched))
+    let changedKeyboard = try KeyboardSource(kind: kTISTypeKeyboardLayout as String,
+      id: "fixed", keyboard: 41, data: nil)
+    XCTAssertNotEqual(original, try resolve([.flags], input: changedKeyboard))
+    let sameSource = try KeyboardSource(kind: kTISTypeKeyboardLayout as String,
+      id: "fixed", keyboard: 40, data: Data([1]))
+    XCTAssertEqual(original, try resolve([.flags], input: sameSource))
     XCTAssertThrowsError(try resolve([]))
     XCTAssertThrowsError(try resolve([.flags], number: 82))
     XCTAssertThrowsError(try resolve([.flags], number: 82, current: 82))
@@ -799,7 +839,7 @@ extension KeyChordTests {
 extension KeyChordTests {
   // A one-table Carbon layout for the fixture. Neither query nor change
   // the logged-in user's keyboard or input method.
-  private func commandSource(_ code: Int) throws -> KeyboardSource {
+  private func commandSource(_ code: Int, character: UniChar = 110) throws -> KeyboardSource {
     var data = Data()
     func append<T>(_ value: T) { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
     var header = UCKeyboardLayout()
@@ -822,7 +862,7 @@ extension KeyChordTests {
     table.keyToCharTableCount = 1
     table.keyToCharTableOffsets = index + UInt32(MemoryLayout<UCKeyToCharTableIndex>.size)
     append(table)
-    for key in 0..<128 { append(UInt16(key == code ? 110 : 0)) }
+    for key in 0..<128 { append(key == code ? character : 0) }
     return try KeyboardSource(kind: kTISTypeKeyboardLayout as String, id: "fixture-\(code)",
       keyboard: 40, data: data)
   }
