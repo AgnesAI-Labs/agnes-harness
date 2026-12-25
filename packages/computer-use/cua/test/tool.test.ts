@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import {
+  actionDescription,
   actionSchema,
   createActionApi,
   snapshotOperation,
@@ -12,6 +13,34 @@ import { expect, it, vi } from 'vitest'
 
 const window = { appHandle: 'app', windowId: 'window' }
 const text = actionSchema('text')
+
+it.each(['text', 'vision'] as const)('leaves method choice to the model in the %s guide', (view) => {
+  const guide = actionDescription(view, { platform: 'darwin', expandedState: true, statePages: true })
+  expect(guide).not.toMatch(
+    /Check getCapabilities\.|then getApp|listWindows then getState|prefer invoke|before show|nextCursor first|mouseMove before toggleMouse/i,
+  )
+  expect(guide).toMatch(/keyboard[^.]*app[^.]*windowId/i)
+  expect(guide).not.toMatch(/never submit[.,]/i)
+  expect(guide).toMatch(/submit without[^.]*explicit authorization[^.]*separate human confirmation/i)
+  expect(guide).toMatch(/independent evidence[^.]*accept/i)
+  expect(guide).toMatch(/nextCursor[^.]*cursor/)
+  expect(guide).toContain('coverage.limits')
+  if (view === 'text') expect(guide).not.toMatch(/screenshot|pixel|image|frame/i)
+  else expect(guide).toMatch(/screenshot[^.]*wait\.after/)
+})
+
+it('distinguishes recoverable failures from refusals and uncertain writes', () => {
+  const guide = actionDescription('text')
+  expect(guide).toMatch(/NOT_RUNNING[^.]*existing/i)
+  expect(guide).toMatch(/USER_BUSY[^.]*wait/i)
+  expect(guide).toMatch(/STALE_TARGET[^.]*discard/i)
+  expect(guide).toMatch(/technical failure[^.]*no dispatch[^.]*no side effects[^.]*cleanup is complete/i)
+  expect(guide).toMatch(/changed conditions[^.]*authorized alternative/i)
+  expect(guide).toMatch(/refus[^.]*another (method|tool)/i)
+  expect(guide).toMatch(/uncertain[^.]*read.only[^.]*original target/i)
+  expect(guide).toMatch(/never replay/i)
+})
+
 it('projects only approved per-method variants into the tool and typed client', async () => {
   const wheel = { method: 'scroll', params: { ...window, x: 1, y: 2, deltaLinesX: 0, deltaLinesY: 1 } }
   const key = { method: 'pressKey', params: { ...window, key: 'a' } }
@@ -19,6 +48,10 @@ it('projects only approved per-method variants into the tool and typed client', 
   const mac = { platform: 'darwin', systemInput: ['pressKey', 'scroll'] } as const
   expect(text.anyOf).toHaveLength(31)
   expect(actionSchema('vision').anyOf).toHaveLength(32)
+  expect(actionDescription('text')).not.toContain('useSystemInput')
+  expect(actionDescription('vision', { ...mac, systemInput: ['scroll'] })).not.toContain('useSystemInput')
+  expect(actionDescription('vision', mac)).toContain('useSystemInput')
+  expect(actionDescription('text', win)).not.toMatch(/nextCursor|coverage\.limits|scroll requires/)
   for (const useSystemInput of [false, true]) {
     const op = { ...wheel, params: { ...wheel.params, useSystemInput } }
     const press = { ...key, params: { ...key.params, useSystemInput } }
@@ -35,6 +68,8 @@ it('projects only approved per-method variants into the tool and typed client', 
     expect(invoke).toHaveBeenCalledWith(op)
   }
   const only = { ...win, directedScroll: false }
+  expect(actionDescription('text', only)).toMatch(/scroll requires useSystemInput=true/)
+  expect(actionDescription('text', { ...only, systemInput: [] })).not.toMatch(/scroll|useSystemInput/)
   for (const extra of [{}, { useSystemInput: false }, { useSystemInput: true }]) {
     const op = { ...wheel, params: { ...wheel.params, ...extra } }
     expect(Check(actionSchema('text', only), op)).toBe(extra.useSystemInput === true)
