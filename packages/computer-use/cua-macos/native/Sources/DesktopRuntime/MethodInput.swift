@@ -30,7 +30,7 @@ extension MethodCall {
 
 extension Desktop {
   private func actions(_ obs: Observation, _ id: String?, check: () throws -> Void) throws -> [String] {
-    guard let id, let el = obs.elements.first(where: { $0.id == id }) else { throw Refusal.stale }
+    guard let id, let el = obs.element(for: id) else { throw Refusal.stale }
     try obs.checkTreePath(el)
     try el.validate()
     let names = try AXCatalog.live(el).names
@@ -47,6 +47,17 @@ extension Desktop {
   ) throws -> Any {
     let p = call.params
     let method = call.kind
+    if authorizedDesktop && !ownedSample {
+      if method == .invoke, let snapshot = p["snapshotId"] as? String, elementSnapshot(snapshot) != nil {
+        return try invokeElement(call, lease: lease, deadline: deadline, check: check)
+      }
+      if method == .setValue, let snapshot = p["snapshotId"] as? String, elementSnapshot(snapshot) != nil {
+        return try setElementValue(call, lease: lease, deadline: deadline, check: check)
+      }
+      if method == .pressKey {
+        return try pressApplicationKey(call, lease: lease, deadline: deadline, check: check)
+      }
+    }
     let prior = fieldWrite
     fieldWrite = nil
     let snapshot = p["snapshotId"] as? String
@@ -96,7 +107,7 @@ extension Desktop {
     if method == .listActions { return try actions(obs, id, check: check) }
     guard !obs.window.window.readOnly else { throw Refusal.forbidden }
     let element = obs.elements.first { el in
-      if let id { return el.id == id }
+      if let id { return el.id == obs.resolveElementId(id) }
       return obs.context.focus == el.control.node
     }
     let end = min(deadline, obs.expires)
@@ -150,6 +161,7 @@ extension Desktop {
     }
     guard let el = element, el.enabled, el.id != obs.submission?.element.id,
       !PixelControl.sensitive(el.label) else { throw Refusal.forbidden }
+    _ = id
     var activation: AXCommand?
     if method == .performAction || method == .invoke {
       try demand(obs.permitsElement(el))
@@ -168,6 +180,62 @@ extension Desktop {
       fieldWrite = FieldWrite(call, obs, el, activity: access.activity)
     }
     if obs.editor != nil && obs.requiresCreatedEditor { finishDocumentWrite() }
+    return ["dispatched": true]
+  }
+}
+
+extension Desktop {
+  // Application-scoped key dispatch follows the focused application target.
+  // The key pair and its release stay bound to this process and lease.
+  func pressApplicationKey(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
+  ) throws -> Object {
+    let p = call.params
+    guard p["windowId"] == nil else { throw Refusal.invalidRequest }
+    guard p["useSystemInput"] as? Bool != true else { throw Refusal.forbidden }
+    try access.requireControl()
+    guard let key = p["key"] as? String else { throw Refusal.invalidRequest }
+    let modifiers = p["modifiers"] as? [String] ?? []
+    let stroke = try KeyChord.directStroke(key: key, modifiers: modifiers)
+    try check()
+    _ = try process.validate()
+    let fence = access
+    let target = process
+    let activity = fence.activity
+    guard let marker = fence.pressMarker else { throw Refusal.forbidden }
+    let owner = KeyGuardian.Owner(lease: lease, action: call.operation, epoch: call.epoch)
+    guard let source = CGEventSource(stateID: .combinedSessionState) else {
+      throw Refusal.unavailable
+    }
+    let pair = try stroke.events(source: source)
+    try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
+      try check()
+      let alive = { .now < deadline && fence.holding(owner, activity: activity) }
+      let ready = {
+        desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
+          && CGPreflightPostEventAccess()
+          && (try? KeyboardPlan.released(stroke.code)) != nil
+      }
+      let result = KeyStroke.send(pair, in: fence, owner: owner, marker: marker,
+        alive: alive, ready: ready,
+        down: { event in
+          event.timestamp = DispatchTime.now().uptimeNanoseconds
+          event.postToPid(target.pid)
+          Thread.sleep(forTimeInterval: 0.008)
+        },
+        release: { event in
+          guard CGPreflightPostEventAccess(),
+            !CGEventSource.keyState(.hidSystemState, key: stroke.code), target.isCurrent else {
+            return false
+          }
+          event.timestamp = DispatchTime.now().uptimeNanoseconds
+          event.postToPid(target.pid)
+          guard target.isCurrent else { return false }
+          return (try? KeyboardPlan.released(stroke.code)) != nil
+        })
+      _ = try requireDelivery(result)
+    }
     return ["dispatched": true]
   }
 }

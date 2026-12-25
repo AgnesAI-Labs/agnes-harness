@@ -1,6 +1,7 @@
 #if DEBUG || AGH_RELEASE
   import AppKit
   import CryptoKit
+  import MacPrivateAPI
 
   // Only the request shape is stable across scheduling and readback. The
   // grants themselves must be queried again at each checkpoint.
@@ -178,7 +179,18 @@
           guard let desktop else { throw Refusal.stale }
           try demand(try call.params.string("appHandle") == desktop.instance)
         } else {
-          try demand(try call.params.string("selector") == pending.app)
+          let selector = try call.params.string("selector")
+          var matches = selector == pending.app
+          if !matches, let selected = pending.selected {
+            matches = selector == selected.bundle || selector == String(selected.pid)
+              || selector == selected.location.path
+              || URL(fileURLWithPath: selector).resolvingSymlinksInPath().path
+                == selected.location.path
+            if !matches, let name = try? selected.validate().localizedName {
+              matches = selector.lowercased() == name.lowercased()
+            }
+          }
+          try demand(matches)
         }
         let process = try pending.openMethod(call, lease: lease, fence: fence, deadline: deadline,
           check: check, attempt: launch) { peer in
@@ -196,7 +208,8 @@
     private func makeDesktop(_ process: ProcessRef) throws -> Desktop {
       let target = try Desktop(process: process, ownedSample: sample, access: fence, model: model,
         authorizedDesktop: authorizedDesktop, clipboard: clipboard, sampleStep: sample && step,
-        stepKeys: step, app: pending?.app ?? selectedAppRef ?? "selected")
+        stepKeys: step, app: pending?.app ?? selectedAppRef ?? "selected",
+        nativeAcceptance: authorizedDesktop && !sample ? PrivateAcceptance.windowIdentity() : nil)
       try context?.watchTarget(process.pid, launched: process.launched)
       return target
     }

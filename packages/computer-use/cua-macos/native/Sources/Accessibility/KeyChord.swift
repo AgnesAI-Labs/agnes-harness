@@ -120,3 +120,133 @@ extension KeyChord {
     Self.modifierFlags.compactMap { flags.contains($0.1) ? $0.0 : nil }
   }
 }
+
+extension KeyChord {
+  // Direct virtual-key resolution for application-scoped key dispatch.
+  // Named keys retain their physical codes regardless of the active layout.
+  static func directStroke(key: String, modifiers: [String]) throws -> KeyStroke {
+    let modifierTable: [(String, CGKeyCode, CGEventFlags)] = [
+      ("command", 55, .maskCommand), ("cmd", 55, .maskCommand),
+      ("shift", 56, .maskShift),
+      ("option", 58, .maskAlternate), ("alt", 58, .maskAlternate),
+      ("control", 59, .maskControl), ("ctrl", 59, .maskControl),
+      ("fn", 63, .maskSecondaryFn),
+    ]
+    var flags = CGEventFlags()
+    for raw in modifiers {
+      guard let item = modifierTable.first(where: { $0.0 == raw.lowercased() }) else {
+        throw Refusal.invalidRequest
+      }
+      flags.formUnion(item.2)
+    }
+    let keyName = key.lowercased()
+    if let mod = modifierTable.first(where: { $0.0 == keyName }) {
+      return KeyStroke(code: mod.1, flags: flags.union(mod.2))
+    }
+    var codeName = keyName
+    if keyName == "+" || keyName == "plus" {
+      flags.insert(.maskShift)
+      codeName = "="
+    }
+    return KeyStroke(code: try directKeyCode(codeName), flags: flags)
+  }
+
+  private static func directKeyCode(_ key: String) throws -> CGKeyCode {
+    switch key {
+    case "kp_0": return 82
+    case "kp_1": return 83
+    case "kp_2": return 84
+    case "kp_3": return 85
+    case "kp_4": return 86
+    case "kp_5": return 87
+    case "kp_6": return 88
+    case "kp_7": return 89
+    case "kp_8": return 91
+    case "kp_9": return 92
+    case "kp_decimal": return 65
+    case "kp_separator": return 95
+    case "kp_multiply": return 67
+    case "kp_add": return 69
+    case "kp_clear": return 71
+    case "kp_divide": return 75
+    case "kp_enter": return 76
+    case "kp_subtract": return 78
+    case "kp_equal": return 81
+    case "return", "enter": return 36
+    case "tab": return 48
+    case "space": return 49
+    case "delete", "backspace": return 51
+    case "escape", "esc": return 53
+    case "capslock": return 57
+    case "home": return 115
+    case "pageup": return 116
+    case "del", "forward_delete": return 117
+    case "end": return 119
+    case "pagedown": return 121
+    case "left", "left_arrow": return 123
+    case "right", "right_arrow": return 124
+    case "down", "down_arrow": return 125
+    case "up", "up_arrow": return 126
+    case "f1": return 122
+    case "f2": return 120
+    case "f3": return 99
+    case "f4": return 118
+    case "f5": return 96
+    case "f6": return 97
+    case "f7": return 98
+    case "f8": return 100
+    case "f9": return 101
+    case "f10": return 109
+    case "f11": return 103
+    case "f12": return 111
+    case "a": return 0
+    case "s": return 1
+    case "d": return 2
+    case "f": return 3
+    case "h": return 4
+    case "g": return 5
+    case "z": return 6
+    case "x": return 7
+    case "c": return 8
+    case "v": return 9
+    case "b": return 11
+    case "q": return 12
+    case "w": return 13
+    case "e": return 14
+    case "r": return 15
+    case "y": return 16
+    case "t": return 17
+    case "1": return 18
+    case "2": return 19
+    case "3": return 20
+    case "4": return 21
+    case "6": return 22
+    case "5": return 23
+    case "=": return 24
+    case "9": return 25
+    case "7": return 26
+    case "-": return 27
+    case "8": return 28
+    case "0": return 29
+    case "]": return 30
+    case "o": return 31
+    case "u": return 32
+    case "[": return 33
+    case "i": return 34
+    case "p": return 35
+    case "l": return 37
+    case "j": return 38
+    case "'": return 39
+    case "k": return 40
+    case ";": return 41
+    case "\\": return 42
+    case ",": return 43
+    case "/": return 44
+    case "n": return 45
+    case "m": return 46
+    case ".": return 47
+    case "`": return 50
+    default: throw Refusal.invalidRequest
+    }
+  }
+}

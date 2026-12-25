@@ -27,17 +27,21 @@ extension Desktop {
       try demand(!call.sample)
     #endif
     if call.kind != .getState, call.kind != .show, let token = p["windowId"] as? String,
-      windowStore.catalog.values.contains(token) { throw WindowDiscovery.NoExposedWindow() }
+      windowStore.isMetadataTarget(token) { throw WindowDiscovery.NoExposedWindow() }
     switch call.kind {
     case .getCapabilities, .listApps, .findApps, .handoff, .launchApp:
       throw Refusal.forbidden
     case .getApp:
-      try demand(try p.string("selector") == app)
+      let selector = try p.string("selector")
+      let current = try process.validate()
+      let matches = selector == app || selector == process.bundle || selector == String(process.pid)
+        || selector.lowercased() == (current.localizedName ?? "").lowercased()
+      try demand(matches)
       return ["appHandle": instance, "name": label, "bundleId": process.bundle, "running": true]
         as Object
     case .listWindows:
       let before = access.activity
-      let rows = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+      let rows = try publicListWindows(baseline: call.toolUseId, deadline: deadline, check: check)
       if authorizedDesktop && !ownedSample && rows.count > 1 {
         // An incomplete sample can still be listed, but cannot authorize show.
         let sample = try? showSample(showContext())
@@ -46,7 +50,10 @@ extension Desktop {
       return rows
     case .getState, .screenshot, .wait:
       return try observe(call, lease: lease, deadline: deadline, stateBytes: stateBytes, check: check)
-    case .activate, .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
+    case .activate:
+      guard authorizedDesktop, !ownedSample else { throw Refusal.forbidden }
+      return try activateApplication(call, deadline: deadline, check: check)
+    case .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
       return try operateWindow(call, lease: lease, deadline: deadline, admission: admission,
         showReview: showReview, check: check)
     case .getActionSchema:

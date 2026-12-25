@@ -1,4 +1,5 @@
 import AppKit
+import MacPrivateAPI
 
 struct ShowContext<Front: Equatable, Receiver: Equatable> {
   var front: Front
@@ -316,5 +317,127 @@ extension Desktop {
       result["foregroundChanged"] = sent && mechanism == .activate
     }
     return result
+  }
+}
+
+private struct ForegroundObservation {
+  let frontPid: pid_t?
+  let focusedWindowID: CGWindowID?
+  let frontWindowID: CGWindowID?
+  let frontWindowPid: pid_t?
+
+  var json: Object {
+    [
+      "frontPid": frontPid.map { NSNumber(value: $0) } ?? NSNull(),
+      "focusedWindowId": focusedWindowID.map { String($0) } ?? NSNull(),
+      "frontWindowId": frontWindowID.map { String($0) } ?? NSNull(),
+      "frontWindowPid": frontWindowPid.map { NSNumber(value: $0) } ?? NSNull(),
+    ]
+  }
+
+  func frontWindow(of pid: pid_t) -> Any {
+    guard frontWindowPid == pid, let id = frontWindowID else { return NSNull() }
+    return String(id)
+  }
+
+  static func change(before: ForegroundObservation, after: ForegroundObservation) -> Any {
+    if let a = before.frontPid, let b = after.frontPid, a != b { return true }
+    if let a = before.frontWindowID, let b = after.frontWindowID, a != b { return true }
+    guard before.frontPid != nil, after.frontPid != nil,
+      before.frontWindowID != nil, after.frontWindowID != nil else { return NSNull() }
+    return false
+  }
+}
+
+extension Desktop {
+  private func topOnScreenWindow() -> (pid: pid_t?, id: CGWindowID?)? {
+    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [Object] ?? []
+    for row in rows {
+      guard let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue, layer == 0 else { continue }
+      let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+      let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+      guard let id else { return nil }
+      return (pid, id)
+    }
+    return nil
+  }
+
+  private func foregroundObservation(pid: pid_t) -> ForegroundObservation {
+    let server = WindowServerAPI()
+    let app = AXUIElementCreateApplication(pid)
+    let focusedRaw = app.read(kAXFocusedWindowAttribute)
+    let focusedID: CGWindowID? = {
+      guard let focusedRaw, CFGetTypeID(focusedRaw) == AXUIElementGetTypeID() else { return nil }
+      return server.windowID(focusedRaw as! AXUIElement, accepted: nativeAcceptance)
+    }()
+    let top = topOnScreenWindow()
+    return ForegroundObservation(
+      frontPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      focusedWindowID: focusedID, frontWindowID: top?.id, frontWindowPid: top?.pid)
+  }
+
+  // Application activation reports the foreground before and after the
+  // request, including a no-op when the application is already frontmost.
+  func activateApplication(
+    _ call: MethodCall, deadline: ContinuousClock.Instant, check: @escaping () throws -> Void
+  ) throws -> Object {
+    guard call.params["windowId"] == nil else { throw Refusal.forbidden }
+    try access.requireControl()
+    try check()
+    let pid = process.pid
+    let before = foregroundObservation(pid: pid)
+    let activationRequested = before.frontPid != pid
+    if activationRequested {
+      try Task.checkCancellation()
+      try check()
+      guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
+        throw Refusal.stale
+      }
+      app.unhide()
+      guard app.activate(options: []) else { throw Refusal.unavailable }
+      let server = WindowServerAPI()
+      let animation = Duration.seconds(max(0.1, NSAnimationContext.current.duration))
+      let start = ContinuousClock.now
+      let bound = min(start + animation * 4, deadline - animation)
+      var last: (pid: pid_t?, window: CGWindowID?, spaces: [String: UInt64])?
+      var changed = start
+      var spaceChanged: ContinuousClock.Instant?
+      while true {
+        try check()
+        let sample = (
+          pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          window: topOnScreenWindow()?.id,
+          spaces: server.currentSpaces() ?? [:]
+        )
+        let now = ContinuousClock.now
+        if let last, last.pid != sample.pid || last.window != sample.window || last.spaces != sample.spaces {
+          changed = now
+          if last.spaces != sample.spaces { spaceChanged = now }
+        }
+        last = sample
+        if sample.pid == pid && now - changed >= animation
+          && (spaceChanged.map { now - $0 >= animation * 2 } ?? true)
+        {
+          break
+        }
+        if now >= bound { break }
+        usleep(16_000)
+      }
+    }
+    let after = foregroundObservation(pid: pid)
+    let changed = ForegroundObservation.change(before: before, after: after)
+    try check()
+    return [
+      "dispatched": activationRequested,
+      "foregroundChanged": changed,
+      "windowId": after.frontWindow(of: pid),
+      "foreground": [
+        "requestId": call.toolUseId,
+        "targetPid": NSNumber(value: pid),
+        "before": before.json,
+        "after": after.json,
+        "activationRequested": activationRequested,
+      ] as Object,
+    ] as Object
   }
 }

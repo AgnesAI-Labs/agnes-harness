@@ -242,6 +242,41 @@ struct WindowStore {
     return identity
   }
 
+  // Public window ids are the WindowServer numbers when one is verified.
+  // Internal tokens remain the lookup keys for identities and metadata rows.
+  func publicID(for token: String) -> CGWindowID? {
+    if let metadata = metadataRows.values.first(where: { $0.token == token }) {
+      return metadata.layer.id
+    }
+    guard let identity = identities[token] else { return nil }
+    return identity.screenID ?? identity.catalogID ?? identity.window.binding.number
+  }
+
+  func internalID(for text: String) -> String? {
+    if identities[text] != nil || metadataRows.values.contains(where: { $0.token == text }) {
+      return text
+    }
+    guard let id = CGWindowID(text), id > 0, String(id) == text else { return nil }
+    if let match = metadataRows.values.first(where: { $0.layer.id == id }) { return match.token }
+    if let match = identities.first(where: {
+      $0.value.screenID == id || $0.value.catalogID == id || $0.value.window.binding.number == id
+    }) { return match.key }
+    return nil
+  }
+
+  func isMetadataTarget(_ text: String) -> Bool {
+    if catalog.values.contains(text) { return true }
+    guard let id = CGWindowID(text), id > 0, String(id) == text else { return false }
+    return metadataRows[id] != nil
+  }
+
+  func internalID(_ id: CGWindowID) -> String? {
+    if let match = metadataRows.values.first(where: { $0.layer.id == id }) { return match.token }
+    return identities.first(where: {
+      $0.value.screenID == id || $0.value.catalogID == id || $0.value.window.binding.number == id
+    })?.key
+  }
+
   func token(
     for identity: WindowIdentity, minimized isMinimized: Bool, activity: WindowActivity?
   ) -> String {
@@ -253,6 +288,77 @@ struct WindowStore {
 }
 
 extension Desktop {
+  // Present public WindowServer numbers and names while retaining internal
+  // metadata/scope markers for the Host's authority checks.
+  func publicWindowRows(_ rows: [Object]) -> [Object] {
+    let inventory = try? WindowLayer.catalog(pid: process.pid)
+    let names = Dictionary(inventory?.map { ($0.0.id, $0.1) } ?? [], uniquingKeysWith: { a, _ in a })
+    return rows.map { row in
+      var result = row
+      guard let token = row["windowId"] as? String, let id = windowStore.publicID(for: token) else {
+        return result
+      }
+      result["windowId"] = String(id)
+      if let name = names[id] { result["title"] = name }
+      return result
+    }
+  }
+
+  // Window-server rows in public form. Internal scope markers remain present
+  // for the Host's window tracking and are removed at the model boundary.
+  func observedWindowRows(target: String? = nil) -> [Object] {
+    let info = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [Object] ?? []
+    let metadataTokens = Set(windowStore.catalog.values)
+    var displayedTokens = Set<String>()
+    for row in windowStore.published {
+      if row["displayedOnSpace"] as? Bool == true, let token = row["windowId"] as? String {
+        displayedTokens.insert(token)
+      }
+    }
+    var rows = [Object]()
+    for raw in info {
+      guard let pid = (raw[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid == process.pid,
+        let id = (raw[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+        let layer = (raw[kCGWindowLayer as String] as? NSNumber)?.intValue
+      else { continue }
+      let boundsRaw = raw[kCGWindowBounds as String] as? NSDictionary
+      let rect = boundsRaw.flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+      let onScreen = (raw[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+      let space = WindowSpace.read(id)
+      let discoverable = layer == 0
+        || (onScreen && space.current != false && rect.width > 0 && rect.height > 0)
+      if !discoverable, target != String(id) { continue }
+      var row: Object = [
+        "windowId": String(id),
+        "appName": raw[kCGWindowOwnerName as String] as? String ?? "",
+        "title": raw[kCGWindowName as String] as? String ?? "",
+        "bounds": [
+          "x": Double(rect.origin.x), "y": Double(rect.origin.y),
+          "width": Double(rect.width), "height": Double(rect.height),
+        ],
+        "isOnScreen": onScreen,
+        "onCurrentSpace": space.current.map { $0 as Any } ?? NSNull(),
+      ]
+      let token = windowStore.internalID(id)
+      if let token, metadataTokens.contains(token) {
+        row["metadataOnly"] = true
+        if displayedTokens.contains(token) { row["displayedOnSpace"] = true }
+      } else if token == nil {
+        row["metadataOnly"] = true
+      }
+      rows.append(row)
+    }
+    return rows
+  }
+
+  func publicListWindows(
+    baseline: String, deadline: ContinuousClock.Instant,
+    check: () throws -> Void
+  ) throws -> [Object] {
+    _ = try listWindows(baseline: baseline, deadline: deadline, check: check)
+    return observedWindowRows()
+  }
+
   func listWindows(
     baseline: String, deadline: ContinuousClock.Instant,
     check: () throws -> Void

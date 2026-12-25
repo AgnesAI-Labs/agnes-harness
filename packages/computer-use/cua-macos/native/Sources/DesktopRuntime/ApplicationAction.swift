@@ -31,21 +31,24 @@
     struct CatalogEntry: Encodable {
       let app: DesktopOffer.App
       let path: String?
-      private enum CodingKeys: CodingKey { case path }
+      let pid: Int32?
+      private enum CodingKeys: CodingKey { case path, pid }
 
       func encode(to encoder: Encoder) throws {
         try app.encode(to: encoder)
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encodeIfPresent(path, forKey: .path)
+        try fields.encodeIfPresent(pid, forKey: .pid)
       }
     }
 
     var catalogEntry: CatalogEntry {
       let path = process?.location.path ?? installation?.path
-      guard app.strong, let path, path.lowercased().hasSuffix(".app"),
+      let pid = process?.pid
+      guard let path, path.lowercased().hasSuffix(".app"),
         path.rangeOfCharacter(from: .controlCharacters) == nil
-      else { return CatalogEntry(app: catalogApp, path: nil) }
-      return CatalogEntry(app: catalogApp, path: path)
+      else { return CatalogEntry(app: catalogApp, path: nil, pid: pid) }
+      return CatalogEntry(app: catalogApp, path: path, pid: pid)
     }
 
     static func catalog(runningOnly: Bool, query: String? = nil) throws -> [Self] {

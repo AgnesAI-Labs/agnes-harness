@@ -21,7 +21,11 @@ extension KeyStroke {
 
   func events(tag: Int64 = .random(in: 1...Int64.max)) throws -> (down: CGEvent, up: CGEvent) {
     guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
-    return try events { try $0.event(source: source, tag: tag) }
+    return try events(source: source, tag: tag)
+  }
+
+  func events(source: CGEventSource, tag: Int64 = .random(in: 1...Int64.max)) throws -> (down: CGEvent, up: CGEvent) {
+    try events { try $0.event(source: source, tag: tag) }
   }
 
   // Both the existing foreground sender and a verified flags route use
