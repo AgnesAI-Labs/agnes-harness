@@ -110,6 +110,9 @@ async function bindAction(
 interface ChannelOptions {
   owner: Call
   current(): boolean
+  // Desktop checks the live device around each native round trip. Lease
+  // and permit checks inside that round trip only need the current grant.
+  deviceReady?(): boolean
   revision(): number
   sampleReview?: boolean
   manualTerminal?: boolean
@@ -122,7 +125,7 @@ interface ChannelOptions {
 // worker, but never the signing state, in-flight method or authority of a lane.
 export async function openNativeChannel(options: ChannelOptions, signal: AbortSignal) {
   signal.throwIfAborted()
-  const { current, revision } = options
+  const { current, deviceReady, revision } = options
   const owner = structuredClone(options.owner)
   const lifetime = new AbortController()
   let active: Lease | undefined
@@ -130,6 +133,9 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
   let inFlight = false
   function grantCurrent(lease: Lease, rev: number) {
     return !!active && equal(lease, active) && current() && rev > 0 && rev === revision()
+  }
+  function ready(lease: Lease, rev: number) {
+    return grantCurrent(lease, rev) && (!deviceReady || deviceReady())
   }
   const target = Object.freeze({ ...options.target })
   if (target.device !== owner.device || target.desktop !== owner.desktop) throw Error('STALE_TARGET')
@@ -167,7 +173,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
     signal.throwIfAborted()
     if (!conn.peer || !conn.device || conn.peer.closed.aborted || !equal(conn.peer.spec, target))
       throw Error('UNVERIFIED_HELPER')
-    if (!current()) throw Error('STALE_TARGET')
+    if (!current() || (deviceReady && !deviceReady())) throw Error('STALE_TARGET')
     const start = performance.now()
     const lease = await conn.open(owner, signal)
     active = lease
@@ -177,7 +183,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
       conn.peer.closed.aborted ||
       lease.connection !== conn.peer.connection ||
       lease.epoch !== owner.cancelEpoch ||
-      !grantCurrent(lease, revision())
+      !ready(lease, revision())
     )
       throw Error('STALE_TARGET')
     const bound = lease
@@ -194,7 +200,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
       async operate(candidate, method, abort, view) {
         abort.throwIfAborted()
         if (method.destination === 'sample' && !options.sampleReview) throw Error('UNVERIFIED')
-        if (inFlight || !grantCurrent(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
+        if (inFlight || !ready(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
         inFlight = true
         pending = Object.freeze({ ...method })
         try {
@@ -204,7 +210,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
             AbortSignal.any([abort, lifetime.signal]),
             view,
           )
-          if (pending || !grantCurrent(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
+          if (pending || !ready(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
           return result
         } finally {
           pending = undefined

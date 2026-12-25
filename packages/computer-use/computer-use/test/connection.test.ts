@@ -22,6 +22,8 @@ function mount(profile: (typeof platforms)[number]) {
     diagnostics: false,
     screen: true,
     confirmations: 0,
+    inspections: 0,
+    signingProbes: 0,
     stale: false,
     rev: 1,
     beforePermit: async () => {},
@@ -59,16 +61,19 @@ function mount(profile: (typeof platforms)[number]) {
               releasePresenter: unsupported,
             }
           : undefined,
-        inspect: () => ({
-          capabilities: probe.live,
-          ready: true,
-          permissions: { accessibility: true, screenRecording: live.screen },
-          sessionLocked: false,
-          inputIsolated: false,
-          ...(profile.platform === 'win32' && {
-            windows: { integrity: true, interactiveDesktop: live.interactive },
-          }),
-        }),
+        inspect: () => {
+          live.inspections++
+          return {
+            capabilities: probe.live,
+            ready: true,
+            permissions: { accessibility: true, screenRecording: live.screen },
+            sessionLocked: false,
+            inputIsolated: false,
+            ...(profile.platform === 'win32' && {
+              windows: { integrity: true, interactiveDesktop: live.interactive },
+            }),
+          }
+        },
         catalog: async () => [
           {
             name: 'Editor',
@@ -83,7 +88,12 @@ function mount(profile: (typeof platforms)[number]) {
           return createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
             ...connection,
             async operate(lease, signed, abort) {
+              // Signing and the transport both check the same lease, without
+              // starting a fresh desktop status process inside either check.
+              const before = live.inspections
               if (!authority.consumeMethod(lease, signed)) throw Error('STALE_REVIEW')
+              if (!authority.grantCurrent(lease, signed.grantRevision)) throw Error('STALE_REVIEW')
+              live.signingProbes += live.inspections - before
               const result = await connection.operate(lease, signed, abort)
               if (live.stale) live.rev++
               return result
@@ -176,6 +186,7 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
     expect(await run('listWindows', app)).toEqual(rows)
     expect(await run('screenshot', window)).toMatchObject({ kind: 'deny', code: 'PERMISSION_REQUIRED' })
     expect(live.confirmations).toBe(0)
+    expect(live.signingProbes).toBe(0)
     state.result = undefined
     expect(await run('getState', window)).toMatchObject({ snapshotId: 'obs' })
     expect(await run('invoke', { ...window, snapshotId: 'obs', elementId: 'button' })).toMatchObject({

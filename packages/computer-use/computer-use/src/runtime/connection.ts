@@ -144,7 +144,8 @@ export async function connectDesktop(
       channel = await openNativeChannel(
         {
           owner,
-          current: readable,
+          current,
+          deviceReady: () => ready(device.inspect()),
           revision,
           target,
           capabilities,
