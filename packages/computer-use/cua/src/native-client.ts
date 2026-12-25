@@ -231,7 +231,9 @@ function session(
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
-          let detail: WriteReceipt['detail'] | 'SHOW_PREFLIGHT_STALE'
+          // A queue timeout only attests to this write if it answers operate.
+          if (p.writeId && x.code === 'DESKTOP_QUEUE_TIMEOUT') requireWire(x.phase === p.method)
+          let detail: WriteReceipt['detail']
           if ('detail' in x && Object.hasOwn(x, 'detail')) {
             requireWire(
               p.writeId &&
@@ -491,14 +493,7 @@ function session(
       const trace = nativeWrites.get(state.lease)?.active
       // The launcher replaces only the one-use permit with its signature.
       // Do not let a wrapper substitute the reviewed target, action or binding.
-      if (
-        trace &&
-        (trace.call.actionRef !== undefined ||
-          op.actionRef !== undefined ||
-          trace.call.menuPaste !== undefined ||
-          op.menuPaste !== undefined)
-      )
-        requireWire(lease === state.lease && equal({ ...op, permit: trace.call.permit }, trace.call))
+      if (trace) requireWire(lease === state.lease && equal({ ...op, permit: trace.call.permit }, trace.call))
       if (op.menuPaste !== undefined)
         requireWire(
           op.menuPaste === true &&
@@ -587,18 +582,20 @@ function session(
         }
         return result
       } catch (error) {
-        if (!received && axCode !== undefined) {
+        const refused = refusedBeforeSend(error, state.lease, op.operationId)
+        let stale = false
+        if (!received && (axCode !== undefined || refused)) {
           // A cancelled or superseded request can still drain a valid frame.
-          // It can no longer supply evidence for this or any later operation.
+          // Discard its evidence, but still drain any uncertain held input.
           try {
             requireWire(current() && error instanceof Error)
+            if (axCode !== undefined) trace?.axReturned(axCode, error)
           } catch {
-            throw Error('UNKNOWN_OUTCOME')
+            stale = true
           }
-          trace?.axReturned(axCode, error)
         }
         if (finishInput) {
-          if (!sent || refusedBeforeSend(error, state.lease, op.operationId)) finishInput(false)
+          if (!sent || (refused && !stale)) finishInput(false)
           else if (!disposed && !state.stopped) {
             // Never construct an up from the new focus. Ask the independent
             // control lane to drain only the lease that owns the original down.
@@ -614,7 +611,7 @@ function session(
         const lost =
           error instanceof Error &&
           ['CONTROL_LOST', 'TIMEOUT', 'UNAVAILABLE', 'CANCELLED'].includes(error.message)
-        if (write && (received || lost)) throw new Error('UNKNOWN_OUTCOME')
+        if (write && (received || stale || (sent && lost))) throw new Error('UNKNOWN_OUTCOME')
         throw error
       } finally {
         state.busy = false

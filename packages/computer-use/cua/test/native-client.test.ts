@@ -222,15 +222,15 @@ describe('private native client', () => {
       const forged = Object.assign(Error('AMBIGUOUS'), { detail: 'TEXT_NOT_FOUND' })
       const uncertain = [receipt(forged), receipt(error, { ...lease }), receipt(error, lease, 'other')]
       uncertain.push(receipt(Object.assign(Error('STALE_TARGET'), { detail: 'SHOW_PREFLIGHT_STALE' })))
-      if (expected === 'AMBIGUOUS' && detail)
-        expect(receipt(error)).toMatchObject({ dispatch: 'not_sent', effect: 'not_attempted', detail })
-      else if (expected === 'STALE_TARGET' && detail) {
+      if ((expected === 'AMBIGUOUS' || expected === 'STALE_TARGET') && detail) {
+        expect(error).toHaveProperty('detail', detail)
+        expect(JSON.stringify(error)).not.toContain(detail)
         expect(receipt(error)).toMatchObject({
           dispatch: 'not_sent',
           effect: 'not_attempted',
           cleanup: 'clear',
+          detail,
         })
-        expect(receipt(error)).not.toHaveProperty('detail')
       } else uncertain.push(receipt(error))
       for (const item of uncertain) {
         expect(item).toMatchObject({ dispatch: 'may_have_sent', effect: 'effect_unconfirmed' })
@@ -241,6 +241,57 @@ describe('private native client', () => {
       await conn.dispose()
     }
   })
+
+  it.each(['revoked', 'wrong phase', 'retarget'] as const)(
+    'rejects a pre-dispatch reason outside its reviewed scope (%s)',
+    async (mode) => {
+      const fault =
+        mode === 'wrong phase'
+          ? { code: 'DESKTOP_QUEUE_TIMEOUT' as const, phase: 'close' }
+          : { code: 'STALE_TARGET' as const, detail: 'SHOW_PREFLIGHT_STALE' }
+      const peer = nativePeer(mac, vi.fn(), fault)
+      const conn = await peer.dial(mac, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const trace = trackWrite(lease, write.operationId)
+        const show = { method: 'show', params: { appHandle: 'a', windowId: 'w' } } as const
+        const release = peer.hold('operate')
+        const result = dispatchMethod(
+          {
+            ...conn,
+            operate(owner, call, abort, view) {
+              const request =
+                mode === 'retarget'
+                  ? JSON.stringify({ ...show, params: { ...show.params, windowId: 'other' } })
+                  : call.request
+              return conn.operate(owner, { ...call, request, permit: 'signed-once' }, abort, view)
+            },
+          },
+          lease,
+          show,
+          write,
+          signal,
+          undefined,
+          trace,
+        )
+        if (mode === 'revoked') peer.transport.grantCurrent = () => false
+        if (peer.seen.includes('operate')) release()
+        if (mode === 'retarget') {
+          await expect(result).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
+          expect(peer.seen).toEqual(['open'])
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' })
+          expect(trace.finish(false)).toMatchObject({
+            dispatch: 'may_have_sent',
+            effect: 'effect_unconfirmed',
+          })
+        }
+        expect(trace.finish(false)).not.toHaveProperty('detail')
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
 
   it.each(['preserve', 'add', 'strip', 'retarget', 'windows'])(
     'checks the original menu paste authorization before the wire boundary (%s)',
@@ -732,6 +783,31 @@ describe('private native client', () => {
       } finally {
         await c.dispose()
         vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([mac, { ...spec, platform: 'win32' }] as const)(
+    'drains an uncertain down after a revoked queue refusal on $platform',
+    async (target) => {
+      const peer = nativePeer(target, vi.fn(), { code: 'DESKTOP_QUEUE_TIMEOUT' })
+      const conn = await peer.dial(target, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const params = { appHandle: 'a', windowId: 'w', key: 'shift', direction: 'down' }
+        const release = peer.hold('operate')
+        const pending = conn.operate(
+          lease,
+          { ...write, request: JSON.stringify({ method: 'sendKeyEvent', params }) },
+          signal,
+        )
+        peer.transport.grantCurrent = () => false
+        release()
+        await expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
+        expect(peer.seen).toEqual(['open', 'operate', 'cancel'])
+        expect(conn.peer?.inputIsolation?.aborted).toBe(false)
+      } finally {
+        await conn.dispose()
       }
     },
   )

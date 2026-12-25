@@ -5,12 +5,12 @@ import { nativePeer } from '@agnes/cua/testkit'
 import type { Lease, MethodCall } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
 import { createToolDefinition } from '../src/plugin.js'
-import { session, signal, window } from './fixtures/windows.js'
+import { element, session, signal, window } from './fixtures/windows.js'
 
-async function connected() {
+async function connected(fault?: Parameters<typeof nativePeer>[2]) {
   const fixture = session('app')
   const { device, probe } = fixture
-  const peer = nativePeer(device.target, (_, reply) => reply({ result: { dispatched: true } }))
+  const peer = nativePeer(device.target, (_, reply) => reply({ result: { dispatched: true } }), fault)
   const connection = await peer.dial(device.target, signal)
   if (!connection.peer) throw Error('missing authenticated peer')
   const peerId = connection.peer.connection
@@ -19,6 +19,36 @@ async function connected() {
   device.connection = transport
   return { ...fixture, peer, connection: transport, peerId }
 }
+
+it.each([
+  ['show', window, '禁止重新打开', 'STALE_TARGET', 'SHOW_PREFLIGHT_STALE'],
+  ['mouseMove', element, '仅后台悬停', 'UNSUPPORTED', 'HOVER_UNAVAILABLE'],
+  ['selectText', { ...element, text: 'hello' }, 'inspect', 'AMBIGUOUS', 'TEXT_NOT_FOUND'],
+  ['selectText', { ...element, text: 'hello' }, 'inspect', 'AMBIGUOUS', 'AMBIGUOUS_TEXT'],
+] as const)(
+  'keeps %s preflight feedback bound to the reviewed call (%s)',
+  async (method, params, text, code, detail) => {
+    const { prepare, review, peer, connection } = await connected({ code, detail })
+    try {
+      const request = await prepare(method, params, text)
+      if (request.ready.kind !== 'write') throw Error('missing write review')
+      await expect(request.run()).rejects.toMatchObject({
+        code,
+        details: {
+          operationId: request.ready.operationId,
+          dispatch: 'not_sent',
+          effect: 'not_attempted',
+          cleanup: 'clear',
+          detail,
+        },
+      })
+      expect(peer.seen).toEqual(['open', 'operate'])
+    } finally {
+      await review.close()
+      await connection.dispose()
+    }
+  },
+)
 
 it('keeps app commands free of element selectors and pins app key up to the original scope', async () => {
   const { prepare, review, peer, connection } = await connected()
