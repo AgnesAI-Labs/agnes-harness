@@ -382,7 +382,10 @@ describe('submission owners', () => {
 
   it.each(['failed', 'refused', 'needs-confirmation'] as const)('retains the %s outcome', async (phase) => {
     const binding = new SessionBindingOwner()
-    const submission = new Submission(binding.capture())
+    const owner = new SubmissionOwner(binding)
+    const submission = owner.beginComposer(true, 'first message')
+    if (!submission) throw new Error('missing submission')
+    expect(owner.firstPrompt).toBe('first message')
     const error = Object.assign(
       new Error('fixture refusal'),
       phase === 'refused'
@@ -397,23 +400,27 @@ describe('submission owners', () => {
       }),
     ).rejects.toBe(error)
     expect(submission.snapshot.phase).toBe(phase)
+    expect(owner.firstPrompt).toBeUndefined()
     if (phase === 'needs-confirmation') expect(submission.snapshot.command?.commandId).toBe('original')
   })
 
   it('scopes pending composer and queue work to the binding and preserves only an explicit draft handoff', () => {
     const binding = new SessionBindingOwner()
     const owner = new SubmissionOwner(binding)
-    const composer = owner.beginComposer(true)
+    const composer = owner.beginComposer(true, 'first message')
     const queue = owner.beginQueue({ itemId: 'q', kind: 'promote' })
     if (!composer || !queue) throw new Error('missing submission')
     expect(owner.beginComposer(true)).toBeUndefined()
     expect(owner.beginQueue({ itemId: 'q', kind: 'promote' })).toBeUndefined()
     const next = binding.begin()
     expect(owner.sending).toBe(false)
+    expect(owner.firstPrompt).toBeUndefined()
     expect(owner.queueAction).toBeUndefined()
     composer.adopt(next.binding)
     expect(owner.sending).toBe(true)
+    expect(owner.firstPrompt).toBe('first message')
     owner.promptStarted()
+    expect(owner.firstPrompt).toBeUndefined()
     expect(composer.snapshot.phase).toBe('accepted')
     expect(owner.sending).toBe(false)
     expect(owner.isCurrent(queue)).toBe(false)

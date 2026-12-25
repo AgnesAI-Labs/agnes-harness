@@ -162,6 +162,7 @@ export async function startClientModules(options: {
     | undefined
   transcriptContainer?: HTMLElement | undefined
   transcript?: {
+    pendingPrompt?: import('@agnes/web-ui').SnapshotSource<string | undefined>
     newContentButton?: HTMLButtonElement
     onFork?: (turn: import('@agnes/protocol').UITurn) => Promise<void>
     turnErrorActions?: import('@agnes/web-ui/conversation').TurnErrorActions
