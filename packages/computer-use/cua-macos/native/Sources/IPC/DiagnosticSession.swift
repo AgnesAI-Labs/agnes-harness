@@ -49,6 +49,13 @@
       var fields: Object = [
         "ok": false, "phase": method, "retryableRead": false, "code": failureCode(error),
       ]
+      if let failure = error as? LaunchAttempt.ReadbackFailure {
+        fields["code"] = "UNKNOWN_OUTCOME"
+        guard method == "operate", let call = try? verifiedCall(),
+          call.launchBinding == failure.binding else { return fields }
+        fields["code"] = "READBACK_FAILED"
+        return fields
+      }
       if let failure = error as? AXInvocation.Failure {
         fields["code"] = "UNKNOWN_OUTCOME"
         guard method == "operate", let call = try? verifiedCall(),

@@ -71,6 +71,7 @@
       } else { call = nil }
       let trace = call.map(InputDiagnostic.init)
       let invocation = call.flatMap(AXInvocation.init)
+      let launch = call?.launchBinding == nil ? nil : LaunchAttempt()
       do {
         // Only a verified release may bypass the scheduler's input pin.
         if let ticket, let context, call?.releasesInput != true {
@@ -119,7 +120,7 @@
         } else { stateBytes = nil }
         let value = try AXInvocation.$current.withValue(invocation) {
           try StatePages.$textByteLimit.withValue(call.stateBytes) {
-            try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
+            try execute(call, lease: lease, deadline: limit, launch: launch, tracker: arbiter.tracker,
               admission: admission, stateBytes: stateBytes, check: check)
           }
         }
@@ -148,6 +149,10 @@
         trace?.record(dispatched: (value as? Object)?["dispatched"] as? Bool)
         return payload
       } catch {
+        if let failure = launch?.failure(error) {
+          trace?.record(error: failure)
+          throw failure
+        }
         if let failure = invocation?.failure(error) {
           trace?.record(error: failure)
           throw failure
@@ -161,11 +166,11 @@
     // Launching another instance must never transfer the existing selection.
     private mutating func execute(
       _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
-      tracker: ActivityTracker, admission: WindowAdmission?, stateBytes: Int?,
+      launch: LaunchAttempt?, tracker: ActivityTracker, admission: WindowAdmission?, stateBytes: Int?,
       check: @escaping () throws -> Void
     ) throws -> Any {
       if call.kind == .launchApp || (call.kind == .getApp && desktop == nil) {
-        guard let pending, authorizedDesktop, !sample else { throw Refusal.forbidden }
+        guard let pending, let launch, authorizedDesktop, !sample else { throw Refusal.forbidden }
         if call.kind == .launchApp {
           guard let desktop else { throw Refusal.stale }
           try demand(try call.params.string("appHandle") == desktop.instance)
@@ -173,7 +178,7 @@
           try demand(try call.params.string("selector") == pending.app)
         }
         let process = try pending.openMethod(call, lease: lease, fence: fence, deadline: deadline,
-          check: check) { peer in
+          check: check, attempt: launch) { peer in
             try check()
             guard try peer.confirm() == desktopPID else { throw Refusal.forbidden }
           }

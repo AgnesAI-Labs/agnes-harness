@@ -41,6 +41,8 @@ final class InputDiagnostic {
     let delivery: String
     let next: String
     switch error {
+    case is LaunchAttempt.ReadbackFailure:
+      (phase, delivery, next) = (.verification, "sent", "verify")
     case let failure as AXInvocation.Failure:
       let cleanup = failure.code == "CLEANUP_FAILED"
       (phase, delivery, next) = (cleanup ? .cleanup : .verification, "sent", cleanup ? "stop" : "verify")

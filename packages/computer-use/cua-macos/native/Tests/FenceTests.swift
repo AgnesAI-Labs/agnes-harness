@@ -313,6 +313,41 @@ extension FenceTests {
     }
   }
 
+  func testLaunchReceiptSurvivesBindingAndDeliveryFailuresOnlyForItsOwnRequest() throws {
+    for (name, params) in [("getApp", ["selector": "candidate"]), ("launchApp", ["appHandle": "app"])] {
+      let call = try signedCall(name, params)
+      let other = try signedCall(name, params, operation: call.operation, lease: "other")
+      let reused = LaunchAttempt()
+      XCTAssertEqual(try reused.open(call) { _ in 7 }, 7)
+      XCTAssertNil(reused.failure(Refusal.stale))
+
+      let lost = LaunchAttempt()
+      XCTAssertThrowsError(try lost.open(call) { dispatch in
+        dispatch()
+        throw InputYield()
+      }) { XCTAssertEqual($0 as? Refusal, .unconfirmed) }
+      XCTAssertNil(lost.failure(Refusal.stale))
+
+      let opened = LaunchAttempt()
+      try opened.open(call) { dispatch in dispatch() }
+      XCTAssertNil(opened.failure(Refusal.cleanupFailed))
+      let failure = try XCTUnwrap(opened.failure(InputYield()))
+      let line = InputDiagnostic(call).summary(error: failure)
+      XCTAssertTrue(line.contains("stage=verification"))
+      XCTAssertTrue(line.contains("dispatch=sent"))
+      let fields = DiagnosticSession.failureFields(failure, method: "operate") { call }
+      XCTAssertEqual(fields["code"] as? String, "READBACK_FAILED")
+      XCTAssertNil(fields["axCode"])
+      let stale = DiagnosticSession.failureFields(failure, method: "operate") { other }
+      XCTAssertEqual(stale["code"] as? String, "UNKNOWN_OUTCOME")
+      let wrongPhase = DiagnosticSession.failureFields(failure, method: "open") { call }
+      XCTAssertEqual(wrongPhase["code"] as? String, "UNKNOWN_OUTCOME")
+      let invalid = DiagnosticSession.failureFields(failure, method: "operate") { throw Refusal.forbidden }
+      XCTAssertEqual(invalid["code"] as? String, "UNKNOWN_OUTCOME")
+      XCTAssertThrowsError(try opened.open(call) { _ in XCTFail("repeated launch") })
+    }
+  }
+
   func testBeforeDispatchRefusalsPreserveZeroDelivery() throws {
     for (error, code) in [
       (RequestScheduler.Timeout() as Error, "DESKTOP_QUEUE_TIMEOUT"),

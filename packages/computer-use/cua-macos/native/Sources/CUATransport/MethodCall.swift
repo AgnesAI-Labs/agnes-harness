@@ -5,6 +5,8 @@ import CryptoKit
 
 package struct MethodCall {
   package let kind: CUAProtocol.Method
+  // Correlate a local launch receipt without retaining the signed permit.
+  package let launchBinding: String?
   package let operation, toolUseId: String
   package var method: String { kind.rawValue }
   package let params: Object
@@ -94,6 +96,7 @@ package struct MethodCall {
     try demand(!menuPaste || (kind == .paste && (params["format"] as? String ?? "text") == "text"))
     try demand((actionRef != nil) == (destination == "client" && kind == .performAction))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
+    launchBinding = kind == .getApp || kind == .launchApp ? sha(permit) : nil
     self.kind = kind
   }
 

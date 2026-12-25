@@ -1,3 +1,30 @@
+// One authenticated work request. Reusing an independently started
+// process never proves this request dispatched a launch.
+final class LaunchAttempt {
+  struct ReadbackFailure: Error { let binding: String }
+  private var used = false
+  private var verified: String?
+
+  func open<T>(_ call: MethodCall, _ run: (() -> Void) throws -> T) throws -> T {
+    guard !used, let binding = call.launchBinding else { throw Refusal.stale }
+    used = true
+    var dispatched = false
+    do {
+      let result = try run { dispatched = true }
+      if dispatched { verified = binding }
+      return result
+    } catch {
+      if dispatched && (error as? Refusal) != .cleanupFailed { throw Refusal.unconfirmed }
+      throw error
+    }
+  }
+
+  func failure(_ error: Error) -> ReadbackFailure? {
+    guard let verified, (error as? Refusal) != .cleanupFailed else { return nil }
+    return ReadbackFailure(binding: verified)
+  }
+}
+
 #if DEBUG || AGH_RELEASE
   import AppKit
   import CryptoKit
@@ -31,7 +58,7 @@
 
     func openMethod(_ call: MethodCall, lease: String, fence: SessionFence,
       deadline: ContinuousClock.Instant, check: () throws -> Void,
-      workspace: Workspace = Workspace(), confirm: (DesktopPeer) throws -> Void) throws -> ProcessRef {
+      attempt: LaunchAttempt = LaunchAttempt(), workspace: Workspace = Workspace(), confirm: (DesktopPeer) throws -> Void) throws -> ProcessRef {
       let launch = call.kind == .launchApp
       guard launch || (call.kind == .getApp && selected == nil), let pipe else { throw Refusal.stale }
       self.pipe = nil
@@ -46,16 +73,12 @@
       try workspace.installed()
       let request: DesktopInstallation.Request = launch ? .newInstance(selected: selected) : .ensureRunning
       return try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
-        var dispatched = false
-        do {
-          return try workspace.open(installation, request, deadline, { dispatched = true }) {
+        try attempt.open(call) { dispatch in
+          try workspace.open(installation, request, deadline, dispatch) {
             try demand(workspace.available() && .now < deadline)
             try check()
             try fence.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
           }
-        } catch {
-          if dispatched { throw Refusal.unconfirmed }
-          throw error
         }
       }
     }
