@@ -5,7 +5,7 @@ import { proof, syntheticDesktop, syntheticDevice } from '@agnes/cua-testkit'
 import { describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../src/dispatch.js'
 import { codec } from '../src/native-client/codec.js'
-import { trackWrite } from '../src/receipts.js'
+import { refusalFor } from '../src/receipts.js'
 import { nativePeer, stop } from './native-peer.js'
 
 const spec: LaunchSpec = {
@@ -33,6 +33,7 @@ const ctx: Call = {
 }
 const signal = new AbortController().signal
 const key = Buffer.alloc(32, 42)
+const ids = { actionId: 'action', effectId: 'effect' }
 const op = {
   request: JSON.stringify({ method: 'listWindows', params: { appHandle: 'a' } }),
   toolUseId: 't',
@@ -83,14 +84,13 @@ describe('private native client', () => {
     ['mouseMove', 'UNSUPPORTED', 'HOVER_UNAVAILABLE', 'stop'],
     ['selectText', 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'handoff'],
     ['selectText', 'AMBIGUOUS', 'AMBIGUOUS_TEXT', 'handoff'],
-  ] as const)('binds %s %s/%s to the receipt', async (method, code, detail, next) => {
+  ] as const)('binds %s %s/%s to the reviewed failure', async (method, code, detail, next) => {
     const { ports, probe } = syntheticDesktop(ctx)
     const operate = vi.fn()
     const peer = nativePeer(probe.peer.spec, operate, { code, detail })
     const conn = await peer.dial(probe.peer.spec, signal)
     if (!conn.peer) throw Error('missing authenticated peer')
     probe.change({ connection: conn.peer.connection })
-    const receipts: unknown[] = []
     const runtime = createRuntime(
       {
         ...ports,
@@ -98,7 +98,6 @@ describe('private native client', () => {
           ...(await ports.resolveTarget(ctx, { method })),
           ...(method === 'mouseMove' && { semanticHover: true as const }),
         }),
-        recordReceipt: (_, receipt) => receipts.push(receipt),
       },
       { ...conn, device: probe.device },
     )
@@ -111,21 +110,18 @@ describe('private native client', () => {
       )
       if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
       const commit = proof(ready, ctx)
-      const receipt = {
+      const error = await runtime.invokeOnce(ctx, commit, signal).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code, next, detail })
+      if (!(error instanceof Error)) throw Error('missing native rejection')
+      expect(Object.getOwnPropertyDescriptor(error, 'details')?.value).toStrictEqual({
         operationId: ready.operationId,
         connection: conn.peer.connection,
         epoch: ctx.cancelEpoch,
-        dispatch: 'not_sent',
-        effect: 'not_attempted',
-        cleanup: 'clear',
-        detail,
-      }
-      await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toMatchObject({
-        code,
-        next,
-        details: { ...receipt, actionId: commit.actionId, effectId: commit.effectId },
+        actionId: commit.actionId,
+        effectId: commit.effectId,
+        dispatched: false,
       })
-      expect(receipts).toEqual([receipt])
+      expect(JSON.stringify(error)).not.toContain(detail)
       await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toThrow()
       expect(peer.seen).toEqual(['open', 'operate'])
       if (method === 'mouseMove') expect(peer.requests.at(-1)?.payload).toMatchObject({ semanticHover: true })
@@ -153,20 +149,16 @@ describe('private native client', () => {
           ...(mode !== 'wrong method' && { request: JSON.stringify(move) }),
           ...(mode !== 'wrong method' && mode !== 'unsigned' && { semanticHover: true as const }),
         }
-        const trace = trackWrite(lease, call.operationId)
-        trace.sending()
         const result = conn.operate(lease, call, signal)
         const valid = mode === 'hover' || mode === 'plain'
         await expect(result).rejects.toThrow(valid ? 'UNSUPPORTED' : 'UNKNOWN_OUTCOME')
         const error = await result.catch((reason) => reason)
-        trace.rejected(error)
         if (mode === 'hover') {
           expect(error).toHaveProperty('detail', 'HOVER_UNAVAILABLE')
-          expect(trace.finish(false)).toMatchObject({ dispatch: 'not_sent', detail: 'HOVER_UNAVAILABLE' })
+          expect(refusalFor(error, lease, call.operationId)?.detail).toBe('HOVER_UNAVAILABLE')
         } else {
           expect(error).not.toHaveProperty('detail')
-          expect(trace.finish(false).dispatch).toBe('may_have_sent')
-          expect(trace.finish(false)).not.toHaveProperty('detail')
+          expect(refusalFor(error, lease, call.operationId)?.detail).toBeUndefined()
         }
         const forged = Object.assign(Error('UNSUPPORTED'), { detail: 'HOVER_UNAVAILABLE' })
         for (const [owner, id, reason] of [
@@ -174,11 +166,7 @@ describe('private native client', () => {
           [lease, 'other', error],
           [lease, call.operationId, forged],
         ] as const) {
-          const other = trackWrite(owner, id)
-          other.sending()
-          other.rejected(reason)
-          expect(other.finish(false).dispatch).toBe('may_have_sent')
-          expect(other.finish(false)).not.toHaveProperty('detail')
+          expect(refusalFor(reason, owner, id)).toBeUndefined()
         }
         expect(peer.seen).toEqual(['open', 'operate'])
       } finally {
@@ -214,28 +202,20 @@ describe('private native client', () => {
       const result = conn.operate(lease, { ...write, request }, signal)
       await expect(result).rejects.toThrow(expected)
       const error = await result.catch((reason) => reason)
-      function receipt(cause: unknown, owner = lease, id = write.operationId) {
-        const trace = trackWrite(owner, id)
-        trace.sending()
-        trace.rejected(cause)
-        return trace.finish(false)
-      }
       const forged = Object.assign(Error('AMBIGUOUS'), { detail: 'TEXT_NOT_FOUND' })
-      const uncertain = [receipt(forged), receipt(error, { ...lease }), receipt(error, lease, 'other')]
-      uncertain.push(receipt(Object.assign(Error('STALE_TARGET'), { detail: 'SHOW_PREFLIGHT_STALE' })))
+      const stale = Object.assign(Error('STALE_TARGET'), { detail: 'SHOW_PREFLIGHT_STALE' })
+      expect(refusalFor(forged, lease, write.operationId)).toBeUndefined()
+      expect(refusalFor(stale, lease, write.operationId)).toBeUndefined()
+      expect(refusalFor(error, { ...lease }, write.operationId)).toBeUndefined()
+      expect(refusalFor(error, lease, 'other')).toBeUndefined()
+      const native = refusalFor(error, lease, write.operationId)
       if ((expected === 'AMBIGUOUS' || expected === 'STALE_TARGET') && detail) {
         expect(error).toHaveProperty('detail', detail)
         expect(JSON.stringify(error)).not.toContain(detail)
-        expect(receipt(error)).toMatchObject({
-          dispatch: 'not_sent',
-          effect: 'not_attempted',
-          cleanup: 'clear',
-          detail,
-        })
-      } else uncertain.push(receipt(error))
-      for (const item of uncertain) {
-        expect(item).toMatchObject({ dispatch: 'may_have_sent', effect: 'effect_unconfirmed' })
-        expect(item).not.toHaveProperty('detail')
+        expect(native).toMatchObject({ code, detail })
+      } else {
+        expect(native?.detail).toBeUndefined()
+        expect(error).not.toHaveProperty('detail')
       }
       expect(peer.seen).toEqual(['open', 'operate'])
     } finally {
@@ -256,7 +236,6 @@ describe('private native client', () => {
     const conn = await peer.dial(mac, signal)
     try {
       const lease = await conn.open(ctx, signal)
-      const trace = trackWrite(lease, write.operationId)
       const show = { method: 'show', params: { appHandle: 'a', windowId: 'w' } } as const
       const release = peer.hold('operate')
       const result = dispatchMethod(
@@ -275,21 +254,19 @@ describe('private native client', () => {
         write,
         signal,
         undefined,
-        trace,
+        ids,
       )
       if (mode === 'revoked') peer.script.revoke(lease)
       if (peer.seen.includes('operate')) release()
+      const error = await result.catch((e: unknown) => e)
       if (mode === 'retarget') {
-        await expect(result).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
+        expect(error).toMatchObject({ code: 'INVALID_REQUEST', details: { dispatched: false } })
         expect(peer.seen).toEqual(['open'])
       } else {
-        await expect(result).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' })
-        expect(trace.finish(false)).toMatchObject({
-          dispatch: 'may_have_sent',
-          effect: 'effect_unconfirmed',
-        })
+        expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: ids })
+        expect(error).not.toHaveProperty('details.dispatched')
       }
-      expect(trace.finish(false)).not.toHaveProperty('detail')
+      expect(error).not.toHaveProperty('detail')
     } finally {
       await conn.dispose()
     }
@@ -303,7 +280,6 @@ describe('private native client', () => {
       const conn = await peer.dial(target, signal)
       try {
         const lease = await conn.open(ctx, signal)
-        const trace = trackWrite(lease, write.operationId)
         const operation = {
           method: 'paste',
           params: { appHandle: 'a', windowId: 'w', text: 'body' },
@@ -328,7 +304,7 @@ describe('private native client', () => {
           { ...write, ...(mode !== 'add' && { menuPaste: true as const }) },
           signal,
           { platform: target.platform },
-          trace,
+          ids,
         )
         if (mode === 'preserve') {
           await expect(result).resolves.toEqual({ dispatched: true })
@@ -336,7 +312,7 @@ describe('private native client', () => {
         } else {
           await expect(result).rejects.toThrow()
           expect(peer.seen).not.toContain('operate')
-          expect(trace.finish(false).dispatch).toBe('not_sent')
+          await expect(result).rejects.toMatchObject({ details: { dispatched: false } })
         }
       } finally {
         await conn.dispose()
@@ -847,46 +823,43 @@ describe('private native client', () => {
         const conn = await peer.dial(target, signal)
         const lease = await conn.open(ctx, signal)
         const input = (direction: 'down' | 'up', operationId: string, revision = 2) => {
-          const trace = trackWrite(lease, operationId)
           const params = { appHandle: 'a', windowId: 'w', key: 'shift', direction }
           const proof = { ...write, operationId, grantRevision: revision }
-          const result = dispatchMethod(
+          return dispatchMethod(
             conn,
             lease,
             { method: 'sendKeyEvent', params },
             proof,
             signal,
             undefined,
-            trace,
+            ids,
           )
-          return { result, receipt: () => trace.finish(!!conn.peer?.inputIsolation?.aborted) }
         }
         try {
-          await input('down', 'press').result
+          await expect(input('down', 'press')).resolves.toStrictEqual({ dispatched: true })
           for (const [direction, revision, reason] of [
             ['down', 2, 'RESOURCE_BUSY'],
             ['up', 3, 'DENIED'],
           ] as const) {
             const denied = input(direction, reason, revision)
-            await expect(denied.result).rejects.toThrow(reason)
-            expect(denied.receipt()).toMatchObject({
-              dispatch: 'not_sent',
-              effect: 'not_attempted',
-              cleanup: 'clear',
+            await expect(denied).rejects.toMatchObject({
+              code: reason,
+              details: { ...ids, operationId: reason, dispatched: false },
             })
+            expect(conn.peer?.inputIsolation?.aborted).toBe(false)
           }
           if (mode === 'lost up' || mode === 'queue') {
             peer.script.inject('release', mode === 'queue' ? 'DESKTOP_QUEUE_TIMEOUT' : 'lost-receipt')
             const up = input('up', 'release')
-            await expect(up.result).rejects.toThrow(
-              mode === 'queue' ? 'DESKTOP_QUEUE_TIMEOUT' : 'UNKNOWN_OUTCOME',
-            )
+            await expect(up).rejects.toThrow(mode === 'queue' ? 'DESKTOP_QUEUE_TIMEOUT' : 'UNKNOWN_OUTCOME')
             if (mode === 'queue') {
-              expect(up.receipt()).toMatchObject({ dispatch: 'not_sent', cleanup: 'clear' })
-              await input('up', 'reviewed-release').result
+              await expect(up).rejects.toMatchObject({ details: { ...ids, dispatched: false } })
+              expect(conn.peer?.inputIsolation?.aborted).toBe(false)
+              await expect(input('up', 'reviewed-release')).resolves.toStrictEqual({ dispatched: true })
               expect(peer.script.dispatches).toEqual(['press', 'reviewed-release'])
             } else {
-              expect(up.receipt()).toMatchObject({ dispatch: 'may_have_sent', cleanup: 'unknown' })
+              await expect(up).rejects.toMatchObject({ details: ids })
+              await expect(up).rejects.not.toHaveProperty('details.dispatched')
               expect(peer.script.dispatches).toEqual(['press', 'release'])
             }
           } else {
@@ -895,7 +868,7 @@ describe('private native client', () => {
             if (reason === 'revoke') peer.script.revoke(lease)
             const stop = await conn.interrupt({ leaseId: lease.id, epoch: 1 }, reason, signal)
             expect(stop.cleanup).toBe(mode === 'unclean' ? 'failed' : 'clear')
-            await expect(input('up', 'retired').result).rejects.toThrow()
+            await expect(input('up', 'retired')).rejects.toThrow()
             expect(peer.seen).toEqual(['open', 'operate', reason])
             expect(peer.script.dispatches).toEqual(['press'])
           }
@@ -964,22 +937,13 @@ describe('private native client', () => {
         try {
           const lease = await c.open(ctx, signal)
           peer.script.inject(write.operationId, code)
-          const trace = trackWrite(lease, write.operationId)
-          // Control loss is ambiguous once sent, even if our simulated recipient
-          // knows it refused before dispatch. The sender must never infer safety.
+          // An authenticated code alone does not establish non-dispatch.
           const result = c.operate(lease, write, signal)
-          trace.sending()
           await expect(result).rejects.toThrow(code === 'CONTROL_LOST' ? 'UNKNOWN_OUTCOME' : code)
           const response = await result.catch((error) => error)
-          trace.rejected(response)
-          expect(trace.finish(false)).toMatchObject({
-            dispatch: code === 'DESKTOP_QUEUE_TIMEOUT' ? 'not_sent' : 'may_have_sent',
-            effect: code === 'DESKTOP_QUEUE_TIMEOUT' ? 'not_attempted' : 'effect_unconfirmed',
-          })
-          const foreign = trackWrite(lease, 'other')
-          foreign.sending()
-          foreign.rejected(response)
-          expect(foreign.finish(false).dispatch).toBe('may_have_sent')
+          const refusal = refusalFor(response, lease, write.operationId)
+          expect(refusal?.code).toBe(code === 'CONTROL_LOST' ? undefined : code)
+          expect(refusalFor(response, lease, 'other')).toBeUndefined()
           await expect(c.operate(lease, write, signal)).rejects.toThrow('INVALID_REQUEST')
           expect(peer.seen).toEqual(['open', 'operate'])
           expect(peer.script.dispatches).toEqual([])
@@ -1020,20 +984,13 @@ describe('private native client', () => {
           const owner = await conn.open(ctx, signal)
           const sibling = await conn.open({ ...ctx, session: 'sibling' }, signal)
           peer.script.inject(write.operationId, code)
-          const trace = trackWrite(owner, write.operationId)
-          trace.sending()
           const result = conn.operate(owner, write, signal)
           await expect(result).rejects.toThrow(code === 'TIMEOUT' ? 'UNKNOWN_OUTCOME' : code)
           const response = await result.catch((error) => error)
-          trace.rejected(response)
-          expect(trace.finish(false)).toMatchObject({
-            dispatch: code === 'PARTIAL' ? 'partial' : code === 'READBACK_FAILED' ? 'sent' : 'may_have_sent',
-            effect: 'effect_unconfirmed',
-          })
-          const foreign = trackWrite(sibling, write.operationId)
-          foreign.sending()
-          foreign.rejected(response)
-          expect(foreign.finish(false).dispatch).toBe('may_have_sent')
+          expect(refusalFor(response, owner, write.operationId)?.code).toBe(
+            code === 'TIMEOUT' ? undefined : code,
+          )
+          expect(refusalFor(response, sibling, write.operationId)).toBeUndefined()
           await expect(conn.operate(sibling, write, signal)).rejects.toThrow('INVALID_REQUEST')
           expect(peer.script.dispatches).toEqual([write.operationId])
           expect(peer.seen).toEqual(['open', 'open', 'operate'])

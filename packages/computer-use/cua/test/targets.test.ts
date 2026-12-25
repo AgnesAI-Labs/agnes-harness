@@ -59,7 +59,6 @@ describe('connection window targets', () => {
     const { refs } = fixture()
     const { connection, state, ports } = syntheticDesktop()
     const signal = new AbortController().signal
-    const receipts: unknown[] = []
     let reviewing = true
     const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(
       {
@@ -77,7 +76,6 @@ describe('connection window targets', () => {
           const publish = refs.begin(op)
           publish(await send())
         },
-        recordReceipt: (_call, receipt) => receipts.push(receipt),
       },
       connection,
     )
@@ -100,7 +98,7 @@ describe('connection window targets', () => {
       if (!scenario.allowed) {
         expect(ready).toMatchObject({ kind: 'deny', code: 'WINDOW_NOT_EXPOSED' })
         expect(state.operations).toEqual([])
-        expect(receipts).toEqual([])
+        expect(ready).not.toHaveProperty('reviewId')
         refs.require('w', 'getState')
         return
       }
@@ -109,7 +107,7 @@ describe('connection window targets', () => {
       await expect(service.invokeOnce(syntheticCall, commit, signal)).resolves.toEqual(state.result)
       await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow()
       expect(state.operations).toEqual([request])
-      expect(receipts).toMatchObject([{ dispatch: 'not_sent', cleanup: 'clear' }])
+      expect(state.result).toMatchObject({ dispatched: false })
       if (scenario.metadata) {
         expect(refs.has('w')).toBe(false)
         refs.require('rotated', 'getState')
@@ -288,11 +286,7 @@ describe('connection window targets', () => {
 
   it('rejects a Mac reopen receipt for an existing-window-only review without losing the send', async () => {
     const { connection, state, ports } = syntheticDesktop()
-    const receipts: unknown[] = []
-    const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(
-      { ...ports, recordReceipt: (_call, receipt) => receipts.push(receipt) },
-      connection,
-    )
+    const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(ports, connection)
     const signal = new AbortController().signal
     state.subject.effects = ['show']
     state.result = { ...shown, dispatched: true, windowId: null }
@@ -300,10 +294,12 @@ describe('connection window targets', () => {
       const ready = await service.prepare(syntheticCall, appShow, signal)
       if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
       const commit = proof(ready)
-      await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow('READBACK_FAILED')
+      await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toMatchObject({
+        code: 'READBACK_FAILED',
+        details: { operationId: ready.operationId, dispatched: true },
+      })
       await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow()
       expect(state.operations).toEqual([appShow])
-      expect(receipts).toMatchObject([{ dispatch: 'sent', effect: 'effect_unconfirmed' }])
     } finally {
       await service.close()
     }

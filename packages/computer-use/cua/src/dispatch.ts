@@ -9,7 +9,7 @@ import {
   stateResultText,
   validateActionResult,
 } from './protocol.js'
-import { nativeWrites, trackWrite } from './receipts.js'
+import { axCodes, nativeWrites, refusalFor } from './receipts.js'
 import {
   type Commit,
   check,
@@ -74,6 +74,38 @@ export function failure(error: unknown, signal: AbortSignal): MethodError {
   if (message === 'CLEANUP_FAILED') return new MethodError(message)
   if (signal.aborted) return new MethodError('CANCELLED')
   return new MethodError(message && Object.hasOwn(recovery, message) ? (message as Failure) : 'UNAVAILABLE')
+}
+
+type WriteIds = Pick<Commit, 'actionId' | 'effectId'>
+
+// Only reviewed failures cross the Host boundary. Never copy properties from
+// a provider exception or a scoped observer into the correlated facts.
+function writeError(
+  reason: MethodError,
+  lease: Lease,
+  operationId: string,
+  ids: WriteIds | undefined,
+  dispatched: boolean | undefined,
+  result?: object,
+) {
+  const error = new MethodError(reason.code, reason.next)
+  if (ids) {
+    const { connection, epoch } = lease
+    const { actionId, effectId } = ids
+    Object.defineProperty(error, 'details', {
+      value: Object.freeze({
+        connection,
+        operationId,
+        epoch,
+        actionId,
+        effectId,
+        ...(dispatched === undefined ? {} : { dispatched }),
+      }),
+    })
+  }
+  const axCode = result && axCodes.get(result)
+  if (axCode !== undefined) axCodes.set(error, axCode)
+  return error
 }
 
 async function park({ call, op, ready, facts }: Pending, ports: RuntimePorts, signal: AbortSignal) {
@@ -182,27 +214,7 @@ export async function dispatch(
     }
   }
   if (history) await record('before')
-  const trace = ready.kind === 'write' ? trackWrite(lease, operationId) : undefined
-  function settle(reason?: MethodError) {
-    if (!trace) return reason
-    const result = trace.finish(
-      reason?.code === 'CLEANUP_FAILED' ||
-        !!conn.peer?.inputIsolation?.aborted ||
-        !!conn.peer?.closed.aborted,
-    )
-    try {
-      ports.recordReceipt?.(call, result, reason?.code)
-    } catch {
-      // A retired owner cannot clear a pending write or replace the native outcome.
-    }
-    if (!reason) return
-    // Keep native identities on the private invocation only. A scoped observer
-    // cannot supply the receipt or change its binding by throwing its own error.
-    const error = new MethodError(reason.code, reason.next)
-    return Object.defineProperty(error, 'details', {
-      value: Object.freeze({ ...result, actionId: commit.actionId, effectId: commit.effectId }),
-    })
-  }
+  const write = ready.kind === 'write'
   let active = true
   let consumed = false
   let started = false
@@ -260,10 +272,11 @@ export async function dispatch(
       'options' in p.device && p.device.options.platform !== 'linux'
         ? { ...p.device.options, platform: p.device.options.platform }
         : undefined,
-      trace,
+      write ? commit : undefined,
     ).catch((error) => {
       nativeFailure = failure(error, signal)
-      throw nativeFailure
+      // The observer must not mutate or impersonate the private failure.
+      throw new MethodError(nativeFailure.code, nativeFailure.next)
     })
     // A scoped wrapper can publish pixels or window references before returning.
     if (ports.around && ready.kind === 'read') await permitted(p, ports, signal)
@@ -272,21 +285,29 @@ export async function dispatch(
   try {
     // Reject invalid holds before the plugin reserves an unresolved write.
     // The native client rechecks and reserves atomically after all awaits.
-    if (trace) nativeWrites.get(lease)?.check(lease, op, grantRevision)
+    if (write) nativeWrites.get(lease)?.check(lease, op, grantRevision)
     if (ports.around) await ports.around(call, op, operationId, signal, send)
     else await send()
     check(receipt !== undefined, 'INVALID_RESULT')
   } catch (error) {
     let reason = failure(error, signal)
-    if (trace && started && reason.code !== 'CLEANUP_FAILED') {
-      // A scoped observer cannot turn an unacknowledged write into a refusal.
-      if (nativeFailure) reason = nativeFailure
-      else if (!receipt || !('dispatched' in receipt)) {
-        trace.sending()
-        reason = new MethodError('UNKNOWN_OUTCOME')
-      } else if (receipt.dispatched) reason = new MethodError('READBACK_FAILED')
+    if (!write) throw reason
+    if (nativeFailure) {
+      if (reason.code !== 'CLEANUP_FAILED' || nativeFailure.code === 'CLEANUP_FAILED') throw nativeFailure
+      // A later cleanup failure changes the stop reason, never the authenticated send boundary.
+      const rejected = new MethodError('CLEANUP_FAILED')
+      const facts = Object.getOwnPropertyDescriptor(nativeFailure, 'details')
+      if (facts) Object.defineProperty(rejected, 'details', facts)
+      const axCode = axCodes.get(nativeFailure)
+      if (axCode !== undefined) axCodes.set(rejected, axCode)
+      throw rejected
     }
-    throw settle(reason)
+    if (started && reason.code !== 'CLEANUP_FAILED') {
+      if (!receipt || !('dispatched' in receipt)) reason = new MethodError('UNKNOWN_OUTCOME')
+      else if (receipt.dispatched) reason = new MethodError('READBACK_FAILED')
+    }
+    const dispatched = receipt && 'dispatched' in receipt ? receipt.dispatched : undefined
+    throw writeError(reason, lease, operationId, commit, started ? dispatched : false, receipt)
   } finally {
     active = false
   }
@@ -300,7 +321,6 @@ export async function dispatch(
         const evidence = await ports.verifySubmission?.(call, subject.evidence, operationId, signal)
         await permitted(p, ports, signal)
         const outcome = evidence ? verifySend(evidence) : 'uncertain'
-        trace?.verified(outcome)
         if (outcome !== 'confirmed') throw new MethodError('VERIFY_REQUIRED')
       }
       if (history) {
@@ -309,16 +329,23 @@ export async function dispatch(
       }
     }
     commitObservation?.(result)
-    settle()
     return result
   } catch (error) {
     let err = failure(error, signal)
-    if (trace && err.code !== 'CLEANUP_FAILED')
+    if (!write) throw err
+    if (err.code !== 'CLEANUP_FAILED')
       err =
         err.code === 'INVALID_RESULT'
           ? new MethodError('UNKNOWN_OUTCOME')
           : new MethodError(err.code, 'verify')
-    throw settle(err)
+    throw writeError(
+      err,
+      lease,
+      operationId,
+      commit,
+      'dispatched' in result ? result.dispatched : undefined,
+      result,
+    )
   }
 }
 
@@ -331,7 +358,7 @@ export async function dispatchMethod(
   proof: Omit<MethodCall, 'request'>,
   signal: AbortSignal,
   options?: ActionOptions,
-  trace?: ReturnType<typeof trackWrite>,
+  ids?: WriteIds,
 ) {
   signal.throwIfAborted()
   check(lease.epoch === proof.cancelEpoch && proof.permit && proof.operationId && proof.toolUseId)
@@ -350,21 +377,15 @@ export async function dispatchMethod(
   const write = operationKind(op.method) === 'write'
   if (write) check(!peer?.inputIsolation?.aborted, 'CLEANUP_FAILED')
   const call = Object.freeze({ ...proof, request: JSON.stringify(op) })
-  const native = trace && nativeWrites.get(lease)
+  const native = write ? nativeWrites.get(lease) : undefined
   if (native) {
     check(!native.active, 'RESOURCE_BUSY')
-    native.active = {
-      call,
-      sending: trace.sending,
-      cleanupFailed: trace.cleanupFailed,
-      axReturned: trace.axReturned,
-    }
-  } else {
-    // An opaque provider has no observable boundary beyond entering operate.
-    trace?.sending()
+    // Only the authenticated client observes the actual send boundary.
+    native.active = { call, dispatched: undefined }
   }
   try {
     const raw = await conn.operate(lease, call, signal, options)
+    if (native?.active?.failure) throw native.active.failure
     signal.throwIfAborted()
     check(!peer?.closed.aborted, 'CONTROL_LOST')
     const result = validateActionResult(op, raw, options)
@@ -376,18 +397,25 @@ export async function dispatchMethod(
     // The transport bounds the raw reply. Before granting any cursor or
     // reference, also verify the exact escaped text delivered to the model.
     if (proof.stateBytes !== undefined) stateResultText(result, proof.stateBytes)
-    if ('dispatched' in result) trace?.acknowledged(result.dispatched)
-    return result
+    // A provider may retain its reply. Snapshot writes before any later await.
+    const snapshot = write ? structuredClone(result) : result
+    if (native?.active) {
+      if ('dispatched' in result) check(result.dispatched === native.active.dispatched, 'INVALID_RESULT')
+      if (native.active.axCode !== undefined) axCodes.set(snapshot, native.active.axCode)
+    }
+    return snapshot
   } catch (error) {
-    const cause = trace?.axFailure ?? error
-    trace?.rejected(cause)
-    const refusal = failure(cause, signal)
-    if (
-      write &&
-      ['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(refusal.code)
-    )
-      throw new MethodError('UNKNOWN_OUTCOME')
-    throw refusal
+    const pending = native?.active
+    const cause = pending?.failure ?? error
+    let reason = failure(cause, signal)
+    if (!write) throw reason
+    if (['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(reason.code))
+      reason = new MethodError('UNKNOWN_OUTCOME')
+    const rejected = writeError(reason, lease, proof.operationId, ids, pending?.dispatched)
+    const detail = refusalFor(pending?.failure, lease, proof.operationId)?.detail
+    if (detail) Object.defineProperty(rejected, 'detail', { value: detail })
+    if (pending?.axCode !== undefined) axCodes.set(rejected, pending.axCode)
+    throw rejected
   } finally {
     if (native) delete native.active
   }

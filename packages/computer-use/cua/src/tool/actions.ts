@@ -295,7 +295,7 @@ export function actionDescription(view: View, options?: ActionOptions) {
         ]
       : []),
     'Keep background tasks in the background. Restoration (show) and focus changes (activate) need permission. Confirm closeWindow separately and preserve save dialogs.',
-    'For pressKey and sendKeyEvent use only scopes in getCapabilities.keyboard (appHandle alone for app, include windowId for window). Verify the receiver. Text needs a verified field and approved content. paste needs separate approval. Never enter secrets. Use handoff for login or verification.',
+    'For pressKey and sendKeyEvent use only scopes in getCapabilities.keyboard (appHandle alone for app, include windowId for window). Verify the receiver. Text needs a verified field and approved content. paste needs separate approval. Never enter secrets. Use handoff for login or identity verification.',
     'Relative coordinates use relative=true and integers 0–999. toggleMouse needs a verified pointer position. Never escalate failed directed input.',
     ...(optionalSystemInput || systemOnlyScroll
       ? ['useSystemInput=true needs separate approval and is valid only where the method schema exposes it.']
@@ -309,6 +309,7 @@ export function actionDescription(view: View, options?: ActionOptions) {
     'Follow trusted failure details. For NOT_RUNNING or APP_NOT_RUNNING with permission for existing instances only, refresh discovery or report the missing app. For USER_BUSY wait for the conflict to clear. For STALE_TARGET discard stale IDs and reobserve within scope.',
     'Avoid repeating failed calls. After a recoverable technical failure, consider another write only if trusted evidence shows no dispatch, no side effects and any required cleanup is complete. Require changed conditions and an authorized alternative.',
     'Never bypass a refusal via another method or tool. Stop affected access on revocation, cancellation, lock or takeover.',
+    'If dispatched is absent from a write error, dispatch is unknown. Never ask the user or use handoff to determine whether a past action happened.',
     'Dispatch alone cannot prove success. For partial or uncertain writes, limit verification to authorized read-only checks of the original target. Never replay the effect. Report what remains unconfirmed.',
   ].join(' ')
 }

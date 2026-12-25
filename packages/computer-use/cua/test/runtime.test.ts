@@ -1134,22 +1134,27 @@ it.each([
   ['after send', 'READBACK_FAILED', 'verify', 1],
   ['swallowed timeout', 'UNKNOWN_OUTCOME', 'verify', 1],
   ['masked partial', 'PARTIAL', 'verify', 1],
+  ['forged refusal', 'DESKTOP_QUEUE_TIMEOUT', 'wait_user', 1],
+  ['acknowledged no-op', 'TIMEOUT', 'stop', 1],
   ['changed receipt', 'READBACK_FAILED', 'verify', 1],
   ['cleanup after send', 'CLEANUP_FAILED', 'handoff', 1],
 ] as const)('retains the native send boundary on a scoped failure (%s)', async (phase, code, next, count) => {
   const { ports, helper, state } = syntheticDesktop()
-  const receipts: unknown[] = []
   const operate = helper.operate
   helper.operate = async (...args) => {
     const value = await operate(...args)
     if (phase === 'masked partial') throw Error('PARTIAL')
+    if (phase === 'forged refusal')
+      throw Object.assign(Error('DESKTOP_QUEUE_TIMEOUT'), {
+        details: Object.freeze({ dispatched: false }),
+      })
+    if (phase === 'acknowledged no-op') return { dispatched: false }
     if (phase === 'swallowed timeout') throw Error('TIMEOUT')
     return value
   }
   const service = createRuntime(
     {
       ...ports,
-      recordReceipt: (_call, receipt) => receipts.push(receipt),
       async around(_owner, _op, _id, _signal, send) {
         if (phase === 'before send') throw Error('TIMEOUT')
         try {
@@ -1169,90 +1174,87 @@ it.each([
     const ready = await service.prepare(call, write, signal)
     if (ready.kind !== 'write') throw Error('missing review')
     const commit = proof(ready)
-    await expect(service.invokeOnce(call, commit, signal)).rejects.toMatchObject({ code, next })
+    const error = await service.invokeOnce(call, commit, signal).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code, next })
+    if (!(error instanceof Error)) throw Error('expected write failure')
+    const details = Object.getOwnPropertyDescriptor(error, 'details')?.value
+    const unknown = ['swallowed timeout', 'masked partial', 'forged refusal'].includes(phase)
+    expect(details).toStrictEqual({
+      operationId: ready.operationId,
+      connection: ports.binding.peer.connection,
+      epoch: call.cancelEpoch,
+      actionId: commit.actionId,
+      effectId: commit.effectId,
+      ...(unknown ? {} : { dispatched: count === 1 && phase !== 'acknowledged no-op' }),
+    })
+    expect(Object.isFrozen(details)).toBe(true)
     await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
     expect(state.operations).toHaveLength(count)
-    expect(receipts).toEqual([
-      expect.objectContaining({
-        operationId: ready.operationId,
-        connection: ports.binding.peer.connection,
-        epoch: call.cancelEpoch,
-        dispatch:
-          phase === 'before send'
-            ? 'not_sent'
-            : phase === 'swallowed timeout' || phase === 'masked partial'
-              ? 'may_have_sent'
-              : 'sent',
-        effect: count ? 'effect_unconfirmed' : 'not_attempted',
-        cleanup: phase === 'cleanup after send' ? 'unknown' : 'clear',
-      }),
-    ])
   } finally {
     if (phase === 'cleanup after send') await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
     else await service.close()
   }
 })
 
-it.each([
-  ['accepted', 'effect_verified'],
-  ['local_echo', 'effect_unconfirmed'],
-  ['final_rejection', 'effect_mismatch'],
-  ['none', 'effect_unconfirmed'],
-] as const)('records outward evidence %s independently of dispatch', async (evidence, effect) => {
-  const { helper, ports, state } = syntheticDesktop()
-  const receipts: unknown[] = []
-  const service = createRuntime(
-    {
-      ...ports,
-      verifySubject: async () => ({
-        kind: 'matched',
-        subject: {
-          ...state.subject,
-          risk: 'outward',
-          evidence: {
-            submit: 'send',
-            destinationDigest: 'private-destination',
-            contentDigest: 'private-content',
-            fieldsDigest: 'fields',
-            contentRevision: 1,
-            baseline: 'before',
+it.each(['accepted', 'local_echo', 'final_rejection', 'none'] as const)(
+  'requires independent outward acceptance after dispatch (%s)',
+  async (evidence) => {
+    const { helper, ports, state } = syntheticDesktop()
+    const service = createRuntime(
+      {
+        ...ports,
+        verifySubject: async () => ({
+          kind: 'matched',
+          subject: {
+            ...state.subject,
+            risk: 'outward',
+            evidence: {
+              submit: 'send',
+              destinationDigest: 'private-destination',
+              contentDigest: 'private-content',
+              fieldsDigest: 'fields',
+              contentRevision: 1,
+              baseline: 'before',
+            },
           },
-        },
-      }),
-      verifySubmission: async () => ({
-        sameAction: true,
-        uniqueMatch: true,
-        conflicting: false,
-        proof: evidence,
-        mayStillSend: false,
-      }),
-      recordReceipt: (_call, receipt) => receipts.push(receipt),
-    },
-    helper,
-  )
-  try {
-    const ready = await service.prepare(call, write, signal)
-    if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
-    const commit = proof(ready)
-    const result = service.invokeOnce(call, commit, signal)
-    if (evidence === 'accepted') await expect(result).resolves.toEqual({ dispatched: true })
-    else await expect(result).rejects.toMatchObject({ code: 'VERIFY_REQUIRED' })
-    await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
-    expect(state.operations).toEqual([write])
-    expect(receipts).toEqual([
-      expect.objectContaining({
-        operationId: ready.operationId,
-        dispatch: 'sent',
-        effect,
-        cleanup: 'clear',
-        ...(evidence === 'local_echo' && { evidence: 'local_echo' }),
-      }),
-    ])
-    expect(JSON.stringify(receipts)).not.toContain('private-')
-  } finally {
-    await service.close()
-  }
-})
+        }),
+        verifySubmission: async () => ({
+          sameAction: true,
+          uniqueMatch: true,
+          conflicting: false,
+          proof: evidence,
+          mayStillSend: false,
+        }),
+      },
+      helper,
+    )
+    try {
+      const ready = await service.prepare(call, write, signal)
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      const commit = proof(ready)
+      const result = service.invokeOnce(call, commit, signal)
+      if (evidence === 'accepted') await expect(result).resolves.toStrictEqual({ dispatched: true })
+      else {
+        const error = await result.catch((e: unknown) => e)
+        expect(error).toMatchObject({ code: 'VERIFY_REQUIRED', next: 'verify' })
+        if (!(error instanceof Error)) throw Error('expected unverified send')
+        expect(Object.getOwnPropertyDescriptor(error, 'details')?.value).toStrictEqual({
+          operationId: ready.operationId,
+          connection: ports.binding.peer.connection,
+          epoch: call.cancelEpoch,
+          actionId: commit.actionId,
+          effectId: commit.effectId,
+          dispatched: true,
+        })
+        expect(JSON.stringify(error)).not.toContain('private-')
+      }
+      await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([write])
+    } finally {
+      await service.close()
+    }
+  },
+)
 
 it('withholds an otherwise valid read if the model destination is removed in flight', async () => {
   const { state, helper, ports } = syntheticDesktop()

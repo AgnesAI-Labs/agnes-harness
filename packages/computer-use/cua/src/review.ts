@@ -39,7 +39,6 @@ import {
   type SystemInputMethod,
   trustedRules,
 } from './provider.js'
-import type { WriteReceipt } from './receipts.js'
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -174,8 +173,6 @@ export interface RuntimePorts extends SchemaPorts {
   ): Promise<unknown>
   /** Optional consent-checked Host evidence. This may never issue another device operation. */
   record?(call: Call, operationId: string, phase: 'before' | 'after', signal: AbortSignal): Promise<void>
-  /** Synchronous private bookkeeping. Not a tool result or a second dispatch path. */
-  recordReceipt?(call: Call, receipt: WriteReceipt, failure?: string): void
 }
 export type Access = {
   kind: 'access'

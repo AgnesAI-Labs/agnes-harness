@@ -5,7 +5,7 @@ import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { createHeldInputs } from './inputs.js'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
-import { nativeDelivery, nativeRefusal, nativeWrites, type WriteReceipt } from './receipts.js'
+import { type NativeDetail, nativeRefusal, nativeWrites, refusalFor } from './receipts.js'
 import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
@@ -235,7 +235,7 @@ function session(
           // A delivery classification can only come from the operation itself.
           if (p.writeId && ['DESKTOP_QUEUE_TIMEOUT', 'READBACK_FAILED', 'PARTIAL'].includes(x.code))
             requireWire(x.phase === p.method)
-          let detail: WriteReceipt['detail']
+          let detail: NativeDetail | undefined
           if ('detail' in x && Object.hasOwn(x, 'detail')) {
             requireWire(
               p.writeId &&
@@ -412,7 +412,6 @@ function session(
         ...(scope?.actionId !== undefined ? { actionId: scope.actionId } : {}),
       })
       if (result.epoch !== epoch) throw new Error('CLEANUP_FAILED')
-      if (interrupted && result.cleanup === 'failed') nativeWrites.get(state.lease)?.active?.cleanupFailed()
       if (result.cleanup === 'clear' && !result.inFlight.length) inputs.cleared(state.lease)
       // Cancel and close can have multiple observers. Preserve the authenticated receipt for all of them.
       return Object.freeze({ ...result, inFlight: Object.freeze(result.inFlight) })
@@ -473,12 +472,7 @@ function session(
               !closing.has(lease.id) &&
               start + lease.ttlMs > performance.now(),
           )
-          nativeWrites.set(lease, {
-            check: inputs.check,
-            get draining() {
-              return draining.has(lease)
-            },
-          })
+          nativeWrites.set(lease, { check: inputs.check })
           leases.set(lease.id, {
             lease,
             until: start + lease.ttlMs,
@@ -509,10 +503,17 @@ function session(
       if (view && view.platform !== spec.platform) throw new Error('INVALID_REQUEST')
       const scope = structuredClone(view)
       const operation = validateOperation(parseJson(Buffer.from(op.request)), 'vision', scope)
-      const trace = nativeWrites.get(state.lease)?.active
+      const pendingWrite = nativeWrites.get(state.lease)?.active
       // The launcher replaces only the one-use permit with its signature.
       // Do not let a wrapper substitute the reviewed target, action or binding.
-      if (trace) requireWire(lease === state.lease && equal({ ...op, permit: trace.call.permit }, trace.call))
+      if (pendingWrite) {
+        // A duplicate attempt must not reset the evidence for a request already sent.
+        requireWire(!writes.has(pendingWrite.call.operationId))
+        pendingWrite.dispatched = false
+        requireWire(
+          lease === state.lease && equal({ ...op, permit: pendingWrite.call.permit }, pendingWrite.call),
+        )
+      }
       if (op.menuPaste !== undefined)
         requireWire(
           op.menuPaste === true &&
@@ -589,45 +590,48 @@ function session(
             !op.destination && { refusalFor: 'selectText' as const }),
           onSend() {
             sent = true
-            if (write && trace?.call.operationId === op.operationId) trace.sending()
+            if (pendingWrite) pendingWrite.dispatched = undefined
           },
         })
         received = true
         requireWire(current())
         const result = validateActionResult(operation, reply.result, scope)
-        if (axCode !== undefined) trace?.axReturned(axCode)
         if (op.stateBytes !== undefined)
           requireWire(Buffer.byteLength(JSON.stringify(result)) <= op.stateBytes)
         if (finishInput) {
           requireWire('dispatched' in result)
           finishInput(result.dispatched)
         }
+        if (pendingWrite && axCode !== undefined) pendingWrite.axCode = axCode
+        if (pendingWrite && 'dispatched' in result) pendingWrite.dispatched = result.dispatched
         return result
       } catch (error) {
-        const delivery = nativeDelivery(error, state.lease, op.operationId)
+        const refusal = refusalFor(error, state.lease, op.operationId)
         let stale = false
-        if (!received && (axCode !== undefined || delivery)) {
+        if (!received && refusal) {
           // A cancelled or superseded request can still drain a valid frame.
           // Discard its evidence, but still drain any uncertain held input.
           try {
             requireWire(current() && error instanceof Error)
-            if (axCode !== undefined) trace?.axReturned(axCode, error)
+            if (pendingWrite) {
+              pendingWrite.failure = error
+              if (axCode !== undefined) pendingWrite.axCode = axCode
+              if (axCode !== undefined || refusal.code === 'PARTIAL' || refusal.code === 'READBACK_FAILED')
+                pendingWrite.dispatched = true
+              else if (refusal.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal.detail)
+                pendingWrite.dispatched = false
+            }
           } catch {
             stale = true
           }
         }
         if (finishInput) {
-          if (!sent || (delivery === 'not_sent' && !stale)) finishInput(false)
+          if (!sent || (!stale && refusal?.code === 'DESKTOP_QUEUE_TIMEOUT')) finishInput(false)
           else if (!disposed && !state.stopped) {
             // Never construct an up from the new focus. Ask the independent
             // control lane to drain only the lease that owns the original down.
             const epoch = ++state.epoch
-            const stop = await cancel(state, { leaseId: lease.id, epoch }, 3000).catch(() => {
-              inputIsolation.abort()
-              return undefined
-            })
-            if (stop?.cleanup === 'failed' && trace?.call.operationId === op.operationId)
-              trace.cleanupFailed()
+            await cancel(state, { leaseId: lease.id, epoch }, 3000).catch(() => inputIsolation.abort())
           }
         }
         const lost =

@@ -3,7 +3,7 @@ import type { Connection, Failure, MethodCall } from '@agnes/cua-contract'
 import { syntheticCall as call, proof, syntheticDesktop, virtualClock } from '@agnes/cua-testkit'
 import { describe, expect, it } from 'vitest'
 import { dispatchMethod } from '../src/dispatch.js'
-import { trackWrite, type WriteReceipt } from '../src/receipts.js'
+import { axCodes } from '../src/receipts.js'
 import { nativePeer } from './native-peer.js'
 
 const signal = new AbortController().signal
@@ -76,31 +76,33 @@ function receiver() {
 
 describe.each(writes)('S5 reviewed $method', (request) => {
   // A running process alone cannot attest that getApp started it.
-  const acknowledged = request.method === 'getApp' ? 'may_have_sent' : 'sent'
+  const acknowledged = request.method === 'getApp' ? undefined : true
   const observerFailure = request.method === 'getApp' ? 'UNKNOWN_OUTCOME' : 'READBACK_FAILED'
   it.each([
-    // stage, failure, delivery, cleanup, receiver events, completed effects
-    ['before queue', 'TIMEOUT', 'not_sent', 'clear', 0, 0],
-    ['queue', 'DESKTOP_QUEUE_TIMEOUT', 'not_sent', 'clear', 0, 0],
-    ['before native call', 'UNKNOWN_OUTCOME', 'may_have_sent', 'clear', 0, 0],
-    ['during native call', 'UNKNOWN_OUTCOME', 'may_have_sent', 'clear', 0, 0],
-    ['after effect', 'UNKNOWN_OUTCOME', 'may_have_sent', 'clear', 1, 1],
-    ['prefix', 'PARTIAL', 'partial', 'clear', 1, 0],
-    ['readback', 'READBACK_FAILED', 'sent', 'clear', 1, 1],
-    ['after reply', observerFailure, acknowledged, 'clear', 1, 1],
-    ['cleanup', 'CLEANUP_FAILED', acknowledged, 'unknown', 1, 1],
-    ['lost', 'UNKNOWN_OUTCOME', 'may_have_sent', 'unknown', 1, 1],
-    ['late', 'UNKNOWN_OUTCOME', 'may_have_sent', 'unknown', 1, 1],
-  ] as const)('%s', async (stage, code, dispatch, cleanup, events, completed) => {
+    // stage, failure, dispatched (absent if unknown), receiver events, completed effects
+    ['before queue', 'TIMEOUT', false, 0, 0],
+    ['queue', 'DESKTOP_QUEUE_TIMEOUT', false, 0, 0],
+    ['before native call', 'UNKNOWN_OUTCOME', undefined, 0, 0],
+    ['during native call', 'UNKNOWN_OUTCOME', undefined, 0, 0],
+    ['after effect', 'UNKNOWN_OUTCOME', undefined, 1, 1],
+    ['prefix', 'PARTIAL', true, 1, 0],
+    ['cleanup after prefix', 'CLEANUP_FAILED', true, 1, 0],
+    ['readback', 'READBACK_FAILED', true, 1, 1],
+    ['after reply', observerFailure, acknowledged, 1, 1],
+    ['cleanup', 'CLEANUP_FAILED', acknowledged, 1, 1],
+    ['lost', 'UNKNOWN_OUTCOME', undefined, 1, 1],
+    ['late', 'UNKNOWN_OUTCOME', undefined, 1, 1],
+  ] as const)('%s', async (stage, code, dispatched, events, completed) => {
     const { ports, probe, state, clock } = syntheticDesktop(call)
     state.subject.effects = [request.method]
     const target = receiver()
+    const partial = stage === 'prefix' || stage === 'cleanup after prefix'
     const controller = new AbortController()
     const peer = nativePeer(
       probe.peer.spec,
       ({ payload }, reply) => {
         const op = JSON.parse((payload as MethodCall).request)
-        const result = stage === 'during native call' ? undefined : target.receive(op, stage === 'prefix')
+        const result = stage === 'during native call' ? undefined : target.receive(op, partial)
         reply({ result })
         if (stage === 'late') controller.abort()
       },
@@ -109,18 +111,19 @@ describe.each(writes)('S5 reviewed $method', (request) => {
     const conn = await peer.dial(probe.peer.spec, signal)
     if (!conn.peer) throw Error('missing authenticated peer')
     probe.change({ connection: conn.peer.connection })
-    const receipts: unknown[] = []
     const runtime = createRuntime(
       {
         ...ports,
         async around(_owner, _op, _id, _signal, send) {
           if (stage === 'before queue') throw Error('TIMEOUT')
-          const value = await send()
+          const value = await send().catch((error) => {
+            if (stage === 'cleanup after prefix') throw Error('CLEANUP_FAILED')
+            throw error
+          })
           if (stage === 'after reply') throw Error('TIMEOUT')
           if (stage === 'cleanup') throw Error('CLEANUP_FAILED')
           return value
         },
-        recordReceipt: (_, receipt, failure) => receipts.push({ receipt, failure }),
       },
       { ...conn, device: probe.device },
       undefined,
@@ -140,29 +143,33 @@ describe.each(writes)('S5 reviewed $method', (request) => {
       const release = late ? peer.hold('operate') : undefined
       const drain = late ? peer.hold('cancel') : undefined
       if (stage === 'queue') peer.script.inject(operationId, 'DESKTOP_QUEUE_TIMEOUT')
-      if (stage === 'prefix') peer.script.inject(operationId, 'PARTIAL')
+      if (partial) peer.script.inject(operationId, 'PARTIAL')
       if (stage === 'readback') peer.script.inject(operationId, 'READBACK_FAILED')
       if (stage === 'during native call' || stage === 'after effect')
         peer.script.inject(operationId, 'TIMEOUT')
       if (stage === 'lost') peer.script.inject(operationId, 'lost-receipt')
-      const receipt = {
+      const details = {
         operationId,
         connection: conn.peer.connection,
         epoch: call.cancelEpoch,
-        dispatch,
-        effect: dispatch === 'not_sent' ? 'not_attempted' : 'effect_unconfirmed',
-        cleanup,
+        actionId: commit.actionId,
+        effectId: commit.effectId,
+        ...(dispatched === undefined ? {} : { dispatched }),
       }
       const result = await runtime
         .invokeOnce(call, commit, controller.signal)
         .catch((error: unknown) => error)
       drain?.()
-      expect(result).toMatchObject({
-        code,
-        details: { ...receipt, actionId: commit.actionId, effectId: commit.effectId },
-      })
+      expect(result).toMatchObject({ code })
+      if (!(result instanceof Error)) throw Error('expected failure')
+      const facts = Object.getOwnPropertyDescriptor(result, 'details')
+      expect(facts).toMatchObject({ enumerable: false, writable: false, configurable: false })
+      expect(Object.isFrozen(facts?.value)).toBe(true)
+      expect(facts?.value).toStrictEqual(details)
+      expect(Reflect.ownKeys(facts?.value).sort()).toEqual(Object.keys(details).sort())
+      expect(JSON.stringify(result)).not.toContain(operationId)
       await expect(runtime.invokeOnce(call, commit, signal)).rejects.toThrow()
-      if (stage === 'cleanup') {
+      if (code === 'CLEANUP_FAILED') {
         const fresh = { ...call, toolUseId: 'fresh' }
         await expect(runtime.prepare(fresh, request, signal)).resolves.toEqual({
           kind: 'deny',
@@ -179,7 +186,7 @@ describe.each(writes)('S5 reviewed $method', (request) => {
         const sibling = await conn.open({ ...call, session: 'sibling' }, signal)
         await conn.close(sibling, signal)
       }
-      expect(receipts).toEqual([{ receipt, failure: code }])
+      expect(facts?.value).toStrictEqual(details)
       const work = peer.requests.filter((r) => r.header.method === 'operate')
       expect(work).toHaveLength(stage === 'before queue' ? 0 : 1)
       for (const row of work) {
@@ -198,7 +205,7 @@ describe.each(writes)('S5 reviewed $method', (request) => {
       expect(target.events).toEqual(events ? [event] : [])
       expect(target.completed).toEqual(completed ? [effect] : [])
     } finally {
-      if (stage === 'lost' || stage === 'cleanup')
+      if (stage === 'lost' || code === 'CLEANUP_FAILED')
         await expect(runtime.close()).rejects.toThrow('CLEANUP_FAILED')
       else await runtime.close()
     }
@@ -206,11 +213,7 @@ describe.each(writes)('S5 reviewed $method', (request) => {
     expect(controls.map((r) => [r.header.method, r.header.leaseId])).toEqual(
       stage === 'lost'
         ? []
-        : [
-            ['cancel', 'lease'],
-            ['close', 'lease'],
-            ...(stage === 'late' ? [['close', 'lease-2']] : []),
-          ],
+        : [['cancel', 'lease'], ['close', 'lease'], ...(stage === 'late' ? [['close', 'lease-2']] : [])],
     )
   })
 })
@@ -229,7 +232,6 @@ async function reviewed(
   const conn = await peer.dial(probe.peer.spec, signal)
   if (!conn.peer) throw Error('missing authenticated peer')
   probe.change({ connection: conn.peer.connection })
-  const receipts: WriteReceipt[] = []
   const visible: unknown[] = []
   const runtime = createRuntime(
     {
@@ -238,7 +240,6 @@ async function reviewed(
         kind: 'matched',
         subject: action === null ? state.subject : { ...state.subject, actionBinding: binding },
       }),
-      recordReceipt: (_, receipt) => receipts.push(receipt),
       async around(_owner, _op, _id, _signal, send) {
         try {
           visible.push(await send())
@@ -260,28 +261,32 @@ async function reviewed(
     const commit = proof(ready, call)
     const result = await runtime.invokeOnce(call, commit, signal).catch((error: unknown) => error)
     await expect(runtime.invokeOnce(call, commit, signal)).rejects.toThrow()
-    expect(receipts).toHaveLength(1)
-    const receipt = receipts[0]
-    if (!receipt) throw Error('missing receipt')
-    expect(receipt).toMatchObject({
-      operationId: ready.operationId,
-      connection: conn.peer.connection,
-      epoch: call.cancelEpoch,
-    })
-    expect(Object.isFrozen(receipt)).toBe(true)
+    if (result instanceof Error) {
+      expect(result).toMatchObject({
+        details: {
+          operationId: ready.operationId,
+          connection: conn.peer.connection,
+          epoch: call.cancelEpoch,
+          actionId: commit.actionId,
+          effectId: commit.effectId,
+        },
+      })
+    } else expect(result).not.toHaveProperty('details')
+    for (const value of visible) expect(value).not.toHaveProperty('details')
     for (const value of [...visible, result]) {
       expect(value).not.toHaveProperty('axCode')
       expect(value).not.toHaveProperty('details.axCode')
     }
     if (result instanceof Error) expect(result.message).not.toContain('252')
-    return { receipt, result, seen: peer.seen }
+    const axCode = result && typeof result === 'object' ? axCodes.get(result) : undefined
+    return { result, axCode, seen: peer.seen }
   } finally {
     await conn.dispose()
   }
 }
 
 it.each(['immediate', 'delayed', 'ignored'] as const)(
-  'retains an unconfirmed receipt when the button effect is %s',
+  'reports only dispatch when the observed button effect is %s',
   async (mode) => {
     const clock = virtualClock()
     const received: unknown[] = []
@@ -292,14 +297,13 @@ it.each(['immediate', 'delayed', 'ignored'] as const)(
       if (mode !== 'ignored') changesAt = clock.now() + (mode === 'delayed' ? 50 : 0)
       reply({ result: sent, axCode: 0 })
     }
-    const { receipt, result, seen } = await reviewed(undefined, undefined, undefined, null, respond)
+    const { axCode, result, seen } = await reviewed(undefined, undefined, undefined, null, respond)
     expect(result).toEqual(sent)
-    expect(receipt).toHaveProperty('axCode', 0)
-    expect(receipt).toMatchObject({ dispatch: 'sent', effect: 'effect_unconfirmed', cleanup: 'clear' })
+    expect(axCode).toBe(0)
     expect(readButton()).toBe(mode === 'immediate')
     clock.advance(50)
     expect(readButton()).toBe(mode !== 'ignored')
-    expect(receipt.effect).toBe('effect_unconfirmed')
+    expect(result).toStrictEqual({ dispatched: true })
     expect(received).toEqual([{ method: 'invoke', params }])
     expect(seen).toEqual(['open', 'operate'])
   },
@@ -310,14 +314,9 @@ it.each([
   [-25204, 'UNKNOWN_OUTCOME'],
   [-25200, 'CLEANUP_FAILED'],
 ] as const)('binds an invoke AX return %i to the original operation on %s', async (axCode, code) => {
-  const { result, receipt, seen } = await reviewed(undefined, { code, axCode }, undefined, null)
-  expect(result).toMatchObject({ code })
-  expect(receipt).toHaveProperty('axCode', axCode)
-  expect(receipt).toMatchObject({
-    dispatch: 'sent',
-    effect: 'effect_unconfirmed',
-    cleanup: code === 'CLEANUP_FAILED' ? 'failed' : 'clear',
-  })
+  const { result, seen, axCode: actual } = await reviewed(undefined, { code, axCode }, undefined, null)
+  expect(result).toMatchObject({ code, details: { dispatched: true } })
+  expect(actual).toBe(axCode)
   expect(seen).toEqual(['open', 'operate'])
 })
 
@@ -325,11 +324,14 @@ it.each([
   ['AXPress', 0],
   ['AXZoomWindow', -25205],
 ] as const)('keeps the %s return code private and its effect independent', async (action, axCode) => {
-  const { receipt, result, seen } = await reviewed({ result: sent, axCode }, undefined, undefined, action)
-  expect(result).toEqual(sent)
-  expect(receipt).toMatchObject({ dispatch: 'sent', effect: 'effect_unconfirmed', cleanup: 'clear' })
-  expect(receipt).toHaveProperty('axCode', axCode)
-  expect(JSON.stringify(receipt)).not.toContain('axCode')
+  const {
+    result,
+    seen,
+    axCode: actual,
+  } = await reviewed({ result: sent, axCode }, undefined, undefined, action)
+  expect(result).toStrictEqual(sent)
+  expect(actual).toBe(axCode)
+  expect(JSON.stringify(result)).not.toContain('axCode')
   expect(seen).toEqual(['open', 'operate'])
 })
 
@@ -341,16 +343,22 @@ it.each([
   ['READBACK_FAILED', 0],
   ['CLEANUP_FAILED', -25200],
 ] as const)('retains the call boundary on %s with AX status %i', async (code, axCode) => {
-  const { receipt, result, seen } = await reviewed(undefined, { code, axCode })
-  expect(result).toMatchObject({ code, details: { dispatch: 'sent', effect: 'effect_unconfirmed' } })
-  expect(receipt).toMatchObject({
-    dispatch: 'sent',
-    effect: 'effect_unconfirmed',
-    cleanup: code === 'CLEANUP_FAILED' ? 'failed' : 'clear',
-  })
-  expect(receipt).toHaveProperty('axCode', axCode)
+  const { result, seen, axCode: actual } = await reviewed(undefined, { code, axCode })
+  expect(result).toMatchObject({ code, details: { dispatched: true } })
+  expect(actual).toBe(axCode)
   expect(seen).toEqual(['open', 'operate'])
 })
+
+it.each(['STALE_TARGET', 'USER_BUSY', 'DENIED', 'UNKNOWN_OUTCOME'] as const)(
+  'keeps %s without inferring dispatch from an authenticated code alone',
+  async (code) => {
+    const { result, axCode, seen } = await reviewed(undefined, { code })
+    expect(result).toMatchObject({ code })
+    expect(result).not.toHaveProperty('details.dispatched')
+    expect(axCode).toBeUndefined()
+    expect(seen).toEqual(['open', 'operate'])
+  },
+)
 
 it.each([
   { result: sent, axCode: -25205 },
@@ -358,16 +366,16 @@ it.each([
   { result: { ...sent, axCode: 0 } },
   { result: sent, axCode: -25206 },
 ] as const)('rejects a contradictory AXPress acknowledgement %o', async (payload) => {
-  const { receipt, result } = await reviewed(payload)
+  const { axCode, result } = await reviewed(payload)
   expect(result).toMatchObject({ code: 'UNKNOWN_OUTCOME' })
-  expect(receipt).toMatchObject({ dispatch: 'may_have_sent', effect: 'effect_unconfirmed' })
-  expect(receipt).not.toHaveProperty('axCode')
+  expect(result).not.toHaveProperty('details.dispatched')
+  expect(axCode).toBeUndefined()
 })
 
 it('does not infer a code from success, an error property or an old authenticated refusal', async () => {
   const legacy = await reviewed({ result: sent })
   expect(legacy.result).toEqual(sent)
-  expect(legacy.receipt).not.toHaveProperty('axCode')
+  expect(legacy.axCode).toBeUndefined()
   const forged = Object.assign(Error('UNKNOWN_OUTCOME'), { axCode: -25206, phase: 'operate' })
   let replay: unknown
   const first = await reviewed(
@@ -380,12 +388,13 @@ it('does not infer a code from success, an error property or an old authenticate
           throw error
         }),
   )
-  expect(first.receipt).toHaveProperty('axCode', -25204)
+  expect(first.axCode).toBe(-25204)
   for (const cause of [forged, replay]) {
-    const { receipt, seen } = await reviewed(undefined, undefined, () => async () => {
+    const { result, axCode, seen } = await reviewed(undefined, undefined, () => async () => {
       throw cause
     })
-    expect(receipt).not.toHaveProperty('axCode')
+    expect(axCode).toBeUndefined()
+    expect(result).not.toHaveProperty('details.dispatched')
     expect(seen).toEqual(['open'])
   }
 })
@@ -393,7 +402,7 @@ it('does not infer a code from success, an error property or an old authenticate
 it.each(['action', 'reference', 'revision', 'lease', 'operation'] as const)(
   'rejects substitution of the reviewed %s before sending an AX action',
   async (change) => {
-    const { receipt, seen } = await reviewed(
+    const { result, axCode, seen } = await reviewed(
       { result: sent, axCode: 0 },
       undefined,
       (operate) => (lease, method, abort, view) =>
@@ -410,27 +419,30 @@ it.each(['action', 'reference', 'revision', 'lease', 'operation'] as const)(
           view,
         ),
     )
-    expect(receipt).not.toHaveProperty('axCode')
-    expect(receipt.dispatch).toBe('not_sent')
+    expect(axCode).toBeUndefined()
+    expect(result).toHaveProperty('details.dispatched', false)
     expect(seen).toEqual(['open'])
   },
 )
 
-it.each([true, false])(
-  'cannot replace the authenticated AX outcome with dispatched=false (ok=%s)',
-  async (ok) => {
-    const { receipt, result } = await reviewed(
+it.each(['success', 'error', 'duplicate'] as const)(
+  'cannot replace the authenticated AX outcome with dispatched=false (%s)',
+  async (mode) => {
+    const ok = mode !== 'error'
+    const { result, axCode, seen } = await reviewed(
       { result: sent, axCode: 0 },
       ok ? undefined : { code: 'UNKNOWN_OUTCOME', axCode: -25204 },
       (operate) =>
         async (...args) => {
           await operate(...args).catch(() => undefined)
+          if (mode === 'duplicate') await operate(...args).catch(() => undefined)
           return { dispatched: false }
         },
     )
     expect(result).toMatchObject({ code: 'UNKNOWN_OUTCOME' })
-    expect(receipt).toHaveProperty('axCode', ok ? 0 : -25204)
-    expect(receipt.dispatch).toBe('sent')
+    expect(seen).toEqual(['open', 'operate'])
+    expect(axCode).toBe(ok ? 0 : -25204)
+    expect(result).toHaveProperty('details.dispatched', true)
   },
 )
 
@@ -458,7 +470,6 @@ it.each(['wrong action', 'attribute', 'sample', 'other platform', 'other method'
       const conn = await peer.dial(spec, signal)
       try {
         const lease = await conn.open(call, signal)
-        const trace = trackWrite(lease, 'operation')
         const release = peer.hold('operate')
         const attempt = dispatchMethod(
           conn,
@@ -478,19 +489,20 @@ it.each(['wrong action', 'attribute', 'sample', 'other platform', 'other method'
           },
           signal,
           undefined,
-          trace,
+          { actionId: 'ax', effectId: 'effect' },
         )
         if (mode === 'revoked') peer.transport.grantCurrent = () => false
         release()
+        const error = await attempt.catch((reason: unknown) => reason)
+        if (!(error instanceof Error)) throw Error('expected rejected AX request')
         if (!ok && mode === 'wrong action') {
           // attributeUnsupported is valid as a failure on any native action.
-          await expect(attempt).rejects.toMatchObject({ code: 'READBACK_FAILED' })
-          expect(trace.finish(false)).toHaveProperty('axCode', -25205)
+          expect(error).toMatchObject({ code: 'READBACK_FAILED', details: { dispatched: true } })
+          expect(axCodes.get(error)).toBe(-25205)
         } else {
-          await expect(attempt).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' })
-          const receipt = trace.finish(false)
-          expect(receipt.dispatch).toBe('may_have_sent')
-          expect(receipt).not.toHaveProperty('axCode')
+          expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME' })
+          expect(error).not.toHaveProperty('details.dispatched')
+          expect(axCodes.get(error)).toBeUndefined()
         }
       } finally {
         await conn.dispose()
