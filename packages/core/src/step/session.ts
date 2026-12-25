@@ -2267,7 +2267,9 @@ export class SessionImpl {
       if (update) return update
       const head = this.lastSeq
       if (!live(head)) return replaceFull()
-      const timeline = await this.projectHistoricalUI(head, readOpts, false, undefined, check)
+      // view captures this complete head before any fill can append. Probe the captured owners.
+      const timeline = await this.d.ui.view({ ...readOpts, usage: this.headProjectionUsage() })
+      check?.()
       return {
         kind: 'replace',
         timeline: embedWebTimeline(timeline, await this.probeChildren(timeline.turns, check)),

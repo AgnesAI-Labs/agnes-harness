@@ -267,6 +267,7 @@ describe('web projection holds one session-level lock across probe and compute',
         if (surface !== 'opening slots' && key === first.key) await pause()
         return lookup(key)
       })
+      const scans = vi.spyOn(storage, 'scan')
       const project = async () => {
         if (surface === 'history') {
           const page = await parent.projectUIHistory(cut, 1, web)
@@ -331,6 +332,8 @@ describe('web projection holds one session-level lock across probe and compute',
       }
       if ('error' in outcome) throw outcome.error
       const result = outcome.timeline
+      // A complete live parent can supply the replacement even if both child probes raced.
+      if (retried) expect(scans.mock.calls.some(([key]) => key === parent.key)).toBe(false)
       expect(subagentSpan(result.turns, first.key)?.children).toHaveLength(1)
       if (surface === 'history') {
         expect(result.upto).toBe(cut)
