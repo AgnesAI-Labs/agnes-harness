@@ -17,15 +17,15 @@ const messages: Record<string, string> = {
   NOT_RUNNING: '目标应用未运行。',
   AMBIGUOUS: '存在多个匹配项，未选择任何实例。',
   UNSUPPORTED: '该应用不支持此操作或未创建独立实例。',
-  UNKNOWN_OUTCOME: '无法确认操作结果。请检查应用或待处理的保存对话框，不要自动重试。',
+  UNKNOWN_OUTCOME: '操作结果未确认，不会自动重试。',
   TTY_REQUIRED: '请在本机交互式终端中运行。',
   PAIRING_REQUIRED: '未完成本机配对。',
   CLEANUP_FAILED: '未能确认输入已释放。请检查按键、鼠标和目标应用，切勿自动重试。',
-  STOP_UNCONFIRMED: '未确认本机急停或输入释放。请检查配套应用与连接，并手动核对在途操作。',
-  CANCELLED: '本次操作已停止。若正在写入，请手动核对结果。',
+  STOP_UNCONFIRMED: '未确认本机急停或输入释放。请松开按键和鼠标按钮，检查配套应用与连接。',
+  CANCELLED: '操作已停止。停止前发出的输入仍可能生效。',
   BLOCKED: '操作被拒绝，可能是控件不支持或观察已过期。请重新检查目标。',
   DEVELOPER_TOOLS_REQUIRED: '需要安装 Xcode 或命令行开发工具。',
-  CHECK_EFFECT: '操作结果不确定。请手动检查目标，程序不会重试。',
+  CHECK_EFFECT: '操作结果未确认，不会自动重试。',
 }
 
 export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
@@ -61,7 +61,7 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
         : 'FAILED'
     const message = usage
       ? macUsage.join('\n')
-      : (messages[code] ?? '操作未完成，请检查应用状态和权限。若已尝试写入，请手动核对结果。')
+      : (messages[code] ?? '操作未正常返回。若已发出输入，可能已部分生效。')
     io.stderr.write(`${p.json ? JSON.stringify({ code, message }) : `${code} · ${message}`}\n`)
     return usage ? ExitCode.USAGE : code === 'CANCELLED' ? ExitCode.SIGINT : ExitCode.ERROR
   }

@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
 import { validateNativeCommand } from '../src/commands/computer-use.js'
@@ -22,6 +23,36 @@ describe('computer-use CLI status', () => {
       vi.resetModules()
     }
   })
+
+  it.each(['UNKNOWN_OUTCOME', 'CANCELLED', 'CHECK_EFFECT', 'STOP_UNCONFIRMED', 'UNEXPECTED_ERROR'])(
+    'reports %s without soliciting a retrospective decision',
+    async (code) => {
+      vi.doMock('@agnes/computer-use', () => ({
+        runPackagedCommand: async () => {
+          throw Error(code)
+        },
+      }))
+      try {
+        const { runNativeCommand } = await import('../src/commands/native-computer-use.js')
+        const stderr = new PassThrough()
+        const exit = await runNativeCommand(parseArgs(['computer-use', 'status', '--json']), {
+          env: {},
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr,
+          cwd: process.cwd(),
+          agnesVersion: 'test',
+        })
+        expect(exit).not.toBe(0)
+        const response = JSON.parse(stderr.read().toString())
+        expect(response.code).toBe(code)
+        expect(response.message).not.toMatch(/手动|核对|请检查应用或待处理/)
+        if (code === 'STOP_UNCONFIRMED') expect(response.message).toContain('释放')
+      } finally {
+        vi.doUnmock('@agnes/computer-use')
+      }
+    },
+  )
 
   it('validates native commands before touching the desktop or starting a daemon', () => {
     const command = (...args: string[]) => validateNativeCommand(parseArgs(['computer-use', ...args]))
