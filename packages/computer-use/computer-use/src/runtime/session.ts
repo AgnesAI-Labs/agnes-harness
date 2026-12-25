@@ -159,7 +159,10 @@ function createRow(
     current,
     platform.platform,
     platform.actionCatalog?.bind(platform),
-    authority.constraints,
+    // Desktop may offer a human-once reopen only after signed empty discovery.
+    // A supplied task policy (including one without that permission) takes precedence.
+    authority.constraints ??
+      (platform.platform === 'darwin' && !options.local ? () => ({ allowReopen: true }) : undefined),
   )
   return {
     review: {

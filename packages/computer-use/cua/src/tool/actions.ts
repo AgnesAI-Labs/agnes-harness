@@ -312,6 +312,11 @@ export function actionDescription(view: View, options?: ActionOptions) {
     'getApp takes a listApps or findApps ID as selector and may start the app with permission. Reserve launchApp for an explicitly requested separate instance.',
     'listWindows identifies windows. getState observes an app or window. Element actions need a current snapshotId and elementId. invoke requests the default action. listActions names available actions for that element. getActionSchema describes parameters by action name alone and grants no permission.',
     'metadataOnly, displayedOnSpace and an unreadable tree do not establish input access. Truncation or uncertain visibility alone cannot justify restoration.',
+    ...(mac
+      ? [
+          'activate changes focus only. With a verified empty listWindows, show with appHandle alone can request separate approval to reopen the app, which may create content.',
+        ]
+      : []),
     ...(mac && options.expandedState
       ? [
           'getState defaults to maxElements 5000 and maxDepth 50. If coverage.limits on the first row indicates truncation, a fresh read can raise the relevant limit. Discard old element IDs on refresh.',

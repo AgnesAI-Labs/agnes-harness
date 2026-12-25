@@ -67,7 +67,7 @@ export interface MethodDevice {
   revision(): number
   current(): boolean
   label: string
-  authorize(op: CuaOperation, id: ActionReviewCall, signal: AbortSignal): Promise<void>
+  authorize(op: CuaOperation, id: ActionReviewCall, signal: AbortSignal): Promise<void | 'empty' | 'existing'>
   resolveAction?: NativeChannel['resolveAction']
   invoke(
     op: CuaOperation,
@@ -302,7 +302,9 @@ export function methodReview(
         const revision = device.revision()
         const access = interactionScope(limits)
         access.allowClipboard &&= device.clipboard?.() === true
-        await device.authorize(op, id, signal)
+        const inventory = await device.authorize(op, id, signal)
+        if (inventory === 'existing') plan.reopen = false
+        if (inventory === 'empty' && !plan.reopen) return { kind: 'deny', code: 'WINDOW_NOT_EXPOSED' }
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
         check(scope.task === task && device.mode === mode)

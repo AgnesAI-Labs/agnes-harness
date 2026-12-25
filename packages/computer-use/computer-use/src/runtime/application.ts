@@ -121,7 +121,7 @@ export function applicationMethods(context: Application): MethodDevice {
       if (op.method === 'launchApp') requireLaunch()
       if ('windowId' in op.params && op.params.windowId) {
         windows.require(op.params.windowId, op.method)
-      } else if (op.method === 'show' || op.method === 'activate') {
+      } else if (op.method === 'show' || (op.method === 'activate' && target.platform !== 'darwin')) {
         // Resolve an app-only target with a signed read before accepting a write.
         const before = revision()
         const request = { method: 'listWindows', params: { appHandle: op.params.appHandle } } as const
@@ -135,6 +135,8 @@ export function applicationMethods(context: Application): MethodDevice {
         signal.throwIfAborted()
         check(readable() && before === revision())
         windows.resolve(op.method, rows, review)
+        // Only an authenticated empty Mac inventory can propose a separate reopen review.
+        if (review && Array.isArray(rows)) return rows.length ? ('existing' as const) : ('empty' as const)
       }
       if (op.method === 'paste') check(clipboard() && (op.params.format ?? 'text') === 'text')
       if (readsPixels(op)) {

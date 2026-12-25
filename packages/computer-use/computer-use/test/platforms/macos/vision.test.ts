@@ -114,6 +114,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   let unavailable = false
   let metadataOnly = true
   let twins = false
+  let empty = false
   let preflight: { toolUseId: string; operationId: string } | undefined
   let remote = false
   let token = 'parked'
@@ -146,7 +147,13 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       if (op.method === 'getApp' && op.params.selector === viewer)
         return { appHandle: 'v', name: 'Viewer', running: true }
       if (op.method === 'getApp') return { appHandle: 'a', name: 'Editor', running: true }
+      if (op.method === 'activate') {
+        expect(method.allowReopen).toBeUndefined()
+        return { dispatched: true, foregroundChanged: true }
+      }
       if (op.method === 'show') {
+        expect(method.allowReopen).toBe(empty ? true : undefined)
+        if (empty) return { dispatched: true, windowId: null, foregroundChanged: false }
         expect(method.toolUseId).toBe(preflight?.toolUseId)
         expect(method.operationId).not.toBe(preflight?.operationId)
         preflight = undefined
@@ -163,6 +170,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       if (op.method === 'listWindows') {
         if (unavailable) throw Error('UNAVAILABLE')
         preflight = method
+        if (empty) return []
         if (twins) return [{ ...windows[0], windowId: 'twin' }, ...windows]
         return metadataOnly ? metadata() : windows
       }
@@ -242,6 +250,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     if (method === 'screenshot') screenshotId = call.toolUseId
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'inspect Editor' })
     if (ready.kind === 'deny' || ready.kind === 'access') return ready
+    if (empty && method === 'show')
+      expect(ready).toMatchObject({ approval: 'human_once', summary: expect.stringContaining('重新打开') })
     const proof = {
       ...ready,
       authorizationId: 'allowed',
@@ -332,7 +342,18 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     twins = true
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'w' })
     expect(await run('getState', at('twin'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('activate', { appHandle: 'wrong' })).toMatchObject({ kind: 'deny' })
+    expect(await run('activate', { appHandle: 'a' })).toMatchObject({ dispatched: true })
     twins = false
+    empty = true
+    expect(await run('show', { appHandle: 'a' })).toEqual({
+      dispatched: true,
+      windowId: null,
+      foregroundChanged: false,
+    })
+    empty = false
+    expect(await run('getState', at('w'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('listWindows', { appHandle: 'a' })).toEqual(windows)
     const window = { appHandle: 'a', windowId: 'w' }
     expect(await run('getState', { ...window, maxElements: 100000, maxDepth: 512 })).toMatchObject({
       snapshotId: 'paged',
@@ -458,6 +479,10 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
+      { method: 'activate', params: { appHandle: 'a' } },
+      { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'show', params: { appHandle: 'a' } },
+      { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'getState', params: { ...window, maxElements: 100000, maxDepth: 512 } },
       { method: 'getState', params: { ...window, cursor: 'second' } },
       { method: 'getState', params: window },
