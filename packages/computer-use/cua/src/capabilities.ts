@@ -48,6 +48,14 @@ export function readsPixels(op: CuaOperation) {
   )
 }
 
+function needsFrame(op: CuaOperation) {
+  const { method, params } = op
+  return (
+    readsPixels(op) ||
+    (pointer(method) && ('x' in params || 'fromX' in params) && !('relative' in params && params.relative))
+  )
+}
+
 type CapabilityPolicy = Pick<
   TargetFacts,
   | 'platform'
@@ -190,14 +198,7 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
   )
     return false
   if (keyboard(method) && !summary.keyboard.includes('windowId' in params ? 'window' : 'app')) return false
-  if (readsPixels(op) && !summary.methods.includes('screenshot')) return false
-  if (
-    pointer(method) &&
-    ('x' in params || 'fromX' in params) &&
-    !('relative' in params && params.relative) &&
-    !summary.methods.includes('screenshot')
-  )
-    return false
+  if (needsFrame(op) && !summary.methods.includes('screenshot')) return false
   if (facts.way === 'background') {
     if (readsPixels(op) && !has('backgroundScreenshot')) return false
     if (keyboard(method) && !has('backgroundKeyboard')) return false
@@ -237,12 +238,32 @@ export async function inspectCapabilities(
       (facts.capabilityRevision !== 'provider' && status.capabilityRevision !== facts.capabilityRevision))
   )
     throw Error('STALE_REVIEW')
+  // The reviewer compares the whole returned snapshot on every recheck.
+  // Scope only trusted provider revisions, never an explicit revision pin.
+  // A capability query and every frame consumer keep the full observation.
+  const evidence =
+    status.kind === 'execution' &&
+    status.nonPixelRevision !== undefined &&
+    facts.capabilityRevision === 'provider' &&
+    op.method !== 'getCapabilities' &&
+    !needsFrame(op)
+      ? {
+          ...status,
+          capabilityRevision: status.nonPixelRevision,
+          permissions: { ...status.permissions, screenRecording: null },
+          capabilities: {
+            ...status.capabilities,
+            methods: status.capabilities.methods.filter((name) => name !== 'screenshot'),
+            features: status.capabilities.features.filter((name) => name !== 'backgroundScreenshot'),
+          },
+        }
+      : status
   const scope = available(
     device.capabilities,
-    status.kind === 'execution' ? status : undefined,
+    evidence.kind === 'execution' ? evidence : undefined,
     facts,
     catalog,
   )
   if (!supports(op, facts, scope)) throw Error('UNSUPPORTED')
-  return { status, summary: scope.summary, options: scope.options }
+  return { status: evidence, summary: scope.summary, options: scope.options }
 }

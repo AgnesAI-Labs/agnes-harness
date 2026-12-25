@@ -43,6 +43,8 @@ export type DeviceInspection<M extends string = string> =
       spec: Readonly<LaunchSpec>
       connection: string
       capabilityRevision: number
+      /** Last revision affecting non-pixel work. Omit if changes cannot be separated. */
+      nonPixelRevision?: number
       capabilities: DeviceCapabilities<M>
       permissions: Readonly<{ accessibility: boolean | null; screenRecording: boolean | null }>
       sessionLocked: boolean | null

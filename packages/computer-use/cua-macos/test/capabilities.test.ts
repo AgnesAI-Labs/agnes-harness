@@ -83,6 +83,13 @@ it.each(['desktop', 'sample', 'model', 'local-user'] as const)(
     const revoked = await inspect(true, false)
     expect(revoked.summary).toEqual(cold.summary)
     expect(revoked.live.capabilities).toEqual(cold.live.capabilities)
+    expect(cold.live.nonPixelRevision).toBeGreaterThan(0)
+    expect(granted.live.nonPixelRevision).toBe(cold.live.nonPixelRevision)
+    expect(revoked.live.nonPixelRevision).toBe(cold.live.nonPixelRevision)
+    const denied = await inspect(false, false)
+    const restored = await inspect(true, false)
+    expect(denied.live.nonPixelRevision).not.toBe(cold.live.nonPixelRevision)
+    expect(restored.live.nonPixelRevision).not.toBe(cold.live.nonPixelRevision)
     expect(revoked.live.capabilityRevision).toBeGreaterThan(granted.live.capabilityRevision)
     expect(granted.live.capabilityRevision).toBeGreaterThan(cold.live.capabilityRevision)
   },

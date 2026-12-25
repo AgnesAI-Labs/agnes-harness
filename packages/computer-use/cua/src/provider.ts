@@ -174,6 +174,10 @@ export function verifyInspection(
     status.capabilities?.capabilitySet !== declared.capabilitySet ||
     !Number.isSafeInteger(status.capabilityRevision) ||
     status.capabilityRevision < 1 ||
+    (status.nonPixelRevision !== undefined &&
+      (!Number.isSafeInteger(status.nonPixelRevision) ||
+        status.nonPixelRevision < 1 ||
+        status.nonPixelRevision > status.capabilityRevision)) ||
     !known(status.permissions?.accessibility) ||
     !known(status.permissions?.screenRecording) ||
     !known(status.sessionLocked) ||

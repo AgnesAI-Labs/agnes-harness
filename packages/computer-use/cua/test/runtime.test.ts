@@ -1640,6 +1640,38 @@ it.each([
   await service.close()
 })
 
+it.each(['screen', 'ax', 'isolation', 'missing', 'invalid', 'pixel'] as const)(
+  'binds a reviewed request to the permissions it uses across a %s change',
+  async (change) => {
+    const { service, state, probe, prepare } = fixture()
+    Object.assign(state.facts, { capabilityRevision: 'provider' })
+    state.facts.readModes.push('vision', 'readPixels', 'publishModel')
+    if (change !== 'missing') probe.change({ nonPixelRevision: 1 })
+    const input = change === 'pixel' ? { method: 'click', params: { ...window, x: 10, y: 10 } } : write
+    try {
+      const ready = await prepare(input)
+      probe.live.methods = probe.live.methods.filter((name) => name !== 'screenshot')
+      probe.live.features = probe.live.features.filter((name) => name !== 'backgroundScreenshot')
+      probe.change({
+        capabilityRevision: 2,
+        ...(change !== 'missing' && { nonPixelRevision: change === 'invalid' ? 3 : change === 'ax' ? 2 : 1 }),
+        permissions: { accessibility: true, screenRecording: false },
+        inputIsolated: change === 'isolation',
+      })
+      const result = service.invokeOnce(call, proof(ready), signal)
+      if (change === 'screen') {
+        await expect(result).resolves.toEqual({ dispatched: true })
+        expect(state.operations).toEqual([write])
+      } else {
+        await expect(result).rejects.toThrow()
+        expect(state.operations).toEqual([])
+      }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
 it.each(['view', 'permissions'])('drops a frame after a late %s change', async (change) => {
   const { state, helper, service, prepare, probe } = fixture()
   state.facts.readModes.push('vision', 'readPixels', 'publishModel')

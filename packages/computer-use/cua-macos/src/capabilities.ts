@@ -97,6 +97,8 @@ export function macDevice(
     features: [],
   })
   let previous: string | undefined
+  let previousScreen: boolean | undefined
+  let nonPixelRevision = 0
   let capabilityRevision = 0
   return {
     capabilities,
@@ -131,16 +133,12 @@ export function macDevice(
       )
         throw Error('UNVERIFIED_HELPER')
       const inputIsolated = peer.inputIsolation?.aborted ?? null
-      const key = JSON.stringify([
-        value.accessibility,
-        value.screen,
-        value.inputMonitoring,
-        value.locked,
-        inputIsolated,
-      ])
-      if (key !== previous) {
-        previous = key
+      const key = JSON.stringify([value.accessibility, value.inputMonitoring, value.locked, inputIsolated])
+      if (key !== previous || value.screen !== previousScreen) {
         capabilityRevision++
+        if (key !== previous) nonPixelRevision = capabilityRevision
+        previous = key
+        previousScreen = value.screen
       }
       const scoped = value.screen ? capabilities : withoutScreen
       return {
@@ -148,6 +146,7 @@ export function macDevice(
         spec: peer.spec,
         connection: peer.connection,
         capabilityRevision,
+        nonPixelRevision,
         capabilities: value.accessibility ? scoped : withoutAccessibility,
         permissions: { accessibility: value.accessibility, screenRecording: value.screen },
         sessionLocked: value.locked,
