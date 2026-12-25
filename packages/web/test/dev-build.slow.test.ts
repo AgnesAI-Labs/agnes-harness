@@ -635,6 +635,15 @@ describe('controlled file notifications', () => {
     expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
   })
 
+  it('rebuilds only the styles when Windows also reports the folder of the edited stylesheet', async () => {
+    const app = await stat(output('app.js'))
+    await edit(source('public/styles/fixture.css'), '.changed-public { color: red }\n')
+    notify(source('public/styles'), 'change')
+    await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
+    expect(await readFile(output('style.css'), 'utf8')).toContain('.changed-public')
+    expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
+  })
+
   it('merges edits during a build and refreshes every owner of a shared dependency', async () => {
     const shared = source('src/fixture-shared.ts')
     await Promise.all([

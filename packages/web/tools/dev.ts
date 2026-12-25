@@ -156,6 +156,9 @@ export async function startWebDevBuild(options: { onRebuilt?: () => void } = {})
               ))
           )
             return
+          // Windows also reports a "change" of the folder that holds an edited file. Files added to
+          // or removed from the folder are reported by their own names, so this one says nothing new.
+          if (path && event === 'change' && !revisions.has(path) && revision(path)?.isDirectory()) return
           // Save exact paths until the build starts so an in-flight graph change can update their owners.
           const changes = path && revisions.has(path) ? recordChange(event, path, revision(path)) : null
           if (changes !== undefined) schedule(changes)
