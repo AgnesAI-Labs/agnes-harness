@@ -1735,6 +1735,8 @@ it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s
   const translate: ConversationMessagesProps['t'] = (key) => webUiLocaleCatalog[locale][key] ?? key
   const zh = locale === 'zh-CN'
   const cases = [
+    ['failed', 'DESKTOP_UPDATE_REQUIRED', zh ? '请一起更新' : 'Update the desktop'],
+    ['failed', 'READ_TIMEOUT', zh ? '读取超时' : 'query timed out'],
     ['not_sent', 'USER_BUSY', zh ? '当前暂时无法操作，本次未执行' : 'temporarily unavailable'],
     ['sent', 'USER_BUSY', zh ? '已发送，结果未确认' : 'Sent, outcome unconfirmed'],
     ['unknown', 'USER_BUSY', zh ? '操作可能已执行，结果未确认' : 'may have run'],
@@ -1749,6 +1751,9 @@ it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s
     ['sent', 'ACCESS_CANCELLED', zh ? '已拒绝或取消' : 'denied or cancelled'],
     ['unknown', 'PERMISSION_REQUIRED', zh ? '系统设置' : 'System Settings'],
     ['not_sent', 'DESKTOP_QUEUE_TIMEOUT', zh ? '操作排队超时' : 'timed out in the queue'],
+    ['unknown', 'RESOURCE_BUSY', zh ? '正在执行其他操作' : 'Another operation'],
+    ['unknown', 'STALE_TARGET', zh ? '请重新读取' : 'Refresh the target'],
+    ['unknown', 'USER_BUSY', zh ? '电脑正忙' : 'control was busy'],
     ['not_sent', 'RESOURCE_BUSY', zh ? '正在执行其他操作' : 'Another operation'],
     ['unknown', 'APP_ACCESS_REVOKED', zh ? '已撤销应用授权' : 'access was revoked'],
     ['not_sent', 'STALE_TARGET', zh ? '请重新读取' : 'Refresh the target'],
@@ -1757,6 +1762,27 @@ it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s
     ['unknown', 'CONTROL_LOST', zh ? '操作可能已执行' : 'may have run'],
     ['confirmed', undefined, zh ? '执行完成' : 'Completed'],
   ] as const
+  for (const [code, expected] of [
+    ['TIMEOUT', zh ? '操作超时' : 'operation timed out'],
+    ['UNSUPPORTED', zh ? '不支持该操作' : 'operation is unsupported'],
+    ['private-failure-detail', zh ? '操作可能已执行' : 'may have run'],
+  ] as const) {
+    const node: UINode = {
+      kind: 'tool',
+      id: 'failure',
+      seq: 1,
+      toolUseId: 'cu',
+      name: 'computer_use',
+      summary: 'PRIVATE',
+      status: 'failed',
+      resultPreview: code,
+      computerAction: { action: 'pressKey', phase: 'settled', outcome: 'unknown' },
+    }
+    await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes: [node] })))
+    expect(host.textContent).toContain(expected)
+    expect(host.textContent).toMatch(/do not repeat|请勿重复/i)
+    expect(host.textContent).not.toMatch(/private-failure-detail|PRIVATE|not run|未执行/i)
+  }
   for (const [outcome, errorCode, expected] of cases) {
     const node: UINode = {
       kind: 'tool',

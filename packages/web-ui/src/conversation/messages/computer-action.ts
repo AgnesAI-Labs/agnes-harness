@@ -67,23 +67,35 @@ export function computerStatus(node: ToolNode, t: Translate, turn?: UITurn['stat
   if (node.status === 'completed' && outcome === 'sent' && errorCode === undefined)
     return { label: t('computer.dispatched'), icon: 'send', state: undefined }
   const uncertain = outcome === 'unknown' || outcome === 'sent' || errorCode === 'UNKNOWN_OUTCOME'
-  // A busy response carries no evidence about the source of input or a takeover.
-  const reasonKey =
+  // Do not use a label asserting non-delivery for a possibly dispatched write.
+  const cause =
+    !errorCode &&
+    phase === 'settled' &&
+    node.status === 'failed' &&
+    (node.resultPreview === 'UNSUPPORTED' || node.resultPreview === 'TIMEOUT')
+      ? node.resultPreview
+      : errorCode
+  const caution =
     uncertain &&
     (!errorCode ||
       [
         'USER_BUSY',
-        'STALE_TARGET',
         'RESOURCE_BUSY',
+        'STALE_TARGET',
         'DESKTOP_QUEUE_TIMEOUT',
         'CONTROL_LOST',
         'INVALID_REQUEST',
       ].includes(errorCode))
-      ? 'UNKNOWN_OUTCOME'
-      : errorCode === 'USER_BUSY' && outcome !== 'not_sent'
-        ? 'unavailable'
-        : errorCode
-  const reason = reasonKey ? t(`computer.${reasonKey}`) : undefined
+  const reasonKey =
+    cause === 'USER_BUSY' && outcome !== 'not_sent'
+      ? 'busy'
+      : caution && (cause === 'DESKTOP_QUEUE_TIMEOUT' || cause === 'INVALID_REQUEST')
+        ? undefined
+        : cause
+  const reason =
+    [reasonKey && t(`computer.${reasonKey}`), caution && t('computer.UNKNOWN_OUTCOME')]
+      .filter(Boolean)
+      .join(' ') || undefined
   const status = (label: string, icon: IconName, state?: ActivityState): Status => ({
     label,
     icon,
