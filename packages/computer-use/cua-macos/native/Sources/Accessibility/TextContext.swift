@@ -39,7 +39,10 @@ extension TextContext {
     self.focus = focus
     let raw = try owner.ax.checkedRead(kAXDocumentAttribute)
     guard raw == nil || raw is String else { throw Refusal.stale }
-    document = ((raw as? String) ?? control.noteIdentifier).map { Array($0.utf16) }
+    // Bind an available field identifier when the window has no document.
+    // It is a change detector only, never authority to bypass a failed AX read.
+    let field = raw == nil && control.role == kAXTextAreaRole ? node.read(kAXIdentifierAttribute) : nil
+    document = ((raw as? String) ?? (field as? String)).map { Array($0.utf16) }
     let focused = CFEqual(focus, node) && CFEqual(window, owner.ax)
     guard !CFEqual(focus, node) || focused else { throw Refusal.stale }
     selection = focused ? try control.selectedRange(in: value) : nil
@@ -67,27 +70,9 @@ extension TextContext {
 }
 
 extension Control {
-  static func isNoteIdentifier(_ id: String) -> Bool {
-    id.utf8.count == 45 && id.hasPrefix("Note[id=") && id.hasSuffix("]")
-      && UUID(uuidString: String(id.dropFirst(8).dropLast())) != nil
-  }
-
-  // System Notes uses a document-specific AXIdentifier on its body view.
-  // Keep it local and bind the text context even when AXDocument is absent.
-  var noteIdentifier: String? {
-    let owner = window.owner
-    guard role == kAXTextAreaRole, owner.bundle == "com.apple.Notes",
-      owner.location.path == "/System/Applications/Notes.app", owner.isCurrent,
-      node.belongs(to: owner.pid), node.same(kAXWindowAttribute, window.ax),
-      node.read(kAXRoleAttribute) as? String == kAXTextAreaRole,
-      let id = node.read(kAXIdentifierAttribute) as? String, Self.isNoteIdentifier(id)
-    else { return nil }
-    return id
-  }
-
   func plainTextField(label: String) throws -> Bool {
     try node.subrole() == nil && !KeyboardPlan.sensitive(label)
-      && node.safeKeyboardLabels(noteIdentifier: noteIdentifier)
+      && node.safeKeyboardLabels()
   }
 
   func selectedRange(in value: String) throws -> NSRange {

@@ -188,26 +188,18 @@ enum Shortcut: Equatable {
 }
 
 extension AXUIElement {
-  func safeKeyboardLabels(noteIdentifier: String? = nil) throws -> Bool {
+  func safeKeyboardLabels() throws -> Bool {
     for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
       kAXHelpAttribute] {
       try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
       var result: CFTypeRef?
       let status = AXUIElementCopyAttributeValue(self, attr as CFString, &result)
-      // The Notes body advertises AXDescription but returns failure with
-      // no value. Keyboard event routes never opt into this exception.
-      if attr == kAXDescriptionAttribute, status == .failure, result == nil, noteIdentifier != nil {
-        continue
-      }
       if let raw = try axValue((status, result)) {
         guard let value = raw as? String, !KeyboardPlan.sensitive(value) else { return false }
       }
     }
     var identifier: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(self, kAXIdentifierAttribute as CFString, &identifier)
-    if let noteIdentifier {
-      guard status == .success, identifier as? String == noteIdentifier else { return false }
-    }
     return try KeyboardPlan.safeIdentifier(status, identifier, role: read(kAXRoleAttribute) as? String)
   }
 }

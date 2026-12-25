@@ -221,11 +221,11 @@ final class KeyboardTests: XCTestCase {
       XCTAssertTrue(KeyboardPlan.sensitive(label))
     }
     XCTAssertFalse(KeyboardPlan.sensitive("Body"))
-    let note = "Note[id=\(UUID().uuidString)]"
-    XCTAssertTrue(Control.isNoteIdentifier(note))
-    for other in ["", "Note[id=token]", "prefix" + note, note + " ", note + "password"] {
-      XCTAssertFalse(Control.isNoteIdentifier(other))
+    for id in ["body", "Note[id=\(UUID().uuidString)]", "document-42"] {
+      XCTAssertTrue(try KeyboardPlan.safeIdentifier(.success, id as CFString, role: kAXTextAreaRole))
+      XCTAssertFalse(try KeyboardPlan.safeIdentifier(.success, (id + "password") as CFString, role: kAXTextAreaRole))
     }
+    XCTAssertThrowsError(try axValue((AXError.failure, nil as CFTypeRef?)))
     XCTAssertTrue(try KeyboardPlan.safeIdentifier(.failure, nil, role: kAXTextAreaRole))
     XCTAssertFalse(try KeyboardPlan.safeIdentifier(.success, "apiKey" as CFString, role: kAXTextAreaRole))
     XCTAssertThrowsError(try KeyboardPlan.safeIdentifier(.failure, nil, role: kAXTextFieldRole))
