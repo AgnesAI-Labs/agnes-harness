@@ -85,7 +85,8 @@ final class EvidenceStore {
 final class Desktop {
   let process: ProcessRef
   let app: String
-  let instance = ref()
+  let namespace = ref()
+  let instance: String
   let label: String
   let ownedSample: Bool
   let sampleStep: Bool
@@ -103,6 +104,11 @@ final class Desktop {
   // Unpublished candidates can only be used to re-identify a window during
   // a fresh enumeration. They never appear in windows or resolve a write.
   private(set) var priorWindows: WindowStore?
+  // Element observations are kept separately from the evidence store. They
+  // bind AX elements to decimal ids for app-level and menu actions.
+  var elementSnapshots: [String: ElementSnapshot] = [:]
+  var elementSnapshotScopes: [String: String] = [:]
+  var elementSnapshotSequence = 0
 
   func rememberDocumentWindows(_ previous: WindowStore) {
     priorWindows = previous
@@ -145,6 +151,7 @@ final class Desktop {
     nativeAcceptance: PrivateAcceptance? = nil, dragTiming: PointerRequest.DragTiming = .standard
   ) throws {
     self.app = app
+    self.instance = "\(namespace):app:1"
     self.process = process
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
@@ -171,12 +178,20 @@ final class Desktop {
     }
     evidence.retain(next)
     windowStore = next
+    let livePublic = Set(next.identities.values.compactMap { identity -> String? in
+      (identity.screenID ?? identity.catalogID ?? identity.window.binding.number).map(String.init)
+    }).union(next.catalog.keys.map(String.init))
+    pruneElementSnapshots(liveWindows: livePublic)
     access.windowActivity?.publish(windows.mapValues {
       .init(pid: $0.window.owner.pid, id: $0.screenID, ax: $0.window.ax)
     })
   }
 
-  func invalidateWindows() { publishWindows(WindowStore()) }
+  func invalidateWindows() {
+    elementSnapshots.removeAll()
+    elementSnapshotScopes.removeAll()
+    publishWindows(WindowStore())
+  }
 
   func retireObservation(_ target: String) { evidence.retire(target) }
 
@@ -202,7 +217,6 @@ final class Desktop {
         control.identity?.parent == context.focus {
         state.folder = FolderPointer(control, label: state.rawLabel)
       }
-      if authorizedDesktop { try demand(!PixelControl.sensitive(state.label)) }
       return state
     }
     return AXReadResult(

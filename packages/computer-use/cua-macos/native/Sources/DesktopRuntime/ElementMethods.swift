@@ -63,6 +63,122 @@ extension MethodCall {
 }
 
 extension Desktop {
+  private func stateWindowIsOwned(_ text: String) throws -> CGWindowID {
+    guard let id = CGWindowID(text), id > 0, String(id) == text else { throw Refusal.invalidRequest }
+    let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [Object] ?? []
+    guard rows.contains(where: {
+      ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == process.pid
+        && ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id
+    }) else { throw Refusal.stale }
+    return id
+  }
+
+  private func stateElement(
+    _ call: MethodCall, check: @escaping () throws -> Void
+  ) throws -> AXUIElement {
+    let p = call.params
+    if let window = p["windowId"] as? String { _ = try stateWindowIsOwned(window) }
+    guard let snapshotId = p["snapshotId"] as? String, let snapshot = elementSnapshot(snapshotId) else {
+      throw Refusal.stale
+    }
+    guard let text = p["elementId"] as? String, !text.isEmpty,
+      text.allSatisfy({ $0.isASCII && $0.isNumber }), let element = snapshot.elements[text]
+    else { throw Refusal.invalidRequest }
+    try check()
+    guard element.belongs(to: process.pid) else { throw Refusal.stale }
+    return element
+  }
+
+  private func stateEnabled(
+    _ element: AXUIElement, reader: AXNodeReader, check: @escaping () throws -> Void
+  ) throws {
+    if let raw = try reader.attribute(element, kAXEnabledAttribute) {
+      guard CFGetTypeID(raw) == CFBooleanGetTypeID() else { throw Refusal.unavailable }
+      guard (raw as? NSNumber)?.boolValue != false else { throw Refusal.forbidden }
+    }
+    try check()
+  }
+
+  // Default semantic activation from a state snapshot: AXPress when
+  // advertised, otherwise the equivalent AXPick, otherwise no dispatch.
+  func invokeElement(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
+  ) throws -> Object {
+    try access.requireControl()
+    let reader = AXNodeReader(check: check)
+    let element = try stateElement(call, check: check)
+    let actions = try reader.actions(element, requireKnown: true)
+    let defaultAction: String? = actions.contains(kAXPressAction) ? kAXPressAction
+      : (actions.contains(kAXPickAction) ? kAXPickAction : nil)
+    guard let action = defaultAction else { return ["dispatched": false] }
+    try stateEnabled(element, reader: reader, check: check)
+    try check()
+    try reader.prepare(element)
+    let status = AXUIElementPerformAction(element, action as CFString)
+    if status == .apiDisabled { throw AXPermissionDenied() }
+    guard status == .success else { throw Refusal.unconfirmed }
+    return ["dispatched": true]
+  }
+
+  // Write a snapshot element's AXValue after checking live writability and
+  // converting the JSON argument to the observed value type.
+  func setElementValue(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
+  ) throws -> Object {
+    try access.requireControl()
+    let reader = AXNodeReader(check: check)
+    let element = try stateElement(call, check: check)
+    guard let rawValue = call.params["value"], !(rawValue is NSNull) else {
+      throw Refusal.invalidRequest
+    }
+    let enabled = try reader.attribute(element, kAXEnabledAttribute)
+    if let enabled, CFGetTypeID(enabled) == CFBooleanGetTypeID(),
+      (enabled as? NSNumber)?.boolValue == false
+    {
+      throw Refusal.forbidden
+    }
+    try check()
+    var writable = DarwinBoolean(false)
+    let status = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable)
+    if status == .apiDisabled { throw AXPermissionDenied() }
+    guard status == .success, writable.boolValue else { throw Refusal.forbidden }
+    var currentRaw: CFTypeRef?
+    let currentStatus = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &currentRaw)
+    if currentStatus == .apiDisabled { throw AXPermissionDenied() }
+    let current = currentStatus == .success ? currentRaw : nil
+    let converted: CFTypeRef
+    if let current, CFGetTypeID(current) == CFStringGetTypeID() {
+      guard let text = rawValue as? String else { throw Refusal.invalidRequest }
+      converted = text as CFString
+    } else if let current, CFGetTypeID(current) == CFBooleanGetTypeID() {
+      guard let number = rawValue as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+      else { throw Refusal.invalidRequest }
+      converted = number
+    } else if let current, CFGetTypeID(current) == CFNumberGetTypeID() {
+      guard let number = rawValue as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        number.doubleValue.isFinite else { throw Refusal.invalidRequest }
+      converted = number
+    } else if let text = rawValue as? String {
+      converted = text as CFString
+    } else if let number = rawValue as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+      converted = number
+    } else if let number = rawValue as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue.isFinite
+    {
+      converted = number
+    } else {
+      throw Refusal.invalidRequest
+    }
+    try check()
+    try reader.prepare(element)
+    let write = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, converted)
+    if write == .apiDisabled { throw AXPermissionDenied() }
+    guard write == .success else { throw Refusal.unconfirmed }
+    return ["dispatched": true]
+  }
+
   func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?, activation: AXCommand?,
     approvalClick: Bool, admission: WindowAdmission?, nativeApproval: AXNativeAction? = nil) throws {
     let obs = input.observation

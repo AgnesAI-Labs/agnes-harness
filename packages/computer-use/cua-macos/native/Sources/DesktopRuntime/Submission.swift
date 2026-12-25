@@ -163,7 +163,7 @@ struct SubmissionActivity {
         obs.id == p["snapshotId"] as? String, obs.complete, !obs.restrictedWrite,
         obs.revision["controlEpoch"] == call.epoch, obs.revision["grantRevision"] == call.grant,
         let stamp = obs.sampleStamp, let draft = obs.submission,
-        draft.element.id == p["elementId"] as? String, draft.state.matchesFixture,
+        draft.element.id == (p["elementId"] as? String).map(obs.resolveElementId), draft.state.matchesFixture,
         windows[target]?.window.ax == obs.window.window.ax
       else { throw Refusal.stale }
       try obs.requireDelivered(draft.element.id)

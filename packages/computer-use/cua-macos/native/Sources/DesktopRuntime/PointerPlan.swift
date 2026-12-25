@@ -281,8 +281,7 @@ struct PointerPlan {
       switch endpoint {
       case .element(let id):
         try obs.requireDelivered(id)
-        guard let item = obs.elements.first(where: { $0.id == id })
-        else { throw Refusal.stale }
+        guard let item = obs.element(for: id) else { throw Refusal.stale }
         guard obs.complete || obs.permitsElement(item) else { throw Refusal.stale }
         point = try Self.elementPoint(item, in: obs)
         el = item

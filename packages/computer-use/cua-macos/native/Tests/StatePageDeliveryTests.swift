@@ -19,6 +19,12 @@ final class StatePageDeliveryTests: XCTestCase {
     }
   }
 
+  func testSensitiveModelLabelsAreRedactedWithoutHidingAddressableRows() {
+    XCTAssertEqual(Observation.stateLabel("Sign in"), "")
+    XCTAssertEqual(Observation.stateLabel("登录 Chrome？"), "")
+    XCTAssertEqual(Observation.stateLabel("地址和搜索栏"), "地址和搜索栏")
+  }
+
   func testExactTextBudgetAndOneByteOverflowBeforeGrantingReferences() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../computer-use/test/fixtures/state-page.json")

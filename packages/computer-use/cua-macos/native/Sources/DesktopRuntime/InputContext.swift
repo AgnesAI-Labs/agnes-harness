@@ -86,7 +86,7 @@ struct InputDispatch {
       window.owner.isCurrent else { throw Refusal.stale }
     let target: AXUIElement
     if let id = call.params["elementId"] as? String {
-      guard let element = observation.elements.first(where: { $0.id == id }),
+      guard let element = observation.element(for: id),
         element.control.window.binding == window.binding else { throw Refusal.stale }
       target = element.control.node
     } else {

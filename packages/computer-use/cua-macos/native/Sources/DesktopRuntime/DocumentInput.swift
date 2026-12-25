@@ -61,8 +61,8 @@ extension Desktop {
         }
       anchor = obs.elements[index]
     } else {
-      guard let element = obs.elements.first(where: { $0.id == call.params["elementId"] as? String })
-      else { throw Refusal.forbidden }
+      guard let rawId = call.params["elementId"] as? String,
+        let element = obs.element(for: rawId) else { throw Refusal.forbidden }
       anchor = element
     }
     // The local button route still needs its own explicit, delivered target.

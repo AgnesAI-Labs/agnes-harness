@@ -51,6 +51,70 @@ extension Desktop {
     _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
     stateBytes: Int?, check: @escaping () throws -> Void
   ) throws -> Object {
+    if call.kind == .getState {
+      return try observeState(call, lease: lease, deadline: limit, check: check)
+    }
+    return try observeLegacy(call, lease: lease, deadline: limit, stateBytes: stateBytes, check: check)
+  }
+
+  // State reads are projected directly from the application/window AX tree.
+  // The returned text tree and decimal element references are the source of
+  // truth for subsequent semantic element actions.
+  func observeState(
+    _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
+  ) throws -> Object {
+    try access.check(lease, call.epoch)
+    try check()
+    let params = call.params
+    guard params["cursor"] == nil else { throw Refusal.stale }
+    let maxElements = params["maxElements"] == nil ? 5000 : try params.number("maxElements")
+    let maxDepth = params["maxDepth"] == nil ? 50 : try params.number("maxDepth")
+    try AXTraversal.validate(depth: maxDepth, limit: maxElements)
+    let details = params["details"] as? Bool == true
+    let includeMenus = params["includeMenus"] as? Bool == true
+    guard !includeMenus || (authorizedDesktop && !ownedSample) else { throw Refusal.forbidden }
+    let requestedRaw = params["windowId"] as? String
+    _ = try listWindows(baseline: call.toolUseId, deadline: limit, check: check)
+    let publicTarget: String?
+    if let requestedRaw {
+      if let token = windowStore.internalID(for: requestedRaw),
+        let id = windowStore.publicID(for: token)
+      {
+        publicTarget = String(id)
+      } else if let id = CGWindowID(requestedRaw), id > 0, String(id) == requestedRaw,
+        observedWindowRows(target: requestedRaw).contains(where: {
+          ($0["windowId"] as? String) == requestedRaw
+        })
+      {
+        publicTarget = requestedRaw
+      } else {
+        throw Refusal.stale
+      }
+    } else {
+      publicTarget = nil
+    }
+    let projection = try projectStateText(
+      requestedWindow: publicTarget, includeMenus: includeMenus, details: details,
+      maxElements: maxElements, maxDepth: maxDepth, check: check)
+    let snapshot = recordElementSnapshot(windowID: publicTarget, elements: projection.indexed)
+    let windows = observedWindowRows(target: publicTarget)
+    var state: Object = [
+      "appHandle": instance,
+      "windowId": publicTarget.map { $0 as Any } ?? NSNull(),
+      "focusedWindowId": projection.focused.map { $0 as Any } ?? NSNull(),
+      "snapshotId": snapshot, "tree": projection.tree,
+      "windows": windows, "truncated": projection.truncated,
+    ]
+    if projection.unreadable { state["hasUnreadableElements"] = true }
+    try check()
+    return state
+  }
+
+  func observeLegacy(
+    _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
+    stateBytes: Int?, check: @escaping () throws -> Void
+  ) throws -> Object {
     try access.check(lease, call.epoch)
     try check()
     let params = call.params
@@ -63,13 +127,28 @@ extension Desktop {
     }
     switch call.kind {
     case .getState where params["windowId"] == nil:
-      // An app-level read never chooses an arbitrary sibling or authorizes an element.
-      guard params["includeMenus"] as? Bool != true else { throw Refusal.forbidden }
       let rows = try listWindows(baseline: call.toolUseId, deadline: limit, check: check)
-      return [
-        "appHandle": instance, "windowId": NSNull(), "snapshotId": ref(),
-        "tree": "", "windows": rows, "truncated": false,
-      ] as Object
+      guard authorizedDesktop, !ownedSample else {
+        return [
+          "appHandle": instance, "windowId": NSNull(), "focusedWindowId": NSNull(),
+          "snapshotId": ref(), "tree": "", "windows": rows, "truncated": false,
+        ] as Object
+      }
+      let maxElements = params["maxElements"] == nil ? 5000 : try params.number("maxElements")
+      let maxDepth = params["maxDepth"] == nil ? 50 : try params.number("maxDepth")
+      try AXTraversal.validate(depth: maxDepth, limit: maxElements)
+      let projection = try projectStateText(
+        requestedWindow: nil, includeMenus: params["includeMenus"] as? Bool == true,
+        details: params["details"] as? Bool == true, maxElements: maxElements,
+        maxDepth: maxDepth, check: check)
+      let snapshot = recordElementSnapshot(windowID: nil, elements: projection.indexed)
+      var state: Object = [
+        "appHandle": instance, "windowId": NSNull(),
+        "focusedWindowId": projection.focused ?? NSNull(), "snapshotId": snapshot,
+        "tree": projection.tree, "windows": rows, "truncated": projection.truncated,
+      ]
+      if projection.unreadable { state["hasUnreadableElements"] = true }
+      return state
     case .wait:
       return try waitForObservation(
         WindowWait(params), grant: call.grant, epoch: call.epoch, lease: lease, check: check)
@@ -77,7 +156,9 @@ extension Desktop {
     default: throw Refusal.forbidden
     }
     let screenshot = call.kind == .screenshot
-    let target = try params.string("windowId")
+    let requestedTarget = try params.string("windowId")
+    let target = windowStore.internalID(for: requestedTarget) ?? requestedTarget
+    let publicTarget = windowStore.publicID(for: target).map(String.init) ?? requestedTarget
     try access.windowActivity?.select(target)
     if tracksObservations { try access.observeActivity(access.activity) }
     if call.history {
@@ -90,19 +171,25 @@ extension Desktop {
       try check()
       try identity.check()
       try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.screenCurrent)
-      return frame.result(target)
+      return frame.result(publicTarget)
     }
     // A failed recapture must not leave the previous write reference usable.
     evidence.discard(target)
     if call.kind == .getState, windowStore.catalog.values.contains(target) {
-      // Refresh ownership and discard vanished references. Never fabricate
-      // controls, an actionable snapshot or a selected sibling from metadata.
+      // Refresh ownership and discard vanished references. A metadata-only
+      // window is still a valid observation with an empty tree.
       guard params["cursor"] == nil else { throw Refusal.stale }
       let prior = windowStore
       _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
       try check()
       try access.check(lease, call.epoch)
-      return try windowStore.metadataState(app: instance, requested: target, after: prior)
+      _ = try windowStore.refreshedMetadata(target, after: prior)
+      let snapshot = recordElementSnapshot(windowID: target, elements: [:])
+      return [
+        "appHandle": instance, "windowId": target,
+        "focusedWindowId": focusedWindowIDValue(),
+        "snapshotId": snapshot, "tree": "", "windows": publishedWindows, "truncated": false,
+      ] as Object
     }
     if let prior = (priorWindows ?? windowStore).identities[target],
       priorWindows != nil || !prior.attributesCurrent {
@@ -191,7 +278,7 @@ extension Desktop {
     let result: Object
     if let frame {
       try demand(screenshot)
-      result = frame.result(target)
+      result = frame.result(publicTarget)
     } else {
       guard call.kind == .getState, try identity.documentStamp() == document else { throw Refusal.stale }
       let pages = StatePages(
@@ -201,6 +288,9 @@ extension Desktop {
       observation.pages = pages
       // Direct in-process observations have no transport header.
       let byteLimit = try stateBytes ?? AuthenticatedLane.resultByteLimit(requestID: call.operation, sequence: 1)
+      _ = try pages.read(cursor: nil, byteLimit: byteLimit, check: checkLease) { index in
+        observation.stateRow(index, details: options.details)
+      }
       result = try pages.read(cursor: nil, byteLimit: byteLimit, check: checkLease) { index in
         observation.stateRow(index, details: options.details)
       }
@@ -266,13 +356,21 @@ extension Desktop {
 }
 
 extension Observation {
+  // Sensitive labels stay in native state for refusal checks, but the model
+  // sees an empty redacted row while the rest of the tree remains usable.
+  static func stateLabel(_ label: String) -> String {
+    PixelControl.sensitive(label) ? "" : label
+  }
+
   func stateRow(_ index: Int, details: Bool) -> Object {
     let el = elements[index]
+    let redacted = PixelControl.sensitive(el.label)
     let addressable = !window.window.readOnly && permitsElement(el)
     var node: Object = [
-      "elementId": el.id, "role": el.control.role, "label": el.label,
+      "elementId": el.id, "role": el.control.role, "label": Self.stateLabel(el.label),
       "enabled": el.enabled, "depth": el.control.depth,
     ]
+    if redacted { node["redacted"] = true }
     el.control.identity?.describeCoverage(in: &node)
     if let text = el.text {
       node["hasValue"] = !(el.value ?? "").isEmpty

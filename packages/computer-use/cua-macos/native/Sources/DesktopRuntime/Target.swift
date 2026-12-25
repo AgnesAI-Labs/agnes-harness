@@ -177,6 +177,21 @@ struct Observation {
   var windowBaseline: WindowSnapshot?
   var allowsPaste = false
   var pages: StatePages?
+  // Decimal element id shown in the AX text -> opaque ElementState id. Other
+  // actions can resolve displayed ids without weakening ElementState identity.
+  var indexAliases: [String: String] = [:]
+
+  func resolveElementId(_ id: String) -> String { indexAliases[id] ?? id }
+
+  func element(for id: String) -> ElementState? {
+    let target = resolveElementId(id)
+    return elements.first { $0.id == target }
+  }
+
+  func elementIndex(for id: String) -> Int? {
+    let target = resolveElementId(id)
+    return elements.firstIndex { $0.id == target }
+  }
 
   // Whole-document, focus traversal, submission and raw input still require
   // complete coverage. Only explicitly addressed controls use the narrower test.
@@ -195,7 +210,7 @@ struct Observation {
   }
 
   func requireDelivered(_ id: String) throws {
-    guard let index = elements.firstIndex(where: { $0.id == id }),
+    guard let index = elementIndex(for: id),
       pages?.delivered(index) != false else { throw Refusal.stale }
   }
 }
