@@ -153,7 +153,10 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       }
       if (op.method === 'show') {
         expect(method.allowReopen).toBe(empty ? true : undefined)
-        if (empty) return { dispatched: true, windowId: null, foregroundChanged: false }
+        if (empty) {
+          expect(method).toMatchObject({ reopenFocus: true })
+          return { dispatched: true, windowId: null, foregroundChanged: true }
+        }
         expect(method.toolUseId).toBe(preflight?.toolUseId)
         expect(method.operationId).not.toBe(preflight?.operationId)
         preflight = undefined
@@ -251,7 +254,10 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'inspect Editor' })
     if (ready.kind === 'deny' || ready.kind === 'access') return ready
     if (empty && method === 'show')
-      expect(ready).toMatchObject({ approval: 'human_once', summary: expect.stringContaining('重新打开') })
+      expect(ready).toMatchObject({
+        approval: 'human_once',
+        summary: expect.stringMatching(/L2.*重新打开.*仅本次允许目标应用自行切换到前台/),
+      })
     const proof = {
       ...ready,
       authorizationId: 'allowed',
@@ -349,7 +355,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     expect(await run('show', { appHandle: 'a' })).toEqual({
       dispatched: true,
       windowId: null,
-      foregroundChanged: false,
+      foregroundChanged: true,
     })
     empty = false
     expect(await run('getState', at('w'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })

@@ -305,6 +305,8 @@ export function methodReview(
         access.allowClipboard &&= device.clipboard?.() === true
         const inventory = await device.authorize(op, id, signal)
         if (inventory === 'existing') plan.reopen = false
+        if (inventory === 'empty' && plan.reopen && platform === 'darwin' &&
+          access.maxWay === 'focus' && access.allowActivation) plan.way = 'focus'
         if (inventory === 'empty' && !plan.reopen) return { kind: 'deny', code: 'WINDOW_NOT_EXPOSED' }
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))

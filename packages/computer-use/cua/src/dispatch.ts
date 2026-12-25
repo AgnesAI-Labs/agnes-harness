@@ -285,7 +285,11 @@ async function executeNative(
         p.facts.existingWindowOnly === false &&
         p.ready.kind === 'write' &&
         p.ready.approval === 'human_once'
-          ? { allowReopen: true as const }
+          ? {
+              allowReopen: true as const,
+              ...(p.facts.platform === 'darwin' && p.facts.way === 'focus' &&
+                p.facts.allowActivation === true && { reopenFocus: true as const }),
+            }
           : {}),
       },
       signal,

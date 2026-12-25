@@ -124,6 +124,7 @@ function summary(r: Prepared, ready: Extract<Ready, { kind: 'write' }>) {
     effect,
     semanticHover ? 'AXHover · 仅展开或恢复控件，不移动系统指针' : undefined,
     reopen ? '允许在无窗口时重新打开，可能新建内容' : undefined,
+    reopen && way === 'focus' ? '仅本次允许目标应用自行切换到前台' : undefined,
     device.label,
     op.method === effect ? undefined : op.method,
     'windowId' in op.params ? op.params.windowId : undefined,

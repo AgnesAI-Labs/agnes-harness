@@ -288,7 +288,10 @@ export function createObservations(now: () => number) {
         return (result: CuaResult<CuaMethod>) => {
           const { dispatched, foregroundChanged, windowId } = validateActionResult<'show'>(op, result)
           check(
-            foregroundChanged === false && (windowId !== null || (dispatched && reopen)),
+            (foregroundChanged === false && windowId !== null) ||
+              (dispatched && reopen && windowId === null &&
+                (foregroundChanged === false || (foregroundChanged === true &&
+                  facts.way === 'focus' && facts.allowActivation === true))),
             dispatched ? 'READBACK_FAILED' : 'STALE_TARGET',
           )
         }
@@ -530,7 +533,11 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       const updates = new Map<string, WindowScope>()
       if (request.method === 'show') {
         const { dispatched, windowId, foregroundChanged } = validateActionResult<'show'>(request, result)
-        check(foregroundChanged === false, 'STALE_TARGET')
+        // Authorization is checked against the reviewed facts above. Only an
+        // empty Mac preflight can return a focus change without a window token.
+        check(foregroundChanged === false || (foregroundChanged === true &&
+          options?.platform === 'darwin' && candidates !== 'displayed' && candidates?.size === 0 &&
+          !!sample?.review && dispatched && windowId === null), 'STALE_TARGET')
         if (candidates === 'displayed') {
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.
