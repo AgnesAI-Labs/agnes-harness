@@ -9,9 +9,11 @@ export const desktopId = 'com.agnesai.harness.desktop'
 
 export function verifyRuntime(directory, runtime, mode = process.env.AGH_CU_BUILD ?? 'off') {
   assert(!existsSync(join(directory, 'mac-development-runtime.json')), 'Debug helper cannot ship')
+  assert(!existsSync(join(directory, 'native/agh-cu')), 'Unexpected Computer Use payload')
   if (mode === 'off') {
     assert(
-      !Object.hasOwn(runtime, 'macCua') && !existsSync(join(directory, 'native/agh-cu')),
+      !Object.hasOwn(runtime, 'macCua') &&
+        !existsSync(join(directory, 'bundled-plugins/computer-use/native/agh-cu')),
       'Unexpected Computer Use payload',
     )
     return

@@ -32,7 +32,13 @@ import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
-import { buildMacPayload, releaseMetadata, runtimeDigest, stageComputerUse } from './mac-cua-payload.js'
+import {
+  buildMacPayload,
+  computerUsePayload,
+  releaseMetadata,
+  runtimeDigest,
+  stageComputerUse,
+} from './mac-cua-payload.js'
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
 import { PUBLIC_PACKAGE_VERSION } from './release-version.mjs'
 import { copyRipgrep } from './ripgrep.js'
@@ -350,7 +356,9 @@ async function buildLocal(
   await mkdir(join(out, 'native'), { recursive: true })
   const pair = macRelease ? stageComputerUse(out) : macCua ? buildMacPayload(repoPackages, out) : undefined
   await copyRipgrep(out)
-  await copyBundledPlugins(out, payloadVersion)
+  const digests = await copyBundledPlugins(out, payloadVersion)
+  const integrity = digests[computerUsePayload]
+  if (pair && !integrity) throw Error('Missing Computer Use package digest')
   await copyBundledExamples(out, payloadVersion)
   const defines = await runtimeDefines(version, distribution)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })
@@ -361,7 +369,7 @@ async function buildLocal(
     ...defines,
     __AGH_LOCAL_MAC_CUA__: macCua ? 'true' : 'false',
     __AGH_RELEASE_MAC_CUA__: macRelease ? 'true' : 'false',
-    __AGH_NATIVE_ARTIFACTS__: pair ? `{"@agnes/computer-use":${pair}}` : '{}',
+    __AGH_NATIVE_ARTIFACTS__: pair ? JSON.stringify({ '@agnes/computer-use': { ...pair, integrity } }) : '{}',
   }
   const backendBuilds = [
     await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), cliDefines),

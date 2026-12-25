@@ -11,6 +11,7 @@ import {
 } from '@agnes/cua'
 import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
+import type { ApprovalPreview } from '../runtime/desktop-approval.js'
 
 type Message = {
   account: string
@@ -19,7 +20,7 @@ type Message = {
   content: string
   contentRevision: number
 }
-export type MacDraft = Message & {
+export type SampleDraft = Message & {
   nonce: string
   attachments: 0
   kind: 'outward'
@@ -31,7 +32,7 @@ export type MacDraft = Message & {
   plainTextOnly: boolean
   complete: boolean
 }
-export type MacInboxEntry = MacDraft & {
+export type SampleInboxEntry = SampleDraft & {
   actionId: string
   effectId: string
   operationId: string
@@ -39,7 +40,7 @@ export type MacInboxEntry = MacDraft & {
   proof: 'accepted' | 'final_rejection' | 'local_echo'
   mayStillSend: boolean
 }
-export interface MacSubmissionOptions {
+export interface SampleSubmissionOptions {
   key: Uint8Array
   current(call: Call, identity: string, revision: number): boolean
   expected(call: Call): Readonly<Message> | undefined
@@ -47,13 +48,13 @@ export interface MacSubmissionOptions {
     call: Call,
     operation: CuaOperation,
     signal: AbortSignal,
-  ): Promise<MacDraft | { kind: 'local' | 'unknown' }>
+  ): Promise<SampleDraft | { kind: 'local' | 'unknown' }>
   readInbox(
     call: Call,
     operation: CuaOperation,
     signal: AbortSignal,
     origin: { operationId: string; targetDigest: string; argumentDigest: string },
-  ): Promise<readonly MacInboxEntry[]>
+  ): Promise<readonly SampleInboxEntry[]>
 }
 type Write = Extract<Ready, { kind: 'write' }>
 type Pending = {
@@ -86,7 +87,7 @@ function exactFields(value: object, keys: readonly string[]) {
   return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 }
 const messageFields = ['account', 'recipient', 'recipientKind', 'content', 'contentRevision']
-function card(d: MacDraft, request: CuaOperation) {
+function card(d: SampleDraft, request: CuaOperation) {
   check(
     exactFields(d, [
       ...messageFields,
@@ -140,14 +141,6 @@ function card(d: MacDraft, request: CuaOperation) {
   }
 }
 
-export type SamplePreview = {
-  id: string
-  revision: number
-  expires: number
-  summary: string
-  fields: ReturnType<typeof card>
-}
-
 const unknown: SendFacts = {
   sameAction: false,
   uniqueMatch: false,
@@ -158,7 +151,7 @@ const unknown: SendFacts = {
 
 // This decorator cannot dispatch. Core owns the decision and the original
 // verifyCommit checks the issued permit. The runtime still owns invokeOnce.
-export function createMacSubmission(options: MacSubmissionOptions) {
+export function createSampleSubmission(options: SampleSubmissionOptions) {
   check(options.key.byteLength >= 32)
   const key = Buffer.from(options.key)
   const pending = new Map<string, Pending>()
@@ -207,7 +200,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
     call: Call,
     ready: { reviewId: string; subjectRevision: string; planRevision: string; summary: string },
     decision: { id: string; revision: number; expires: number },
-  ): SamplePreview {
+  ): ApprovalPreview {
     const p = pending.get(digest(call))
     const row = p?.reviews.get(ready.reviewId)
     check(
@@ -230,13 +223,13 @@ export function createMacSubmission(options: MacSubmissionOptions) {
     return { ...decision, summary: row.summary, fields: { ...p.card } }
   }
 
-  function sameEnvelope(row: MacInboxEntry, evidence: SendEvidence) {
+  function sameEnvelope(row: SampleInboxEntry, evidence: SendEvidence) {
     const { actionId, effectId, operationId, seq, proof, mayStillSend, ...draft } = row
     return mac('fields', draft) === evidence.fieldsDigest
   }
 
   function settle(
-    rows: readonly MacInboxEntry[],
+    rows: readonly SampleInboxEntry[],
     commit: Commit,
     e: SendEvidence,
     envelope: string,

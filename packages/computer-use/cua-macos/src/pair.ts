@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, createPublicKey } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
+import { type VerifiedDistribution, validateDistribution } from '@agnes/cua/distribution'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
-import { type VerifiedDistribution, validateDistribution } from '../service.js'
-import { compare, executable, type FileRecord, requireSafe, type Tree } from './mac-files.js'
-import type { Source } from './mac-registry.js'
+import { compare, executable, type FileRecord, requireSafe, type Tree } from './files.js'
+import type { Source } from './registry.js'
 
 export type MacPayload = Source & {
   publicKey: string

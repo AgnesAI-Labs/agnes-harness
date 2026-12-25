@@ -30,6 +30,10 @@ type SampleOperation = { invoke(send: () => ReturnType<Send>): ReturnType<Send> 
 // The optional fixture owns its evidence, display text and local confirmation.
 // An observation alone cannot present or approve an outward action.
 export interface SampleReview {
+  isStandaloneProbe(
+    id: ActionReviewCall,
+    source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
+  ): boolean
   prepare(
     op: CuaOperation,
     source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
@@ -168,12 +172,26 @@ export function methodReview(
         const reviewedId = { ...id }
         const seq = source.seq
         const instruction = source.text
-        const limits = taskLimits(writes, seq, reviewedId.policyHash, instruction)
-        if (!limits) return { kind: 'deny', code: 'STALE_REVIEW' }
         const submission =
           submissionRequest(source) &&
           !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
-        if (submission && !['getApp', 'getState', 'invoke', 'performAction', 'click'].includes(op.method))
+        const submit = submission && ['invoke', 'performAction', 'click'].includes(op.method)
+        // Unbound probes of an existing diagnostic sample cannot advance
+        // its observation sequence. Native decisions always update task scope.
+        const prior = tasks.get(writes)
+        if (
+          submit &&
+          prior &&
+          seq > prior.seq &&
+          prior.policy === reviewedId.policyHash &&
+          prior.sourceDigest === digest(instruction) &&
+          runtime?.device.mode === 'step' &&
+          runtime.device.sample?.isStandaloneProbe(reviewedId, source)
+        )
+          return { kind: 'deny', code: 'UNVERIFIED' }
+        const limits = taskLimits(writes, seq, reviewedId.policyHash, instruction)
+        if (!limits) return { kind: 'deny', code: 'STALE_REVIEW' }
+        if (submission && !submit && op.method !== 'getApp' && op.method !== 'getState')
           return { kind: 'deny', code: 'UNVERIFIED' }
         if (submission && op.method === 'getApp' && op.params.selector !== 'selected')
           return { kind: 'deny', code: 'UNVERIFIED' }

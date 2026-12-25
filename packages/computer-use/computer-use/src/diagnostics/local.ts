@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { CuaOperation } from '@agnes/cua/protocol'
+import { macTarget, openMacChannel } from '@agnes/cua-macos/channel'
+import { acquireMacDevice } from '@agnes/cua-macos/device'
+import type { MacPayload } from '@agnes/cua-macos/install'
 import type { ActionReviewCall } from '@agnes/extension-api/action-review'
-import { macApproval } from './mac-approval.js'
-import { macTarget, openMacChannel } from './mac-channel.js'
-import { acquireMacDevice } from './mac-device.js'
-import type { MacPayload } from './mac-install.js'
-import { sampleReview } from './mac-sample.js'
-import type { MethodDevice } from './method-review.js'
+import { macApproval } from '../platforms/macos/approval.js'
+import type { MethodDevice } from '../runtime/method-review.js'
+import { sampleReview } from './sample.js'
 
 // A debug CLI connection has no Desktop application catalog. The native picker
 // or sample bootstrap selects exactly one process before opening the lease.
@@ -25,7 +25,7 @@ export async function connectLocal(
     throw Error('PAIRING_REQUIRED')
   const sample = first.method === 'findApps' && first.params.query === 'AGH Computer Use'
   const route = sample ? macApproval(home, id, 'AGH Computer Use', integrity, stop) : undefined
-  const { verified, inspect, release } = await acquireMacDevice(payload, signal)
+  const { verified, inspect, release } = await acquireMacDevice(payload, { home, profile }, signal)
   let live = true
   const onExit = () => {
     if (live) {

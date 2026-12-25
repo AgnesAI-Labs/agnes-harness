@@ -157,6 +157,7 @@ it('publishes only scoped discovery references before app selection', () => {
     name: 'Notes Plus',
     bundle: 'org.notes',
     alternateName: 'Another',
+    identity: 'd'.repeat(64),
     binding: 'c'.repeat(64),
     running: true,
   }
@@ -165,19 +166,27 @@ it('publishes only scoped discovery references before app selection', () => {
   const second = applicationCatalog(() => now)
   const apps = first.apps([source, running], 'notes')
   expect(apps.map((x) => x.displayName)).toEqual(['备忘录', 'Notes Plus'])
-  expect(Object.keys(apps[0]!).sort()).toEqual(['displayName', 'id', 'identity', 'isRunning'])
-  expect(first.apps([source, running], null).map((x) => x.displayName)).toEqual(['Notes Plus'])
+  const [notes] = apps
+  if (!notes) throw Error('Missing discovery result')
+  expect(Object.keys(notes).sort()).toEqual(['displayName', 'id', 'identity', 'isRunning'])
+  for (const query of [null, '']) {
+    expect(first.apps([source, running], query).map((x) => x.displayName)).toEqual(['Notes Plus', '备忘录'])
+  }
+  expect(() => first.apps([source, running], ' \t ')).toThrow('INVALID_REQUEST')
   expect(first.apps([source], 'missing')).toEqual([])
-  const app = apps[0]!.id
+  const app = notes.id
   expect(second.resolve(app)).toBeUndefined()
   expect(first.resolve(app)?.binding).toBe(source.binding)
   expect(first.apps([source], source.bundle)[0]?.id).toBe(app)
-  expect(() =>
-    first.apps(
-      Array.from({ length: 21 }, (_, i) => ({ ...source, binding: i.toString(16).padStart(64, '0') })),
-      'notes',
-    ),
-  ).toThrow('AMBIGUOUS_APP')
-  now = 120001
+  const copies = Array.from({ length: 21 }, (_, i) => ({
+    ...source,
+    identity: (i + 100).toString(16).padStart(64, '0'),
+    binding: i.toString(16).padStart(64, '0'),
+  }))
+  expect(first.apps(copies.slice(1), 'notes')).toHaveLength(20)
+  expect(() => first.apps(copies, 'notes')).toThrow('AMBIGUOUS_APP')
+  for (const query of [null, '']) expect(first.apps(copies, query)).toHaveLength(21)
+  now = 120000
   expect(first.resolve(app)).toBeUndefined()
+  expect(first.apps([source], source.bundle)[0]?.id).not.toBe(app)
 })

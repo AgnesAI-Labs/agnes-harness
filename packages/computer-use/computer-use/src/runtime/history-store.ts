@@ -1,19 +1,13 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ownerRef } from '@agnes/cua/owner'
 import type { EvidenceStep, EvidenceStore, Principal } from '@agnes/cua-contract'
+import { directory, present, privateFile, requireSafe, storePath } from './desktop-files.js'
 import { createDesktopEvidence } from './evidence.js'
 import { historyIndex } from './history-index.js'
-import { directory, present, requireSafe } from './mac-files.js'
-import { ownerRef } from './mac-registry.js'
 import { pixelWaitSamples } from './vision.js'
-
-function privateFile(path: string) {
-  const file = lstatSync(path)
-  requireSafe(file.isFile() && file.nlink === 1 && file.uid === process.getuid?.() && !(file.mode & 0o7077))
-  return file
-}
 
 type Charge = 'screenshot' | 'wait' | 'history' | 'reuse'
 const hourlyLimit = 120
@@ -61,15 +55,29 @@ function captureBudget(
   const recaptures = backgroundShare(screenshots)
   const samples = limit(limits.waitSamples, background)
   const writes = limit(limits.writes, hourlyLimit)
-  // Preserve all unexpired reservations when upgrading a two-column store.
-  // An old entry could have used either a sample or a history slot.
-  const classified = () => db.prepare("SELECT 1 FROM pragma_table_info('captures') WHERE name='kind'").get()
-  if (!classified())
-    transaction(db, () => {
-      if (!classified()) db.exec("ALTER TABLE captures ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
-    })
-
+  // A two-column store cannot record a charge kind. Keep its outstanding
+  // debt in place, counting each row against every limit until expiry. Never
+  // rewrite a previous schema while another owner may be using it.
+  const columns = db
+    .prepare("SELECT name FROM pragma_table_info('captures') ORDER BY cid")
+    .all()
+    .map((row) => row.name)
+    .join(',')
+  requireSafe(columns === 'session,at' || columns === 'session,at,kind')
+  const untyped = columns === 'session,at'
+  // Keep one debit in captures for every reservation, including for readers
+  // that predate charge types. The optional classification has no authority
+  // without its original debit. Missing metadata always counts conservatively.
+  if (untyped)
+    db.exec(`CREATE TABLE IF NOT EXISTS capture_kinds (
+      debit INTEGER PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL
+    )`)
   const expire = db.prepare('DELETE FROM captures WHERE at<=?')
+  const expireKinds = untyped ? db.prepare('DELETE FROM capture_kinds WHERE at<=?') : undefined
+  const reservations = untyped
+    ? `SELECT c.session, coalesce(k.kind, 'unclassified') AS kind FROM captures c
+       LEFT JOIN capture_kinds k ON c.rowid=k.debit AND c.session=k.session AND c.at=k.at`
+    : 'SELECT session, kind FROM captures'
   const usage = db.prepare(`SELECT
     count(*) FILTER (WHERE kind!='reuse') AS total,
     count(*) FILTER (WHERE kind!='reuse' AND session=?) AS chat,
@@ -78,8 +86,15 @@ function captureBudget(
     count(*) FILTER (WHERE kind NOT IN ('screenshot','history','reuse')) AS samples,
     count(*) FILTER (WHERE kind NOT IN ('screenshot','reuse')) AS background,
     count(*) FILTER (WHERE kind NOT IN ('screenshot','wait')) AS writes
-    FROM captures`)
-  const add = db.prepare('INSERT INTO captures(session,at,kind) VALUES (?,?,?)')
+    FROM (${reservations})`)
+  const add = db.prepare(
+    untyped
+      ? 'INSERT INTO captures(session,at) VALUES (?,?)'
+      : 'INSERT INTO captures(session,at,kind) VALUES (?,?,?)',
+  )
+  const classify = untyped
+    ? db.prepare('INSERT INTO capture_kinds(debit,session,at,kind) VALUES (?,?,?,?)')
+    : undefined
   return (owner: Principal, maximum = hourlyLimit, kind: Charge = 'screenshot') => {
     requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= hourlyLimit)
     requireSafe(['screenshot', 'wait', 'history', 'reuse'].includes(kind))
@@ -92,6 +107,7 @@ function captureBudget(
     transaction(db, () => {
       const now = Date.now()
       expire.run(now - 3600000)
+      expireKinds?.run(now - 3600000)
       const counts = usage.get(scope)
       requireSafe(counts)
       if (
@@ -103,7 +119,10 @@ function captureBudget(
         ((kind === 'reuse' || kind === 'history') && Number(counts.writes) >= writes)
       )
         throw Error('RESOURCE_BUSY')
-      for (let i = 0; i < Math.max(1, frames); i++) add.run(scope, now, kind)
+      for (let i = 0; i < Math.max(1, frames); i++) {
+        if (classify) classify.run(add.run(scope, now).lastInsertRowid, scope, now, kind)
+        else add.run(scope, now, kind)
+      }
     })
   }
 }
@@ -144,17 +163,17 @@ function consent(home: string, principal: Principal, id: unknown, app: unknown) 
 
 // The Host supplies authenticated session visibility even when the helper is
 // offline. Never open this store from a renderer-supplied principal or path.
-export function openMacHistory(
+export function openDesktopHistory(
   home: string,
   visible: (owner: Principal) => boolean,
   limits: HistoryLimits = {},
 ) {
   directory(home)
-  const dir = join(home, 'mac-history')
+  const dir = storePath(home, 'history')
   if (!present(dir)) mkdirSync(dir, { mode: 0o700 })
   requireSafe((directory(dir).mode & 0o077n) === 0n)
   const path = join(dir, 'history.sqlite')
-  const secret = join(home, 'mac-history.key')
+  const secret = dir + '.key'
   if (!present(secret)) {
     requireSafe(!present(path))
     writeFileSync(secret, randomBytes(32), { flag: 'wx', mode: 0o600 })
@@ -199,7 +218,7 @@ export function openMacHistory(
   }
 }
 
-export function macHistoryPorts(
+export function desktopHistoryPorts(
   home: string,
   visible: (owner: Principal) => boolean,
   receipt: () => string | undefined,
@@ -207,9 +226,9 @@ export function macHistoryPorts(
   selectedApp: () => string | undefined,
   limits: HistoryLimits = {},
 ) {
-  let db: ReturnType<typeof openMacHistory> | undefined
+  let db: ReturnType<typeof openDesktopHistory> | undefined
   function open() {
-    db ??= openMacHistory(home, visible, limits)
+    db ??= openDesktopHistory(home, visible, limits)
     return db
   }
   function current(owner: Principal) {

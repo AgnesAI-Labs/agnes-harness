@@ -4,22 +4,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { createProvider, macControlStamp, macDevelopmentDial } from '@agnes/cua-macos'
+import { macArchitecture, macInstaller } from '@agnes/cua-macos/install'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
-import type { JsonValue } from '@agnes/protocol'
+import { AGH_DIR, type JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { verifyDebug } from '../../../../cua-macos/scripts/artifact.mjs'
 import { createToolDefinition } from '../../../src/plugin.js'
 import { createDesktopGrants } from '../../../src/runtime/index.js'
-import { macArchitecture, macInstaller } from '../../../src/runtime/mac-install.js'
 import { metadata, setup } from '../../fixtures/desktop.js'
 
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
-  '26M signs one approved write, denies a second and fences two sessions across disable and revocation',
+  '26M-C signs one approved write, denies a second and fences two sessions across disable and revocation',
   { retry: 0, timeout: 180000 },
   async () => {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agh-plugin-'))
     try {
-      const installer = macInstaller(verifyDebug(), dir)
+      const installer = macInstaller(verifyDebug(), dir, { home: join(dir, AGH_DIR), profile: 'local-dev' })
       installer.install()
       const installed = installer.verify()
       const { app, helperBuild, manifestDigest } = installed

@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { directory, present, requireSafe } from './mac-files.js'
+import { directory, present, requireSafe } from './files.js'
 
 export function management(home: string, create: boolean) {
   directory(home)

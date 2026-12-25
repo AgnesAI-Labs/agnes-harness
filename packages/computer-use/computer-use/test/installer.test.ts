@@ -19,7 +19,7 @@ import {
   validateDistribution,
 } from '../src/installer/index.js'
 
-import { readNativeArchive } from '../src/packaged.js'
+import { readNativeArchive, readNativeManifest } from '../src/packaged.js'
 
 it('reads only the pinned native archive and rejects absent, redirected or modified payloads', () => {
   const root = mkdtempSync(join(tmpdir(), 'agh-cu-pair-'))
@@ -34,8 +34,7 @@ it('reads only the pinned native archive and rejects absent, redirected or modif
       sizeBytes: archive.length,
       sha256: hash(archive),
     }
-    const read = (patch: object = {}) =>
-      readNativeArchive(root, Buffer.from(JSON.stringify({ ...manifest, ...patch })).toString('base64'))
+    const read = (patch: object = {}) => readNativeArchive(root, { ...manifest, ...patch } as Manifest)
     expect(() => read()).toThrow('UNVERIFIED_HELPER')
     writeFileSync(path, archive)
     expect(read()).toBe(archive.toString('base64'))
@@ -138,6 +137,52 @@ function bundle(patch: Partial<Manifest> = {}, archive = zip([entry])) {
 }
 
 describe('bundled release', () => {
+  it('requires a coherent plugin, manifest, signature and archive across replacement and rollback', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-cu-package-'))
+    const triple = 'darwin-arm64'
+    const dir = join(root, 'native', 'agh-cu', triple)
+    const version = (releaseSequence: number) => {
+      const { input } = bundle({ triple, releaseSequence }, Buffer.from('inert fixture ' + releaseSequence))
+      const pin = {
+        triple,
+        manifestSha256: hash(input.manifest),
+        signature: input.signature.toString('base64'),
+      }
+      return { input, pin }
+    }
+    const first = version(1)
+    const second = version(2)
+    const put = ({ input }: typeof first) => {
+      writeFileSync(join(dir, 'manifest.json'), input.manifest)
+      writeFileSync(join(dir, 'manifest.sig'), input.signature)
+      writeFileSync(join(dir, 'helper.zip'), input.archive)
+    }
+    function read({ pin }: typeof first) {
+      const { manifest } = readNativeManifest(root, pin)
+      return readNativeArchive(root, manifest)
+    }
+    try {
+      mkdirSync(dir, { recursive: true })
+      put(first)
+      expect(read(first)).toBe(first.input.archive.toString('base64'))
+      writeFileSync(join(dir, 'manifest.json'), second.input.manifest)
+      for (const pair of [first, second]) expect(() => read(pair)).toThrow('UNVERIFIED_HELPER')
+      writeFileSync(join(dir, 'manifest.sig'), second.input.signature)
+      expect(() => read(second)).toThrow('UNVERIFIED_HELPER')
+      put(second)
+      expect(read(second)).toBe(second.input.archive.toString('base64'))
+      expect(() => read(first)).toThrow('UNVERIFIED_HELPER')
+      put(first)
+      expect(() => read(second)).toThrow('UNVERIFIED_HELPER')
+      rmSync(join(dir, 'manifest.json'))
+      writeFileSync(join(root, 'outside'), first.input.manifest)
+      symlinkSync(join(root, 'outside'), join(dir, 'manifest.json'))
+      expect(() => read(first)).toThrow('UNVERIFIED_HELPER')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('binds the original bytes to the release key, package pairing and archive', () => {
     const { input, trust } = bundle()
     expect(validateDistribution(input, trust).manifest.helperBuild).toBe('one')

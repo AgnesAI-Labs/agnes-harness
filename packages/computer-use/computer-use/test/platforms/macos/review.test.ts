@@ -11,8 +11,8 @@ import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
 import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
 import { workbenchPaths } from '../../../../../desktop/src/runtime.mjs'
 import { bindSubmissionReview, reviewArgument } from '../../../../../desktop/src/submission-preview.mjs'
-import { preload, preview, ref, summary } from '../../../../../desktop/test/review-preload.js'
-import { macApproval } from '../../../src/runtime/mac-approval.js'
+import { editPreview, preload, preview, ref, summary } from '../../../../../desktop/test/review-preload.js'
+import { macApproval } from '../../../src/platforms/macos/approval.js'
 import { setup } from '../../fixtures/desktop.js'
 
 it.skipIf(process.platform !== 'darwin').each(['click', 'revoke', 'hidden', 'disabled'])(
@@ -96,6 +96,8 @@ it
   .each([
     'once',
     'app',
+    'app-edit',
+    'step-edit',
     'weak',
     'missing',
     'changed',
@@ -176,7 +178,7 @@ it
     visible,
     changed,
   )
-  if (scenario !== 'app') access.mode('step')
+  if (scenario !== 'app' && scenario !== 'app-edit') access.mode('step')
   const ipc = new Map<string, (event: unknown, ref: unknown) => unknown>()
   const register = (name: string, fn: (event: unknown, ref: unknown) => unknown) => ipc.set(name, fn)
   let focused = true,
@@ -245,6 +247,41 @@ it
   await expect(route.presentSample(row, signal)).rejects.toThrow('PAIRING_INCOMPLETE')
   const key = { ...ref, session: id.session }
   const decision = { id: row.id, revision: row.revision, expires: row.expires }
+  if (scenario === 'app-edit' || scenario === 'step-edit') {
+    const edit = editPreview()
+    const mode = scenario === 'app-edit' ? ('app' as const) : ('step' as const)
+    const ready = {
+      kind: 'write',
+      mode,
+      risk: 'critical',
+      approval: 'human_once',
+      localPreview: true,
+      reviewId: 'edit',
+      summary: edit.summary,
+      operationId: 'op',
+      actionId: 'action',
+      cancelEpoch: 0,
+      subjectRevision: 'subject',
+      planRevision: 'plan',
+      expiresAt: new Date(edit.expires).toISOString(),
+    } as const
+    const present = route.releasePresenter(
+      { ...syntheticCall, permissionMode: mode },
+      { preview: () => edit },
+      { commitCheck: () => true, recheck: async () => ready },
+      () => true,
+    )
+    const confirm = await present(id, ready, { ...decision, expires: edit.expires }, signal)
+    const ref = { ...key, summary: edit.summary }
+    expect(await read('main', key)).toBeUndefined()
+    expect(await read('main', ref)).toMatchObject({ fields: edit.fields })
+    expect(await read('main', ref)).toBeUndefined()
+    expect(await confirm()).toBe(false)
+    click('main', ref)
+    expect(await confirm()).toBe(true)
+    expect(await confirm()).toBe(false)
+    return
+  }
   const plan = {
     kind: 'write',
     mode: 'step',

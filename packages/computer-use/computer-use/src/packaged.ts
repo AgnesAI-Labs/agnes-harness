@@ -1,71 +1,128 @@
+import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Manifest } from '@agnes/cua-contract/manifest'
-import { macNativeAction, runMacCommand } from './runtime/mac.js'
-import { requireSafe } from './runtime/mac-files.js'
-import { type MacPayload, sha } from './runtime/mac-pair.js'
+import type { Manifest, NativeManifestPin } from '@agnes/cua-contract/manifest'
+import {
+  type Artifact,
+  type ManagementCommand,
+  type Mount,
+  selectPlatform,
+  supportsTarget,
+} from './platforms/index.js'
+import { validOrigin } from './runtime/origin.js'
 
-// Build-time trust comes from the verified manifest, never a user path or an
-// environment variable. The native archive is shipped once outside the JS bundles.
-type Artifact<T> = T extends MacPayload ? Omit<T, 'archive'> : never
-declare const __AGH_NATIVE_ARTIFACTS__: { '@agnes/computer-use'?: Artifact<MacPayload> }
+function requireSafe(value: unknown): asserts value {
+  if (!value) throw Error('UNVERIFIED_HELPER')
+}
 
-export function readNativeArchive(root: string, manifest: string) {
+// Only the build can pin the trust inputs. No installation path or provider
+// selection comes from the caller, the model or the environment.
+type BuildTrust<T> = T extends Artifact ? Omit<T, 'manifest' | 'signature'> : never
+type Binding = { integrity: string; native: NativeManifestPin; trust: BuildTrust<Artifact> }
+declare const __AGH_NATIVE_ARTIFACTS__: { '@agnes/computer-use'?: Binding }
+
+function verifiedDirectory(root: string, parts: string[]) {
+  let directory = root
+  requireSafe(lstatSync(directory).isDirectory())
+  for (const part of parts) {
+    directory = join(directory, part)
+    requireSafe(lstatSync(directory).isDirectory())
+  }
+  return directory
+}
+
+function readPart(
+  root: string,
+  triple: string,
+  name: 'manifest.json' | 'manifest.sig' | 'helper.zip',
+  limit: number,
+  exact?: number,
+) {
+  requireSafe(supportsTarget(triple))
+  const directory = verifiedDirectory(root, ['native', 'agh-cu', triple])
+  const fd = openSync(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    const pin: Manifest = JSON.parse(Buffer.from(manifest, 'base64').toString('utf8'))
-    requireSafe(pin.triple === 'darwin-arm64' || pin.triple === 'darwin-x64')
-    requireSafe(
-      pin.bundle === 'helper.zip' &&
-        Number.isSafeInteger(pin.sizeBytes) &&
-        pin.sizeBytes > 0 &&
-        pin.sizeBytes <= 512 * 1024 ** 2,
-    )
-    let directory = root
-    for (const part of ['native', 'agh-cu', pin.triple]) {
-      directory = join(directory, part)
-      requireSafe(lstatSync(directory).isDirectory())
+    const file = fstatSync(fd)
+    requireSafe(file.isFile() && file.nlink === 1 && file.size > 0 && file.size <= limit)
+    if (exact !== undefined) requireSafe(file.size === exact)
+    const bytes = Buffer.alloc(file.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
+      requireSafe(count > 0)
+      offset += count
     }
-    const fd = openSync(
-      join(directory, pin.bundle),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    )
-    try {
-      const file = fstatSync(fd)
-      requireSafe(file.isFile() && file.nlink === 1 && file.size === pin.sizeBytes)
-      const bytes = Buffer.alloc(file.size)
-      let offset = 0
-      while (offset < bytes.length) {
-        const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
-        requireSafe(count > 0)
-        offset += count
-      }
-      requireSafe(fstatSync(fd).size === bytes.length && sha(bytes) === pin.sha256)
-      return bytes.toString('base64')
-    } finally {
-      closeSync(fd)
-    }
+    const after = fstatSync(fd)
+    requireSafe(after.size === bytes.length && after.nlink === 1)
+    return bytes
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function readNativeArchive(
+  root: string,
+  pin: Pick<Manifest, 'triple' | 'bundle' | 'sizeBytes' | 'sha256'>,
+) {
+  try {
+    requireSafe(pin.bundle === 'helper.zip' && Number.isSafeInteger(pin.sizeBytes))
+    const bytes = readPart(root, pin.triple, pin.bundle, 512 * 1024 ** 2, pin.sizeBytes)
+    requireSafe(createHash('sha256').update(bytes).digest('hex') === pin.sha256)
+    return bytes.toString('base64')
   } catch {
     throw Error('UNVERIFIED_HELPER')
   }
 }
 
-function payload(): MacPayload {
+export function readNativeManifest(root: string, pin: NativeManifestPin) {
+  try {
+    const bytes = readPart(root, pin.triple, 'manifest.json', 65536)
+    requireSafe(createHash('sha256').update(bytes).digest('hex') === pin.manifestSha256)
+    const signature = readPart(root, pin.triple, 'manifest.sig', 64, 64).toString('base64')
+    requireSafe(signature === pin.signature)
+    const manifest: Manifest = JSON.parse(bytes.toString('utf8'))
+    requireSafe(manifest.triple === pin.triple)
+    return { manifest, signature, encoded: bytes.toString('base64') }
+  } catch {
+    throw Error('UNVERIFIED_HELPER')
+  }
+}
+
+function binding() {
   const pair =
     typeof __AGH_NATIVE_ARTIFACTS__ === 'undefined'
       ? undefined
       : __AGH_NATIVE_ARTIFACTS__['@agnes/computer-use']
   requireSafe(pair)
-  return { ...pair, archive: readNativeArchive(import.meta.dirname, pair.manifest) }
+  const { platform, arch } = process // guards-allow-platform: match a supported native package before reading
+  if (!supportsTarget(`${platform}-${arch}`)) throw Error('UNSUPPORTED_PLATFORM')
+  requireSafe(pair.integrity && pair.native && pair.trust)
+  return pair
 }
 
-// Hosts can be assembled without loading a device. Only the current admitted
-// plugin row may request its binding. A missing archive leaves other rows usable.
-export function packagedNativeAction(profile: string, home: string): ReturnType<typeof macNativeAction> {
-  let bind: ReturnType<typeof macNativeAction> | undefined
+function packagedPlatform(pair: Binding) {
+  let root: string
+  try {
+    root = verifiedDirectory(import.meta.dirname, ['bundled-plugins', 'computer-use'])
+  } catch {
+    throw Error('UNVERIFIED_HELPER')
+  }
+  const { manifest, signature, encoded } = readNativeManifest(root, pair.native)
+  return selectPlatform({ ...pair.trust, manifest: encoded, signature }, manifest, () =>
+    readNativeArchive(root, manifest),
+  )
+}
+
+// Only a current, admitted row may resolve the installed device. A broken
+// native installation must not prevent the host from mounting other plugins.
+export function packagedNativeAction(profile: string, home: string): Mount {
+  let bind: Mount | undefined
   return (origin, authority) => {
-    if (origin.packageId !== '@agnes/computer-use' || !authority.current()) return
+    if (!validOrigin(origin) || !authority.integrity || !authority.current()) return
     try {
-      bind ??= macNativeAction(payload(), profile, home, 'session')
+      const pair = binding()
+      if (pair.integrity !== authority.integrity) return
+      bind ??= packagedPlatform(pair).mount(profile, home)
     } catch {
       return
     }
@@ -73,10 +130,5 @@ export function packagedNativeAction(profile: string, home: string): ReturnType<
   }
 }
 
-export function runPackagedCommand(
-  command: Parameters<typeof runMacCommand>[0],
-  io: Parameters<typeof runMacCommand>[2],
-  json: boolean,
-) {
-  return runMacCommand(command, payload(), io, json)
-}
+export const runPackagedCommand: ManagementCommand = (command, io, json) =>
+  packagedPlatform(binding()).command(command, io, json)

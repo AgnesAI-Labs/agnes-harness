@@ -1,9 +1,13 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { hashDirectory } from '@agnes/package-manager'
+import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { parseBuildArgs, resolveBuildTarget } from '../tools/build-local.js'
+import { computerUsePayload, writeComputerUsePayload } from '../tools/mac-cua-payload.js'
 
 it('selects signed CU independently of workspace debugging and rejects ambiguous channels', () => {
   const resolve = (mode: string, args: string[] = []) =>
@@ -14,6 +18,78 @@ it('selects signed CU independently of workspace debugging and rejects ambiguous
   for (const mode of ['release', 'off', 'invalid']) expect(() => resolve(mode, ['--with-mac-cua'])).toThrow()
   expect(() => resolve('debug', ['--distribution', 'desktop'])).toThrow()
   expect(() => resolve('unknown')).toThrow()
+})
+
+it('includes the verified helper in the plugin digest and refuses mixed installations before mounting', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agh-offline-cu-'))
+  const { triple, readArtifact, contractSha256 } = await import(
+    '../../computer-use/cua-macos/scripts/artifact.mjs'
+  )
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  try {
+    const archive = Buffer.from('inert')
+    const { createHash } = await import('node:crypto')
+    const manifest = Buffer.from(
+      JSON.stringify({
+        triple,
+        contractSha256,
+        channel: 'debug',
+        capabilitySet: 'diagnostics-v1',
+        identity: { kind: 'apple' },
+        provider: '@agnes/cua-macos',
+        bundle: 'helper.zip',
+        sizeBytes: archive.length,
+        sha256: createHash('sha256').update(archive).digest('hex'),
+      }),
+    )
+    const input = { manifest, archive, signature: sign(null, manifest, privateKey) }
+    const native = writeComputerUsePayload(root, input)
+    const dir = join(root, computerUsePayload)
+    const payload = join(dir, 'native', 'agh-cu', triple)
+    expect(readArtifact(payload)).toEqual(input)
+    const integrity = hashDirectory(dir)
+    const trust = {
+      contractSha256,
+      publicKey: Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
+    }
+    const outfile = join(root, 'test.mjs')
+    await build({
+      stdin: {
+        contents: "export { packagedNativeAction } from '@agnes/computer-use'",
+        resolveDir: import.meta.dirname,
+      },
+      outfile,
+      platform: 'node',
+      format: 'esm',
+      bundle: true,
+      define: {
+        __AGH_NATIVE_ARTIFACTS__: JSON.stringify({ '@agnes/computer-use': { trust, native, integrity } }),
+      },
+    })
+    const plugin: typeof import('@agnes/computer-use') = await import(pathToFileURL(outfile).href)
+    const origin = {
+      trustTier: 'third-party',
+      packageId: '@agnes/computer-use',
+      snapshotId: 'snapshot',
+      rowRevision: 'revision',
+      mountIdentity: 'instance',
+      rowId: 'ext:agnes.computer-use/main',
+      exportName: 'main',
+    } as const
+    const mount = () => plugin.packagedNativeAction('test', root)
+    const authority = { integrity, current: () => true }
+    const row = mount()
+    if (triple === 'darwin-arm64' || triple === 'darwin-x64') expect(row(origin, authority)).toBeDefined()
+    else expect(row(origin, authority)).toBeUndefined()
+    writeFileSync(join(payload, 'helper.zip'), 'mixed')
+    const changed = hashDirectory(dir)
+    expect(changed).not.toBe(integrity)
+    expect(row(origin, { ...authority, integrity: changed })).toBeUndefined()
+    expect(mount()(origin, authority)).toBeUndefined()
+    expect(() => writeComputerUsePayload(root, input)).toThrow()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('requires external release pins and rejects debug identities and wrong signing keys', async () => {
@@ -66,6 +142,11 @@ it('rejects stale and debug runtime trees before Desktop can package them', asyn
   const root = mkdtempSync(join(tmpdir(), 'agh-desktop-release-'))
   try {
     const runtime = { runtimeId: 'a'.repeat(64) }
+    expect(() => verifyRuntime(root, runtime, 'off')).not.toThrow()
+    const nested = join(root, 'bundled-plugins/computer-use/native/agh-cu')
+    mkdirSync(nested, { recursive: true })
+    expect(() => verifyRuntime(root, runtime, 'off')).toThrow('Unexpected Computer Use payload')
+    rmSync(nested, { recursive: true })
     expect(() => verifyRuntime(root, runtime, 'off')).not.toThrow()
     expect(() => verifyRuntime(root, runtime, 'release')).toThrow()
     expect(() => verifyRuntime(root, { ...runtime, macCua: { channel: 'release' } }, 'off')).toThrow()
@@ -139,6 +220,7 @@ it.skipIf(process.platform !== 'darwin')(
       const signed = manifestBytes(archive, 1, undefined, local)
       expect(JSON.parse(signed.toString())).toMatchObject({
         channel: 'debug',
+        capabilitySet: 'diagnostics-v1',
         keyId: 'debug-local',
         releaseSequence: 2,
         identity: { id: 'ai.agnes.computer-use.debug', publisher: identity },

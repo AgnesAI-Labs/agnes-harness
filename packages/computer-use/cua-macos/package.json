@@ -5,7 +5,20 @@
   "license": "Apache-2.0",
   "private": true,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts",
+    "./catalog": "./src/catalog.ts",
+    "./channel": "./src/channel.ts",
+    "./console": "./src/console.ts",
+    "./device": "./src/device.ts",
+    "./files": "./src/files.ts",
+    "./handoff": "./src/handoff.ts",
+    "./install": "./src/install.ts",
+    "./lock": "./src/lock.ts",
+    "./pair": "./src/pair.ts",
+    "./registry": "./src/registry.ts",
+    "./session": "./src/session.ts",
+    "./switch": "./src/switch.ts"
   },
   "scripts": {
     "typecheck": "tsc -b",

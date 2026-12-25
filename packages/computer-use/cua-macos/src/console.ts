@@ -1,5 +1,5 @@
 import type { CuaWindowInfo } from '@agnes/cua/protocol'
-import type { MacAction } from './mac-session.js'
+import type { MacAction } from './session.js'
 
 type Node = {
   elementId: string

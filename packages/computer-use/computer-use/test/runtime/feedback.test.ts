@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FeedbackControl, Lease } from '@agnes/cua-contract'
 import { expect, it, vi } from 'vitest'
-import { macFeedback } from '../../src/runtime/mac-feedback.js'
+import { desktopFeedback } from '../../src/runtime/feedback.js'
 
 it('sends local preferences only during the current turn and drops late aborts', async () => {
   vi.useFakeTimers()
   const home = mkdtempSync(join(tmpdir(), 'agh-feedback-'))
   const lease = { id: 'l', connection: 'c', epoch: 3, ttlMs: 15000 }
   const events: FeedbackControl[] = []
-  const control = macFeedback(home, {
+  const control = desktopFeedback(home, {
     async feedback(bound: Lease, value: FeedbackControl) {
       expect(bound).toEqual(lease)
       events.push(value)
@@ -46,7 +46,7 @@ it('sends local preferences only during the current turn and drops late aborts',
     expect(events.at(-1)).toMatchObject({ method: 'turn.begin', animation: false })
     control.end()
     expect(vi.getTimerCount()).toBe(0)
-    const stalled = macFeedback(home, {
+    const stalled = desktopFeedback(home, {
       async feedback(_, value) {
         events.push(value)
         if (value.method === 'turn.begin') await new Promise<void>(() => undefined)
@@ -72,7 +72,7 @@ it('retires the previous app connection without letting its late cleanup stop th
   const old: FeedbackControl[] = []
   const next: FeedbackControl[] = []
   const connection = (events: FeedbackControl[]) =>
-    macFeedback(home, {
+    desktopFeedback(home, {
       async feedback(_, value) {
         events.push(value)
       },
@@ -105,7 +105,7 @@ it('shares pending admission and isolates late failures across turns', async () 
   const events: FeedbackControl[] = []
   const admitted = Promise.withResolvers<void>()
   const heartbeat = Promise.withResolvers<void>()
-  const pending = macFeedback(home, {
+  const pending = desktopFeedback(home, {
     async feedback(_, value) {
       events.push(value)
       if (value.method === 'turn.begin') await admitted.promise

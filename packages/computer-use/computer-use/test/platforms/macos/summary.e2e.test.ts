@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
+import { macInstaller } from '@agnes/cua-macos/install'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { verifyDebug } from '../../../../cua-macos/scripts/artifact.mjs'
-import { macNativeAction } from '../../../src/runtime/mac.js'
-import { macInstaller } from '../../../src/runtime/mac-install.js'
+import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { setup } from '../../fixtures/desktop.js'
 
 // Only substitute the installation root. Keep the real uid, signed binary, locks,

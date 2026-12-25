@@ -121,10 +121,7 @@ export function verifyArtifact(input, publicKey, trust, debug) {
   if (!trust) debug ??= debugInputs()
   // Use the same installer validation as the plugin. Check both ZIP
   // views, file types, expanded size and CRC before invoking any system extractor.
-  const { validateDistribution } = requireTs(
-    '@agnes/computer-use',
-    join(root, '../computer-use/package.json'),
-  )
+  const { validateDistribution } = requireTs('@agnes/cua/distribution', import.meta.url)
   const { manifest, archive, signature } = input
   const expected = manifestBytes(archive, JSON.parse(manifest).expandedBytes, trust, debug)
   assert(manifest.equals(expected), 'Archive or contract mismatch')
@@ -201,8 +198,11 @@ export function runtimeDigest(directory) {
 }
 
 export function packagedRelease(directory) {
-  const base = join(directory, 'native', 'agh-cu')
-  assert(lstatSync(join(directory, 'native')).isDirectory() && lstatSync(base).isDirectory())
+  let base = directory
+  for (const part of ['bundled-plugins', 'computer-use', 'native', 'agh-cu']) {
+    base = join(base, part)
+    assert(lstatSync(base).isDirectory())
+  }
   assert.deepEqual(readdirSync(base), [triple])
   return verifyRelease(join(base, triple))
 }

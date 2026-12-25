@@ -2,9 +2,9 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { digest } from '@agnes/cua'
 import type { CuaMethod, CuaOperation, CuaResult } from '@agnes/cua/protocol'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
-import type { desktopApproval } from './desktop-approval.js'
-import { submissionIntent } from './input.js'
-import type { SampleReview } from './method-review.js'
+import type { desktopApproval } from '../runtime/desktop-approval.js'
+import { submissionIntent } from '../runtime/input.js'
+import type { SampleReview } from '../runtime/method-review.js'
 
 type Route = Pick<ReturnType<typeof desktopApproval>, 'presentSample' | 'takeSampleClick' | 'current'>
 type Operate = () => Promise<CuaResult<CuaMethod>>
@@ -142,5 +142,16 @@ export function sampleReview(route: Route) {
       },
     }
   }
-  return { prepare } satisfies SampleReview
+  return {
+    prepare,
+    isStandaloneProbe(id, source) {
+      return (
+        Number.isSafeInteger(source.seq) &&
+        !source.draft &&
+        id.approvalDecisionId === undefined &&
+        id.approvalRevision === undefined &&
+        id.approvalExpiresAt === undefined
+      )
+    },
+  } satisfies SampleReview
 }

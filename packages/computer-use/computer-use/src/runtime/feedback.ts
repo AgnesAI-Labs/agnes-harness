@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, type FSWatcher, fstatSync, openSync, readFileSync, watch } from 'node:fs'
+import { closeSync, constants, type FSWatcher, openSync, readFileSync, watch } from 'node:fs'
 import { join } from 'node:path'
 import type { Connection, FeedbackControl, Lease } from '@agnes/cua-contract'
+import { desktopFilesAvailable, privateFile } from './desktop-files.js'
 
 const preference = 'desktop-control-prefs.json'
 
@@ -11,15 +12,7 @@ function animation(home: string) {
   let fd: number | undefined
   try {
     fd = openSync(join(home, preference), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const info = fstatSync(fd)
-    if (
-      !info.isFile() ||
-      info.nlink !== 1 ||
-      info.uid !== process.getuid?.() ||
-      info.mode & 0o7077 ||
-      info.size > 1024
-    )
-      return false
+    if (privateFile(fd).size > 1024) return false
     return JSON.parse(readFileSync(fd, 'utf8'))?.animations === true
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -34,14 +27,14 @@ const turns = new WeakMap<AbortSignal, () => void>()
 
 // Only the Host can start this on an active turn. Do not run this timer
 // from connection liveness or infer a turn from the latest tool invocation.
-export function macFeedback(home: string, connection: Pick<Connection, 'feedback'>) {
+export function desktopFeedback(home: string, connection: Pick<Connection, 'feedback'>) {
   let active: { lease: Lease; signal: AbortSignal; ready: Promise<void>; finish(): void } | undefined
   function end() {
     active?.finish()
   }
   async function begin(lease: Lease, signal: AbortSignal) {
     // A cancelled caller can arrive after a new turn has taken ownership.
-    if (!connection.feedback || signal.aborted) return
+    if (!connection.feedback || signal.aborted || !desktopFilesAvailable()) return
     if (
       active?.signal === signal &&
       active.lease.connection === lease.connection &&

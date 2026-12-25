@@ -4,21 +4,16 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
 import { macControlStamp, stopMacDesktop } from '@agnes/cua-macos'
+import { type AppCommand, runAppCommand } from '@agnes/cua-macos/app'
+import { consoleSession, demo } from '@agnes/cua-macos/console'
+import { probe, withLease } from '@agnes/cua-macos/device'
+import { executable, requireSafe } from '@agnes/cua-macos/files'
+import { type MacPayload, macArchitecture, macInstaller } from '@agnes/cua-macos/install'
+import { type VerifiedMac, withMacSession } from '@agnes/cua-macos/session'
 import { AGH_DIR } from '@agnes/protocol'
-import type { HandoffViewer } from './handoff-control.js'
-import { type AppCommand, runAppCommand } from './mac-app.js'
-import { desktopLocator } from './mac-approval.js'
-import { consoleSession, demo } from './mac-console.js'
-import { probe, scopedPayload, withLease } from './mac-device.js'
-import { executable, requireSafe } from './mac-files.js'
-import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
-import { macNativeAction as createNativeAction } from './mac-row.js'
-import { type VerifiedMac, withMacSession } from './mac-session.js'
+import { desktopLocator } from './approval.js'
 
-export { desktopHistoryRoute } from './history-view.js'
-export type { HandoffViewer, MacPayload }
-
-type Command =
+export type Command =
   | AppCommand
   | 'install'
   | 'uninstall'
@@ -29,7 +24,7 @@ type Command =
   | 'permissions screenRecording'
   | 'status'
   | 'stop-all'
-type IO = {
+export type IO = {
   env?: NodeJS.ProcessEnv
   stderr?: NodeJS.WritableStream & { isTTY?: boolean }
   stdin: NodeJS.ReadableStream & { isTTY?: boolean }
@@ -251,13 +246,4 @@ export async function runMacCommand(command: Command, payload: MacPayload, io: I
   } finally {
     for (const name of signals) process.off(name, stop)
   }
-}
-
-export function macNativeAction(
-  payload: MacPayload,
-  profile: string,
-  home: string,
-  viewer?: HandoffViewer | 'session',
-) {
-  return createNativeAction(scopedPayload(payload, { profile, home }), profile, home, viewer)
 }

@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { createNativeProvider } from '@agnes/cua'
+import { macActionCatalog } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { windowsCapabilities } from '@agnes/cua-windows'
+import type { ProfileManagedInit, ToolDef } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
+import { main } from '../src/plugin.js'
 import type { DesktopPlatform } from '../src/runtime/platform.js'
 import { createDesktopMount } from '../src/runtime/session.js'
 import { setup } from './fixtures/desktop.js'
@@ -16,6 +19,7 @@ const platforms = [
 function mount(profile: (typeof platforms)[number]) {
   const { origin, id } = setup()
   const primary = syntheticDesktop(syntheticCall, profile)
+  let presses = 0
   const live = {
     resources: 0,
     interactive: true,
@@ -26,6 +30,8 @@ function mount(profile: (typeof platforms)[number]) {
     signingProbes: 0,
     stale: false,
     rev: 1,
+    replaced: false,
+    preflight: async () => {},
     beforePermit: async () => {},
     afterPermit: async () => {},
   }
@@ -34,9 +40,10 @@ function mount(profile: (typeof platforms)[number]) {
   }
   const platform: DesktopPlatform = {
     platform: profile.platform,
+    ...(profile.platform === 'darwin' && { actionCatalog: macActionCatalog }),
     afterHandoff: () => true,
     async acquire({ options, id: call }) {
-      const { probe, connection } =
+      const { state, probe, connection } =
         call.session === id.session
           ? primary
           : syntheticDesktop({ ...syntheticCall, session: call.session }, profile)
@@ -49,7 +56,7 @@ function mount(profile: (typeof platforms)[number]) {
           ? {
               mode: 'step',
               current: () => true,
-              preflight: async () => {},
+              preflight: () => live.preflight(),
               grantRevision: () => live.rev,
               clipboard: () => false,
               launch: unsupported,
@@ -74,16 +81,28 @@ function mount(profile: (typeof platforms)[number]) {
             }),
           }
         },
-        catalog: async () => [
-          {
+        async catalog(op) {
+          const editor = {
             name: 'Editor',
             bundle: 'example.editor',
-            identity: 'a'.repeat(64),
-            binding: 'b'.repeat(64),
+            identity: (live.replaced ? 'e' : 'a').repeat(64),
+            binding: (live.replaced ? 'f' : 'b').repeat(64),
             running: true,
             strong: true,
-          },
-        ],
+          }
+          if (op.method === 'listApps') return [editor]
+          return [
+            editor,
+            {
+              name: 'Reader',
+              bundle: 'example.reader',
+              identity: 'c'.repeat(64),
+              binding: 'd'.repeat(64),
+              running: false,
+              strong: true,
+            },
+          ]
+        },
         provider(authority) {
           return createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
             ...connection,
@@ -96,6 +115,18 @@ function mount(profile: (typeof platforms)[number]) {
               live.signingProbes += live.inspections - before
               const result = await connection.operate(lease, signed, abort)
               if (live.stale) live.rev++
+              // Model a recipient whose next observation exposes its own event
+              // count. A dispatch receipt alone cannot establish the effect.
+              const op = state.operations.at(-1)
+              if (op?.method === 'invoke' && op.params.elementId === 'button') presses++
+              if (
+                op?.method === 'getState' &&
+                presses &&
+                result &&
+                typeof result === 'object' &&
+                'tree' in result
+              )
+                return { ...result, snapshotId: 'after', tree: `presses=${presses}` }
               return result
             },
           }))
@@ -118,7 +149,40 @@ function mount(profile: (typeof platforms)[number]) {
   }
   const row = createDesktopMount('test', platform)(origin, { integrity: 'trusted', current: () => true })
   if (!row) throw Error('missing mount')
-  const { review, lifecycle } = row
+  // The host owns review and issues a one-shot invocation. Exercise the
+  // registered plugin and its managed resource, including result validation.
+  const { review } = row
+  let tool!: ToolDef
+  let start!: (init: ProfileManagedInit) => Promise<unknown>
+  let resource: unknown
+  let shutdown!: Parameters<ProfileManagedInit['onShutdown']>[0]
+  main.apply({
+    tools: {
+      register(value: ToolDef) {
+        tool = value
+      },
+    },
+    profileRuntime: {
+      register(definition: { start: typeof start }) {
+        start = definition.start
+        return { get: async () => resource }
+      },
+    },
+  } as never)
+  const lifecycle = {
+    async open(signal: AbortSignal) {
+      resource = await start({
+        nativeActionLifecycle: row.lifecycle,
+        signal,
+        assertCurrent: () => signal.throwIfAborted(),
+        ready() {},
+        onShutdown(stop: typeof shutdown) {
+          shutdown = stop
+        },
+      } as ProfileManagedInit)
+    },
+    close: (reason: Parameters<typeof shutdown>[0]) => shutdown(reason),
+  }
   const signal = AbortSignal.timeout(5000)
   async function run(method: string, params: Record<string, JsonValue>, session = id.session) {
     const input = { method, params }
@@ -146,7 +210,15 @@ function mount(profile: (typeof platforms)[number]) {
       signal,
     )
     if (method === 'getApp') await live.afterPermit()
-    return review.invocation(permit).invoke(call.toolUseId, input, signal)
+    const result = await tool.execute(input, {
+      session: { toolUseId: call.toolUseId },
+      nativeActionInvocation: review.invocation(permit),
+      signal,
+    } as never)
+    expect(() => review.invocation(permit)).toThrow('STALE_REVIEW')
+    const block = result.content[0]
+    if (result.isError || block?.type !== 'text') throw Error('Invalid tool output')
+    return JSON.parse(block.text)
   }
   async function discover(session = id.session) {
     const apps = await run('listApps', {}, session)
@@ -158,17 +230,77 @@ function mount(profile: (typeof platforms)[number]) {
   return { lifecycle, run, discover, signal, state: primary.state, live }
 }
 
+it('keeps schema lookups independent of interleaved native lists and the active lease', async () => {
+  const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+  const schema = () => run('getActionSchema', { action: 'VendorPreview' })
+  await lifecycle.open(signal)
+  try {
+    const before = await schema()
+    expect(before).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: { argument: { not: {} } },
+    })
+    expect(live.resources).toBe(0)
+    expect(state.opens).toBe(0)
+    const app = { appHandle: 'app' }
+    await run('getApp', { selector: await discover() })
+    state.result = ['left', 'right'].map((windowId) => ({
+      windowId,
+      appName: 'Editor',
+      title: 'Draft',
+      isOnScreen: true,
+      bounds: { x: 0, y: 0, width: 200, height: 200 },
+      onCurrentSpace: true,
+    }))
+    await run('listWindows', app)
+    for (const windowId of ['left', 'right']) {
+      state.result = windowId === 'left' ? ['VendorPreview'] : ['AXPress']
+      await run('listActions', { ...app, windowId, snapshotId: windowId, elementId: 'menu' })
+      expect(await schema()).toEqual(before)
+    }
+    expect(await run('getActionSchema', { action: 'AXVendorPanel.AXExpanded.Set' })).toMatchObject({
+      kind: 'deny',
+      code: 'UNSUPPORTED',
+    })
+    expect(state.opens).toBe(1)
+    expect(state.operations.map((op) => op.method)).toEqual([
+      'getApp',
+      'listWindows',
+      'listActions',
+      'listActions',
+    ])
+  } finally {
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
+})
+
 it.each(platforms)('binds discovery, target scope and one native lease on $platform', async (profile) => {
   const { lifecycle, run, discover, signal, state, live } = mount(profile)
   await lifecycle.open(signal)
   try {
     expect(await run('getCapabilities', {})).toMatchObject({ platform: profile.platform })
     const selector = await discover()
+    const running = { id: selector, displayName: 'Editor', isRunning: true }
+    const installed = { displayName: 'Reader', isRunning: false }
+    for (const query of [null, '']) {
+      expect(await run('findApps', { query })).toMatchObject([running, installed])
+    }
+    expect(await run('findApps', { query: 'Reader' })).toMatchObject([installed])
+    expect(await run('listApps', {})).toMatchObject([running])
+    await expect(run('findApps', { query: ' \t ' })).rejects.toThrow('INVALID_REQUEST')
+    expect(state.operations).toEqual([])
     expect(state.opens).toBe(0)
     expect(live.resources).toBe(0)
     expect(await run('getApp', { selector }, 'other')).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     expect(await run('getApp', { selector })).toMatchObject({ appHandle: 'app' })
     const app = { appHandle: 'app' }
+    expect(await run('listWindows', { appHandle: selector })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
     const window = { ...app, windowId: 'window' }
     expect(await run('getState', window)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     const rows = [
@@ -192,13 +324,22 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
     expect(await run('invoke', { ...window, snapshotId: 'obs', elementId: 'button' })).toMatchObject({
       dispatched: true,
     })
+    expect(await run('getState', window)).toMatchObject({ snapshotId: 'after', tree: 'presses=1' })
     expect(state.opens).toBe(1)
-    expect(state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState', 'invoke'])
+    expect(state.operations.map((op) => op.method)).toEqual([
+      'getApp',
+      'listWindows',
+      'getState',
+      'invoke',
+      'getState',
+    ])
   } finally {
-    await lifecycle.close('exit')
+    await lifecycle.close('disable')
   }
   expect(state.stopped).toBe(true)
   expect(live.resources).toBe(0)
+  expect(await run('listApps', {})).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
+  expect(state.opens).toBe(1)
 })
 
 it('keeps the shipped Windows diagnostics declaration and an untrusted desktop out of execution', async () => {
@@ -258,33 +399,54 @@ it.each(platforms)('never publishes a late target after revocation on $platform'
   expect(live.resources).toBe(0)
 })
 
+it.each(platforms)('rejects a selection replaced during approval on $platform', async (profile) => {
+  const { lifecycle, run, discover, signal, state, live } = mount(profile)
+  await lifecycle.open(signal)
+  try {
+    const selector = await discover()
+    live.preflight = async () => {
+      live.replaced = true
+      expect(await discover()).not.toBe(selector)
+    }
+    expect(await run('getApp', { selector })).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(state.opens).toBe(0)
+    expect(state.operations).toEqual([])
+    expect(live.resources).toBe(0)
+    live.preflight = async () => {}
+    const fresh = await discover()
+    live.afterPermit = async () => {
+      live.replaced = false
+      expect(await discover()).not.toBe(fresh)
+    }
+    await expect(run('getApp', { selector: fresh })).rejects.toThrow('STALE_TARGET')
+    expect(state.operations).toEqual([])
+    expect(live.resources).toBe(0)
+  } finally {
+    await lifecycle.close('exit')
+  }
+})
+
 it.each(platforms)('keeps a newer selection after a stale permit on $platform', async (profile) => {
   const { lifecycle, run, discover, signal, state, live } = mount(profile)
   await lifecycle.open(signal)
-  let resume!: () => void
-  const paused = new Promise<void>((resolve) => {
-    resume = resolve
-  })
+  const resume = Promise.withResolvers<void>()
   try {
     const selector = await discover()
-    let notify!: () => void
-    const prepared = new Promise<void>((resolve) => {
-      notify = resolve
-    })
+    const prepared = Promise.withResolvers<void>()
     live.beforePermit = async () => {
-      notify()
-      await paused
+      prepared.resolve()
+      await resume.promise
     }
     const older = run('getApp', { selector })
-    await prepared
+    await prepared.promise
     live.beforePermit = async () => {
-      resume()
+      resume.resolve()
       await expect(older).rejects.toThrow('STALE_REVIEW')
     }
     expect(await run('getApp', { selector })).toMatchObject({ appHandle: 'app' })
     expect(state.operations.map((op) => op.method)).toEqual(['getApp'])
   } finally {
-    resume()
+    resume.resolve()
     await lifecycle.close('exit')
   }
   expect(live.resources).toBe(0)

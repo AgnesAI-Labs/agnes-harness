@@ -1,5 +1,6 @@
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { sampleReview } from '../src/diagnostics/sample.js'
 import { writeGuard } from '../src/runtime/input.js'
 import { methodReview } from '../src/runtime/method-review.js'
 import { setup } from './fixtures/desktop.js'
@@ -9,6 +10,7 @@ const app = { appHandle: window.appHandle }
 const point = { ...window, x: 25, y: 40, relative: true }
 const close = { ...window, key: 'w', modifiers: ['command'] }
 const restore = { ...element, action: 'AXWindow.AXMinimized.Set', argument: false }
+const sampleText = '账号「sender」向个人「recipient-42」发送「Hello」版本1'
 
 it.each<[string, string, Record<string, JsonValue>]>([
   ['仅后台操作', 'activate', app],
@@ -103,7 +105,7 @@ it.each<[string, string, Record<string, JsonValue>]>([
   }
 })
 
-it.each(['restriction', 'policy'] as const)(
+it.each(['restriction', 'policy', 'rejected input'] as const)(
   'retires a sibling app review when the task %s changes, without crossing owners',
   async (change) => {
     const { id } = setup()
@@ -134,12 +136,73 @@ it.each(['restriction', 'policy'] as const)(
       const update = { ...sibling, toolUseId: 'updated-read' }
       if (change === 'policy') update.policyHash = 'replacement'
       const next = change === 'restriction' ? { ...source, text: '仅后台操作' } : source
-      expect((await second.prepare(update, read, signal, next)).kind).toBe('read')
+      if (change === 'rejected input') {
+        const request = { method: 'invoke', params: element }
+        const submission = { seq: 2, text: sampleText }
+        expect(await second.prepare(update, request, signal, submission)).toEqual({
+          kind: 'deny',
+          code: 'UNVERIFIED',
+        })
+        expect(await second.prepare(sibling, read, signal, source)).toEqual({
+          kind: 'deny',
+          code: 'STALE_REVIEW',
+        })
+      } else expect((await second.prepare(update, read, signal, next)).kind).toBe('read')
       expect(first.commitCheck(id, pending)).toBe(false)
       await expect(first.recheck(id, pending.reviewId, signal)).rejects.toThrow('STALE_REVIEW')
       expect((await other.prepare('activate', app)).ready.kind).toBe('write')
     } finally {
       await Promise.all([first.close(), second.close(), other.review.close()])
+    }
+  },
+)
+
+it.each(['probe', 'native', 'policy', 'content', 'draft'] as const)(
+  'distinguishes a rejected sample probe from a new review input (%s)',
+  async (change) => {
+    const { prepare, device, review, invoke } = session()
+    device.sample = sampleReview({
+      current: () => true,
+      presentSample: async () => {
+        throw Error('unexpected presentation')
+      },
+      takeSampleClick: async () => false,
+    })
+    try {
+      const original = await prepare('getState', window, sampleText, 7)
+      if (original.ready.kind !== 'read') throw Error('missing sample read')
+      const call = {
+        ...original.call,
+        toolUseId: 'rejected',
+        ...(change === 'policy' && { policyHash: 'replacement' }),
+        ...(change === 'native' && {
+          approvalDecisionId: 'decision',
+          approvalRevision: 1,
+          approvalExpiresAt: Date.now() + 5000,
+        }),
+      }
+      const source = {
+        seq: 8,
+        text: change === 'content' ? sampleText.replace('Hello', 'Edited') : sampleText,
+        ...(change === 'draft' && { draft: { seq: 9, text: 'replacement' } }),
+      }
+      const request = { method: 'invoke', params: element }
+      expect(await review.prepare(call, request, signal, source)).toEqual({
+        kind: 'deny',
+        code: 'UNVERIFIED',
+      })
+      expect(review.commitCheck(original.call, original.ready)).toBe(false)
+      if (change === 'probe') {
+        expect((await prepare('getState', window, sampleText, 7)).ready.kind).toBe('read')
+        expect((await prepare('getState', window, sampleText, 8)).ready.kind).toBe('read')
+      }
+      expect((await prepare('getState', window, sampleText, 7)).ready).toEqual({
+        kind: 'deny',
+        code: 'STALE_REVIEW',
+      })
+      expect(invoke).not.toHaveBeenCalled()
+    } finally {
+      await review.close()
     }
   },
 )

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { macControlStamp } from '@agnes/cua-macos'
+import type { macControlStamp } from './index.js'
 
 export type AppCommand =
   | { method: 'list'; params: Record<string, never> }

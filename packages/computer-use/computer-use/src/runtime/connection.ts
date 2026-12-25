@@ -50,9 +50,14 @@ export async function connectDesktop(
     signal.throwIfAborted()
     const { target, capabilities, approval } = device
     if (target.platform !== platform.platform) throw Error('UNSUPPORTED_PLATFORM')
-    if (!scope.current() || capabilities.capabilitySet === 'diagnostics-v1') throw Error('DEVICE_UNAVAILABLE')
     const { id, profile, identity, options } = scope
     const { candidate, catalog, ensureRunning } = options
+    const diagnostics = capabilities.capabilitySet === 'diagnostics-v1'
+    if (
+      !scope.current() ||
+      (diagnostics && (scope.op.method !== 'getCapabilities' || candidate || catalog || approval))
+    )
+      throw Error('DEVICE_UNAVAILABLE')
     const owner: Call = {
       actor: id.actor,
       session: id.session,
@@ -88,9 +93,10 @@ export async function connectDesktop(
           view: imageInput ? 'vision' : 'text',
           readModes: imageInput ? ['ax', 'vision', 'readPixels', 'publishModel'] : ['ax'],
           destinations: ['model'],
-          admitted: ready(status)
-            ? [...localMethods, ...capabilities.methods]
-            : ['getCapabilities', 'getActionSchema'],
+          admitted:
+            !diagnostics && ready(status)
+              ? [...localMethods, ...capabilities.methods]
+              : ['getCapabilities', 'getActionSchema'],
           allowClipboard: true,
           allowSystemInput: false,
           maxWay: 'focus',

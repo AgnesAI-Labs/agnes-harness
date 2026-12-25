@@ -2,11 +2,11 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { withLease } from '@agnes/cua-macos/device'
+import { executable } from '@agnes/cua-macos/files'
+import type { MacPayload } from '@agnes/cua-macos/install'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { withLease } from '../../../src/runtime/mac-device.js'
-import { executable } from '../../../src/runtime/mac-files.js'
-import type { MacPayload } from '../../../src/runtime/mac-install.js'
-import { runMacCommand } from '../../../src/runtime/mac.js'
+import { runMacCommand } from '../../../src/platforms/macos/commands.js'
 
 const local = vi.hoisted(() => ({ home: '', execute: vi.fn(), verify: vi.fn() }))
 vi.mock('node:os', async (load) => ({
@@ -19,7 +19,7 @@ vi.mock('node:child_process', () => ({
   },
   execFileSync: local.execute,
 }))
-vi.mock('../../../src/runtime/mac-install.js', () => ({
+vi.mock('@agnes/cua-macos/install', () => ({
   macArchitecture: () => 'arm64',
   macInstaller: (_payload: MacPayload, home: string, owner: { home: string; profile: string }) => ({
     verify: () => local.verify(home, owner),

@@ -7,9 +7,8 @@ import {
   macCapabilities,
   macDevelopmentDial,
   macLaunchSpec,
-} from '@agnes/cua-macos'
-import { macArchitecture } from './mac-install.js'
-import type { VerifiedMac } from './mac-session.js'
+} from './index.js'
+import { macArchitecture, type VerifiedMac } from './install.js'
 
 export function macTarget(install: VerifiedMac, owner: Pick<Call, 'device' | 'desktop'>) {
   return macLaunchSpec(install, macArchitecture(), owner)

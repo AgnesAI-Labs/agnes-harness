@@ -4,8 +4,34 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { Candidate } from './catalog.js'
+import { ownerEndpoint } from './desktop-owner.js'
 import type { HandoffViewer } from './handoff-control.js'
-import type { createMacSubmission } from './mac-submission.js'
+import type { TextBody } from './input.js'
+
+export interface ApprovalPreview {
+  id: string
+  revision: number
+  expires: number
+  summary: string
+  fields: {
+    app: string
+    account: string
+    kind: 'person' | 'group'
+    recipient: string
+    content: string
+    version: number
+    attachments: 0
+    action: 'invoke' | 'performAction' | 'click'
+  }
+}
+
+export interface Outbox {
+  preview(
+    call: Call,
+    review: { reviewId: string; subjectRevision: string; planRevision: string; summary: string },
+    decision: Pick<ApprovalPreview, 'id' | 'revision' | 'expires'>,
+  ): ApprovalPreview | (Omit<ApprovalPreview, 'fields'> & Pick<TextBody, 'fields'>)
+}
 
 function line(stream: Duplex, signal: AbortSignal, onWaiting?: () => Promise<void>): Promise<string> {
   signal.throwIfAborted()
@@ -132,6 +158,7 @@ export function desktopApproval(
 ) {
   const { endpoint, mode, token } = route
   const candidate = route.candidate
+  const usesOwner = endpoint.kind === ownerEndpoint
   const { approvalDecisionId, approvalRevision } = id
   const selection = {
     approvalDecisionId,
@@ -263,12 +290,11 @@ export function desktopApproval(
     })
     return { lifetime: lifetime.signal, current, dispose: () => lifetime.abort() }
   }
-  // Release uses only the original signed application connection. The
-  // non-sample outbox owns all facts, including the approved AXPress operation and
-  // the effect of sending one complete plain-text message without attachments.
+  // Local edits and outgoing messages share the private connection and click
+  // witness. An edit cannot authorize a submission, even in application mode.
   function releasePresenter(
     owner: Call,
-    outbox: Pick<ReturnType<typeof createMacSubmission>, 'preview'>,
+    outbox: Outbox,
     review: Pick<ActionReviewPort, 'commitCheck' | 'recheck'>,
     readable: () => boolean,
   ): NonNullable<ActionReviewPort['present']> {
@@ -284,8 +310,7 @@ export function desktopApproval(
         review.commitCheck(next, ready)
       if (
         !channel ||
-        endpoint.kind !== 'macos-unix' ||
-        mode !== 'step' ||
+        !usesOwner ||
         owner.permissionMode !== mode ||
         next.org !== id.org ||
         next.session !== id.session ||
@@ -294,8 +319,9 @@ export function desktopApproval(
         owner.session !== next.session ||
         ready.kind !== 'write' ||
         ready.mode !== mode ||
-        ready.approval !== 'outward_once' ||
-        ready.risk !== 'outward' ||
+        (ready.localPreview
+          ? ready.approval !== 'human_once' || ready.risk !== 'critical'
+          : mode !== 'step' || ready.approval !== 'outward_once' || ready.risk !== 'outward') ||
         !current()
       )
         throw Error('STALE_REVIEW')
@@ -318,6 +344,7 @@ export function desktopApproval(
       const outward = outbox.preview({ ...owner, toolUseId: next.toolUseId }, ready, decision)
       const { id: key, revision, summary, expires } = outward
       if (
+        (outward.fields.kind === 'edit') !== !!ready.localPreview ||
         key !== decision.id ||
         revision !== decision.revision ||
         expires !== decision.expires ||
@@ -362,7 +389,7 @@ export function desktopApproval(
     // No application selection or grant. The native peer consumes this
     // challenge before any sample lease opens, on a separate connection.
     async watchSample(signal: AbortSignal) {
-      if (endpoint.kind !== 'macos-unix') throw Error('PAIRING_INCOMPLETE')
+      if (!usesOwner) throw Error('PAIRING_INCOMPLETE')
       const channel = open(signal)
       channel.write(
         JSON.stringify({
@@ -380,7 +407,7 @@ export function desktopApproval(
       live = true
       return { socket: endpoint.address, challenge: reply.challenge as string }
     },
-    async presentSample(preview: import('./mac-submission.js').SamplePreview, signal: AbortSignal) {
+    async presentSample(preview: ApprovalPreview, signal: AbortSignal) {
       const channel = client
       if (paired || !channel || !live || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
       try {
@@ -547,7 +574,7 @@ export function desktopApproval(
       }
     },
     async approve(pipe: Duplex, signal: AbortSignal) {
-      if (client || (endpoint.kind === 'macos-unix' && !candidate)) throw Error('PAIRING_INCOMPLETE')
+      if (client || (usesOwner && !candidate)) throw Error('PAIRING_INCOMPLETE')
       if (candidate) {
         if (!decisionId || !preparation || preparation.destroyed) throw Error('PAIRING_INCOMPLETE')
         pipe.write(
@@ -574,9 +601,7 @@ export function desktopApproval(
           query,
           offer,
           ...(candidate ? { ...selection, decisionId } : {}),
-          ...(endpoint.kind === 'macos-unix' && route.historyOwner
-            ? { history: true, historyOwner: route.historyOwner }
-            : {}),
+          ...(usesOwner && route.historyOwner ? { history: true, historyOwner: route.historyOwner } : {}),
         }) + '\n',
       )
       const reply = JSON.parse(await line(channel, signal))
@@ -612,9 +637,7 @@ export function desktopApproval(
       } = reply
       if (
         reply.launch === false ||
-        (endpoint.kind === 'macos-unix' &&
-          catalog.newInstance === true &&
-          catalog.apps?.[reply.index]?.strong === true)
+        (usesOwner && catalog.newInstance === true && catalog.apps?.[reply.index]?.strong === true)
       )
         launchPipe = pipe
       pipe.write(JSON.stringify({ ...signed, ...route.nativeAddress() }) + '\n')
@@ -639,11 +662,7 @@ export function desktopApproval(
         const accepted = JSON.parse(acknowledgement)
         if (accepted.live !== true || channel.destroyed || channel.readableEnded)
           throw Error('PAIRING_INCOMPLETE')
-        if (
-          endpoint.kind === 'macos-unix' &&
-          typeof accepted.history === 'string' &&
-          /^[a-f0-9]{64}$/.test(accepted.history)
-        ) {
+        if (usesOwner && typeof accepted.history === 'string' && /^[a-f0-9]{64}$/.test(accepted.history)) {
           // Derive the approved application independently of the receipt file.
           // The helper accepted this exact offer, mode and index before ready.
           const identity = catalog.apps?.[reply.index]?.identity

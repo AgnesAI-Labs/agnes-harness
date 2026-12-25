@@ -1,29 +1,27 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ownerRef } from '@agnes/cua/owner'
+import {
+  requireSafe as check,
+  desktopFilesAvailable,
+  present,
+  privateFile,
+  storePath,
+} from './desktop-files.js'
+import { readDesktopOwner } from './desktop-owner.js'
 import { samePrincipal } from './history.js'
-import { requireSafe as check, present } from './mac-files.js'
-import { openMacHistory } from './mac-history.js'
-import { ownerRef } from './mac-registry.js'
+import { openDesktopHistory } from './history-store.js'
 import { projectDesktopRecord } from './record.js'
 
 type Scope = { home: string; profile: string; dataDir: string }
-type Reader = ReturnType<typeof openMacHistory>
+type Reader = ReturnType<typeof openDesktopHistory>
 function localOwner({ home }: Scope) {
-  const path = join(home, 'desktop-access.json')
-  const file = lstatSync(path)
-  check(file.isFile() && file.uid === process.getuid?.() && !(file.mode & 0o077) && file.size <= 1024)
-  const { token, endpoint, protocol } = JSON.parse(readFileSync(path, 'utf8'))
-  check(
-    protocol === 4 &&
-      /^[a-f0-9]{64}$/.test(token) &&
-      endpoint.kind === 'macos-unix' &&
-      /^\/tmp\/agh-control-[a-zA-Z0-9]{6}\/owner\.sock$/.test(endpoint.address),
-  )
-  return { token: token as string, path: endpoint.address as string }
+  const { socket, token } = readDesktopOwner(join(home, 'desktop-access.json'))
+  return { token, path: socket }
 }
 
 // The desktop launcher serves the local principal only. Resolve the actual
@@ -86,8 +84,7 @@ function changed(scope: Scope, session: string) {
   for (const file of ['desktop-history.json', 'desktop-history-' + ownerRef(scope) + '.epoch']) {
     const path = join(scope.home, file)
     if (present(path)) {
-      const info = lstatSync(path)
-      check(info.isFile() && info.size <= 65536 && !(info.mode & 0o077))
+      check(privateFile(path).size <= 65536)
       hash.update(readFileSync(path))
     }
   }
@@ -95,20 +92,20 @@ function changed(scope: Scope, session: string) {
 }
 
 export function desktopHistoryRoute(scope: Scope, origin: string) {
+  const databasePath = join(storePath(scope.home, 'history'), 'history.sqlite')
   let store: Reader | undefined
   let db: ReturnType<typeof ledger> | undefined
   let closed = false
   function open() {
-    check(
-      !closed && scope.profile === 'local-dev' && present(join(scope.home, 'mac-history', 'history.sqlite')),
-    )
+    check(!closed && scope.profile === 'local-dev')
+    privateFile(databasePath)
     db ??= ledger(scope)
     const log = db
-    store ??= openMacHistory(scope.home, (p) => p.profile === scope.profile && log.visible(p.session))
+    store ??= openDesktopHistory(scope.home, (p) => p.profile === scope.profile && log.visible(p.session))
     return { history: store, log }
   }
   function sweep() {
-    if (closed || !present(join(scope.home, 'mac-history', 'history.sqlite'))) return
+    if (closed || !desktopFilesAvailable() || !present(databasePath)) return
     const { history, log } = open()
     history.purge()
     for (const chat of history.index.chats()) {

@@ -1,15 +1,28 @@
+import { declareCapabilities } from '@agnes/cua'
 import { macCapabilities } from '@agnes/cua-macos'
-import type { HandoffViewer } from './handoff-control.js'
-import { macApproval } from './mac-approval.js'
-import { readCatalog } from './mac-catalog.js'
-import { macProvider, macTarget } from './mac-channel.js'
-import { acquireMacDevice } from './mac-device.js'
-import { macFeedback } from './mac-feedback.js'
-import { createMacHandoffs } from './mac-handoff.js'
-import { chooseHandoff, createMacHandoffControl } from './mac-handoff-control.js'
-import { macHistoryPorts } from './mac-history.js'
-import type { MacPayload } from './mac-install.js'
-import type { DesktopDevice, SessionScope } from './platform.js'
+import { readCatalog } from '@agnes/cua-macos/catalog'
+import { macProvider, macTarget } from '@agnes/cua-macos/channel'
+import { acquireMacDevice } from '@agnes/cua-macos/device'
+import { chooseHandoff } from '@agnes/cua-macos/handoff'
+import type { MacPayload } from '@agnes/cua-macos/install'
+import { validateCatalogQuery } from '../../runtime/catalog.js'
+import { desktopFeedback } from '../../runtime/feedback.js'
+import type { HandoffViewer } from '../../runtime/handoff-control.js'
+import { createSessionHandoffs } from '../../runtime/handoff-store.js'
+import { desktopHistoryPorts } from '../../runtime/history-store.js'
+import type { DesktopDevice, SessionScope } from '../../runtime/platform.js'
+import { macApproval } from './approval.js'
+import { createMacHandoffControl } from './handoff-control.js'
+
+const diagnostics = declareCapabilities({
+  capabilitySet: 'diagnostics-v1',
+  methods: ['getActionSchema'],
+  keyboard: [],
+  features: [],
+  directedScroll: false,
+  appLevelAccessibility: false,
+  systemInput: [],
+})
 
 export async function acquireMacPlatform(
   payload: MacPayload,
@@ -19,6 +32,7 @@ export async function acquireMacPlatform(
   signal: AbortSignal,
 ): Promise<DesktopDevice> {
   const { id, op, profile, identity, options } = scope
+  if (op.method === 'findApps') validateCatalogQuery(op.params.query)
   const { candidate, ensureRunning, catalog } = options
   const summary = op.method === 'getCapabilities'
   const query = candidate?.bundle ?? (op.method === 'findApps' ? (op.params.query ?? '') : '')
@@ -36,27 +50,41 @@ export async function acquireMacPlatform(
     }
   }
   try {
-    const device = await acquireMacDevice(payload, signal, summary, route?.desktopSocket, !!catalog)
+    const device = await acquireMacDevice(
+      payload,
+      { home, profile },
+      signal,
+      summary,
+      route?.desktopSocket,
+      !!catalog,
+    )
     release = device.release
     const { verified, inspect } = device
+    const capabilities =
+      verified.capabilitySet === macCapabilities.capabilitySet ? macCapabilities : diagnostics
+    if (capabilities === diagnostics && (!summary || verified.capabilitySet !== diagnostics.capabilitySet))
+      throw Error('DEVICE_UNAVAILABLE')
     const approval = candidate ? route : undefined
     return {
       target: macTarget(verified, { device: 'mac', desktop: 'console' }),
       epoch: 'desktopControl' in verified ? verified.desktopControl.controlEpoch : 0,
-      capabilities: macCapabilities,
+      capabilities,
       approval,
       inspect() {
         const status = inspect()
         const inputIsolated = typeof status.inputReady === 'boolean' ? !status.inputReady : null
         return {
-          capabilities: macCapabilities,
+          capabilities,
           permissions: { accessibility: status.accessibility, screenRecording: status.screen },
           sessionLocked: status.locked,
           inputIsolated,
           // An isolated device can still serve AX reads. Only summaries
           // need this probe because catalog and binding verify their own route.
           ready:
-            status.accessibility === true && status.locked === false && (!summary || inputIsolated !== null),
+            capabilities !== diagnostics &&
+            status.accessibility === true &&
+            status.locked === false &&
+            (!summary || inputIsolated !== null),
         }
       },
       provider(authority, onExit) {
@@ -67,21 +95,26 @@ export async function acquireMacPlatform(
           authority,
         )
       },
-      async catalog(query, abort) {
+      async catalog(request, abort) {
         if (!route || !catalog) throw Error('DESKTOP_UNAVAILABLE')
-        const term = query?.trim()
-        return readCatalog(verified.app, route.desktopSocket, term ? 'findApps' : 'listApps', abort, term)
+        return readCatalog(
+          verified.app,
+          route.desktopSocket,
+          request.method,
+          abort,
+          request.method === 'findApps' ? request.params.query : undefined,
+        )
       },
-      feedback: (channel) => macFeedback(home, channel),
+      feedback: (channel) => desktopFeedback(home, channel),
       history: (visible, allowed) =>
-        macHistoryPorts(
+        desktopHistoryPorts(
           home,
           visible,
           () => approval?.history?.(),
           allowed,
           () => approval?.historyApp?.(),
         ),
-      handoffs: (revision, seq) => createMacHandoffs(home, revision, Date.now, { org: id.org, seq }),
+      handoffs: (revision, seq) => createSessionHandoffs(home, revision, Date.now, { org: id.org, seq }),
       control(toolUseId, retired, readable) {
         if (!approval || !candidate) throw Error('STALE_HANDOFF')
         return {

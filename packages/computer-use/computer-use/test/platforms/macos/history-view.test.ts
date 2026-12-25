@@ -4,13 +4,13 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ownerRef } from '@agnes/cua/owner'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
 import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
+import { desktopHistoryPorts } from '../../../src/runtime/history-store.js'
 import { desktopHistoryRoute } from '../../../src/runtime/history-view.js'
-import { macHistoryPorts } from '../../../src/runtime/mac-history.js'
-import { ownerRef } from '../../../src/runtime/mac-registry.js'
 import { epochFor, home, png } from '../../fixtures/history.js'
 
 it.skipIf(process.platform !== 'darwin')(
@@ -100,7 +100,7 @@ it.skipIf(process.platform !== 'darwin')(
         ]),
         { mode: 0o600 },
       )
-      const writer = macHistoryPorts(
+      const writer = desktopHistoryPorts(
         dir,
         () => true,
         () => receipt,

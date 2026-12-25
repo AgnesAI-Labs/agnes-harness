@@ -1,8 +1,14 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { macDevelopmentDial } from '@agnes/cua-macos'
+import { readCatalog } from '@agnes/cua-macos/catalog'
+import { acquireMacDevice } from '@agnes/cua-macos/device'
 import { syntheticDesktop } from '@agnes/cua-testkit'
+import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
-import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { setup } from '../../fixtures/desktop.js'
+import { home } from '../../fixtures/history.js'
 import { mockMacConnection } from './fixtures/connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
@@ -10,28 +16,43 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   macDevelopmentDial: vi.fn(),
 }))
 const fake = vi.hoisted(() => ({ epoch: 0, screen: false, release: vi.fn() }))
+vi.mock('@agnes/cua-macos/catalog', () => ({ readCatalog: vi.fn() }))
 function inspectMac() {
   return { locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }
 }
-vi.mock('../../../src/runtime/mac-device.js', () => ({
-  acquireMacDevice: async () => ({
+vi.mock('@agnes/cua-macos/device', () => ({
+  acquireMacDevice: vi.fn(async () => ({
     verified: {
+      capabilitySet: 'macos-ax-v1',
+      app: '/fixture',
       helperBuild: 'fixture',
       manifestDigest: 'a'.repeat(64),
       desktopControl: { instance: '1.2.3.4', controlEpoch: fake.epoch },
     },
     inspect: inspectMac,
     release: fake.release,
-  }),
+  })),
 }))
-vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('@agnes/cua-macos/install', () => ({ macArchitecture: () => 'arm64' }))
 
 it('reviews a global summary without pairing, selecting an app, launching or reusing its permit', async () => {
   const { origin, id } = setup()
   const mount = macNativeAction(
-    { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '', channel: 'release' },
+    {
+      manifest: '',
+      signature: '',
+      archive: '',
+      publicKey: '',
+      contractSha256: '',
+      channel: 'release',
+      keyId: 'release-1',
+      helperBuild: 'fixture',
+      teamId: 'AAAAAAAAAA',
+      releaseSequence: 1,
+      manifestSha256: 'a'.repeat(64),
+    },
     'local-dev',
-    '/unused',
+    home(),
   )
   const row = mount(origin, { integrity: 'trusted', current: () => true })
   if (!row) throw Error('Missing row')
@@ -50,7 +71,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     const input = { method: 'getCapabilities', params: {} }
     const ready = await review.prepare(call, input, signal, source)
     if (ready.kind !== 'read') throw Error(JSON.stringify(ready))
-    expect(lifecycle.snapshot().paired).toBe(false)
+    expect(lifecycle.snapshot()).toMatchObject({ paired: false })
     expect(await review.recheck(call, ready.reviewId, signal)).toEqual(ready)
     const handle = await review.issuePermit(
       call,
@@ -82,6 +103,84 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     await lifecycle.close('exit')
   }
 })
+it('passes the reviewed discovery method and original query to the Mac catalog', async () => {
+  const { origin, id } = setup()
+  const root = home()
+  writeFileSync(
+    join(root, 'desktop-access.json'),
+    JSON.stringify({
+      protocol: 4,
+      mode: 'step',
+      token: 'a'.repeat(64),
+      endpoint: { kind: 'macos-unix', address: '/tmp/agh-control-test01/owner.sock' },
+    }),
+    { mode: 0o600 },
+  )
+  const row = macNativeAction(
+    { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+    'local-dev',
+    root,
+  )(origin, { integrity: 'trusted', current: () => true })
+  if (!row) throw Error('Missing row')
+  const { lifecycle, review } = row
+  const signal = AbortSignal.timeout(3000)
+  fake.screen = true
+  const installed = {
+    name: 'Reader',
+    bundle: 'example.reader',
+    identity: 'c'.repeat(64),
+    binding: 'd'.repeat(64),
+    running: false,
+    strong: true,
+  }
+  vi.mocked(readCatalog).mockImplementation(async (_app, _socket, method) =>
+    method === 'findApps' ? [installed] : [],
+  )
+  await lifecycle.open(signal)
+  try {
+    for (const query of [undefined, null, '', ' Reader ']) {
+      const input =
+        query === undefined ? { method: 'listApps', params: {} } : { method: 'findApps', params: { query } }
+      const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
+      const ready = await review.prepare(call, input, signal, { seq: 1, text: 'inspect' })
+      if (ready.kind !== 'read') throw Error('Expected a catalog read')
+      const handle = await review.issuePermit(
+        call,
+        {
+          ...ready,
+          generation: call.generation,
+          attempt: 1,
+          authorizationId: 'grant',
+          effectId: 'effect',
+          intentSeq: '1',
+        },
+        signal,
+      )
+      const result = await review.invocation(handle).invoke(call.toolUseId, input, signal)
+      expect(result).toMatchObject(query === undefined ? [] : [{ displayName: 'Reader', isRunning: false }])
+      expect(vi.mocked(readCatalog).mock.calls.at(-1)?.slice(2)).toEqual([
+        input.method,
+        expect.any(AbortSignal),
+        query,
+      ])
+    }
+    vi.mocked(acquireMacDevice).mockClear()
+    vi.mocked(readCatalog).mockClear()
+    for (const query of [' \t ', 'x'.repeat(4097)]) {
+      const input = { method: 'findApps', params: { query } }
+      const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
+      await expect(review.prepare(call, input, signal, { seq: 1, text: 'inspect' })).rejects.toThrow(
+        'INVALID_REQUEST',
+      )
+    }
+    expect(acquireMacDevice).not.toHaveBeenCalled()
+    expect(readCatalog).not.toHaveBeenCalled()
+  } finally {
+    await lifecycle.close('exit')
+    fake.screen = false
+  }
+})
+
 it('binds a debug chat to the isolated sample without a Desktop grant or a second picker', async () => {
   const { origin, id } = setup()
   fake.screen = true
@@ -114,12 +213,12 @@ it('binds a debug chat to the isolated sample without a Desktop grant or a secon
   const row = macNativeAction(
     { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
     'local-dev',
-    '/unused',
+    home(),
   )(origin, { integrity: 'trusted', current: () => true })
   if (!row) throw Error('missing row')
   const { review, lifecycle } = row
   const signal = AbortSignal.timeout(3000)
-  const run = async (method: string, params: object) => {
+  const run = async (method: string, params: Record<string, JsonValue>) => {
     const input = { method, params }
     const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'inspect' })

@@ -11,8 +11,8 @@ import {
   remove,
   requireSafe,
   type Tree,
-} from './mac-files.js'
-import { type Copy, type RecordState, rootId, type Save } from './mac-registry.js'
+} from './files.js'
+import { type Copy, type RecordState, rootId, type Save } from './registry.js'
 
 type Verify = (path: string, copy: Copy) => Tree
 

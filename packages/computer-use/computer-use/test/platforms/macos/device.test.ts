@@ -1,15 +1,16 @@
 import { macActionCatalog } from '@agnes/cua-macos'
+import { probe } from '@agnes/cua-macos/device'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { acquireMacPlatform } from '../../../src/platforms/macos/device.js'
 import { applicationCatalog } from '../../../src/runtime/catalog.js'
 import { connectDesktop } from '../../../src/runtime/connection.js'
 import { writeGuard } from '../../../src/runtime/input.js'
-import { probe, scopedPayload } from '../../../src/runtime/mac-device.js'
-import { acquireMacPlatform } from '../../../src/runtime/mac-platform.js'
 import type { DesktopPlatform, SessionScope } from '../../../src/runtime/platform.js'
 import { setup } from '../../fixtures/desktop.js'
 
 const install = {
   app: '/fixture/mac.app',
+  capabilitySet: 'macos-ax-v1',
   helperBuild: 'fixture',
   manifestDigest: 'a'.repeat(64),
   executableSha256: 'test',
@@ -18,17 +19,17 @@ const install = {
 const worker = { accessibility: true, screen: false, locked: false, inputMonitoring: false }
 const state = { peer: 'verified', guide: 'agh-cu-guide-v1', catalog: 'agh-cu-catalog-v2', leases: 0 }
 
-vi.mock('../../../src/runtime/mac-install.js', () => ({
+vi.mock('@agnes/cua-macos/install', () => ({
   macArchitecture: () => 'arm64',
   macInstaller: () => ({ verify: () => install }),
 }))
-vi.mock('../../../src/runtime/mac-lock.js', () => ({
+vi.mock('@agnes/cua-macos/lock', () => ({
   acquire() {
     state.leases++
     return () => state.leases--
   },
 }))
-vi.mock('../../../src/runtime/mac-approval.js', () => ({
+vi.mock('../../../src/platforms/macos/approval.js', () => ({
   macApproval: () => ({ desktopSocket: '/fixture/socket', close() {} }),
 }))
 vi.mock('node:child_process', () => ({
@@ -60,10 +61,7 @@ const platform: DesktopPlatform = {
   afterHandoff: () => true,
   acquire: (scope, abort) =>
     acquireMacPlatform(
-      scopedPayload(
-        { archive: '', manifest: '', signature: '', contractSha256: '', publicKey: '' },
-        { home: '/fixture', profile: scope.profile },
-      ),
+      { archive: '', manifest: '', signature: '', contractSha256: '', publicKey: '' },
       '/fixture',
       undefined,
       scope,
@@ -95,6 +93,26 @@ beforeEach(() => {
 })
 
 const operation = { method: 'getApp', params: { selector: 'app' } } as const
+
+it('keeps signed diagnostic builds out of the execution path even with AX and screen permissions', async () => {
+  install.capabilitySet = 'diagnostics-v1'
+  worker.screen = true
+  try {
+    const session = await connectDesktop(platform, scope({ method: 'getCapabilities', params: {} }), signal)
+    try {
+      const summary = session.methods.discovery?.(true)
+      expect(summary?.methods).toEqual(['getCapabilities', 'getActionSchema'])
+      expect(summary?.keyboard).toEqual([])
+      expect(summary?.permissions).toEqual({ accessibility: true, screenRecording: true })
+    } finally {
+      await session.close()
+    }
+    await expect(platform.acquire(scope(operation), signal)).rejects.toThrow('DEVICE_UNAVAILABLE')
+    expect(state.leases).toBe(0)
+  } finally {
+    install.capabilitySet = 'macos-ax-v1'
+  }
+})
 
 it('admits an authenticated AX session while management still requires both grants', async () => {
   expect((await probe(install, '/fixture/socket')).ready).toBe(false)

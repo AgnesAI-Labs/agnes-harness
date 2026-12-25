@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants,
@@ -11,11 +11,12 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join, normalize } from 'node:path'
-import { directory, type FileRecord, present, requireSafe } from './mac-files.js'
-import { acquire, management } from './mac-lock.js'
+import { join } from 'node:path'
+import { directory, type FileRecord, present, requireSafe } from './files.js'
+import { acquire, management } from './lock.js'
 
-export type MacOwner = { home: string; profile: string }
+export { type OwnerScope as MacOwner, ownerRef } from '@agnes/cua/owner'
+
 export type Source = { manifest: string; signature: string; archive: string }
 export type Copy = {
   root: string
@@ -40,14 +41,8 @@ export type RecordState = {
   pending: { temp: string; other: Copy | null; repair?: true } | null
 }
 export type Save = (next: RecordState) => void
-const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const hex = (s: string) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
-
-export function ownerRef({ home, profile }: MacOwner) {
-  requireSafe(isAbsolute(home) && profile && !/[/\\\0]/.test(profile) && profile !== '.' && profile !== '..')
-  return hash(JSON.stringify([normalize(home).replace(/\/$/, ''), profile]))
-}
 
 export function rootId(path: string) {
   const stat = directory(path)

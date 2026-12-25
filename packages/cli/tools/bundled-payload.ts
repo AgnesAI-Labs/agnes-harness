@@ -30,7 +30,7 @@ import { copyExamplePayload } from './example-payload.js'
 const repoPackages = join(import.meta.dirname, '../..')
 
 /** Copy only runtime payload, never repository tests or personal working files. */
-export async function copyBundledPlugins(outputDirectory: string, version = '0.0.0'): Promise<void> {
+export async function copyBundledPlugins(outputDirectory: string, version = '0.0.0') {
   const presentations = await buildPresentations()
   for (const { name: helper } of [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES]) {
     const destination = join(outputDirectory, 'bundled-plugins', helper)
@@ -84,6 +84,7 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
     ]),
   )
   await writeFile(join(outputDirectory, BUNDLED_PLUGIN_DIGESTS), `${JSON.stringify(digests, null, 2)}\n`)
+  return digests
 }
 
 /** Ship the curated example payload independently of the user's workspace. */

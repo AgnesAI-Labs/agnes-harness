@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ownerRef } from '@agnes/cua/owner'
 import { onTestFinished } from 'vitest'
-import { ownerRef } from '../../src/runtime/mac-registry.js'
 export function home() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agh-vision-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))

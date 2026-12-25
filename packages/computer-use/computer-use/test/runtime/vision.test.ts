@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
-import { macHistoryPorts, openMacHistory } from '../../src/runtime/mac-history.js'
+import { desktopHistoryPorts, openDesktopHistory } from '../../src/runtime/history-store.js'
 import { epochFor, home, png } from '../fixtures/history.js'
 
 const step = {
@@ -40,7 +40,7 @@ it('separates history from publishing, protects the hourly budget and retires in
       ]),
       { mode: 0o600 },
     )
-  const store = macHistoryPorts(
+  const store = desktopHistoryPorts(
     dir,
     () => true,
     () => receipt,
@@ -91,7 +91,7 @@ it('separates history from publishing, protects the hourly budget and retires in
   } finally {
     store.close()
   }
-  const reader = openMacHistory(dir, () => true)
+  const reader = openDesktopHistory(dir, () => true)
   try {
     expect(() => reader.reserve({ ...owner, lane: 'new' })).toThrow('RESOURCE_BUSY')
     expect(() => reader.reserve({ ...owner, session: 'other', profile: 'another' })).toThrow('RESOURCE_BUSY')
@@ -112,7 +112,7 @@ it('shares a rolling device allowance and reserves both wait samples or neither'
   const a = syntheticCall
   const b = { ...a, actor: 'other', profile: 'other', session: 'second' }
   const session = (id: string) =>
-    macHistoryPorts(
+    desktopHistoryPorts(
       dir,
       (p) => p.session === id,
       () => undefined,
@@ -150,18 +150,34 @@ it('shares a rolling device allowance and reserves both wait samples or neither'
 
 it('retains old capture debt and refuses a competing SQLite writer without a partial debit', () => {
   const dir = home()
-  openMacHistory(dir, () => true).close()
+  openDesktopHistory(dir, () => true).close()
   const db = new DatabaseSync(join(dir, 'mac-history', 'history.sqlite'))
   db.exec('DROP TABLE captures; CREATE TABLE captures (session TEXT NOT NULL, at INTEGER NOT NULL)')
   const old = db.prepare('INSERT INTO captures VALUES (?,?)')
   for (let i = 0; i < 119; i++) old.run('old-scope', Date.now())
-  const store = openMacHistory(dir, () => true)
+  const store = openDesktopHistory(dir, () => true)
   try {
     db.exec('BEGIN IMMEDIATE')
     expect(() => store.reserve(syntheticCall)).toThrow('RESOURCE_BUSY')
     db.exec('ROLLBACK')
     store.reserve(syntheticCall)
     expect(() => store.reserve({ ...syntheticCall, session: 'other' })).toThrow('RESOURCE_BUSY')
+    expect(
+      db
+        .prepare("SELECT name FROM pragma_table_info('captures')")
+        .all()
+        .map((row) => row.name),
+    ).toEqual(['session', 'at'])
+    expect(db.prepare('SELECT count(*) AS n FROM captures').get()).toMatchObject({ n: 120 })
+    const reopened = openDesktopHistory(dir, () => true)
+    try {
+      expect(() => reopened.reserve(syntheticCall)).toThrow('RESOURCE_BUSY')
+      db.exec("UPDATE captures SET at = 0 WHERE session='old-scope'")
+      reopened.reserve(syntheticCall, 2)
+      expect(() => store.reserve(syntheticCall, 2)).toThrow('RESOURCE_BUSY')
+    } finally {
+      reopened.close()
+    }
   } finally {
     if (db.isTransaction) db.exec('ROLLBACK')
     db.close()
@@ -174,10 +190,10 @@ it('keeps screenshot, wait and write limits independent inside the shared captur
   const a = syntheticCall
   const b = { ...a, session: 'second' }
   const open = () =>
-    openMacHistory(dir, () => true, { captures: 9, screenshots: 3, waitSamples: 2, writes: 2 })
+    openDesktopHistory(dir, () => true, { captures: 9, screenshots: 3, waitSamples: 2, writes: 2 })
   const first = open()
   const second = open()
-  const tighter = openMacHistory(dir, () => true, { captures: 5, screenshots: 3 })
+  const tighter = openDesktopHistory(dir, () => true, { captures: 5, screenshots: 3 })
   const start = Date.now()
   const now = vi.spyOn(Date, 'now').mockReturnValue(start)
   try {
@@ -223,8 +239,8 @@ it('bounds sealed history across chats, rechecks concurrent saves and frees only
   writeFileSync(join(dir, 'desktop-history.json'), JSON.stringify([receipt(a, id), receipt(b, other)]), {
     mode: 0o600,
   })
-  const open = (token: string, limits?: Parameters<typeof macHistoryPorts>[5]) =>
-    macHistoryPorts(
+  const open = (token: string, limits?: Parameters<typeof desktopHistoryPorts>[5]) =>
+    desktopHistoryPorts(
       dir,
       () => true,
       () => token,
@@ -307,7 +323,7 @@ it('rejects a history receipt from another chat in the same profile', async () =
   })
   const signal = new AbortController().signal
   for (const p of [owner, other]) {
-    const store = macHistoryPorts(
+    const store = desktopHistoryPorts(
       dir,
       (x) => x.session === p.session,
       () => id,

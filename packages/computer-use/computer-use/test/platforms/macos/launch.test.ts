@@ -1,17 +1,17 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { macDevelopmentDial } from '@agnes/cua-macos'
+import { readCatalog } from '@agnes/cua-macos/catalog'
 import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
 import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
-import { readCatalog } from '../../../src/runtime/mac-catalog.js'
-import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { setup } from '../../fixtures/desktop.js'
 import { activeMacPermissions, mockMacConnection } from './fixtures/connection.js'
 
@@ -19,18 +19,23 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-vi.mock('../../../src/runtime/mac-catalog.js', async (load) => ({
-  ...(await load<typeof import('../../../src/runtime/mac-catalog.js')>()),
+vi.mock('@agnes/cua-macos/catalog', async (load) => ({
+  ...(await load<typeof import('@agnes/cua-macos/catalog')>()),
   readCatalog: vi.fn(),
 }))
-vi.mock('../../../src/runtime/mac-device.js', () => ({
+vi.mock('@agnes/cua-macos/device', () => ({
   acquireMacDevice: async () => ({
     inspect: activeMacPermissions,
-    verified: { app: '/fixture', helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
+    verified: {
+      capabilitySet: 'macos-ax-v1',
+      app: '/fixture',
+      helperBuild: 'fixture',
+      manifestDigest: 'a'.repeat(64),
+    },
     release() {},
   }),
 }))
-vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('@agnes/cua-macos/install', () => ({ macArchitecture: () => 'arm64' }))
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 
@@ -56,7 +61,7 @@ const scenarios = [
 it.skipIf(process.platform !== 'darwin').each(scenarios)(
   'binds launch to one approved selection (%s)',
   async (scenario) => {
-    const home = mkdtempSync(join(tmpdir(), 'agh-launch-'))
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'agh-launch-'))
     const { origin, id } = setup()
     const cards: string[] = []
     const cancelling = scenario === 'cancel' || scenario === 'cancelInstance'
@@ -125,7 +130,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         apps: [record()],
       })
       const response = once(peer, 'data', { signal })
-      peer.write(offer + '\n')
+      peer.write(`${offer}\n`)
       const [reply] = await Promise.race([response, unexpected])
       const selection = JSON.parse(String(reply))
       const key = createPublicKey({
@@ -141,7 +146,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         expect(verify(null, Buffer.from(subject), key, bytes)).toBe(true)
         const channel = createConnection(selection.socket)
         const answer = once(channel, 'data')
-        channel.write(JSON.stringify({ verify: hash(bytes) }) + '\n')
+        channel.write(`${JSON.stringify({ verify: hash(bytes) })}\n`)
         expect(String((await answer)[0])).toBe('1')
         channel.destroy()
       }
@@ -175,6 +180,10 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
           running: true,
         }
         if (input.method === 'getApp' && running) return selectedApp
+        if (input.method === 'listWindows') {
+          expect(input.params).toEqual({ appHandle: selectedApp.appHandle })
+          return []
+        }
         expect(input.method).toBe(explicit ? 'launchApp' : 'getApp')
         if (!approval) throw Error('No launch approval expected')
         const signed = JSON.parse(String((await approval)[0]))
@@ -271,7 +280,18 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     } else {
       expect(result).toMatchObject(explicit ? { dispatched: true } : { appHandle: 'instance', running: true })
       expect(launches).toBe(scenario === 'running' || scenario === 'concurrentOpen' ? 0 : 1)
-      if (explicit) expect(await run(newInstance)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+      if (explicit) {
+        const original = { method: 'listWindows', params: { appHandle: 'instance' } }
+        expect(await run(original)).toEqual([])
+        expect(await run({ ...original, params: { appHandle: 'unselected' } })).toMatchObject({
+          kind: 'deny',
+          code: 'STALE_TARGET',
+        })
+        expect(await run(newInstance)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+        expect(await run(original)).toEqual([])
+        expect(launches).toBe(1)
+        expect(pairings).toBe(1)
+      }
     }
     expect(existsSync(join(home, 'desktop-history.json'))).toBe(false)
     expect(cards).toEqual([

@@ -1,12 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { macControlStamp } from '@agnes/cua-macos'
-import { executable, requireSafe } from './mac-files.js'
-import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
-import { acquire } from './mac-lock.js'
-import type { MacOwner } from './mac-registry.js'
-import type { VerifiedMac } from './mac-session.js'
+import { executable, requireSafe } from './files.js'
+import { macControlStamp } from './index.js'
+import { type MacPayload, macArchitecture, macInstaller, type VerifiedMac } from './install.js'
+import { acquire } from './lock.js'
+import type { MacOwner } from './registry.js'
 
 function permissions(bytes: Buffer) {
   requireSafe(bytes.length <= 1024)
@@ -108,15 +107,6 @@ export async function withLease<T>(home: string, exclusive: boolean, run: () => 
   }
 }
 
-// Bind the Host's resolved profile to a private payload copy, keeping owner
-// selection outside plugin arguments and independent across concurrent rows.
-const scopes = new WeakMap<MacPayload, MacOwner>()
-export function scopedPayload(payload: MacPayload, scope: MacOwner) {
-  const copy = { ...payload }
-  scopes.set(copy, scope)
-  return copy
-}
-
 // Use the same authenticated Launch Services worker as pairing, without showing a chooser.
 export function capabilityStatus(install: VerifiedMac) {
   const bytes = execFileSync(
@@ -141,6 +131,7 @@ export function capabilityStatus(install: VerifiedMac) {
 
 export async function acquireMacDevice(
   payload: MacPayload,
+  owner: MacOwner,
   signal: AbortSignal,
   summary = false,
   desktopSocket?: string,
@@ -151,7 +142,6 @@ export async function acquireMacDevice(
   requireSafe(uid !== 0 && uid === process.getuid?.())
   const release = acquire(homedir, false)
   try {
-    const owner = scopes.get(payload)
     requireSafe(owner)
     const installer = macInstaller(payload, homedir, owner)
     const verified = installer.verify()

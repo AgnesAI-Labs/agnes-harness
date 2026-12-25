@@ -4,9 +4,9 @@ import { macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { expect, it, vi } from 'vitest'
+import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { createToolDefinition } from '../../../src/plugin.js'
-import { openMacHistory } from '../../../src/runtime/mac-history.js'
-import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { openDesktopHistory } from '../../../src/runtime/history-store.js'
 import { setup } from '../../fixtures/desktop.js'
 import { epochFor, home, png } from '../../fixtures/history.js'
 import { mockMacConnection } from './fixtures/connection.js'
@@ -19,8 +19,8 @@ const fake = vi.hoisted(() => ({ screen: false, revision: 1, confirm: vi.fn(), h
 function inspectMac() {
   return { locked: false, screen: fake.screen, accessibility: true }
 }
-vi.mock('../../../src/runtime/mac-catalog.js', async (load) => ({
-  ...(await load<typeof import('../../../src/runtime/mac-catalog.js')>()),
+vi.mock('@agnes/cua-macos/catalog', async (load) => ({
+  ...(await load<typeof import('@agnes/cua-macos/catalog')>()),
   readCatalog: async () => [
     {
       name: 'Editor',
@@ -32,15 +32,15 @@ vi.mock('../../../src/runtime/mac-catalog.js', async (load) => ({
     },
   ],
 }))
-vi.mock('../../../src/runtime/mac-device.js', () => ({
+vi.mock('@agnes/cua-macos/device', () => ({
   acquireMacDevice: async () => ({
-    verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
+    verified: { capabilitySet: 'macos-ax-v1', helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
     inspect: inspectMac,
     release() {},
   }),
 }))
-vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
-vi.mock('../../../src/runtime/mac-approval.js', () => ({
+vi.mock('@agnes/cua-macos/install', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('../../../src/platforms/macos/approval.js', () => ({
   macApproval: () => ({
     mode: 'app',
     preflight: async () => {},
@@ -303,7 +303,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     expect(await run('click', point)).toEqual({ dispatched: true })
     expect(new Set(privateFrames).size).toBe(2)
     expect(stage).toHaveBeenCalledTimes(2)
-    const store = openMacHistory(dir, () => true)
+    const store = openDesktopHistory(dir, () => true)
     try {
       const rows = await store.list(
         { ...syntheticCall, profile: 'local-dev', generation: review.generation },

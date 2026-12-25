@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, linkSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -6,18 +6,19 @@ import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished } from 'vitest'
 import { controlHandoff, type HandoffViewer, parkSession, viewerChoice } from './handoff-control.js'
-import { createMacHandoffs } from './mac-handoff.js'
+import { afterHandoff, createSessionHandoffs } from './handoff-store.js'
 
 const signal = new AbortController().signal
-async function fixture() {
+async function fixture(source?: { org: string; seq(tool: string): number | undefined }) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'handoff-'))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const grant = { revision: 1, now: Date.now() }
   function open() {
-    const h = createMacHandoffs(
+    const h = createSessionHandoffs(
       home,
       () => grant.revision,
       () => grant.now,
+      source,
     )
     onTestFinished(h.close)
     return h
@@ -35,8 +36,31 @@ async function fixture() {
   if (!('handoffId' in result)) throw Error('handoff')
   await service.close()
   first.close()
-  return { id: result.handoffId, open, grant, store: open() }
+  return { home, id: result.handoffId, open, grant, store: open() }
 }
+
+it('keeps the original input fence across restarts and rejects unsafe handoff storage', async () => {
+  const owner = { ...call, org: 'org' }
+  const { home, store, open } = await fixture({ org: owner.org, seq: () => 12 })
+  store.close()
+  const allowed = (seq: number) => afterHandoff(home, call.profile, owner, seq)
+  expect(allowed(11)).toBe(false)
+  expect(allowed(12)).toBe(false)
+  expect(allowed(13)).toBe(true)
+  expect(afterHandoff(home, call.profile, { ...owner, org: 'other' }, 12)).toBe(true)
+  const empty = mkdtempSync(join(home, 'empty-'))
+  expect(afterHandoff(empty, call.profile, owner, 13)).toBe(true)
+  expect(() => afterHandoff(empty + '/.', call.profile, owner, 13)).toThrow('UNVERIFIED_HELPER')
+  chmodSync(empty, 0o770)
+  expect(() => afterHandoff(empty, call.profile, owner, 13)).toThrow('UNVERIFIED_HELPER')
+  const dir = join(home, 'mac-handoffs')
+  chmodSync(dir, 0o750)
+  expect(() => allowed(13)).toThrow()
+  chmodSync(dir, 0o700)
+  linkSync(join(dir, 'state.sqlite'), join(home, 'linked.sqlite'))
+  expect(open).toThrow('STALE_HANDOFF')
+  expect(() => allowed(13)).toThrow('STALE_HANDOFF')
+})
 
 it('persists one claim across connections and never replays an indeterminate wake', async () => {
   const { id, store, open } = await fixture()

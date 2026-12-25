@@ -1,10 +1,11 @@
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
+import { ownerRef } from '@agnes/cua/owner'
 import type { ActionReviewCall } from '@agnes/extension-api/action-review'
-import type { Candidate } from './catalog.js'
-import { desktopApproval } from './desktop-approval.js'
-import { ownerRef } from './mac-registry.js'
+import type { Candidate } from '../../runtime/catalog.js'
+import { desktopApproval } from '../../runtime/desktop-approval.js'
+import { readDesktopOwner } from '../../runtime/desktop-owner.js'
 
 // The private Desktop route is local to one AGH home. If Desktop is offline
 // or revokes access, never reconnect a pending operation to a different UI.
@@ -54,18 +55,6 @@ export function desktopLocator(home: string) {
       throw Error('DESKTOP_UNAVAILABLE')
     return
   }
-  if (!file.isFile() || file.uid !== process.getuid?.() || file.mode & 0o077 || file.size > 1024)
-    throw Error('INVALID_DESKTOP')
-  const { endpoint, token, mode, protocol } = JSON.parse(readFileSync(path, 'utf8'))
-  const socket = endpoint?.address
-  if (protocol !== 4) throw Error('DESKTOP_UPDATE_REQUIRED')
-  if (
-    endpoint?.kind !== 'macos-unix' ||
-    typeof socket !== 'string' ||
-    !/^\/tmp\/agh-control-[a-zA-Z0-9]{6}\/owner\.sock$/.test(socket) ||
-    !/^[0-9a-f]{64}$/.test(token) ||
-    (mode !== 'app' && mode !== 'step')
-  )
-    throw Error('INVALID_DESKTOP')
-  return { endpoint, socket, token, mode }
+  if (!file.isFile()) throw Error('INVALID_DESKTOP')
+  return readDesktopOwner(path)
 }

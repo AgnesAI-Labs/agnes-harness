@@ -1,11 +1,11 @@
-import { lstatSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { digest } from '@agnes/cua'
 import type { Call, Handoff } from '@agnes/cua-contract'
 import type { PersistenceMetadataNamespace } from '@agnes/extension-api'
+import { directory, present, privateFile, storePath } from './desktop-files.js'
 import { createDesktopHandoffs, type HandoffStore, type ResolveHandoff } from './handoffs.js'
-import { directory, present } from './mac-files.js'
 
 type Resume = (claim: Handoff, signal: AbortSignal, current: () => Promise<boolean>) => Promise<void>
 type Ports = HandoffStore
@@ -19,15 +19,17 @@ function check(value: unknown): asserts value {
   if (!value) throw Error('STALE_HANDOFF')
 }
 
-function open(home: string) {
+function handoffDirectory(home: string) {
   directory(home)
-  const dir = join(home, 'mac-handoffs')
+  return storePath(home, 'handoffs')
+}
+
+function open(dir: string) {
   if (!present(dir)) mkdirSync(dir, { mode: 0o700 })
   check((directory(dir).mode & 0o077n) === 0n)
   const path = join(dir, 'state.sqlite')
   if (!present(path)) writeFileSync(path, '', { flag: 'wx', mode: 0o600 })
-  const file = lstatSync(path)
-  check(file.isFile() && file.nlink === 1 && file.uid === process.getuid?.() && !(file.mode & 0o7077))
+  privateFile(path, 'STALE_HANDOFF')
   const db = new DatabaseSync(path)
   try {
     db.exec(`PRAGMA trusted_schema=OFF;
@@ -52,8 +54,9 @@ function principal(profile: string, { org, actor, session, lane }: Principal) {
 // The direct user event, unlike a tool ID or connection generation, survives
 // a Host restart. No further computer access from this event after parking.
 export function afterHandoff(home: string, profile: string, id: Principal, seq: number) {
-  if (!present(join(home, 'mac-handoffs'))) return true
-  const db = open(home)
+  const dir = handoffDirectory(home)
+  if (!present(dir)) return true
+  const db = open(dir)
   try {
     const row = db.prepare('SELECT seq FROM handoff_inputs WHERE principal=?').get(principal(profile, id))
     return !row || (typeof row.seq === 'number' && Number.isSafeInteger(seq) && seq > row.seq)
@@ -94,13 +97,13 @@ function validate(h: Handoff) {
 
 // revision must be monotonic across revoke/regrant and plugin retirement.
 // No live references, inputs, approvals or callback functions survive a restart.
-export function createMacHandoffs(
+export function createSessionHandoffs(
   home: string,
   revision: Revision,
   now = Date.now,
   source?: { org: string; seq(tool: string): number | undefined },
 ) {
-  const db = open(home)
+  const db = open(handoffDirectory(home))
   const read = db.prepare('SELECT * FROM handoffs WHERE id=?')
   const save = db.prepare(`INSERT INTO handoffs VALUES (?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET record=excluded.record`)

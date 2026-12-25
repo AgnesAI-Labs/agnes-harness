@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -13,25 +14,39 @@ import {
 
 export { runtimeDigest } from '../../computer-use/cua-macos/scripts/artifact.mjs'
 
-export function stageComputerUse(out: string) {
-  // Use the verified snapshot for both destinations. Never reopen a staged
-  // path after verification or import debug.pub into a release.
-  const { input, trust, metadata } = verifyRelease(target('release').staged)
-  const directory = join(out, 'native', 'agh-cu', triple)
-  mkdirSync(directory, { recursive: true })
+export const computerUsePayload = 'bundled-plugins/computer-use'
+
+// Stage the exact verified snapshot before the bundled package digest is computed.
+export function writeComputerUsePayload(out: string, input: ReturnType<typeof verifyRelease>['input']) {
+  let directory = out
+  for (const part of [...computerUsePayload.split('/'), 'native', 'agh-cu', triple]) {
+    directory = join(directory, part)
+    mkdirSync(directory, { recursive: true })
+    if (!lstatSync(directory).isDirectory()) throw Error('Invalid Computer Use payload directory')
+  }
   for (const [file, value] of [
     ['manifest.json', input.manifest],
     ['manifest.sig', input.signature],
     ['helper.zip', input.archive],
   ] as const)
     writeFileSync(join(directory, file), value, { flag: 'wx' })
-  return JSON.stringify({
-    ...metadata,
-    manifest: input.manifest.toString('base64'),
+  return {
+    triple,
+    manifestSha256: createHash('sha256').update(input.manifest).digest('hex'),
     signature: input.signature.toString('base64'),
-    publicKey: Buffer.from(trust.publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
-    contractSha256: releaseContract,
-  })
+  }
+}
+
+export function stageComputerUse(out: string) {
+  const { input, trust, metadata } = verifyRelease(target('release').staged)
+  return {
+    native: writeComputerUsePayload(out, input),
+    trust: {
+      ...metadata,
+      publicKey: Buffer.from(trust.publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
+      contractSha256: releaseContract,
+    },
+  }
 }
 
 export function releaseMetadata(out: string) {
@@ -51,9 +66,11 @@ export function buildMacPayload(packages: string, out: string) {
       { cwd: root, stdio: 'inherit' },
     )
   }
-  const { archive, ...pin } = verifyDebug()
-  const directory = join(out, 'native', 'agh-cu', triple)
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(join(directory, 'helper.zip'), Buffer.from(archive, 'base64'), { flag: 'wx' })
-  return JSON.stringify(pin)
+  const { archive, manifest, signature, ...trust } = verifyDebug()
+  const pin = writeComputerUsePayload(out, {
+    archive: Buffer.from(archive, 'base64'),
+    manifest: Buffer.from(manifest, 'base64'),
+    signature: Buffer.from(signature, 'base64'),
+  })
+  return { trust, native: pin }
 }

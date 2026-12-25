@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { desktopLocator } from '../../computer-use/computer-use/src/runtime/mac-approval.js'
-import { readCatalog } from '../../computer-use/computer-use/src/runtime/mac-catalog.js'
-import { macNativeAction } from '../../computer-use/computer-use/src/runtime/mac-row.js'
+import { desktopLocator } from '../../computer-use/computer-use/src/platforms/macos/approval.js'
+import { macNativeAction } from '../../computer-use/computer-use/src/platforms/macos/index.js'
 import { setup } from '../../computer-use/computer-use/test/fixtures/desktop.js'
 import {
   activeMacPermissions,
   mockMacConnection,
 } from '../../computer-use/computer-use/test/platforms/macos/fixtures/connection.js'
+import { readCatalog } from '../../computer-use/cua-macos/src/catalog.js'
 import { macDevelopmentDial } from '../../computer-use/cua-macos/src/index.js'
 import { syntheticDesktop } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'
@@ -31,18 +31,18 @@ vi.mock('../../computer-use/cua-macos/src/index.js', async (load) => ({
   ...(await load<typeof import('../../computer-use/cua-macos/src/index.js')>()),
   macDevelopmentDial: vi.fn(),
 }))
-vi.mock('../../computer-use/computer-use/src/runtime/mac-catalog.js', async (load) => ({
-  ...(await load<typeof import('../../computer-use/computer-use/src/runtime/mac-catalog.js')>()),
+vi.mock('../../computer-use/cua-macos/src/catalog.js', async (load) => ({
+  ...(await load<typeof import('../../computer-use/cua-macos/src/catalog.js')>()),
   readCatalog: vi.fn(),
 }))
-vi.mock('../../computer-use/computer-use/src/runtime/mac-device.js', () => ({
+vi.mock('../../computer-use/cua-macos/src/device.js', () => ({
   acquireMacDevice: async () => ({
-    verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
+    verified: { capabilitySet: 'macos-ax-v1', helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
     inspect: activeMacPermissions,
     release() {},
   }),
 }))
-vi.mock('../../computer-use/computer-use/src/runtime/mac-install.js', () => ({
+vi.mock('../../computer-use/cua-macos/src/install.js', () => ({
   macArchitecture: () => 'arm64',
 }))
 

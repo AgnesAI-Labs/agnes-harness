@@ -4,12 +4,13 @@ import { join } from 'node:path'
 import { digest } from '@agnes/cua'
 import { type CuaOperation, type CuaResult, validateOperation } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
-import { type DesktopStamp, type DevelopmentTarget, macControlStamp } from '@agnes/cua-macos'
-import { openMacChannel } from './mac-channel.js'
-import { executable } from './mac-files.js'
-import type { macInstaller } from './mac-install.js'
+import { openMacChannel } from './channel.js'
+import { executable } from './files.js'
+import { type DesktopStamp, type DevelopmentTarget, macControlStamp } from './index.js'
+import type { VerifiedMac } from './install.js'
 
-export type VerifiedMac = ReturnType<ReturnType<typeof macInstaller>['verify']>
+export type { VerifiedMac }
+
 const allowed = ['getApp', 'listWindows', 'getState', 'setValue', 'selectText', 'typeText', 'invoke'] as const
 type LocalMethod = (typeof allowed)[number]
 export type MacAction = <M extends LocalMethod>(op: CuaOperation<M>) => Promise<CuaResult<M>>

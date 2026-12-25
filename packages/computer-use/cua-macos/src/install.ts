@@ -1,9 +1,8 @@
 import { lstatSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { AGH_DIR } from '@agnes/protocol'
-import { directory, executable, idle, name, present, requireSafe, stage } from './mac-files.js'
-import { type MacPayload, paired, sha, verifyApp } from './mac-pair.js'
+import { directory, executable, idle, name, present, requireSafe, stage } from './files.js'
+import { type MacPayload, paired, sha, verifyApp } from './pair.js'
 import {
   type Copy,
   type MacOwner,
@@ -12,10 +11,12 @@ import {
   type RecordState,
   readRegistry,
   rootId,
-} from './mac-registry.js'
-import { activate, recover } from './mac-switch.js'
+} from './registry.js'
+import { activate, recover } from './switch.js'
 
-export { type MacPayload, macArchitecture } from './mac-pair.js'
+export { type MacPayload, macArchitecture } from './pair.js'
+
+export type VerifiedMac = ReturnType<ReturnType<typeof macInstaller>['verify']>
 
 function checked<T>(operation: () => T): T {
   try {
@@ -36,11 +37,7 @@ type Removal = {
   expires: number
 }
 
-export function macInstaller(
-  payload: MacPayload,
-  home: string,
-  scope: MacOwner = { home: join(home, AGH_DIR), profile: 'local-dev' },
-) {
+export function macInstaller(payload: MacPayload, home: string, scope: MacOwner) {
   const embedded = { ...payload }
   const channel = embedded.channel ?? 'debug'
   const debugIdentity = embedded.channel === 'release' ? undefined : embedded.debugIdentity
@@ -120,6 +117,7 @@ export function macInstaller(
       return {
         app,
         helperBuild: manifest.helperBuild,
+        capabilitySet: manifest.capabilitySet,
         contractSha256: manifest.contractSha256,
         manifestDigest: digest,
         executableSha256: sha(binary),

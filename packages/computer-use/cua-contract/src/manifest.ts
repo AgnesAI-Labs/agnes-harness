@@ -1,6 +1,13 @@
 // The live IPC protocol is pinned independently of the manifest file schema.
 export const nativeProtocol = 2 as const
 
+/** Issued by the trusted build, never from the plugin directory being verified. */
+export type NativeManifestPin = Readonly<{
+  triple: string
+  manifestSha256: string
+  signature: string
+}>
+
 export type Manifest = Readonly<{
   schema: 1
   product: 'AGH Computer Use'

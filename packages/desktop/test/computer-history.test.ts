@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import {
-  macHistoryPorts,
-  openMacHistory,
-} from '../../computer-use/computer-use/src/runtime/mac-history.js'
+  desktopHistoryPorts,
+  openDesktopHistory,
+} from '../../computer-use/computer-use/src/runtime/history-store.js'
 import { epochFor, home as historyHome, png } from '../../computer-use/computer-use/test/fixtures/history.js'
 import { syntheticCall } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'
@@ -54,7 +54,7 @@ it('binds legacy Desktop history to the original app, actor and chat across revo
     targetDigest: 'target',
   } as const
   const write = async (p: typeof owner, route: typeof one, selected = route, toolUseId = 'tool') => {
-    const store = macHistoryPorts(
+    const store = desktopHistoryPorts(
       home,
       () => true,
       route.history,
@@ -80,7 +80,7 @@ it('binds legacy Desktop history to the original app, actor and chat across revo
   const [shot] = await write(owner, one)
   expect(shot.state).toBe('available')
 
-  const offline = openMacHistory(home, () => true)
+  const offline = openDesktopHistory(home, () => true)
   try {
     expect(await offline.fetch(owner, shot.id, 'thumb', signal)).toHaveLength(68)
     const ticket = offline.issue(owner, shot.id, 'detail')

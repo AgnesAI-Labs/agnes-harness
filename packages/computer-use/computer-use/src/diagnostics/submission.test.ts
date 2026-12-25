@@ -3,7 +3,7 @@ import { createRuntime } from '@agnes/cua'
 import type { Call } from '@agnes/cua-contract'
 import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished } from 'vitest'
-import { createMacSubmission, type MacDraft, type MacInboxEntry } from './mac-submission.js'
+import { createSampleSubmission, type SampleDraft, type SampleInboxEntry } from './submission.js'
 
 const signal = new AbortController().signal
 const request = {
@@ -13,11 +13,11 @@ const request = {
 function fixture(
   permissionMode: Call['permissionMode'] = 'step',
   content = 'Hello, world!',
-  recipientKind: MacDraft['recipientKind'] = 'person',
+  recipientKind: SampleDraft['recipientKind'] = 'person',
 ) {
   const call = { ...syntheticCall, permissionMode }
   const { state, ports, helper, clock } = syntheticDesktop(call)
-  const draft: MacDraft = {
+  const draft: SampleDraft = {
     kind: 'outward',
     nonce: 'synthetic',
     attachments: 0,
@@ -39,12 +39,12 @@ function fixture(
     active: true,
     reads: 0,
     onRead: undefined as ((abort: AbortSignal) => Promise<void>) | undefined,
-    inbox: [] as MacInboxEntry[],
+    inbox: [] as SampleInboxEntry[],
     revokeDuringRead: false,
     deliver: false,
     narrowDuringRead: false,
   }
-  const gate = createMacSubmission({
+  const gate = createSampleSubmission({
     key: randomBytes(32),
     current: () => host.active,
     expected: () => ({
@@ -77,7 +77,7 @@ function fixture(
     const decision = { id: 'human', revision: 1, expires: Date.now() + 10000 }
     const ready = { ...r, planRevision: r.subjectRevision, summary }
     const preview = () => gate.preview(call, ready, decision)
-    const row: MacInboxEntry = {
+    const row: SampleInboxEntry = {
       ...host.draft,
       seq: 26,
       operationId: commit.operationId,
