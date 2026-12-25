@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import OSLog
 
 // One on-screen CG match alone is insufficient. A different AX window with
 // the same bounds may be off-Space or parked by Stage Manager. Neither the
@@ -195,10 +196,17 @@ enum WindowRecovery: String {
     action: String, activity: Int, deadline: ContinuousClock.Instant, attempt: WindowAttempt,
     checkShow: (WindowAttempt) throws -> Void
   ) throws -> Readback {
+    // Keep diagnostics local and free of identifiers and window content.
+    enum Phase: String { case admission, focus, dispatch, roots, window, feedback }
+    var phase = Phase.admission
+    defer {
+      if attempt.dispatched != false && attempt.onCurrentSpace != true {
+        Logger(subsystem: "ai.agnes.computer-use", category: "input")
+          .error("windowRecovery failed stage=\(phase.rawValue, privacy: .public)")
+      }
+    }
     let owner = desktop.process
-    guard desktop.authorizedDesktop, !desktop.ownedSample,
-      let front = NSWorkspace.shared.frontmostApplication
-    else { throw Refusal.forbidden }
+    guard desktop.authorizedDesktop, !desktop.ownedSample else { throw Refusal.forbidden }
     let app = try owner.validate()
     let root = AXUIElementCreateApplication(owner.pid)
     func validate() throws {
@@ -206,17 +214,14 @@ enum WindowRecovery: String {
       if desktop.access.windowActivity != nil, attempt.dispatched == false,
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
+      phase = .focus
       try checkShow(attempt)
       guard .now < deadline, desktopAvailable(), Permissions.accessibilityGranted else {
         throw Refusal.stale
       }
       _ = try owner.validate()
-      guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
-      if self == .reopen, attempt.focusChanged == true {
-        guard current == app, app.isActive else { throw Refusal.unconfirmed }
-      } else {
-        guard current == front, !app.isActive else { throw Refusal.unconfirmed }
-      }
+      // checkShow pins the front process, receiver and Spaces together.
+      // A second foreground read here could race the first AX publication.
     }
     try validate()
     let (route, event) = try Self.prepare(owner, selected: selected)
@@ -224,6 +229,7 @@ enum WindowRecovery: String {
     if desktop.access.windowActivity == nil && !ActivityTracker.idle { throw InputYield() }
     var firstWindow = selected?.window.ax
     let result: Readback = try Self.once(attempt: attempt, check: validate, invalidate: desktop.invalidateWindows) {
+      phase = .dispatch
       if let event {
         _ = try event.sendEvent(options: [.neverInteract, .noReply], timeout: 0)
       } else {
@@ -231,6 +237,7 @@ enum WindowRecovery: String {
         guard app.unhide() else { throw Refusal.unconfirmed }
       }
     } read: {
+      phase = .roots
       guard !app.isHidden else { return nil }
       guard let peers = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement]
       else { throw Refusal.unavailable }
@@ -240,9 +247,13 @@ enum WindowRecovery: String {
       firstWindow = ax
       try Self.checkRoots(root, pid: owner.pid, windows: peers, expected: ax,
         budget: AXReadBudget(deadline: deadline))
-      return try Readback.sample(selected?.window ?? WindowRef(owner: owner, ax: ax), root: root,
+      phase = .window
+      let sample = try Readback.sample(selected?.window ?? WindowRef(owner: owner, ax: ax), root: root,
         previous: selected, single: true)
+      if attempt.focusChanged == true && sample?.receiver != true { return nil }
+      return sample
     } verify: { landed in
+      phase = .feedback
       attempt.feedback = landed.window
       try validate()
     }

@@ -325,6 +325,10 @@ final class WindowRecoveryTests: XCTestCase {
     var approved = start
     XCTAssertThrowsError(try approved.acceptReopenFront(7, target: 5))
     try approved.acceptReopenFront(5, target: 5)
+    var first: Int?
+    try approved.observe(context(nil, front: 5), sent: true, selected: nil, pinned: &first)
+    try approved.observe(context(8, front: 5), sent: true, selected: nil, pinned: &first)
+    XCTAssertThrowsError(try approved.observe(context(nil, front: 5), sent: true, selected: nil, pinned: &first))
     try approved.check(context(8, front: 5), restored: 8)
     XCTAssertThrowsError(try approved.check(context(8), restored: 8))
     var pin: Int?
