@@ -351,6 +351,37 @@ final class WindowRecoveryTests: XCTestCase {
     XCTAssertEqual(samples.count, 2)
   }
 
+  func testApprovedReopenWaitsForAXWithoutRepeatingDispatch() throws {
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("app", 1)
+    let plan = WindowCommand(lease: "app", operation: "show", action: "show", target: "instance",
+      epoch: 1, mechanism: .reopen, deadline: .now + .seconds(2), reopenFocus: true)
+    var sends = 0
+    var responses: [AXError] = [.cannotComplete, .success, .success, .success, .success]
+    let result = try plan.run(access: fence, activity: 0, resolve: { .reopen }) { attempt in
+      let receiver = try WindowRecovery.once(attempt: attempt, check: {
+        try fence.checkDispatch("app", epoch: 1, action: "show", activity: 0)
+        guard attempt.dispatched == true else { return }
+        attempt.focusChanged = true
+        let _: Int? = try AXUIElement.checkedRead(budget: nil, allowPending: true,
+          setTimeout: { _ in .success }, copy: { (responses.removeFirst(), 7) })
+      }, invalidate: {}, send: { sends += 1 }, read: { 7 }, pause: {})
+      attempt.receiver = receiver == 7
+      attempt.onCurrentSpace = true
+    }
+    XCTAssertEqual(sends, 1)
+    XCTAssertTrue(responses.isEmpty)
+    XCTAssertEqual(result.focusChanged, true)
+    XCTAssertThrowsError(try AXUIElement.checkedRead(budget: nil,
+      setTimeout: { _ in .success }, copy: { (.cannotComplete, 7) })) {
+      XCTAssertEqual($0 as? Refusal, .unavailable)
+    }
+    XCTAssertThrowsError(try AXUIElement.checkedRead(budget: nil, allowPending: true,
+      setTimeout: { _ in .success }, copy: { (.apiDisabled, 7) })) {
+      XCTAssertTrue($0 is AXPermissionDenied)
+    }
+  }
+
   func testReopenRevocationAtFinalVerificationNeverReplaysOrPreservesOldTargets() throws {
     let activity = WindowActivity()
     let fence = SessionFence(windowActivity: activity)

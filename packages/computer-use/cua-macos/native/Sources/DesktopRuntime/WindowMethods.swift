@@ -85,20 +85,29 @@ extension WindowStore {
 }
 
 extension Desktop {
-  func showContext(awaitingFirstWindow: Bool = false) throws -> ShowContext<NSRunningApplication, AXUIElement> {
+  func showContext(awaitingFirstWindow: Bool = false,
+    checkFront: (NSRunningApplication, NSRunningApplication, [String: UInt64]) throws -> Void = { _, _, _ in }
+  ) throws -> ShowContext<NSRunningApplication, AXUIElement> {
     guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
     guard !WindowSpace.stageManager else { throw Refusal.unavailable }
     let app = try process.validate()
-    guard let front = NSWorkspace.shared.frontmostApplication, app.isActive == (front == app)
-    else { throw Refusal.unavailable }
+    guard let front = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
+    let spaces = try WindowSpace.currentDisplays()
+    try checkFront(front, app, spaces)
+    let active = app.isActive
+    guard active == (front == app) else {
+      if awaitingFirstWindow { throw AXReadPending() }
+      throw Refusal.unavailable
+    }
     let root = AXUIElementCreateApplication(process.pid)
-    let value = try root.checkedRead(kAXFocusedWindowAttribute)
-    guard value.map({ CFGetTypeID($0) == AXUIElementGetTypeID() }) ?? (!app.isActive || awaitingFirstWindow)
+    let value = try root.checkedRead(kAXFocusedWindowAttribute, allowPending: awaitingFirstWindow)
+    if awaitingFirstWindow && active && value == nil { throw AXReadPending() }
+    guard value.map({ CFGetTypeID($0) == AXUIElementGetTypeID() }) ?? !active
     else { throw Refusal.unavailable }
     let receiver = value.map { $0 as! AXUIElement }
     guard receiver?.belongs(to: process.pid) != false else { throw Refusal.stale }
-    return try ShowContext(front: front, receiver: receiver, spaces: WindowSpace.currentDisplays())
+    return ShowContext(front: front, receiver: receiver, spaces: spaces)
   }
 
   // Reuse the signed multi-window membership and focused receiver checks.
@@ -205,11 +214,14 @@ extension Desktop {
       // During an approved reopen the process may become active before AX
       // publishes its first receiver. Never accept a gap after it is pinned.
       let opening = call.reopenFocus && target == instance && attempt?.dispatched == true
-      let current = try showContext(awaitingFirstWindow: opening && receiver == nil && attempt?.feedback == nil)
-      if opening, initial.front != current.front {
-        try initial.acceptReopenFront(current.front, target: process.validate())
-        baseline = initial
-        attempt?.focusChanged = true
+      let waiting = opening && receiver == nil && attempt?.feedback == nil
+      let current = try showContext(awaitingFirstWindow: waiting) { front, app, spaces in
+        guard spaces == initial.spaces else { throw Refusal.stale }
+        if opening, initial.front != front {
+          try initial.acceptReopenFront(front, target: app)
+          baseline = initial
+          attempt?.focusChanged = true
+        }
       }
       try initial.observe(current, sent: attempt?.dispatched == true, selected: selected, pinned: &receiver)
       if let showReview {

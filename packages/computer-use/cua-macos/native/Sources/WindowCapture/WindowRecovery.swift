@@ -147,10 +147,20 @@ enum WindowRecovery: String {
     var pinned: Result?
     var previous: Result?
     for i in 0..<20 {
-      try check()
       guard now() < end else { break }
-      let result = try read()
-      try check()
+      let result: Result?
+      do {
+        try check()
+        guard now() < end else { break }
+        result = try read()
+        try check()
+      } catch is AXReadPending {
+        // Only after a signed dispatch, before the first AX receiver. A gap
+        // cannot count as a sample or authorize another send.
+        previous = nil
+        if i < 19 && now() < end { pause() }
+        continue
+      }
       guard now() < end else { break }
       if let result {
         if let pinned {

@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import MacPrivateAPI
 
+struct AXReadPending: Error {}
+
 extension AXUIElement {
   func applicationWindows(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> [AXUIElement] {
     try WindowDiscovery.applicationWindows(deadline: deadline, check: check) {
@@ -12,21 +14,22 @@ extension AXUIElement {
     }
   }
 
-  func checkedRead(_ attr: String, budget: AXReadBudget? = nil) throws -> CFTypeRef? {
-    try Self.checkedRead(budget: budget, setTimeout: { AXUIElementSetMessagingTimeout(self, $0) }) {
+  func checkedRead(_ attr: String, budget: AXReadBudget? = nil, allowPending: Bool = false) throws -> CFTypeRef? {
+    try Self.checkedRead(budget: budget, allowPending: allowPending, setTimeout: { AXUIElementSetMessagingTimeout(self, $0) }) {
       var out: CFTypeRef?
       let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
       return (status, out)
     }
   }
 
-  static func checkedRead<T>(budget: AXReadBudget?, setTimeout: (Float) -> AXError,
+  static func checkedRead<T>(budget: AXReadBudget?, allowPending: Bool = false, setTimeout: (Float) -> AXError,
     copy: () -> (AXError, T?)) throws -> T?
   {
     let timeout = try budget?.timeout(cost: 2) ?? 0.25
     try requireAXSuccess(setTimeout(timeout))
     try budget?.spend(0)
     let response = copy()
+    if allowPending && response.0 == .cannotComplete { throw AXReadPending() }
     if response.0 == .apiDisabled { throw AXPermissionDenied() }
     try budget?.spend(0)
     return try axValue(response)
