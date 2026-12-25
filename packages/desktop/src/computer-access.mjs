@@ -339,7 +339,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       current,
       reviewApplication() {
         current()
-        if (mode === 'step' && strong) return { name, bundle, publisher: app.publisher }
+        if (strong) return { name, bundle, publisher: app.publisher }
       },
       commit() {
         try {
@@ -739,14 +739,23 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             phase = 'authorized'
             client.setTimeout(15000)
           })
-          if (releaseEnabled && endpoint.kind === 'macos-unix' && result.mode === 'step') {
+          if (releaseEnabled && endpoint.kind === 'macos-unix') {
             const viewer = handoffViews.get(client)
             openReview = () => {
               check(viewer && handoffViews.get(client) === viewer)
               const application = result.reviewApplication()
               check(application)
               const currentView = (session) => handoffViews.get(client) === viewer && visible(session, true)
-              return releaseReview(req, application, currentView, changed, enabled, client, watches)
+              return releaseReview(
+                req,
+                application,
+                currentView,
+                changed,
+                enabled,
+                client,
+                watches,
+                result.mode,
+              )
             }
             lifetime.signal.addEventListener(
               'abort',

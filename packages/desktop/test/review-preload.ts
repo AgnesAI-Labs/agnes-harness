@@ -101,3 +101,18 @@ export async function preload(
   const root = shadow.mock.results[0]?.value
   return { press, send, update: (id?: string) => notify({}, id), displayed: () => root.textContent }
 }
+
+export const editPreview = () => ({
+  ...ref,
+  expires: Date.now() + 5000,
+  summary: 'Computer Use · 本机核对正文 · ' + 'b'.repeat(64),
+  fields: {
+    kind: 'edit' as const,
+    app: 'app:test',
+    window: 'w',
+    source: 'proposal' as const,
+    content: '晨灯\n👩🏿‍🚀 <script>danger()</script>',
+    action: 'typeText' as const,
+    format: 'text' as const,
+  },
+})

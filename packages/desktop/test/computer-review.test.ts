@@ -1,6 +1,19 @@
 import { expect, it, vi } from 'vitest'
 import { submissionPreview } from '../src/submission-preview.mjs'
-import { preload, preview, ref } from './review-preload.js'
+import { editPreview, preload, preview, ref } from './review-preload.js'
+
+it('shows the exact proposed text and purpose only in the private release view', async () => {
+  const row = editPreview()
+  const { displayed } = await preload(
+    'session',
+    () => ({ ...row, application: { name: 'Editor', bundle: 'org.test' } }),
+    () => {},
+    '--agh-release-review',
+  )
+  expect(displayed()).toContain(row.fields.content)
+  expect(displayed()).toContain('Proposed text')
+  expect(displayed()).not.toContain('AXPress')
+})
 
 it('mounts a release preview without enabling the sample preload', async () => {
   const read = vi.fn(() => ({ ...preview(), application: { name: 'Editor', bundle: 'org.test' } }))

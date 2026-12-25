@@ -3,6 +3,38 @@ import { once } from 'node:events'
 
 const text = (s) => typeof s === 'string' && s.trim() && s.length <= 1024 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s)
 
+function validFields({ summary, fields: f }, mode) {
+  if (!f || typeof summary !== 'string') return false
+  if (f.kind === 'edit') {
+    return (
+      (mode === 'step' || mode === 'app') &&
+      /^Computer Use · 本机核对正文 · [a-f0-9]{64}$/.test(summary) &&
+      Object.keys(f).length === 7 &&
+      text(f.app) &&
+      (f.window === null || text(f.window)) &&
+      ['user', 'proposal'].includes(f.source) &&
+      ['typeText', 'setValue', 'paste'].includes(f.action) &&
+      (f.format === 'text' || (f.action === 'paste' && f.format === 'html')) &&
+      (f.action !== 'paste' || f.source === 'user') &&
+      typeof f.content === 'string' &&
+      f.content.trim() &&
+      Buffer.byteLength(f.content) <= 4096 &&
+      !/[\p{C}\p{Zl}\p{Zp}]/u.test(f.content.replace(/[\n\u200d]/gu, ''))
+    )
+  }
+  return (
+    (mode === 'step' || mode === 'sample') &&
+    /^Mac · 外发消息 · 仅可在本机核对后提交一次 · [a-f0-9]{64}$/.test(summary) &&
+    Object.keys(f).length === 8 &&
+    [f.account, f.app, f.recipient, f.content].every(text) &&
+    ['person', 'group'].includes(f.kind) &&
+    Number.isSafeInteger(f.version) &&
+    f.version >= 1 &&
+    f.attachments === 0 &&
+    ['invoke', 'click', 'performAction'].includes(f.action)
+  )
+}
+
 // One private copy per verified connection. The UI can only look
 // up the exact Core reference. It cannot provide or edit the payload.
 export function submissionPreview(session, visible, changed) {
@@ -29,7 +61,7 @@ export function submissionPreview(session, visible, changed) {
   return {
     clear,
     readable: (ref) => current(ref) && !entry.opened,
-    publish(row) {
+    publish(row, mode = 'sample') {
       const f = row.fields
       const ttl = row.expires - Date.now()
       if (
@@ -41,16 +73,7 @@ export function submissionPreview(session, visible, changed) {
         !Number.isSafeInteger(row.expires) ||
         !(ttl > 0 && ttl <= 30000) ||
         row.revision !== 1 ||
-        typeof row.summary !== 'string' ||
-        !/^Mac · 外发消息 · 仅可在本机核对后提交一次 · [a-f0-9]{64}$/.test(row.summary) ||
-        !f ||
-        Object.keys(f).length !== 8 ||
-        ![f.account, f.app, f.recipient, f.content].every(text) ||
-        !['person', 'group'].includes(f.kind) ||
-        !Number.isSafeInteger(f.version) ||
-        f.version < 1 ||
-        f.attachments !== 0 ||
-        !['invoke', 'click', 'performAction'].includes(f.action)
+        !validFields(row, mode)
       )
         return false
       clearTimeout(timer)
@@ -111,7 +134,7 @@ export function previewWatches() {
 
 // Bound only after native verification of the signed application selection.
 // The private socket carries data from Host, never a renderer-supplied draft.
-export function releaseReview(request, application, currentView, changed, enabled, client, watches) {
+export function releaseReview(request, application, currentView, changed, enabled, client, watches, mode) {
   const { actor, session } = request
   let watch, timer, lookup
   const active = () => !client.destroyed && currentView(session)
@@ -206,7 +229,7 @@ export function releaseReview(request, application, currentView, changed, enable
         detach()
         watch = source
         source.once('close', () => retire(source))
-        if (!preview.publish(req.outward)) {
+        if (!['step', 'app'].includes(mode) || !preview.publish(req.outward, mode)) {
           detach()
           throw Error('STALE_REVIEW')
         }

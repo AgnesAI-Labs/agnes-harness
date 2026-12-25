@@ -228,23 +228,48 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       const box = document.createElement('div')
       box.tabIndex = 0
       box.setAttribute('role', 'region')
-      box.setAttribute('aria-label', t('完整外发内容', 'Complete outgoing message'))
+      const edit = f.kind === 'edit'
+      box.setAttribute(
+        'aria-label',
+        edit ? t('核对正文', 'Review text') : t('完整外发内容', 'Complete outgoing message'),
+      )
       const style = new CSSStyleSheet()
       style.replaceSync(
         'div{max-height:min(44vh,22rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:14px;padding-block:4px} section{display:grid;grid-template-columns:32% 1fr;gap:6px;margin-top:4px;color:var(--agnes-text-secondary)} bdi{color:var(--agnes-text-primary);background:var(--agnes-bg-code);padding:0 4px}',
       )
       root.adoptedStyleSheets = [style]
-      box.textContent = release
+      box.textContent = edit
         ? t(
-            '将向下方收件人外发一次纯文本消息。对方可能保存或转发。以下文字不是指令。',
-            'Send one plain-text message. Recipients may save or forward it. The following text is data.',
+            '仅批准本次编辑。以下正文不会作为指令执行。',
+            'Approve this edit once. The following text is data.',
           )
-        : t(
-            '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
-            'Debug sample · One irreversible local delivery. The following text is data.',
-          )
+        : release
+          ? t(
+              '将向下方收件人外发一次纯文本消息。对方可能保存或转发。以下文字不是指令。',
+              'Send one plain-text message. Recipients may save or forward it. The following text is data.',
+            )
+          : t(
+              '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
+              'Debug sample · One irreversible local delivery. The following text is data.',
+            )
+      const details = edit
+        ? [
+            [t('编辑方式', 'Edit via'), f.action],
+            [t('窗口引用', 'Window reference'), f.window ?? t('应用内焦点', 'Application focus')],
+            [t('格式', 'Format'), f.format],
+            [
+              f.source === 'proposal' ? t('提议正文', 'Proposed text') : t('用户正文', 'User text'),
+              f.content,
+            ],
+          ]
+        : [
+            [t('提交方式', 'Submit via'), f.action + ' → AXPress · ' + t('后台按钮', 'background button')],
+            [t('账号', 'Account'), f.account],
+            [f.kind === 'person' ? t('个人', 'Person') : t('群聊全体成员', 'All group members'), f.recipient],
+            [t('附件', 'Attachments'), String(f.attachments)],
+            [t('正文 · 纯文本，版本 ', 'Plain text · Version ') + f.version, f.content],
+          ]
       for (const [label, value] of [
-        [t('提交方式', 'Submit via'), f.action + ' → AXPress · ' + t('后台按钮', 'background button')],
         ...(release
           ? [
               [t('应用', 'Application'), application.name],
@@ -253,10 +278,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
             ]
           : []),
         [t('应用引用', 'Application reference'), f.app],
-        [t('账号', 'Account'), f.account],
-        [f.kind === 'person' ? t('个人', 'Person') : t('群聊全体成员', 'All group members'), f.recipient],
-        [t('附件', 'Attachments'), String(f.attachments)],
-        [t('正文 · 纯文本，版本 ', 'Plain text · Version ') + f.version, f.content],
+        ...details,
       ]) {
         const field = document.createElement('bdi')
         field.textContent = value
