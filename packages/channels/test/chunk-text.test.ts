@@ -27,13 +27,14 @@ describe('chunkText', () => {
     expect(chunkText('ab\ncde', 4)).toEqual(['ab\n', 'cde'])
   })
 
-  it('keeps short and empty text as one complete piece and rejects invalid limits', () => {
+  it('preserves short and empty text, replaces lone surrogates and rejects invalid limits', () => {
     expect(chunkText('short', 100)).toEqual(['short'])
     expect(chunkText('', 5)).toEqual([''])
     expect(() => chunkText('x', 0)).toThrow(RangeError)
     expect(() => chunkText('x', 1.5)).toThrow(RangeError)
     expect(() => chunkText('中😀结束', 1)).toThrow(RangeError)
-    expect(() => chunkText('中\uD800', 4)).toThrow(/UTF-16/)
+    expect(chunkText('中\uD800', 4)).toEqual(['中\uFFFD'])
+    expect(chunkText('中\uD800😀\uDC00文', 3)).toEqual(['中\uFFFD', '😀\uFFFD', '文'])
   })
 })
 
