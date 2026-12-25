@@ -673,6 +673,17 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
   await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'paused'])
+  // The sweep plays once, for 3.8 s. Look at it while the open settings hold it still.
+  await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
+  // Both backgrounds must share a screen-space origin throughout the sweep.
+  const [markOrigin, nameOrigin] = await brand.evaluateAll((nodes) =>
+    nodes.map(
+      (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).backgroundPositionX),
+    ),
+  )
+  if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
+  expect(markOrigin).toBeCloseTo(nameOrigin, 1)
   const outline = await local.locator('#composer').evaluate((el) => {
     const style = getComputedStyle(el, '::before')
     return [style.animationDuration, style.animationIterationCount, style.backgroundImage]
@@ -685,16 +696,6 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
   await expect.poll(glowAnimation).toBe('home-glow-drift')
   await expect.poll(brandAnimation).toEqual(['running', 'running'])
   await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'running'])
-  await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
-  await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
-  // Both backgrounds must share a screen-space origin throughout the sweep.
-  const [markOrigin, nameOrigin] = await brand.evaluateAll((nodes) =>
-    nodes.map(
-      (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).backgroundPositionX),
-    ),
-  )
-  if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
-  expect(markOrigin).toBeCloseTo(nameOrigin, 1)
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
   await local.locator('.empty-state-lockup').hover()
   await expect(brand.last()).toHaveCSS('animation-name', 'home-brand-flow')
