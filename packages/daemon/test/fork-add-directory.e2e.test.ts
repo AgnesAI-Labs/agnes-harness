@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
 import {
   canonicalJson,
   createSqliteStorage,
@@ -329,10 +330,12 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
   vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION', '1')
   vi.stubEnv('AGNES_FAKE_WORKER_TURNS', '128')
   const adopt = vi.spyOn(WorkerPool.prototype, 'adopt')
-  const { sup, storage } = await startFixtureSupervisor(dir, workspace, true).catch((error: unknown) => {
-    adopt.mockRestore()
-    throw error
-  })
+  const { sup, storage, tables } = await startFixtureSupervisor(dir, workspace, true).catch(
+    (error: unknown) => {
+      adopt.mockRestore()
+      throw error
+    },
+  )
   const transport = localSdkTransport(sup.socketPath)
   const oldFrames: JsonRpcRequest[] = []
   let abortLegacyRead: (() => void) | undefined
@@ -794,14 +797,37 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
       cancelReadMethod,
     )
     const { signal } = new AbortController()
-    const staleMethods = [listMethod, readMethod, changesMethod] as const
-    for (const method of staleMethods)
-      await expect(sdkRead(session, method, 'A', signal)).rejects.toMatchObject(unavailableRead)
-    expect(sdkFrames.splice(0)).toEqual(staleMethods.map((method) => optedInFrame(method, id, 'A')))
-    await expect(session.projectUIOpening(openingOptions, { signal })).rejects.toMatchObject(unavailableRead)
-    expect(sdkFrames.splice(0)).toEqual([withReadId(openingFrame)])
-    await expect(session.projectUIOpening(openingOptions)).resolves.toMatchObject(bounded)
-    expect(sdkFrames.splice(0)).toEqual([openingFrame])
+    const offer = { metadata: { [META_KEY]: { readRequestId: 'old-worker-projection' } } }
+    await expect(second.request(openingMethod, openingFrame.params, offer)).rejects.toMatchObject(
+      unavailableRead,
+    )
+    await Promise.all(
+      workspaceMethods.map((method) =>
+        expect(sdkRead(session, method, 'A', signal)).resolves.toMatchObject(readResult(method, 'A')),
+      ),
+    )
+    for (const method of workspaceMethods) {
+      expect(sdkFrames.filter((frame) => frame.method === method)).toEqual([
+        optedInFrame(method, id, 'A'),
+        ordinaryFrame(method, id, 'A'),
+      ])
+    }
+    sdkFrames.length = 0
+    await Promise.all(
+      workspaceMethods.map((method) =>
+        expect(sdkRead(session, method, 'B', signal)).resolves.toMatchObject(readResult(method, 'B')),
+      ),
+    )
+    expect(sdkFrames.splice(0)).toEqual(
+      expect.arrayContaining(workspaceMethods.map((method) => ordinaryFrame(method, id, 'B'))),
+    )
+    await session.attach({
+      cursor: { fromSeq: session.lastSeq, generation: session.generation },
+      filter: session.filter,
+    })
+    expect(session.attached).toBe(true)
+    await expect(session.projectUIOpening(openingOptions, { signal })).resolves.toMatchObject(bounded)
+    expect(sdkFrames.splice(0)).toEqual([withReadId(openingFrame), openingFrame])
     const reopened = await replacement.request<UIOpeningResult>(openingMethod, openingFrame.params, {
       metadata: { [META_KEY]: { readRequestId: 'new-worker-opening' } },
     })
@@ -812,26 +838,38 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
     const newWorker = adopt.mock.lastCall?.[0]
     if (!newWorker || newWorker === worker) throw new Error('expected a replacement worker socket')
     using replacementWrites = vi.spyOn(newWorker, 'write')
-    await expect(session.projectUIHistory(cursor, historyOptions, { signal })).rejects.toMatchObject(
-      unavailableRead,
-    )
-    expect(sdkFrames.splice(0)).toEqual([withReadId(historyFrame(cursor))])
+    const replacementPatches = () =>
+      workerFrames(replacementWrites).filter(
+        (frame) => 'method' in frame && frame.method === 'projectUIPatch',
+      )
+    const history = historyFrame(cursor)
+    await expect(second.request(historyMethod, history.params, offer)).rejects.toMatchObject(unavailableRead)
+    await expect(session.projectUIHistory(cursor, historyOptions, { signal })).resolves.toMatchObject({
+      sessionId: id,
+    })
+    expect(sdkFrames.splice(0)).toEqual([withReadId(history), history])
     expect(workerFrames(replacementWrites)).not.toContainEqual(
-      expect.objectContaining({ method: 'projectUIHistory' }),
+      expect.objectContaining({ cancellableRead: true }),
     )
+    replacementWrites.mockClear()
     const after = reopened.timeline.upto
     const frame = patchFrame(after)
-    await expect(session.projectUIPatch(after, undefined, openingOptions, { signal })).rejects.toMatchObject(
-      unavailableRead,
+    await expect(second.request(patchMethod, frame.params, offer)).rejects.toMatchObject(unavailableRead)
+    await expect(session.projectUIPatch(after, undefined, openingOptions, { signal })).resolves.toMatchObject(
+      {
+        kind: 'patch',
+        patch: { from: after, upto: after, sessionId: id },
+      },
     )
-    expect(sdkFrames.splice(0)).toEqual([withReadId(frame)])
-    expect(workerFrames(replacementWrites)).toEqual([])
+    expect(sdkFrames.splice(0)).toEqual([withReadId(frame), frame])
+    expect(replacementPatches()).toEqual([patchCommand(after)])
+    replacementWrites.mockClear()
     await expect(
       replacement.request(patchMethod, frame.params, {
         metadata: { [META_KEY]: { readRequestId: 'new-worker-patch' } },
       }),
     ).resolves.toMatchObject({ kind: 'patch', patch: { from: after, upto: after, sessionId: id } })
-    expect(workerFrames(replacementWrites)).toEqual([{ ...patchCommand(after), cancellableRead: true }])
+    expect(replacementPatches()).toEqual([{ ...patchCommand(after), cancellableRead: true }])
     for (const method of workspaceMethods) {
       await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
         unavailableRead,
@@ -855,6 +893,29 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
         ),
       ])
     }
+    const switched = await sdk.session.load(independent.id, { cwd: workspace })
+    await expect(switched.workspaceList('B', { signal })).resolves.toMatchObject(listing('B'))
+    expect(sdkFrames.splice(0)).toEqual([
+      optedInFrame(listMethod, independent.id, 'B'),
+      ordinaryFrame(listMethod, independent.id, 'B'),
+    ])
+    const ownership = new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+    const owner = ownership.resolve(id)
+    if (!owner) throw new Error('expected a session owner')
+    expect(ownership.withdraw(id, owner.principalId)).toBe(true)
+    await Promise.all([
+      ...workspaceMethods.map((method) =>
+        expect(sdkRead(session, method, 'A', signal)).rejects.toMatchObject({
+          data: { code: 'CAPABILITY_DENIED' },
+        }),
+      ),
+      expect(session.projectUIOpening(openingOptions, { signal })).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      }),
+    ])
+    expect(sdkFrames.splice(0)).toHaveLength(workspaceMethods.length + 1)
+    await expect(switched.workspaceList('B', { signal })).resolves.toMatchObject(listing('B'))
+    expect(sdkFrames.splice(0)).toEqual([ordinaryFrame(listMethod, independent.id, 'B')])
   } finally {
     adopt.mockRestore()
     await Promise.all([

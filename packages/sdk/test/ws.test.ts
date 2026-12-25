@@ -936,7 +936,7 @@ it.each([
               )
           }
           if (reads.length === 4) reply(socket, request.id, { error: refused })
-          if (reads.length === 5)
+          if (reads.length >= 5)
             reply(socket, request.id, { result: request.method === readMethod ? readResult : browseResult })
         }
       }),
@@ -974,13 +974,17 @@ it.each([
     await cancelReceived
     middle.abort()
     last.abort()
-    await expect(session[calls[0]]('refused', { signal: rejected.signal })).rejects.toMatchObject({
-      code: refused.code,
-      data: refused.data,
-    })
+    await expect(session[calls[0]]('refused', { signal: rejected.signal })).resolves.toEqual(
+      resultFor(methods[0]),
+    )
+    expect(readId(reads[3])).toEqual(expect.any(String))
+    expect(reads[4]).toMatchObject({ method: methods[0], params: { sessionId: 's', path: 'refused' } })
     rejected.abort()
-    await expect(session[calls[0]]('A')).resolves.toEqual(resultFor(methods[0]))
+    await expect(session[calls[0]]('A', { signal: new AbortController().signal })).resolves.toEqual(
+      resultFor(methods[0]),
+    )
     expect(reads[4]?._meta).toBeUndefined()
+    expect(reads[5]?._meta).toBeUndefined()
     expect(cancellations).toEqual([
       {
         jsonrpc: '2.0',
@@ -989,7 +993,7 @@ it.each([
         params: { sessionId: 's', requestId: readId(reads[0]) },
       },
     ])
-    expect(reads).toHaveLength(5)
+    expect(reads).toHaveLength(6)
   },
 )
 

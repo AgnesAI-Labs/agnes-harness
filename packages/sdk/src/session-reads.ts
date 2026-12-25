@@ -9,6 +9,7 @@ import {
   type SessionWorkspaceChangeSummaryResult,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
+  type SessionWorkspaceListResult,
   type SessionWorkspaceReadIfChangedResult,
   type SessionWorkspaceReadResult,
   type UIHistoryPage,
@@ -26,6 +27,7 @@ import {
   conditionalWorkspaceReadMethod,
   dispatchProjectionRead,
   type ProjectionReadMethod,
+  retireReadOffer,
   type SessionReadBinding,
   supportsConditionalWorkspaceRead,
   supportsSessionReadCancellation,
@@ -44,7 +46,7 @@ import {
   isUnfilteredChanges,
   projectChangeSummary,
 } from './session-workspace-change-summary.js'
-import { attachedWorkspaceReadBinding, type WorkspaceReadScope } from './workspace-read-scope-state.js'
+import type { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type ReadFlight = {
   lastSeq: number
@@ -241,9 +243,17 @@ export class SessionReads {
     return this.withReadBinding(
       signal,
       async (info, binding) => {
-        const supported = supportsSessionReadCancellation(info, method)
-        const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
-        if (method !== uiOpeningMethod || supported) return dispatch()
+        const supported = supportsSessionReadCancellation(info, method, binding)
+        if (signal && supported) {
+          try {
+            const result = await dispatchProjectionRead(this.client, method, params, binding, signal, true)
+            if (supportsSessionReadCancellation(info, method, binding)) return result
+          } catch (error) {
+            if (!retireReadOffer(info, binding, method, error, signal)) throw error
+          }
+        }
+        const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, false)
+        if (method !== uiOpeningMethod || (supported && !signal)) return dispatch()
         const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
         legacyOpenings.set(info, openings)
         const id = params.sessionId
@@ -275,6 +285,8 @@ export class SessionReads {
     const session = this.position()
     const { id } = session
     let { generation, attached } = session
+    const sessionCurrent = this.workspaceScope.readLifetime()
+    const allowFallback = this.workspaceScope.allowsReadFallback()
     let disconnected = false
     const connectionLost = attachment && new AbortController()
     const off = this.client.on('reconnecting', () => {
@@ -288,7 +300,9 @@ export class SessionReads {
         !this.client.isClosed &&
         scope === this.scope &&
         !current.closed &&
+        current === session &&
         current.id === id &&
+        sessionCurrent() &&
         current.generation === generation &&
         (workspaceCurrent?.() ?? true) &&
         (attachment?.isCurrent() ?? true) &&
@@ -317,7 +331,11 @@ export class SessionReads {
       }
       const initializing = this.client.initialize()
       const info = await waitForRead(initializing, signal)
-      const result = await read(info, { initializing, isCurrent })
+      if (generation === 0 && session.generation === 1) {
+        generation = session.generation
+        attached = session.attached
+      }
+      const result = await read(info, { sessionId: id, initializing, isCurrent, allowFallback })
       if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
       return result
     } catch (error) {
@@ -329,14 +347,47 @@ export class SessionReads {
     }
   }
 
-  workspaceRead(path: string, signal?: AbortSignal): Promise<SessionWorkspaceReadResult> {
-    const session = this.position()
-    return callCancellableSessionRead(
-      this.client,
-      workspaceReadMethod,
-      { sessionId: session.id, path },
+  private workspaceFileRead<
+    M extends
+      | typeof workspaceReadMethod
+      | '_agnes/v1/session.workspace.list'
+      | '_agnes/v1/session.workspace.browse',
+  >(method: M, params: AppServerParams<M>, signal?: AbortSignal): Promise<AppServerResult<M>> {
+    const attachment =
+      method === '_agnes/v1/session.workspace.browse' ? undefined : this.workspaceScope.attachment()
+    if (!signal && !attachment) return this.client.request(method, params)
+    if (!attachment) {
+      const session = this.position()
+      const sessionCurrent = this.workspaceScope.readLifetime()
+      const allowFallback = this.workspaceScope.allowsReadFallback()
+      return callCancellableSessionRead(this.client, method, params, signal, () => {
+        const { generation } = session
+        return {
+          sessionId: session.id,
+          initializing: this.client.initialize(),
+          allowFallback,
+          isCurrent: () => !session.closed && sessionCurrent() && session.generation === generation,
+        }
+      })
+    }
+    return this.withReadBinding(
       signal,
-      attachedWorkspaceReadBinding(session),
+      (_info, binding) =>
+        callCancellableSessionRead(this.client, method, params, signal, { ...attachment, ...binding }),
+      attachment?.isCurrent,
+    )
+  }
+
+  workspaceRead(path: string, signal?: AbortSignal): Promise<SessionWorkspaceReadResult> {
+    return this.workspaceFileRead(workspaceReadMethod, { sessionId: this.position().id, path }, signal)
+  }
+
+  /** Browse opts into strict ignore checks and skips Git status on a single directory. */
+  workspaceList(path: string, browse: boolean, signal?: AbortSignal): Promise<SessionWorkspaceListResult> {
+    return this.workspaceFileRead(
+      browse ? '_agnes/v1/session.workspace.browse' : '_agnes/v1/session.workspace.list',
+      { sessionId: this.position().id, ...(path ? { path } : {}) },
+      signal,
     )
   }
 
@@ -348,30 +399,38 @@ export class SessionReads {
       signal,
       async (info, position) => {
         const binding = { ...attachment, ...position }
-        if (!supportsConditionalWorkspaceRead(info, binding.workspaceAttachment)) {
-          const file = await callCancellableSessionRead(
-            this.client,
-            workspaceReadMethod,
-            params,
-            signal,
-            binding,
-          )
-          checkWorkspaceFilePath(workspaceReadMethod, file.path, path)
-          return { unchanged: false, file }
+        const conditional = supportsConditionalWorkspaceRead(info, binding)
+        if (conditional) {
+          try {
+            const result = await callCancellableSessionRead(
+              this.client,
+              conditionalWorkspaceReadMethod,
+              { ...params, revision },
+              signal,
+              binding,
+            )
+            if (!result.unchanged)
+              checkWorkspaceFilePath(conditionalWorkspaceReadMethod, result.file.path, path)
+            else if (result.path !== path || result.revision !== revision)
+              throw new ProtocolViolation(
+                `${conditionalWorkspaceReadMethod} result does not match the requested file`,
+              )
+            if (supportsConditionalWorkspaceRead(info, binding)) return result
+          } catch (error) {
+            if (!retireReadOffer(info, binding, conditionalWorkspaceReadMethod, error, signal)) throw error
+          }
         }
-        const result = await callCancellableSessionRead(
+        const file = await callCancellableSessionRead(
           this.client,
-          conditionalWorkspaceReadMethod,
-          { ...params, revision },
+          workspaceReadMethod,
+          params,
           signal,
           binding,
+          conditional,
         )
-        if (!result.unchanged) checkWorkspaceFilePath(conditionalWorkspaceReadMethod, result.file.path, path)
-        else if (result.path !== path || result.revision !== revision)
-          throw new ProtocolViolation(
-            `${conditionalWorkspaceReadMethod} result does not match the requested file`,
-          )
-        return result
+        if (conditional) signal?.throwIfAborted()
+        checkWorkspaceFilePath(workspaceReadMethod, file.path, path)
+        return { unchanged: false, file }
       },
       () => scope === undefined || scope === this.workspaceScope.snapshot(),
     )
@@ -396,22 +455,31 @@ export class SessionReads {
     if (!validateMethod(workspaceChangeSummaryMethod, 'params', params).ok)
       throw new ProtocolViolation(`${workspaceChangeSummaryMethod} params are invalid`)
     const call = async (info: InitializeInfo, binding: SessionReadBinding, readSignal?: AbortSignal) => {
-      if (!supportsWorkspaceChangeSummary(info, binding.workspaceAttachment))
-        return callCancellableSessionRead(
-          this.client,
-          workspaceChangesMethod,
-          { sessionId: params.sessionId, scope: 'session' },
-          readSignal,
-          binding,
-        )
+      const summary = supportsWorkspaceChangeSummary(info, binding)
+      if (summary) {
+        try {
+          const result = await callCancellableSessionRead(
+            this.client,
+            workspaceChangeSummaryMethod,
+            params,
+            readSignal,
+            binding,
+          )
+          checkChangeSummary(result, mode)
+          if (supportsWorkspaceChangeSummary(info, binding)) return result
+        } catch (error) {
+          if (!retireReadOffer(info, binding, workspaceChangeSummaryMethod, error, readSignal)) throw error
+        }
+      }
       const result = await callCancellableSessionRead(
         this.client,
-        workspaceChangeSummaryMethod,
-        params,
+        workspaceChangesMethod,
+        { sessionId: params.sessionId, scope: 'session' },
         readSignal,
         binding,
+        summary,
       )
-      checkChangeSummary(result, mode)
+      if (summary) readSignal?.throwIfAborted()
       return result
     }
     return this.read(workspaceChangeSummaryMethod, params, {
@@ -429,7 +497,10 @@ export class SessionReads {
 
   async read<T>(method: MethodName, params: Record<string, unknown>, bound?: BoundRead<T>): Promise<T> {
     const scope = this.scope
-    const generationAtStart = this.position().generation
+    const session = this.position()
+    const generationAtStart = session.generation
+    const sessionCurrent = this.workspaceScope.readLifetime()
+    const allowFallback = this.workspaceScope.allowsReadFallback()
     const signal = bound?.signal
     signal?.throwIfAborted()
     const workspaceBinding = bound?.changeKind ? this.workspaceScope.snapshot() : undefined
@@ -442,14 +513,21 @@ export class SessionReads {
     const info = await (bound ? waitForRead(initializing, signal) : initializing)
     signal?.throwIfAborted()
     const { id, generation, lastSeq, closed, attached } = this.position()
-    if (closed || scope !== this.scope) throw new TransportClosed({ reason: 'closed' })
-    if (bound && generationAtStart !== generation)
+    if (closed || scope !== this.scope || (bound && (session !== this.position() || !sessionCurrent())))
+      throw new TransportClosed({ reason: 'closed' })
+    // The first replay can establish generation one while initialization is pending. No read
+    // has gone to the server yet. Once dispatched, the generation fence below stays fixed.
+    if (bound && generationAtStart !== generation && !(generationAtStart === 0 && generation === 1))
       throw new ProtocolViolation('stale session read generation')
     const epoch = this.epoch
     const watermark = this.watermark
     let disconnected = false
     const inScope = () =>
-      !disconnected && !this.client.isClosed && scope === this.scope && epoch === this.epoch
+      !disconnected &&
+      !this.client.isClosed &&
+      scope === this.scope &&
+      epoch === this.epoch &&
+      (!bound || sessionCurrent())
     const workspaceCurrent = () =>
       (attachment?.isCurrent() ?? true) &&
       (workspaceBinding === undefined || this.workspaceScope.snapshot() === workspaceBinding)
@@ -463,7 +541,9 @@ export class SessionReads {
     }
     const binding: SessionReadBinding = {
       ...attachment,
+      sessionId: id,
       initializing,
+      allowFallback,
       isCurrent: () => {
         const value = this.position()
         return (
@@ -503,8 +583,7 @@ export class SessionReads {
       return independent()
     const requestedKind = bound?.changeKind
     const changeKind =
-      requestedKind &&
-      (supportsWorkspaceChangeSummary(info, binding.workspaceAttachment) ? requestedKind : 'full')
+      requestedKind && (supportsWorkspaceChangeSummary(info, binding) ? requestedKind : 'full')
     if (bound && !changeKind && !validateMethod(method, 'params', params).ok) return independent()
     const changeKey = (kind: ChangeReadKind) => `workspace-change:${generation}:${changesOpening}:${kind}`
     let key: string
@@ -571,11 +650,7 @@ export class SessionReads {
         const off = this.client.on('connectionStateChanged', () => this.discard())
         const controller =
           signal &&
-          supportsSessionReadCancellation(
-            info,
-            isWorkspaceChanges ? workspaceChangesMethod : method,
-            binding.workspaceAttachment,
-          )
+          supportsSessionReadCancellation(info, isWorkspaceChanges ? workspaceChangesMethod : method, binding)
             ? new AbortController()
             : undefined
         const started: ReadFlight = {

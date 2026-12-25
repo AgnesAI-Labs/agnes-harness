@@ -8,6 +8,7 @@ import type {
   UITimelinePatch,
   UITurn,
 } from '@agnes/protocol'
+import { AGNES_ERRORS, JSONRPC_ERRORS } from '@agnes/protocol'
 import type { Client } from './client.js'
 import type { Disposer } from './events.js'
 import type { LedgerEvent, Session, UIOpeningOptions } from './session.js'
@@ -319,6 +320,7 @@ export class UIProjectionSync {
   private previewOff: Disposer | undefined
   private starting = false
   private patchRetry: ReturnType<typeof setTimeout> | undefined
+  private retryDelay = OPENING_RETRY_MS
 
   constructor(
     private readonly session: Pick<
@@ -358,7 +360,7 @@ export class UIProjectionSync {
         // failure, but retry the snapshot and do not subscribe until an authoritative cut exists.
         if (this.options.openingFailure === 'reject') throw opened.error
         this.sink.error(opened.error)
-        this.scheduleOpeningRetry()
+        this.scheduleOpeningRetry(opened.error)
         return
       }
     } finally {
@@ -369,6 +371,7 @@ export class UIProjectionSync {
   /** Asks for one patch; requests made while one is in flight fold into at most one more. */
   refresh(): void {
     if (this.stopped) return
+    this.retryDelay = OPENING_RETRY_MS
     this.forced = true
     this.schedule()
   }
@@ -451,22 +454,44 @@ export class UIProjectionSync {
     void this.consume()
   }
 
-  private scheduleOpeningRetry(): void {
+  private nextRetryDelay(error?: unknown): number {
+    const failure = error as { code?: unknown; data?: { code?: unknown } } | undefined
+    if (
+      failure?.code === AGNES_ERRORS.CAPABILITY_DENIED ||
+      failure?.code === AGNES_ERRORS.AUTH_INVALID ||
+      failure?.code === AGNES_ERRORS.SESSION_NOT_FOUND ||
+      failure?.code === JSONRPC_ERRORS.METHOD_NOT_FOUND ||
+      failure?.code === JSONRPC_ERRORS.INVALID_PARAMS ||
+      failure?.data?.code === 'SESSION_READ_CANCELLED' ||
+      failure?.data?.code === 'SESSION_READ_CANCELLATION_UNAVAILABLE' ||
+      failure?.data?.code === 'UI_PROJECTION_NODE_TOO_LARGE'
+    )
+      this.retryDelay = 0
+    // Before the first opening there is no event subscription to wake a temporary failure.
+    const delay = this.retryDelay
+    this.retryDelay = Math.min(8000, delay * 2)
+    return delay
+  }
+
+  private scheduleOpeningRetry(error?: unknown): void {
     if (this.stopped || this.gated || this.baselineValid || this.openingRetry) return
+    const delay = this.nextRetryDelay(error)
+    if (!delay) return
     const epoch = this.connectionEpoch
     this.openingRetry = setTimeout(() => {
       this.openingRetry = undefined
       void this.exclusive(() => this.open(epoch)).then((opened) => {
         if (epoch !== this.connectionEpoch) return
         if (opened.ok) this.subscribe()
-        else if ('error' in opened) this.scheduleOpeningRetry()
+        else if ('error' in opened) this.scheduleOpeningRetry(opened.error)
       })
-    }, OPENING_RETRY_MS)
+    }, delay)
   }
 
   private handle(event: LedgerEvent): void {
     if (event.seq > this.lastEventSeq) {
       this.lastEventSeq = event.seq
+      this.retryDelay = OPENING_RETRY_MS
       this.sink.event?.(event)
     }
     if (event.seq <= this.appliedUpto) return
@@ -532,6 +557,7 @@ export class UIProjectionSync {
   }
 
   private install(timeline: UITimeline, reason: UIProjectionWindow['reason']): void {
+    this.retryDelay = OPENING_RETRY_MS
     this.current = this.options.isolate === 'share' ? timeline : structuredClone(timeline)
     this.appliedUpto = timeline.upto
     if (this.pendingUpto !== undefined && this.pendingUpto <= timeline.upto) {
@@ -616,7 +642,7 @@ export class UIProjectionSync {
     if (this.stopped || this.gated || epoch !== this.connectionEpoch) return false
     this.invalidateBaseline()
     const opened = await this.open(epoch)
-    if ('error' in opened && epoch === this.connectionEpoch) this.scheduleOpeningRetry()
+    if ('error' in opened && epoch === this.connectionEpoch) this.scheduleOpeningRetry(opened.error)
     return opened.ok
   }
 
@@ -679,11 +705,13 @@ export class UIProjectionSync {
       else {
         this.sink.error(error)
         // The changes the failed request was for are still unseen; ask again after a pause.
-        if (!signal.aborted && !this.patchRetry)
+        const delay = !signal.aborted && !this.patchRetry && this.nextRetryDelay(error)
+        if (delay)
           this.patchRetry = setTimeout(() => {
             this.patchRetry = undefined
-            this.refresh()
-          }, OPENING_RETRY_MS)
+            this.forced = true
+            this.schedule()
+          }, delay)
       }
     } finally {
       this.projectionController = undefined
@@ -796,6 +824,7 @@ export class UIProjectionSync {
   /** Re-establishes both the local baseline and daemon connection cache after a gap/reconnect. */
   async resync(): Promise<void> {
     if (this.stopped) return
+    this.retryDelay = OPENING_RETRY_MS
     // A reconnect reopens on its own once the connection is back.
     if (this.gated) {
       this.invalidateBaseline()

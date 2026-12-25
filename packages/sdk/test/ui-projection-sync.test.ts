@@ -628,16 +628,30 @@ describe('UIProjectionSync first opening failure', () => {
     expect(h.sink.error).not.toHaveBeenCalled()
   })
 
-  it('reports and retries in the default retry mode', async () => {
-    vi.useFakeTimers()
-    const h = harness()
-    h.projectUIOpening.mockRejectedValueOnce(new Error('unavailable'))
-    await h.sync.start()
-    expect(h.sink.error).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS)
-    expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
-    await h.sync.stop()
-  })
+  it.each(['temporary', 'denied', 'retired'] as const)(
+    'recovers from transient opening failures without polling after a refusal (%s)',
+    async (reason) => {
+      vi.useFakeTimers()
+      const h = harness()
+      if (reason === 'temporary') {
+        h.projectUIOpening.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('busy'))
+      } else {
+        h.projectUIOpening.mockRejectedValue(
+          reason === 'denied'
+            ? rpcError('CAPABILITY_DENIED')
+            : rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' }),
+        )
+      }
+      await h.sync.start()
+      expect(h.sink.error).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
+      expect(h.projectUIOpening).toHaveBeenCalledTimes(reason === 'temporary' ? 2 : 1)
+      await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 8)
+      expect(h.projectUIOpening).toHaveBeenCalledTimes(reason === 'temporary' ? 3 : 1)
+      expect(h.events).toHaveBeenCalledTimes(reason === 'temporary' ? 1 : 0)
+      await h.sync.stop()
+    },
+  )
 })
 
 describe('UIProjectionSync connection gate', () => {

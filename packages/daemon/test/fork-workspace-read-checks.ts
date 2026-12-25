@@ -337,11 +337,25 @@ export async function checkConditionalWorkspaceReads(
     const replacementSocket = workerSocket()
     if (!replacementSocket || replacementSocket === socket) throw new Error('expected a replacement worker')
     using newWorker = observeWorker(replacementSocket)
-    await expect(hotSession.workspaceReadIfChanged(path, editedRevision)).rejects.toMatchObject({
+    await expect(hot.client.request(conditionalMethod, { sessionId, ...updated })).rejects.toMatchObject({
       rpc: unavailable,
     })
     expect(hot.requests.splice(0)).toEqual([conditionalFrame(updated)])
     expect(newWorker.reads()).toEqual([])
+    await expect(hotSession.workspaceReadIfChanged(path, editedRevision)).resolves.toEqual({
+      unchanged: false,
+      file: editedFile,
+    })
+    expect(hot.requests.splice(0)).toEqual([
+      conditionalFrame(updated),
+      requestFrame(readMethod, { sessionId, path }),
+    ])
+    await expect(hotSession.workspaceReadIfChanged(path, editedRevision)).resolves.toEqual({
+      unchanged: false,
+      file: editedFile,
+    })
+    expect(hot.requests.splice(0)).toEqual([requestFrame(readMethod, { sessionId, path })])
+    newWorker.clear()
 
     replacementSocket.pause()
     try {

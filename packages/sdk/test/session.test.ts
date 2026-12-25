@@ -62,6 +62,14 @@ function fileReadClient(handlers: Record<string, Handler>) {
   return { client, calls: f.calls }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((finish) => {
+    resolve = finish
+  })
+  return { promise, resolve }
+}
+
 it('observes SDK attach and detach without starting I/O and releases duplicate subscriptions independently', async () => {
   const { client, calls } = fileReadClient({
     '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
@@ -103,6 +111,131 @@ it('observes SDK attach and detach without starting I/O and releases duplicate s
     expect(snapshots).toEqual([first, first, undefined, undefined])
     await expect(s.attach()).rejects.toBeInstanceOf(TransportClosed)
     expect(workspaceReadScope(s)).toBeUndefined()
+  } finally {
+    await client.close()
+  }
+})
+
+it.each(['detach RPC', 'cursor save', 'close'] as const)(
+  'settles a queued attach independently of %s',
+  async (failure) => {
+    const reply = deferred<void>()
+    const dispatched = deferred<void>()
+    const journal = memoryJournal()
+    const save = vi.spyOn(journal, 'setCursor')
+    if (failure === 'cursor save') save.mockRejectedValueOnce(new Error('cursor save failed'))
+    const server = fakeEndpoint({
+      initialize: init,
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+      '_agnes/v1/session.detach': async () => {
+        dispatched.resolve()
+        await reply.promise
+        if (failure === 'detach RPC') throw rpcError('CAPABILITY_DENIED')
+        return {}
+      },
+    })
+    const client = createClient({ transport: { kind: 'inproc', endpoint: server.endpoint }, journal })
+    try {
+      const session = new Session(client, 's')
+      await session.attach({ cursor: { fromSeq: 7, generation: 1 } })
+      const detaching = session.detach()
+      const attaching = session.joinEventStream()
+      const results = Promise.allSettled([detaching, attaching])
+      await dispatched.promise
+      if (failure === 'close') await session.onClosed()
+      reply.resolve()
+      const [detached, attached] = await results
+      expect(detached?.status).toBe(failure === 'close' ? 'fulfilled' : 'rejected')
+      expect(attached?.status).toBe(failure === 'close' ? 'rejected' : 'fulfilled')
+      expect(session.attached).toBe(failure !== 'close')
+      expect(save).toHaveBeenCalledWith(session.id, { generation: 1, fromSeq: 7 })
+      expect(server.calls.filter(({ method }) => method.endsWith('.attach'))).toHaveLength(
+        failure === 'close' ? 1 : 2,
+      )
+    } finally {
+      reply.resolve()
+      await client.close()
+    }
+  },
+)
+
+it('dispatches a fresh workspace changes read when the first attach confirms generation one', async () => {
+  const { client, calls } = fileReadClient({
+    '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    '_agnes/v1/session.workspace.changes': () => workspaceChangesResult,
+  })
+  try {
+    const session = new Session(client, 's')
+    const read = deferred<Awaited<ReturnType<Session['workspaceChanges']>>>()
+    const result = expect(read.promise).resolves.toEqual(workspaceChangesResult)
+    const off = client.on('connectionStateChanged', (state) => {
+      if (state !== 'connected') return
+      off()
+      read.resolve(session.workspaceChanges())
+      // A replay notification can establish the generation before the attach answer arrives.
+      session.onNotification('session/update', { _meta: meta(1, 'event') })
+    })
+    await session.attach()
+    await result
+    expect(calls.filter(({ method }) => method.endsWith('.changes'))).toHaveLength(1)
+  } finally {
+    await client.close()
+  }
+})
+
+it('shares the ordinary changes read after a refused summary offer', async () => {
+  const { client, calls } = fileReadClient({
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { workspaceChangeSummary: true } } },
+    }),
+    '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    [changeSummaryMethod]: () => {
+      throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
+    },
+    '_agnes/v1/session.workspace.changes': () => workspaceChangesResult,
+  })
+  try {
+    const session = new Session(client, 's')
+    await session.attach()
+    await expect(
+      Promise.all([session.workspaceChangeSummary('count'), session.workspaceChangeSummary('marks')]),
+    ).resolves.toEqual([
+      { mode: 'count', count: 0, truncated: false, unrecorded: false },
+      { mode: 'marks', count: 0, files: [], truncated: false, unrecorded: false },
+    ])
+    expect(
+      calls.filter(({ method }) => method.includes('session.workspace.')).map(({ method }) => method),
+    ).toEqual([changeSummaryMethod, '_agnes/v1/session.workspace.changes'])
+  } finally {
+    await client.close()
+  }
+})
+
+it('diagnoses an older daemon that rejects ifModelSwitch without sending an unconditional write', async () => {
+  const { client, calls } = fileReadClient({
+    '_agnes/v1/session.setModel': (params) => {
+      if ('ifModelSwitch' in (params as object))
+        throw rpcError('INVALID_PARAMS', {
+          code: 'UNKNOWN_KEY',
+          key: 'ifModelSwitch',
+          path: '/ifModelSwitch',
+        })
+      return { effectiveFromSeq: 2 }
+    },
+  })
+  try {
+    const session = new Session(client, 's')
+    const model = { slot: 'primary', route: 'test', model: 'demo' } as const
+    const conditional = { ...model, ifModelSwitch: { seq: 1, id: 'previous-switch' } }
+    await expect(session.setModel(conditional)).rejects.toMatchObject({
+      message: expect.stringContaining('daemon does not support ifModelSwitch'),
+      data: { code: 'UNKNOWN_KEY', key: 'ifModelSwitch' },
+    })
+    expect(calls.filter(({ method }) => method.endsWith('.setModel')).map(({ params }) => params)).toEqual([
+      { sessionId: session.id, ...conditional },
+    ])
+    await expect(session.setModel(model)).resolves.toEqual({ effectiveFromSeq: 2 })
   } finally {
     await client.close()
   }
@@ -786,10 +919,11 @@ it.each([
 })
 
 it.each([
-  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' }),
   rpcError('CAPABILITY_DENIED'),
   rpcError('METHOD_NOT_FOUND'),
-])('surfaces a negotiated read refusal or stale offer ($data.code)', async (error) => {
+  rpcError('SEMANTIC_REJECTED', { code: 'WORKSPACE_UNAVAILABLE' }),
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }),
+])('surfaces a negotiated read refusal without fallback ($data.code)', async (error) => {
   const { client, calls } = fileReadClient({
     [conditionalReadMethod]: () => {
       throw error
@@ -807,6 +941,60 @@ it.each([
     await client.close()
   }
 })
+
+it.each(['current', 'detached', 'cancelled', 'revoked'] as const)(
+  'only reads a fresh file for a still-current refused offer (%s)',
+  async (state) => {
+    const first = deferred<void>()
+    const offered = deferred<void>()
+    const abort = new AbortController()
+    const reason = new Error('file selection changed')
+    const { client, calls } = fileReadClient({
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+      '_agnes/v1/session.detach': () => ({}),
+      [conditionalReadMethod]: async (params) => {
+        if ((params as { sessionId: string }).sessionId === 'other') return unchangedFile
+        offered.resolve()
+        await first.promise
+        throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+      },
+      [fileReadMethod]: () => {
+        if (state === 'revoked') throw rpcError('CAPABILITY_DENIED')
+        return fileResult
+      },
+    })
+    try {
+      const session = new Session(client, 's')
+      await session.attach()
+      const read = session.workspaceReadIfChanged(fileResult.path, fileRevision, { signal: abort.signal })
+      const observed = read.catch((error: unknown) => error)
+      await offered.promise
+      if (state === 'detached') await session.detach()
+      if (state === 'cancelled') abort.abort(reason)
+      first.resolve()
+      if (state === 'current') {
+        await expect(observed).resolves.toEqual({ unchanged: false, file: fileResult })
+        await expect(session.workspaceReadIfChanged(fileResult.path, fileRevision)).resolves.toEqual({
+          unchanged: false,
+          file: fileResult,
+        })
+      } else if (state === 'cancelled') expect(await observed).toBe(reason)
+      else if (state === 'detached') expect(await observed).toBeInstanceOf(TransportClosed)
+      else expect(await observed).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      const other = new Session(client, 'other')
+      await expect(other.workspaceReadIfChanged(fileResult.path, fileRevision)).resolves.toEqual(
+        unchangedFile,
+      )
+      expect(calls.filter(({ method }) => method === fileReadMethod)).toHaveLength(
+        state === 'current' ? 2 : state === 'revoked' ? 1 : 0,
+      )
+      expect(calls.filter(({ method }) => method === conditionalReadMethod)).toHaveLength(2)
+    } finally {
+      first.resolve()
+      await client.close()
+    }
+  },
+)
 
 it.each(['current', 'detached'] as const)(
   'cancels only the original conditional read during dispatch (%s)',

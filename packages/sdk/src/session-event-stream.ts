@@ -198,8 +198,8 @@ export class SessionEventStream {
       promise: Promise.resolve()
         .then(async () => {
           if (previous) await previous.promise.catch(() => undefined)
-          if (detaching) await detaching
-          await this.doAttach(attempt, epoch)
+          if (detaching) await detaching.catch(() => undefined)
+          await this.doAttach(attempt, epoch, detaching !== null)
         })
         .finally(() => {
           if (this.pending === attempt) this.pending = null
@@ -210,10 +210,14 @@ export class SessionEventStream {
     return attempt.promise
   }
 
-  private async doAttach(attempt: AttachAttempt, epoch: number): Promise<void> {
+  private async doAttach(attempt: AttachAttempt, epoch: number, followsDetach: boolean): Promise<void> {
     this.requireCurrent(epoch)
     const intent = attempt.intent
-    let cursor = intent?.cursor ?? (intent?.resume && this.attached ? this.appliedCursor() : undefined)
+    let cursor =
+      intent?.cursor ??
+      ((followsDetach || (intent?.resume && this.attached)) && this.generation > 0
+        ? this.appliedCursor()
+        : undefined)
     if (!cursor) {
       try {
         cursor = (await this.client.journal.cursor(this.id)) ?? undefined
@@ -271,15 +275,20 @@ export class SessionEventStream {
 
   detach(flushCursor: () => Promise<void>): Promise<void> {
     this.invalidate()
+    this.attached = false
     this.overflowed = false
     const epoch = this.epoch
     const previous = this.detaching
     const detaching = (async () => {
       if (previous) await previous.catch(() => undefined)
-      await this.client.call('_agnes/v1/session.detach', { sessionId: this.id })
-      if (!this.isCurrent(epoch)) return
-      this.attached = false
-      await flushCursor()
+      if (this.closed || this.client.isClosed) throw new TransportClosed({ reason: 'closed' })
+      try {
+        await this.client.call('_agnes/v1/session.detach', { sessionId: this.id })
+      } catch (error) {
+        if (this.isCurrent(epoch)) await flushCursor().catch(() => undefined)
+        throw error
+      }
+      if (this.isCurrent(epoch)) await flushCursor()
     })().finally(() => {
       if (this.detaching === detaching) this.detaching = null
     })
