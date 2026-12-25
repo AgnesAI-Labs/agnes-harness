@@ -1,5 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { projectUI, ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
 import { localMethods } from '@agnes/cua'
 import { operationKind, Request } from '@agnes/cua/protocol'
 import { macCapabilities, macDevelopmentDial } from '@agnes/cua-macos'
@@ -71,6 +73,7 @@ vi.mock('node:child_process', async (load) => ({
         if (fake.fault === 'exit') throw Object.assign(Error(), { status: 77 })
         return Buffer.from(JSON.stringify(inspectMac()))
       case '--guide-check':
+        if (fake.fault === 'version') throw Object.assign(Error(), { status: 78 })
         if (fake.fault === 'timeout') throw Object.assign(Error(), { status: 75 })
         return Buffer.from(fake.fault || 'agh-cu-guide-v1')
       default:
@@ -380,6 +383,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     // A failed summary cannot consume the previously authorized frame,
     // disturb the paired input channel or publish a false read-only subset.
     for (const [fault, code] of [
+      ['version', 'DESKTOP_UPDATE_REQUIRED'],
       ['timeout', 'TIMEOUT'],
       ['exit', 'DESKTOP_UNAVAILABLE'],
     ] as const) {
@@ -475,5 +479,68 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     await lifecycle.close('exit')
     fake.screen = false
     fake.revision = 1
+  }
+})
+
+it.each([
+  ['version', 'DESKTOP_UPDATE_REQUIRED'],
+  ['timeout', 'TIMEOUT'],
+  ['exit', 'DESKTOP_UNAVAILABLE'],
+] as const)('keeps a %s probe failure through Core, the next model call and UI', async (fault, code) => {
+  const { origin } = setup()
+  const row = macNativeAction(
+    { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+    'local-dev',
+    home(),
+  )(origin, { integrity: 'trusted', current: () => true })
+  if (!row) throw Error('missing mount')
+  const registry = new ToolRegistry()
+  registry.add(createToolDefinition('vision'), {
+    source: 'test/official',
+    trust: 'trusted',
+    packageIdentity: '@agnes/computer-use',
+    packageVersion: '1',
+    executionDomain: 'host-native-action',
+    actionReview: row.review,
+  })
+  const provider = fakeProvider([
+    toolTurn('computer_use', { method: 'getCapabilities', params: {} }),
+    textTurn('done'),
+  ])
+  const { session, log } = await openSession({
+    clock: Date.now,
+    registry,
+    provider,
+    hostToolDispatch: { dispatch: async ({ invoke }) => ({ phase: 'responded', result: await invoke() }) },
+  })
+  await row.lifecycle.open(AbortSignal.timeout(5000))
+  try {
+    fake.fault = fault
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Check available actions' }],
+    })
+    await session.acceptInput()
+    await session.runInference()
+    await session.runToolsPhase()
+    const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
+    const result = rows.find((e) => e.type === 'tool/result')?.data
+    expect(result).toMatchObject({ isError: true, code })
+    const node = (await projectUI(rows, { sessionKey: session.key })).nodes.find((n) => n.kind === 'tool')
+    expect(node).toMatchObject({
+      computerAction: {
+        outcome: 'failed',
+        phase: 'settled',
+        errorCode: code === 'TIMEOUT' ? 'READ_TIMEOUT' : code,
+      },
+    })
+    await session.runInference()
+    expect(JSON.stringify(provider.requests[1])).toContain(code)
+    expect(await session.decisions.list()).toEqual([])
+    expect(row.lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' })
+  } finally {
+    fake.fault = ''
+    await session.close()
+    await row.lifecycle.close('exit')
   }
 })

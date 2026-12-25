@@ -319,12 +319,18 @@ it.each([
   [undefined, true, undefined, 1],
   ['DESKTOP_QUEUE_TIMEOUT', false, 'DESKTOP_QUEUE_TIMEOUT', 0],
   ['before-busy', false, 'USER_BUSY', 0],
+  ['locked', false, 'SESSION_LOCKED', 0],
+  ['isolated', false, 'INPUT_ISOLATED', 0],
   ['before-denied', false, 'DENIED', 0],
   ['USER_BUSY', undefined, 'USER_BUSY', 0],
   ['after-busy', undefined, 'UNKNOWN_OUTCOME', 1],
   ['cleanup', true, 'CLEANUP_FAILED', 1],
   ['failed-drain', true, 'PARTIAL', 1],
-  ['TIMEOUT', undefined, 'UNKNOWN_OUTCOME', 1],
+  ['TIMEOUT', undefined, 'TIMEOUT', 1],
+  ['UNSUPPORTED', undefined, 'UNSUPPORTED', 0],
+  ['STALE_TARGET', undefined, 'STALE_TARGET', 0],
+  ['RESOURCE_BUSY', undefined, 'RESOURCE_BUSY', 0],
+  ['PERMISSION_REQUIRED', undefined, 'PERMISSION_REQUIRED', 0],
   ['lost-receipt', undefined, 'UNKNOWN_OUTCOME', 1],
   ['malformed-receipt', undefined, 'UNKNOWN_OUTCOME', 1],
   ['PARTIAL', true, 'PARTIAL', 1],
@@ -332,7 +338,13 @@ it.each([
 ] as const)(
   'carries %s from the authenticated peer through the reviewed tool to Core',
   async (fault, dispatched, code, count) => {
-    const { review, device, peer, connection, peerId } = await connected()
+    const refusal =
+      fault === 'UNSUPPORTED' || fault === 'RESOURCE_BUSY' || fault === 'PERMISSION_REQUIRED'
+        ? { code: fault }
+        : undefined
+    const { review, device, peer, connection, peerId, probe } = await connected(refusal)
+    if (fault === 'locked') probe.change({ sessionLocked: true })
+    if (fault === 'isolated') probe.change({ inputIsolated: true })
     const args =
       fault === 'failed-drain'
         ? { method: 'sendKeyEvent', params: { ...window, key: 'shift', direction: 'down' } }
@@ -391,7 +403,12 @@ it.each([
                 return lease
               }
               peer.script.inject(operationId, 'PARTIAL')
-            } else if (fault)
+            } else if (
+              fault &&
+              fault !== 'UNSUPPORTED' &&
+              fault !== 'RESOURCE_BUSY' &&
+              fault !== 'PERMISSION_REQUIRED'
+            )
               peer.script.inject(operationId, fault === 'after-busy' ? { afterDispatch: 'USER_BUSY' } : fault)
           }
           return ready
@@ -428,6 +445,19 @@ it.each([
       const result = rows.find((e) => e.type === 'tool/result')?.data
       const pending = !!fault && dispatched !== false
       expect(result).toMatchObject({ isError: !!fault })
+      if (fault === 'locked' || fault === 'isolated') {
+        expect(result).toMatchObject({ code: 'ACTION_PREPARE_FAILED', structured: { code } })
+        expect(tool).toMatchObject({
+          computerAction: { phase: 'settled', outcome: 'not_sent', errorCode: code },
+        })
+        expect(peer.script.dispatches).toEqual([])
+        expect(ids).toBeUndefined()
+        expect(asks).toEqual([])
+        await core.runInference()
+        expect(JSON.stringify(provider.requests[1])).toContain(code)
+        expect(await core.decisions.list()).toEqual([])
+        return
+      }
       if (!operationId || !recheck || !ids) throw Error('missing reviewed operation')
       if (fault) {
         expectDetails(failure, peerId, operationId, dispatched)
@@ -437,8 +467,11 @@ it.each([
       expect(tool?.kind === 'tool' && tool.computerAction).toMatchObject({
         phase: 'settled',
         outcome: dispatched === undefined ? 'unknown' : dispatched ? 'sent' : 'not_sent',
-        ...(code && dispatched !== undefined && { errorCode: code === 'DENIED' ? 'ACCESS_CANCELLED' : code }),
+        ...(code &&
+          code !== 'UNSUPPORTED' &&
+          code !== 'TIMEOUT' && { errorCode: code === 'DENIED' ? 'ACCESS_CANCELLED' : code }),
       })
+      if (code === 'UNSUPPORTED' || code === 'TIMEOUT') expect(tool).toMatchObject({ resultPreview: code })
       expect(rows.filter((r) => r.type === 'tool/result')).toHaveLength(1)
       expect(rows.filter((r) => r.type === 'x/core/unknown-outcome')).toHaveLength(0)
       expect(asks).not.toContain('unknown-outcome')
