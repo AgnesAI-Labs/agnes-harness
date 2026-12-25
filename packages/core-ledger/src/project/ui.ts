@@ -10,6 +10,7 @@ import {
   type EffectIntent,
   type EffectSettled,
   isEventType,
+  isRetiredOutcomeDecision,
   type ModelSettings,
   normalize,
   type OpState,
@@ -43,7 +44,6 @@ import {
   approvalToolReference,
   automaticToolPermission,
   prefixGrantOf,
-  reconcileTool,
 } from './approval-subject.js'
 import {
   applyCacheHealthEvent,
@@ -845,6 +845,7 @@ export class UIProjectionCell {
       }
       case 'decision/state': {
         const value = data as unknown as import('@agnes/protocol').DecisionSnapshot
+        if (isRetiredOutcomeDecision(value.request)) break
         // Historical verifier gates are system failures, including before Core retires them.
         if (value.request.owner === 'core/gate' && value.request.sourcePackage === '@agnes/core') break
         const known = ['allowed-once', 'allowed-session', 'allowed-permanent', 'rejected']
@@ -869,10 +870,6 @@ export class UIProjectionCell {
           ...(value.request.spec.presentation ? { presentation: value.request.spec.presentation } : {}),
           ...approvalSubject(value.request.spec.subject),
           ...approvalToolReference(this.tools.get(value.request.operationId)),
-          // Core asking whether a call that lost its result ran: a reconciliation, not a permission.
-          ...(value.request.owner === 'core/unknown-outcome'
-            ? { reconcile: { tool: reconcileTool(value.request.spec.subject) } }
-            : {}),
           // Core's command-prefix offer rides beside the options, never inside them: a client that
           // does not know it sees exactly the options it always saw.
           ...(result ? {} : prefixGrantOf(value.request.spec.subject)),
@@ -1038,9 +1035,8 @@ export class UIProjectionCell {
       .filter(
         (value) =>
           value.request.lane === this.lane &&
-          ['core/tool-permission', 'core/unknown-outcome', 'core/gate', 'core/budget'].includes(
-            value.request.owner,
-          ) &&
+          !isRetiredOutcomeDecision(value.request) &&
+          ['core/tool-permission', 'core/gate', 'core/budget'].includes(value.request.owner) &&
           value.request.sourcePackage === '@agnes/core' &&
           (!value.result || value.result.reason === 'answered') &&
           !value.invalidation &&

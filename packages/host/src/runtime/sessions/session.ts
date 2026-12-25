@@ -36,7 +36,7 @@ import { SystemPromptSettingsStore } from '@agnes/host-infrastructure/system-pro
 import { referenceHistory } from '@agnes/host-providers/assemble/reference-history'
 import { referenceLimits } from '@agnes/host-providers/assemble/reference-text'
 import { materializeRoutes, pinPresetRoutes } from '@agnes/host-providers/assemble/routes'
-import type { Actor, LoopSelection, SessionStart } from '@agnes/protocol'
+import { type Actor, isRetiredOutcomeDecision, type LoopSelection, type SessionStart } from '@agnes/protocol'
 import { bestEffort } from '../../best-effort.js'
 import type { Assembled } from '../assemble/assemble.js'
 import { retainedModelView } from '../assemble/retained-model.js'
@@ -664,7 +664,11 @@ export async function createSession(
     if (opts.resumePermission && !recoveringPermission) {
       const inbox = session.latest('inbox') as { items?: unknown[] } | undefined
       const pendingDecision = [...session.state.registers.decisionStates.values()].some(
-        ({ value }) => !value.consumption && !value.invalidation && !value.result,
+        ({ value }) =>
+          !value.consumption &&
+          !value.invalidation &&
+          !value.result &&
+          !isRetiredOutcomeDecision(value.request),
       )
       if (tailRecovery || session.d.log.parent || session.op() || inbox?.items?.length || pendingDecision) {
         throw new HostError('E_PRESET_UNSUPPORTED', 'permission resume requires an idle root session')

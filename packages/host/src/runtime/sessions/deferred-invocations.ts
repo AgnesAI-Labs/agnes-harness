@@ -7,7 +7,7 @@ import {
   type DeferredInvocationLedgerPort,
   type DeferredInvocationsService,
 } from '@agnes/host-providers/assemble/deferred-invocations'
-import type { Actor, EventEnvelope } from '@agnes/protocol'
+import { type Actor, type EventEnvelope, isRetiredOutcomeDecision } from '@agnes/protocol'
 import type { Assembled } from '../assemble/assemble.js'
 import type { HostSession } from '../lifecycle/host.js'
 import { enqueueSystemInput } from './system-input.js'
@@ -78,7 +78,8 @@ export function bindDeferredInvocations(a: Assembled, session: HostSession): () 
         .reverse()
         .find(
           ({ value }) =>
-            ['core/tool-permission', 'core/unknown-outcome'].includes(value.request.owner) &&
+            value.request.owner === 'core/tool-permission' &&
+            !isRetiredOutcomeDecision(value.request) &&
             value.request.sourcePackage === '@agnes/core' &&
             value.request.operationId === toolUseId &&
             value.request.lane === session.lane,

@@ -1,4 +1,5 @@
 import { approvalDeadlineMs, type Timers } from '@agnes/core'
+import { isRetiredOutcomeDecision } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 
 /**
@@ -34,6 +35,7 @@ function nextWakeMs(session: ExpirableSession): number | undefined {
   for (const { value } of session.state.registers.decisionStates.values()) {
     if (
       value.request.lane !== session.lane ||
+      isRetiredOutcomeDecision(value.request) ||
       value.consumption ||
       value.invalidation ||
       (value.result && value.result.reason !== 'answered') ||

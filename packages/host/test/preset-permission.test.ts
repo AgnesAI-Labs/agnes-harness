@@ -42,6 +42,11 @@ describe('permission overlays preserve real recipe documents', () => {
       name === 'minimal' ? { sandbox: { level: 'L1', on_unavailable: 'allow-if-unimplemented' } } : {}
     const want = withoutDefaultPolicy(expected) as Record<string, unknown>
     const got = withoutDefaultPolicy(resolved.doc) as Record<string, unknown>
+    expect(got).not.toHaveProperty('recovery')
+    if (Object.hasOwn(want, 'recovery')) {
+      expect(want.recovery).toEqual({ unknown_child: 'model' })
+      delete want.recovery
+    }
     if (name !== 'minimal-rl') {
       // The default permission's overlay now states the Windows write mode, which the legacy document
       // predates. Check it is the one added field, then compare the rest as before.

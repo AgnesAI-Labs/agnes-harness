@@ -100,13 +100,24 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
           operationId: 'axis',
           alive() {},
         })
+        await expect(
+          port.request({
+            key: 'unknown-outcome',
+            purpose: 'unknown-outcome',
+            subject: { binding: 'old' },
+            prompt: 'Did it run?',
+            options: ['allowed-once', 'rejected'],
+          }),
+        ).rejects.toMatchObject({ code: 'E_RELATION' })
+        expect(
+          (await session.decisions.list()).some((d) => d.request.spec.purpose === 'unknown-outcome'),
+        ).toBe(false)
         for (const purpose of [
           'tool.permission',
           'skills.install',
           'budget',
           'business.confirm',
           'plan.exit',
-          'unknown-outcome',
           'ask_user',
         ]) {
           const handle = await port.request({

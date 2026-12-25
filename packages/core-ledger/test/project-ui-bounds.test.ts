@@ -1,6 +1,6 @@
 import type { Event } from '@agnes/core-common/types'
 import { UI_PROJECTION_DEFAULT_MAX_BYTES, validateAgainst } from '@agnes/protocol'
-import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
+import { UINode, UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { expect, it } from 'vitest'
 import { projectUI, UIProjectionCell } from '../src/project/ui.js'
 import { answeredDecision, pendingDecision } from '../testkit/decision.js'
@@ -144,6 +144,8 @@ it('keeps tool previews of astral characters within the published limits', async
   expect(approval?.kind === 'approval' && JSON.parse(approval.subjectText!)).toEqual(subject)
   expect(approval?.kind === 'approval' && approval.toolName).toBe('shell')
   expect(approval?.kind === 'approval' && approval.toolUseId).toBe('tool-1')
+  expect(validateAgainst(UINode, approval).ok).toBe(true)
+  expect(validateAgainst(UINode, { ...approval, reconcile: { tool: 'shell' } }).ok).toBe(false)
 
   // A review may itself contain an argument preview. Neither the action nor its trace span may expose it.
   Object.assign(call, { name: 'computer_use', args: { method: 'paste', params: { text: 'PRIVATE' } } })
@@ -402,63 +404,136 @@ it('does not trust computer labels from discovery, tool results or ordinary call
 })
 
 it.each([
-  'paused',
-  'cancelled',
-  'expired',
-  'revoked',
-  'not_applied',
-  'already_satisfied',
-  'failed',
-  'not_sent',
-  'sent',
-  'unknown',
-  'confirmed',
-])('preserves a bare native call and its %s fact in live and replay', async (outcome) => {
-  const event = builder()
-  const action =
-    outcome === 'already_satisfied'
-      ? 'activate'
-      : ['not_applied', 'not_sent', 'sent', 'unknown', 'confirmed'].includes(outcome)
-        ? 'click'
-        : outcome === 'failed'
-          ? 'getState'
-          : 'handoff'
-  const toolUseId = 'native'
-  const call = event('tool/call', {
-    toolUseId,
-    ordinal: 0,
-    name: 'computer_use',
-    args: { method: action, params: { windowId: 'PRIVATE' } },
-  })
-  const events = [
-    call,
-    event('x/core/computer-action', {
+  { outcome: 'paused' },
+  { outcome: 'cancelled' },
+  { outcome: 'expired' },
+  { outcome: 'revoked' },
+  { outcome: 'not_applied' },
+  { outcome: 'already_satisfied' },
+  { outcome: 'failed' },
+  { outcome: 'not_sent', errorCode: 'USER_BUSY' },
+  { outcome: 'sent', errorCode: 'USER_BUSY' },
+  { outcome: 'unknown', errorCode: 'USER_BUSY' },
+  { outcome: 'sent', errorCode: 'PARTIAL' },
+  { outcome: 'sent', errorCode: 'READBACK_FAILED' },
+  { outcome: 'confirmed' },
+])(
+  'preserves a bare native call and its $outcome fact ($errorCode) in live and replay',
+  async ({ outcome, errorCode }) => {
+    const event = builder()
+    const action =
+      outcome === 'already_satisfied'
+        ? 'activate'
+        : ['not_applied', 'not_sent', 'sent', 'unknown', 'confirmed'].includes(outcome)
+          ? 'click'
+          : outcome === 'failed'
+            ? 'getState'
+            : 'handoff'
+    const toolUseId = 'native'
+    const call = event('tool/call', {
       toolUseId,
-      v: 1,
-      callSeq: call.seq,
-      action,
-      revision: 1,
-      phase: 'settled',
-      outcome,
-      ...(['not_sent', 'sent', 'unknown'].includes(outcome) ? { errorCode: 'USER_BUSY' } : {}),
-    }),
-    event('tool/result', {
-      toolUseId,
-      content: [],
-      isError: !['already_satisfied', 'not_applied', 'confirmed'].includes(outcome),
-      dispatchPhase: 'responded',
-    }),
-  ]
-  const cell = new UIProjectionCell('local')
-  for (const row of events) cell.apply([row])
-  const live = await cell.view()
-  expect(live.nodes).toMatchObject([{ computerAction: { action, phase: 'settled', outcome } }])
-  if (['not_sent', 'sent', 'unknown'].includes(outcome))
-    expect(live.nodes[0]).toMatchObject({ computerAction: { errorCode: 'USER_BUSY' } })
-  expect(JSON.stringify(live.nodes)).not.toContain('PRIVATE')
-  expect((await projectUI(events, { sessionKey: 'local' })).nodes).toEqual(live.nodes)
-  expectPublishable(live)
-})
+      ordinal: 0,
+      name: 'computer_use',
+      args: { method: action, params: { windowId: 'PRIVATE' } },
+    })
+    const events = [
+      call,
+      event('x/core/computer-action', {
+        toolUseId,
+        v: 1,
+        callSeq: call.seq,
+        action,
+        revision: 1,
+        phase: 'settled',
+        outcome,
+        ...(errorCode ? { errorCode } : {}),
+      }),
+      event('tool/result', {
+        toolUseId,
+        content: [],
+        isError: !['already_satisfied', 'not_applied', 'confirmed'].includes(outcome),
+        dispatchPhase: 'responded',
+      }),
+    ]
+    const cell = new UIProjectionCell('local')
+    for (const row of events) cell.apply([row])
+    const live = await cell.view()
+    expect(live.nodes).toMatchObject([{ computerAction: { action, phase: 'settled', outcome } }])
+    if (errorCode) expect(live.nodes[0]).toMatchObject({ computerAction: { errorCode } })
+    expect(JSON.stringify(live.nodes)).not.toContain('PRIVATE')
+    expect((await projectUI(events, { sessionKey: 'local' })).nodes).toEqual(live.nodes)
+    expectPublishable(live)
+  },
+)
+
+it.each(['pending', 'answered', 'consumed', 'expired', 'withdrawn'] as const)(
+  'keeps a %s historical outcome question off live and replayed approval surfaces',
+  async (state) => {
+    const event = builder()
+    const pending = pendingDecision('old', { owner: 'core/unknown-outcome', operationId: 'call' })
+    pending.request.spec.purpose = 'unknown-outcome'
+    const decision = (data: typeof pending) => event('decision/state', data, { register: 'decision/state' })
+    const rows = [
+      event('turn/start', { turn: 1, trigger: 'prompt' }),
+      event('tool/call', { toolUseId: 'call', ordinal: 0, name: 'shell', args: {} }),
+      decision(pending),
+      event('turn/end', { reason: 'parked', lastAssistantSeq: null }),
+    ]
+    const answered = answeredDecision(pending, 5)
+    const at = '2026-09-13T00:10:00.000Z'
+    if (state === 'expired')
+      rows.push(decision({ ...pending, revision: 2, result: { reason: 'expired', code: 'deadline', at } }))
+    else if (state !== 'pending') rows.push(decision(answered))
+    if (state === 'consumed')
+      rows.push(
+        decision({
+          ...answered,
+          revision: 3,
+          consumption: { operationId: 'call', effectId: null, at: answered.result!.at },
+        }),
+      )
+    if (state === 'withdrawn')
+      rows.push(decision({ ...answered, revision: 3, invalidation: { at, code: 'withdrawn' } }))
+    const cell = new UIProjectionCell('k')
+    for (const row of rows) {
+      cell.apply([row])
+      const live = await cell.view()
+      expect(live.nodes.some((node) => node.kind === 'approval')).toBe(false)
+      expect(live.nodes[0]).not.toMatchObject({ status: 'awaiting_approval' })
+      expect(live.opState?.phase).not.toBe('parked')
+    }
+    const replay = await projectUI(rows, { sessionKey: 'k' })
+    expect(replay.nodes).toEqual((await cell.view()).nodes)
+    expect(replay.turns).toMatchObject([{ status: 'failed', reason: 'parked' }])
+    expect(replay.opState?.phase).not.toBe('parked')
+  },
+)
+
+it.each([false, true])(
+  'keeps a late retired question separate from a waiting permission (%s)',
+  async (permission) => {
+    const event = builder()
+    const old = pendingDecision('old', {
+      owner: 'core/unknown-outcome',
+      operationId: 'old-call',
+      subject: { turn: 1, toolUseId: 'old-call' },
+    })
+    const decision = (data: typeof old) => event('decision/state', data, { register: 'decision/state' })
+    const rows = [
+      event('turn/start', { turn: 1, trigger: 'prompt' }),
+      event('tool/call', { toolUseId: 'old-call', ordinal: 0, name: 'shell', args: {} }),
+      ...(permission ? [decision(pendingDecision('ordinary', { operationId: 'other' }))] : []),
+      event('turn/end', { reason: 'parked', lastAssistantSeq: null }),
+      decision(old),
+    ]
+    const cell = new UIProjectionCell('k')
+    for (const row of rows) cell.apply([row])
+    const live = await cell.view()
+    expect(live.turns).toMatchObject([{ status: permission ? 'waiting' : 'failed', reason: 'parked' }])
+    expect(live.nodes.filter((node) => node.kind === 'approval')).toHaveLength(permission ? 1 : 0)
+    expect((await projectUI(rows, { sessionKey: 'k' })).turns).toEqual(live.turns)
+  },
+)
 
 it('retains the public action across a pending decision and a refusal without a dispatch', async () => {
   const event = builder()

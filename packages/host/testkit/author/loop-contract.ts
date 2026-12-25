@@ -228,25 +228,36 @@ export async function verifyLoopExecutionContract(
       }),
       { source: '@contract/tool', trust: 'builtin' },
     )
-    kit.seams.approval.ask = async (request) =>
-      unknown
-        ? request.kind === 'unknown-outcome'
-          ? { ticket: 'contract-pending', expiresAt: request.deadline }
-          : { verdict: 'allowed-once', answeredBy: actor }
-        : { verdict: 'rejected', answeredBy: actor }
+    const asks: string[] = []
+    kit.seams.approval.ask = async (request) => {
+      asks.push(request.kind)
+      return { verdict: unknown ? 'allowed-once' : 'rejected', answeredBy: actor }
+    }
     try {
       const session = await kit.open(unknown ? 'unknown' : 'rejection')
       const outcome = await kit.run(session)
       const rows = await facts(session)
       assert.equal(effects, unknown ? 1 : 0, 'a rejected or unknown effect must never replay')
       if (unknown) {
-        assert.equal(outcome.reason, 'parked')
-        assert.ok(rows.some((row) => row.type === 'effect/settled' && payload(row).outcome === 'unknown'))
+        assert.equal(outcome.reason, 'completed')
+        assert.deepEqual(asks, ['tool'], 'only the original permission may ask')
+        const results = rows.filter((row) => row.type === 'tool/result')
+        assert.equal(results.length, 1)
+        assert.equal(payload(results[0]).code, 'TOOL_OUTCOME_UNKNOWN')
+        assert.equal(payload(results[0]).isError, true)
+        const intents = rows.filter((row) => row.type === 'effect/intent' && payload(row).kind === 'tool')
+        assert.equal(intents.length, 1)
+        const settlements = rows.filter(
+          (row) => row.type === 'effect/settled' && payload(row).effectId === payload(intents[0]).effectId,
+        )
+        assert.equal(settlements.length, 1)
+        assert.equal(payload(settlements[0]).outcome, 'unknown')
+        assert.deepEqual(session.pendingEffects(), [])
         assert.ok(
-          rows.some(
+          rows.every(
             (row) =>
-              row.type === 'decision/state' &&
-              (row.data as { request?: { spec?: { purpose?: string } } }).request?.spec?.purpose ===
+              row.type !== 'decision/state' ||
+              (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose !==
                 'unknown-outcome',
           ),
         )

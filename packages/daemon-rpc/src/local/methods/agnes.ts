@@ -31,6 +31,7 @@ import {
   type CostLedger,
   type EventEnvelope,
   type ExtUiResponseParams,
+  isRetiredOutcomeDecision,
   type ParticipantListResult,
   type ParticipantParams,
   publicRejectionRpc,
@@ -149,6 +150,7 @@ export function indexApprovalTicket(
   const value = event.data as import('@agnes/protocol').DecisionSnapshot
   if (
     value.handle.sessionId !== sessionKey ||
+    isRetiredOutcomeDecision(value.request) ||
     value.result ||
     value.invalidation ||
     value.consumption ||
@@ -762,7 +764,10 @@ export function registerAgnes(
     return {
       decisions: values.filter(
         (value) =>
-          !value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered'),
+          !isRetiredOutcomeDecision(value.request) &&
+          !value.consumption &&
+          !value.invalidation &&
+          (!value.result || value.result.reason === 'answered'),
       ),
     }
   })
@@ -783,6 +788,14 @@ export function registerAgnes(
         throw rpcError('CAPABILITY_DENIED', { code: 'APPROVAL_SOURCE_UNVERIFIED' })
       })
     const actor = await actorFor()
+    // Old clients may still have a ticket. Reject before delivering an answer
+    // or scheduling a continuation, including when a worker hosts the session.
+    const snapshots = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
+    const current = snapshots?.find(
+      (value) => value.handle.id === p.id && value.handle.sessionId === p.sessionId,
+    )
+    if (!current || isRetiredOutcomeDecision(current.request))
+      throw rpcError('APPROVAL_REJECTED', { code: 'APPROVAL_REJECTED', cause: { code: 'E_RELATION' } })
     const command = {
       handle: { id: p.id, sessionId: p.sessionId },
       revision: p.revision,
@@ -818,7 +831,13 @@ export function registerAgnes(
       const entry = cx.registry.require(p.sessionId)
       const values = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
       const target = values?.find((value) => value.handle.id === p.id)
-      if (!entry.inflight && (!target || (!target.consumption && !target.invalidation)))
+      if (
+        !entry.inflight &&
+        target &&
+        !isRetiredOutcomeDecision(target.request) &&
+        !target.consumption &&
+        !target.invalidation
+      )
         cx.continueFollowUps?.(entry, undefined, true)
       return receipt
     } catch (error) {

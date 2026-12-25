@@ -1,4 +1,5 @@
 import { CoreError, type Event, type PreparedEvent, type Seq } from '@agnes/core-common/types'
+import { type DecisionSnapshot, isRetiredOutcomeDecision } from '@agnes/protocol'
 import { type SurfaceCache, validateReplace } from '../project/surface.js'
 import { reduce } from '../reduce/reducer.js'
 import { type LedgerState, MAINTENANCE_LANE } from '../reduce/state.js'
@@ -64,6 +65,14 @@ export function checkRelations(
     const turn = s.openTurn.get(lane)
     if (e.type === 'turn/start' && turn)
       throw new CoreError('E_LANE_BUSY', 'turn already open', { lane, seq })
+    // Stored continuations still go through the original reducer checks. Never
+    // use a historical question to authorize a new turn or answer.
+    if (e.seq === undefined && e.type === 'turn/start') {
+      const id = (d?.continues as { requestId?: unknown } | undefined)?.requestId
+      const original = typeof id === 'string' ? s.registers.decisionStates.get(id)?.value : undefined
+      if (original && isRetiredOutcomeDecision(original.request))
+        throw new CoreError('E_RELATION', 'retired decision cannot resume a turn')
+    }
     const backgroundSideCall =
       allowBackground &&
       e.origin === 'system' &&
@@ -126,6 +135,14 @@ export function checkRelations(
     if (e.type === 'decision/state') {
       const consumption = d?.consumption as { effectId: string | null } | null
       const previous = s.registers.decisionStates.get(String((d?.handle as { id?: string })?.id))?.value
+      const next = e.data as DecisionSnapshot
+      if (e.seq === undefined && !previous && next?.request?.spec && isRetiredOutcomeDecision(next.request))
+        throw new CoreError('E_RELATION', 'retired decision cannot be created')
+      if (e.seq === undefined && previous && isRetiredOutcomeDecision(previous.request)) {
+        // Expiry, withdrawal and invalidation remain available for recovery.
+        if (consumption || (!previous.result && next.result?.reason === 'answered'))
+          throw new CoreError('E_RELATION', 'retired decision cannot be answered or consumed')
+      }
       if (consumption && !previous?.consumption) {
         const associated = batch.some(
           (row) =>

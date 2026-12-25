@@ -165,7 +165,7 @@ export class PrompterRouter implements Prompter {
     if (this.o.signal) opts = { signal: AbortSignal.any([opts.signal, this.o.signal]) }
     if (opts.signal.aborted) return interrupted()
     const deadline = Date.parse(req.deadline)
-    if (!Number.isFinite(deadline))
+    if (!Number.isFinite(deadline) || !['tool', 'budget', 'refine', 'operation'].includes(req.kind))
       return this.done(req.requestId, 'malformed', { verdict: 'unavailable', reason: 'invalid-answer' })
     if (deadline <= this.o.clock())
       return this.done(req.requestId, 'timeout', { verdict: 'unavailable', reason: 'deadline' })

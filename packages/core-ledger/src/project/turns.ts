@@ -2,6 +2,7 @@ import {
   type CostLedger,
   type EffectSettled,
   type EventEnvelope,
+  isRetiredOutcomeDecision,
   type UINode,
   type UITurn,
   type UITurnCall,
@@ -165,6 +166,8 @@ export class TurnProjection {
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
   private pendingNodes: string[] = []
   private current: string | undefined
+  private retiredQuestion = false
+  private parkedWithoutDecision: UITurn | undefined
   private readonly traces = new Map<string, TraceFoldState>()
   private forkBoundary = 0
   private readonly traceFailed = new Set<string>()
@@ -193,6 +196,8 @@ export class TurnProjection {
         break
       }
       case 'turn/start': {
+        this.retiredQuestion = false
+        this.parkedWithoutDecision = undefined
         const number = Number(data?.turn)
         const continued = (data?.continues as { turn?: unknown } | undefined)?.turn
         const continuedId =
@@ -247,7 +252,9 @@ export class TurnProjection {
         const end = Date.parse(event.ts)
         if (Number.isFinite(start) && Number.isFinite(end) && end >= start) turn.durationMs = end - start
         turn.reason = reason
-        turn.status = statusFor(reason)
+        // Preserve the historical reason without advertising an answerable task.
+        if (reason === 'parked' && turn.status !== 'waiting') this.parkedWithoutDecision = turn
+        turn.status = this.parkedWithoutDecision && this.retiredQuestion ? 'failed' : statusFor(reason)
         const error = data?.error as { code?: unknown; message?: unknown } | undefined
         if (typeof error?.code === 'string' && typeof error.message === 'string')
           turn.error = { code: clipUtf16(error.code, 64), message: clipUtf16(error.message, 4096) }
@@ -382,6 +389,24 @@ export class TurnProjection {
       }
       case 'decision/state': {
         const value = event.data as import('@agnes/protocol').DecisionSnapshot
+        if (isRetiredOutcomeDecision(value.request)) {
+          if (value.result || value.invalidation) break
+          if (this.current) this.retiredQuestion = true
+          // Some historical writers parked first. Only update the same physical turn,
+          // and never hide a live permission that was already waiting at its boundary.
+          const parked = this.parkedWithoutDecision
+          const subject = value.request.spec.subject as { turn?: unknown; toolUseId?: unknown } | null
+          if (
+            parked &&
+            typeof subject?.turn === 'number' &&
+            this.physicalTurns.get(subject.turn) === parked.id &&
+            subject.toolUseId === value.request.operationId
+          ) {
+            parked.status = 'failed'
+            changed.add(parked.id)
+          }
+          break
+        }
         const turn = this.current ? this.byId.get(this.current) : undefined
         if (turn && !value.consumption) {
           if (!value.result && !value.invalidation) turn.status = 'waiting'

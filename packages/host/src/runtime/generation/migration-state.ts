@@ -10,8 +10,8 @@ import {
 } from '@agnes/core'
 import { HostError } from '@agnes/host-common/errors'
 import { DEFERRED_INVOCATION_EVENT } from '@agnes/host-providers/assemble/deferred-invocations'
-import { unreconciled } from './migration-reconciliation.js'
-import { classifyUnknown, safeCancelledEffects } from './migration-safe-cancel.js'
+import { classifyUnknown, type Intent, type Result, type Settlement } from './migration-reconciliation.js'
+import { safeCancelledEffects } from './migration-safe-cancel.js'
 
 type Reason = { kind: string; id: string; sessionKey: string; seq?: number }
 type Fact = {
@@ -91,9 +91,9 @@ export async function assertMigrationSettled(
       if (!completedCalls.has(id)) add('unfinished-tool-call', id, call.seq)
 
     const unknown = new Map<string, number>()
-    const intents = new Map<string, { kind?: string; toolUseId?: string }>()
-    const results = new Map<string, { code?: string; partial: boolean; seq: number }>()
-    const settlements: { effectId: string; outcome: string; seq: number }[] = []
+    const intents = new Map<string, Intent>()
+    const results = new Map<string, Result>()
+    const settlements: Settlement[] = []
     const deferred = new Map<string, { state: string; seq: number }>()
     const jobs = new Map<string, { status: string; seq: number }>()
     const questions = new Map<string, number>()
@@ -224,8 +224,8 @@ export async function assertMigrationSettled(
       else if (['rejected', 'succeeded', 'failed'].includes(action.status) && !action.delivered)
         add('undelivered-ui-receipt', id, action.seq)
     }
-    for (const [id, seq] of unreconciled(rows, state, key, classifiedUnknown))
-      add('unknown-external-outcome', id, seq)
+    // A historical answer or checkpoint cannot prove what an external operation did.
+    for (const [id, seq] of classifiedUnknown) add('unknown-external-outcome', id, seq)
     for (const [id, call] of deferred)
       if (!['succeeded', 'failed'].includes(call.state)) add('unfinished-deferred-invocation', id, call.seq)
     for (const [id, job] of jobs)

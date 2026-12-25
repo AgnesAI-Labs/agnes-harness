@@ -76,6 +76,17 @@ describe('PrompterRouter', () => {
     expect(log).toEqual([{ requestId: 'r1', via: 'local', verdict: 'allowed-once', answeredBy: actor }])
   })
 
+  it('refuses an old outcome prompt before local or remote delivery', async () => {
+    const ask = vi.fn(async () => 'allowed-once' as const)
+    const { r, log } = mk({ local: { ask }, localActor: async () => actor })
+    await expect(r.ask({ ...req, kind: 'unknown-outcome' } as never, { signal: never })).resolves.toEqual({
+      verdict: 'unavailable',
+      reason: 'invalid-answer',
+    })
+    expect(ask).not.toHaveBeenCalled()
+    expect(log).toMatchObject([{ via: 'malformed', verdict: 'unavailable' }])
+  })
+
   it('refuses a local answer when stop arrives during credential resolution', async () => {
     const controller = new AbortController()
     let resolve!: (value: typeof actor) => void
