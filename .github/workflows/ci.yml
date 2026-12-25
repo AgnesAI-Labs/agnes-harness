@@ -98,9 +98,11 @@ jobs:
     with:
       runner: ubuntu-latest
       artifact: ${{ needs.static.outputs.native }}
+  # Pull requests run no macOS check or heavy job, so nothing there consumes the macOS native
+  # build or local package. Hosted macOS runners are scarce and were the last to finish.
   native-macos:
     needs: changes
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-native.yml
     with: { runner: macos-latest }
   native-windows:
@@ -117,7 +119,7 @@ jobs:
       types: ${{ needs.static.outputs.types }}
   local-macos:
     needs: [changes, static, native-macos]
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-local.yml
     with:
       runner: macos-latest
@@ -183,9 +185,11 @@ jobs:
       types: ${{ needs.static.outputs.types }}
       local: ${{ needs.local-linux.outputs.artifact }}
       shards: '[""]'
+  # Pull requests run the fast tier on Linux and Windows; pushes to main, the nightly run and
+  # manual runs add macOS. The runtime-package and SEA jobs still build and smoke macOS on PRs.
   check-macos:
     needs: [changes, static, native-macos, local-macos]
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-platform-check.yml
     with:
       runner: macos-latest

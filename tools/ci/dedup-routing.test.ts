@@ -107,6 +107,8 @@ describe('independent platform preparation', () => {
 })
 
 describe('platform result aggregation', () => {
+  // Pull requests run the fast tier on Linux and Windows and the heavy tier on Linux.
+  const skippedOnPullRequests: Record<string, string[]> = { check: ['macos'], heavy: ['macos', 'windows'] }
   it.each(['check', 'heavy'])('requires exactly the selected %s platforms', (layer) => {
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch']) {
       const needs: Record<string, { result: string; outputs?: Record<string, string> }> = {
@@ -115,7 +117,9 @@ describe('platform result aggregation', () => {
       for (const platform of ['linux', 'macos', 'windows'])
         needs[`${layer}-${platform}`] = {
           result:
-            layer === 'heavy' && event === 'pull_request' && platform !== 'linux' ? 'skipped' : 'success',
+            event === 'pull_request' && skippedOnPullRequests[layer]?.includes(platform)
+              ? 'skipped'
+              : 'success',
         }
       expect(() => verifyPlatformResults(needs, layer, event)).not.toThrow()
       for (const platform of ['linux', 'macos', 'windows']) {

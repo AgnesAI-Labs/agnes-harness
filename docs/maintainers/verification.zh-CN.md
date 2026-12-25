@@ -81,6 +81,8 @@ mise exec -- node tools/toolchain/run.mjs exec vitest run tools/plugin-performan
 
 [重型测试分片清单](../../tools/ci/heavy-shards.json)依据 Linux 和 Windows 上的文件执行耗时分配真实进程测试。最后一片执行清单未列出的重型测试，包括新文件，并保留浏览器和 refinement registry 测试。更新清单时同时比较执行耗时与文件数量，为冷启动及平台专有步骤留出余量。
 
+PR 在 Linux 和 Windows 上运行快速层，在 Linux 上运行重型层；在 macOS 上只构建并冒烟运行时包与独立可执行文件。推送到 `main`、`develop` 的夜间运行和手动运行会补上 macOS 的快速层以及 macOS、Windows 的重型层，因此这两层里只在 macOS 出现的回归要到 PR 合入之后才会暴露。改动与 macOS 相关时，请在分支上手动运行 [CI 工作流](../../.github/workflows/ci.yml)。
+
 ## 前一构建升级门
 
 [前一构建测试](../../tools/upgrade/previous-build.e2e.test.ts) **默认暂停**，包括 CI heavy 层。固定基线早于扩展 API 5.0 和 SQLite 数据目录闸门，夹具插件的 API 范围与持久格式均不兼容。跳过不代表升级验收通过。

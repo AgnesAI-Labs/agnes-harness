@@ -107,11 +107,9 @@ jobs:
       - name: Windows PowerShell private scripts on pull requests
         if: runner.os == 'Windows' && matrix.shard == '1/6' && github.event_name == 'pull_request'
         run: pnpm exec vitest run packages/host-infrastructure/test/adapters/powershell-file.e2e.test.ts --maxWorkers=1
-      # Registry writers start real Node processes. Preserve their PR coverage on the native
-      # platforms absent from the PR heavy matrix; other events use the last heavy shard exactly once.
-      - name: macOS registry processes on pull requests
-        if: runner.os == 'macOS' && matrix.shard == '1/3' && github.event_name == 'pull_request'
-        run: pnpm exec vitest run --project heavy packages/host-infrastructure/test/refinement-registry-processes.e2e.test.ts --maxWorkers=1
+      # Registry writers start real Node processes. Preserve their PR coverage on Windows, which
+      # runs checks but no heavy shards on PRs; other events use the last heavy shard exactly once.
+      # macOS runs neither on PRs.
       - name: Windows registry processes on pull requests
         if: runner.os == 'Windows' && matrix.shard == '1/6' && github.event_name == 'pull_request'
         run: pnpm exec vitest run --project heavy packages/host-infrastructure/test/refinement-registry-processes.e2e.test.ts --maxWorkers=1

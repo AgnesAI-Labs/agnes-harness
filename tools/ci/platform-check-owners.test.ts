@@ -74,7 +74,6 @@ function callerShards(os: string): string[] {
 }
 const owners = [
   ['Windows PowerShell private scripts on pull requests', 'Windows', '1/6', true],
-  ['macOS registry processes on pull requests', 'macOS', '1/3', true],
   ['Windows registry processes on pull requests', 'Windows', '1/6', true],
   ['Windows Skill install requests', 'Windows', '2/6', false],
   ['Windows daemon startup directories', 'Windows', '1/6', false],
