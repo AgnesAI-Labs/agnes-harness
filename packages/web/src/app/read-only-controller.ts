@@ -20,6 +20,9 @@ type OpeningPreview = {
 const PAGE = 200
 /** The opening preview shows about what the formal opening will (its `WEB_OPENING` window). */
 const PREVIEW_PAGE = 50
+// Give adjacent WebSocket messages one display interval to settle. An animation
+// frame callback can run immediately between the two messages, or stall in a hidden tab.
+const PREVIEW_ROSTER_GRACE_MS = 16
 const CODES: readonly string[] = Object.values(SESSION_VERSION_CODES)
 
 /** Only known recovery refusals may offer history without reopening the execution session. */
@@ -237,11 +240,10 @@ export function createReadOnlyController(
   async function preview(id: string, epoch: SessionBinding, opening?: OpeningPreview): Promise<void> {
     if (!(await load(id, PREVIEW_PAGE, epoch, opening))) return
     const ticket = latest
-    // A view and its admission often arrive in adjacent WebSocket messages. At the
-    // first paint opportunity, join the admitted roster if it is already loading
-    // instead of verifying the profile roster just to revoke it in the same frame.
-    if (opening && !context.current && typeof requestAnimationFrame === 'function') {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    // Only the provisional preview waits. Admission starts its own authority read
+    // immediately and can finish the opening without waiting for this callback.
+    if (opening && !context.current) {
+      await new Promise<void>((resolve) => setTimeout(resolve, PREVIEW_ROSTER_GRACE_MS))
       if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return
     }
     // A cold page still needs its profile-level conversation/composer presenters to display the
