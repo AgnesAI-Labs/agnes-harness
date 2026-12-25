@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Connection, Lease, MethodCall } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
-import { accessFor, verifySend } from './policy.js'
+import { verifySend } from './policy.js'
 import {
   type ActionOptions,
   type CuaOperation,
@@ -13,9 +13,10 @@ import { nativeWrites, trackWrite } from './receipts.js'
 import {
   type Commit,
   check,
-  coversTarget,
   isCatalog,
   type Pending,
+  permitted,
+  type RecheckStage,
   type Reviewed,
   type RuntimePorts,
   type SchemaPorts,
@@ -98,20 +99,6 @@ async function park({ call, op, ready, facts }: Pending, ports: RuntimePorts, si
   return { handoffId, state: 'waiting_for_user' }
 }
 
-async function permitted(p: Pending, ports: RuntimePorts, signal: AbortSignal) {
-  signal.throwIfAborted()
-  const { call, facts } = p
-  if (!facts.identity) return
-  const grant = await ports.readGrant(call, facts.identity, signal)
-  check(
-    accessFor(call.permissionMode, facts.identity, grant, call.session) === 'granted' &&
-      coversTarget(grant, facts) &&
-      grant.revision === p.grantRevision,
-    'DENIED',
-  )
-  signal.throwIfAborted()
-}
-
 export async function dispatch(
   reviewed: Reviewed,
   commit: Commit,
@@ -119,7 +106,7 @@ export async function dispatch(
   bindings: SchemaPorts | RuntimePorts,
   signal: AbortSignal,
   open: () => Promise<Lease>,
-  recheck: () => Promise<void>,
+  recheck: (stage?: RecheckStage) => Promise<void>,
   hot: boolean,
   observations: ReturnType<typeof createObservations>,
 ) {
@@ -138,6 +125,7 @@ export async function dispatch(
       (ready.kind !== 'write' || ready.approval === 'covered' || commit.decisionId),
   )
   await bindings.verifyCommit(call, commit, signal)
+  signal.throwIfAborted()
   if ('schema' in reviewed) {
     await recheck()
     signal.throwIfAborted()
@@ -148,8 +136,7 @@ export async function dispatch(
   const conn = connection
   const ports = bindings
   const { grantRevision } = p
-  // Revalidate before opening a cold lease, platform preparation or optional history.
-  if (isCatalog(op) || op.method === 'handoff' || !hot || ports.record || ports.around) await recheck()
+  if (isCatalog(op) || op.method === 'handoff' || !hot) await recheck()
   if (isCatalog(op)) {
     const value = op.method === 'getCapabilities' ? p.device.summary : await ports.catalog(call, op, signal)
     await permitted(p, ports, signal)
@@ -167,20 +154,26 @@ export async function dispatch(
   check(
     p.device.status?.kind === 'execution' &&
       lease.connection === p.device.status.connection &&
+      lease.connection === conn.peer?.connection &&
       lease.epoch === call.cancelEpoch,
     'CONTROL_LOST',
   )
+  // Acquiring a lease can wait. Check Host authority before platform preparation,
+  // reserving the live device and subject checks for history and the one send.
+  const history = ready.kind === 'write' && ready.subject.risk === 'ordinary' && !!ports.record
+  if (history) await recheck()
+  else if (ports.around) await recheck('scope')
+  signal.throwIfAborted()
+  check(conn.peer && !conn.peer.closed.aborted, 'CONTROL_LOST')
   const record = async (phase: 'before' | 'after') => {
-    if (!ports.record || ready.kind !== 'write' || ready.subject.risk !== 'ordinary') return
     try {
       signal.throwIfAborted()
-      await ports.record(call, operationId, phase, signal)
+      await ports.record?.(call, operationId, phase, signal)
     } catch {
       // Optional Host history must never trigger another dispatch.
     }
   }
-  await record('before')
-  check(conn.peer, 'CONTROL_LOST')
+  if (history) await record('before')
   const trace = ready.kind === 'write' ? trackWrite(lease, operationId) : undefined
   function settle(reason?: MethodError) {
     if (!trace) return reason
@@ -213,8 +206,7 @@ export async function dispatch(
     consumed = true
     // A platform may await local approval, recording or feedback. Check the
     // original scope again here and never let a retained callback send later.
-    await permitted(p, ports, signal)
-    await recheck()
+    await recheck('send')
     check(active)
     commitObservation = observations(lease, p)
     const menuPaste = op.method === 'paste' && p.facts.way === 'background'
@@ -292,8 +284,8 @@ export async function dispatch(
   }
   const result = receipt
   try {
-    await permitted(p, ports, signal)
-    if (readsPixels(op)) await recheck()
+    if (readsPixels(op)) await recheck('send')
+    else await permitted(p, ports, signal)
     if (ready.kind === 'write') {
       const { subject } = ready
       if (subject.risk === 'outward' && 'dispatched' in result && result.dispatched) {
@@ -303,8 +295,10 @@ export async function dispatch(
         trace?.verified(outcome)
         if (outcome !== 'confirmed') throw new MethodError('VERIFY_REQUIRED')
       }
-      await record('after')
-      await permitted(p, ports, signal)
+      if (history) {
+        await record('after')
+        await permitted(p, ports, signal)
+      }
     }
     commitObservation?.(result)
     settle()

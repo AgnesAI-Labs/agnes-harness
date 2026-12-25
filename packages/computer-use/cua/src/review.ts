@@ -236,7 +236,7 @@ export function actionSchema(catalog: ActionCatalog, action: string) {
   return structuredClone(value)
 }
 
-export function coversTarget(grant: GrantState, facts: TargetFacts) {
+function coversTarget(grant: GrantState, facts: TargetFacts) {
   if (grant.access !== 'granted') return false
   const { term, scope } = grant
   return (
@@ -246,6 +246,26 @@ export function coversTarget(grant: GrantState, facts: TargetFacts) {
     facts.readModes.every((mode) => scope.readModes.includes(mode)) &&
     facts.destinations.every((dest) => scope.destinations.includes(dest))
   )
+}
+
+export type RecheckStage = 'review' | 'scope' | 'send'
+
+export async function permitted(
+  p: Pending,
+  ports: RuntimePorts,
+  signal: AbortSignal,
+  stage: RecheckStage = 'send',
+) {
+  signal.throwIfAborted()
+  const { call, facts } = p
+  if (!facts.identity) return
+  const grant = await ports.readGrant(call, facts.identity, signal)
+  signal.throwIfAborted()
+  const access = accessFor(call.permissionMode, facts.identity, grant, call.session)
+  // A changed review can be renewed. Losing authority at send or publication is a refusal.
+  check(access === 'granted', access === 'denied' || stage === 'send' ? 'DENIED' : 'STALE_REVIEW')
+  check(coversTarget(grant, facts), stage === 'send' ? 'DENIED' : 'BLOCKED')
+  check(grant.revision === p.grantRevision, stage === 'send' ? 'DENIED' : 'STALE_REVIEW')
 }
 
 // Check the effects resolved by the trusted target verifier as well as the
@@ -328,7 +348,7 @@ export function createReviewer(
   profile: Profile,
   conn?: Connection,
 ) {
-  async function inspect(call: Call, op: CuaOperation, signal: AbortSignal) {
+  async function resolve(call: Call, op: CuaOperation, signal: AbortSignal) {
     check(conn && 'resolveTarget' in ports, 'UNSUPPORTED')
     const facts = structuredClone(await ports.resolveTarget(call, op, signal))
     signal.throwIfAborted()
@@ -356,6 +376,11 @@ export function createReviewer(
       )
     check(permitsInteraction(op, facts), 'BLOCKED')
     if (readsPixels(op)) check(pixelAccess(facts), 'BLOCKED')
+    return facts
+  }
+
+  async function inspectDevice(call: Call, op: CuaOperation, facts: TargetFacts, signal: AbortSignal) {
+    check(conn && 'resolveTarget' in ports, 'UNSUPPORTED')
     const device =
       isCatalog(op) && ports.discovery
         ? { status: undefined, summary: ports.discovery(call, signal) }
@@ -369,6 +394,13 @@ export function createReviewer(
           )
     check(device.summary.methods.includes(op.method), 'UNSUPPORTED')
     if (facts.validUntilTick !== undefined) check(now() < facts.validUntilTick, 'STALE_TARGET')
+    return device
+  }
+
+  async function inspect(call: Call, op: CuaOperation, signal: AbortSignal) {
+    check('resolveTarget' in ports, 'UNSUPPORTED')
+    const facts = await resolve(call, op, signal)
+    const device = await inspectDevice(call, op, facts, signal)
     if (!facts.identity) {
       check(isCatalog(op) && facts.base !== 'ask', 'BLOCKED')
       return { facts, device, grantRevision: 0 }
@@ -468,7 +500,8 @@ export function createReviewer(
     }
     return { call, op, facts, device, grantRevision, ready, deadline }
   }
-  async function recheck(p: Reviewed, signal: AbortSignal) {
+  async function recheck(p: Reviewed, signal: AbortSignal, stage: RecheckStage = 'review') {
+    signal.throwIfAborted()
     check(now() < p.deadline)
     if ('schema' in p) {
       check(equal(resolveSchema(ports, profile.platform, p.op), p.schema))
@@ -476,18 +509,22 @@ export function createReviewer(
       check(now() < p.deadline)
       return
     }
-    const { facts, device, grantRevision, accessReview } = await inspect(p.call, p.op, signal)
+    check('resolveTarget' in ports, 'UNSUPPORTED')
+    const { call, op } = p
+    const facts = await resolve(call, op, signal)
     // Observation freshness may be renewed for the same receiver and authorized effects.
-    check(
-      !accessReview &&
-        equal(device, p.device) &&
-        grantRevision === p.grantRevision &&
-        equal({ ...facts, validUntilTick: undefined }, { ...p.facts, validUntilTick: undefined }),
-    )
-    const decision = await assess(p.call, p.op, facts, signal)
-    check(equal({ ...p.ready, ...decision }, p.ready))
+    check(equal({ ...facts, validUntilTick: undefined }, { ...p.facts, validUntilTick: undefined }))
+    if (stage !== 'scope') check(equal(await inspectDevice(call, op, facts, signal), p.device))
+    await permitted(p, ports, signal, stage)
+    if (stage !== 'scope' && p.ready.kind === 'write') {
+      const decision = await assess(call, op, facts, signal)
+      check(equal({ ...p.ready, ...decision }, p.ready))
+      // Resolving a live action can await the provider. Its grant must still cover this write.
+      await permitted(p, ports, signal, stage)
+    }
     signal.throwIfAborted()
     check(now() < p.deadline)
+    if (facts.validUntilTick !== undefined) check(now() < facts.validUntilTick, 'STALE_TARGET')
   }
   return { review, recheck }
 }

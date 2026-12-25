@@ -252,8 +252,8 @@ export function createRuntime(
           ports,
           combined,
           () => open(s, p.call, key),
-          async () => {
-            await reviewer.recheck(p, combined)
+          async (stage) => {
+            await reviewer.recheck(p, combined, stage)
             check(!isolated && !closing)
           },
           s.leases.has(key),

@@ -1022,6 +1022,67 @@ it.each([
   }
 })
 
+it.each(['unchanged', 'permission', 'subject', 'revoked', 'disconnected'] as const)(
+  'checks the hot device at send after scoped preparation (%s)',
+  async (change) => {
+    const { ports, helper, probe, state, clock } = syntheticDesktop()
+    let entered = false
+    const service = createRuntime(
+      {
+        ...ports,
+        async around(_owner, op, _id, _signal, send) {
+          if (op.method !== 'invoke') return send()
+          entered = true
+          await Promise.resolve()
+          clock.advance(50)
+          if (change === 'permission')
+            probe.change({ permissions: { accessibility: false, screenRecording: true } })
+          if (change === 'subject') state.subject.scopeDigest = 'replaced'
+          return send()
+        },
+      },
+      helper,
+      undefined,
+      clock.now,
+    )
+    try {
+      const first = { ...call, toolUseId: 'baseline' }
+      const baseline = await service.prepare(first, read, signal)
+      if (baseline.kind !== 'read') throw Error('missing baseline')
+      await service.invokeOnce(first, proof(baseline, first), signal)
+      const ready = await service.prepare(call, write, signal)
+      if (ready.kind !== 'write') throw Error('missing write')
+      await service.recheck(call, ready.reviewId, signal)
+      if (change === 'revoked') state.grant = { access: 'denied', revision: 2 }
+      if (change === 'disconnected') probe.disconnect()
+      const { inspect } = probe.device
+      const probes: number[] = []
+      probe.device.inspect = (abort) => {
+        probes.push(clock.now())
+        return inspect(abort)
+      }
+      const commit = proof(ready)
+      const result = service.invokeOnce(call, commit, signal)
+      if (change === 'unchanged') await expect(result).resolves.toEqual({ dispatched: true })
+      else {
+        const errors = {
+          permission: 'UNSUPPORTED',
+          subject: 'STALE_REVIEW',
+          revoked: 'DENIED',
+          disconnected: 'CONTROL_LOST',
+        }
+        await expect(result).rejects.toThrow(errors[change])
+      }
+      await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+      expect(entered).toBe(change !== 'revoked' && change !== 'disconnected')
+      expect(state.operations).toEqual(change === 'unchanged' ? [read, write] : [read])
+      expect(probes).toEqual(entered ? [50] : [])
+    } finally {
+      await service.close()
+    }
+  },
+)
+
 it.each(['target', 'effects', 'deadline', 'escaped', 'in progress'] as const)(
   'does not let scoped preparation outlive an approved write (%s)',
   async (change) => {
@@ -1344,6 +1405,19 @@ it.each([
   expect(state.operations).toEqual([])
   await service.close()
 })
+it('invalidates the review when the grant is replaced without being denied', async () => {
+  const { service, prepare, state } = fixture()
+  try {
+    const ready = await prepare()
+    state.grant = { ...state.grant, revision: state.grant.revision + 1 }
+    await expect(service.recheck(call, ready.reviewId, signal)).rejects.toThrow('STALE_REVIEW')
+    await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toThrow()
+    expect(state.opens).toBe(0)
+  } finally {
+    await service.close()
+  }
+})
+
 it.each(['ambiguous', 'sensitive', 'unverified'])('withholds a write on %s evidence', async (kind) => {
   const { service, ports, state } = fixture()
   Object.assign(ports, { verifySubject: async () => ({ kind }) })
@@ -1351,29 +1425,41 @@ it.each(['ambiguous', 'sensitive', 'unverified'])('withholds a write on %s evide
   expect(state.opens).toBe(0)
   await service.close()
 })
-it.each(['before', 'open', 'dispatch', 'publication'])('stops on revocation during %s', async (phase) => {
-  const { service, ports, helper, state, prepare } = fixture()
-  const ready = await prepare(phase === 'publication' ? read : write)
-  const revoke = () => {
-    state.grant = { access: 'denied', revision: 2 }
-  }
-  const { operate, open } = helper
-  if (phase === 'before') ports.verifyCommit = async () => revoke()
-  if (phase === 'open')
-    helper.open = async (...args) => {
-      revoke()
-      return open(...args)
+it.each(['before', 'open', 'subject', 'send', 'dispatch', 'publication'])(
+  'stops on revocation during %s',
+  async (phase) => {
+    const { service, ports, helper, state, prepare } = fixture()
+    const ready = await prepare(phase === 'publication' ? read : write)
+    const revoke = () => {
+      state.grant = { access: 'denied', revision: 2 }
     }
-  if (['dispatch', 'publication'].includes(phase))
-    helper.operate = async (...args) => {
-      const value = await operate(...args)
-      revoke()
-      return value
+    const { operate, open } = helper
+    if (phase === 'before') ports.verifyCommit = async () => revoke()
+    if (phase === 'subject' || phase === 'send') {
+      const { verifySubject } = ports
+      ports.verifySubject = async () => {
+        const result = await verifySubject()
+        if (phase === 'subject' || state.opens) revoke()
+        return result
+      }
     }
-  await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toMatchObject({ code: 'DENIED' })
-  expect(state.operations).toHaveLength(['before', 'open'].includes(phase) ? 0 : 1)
-  await service.close()
-})
+    if (phase === 'open')
+      helper.open = async (...args) => {
+        revoke()
+        return open(...args)
+      }
+    if (['dispatch', 'publication'].includes(phase))
+      helper.operate = async (...args) => {
+        const value = await operate(...args)
+        revoke()
+        return value
+      }
+    await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toMatchObject({ code: 'DENIED' })
+    expect(state.operations).toHaveLength(['dispatch', 'publication'].includes(phase) ? 1 : 0)
+    if (phase === 'subject') expect(state.opens).toBe(0)
+    await service.close()
+  },
+)
 it.each(['clear', 'failed', 'unknown'] as const)(
   'isolates unresolved cleanup on pause (%s)',
   async (cleanup) => {
