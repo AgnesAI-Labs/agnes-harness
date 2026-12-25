@@ -32,6 +32,7 @@ async function exercise(
   reject = false,
   replacement?: Replacement,
   deniedEffects: string[] = [],
+  direct: JsonValue = edit,
 ) {
   const profile =
     mode === 'app' || replacement
@@ -216,7 +217,7 @@ async function exercise(
               ...(replacement.noArgument ? {} : { argument: replacement.argument ?? text }),
             },
           }
-        : edit,
+        : direct,
       draft,
     )
     if (replay) await expect(replay()).rejects.toThrow()
@@ -228,10 +229,10 @@ async function exercise(
     if (issued && !replacement) {
       // A dispatch receipt must reach the next inference before any new
       // observation. The model explicitly asks to read the unchanged UI.
-      expect(operations).toEqual([edit])
+      expect(operations).toEqual([direct])
       expect(await run({ method: 'getState', params: target })).toMatchObject({ snapshotId: 'obs' })
       expect(JSON.stringify(model.requests.at(-1))).toContain('dispatched')
-      expect(state.operations.slice(before)).toEqual([edit, { method: 'getState', params: target }])
+      expect(state.operations.slice(before)).toEqual([direct, { method: 'getState', params: target }])
     }
     return {
       result,
@@ -301,6 +302,28 @@ it.each([
     },
   ])
 })
+
+it.each(['app', 'step'] as const)(
+  'keeps direct setValue distinct from a dynamic replacement and honors effect denial in %s',
+  async (mode) => {
+    const op = { method: 'setValue', params: { ...field, value: text } }
+    const run = (denied: string[]) => exercise('输入「你好」', mode, undefined, false, undefined, denied, op)
+    const allowed = await run(['closeWindow'])
+    expect(allowed.result).toEqual({ dispatched: true })
+    expect(allowed.writes).toEqual([op])
+    expect(allowed.approvals).toHaveLength(mode === 'app' ? 0 : 1)
+    expect(allowed.previews).toEqual(
+      mode === 'app' ? [] : [expect.objectContaining({ action: 'setValue', content: text })],
+    )
+    expect(await run(['setValue'])).toMatchObject({
+      approvals: [],
+      previews: [],
+      writes: [],
+      issued: false,
+      outcome: { structured: { code: 'BLOCKED' } },
+    })
+  },
+)
 
 it('does not issue a permit after rejection of a visible proposal', async () => {
   const attempt = await exercise('write', 'step', text, true)

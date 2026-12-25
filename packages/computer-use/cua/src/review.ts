@@ -273,7 +273,7 @@ export async function permitted(
 
 // Check the effects resolved by the trusted target verifier as well as the
 // requested gesture. An action label is not evidence of its effect.
-function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subject: Subject): Approval {
+function verifyEffects(op: CuaOperation, facts: TargetFacts, subject: Subject) {
   check(Array.isArray(subject.effects) && subject.effects.length > 0, 'UNVERIFIED')
   const effects = new Set([op.method, ...subject.effects])
   for (const effect of effects) {
@@ -328,31 +328,20 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
         !/[\p{C}\p{Zl}\p{Zp}]/u.test(scope.allowedEffect),
       'UNVERIFIED',
     )
-    return 'human_once'
   }
-  if (subject.risk === 'outward') check(!facts.deniedEffects?.includes('outward'), 'BLOCKED')
   if (subject.localPreview) check(subject.risk === 'critical', 'BLOCKED')
-  // A restricted session needs a one-shot decision for a gesture whose
-  // consequence cannot be established from the verified action binding.
-  if (
-    subject.risk !== 'outward' &&
-    facts.deniedEffects?.length &&
-    (op.method === 'invoke' ||
-      op.method === 'click' ||
-      op.method === 'drag' ||
-      (op.method === 'performAction' && effects.size === 1))
-  )
-    return 'human_once'
-  if (
-    effects.has('closeWindow') ||
-    effects.has('paste') ||
-    (subject.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||
-    (op.method === 'show' && !('windowId' in op.params) && facts.allowReopen === true)
-  ) {
-    check(subject.risk !== 'outward', 'BLOCKED')
-    return 'human_once'
+  const reopen = op.method === 'show' && !('windowId' in op.params) && facts.allowReopen === true
+  if (subject.risk === 'outward') {
+    check(!facts.deniedEffects?.includes('outward'), 'BLOCKED')
+    check(!effects.has('closeWindow') && !effects.has('paste') && !reopen, 'BLOCKED')
   }
-  return approvalFor(call.permissionMode, subject.risk, op, facts)
+  return {
+    effects,
+    native: !!binding?.native,
+    localPreview: !!subject.localPreview,
+    reopen,
+    restricted: !!facts.deniedEffects?.length,
+  }
 }
 
 export function createReviewer(
@@ -480,7 +469,8 @@ export function createReviewer(
         'UNVERIFIED',
       )
     }
-    const approval = effectApproval(call, op, facts, subject)
+    const verifiedEffects = verifyEffects(op, facts, subject)
+    const approval = approvalFor(call.permissionMode, subject.risk, op, facts, verifiedEffects)
     check(facts.base !== 'ask' || approval !== 'covered', 'BLOCKED')
     return { kind, subject, approval } as const
   }

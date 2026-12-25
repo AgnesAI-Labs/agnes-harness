@@ -49,7 +49,14 @@ export function accessFor(mode: Mode, identity: Ref, grant: GrantState, session:
   return grant.scope.operations === (mode === 'app' ? 'all' : 'ordinary') ? 'granted' : 'missing'
 }
 
-// Shared restrictions run before either mode can cover an operation.
+type VerifiedEffects = Readonly<{
+  effects: ReadonlySet<string>
+  native: boolean
+  localPreview: boolean
+  reopen: boolean
+  restricted: boolean
+}>
+
 const modeApproval = {
   app: () => 'covered',
   step: (op) =>
@@ -58,21 +65,36 @@ const modeApproval = {
       : 'human_once',
 } satisfies Record<Mode, (op: CuaOperation) => Approval>
 
+// Runtime always supplies verified effects. A standalone classification
+// without a subject can only account for the direct operation.
 export function approvalFor(
   mode: Mode,
   risk: Exclude<Risk, 'unknown' | 'blocked'>,
   op: CuaOperation,
   target?: { alreadySelected?: boolean; signedLaunch?: boolean },
+  verified?: VerifiedEffects,
 ): Approval {
   if (risk === 'outward') return 'outward_once'
-  if (op.method === 'getApp' && target?.alreadySelected && risk === 'ordinary') return 'covered'
+  const effects = verified?.effects ?? new Set([op.method])
+  // Restricted gestures with no proven consequence need a one-shot decision.
+  const restrictedGesture =
+    verified?.restricted &&
+    (op.method === 'invoke' ||
+      op.method === 'click' ||
+      op.method === 'drag' ||
+      (op.method === 'performAction' && effects.size === 1))
   if (
-    op.method === 'paste' ||
-    op.method === 'closeWindow' ||
+    verified?.native ||
+    verified?.reopen ||
+    restrictedGesture ||
+    (verified?.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||
+    effects.has('paste') ||
+    effects.has('closeWindow') ||
     (op.method === 'launchApp' && !target?.signedLaunch) ||
     ('useSystemInput' in op.params && op.params.useSystemInput)
   )
     return 'human_once'
+  if (op.method === 'getApp' && target?.alreadySelected && risk === 'ordinary') return 'covered'
   return modeApproval[mode](op)
 }
 
