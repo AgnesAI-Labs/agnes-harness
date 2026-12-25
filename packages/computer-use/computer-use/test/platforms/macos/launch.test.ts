@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { readCatalog } from '@agnes/cua-macos/catalog'
-import { syntheticDesktop } from '@agnes/cua-testkit'
+import { nativePeer } from '@agnes/cua/testkit'
+import { virtualClock } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
 import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
@@ -49,11 +50,16 @@ const scenarios = [
   'cancel',
   'cancelInstance',
   'lost',
+  'disconnect',
   'readback',
   'stale',
   'instance',
   'singleton',
   'cold',
+  'foreground',
+  'replacement',
+  'collision',
+  'ambiguous',
   'declinedInstance',
   'lostInstance',
   'unsupported',
@@ -96,10 +102,21 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       'unsupported',
     ].includes(scenario)
     let running = scenario === 'running' || explicit
+    const clock = virtualClock()
     let launches = 0
+    let front = 'original'
+    const received: string[] = []
+    const firstWindow = {
+      appName: 'Editor',
+      title: 'Draft',
+      windowId: 'first',
+      bounds: { x: 1, y: 2, width: 80, height: 60 },
+      isOnScreen: true,
+      onCurrentSpace: true,
+    }
     let app = ''
     const record = () => ({
-      binding: 'a'.repeat(64),
+      binding: hash(running ? 'installed|12|1234' : 'installed|0|0'),
       name: 'Editor',
       bundle: 'org.editor',
       publisher: 'Fixture Signer',
@@ -107,7 +124,16 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       running,
       identity: hash('installed'),
     })
-    vi.mocked(readCatalog).mockImplementation(async () => [record()])
+    const installed = () => ({ ...record(), path: '/Applications/Editor.app' })
+    const sibling = {
+      ...installed(),
+      binding: hash('copy'),
+      identity: hash('other'),
+      path: '/Other/Editor.app',
+    }
+    vi.mocked(readCatalog).mockImplementation(async () =>
+      scenario === 'collision' ? [installed(), sibling] : [installed()],
+    )
     let pairings = 0
     vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (spec, signal) => {
       if (target?.kind !== 'desktop' || !app) throw Error('Selection before discovery')
@@ -127,11 +153,15 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         newInstance: scenario !== 'unsupported',
         resume: scenario === 'resume' || undefined,
         challenge: hash(randomUUID()),
-        apps: [record()],
+        apps: [scenario === 'replacement' ? { ...record(), identity: hash('replacement') } : record()],
       })
       const response = once(peer, 'data', { signal })
       peer.write(`${offer}\n`)
-      const [reply] = await Promise.race([response, unexpected])
+      const [reply] = await Promise.race([response, unexpected]).catch((error) => {
+        pipe.destroy()
+        peer.destroy()
+        throw error
+      })
       const selection = JSON.parse(String(reply))
       const key = createPublicKey({
         key: Buffer.concat([
@@ -167,49 +197,68 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       expect(access.snapshot().grants).toMatchObject([{ term: 'session', revision: selection.grantRevision }])
       await (await pending)()
       const approval = running && (!explicit || scenario === 'unsupported') ? undefined : once(peer, 'data')
-      const { helper, probe } = syntheticDesktop()
-
-      helper.operate = async (lease, op) => {
-        expect(install.consumeMethod(lease, op)).toBe(true)
-        expect(install.consumeMethod(lease, op)).toBe(false)
+      const wire = nativePeer(spec, () => {
+        throw Error('Unexpected native request')
+      })
+      wire.transport.grantCurrent = install.grantCurrent
+      // Only the receiver is synthetic. Replies and refusals traverse the
+      // authenticated work lane and are correlated to the pending operation.
+      wire.script.operate = (op, _dispatch, reply, refuse) => {
         const input = JSON.parse(op.request)
+        received.push(input.method)
         const selectedApp = {
           appHandle: 'instance',
           name: 'Editor',
           bundleId: record().bundle,
           running: true,
         }
-        if (input.method === 'getApp' && running) return selectedApp
         if (input.method === 'listWindows') {
           expect(input.params).toEqual({ appHandle: selectedApp.appHandle })
-          return []
+          return reply({ result: scenario === 'cold' && clock.now() >= 300 ? [firstWindow] : [] })
         }
+        if (input.method === 'getApp' && running) return reply({ result: selectedApp })
         expect(input.method).toBe(explicit ? 'launchApp' : 'getApp')
-        if (!approval) throw Error('No launch approval expected')
-        const signed = JSON.parse(String((await approval)[0]))
-        expect(signed).toMatchObject({ launch: true, operation: hash(op.operationId) })
-        await redeem(
-          (explicit ? 'agh-desktop-instance-v1|' : 'agh-desktop-launch-v3|') +
-            selection.signature +
-            '|' +
-            hash(op.operationId),
-          signed.signature,
-        )
-
-        if (scenario === 'stale') throw Error('STALE_TARGET')
+        if (scenario === 'stale') return refuse('STALE_TARGET')
         if (scenario !== 'concurrentOpen') launches++
-        if (['lost', 'lostInstance'].includes(scenario)) throw Error('UNKNOWN_OUTCOME')
-        if (['readback', 'singleton'].includes(scenario)) throw Error('READBACK_FAILED')
-        if (scenario === 'declinedInstance') throw Error('UNSUPPORTED')
         running = true
-        return explicit ? { dispatched: true } : selectedApp
+        if (scenario === 'foreground') front = 'instance'
+        if (scenario === 'disconnect') return wire.script.disconnect()
+        if (['lost', 'lostInstance'].includes(scenario)) return refuse('UNKNOWN_OUTCOME')
+        if (['readback', 'singleton', 'foreground'].includes(scenario)) return refuse('READBACK_FAILED')
+        reply({ result: explicit ? { dispatched: true } : selectedApp })
       }
+      const connection = await wire.dial(spec, signal)
+      if (!connection.peer) throw Error('Missing authenticated peer')
+      const helper = mockMacConnection(spec, connection, connection.peer.connection)
+      helper.operate = async (lease, op, abort, view) => {
+        expect(install.consumeMethod(lease, op)).toBe(true)
+        expect(install.consumeMethod(lease, op)).toBe(false)
+        const { method } = JSON.parse(op.request)
+        if (method === 'launchApp' || (method === 'getApp' && !running)) {
+          if (!approval) throw Error('No launch approval expected')
+          const signed = JSON.parse(String((await approval)[0]))
+          expect(signed).toMatchObject({ launch: true, operation: hash(op.operationId) })
+          await redeem(
+            (explicit ? 'agh-desktop-instance-v1|' : 'agh-desktop-launch-v3|') +
+              selection.signature +
+              '|' +
+              hash(op.operationId),
+            signed.signature,
+          )
+        }
+        const result = await connection.operate(lease, op, abort, view)
+        // A provider refusal after a send cannot attest to non-delivery.
+        if (method === 'launchApp' && scenario === 'declinedInstance') throw Error('UNSUPPORTED')
+        return result
+      }
+      const dispose = helper.dispose
       helper.dispose = async () => {
+        await dispose()
         pipe.destroy()
         peer.destroy()
         target.onExit()
       }
-      return mockMacConnection(spec, helper, probe.peer.connection)
+      return { ...helper, peer: connection.peer }
     })
     const mount = macNativeAction(
       { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
@@ -222,13 +271,24 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     const signal = AbortSignal.timeout(5000)
     await lifecycle.open(signal)
     onTestFinished(async () => {
-      await lifecycle.close('exit')
+      expect(await lifecycle.close('exit')).toMatchObject({
+        state: scenario === 'disconnect' ? 'unknown' : 'settled',
+      })
     })
     const run = async (request: Record<string, unknown>) => {
       const call = { ...id, generation: review.generation, toolUseId: randomUUID() }
       const input = request
-      const ready = await review.prepare(call, input, signal, { seq: 1, text: 'Open Editor' })
+      const text = scenario === 'foreground' ? 'Open Editor in background only' : 'Open Editor'
+      const ready = await review.prepare(call, input, signal, { seq: 1, text })
       if (!('reviewId' in ready)) return ready
+      if (request.method === 'getApp' || request.method === 'launchApp') {
+        expect(ready).toMatchObject({
+          kind: 'write',
+          mode: 'app',
+          approval: 'covered',
+          summary: `L4 · ${request.method} · Editor`,
+        })
+      }
       expect(await review.recheck(call, ready.reviewId, signal)).toEqual(ready)
       const handle = await review.issuePermit(
         call,
@@ -248,6 +308,23 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
 
     const find = { method: 'findApps', params: { query: 'Editor' } }
     const discovery = await run(find)
+    if (scenario === 'collision') {
+      const ids = (discovery as { id: string }[]).map(({ id }) => id)
+      expect(new Set(ids).size).toBe(2)
+      vi.mocked(readCatalog).mockResolvedValueOnce([
+        { ...installed(), identity: hash('replaced-a') },
+        { ...sibling, identity: hash('replaced-b') },
+      ])
+      await expect(run(find)).rejects.toMatchObject({ code: 'UNAVAILABLE', next: 'stop' })
+      for (const selector of ids) {
+        expect(await run({ method: 'getApp', params: { selector } })).toMatchObject({
+          kind: 'deny',
+          code: 'STALE_TARGET',
+        })
+      }
+      expect([cards.length, pairings, launches]).toEqual([0, 0, 0])
+      return
+    }
     expect(discovery).toMatchObject([
       { displayName: 'Editor', isRunning: running, identity: record().bundle },
     ])
@@ -262,24 +339,88 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     expect(await run(newInstance)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     expect(cards).toEqual([])
     expect(pairings).toBe(0)
+    if (scenario === 'ambiguous') {
+      vi.mocked(readCatalog).mockResolvedValueOnce(
+        [1234, 1235].map((started) => ({ ...installed(), running: true, binding: hash('pid12|' + started) })),
+      )
+      await expect(run(find)).rejects.toMatchObject({ code: 'AMBIGUOUS', next: 'handoff' })
+      expect(await run(get)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+      expect([cards.length, pairings, launches]).toEqual([0, 0, 0])
+      return
+    }
     if (explicit) expect(await run(get)).toMatchObject({ appHandle: 'instance', running: true })
     const result = await run(explicit ? newInstance : get).catch((e) => e)
     expect(pairings).toBe(scenario === 'cancel' ? 0 : 1)
-    if (scenario === 'cancel') {
+    if (scenario === 'replacement') {
+      expect(result).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+      expect(received).toEqual([])
+      expect(launches).toBe(0)
+    } else if (scenario === 'cancel') {
       expect(result).toMatchObject({ kind: 'deny', code: 'ACCESS_CANCELLED' })
       expect(await run(get)).toMatchObject({ kind: 'deny', code: 'ACCESS_CANCELLED' })
       expect(access.snapshot().grants).toEqual([])
     } else if (cancelling || scenario === 'unsupported' || scenario === 'stale') {
       expect(result).toBeInstanceOf(Error)
+      expect(result).toMatchObject({
+        code: cancelling ? 'ACCESS_CANCELLED' : scenario === 'stale' ? 'STALE_TARGET' : 'UNAVAILABLE',
+        details: { dispatch: scenario === 'stale' ? 'may_have_sent' : 'not_sent' },
+      })
+      expect(received).toEqual(['getApp'])
       expect(launches).toBe(0)
-    } else if (['lost', 'lostInstance', 'readback', 'singleton', 'declinedInstance'].includes(scenario)) {
+    } else if (
+      ['lost', 'disconnect', 'lostInstance', 'readback', 'singleton', 'declinedInstance', 'foreground'].includes(
+        scenario,
+      )
+    ) {
       expect(result).toBeInstanceOf(Error)
-      expect(await run(find)).toBeInstanceOf(Array)
-      expect(await run(get)).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
+      if (scenario === 'declinedInstance') {
+        expect(result).toMatchObject({ code: 'UNSUPPORTED', details: { dispatch: 'may_have_sent' } })
+      }
+      if (scenario === 'foreground' || scenario === 'readback' || scenario === 'singleton') {
+        expect(result).toMatchObject({ code: 'READBACK_FAILED', details: { dispatch: 'sent' } })
+      }
+      if (scenario === 'lost' || scenario === 'disconnect' || scenario === 'lostInstance') {
+        expect(result).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { dispatch: 'may_have_sent' } })
+      }
+      if (scenario === 'disconnect') {
+        // A lost work lane cannot prove lease cleanup. The entire mount
+        // stays closed to new work, even discovery, until recovery.
+        expect(result).toMatchObject({ details: { cleanup: 'unknown' } })
+        expect(lifecycle.snapshot()).toMatchObject({ enabled: false, cleanup: 'unknown' })
+        expect(await run(find)).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
+        expect(await run(get)).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
+        expect(received).toEqual(['getApp'])
+        expect(launches).toBe(1)
+        expect(cards).toEqual(['app'])
+        return
+      }
+      expect(await run(get)).toEqual({ kind: 'deny', code: 'VERIFY_REQUIRED' })
+      const refreshed = await run(find)
+      expect(refreshed).toMatchObject([{ displayName: 'Editor', isRunning: true, identity: record().bundle }])
+      const selector = (refreshed as { id: string }[])[0].id
+      if (!explicit) {
+        expect(selector).not.toBe(app)
+        expect(await run(get)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+      }
+      expect(await run({ method: 'getApp', params: { selector } })).toMatchObject({
+        kind: 'deny',
+        code: 'VERIFY_REQUIRED',
+      })
+      if (explicit) expect(await run(newInstance)).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
       expect(launches).toBe(1)
+      expect(pairings).toBe(1)
+      expect(received).toEqual(explicit ? ['getApp', 'launchApp'] : ['getApp'])
     } else {
       expect(result).toMatchObject(explicit ? { dispatched: true } : { appHandle: 'instance', running: true })
       expect(launches).toBe(scenario === 'running' || scenario === 'concurrentOpen' ? 0 : 1)
+      if (scenario === 'cold') {
+        const windows = { method: 'listWindows', params: { appHandle: 'instance' } }
+        expect(await run(windows)).toEqual([])
+        clock.advance(300)
+        expect(await run(windows)).toEqual([firstWindow])
+        expect(received).toEqual(['getApp', 'listWindows', 'listWindows'])
+        expect(launches).toBe(1)
+      }
       if (explicit) {
         const original = { method: 'listWindows', params: { appHandle: 'instance' } }
         expect(await run(original)).toEqual([])
@@ -293,6 +434,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         expect(pairings).toBe(1)
       }
     }
+    expect(front).toBe(scenario === 'foreground' ? 'instance' : 'original')
     expect(existsSync(join(home, 'desktop-history.json'))).toBe(false)
     expect(cards).toEqual([
       'app',

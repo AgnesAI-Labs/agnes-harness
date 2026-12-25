@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { MethodError } from '@agnes/cua'
+
+// Keep the discovery diagnostic while giving the runtime its existing
+// ambiguity disposition. An untyped error becomes a generic outage.
+class AmbiguousApp extends MethodError {
+  constructor() {
+    super('AMBIGUOUS')
+    this.message = 'AMBIGUOUS_APP'
+  }
+}
 
 export type CatalogEntry = {
   name: string
@@ -82,13 +92,13 @@ function snapshot(rows: readonly CatalogEntry[]) {
       const path = row.path.toLowerCase()
       const identity = paths.get(path)
       if ((identity && identity !== row.identity) || (install.path && install.path !== path))
-        throw Error('AMBIGUOUS_APP')
+        throw new AmbiguousApp()
       paths.set(path, row.identity)
       install.path = path
       install.file = fileLabel(row.path)
     }
     if (row.running) install.live.push(row)
-    else if (install.installed) throw Error('AMBIGUOUS_APP')
+    else if (install.installed) throw new AmbiguousApp()
     else install.installed = true
     installs.set(row.identity, install)
     records.set(row.binding, { row, install })
@@ -167,7 +177,10 @@ export function applicationCatalog(now = () => performance.now()) {
           current.running !== candidate.running ||
           (path && install?.path && path !== install.path))
       ) {
-        purge(app)
+        // The refresh is contradictory as a whole. Stopping at the first
+        // reused binding must not leave later stale selectors resolvable.
+        refs.clear()
+        bindings.clear()
         throw Error('INVALID_CATALOG')
       }
       const replacement = path && paths.get(path)
@@ -184,11 +197,11 @@ export function applicationCatalog(now = () => performance.now()) {
       const score = rank(row, install, needle, pathQuery)
       if (score === undefined) continue
       const { live } = install
-      if ((!row.running || needle) && live.length > 1) throw Error('AMBIGUOUS_APP')
+      if ((!row.running || needle) && live.length > 1) throw new AmbiguousApp()
       const target = row.running ? row : (live[0] ?? row)
       const match = matches.get(target.binding)
       if (!match || match.rank > score) matches.set(target.binding, { row: target, rank: score })
-      if (needle && matches.size > 20) throw Error('AMBIGUOUS_APP')
+      if (needle && matches.size > 20) throw new AmbiguousApp()
     }
     const sorted = [...matches.values()].sort(
       (a, b) =>

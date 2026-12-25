@@ -925,6 +925,37 @@
           dispatched: after, current: live)
       }
       try verify([opened])
+      // A focus change can block publication, but only a verified process
+      // generation can establish a sent receipt for the signed operation.
+      for (name, params) in [("getApp", ["selector": "candidate"]), ("launchApp", ["appHandle": "app"])] {
+        let call = try signedCall(name, params)
+        let other = try signedCall(name, params, lease: "other")
+        let replaced = LaunchReceipt(pid: opened.pid, started: 1235, identity: opened.identity)
+        for live in [[opened], [replaced], [opened, replaced], []] {
+          let attempt = LaunchAttempt()
+          var launches = 0
+          func run() throws -> ProcessRef {
+            try attempt.open(call) { dispatch in
+              dispatch()
+              launches += 1
+              try opened.verify(expected: installed.identity, previous: [], dispatched: 1233,
+                current: live, foregroundUnchanged: false)
+              XCTFail("Unexpected foreground change must stop binding")
+              throw Refusal.forbidden
+            }
+          }
+          XCTAssertThrowsError(try run()) { error in
+            let failure = attempt.failure(error) ?? error
+            func code(_ request: MethodCall) -> String? {
+              DiagnosticSession.failureFields(failure, method: "operate") { request }["code"] as? String
+            }
+            XCTAssertEqual(code(call), live == [opened] ? "READBACK_FAILED" : "UNKNOWN_OUTCOME")
+            XCTAssertEqual(code(other), "UNKNOWN_OUTCOME")
+          }
+          XCTAssertThrowsError(try run())
+          XCTAssertEqual(launches, 1)
+        }
+      }
       XCTAssertThrowsError(try verify([opened], previous: [12]))
       XCTAssertThrowsError(try verify([opened], after: 1235))
       XCTAssertThrowsError(try verify([opened], expected: running.identity))

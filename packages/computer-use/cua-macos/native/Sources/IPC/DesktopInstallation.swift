@@ -8,6 +8,7 @@
     let identity: String
 
     struct ExistingInstance: Error, Equatable {}
+    fileprivate struct ForegroundChange: Error { let verified: LaunchReceipt }
 
     // A stopped installation may have started while the app card was visible.
     // Reuse only a single, independently verified instance of that installation.
@@ -22,7 +23,7 @@
     // a sibling, a recycled PID or a concurrent startup as the new instance.
     func verify(
       expected: String, previous: Set<pid_t>, dispatched: UInt64, current: [Self],
-      existing: [Self] = []
+      existing: [Self] = [], foregroundUnchanged: Bool = true
     ) throws {
       guard identity == expected,
         existing.allSatisfy({ $0.identity == expected && previous.contains($0.pid) }),
@@ -33,6 +34,22 @@
       guard !previous.contains(pid), started >= dispatched,
         Set(current) == Set(existing + [self])
       else { throw Refusal.unconfirmed }
+      guard foregroundUnchanged else { throw ForegroundChange(verified: self) }
+    }
+  }
+
+  extension LaunchAttempt {
+    // The signed Mac launch permits background execution only. Let the
+    // generic attempt record the verified dispatch before refusing to publish
+    // a process that took focus. All unverified errors still escape inside it.
+    func open(_ call: MethodCall, _ run: (() -> Void) throws -> ProcessRef) throws -> ProcessRef {
+      let outcome: Result<ProcessRef, LaunchReceipt.ForegroundChange> = try open(call) { dispatch in
+        var sent = false
+        defer { if sent { dispatch() } }
+        do { return .success(try run { sent = true }) }
+        catch let change as LaunchReceipt.ForegroundChange { return .failure(change) }
+      }
+      return try outcome.get()
     }
   }
 
@@ -280,11 +297,11 @@
       let result = try receipt(process)
       let current = try liveReceipts()
       try checkSession()
-      guard front == workspace.frontmostApplication, .now < end, process.isCurrent
+      guard .now < end, process.isCurrent
       else { throw Refusal.unconfirmed }
       try result.verify(
         expected: app.identity, previous: previous, dispatched: dispatched,
-        current: current, existing: existing)
+        current: current, existing: existing, foregroundUnchanged: front == workspace.frontmostApplication)
       return process
     }
   }
