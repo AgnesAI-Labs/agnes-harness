@@ -684,6 +684,7 @@ export * from './package-admin-dtos.js'
 export {
   automaticPermissionDecision,
   isPermissionPurpose,
+  isRetiredOutcomeDecision,
   type PermissionContext,
   type PermissionEffectAdmission,
   samePermissionContext,

@@ -607,15 +607,6 @@
             }
           }
         },
-        "recovery": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "unknown_child": {
-              "enum": ["model", "human"]
-            }
-          }
-        },
         "quality": {
           "type": "object",
           "additionalProperties": false,

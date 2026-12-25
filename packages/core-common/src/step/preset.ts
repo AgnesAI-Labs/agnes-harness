@@ -75,7 +75,6 @@ export type PresetView = {
   progressCheck: { everySteps: number }
   compaction: { enabled: boolean; reserveTokens: number; keepRecentTokens: number; agentCallable: boolean }
   telemetry: { invariants: boolean | 'strict'; timing: boolean }
-  recovery: { unknownChild: 'model' | 'human' }
   deferred: { pollMs: number }
   depthLimit: number
   generationLimit: number
@@ -121,7 +120,6 @@ export function presetDefaults(): PresetView {
     progressCheck: { everySteps: 0 },
     compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, agentCallable: true },
     telemetry: { invariants: false, timing: false },
-    recovery: { unknownChild: 'model' },
     deferred: { pollMs: 2000 },
     depthLimit: 2,
     generationLimit: 1,
@@ -267,7 +265,6 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       invariants: pick(raw, 'telemetry.invariants', d.telemetry.invariants),
       timing: pick(raw, 'telemetry.timing', d.telemetry.timing),
     },
-    recovery: { unknownChild: pick(raw, 'recovery.unknown_child', d.recovery.unknownChild) },
     deferred: { pollMs: pick(raw, 'deferred.poll_ms', d.deferred.pollMs) },
     // The document counts the depth a subagent may add; the view counts the total, which is what
     // the depth check compares against, so the two differ by the root session itself.

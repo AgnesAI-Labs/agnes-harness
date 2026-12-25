@@ -21,7 +21,7 @@ export type ApprovalRequest = {
   /** Backend-only routing of a child's canonical human gate to its owning session surface. */
   delegation?: { role: string; childSessionKey: string; parentSessionKey: string; reason: string }
   requestId: string
-  kind: 'tool' | 'budget' | 'unknown-outcome' | 'refine' | 'operation'
+  kind: 'tool' | 'budget' | 'refine' | 'operation'
   sessionKey: string
   stepId: string
   toolUseId?: string

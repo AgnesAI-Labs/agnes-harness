@@ -27,23 +27,34 @@ describe('merged preset production validation', () => {
       { model: { id: { primary: 'legacy' } } },
       { model: { retry: { backoff_ms: 37 } } },
       { recovery: { unknown_child: 'park' } },
+      { recovery: { unknown_child: 'human', extra: true } },
+      { recovery: null },
+      { recovery: ['model'] },
     ])
       expect(() => resolve({ name: 'custom', ...fields })).toThrow(/E_PRESET_UNSUPPORTED/)
   })
-  it('reads the retry delay and the reconciled fields into the actual core reader', () => {
+  it.each(['human', 'model'])('retires unknown_child=%s without changing other settings', (unknown_child) => {
     const raw = {
       name: 'custom',
       model: { retry: { base_delay_ms: 37 }, timeout_ms: 1234 },
       deferred: { poll_ms: 17 },
       telemetry: { invariants: 'strict' },
-      recovery: { unknown_child: 'human' },
+      approval: { on_unavailable: 'park', timeout_ms: 2500 },
     }
-    const r = resolve(raw)
+    const legacy = { ...raw, recovery: { unknown_child } }
+    const r = resolve(legacy)
+    const child = { name: 'child', extends: 'custom', approval: { timeout_ms: 3000 } }
+    expect(resolvePreset('child', { custom: legacy, child })).toEqual(
+      resolvePreset('child', { custom: raw, child }),
+    )
+    expect(legacy.recovery).toEqual({ unknown_child })
+    expect(r).toEqual(resolve(raw))
     expect(r.view.model.retry.baseDelayMs).toBe(37)
     expect(r.view.model.timeoutMs).toBe(1234)
     expect(r.view.deferred.pollMs).toBe(17)
     expect(r.view.telemetry.invariants).toBe('strict')
-    expect(r.view.recovery.unknownChild).toBe('human')
+    expect(r.view).not.toHaveProperty('recovery')
+    expect(r.view.approval).toMatchObject({ onUnavailable: 'park', timeoutMs: 2500 })
     expect(r.doc).toEqual(raw)
     expect(r.hash).toBe(`sha256-${sha256hex(canonicalJson(raw))}`)
   })

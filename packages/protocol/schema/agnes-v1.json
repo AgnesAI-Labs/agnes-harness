@@ -3052,6 +3052,8 @@
             "DESKTOP_QUEUE_TIMEOUT",
             "VISION_UNAVAILABLE",
             "FRAME_EXPIRED",
+            "PARTIAL",
+            "READBACK_FAILED",
             "CLEANUP_FAILED",
             "UNKNOWN_OUTCOME"
           ]
@@ -3511,15 +3513,6 @@
                 "package": { "type": "string", "minLength": 1, "maxLength": 128 },
                 "role": { "type": "string", "minLength": 1, "maxLength": 128 },
                 "mcpServer": { "type": "string", "minLength": 1, "maxLength": 128 }
-              }
-            },
-            "reconcile": {
-              "type": "object",
-              "description": "Present when Core asks whether a tool call whose result never arrived actually ran (decision owner core/unknown-outcome): the tool it asks about. The allowed options mean it ran; rejected means it did not.",
-              "additionalProperties": false,
-              "required": ["tool"],
-              "properties": {
-                "tool": { "type": "string", "maxLength": 256 }
               }
             },
             "rewrite": {

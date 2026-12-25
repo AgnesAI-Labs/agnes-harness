@@ -29,7 +29,6 @@ const REQUIRED_KEYS = [
   'subagent',
   'harness',
   'telemetry',
-  'recovery',
   'ext',
   'locale',
 ]
@@ -51,6 +50,8 @@ const at = (path: string): unknown =>
 describe('presets/base.yaml', () => {
   it('is the document the package exports, under the name it declares', () => {
     expect(presets.base).toEqual(doc)
+    expect(doc).not.toHaveProperty('recovery')
+    expect(readPreset(doc, 'base')).not.toHaveProperty('recovery')
     expect(Object.keys(presets)).toEqual(['base'])
     expect(presets.base?.name).toBe('base')
     expect(PACKAGE_NAME).toBe('@agnes/base')
@@ -116,7 +117,6 @@ describe('every key the kernel reads is spelled the way the kernel spells it', (
     'compaction.agent_callable',
     'telemetry.invariants',
     'telemetry.timing',
-    'recovery.unknown_child',
     'subagent.max_depth',
     'ext.events_per_turn',
   ]

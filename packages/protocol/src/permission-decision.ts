@@ -1,4 +1,4 @@
-import type { Actor, DecisionPresentation } from '../gen/ts/session-v1.js'
+import type { Actor, DecisionPresentation, DecisionRequest } from '../gen/ts/session-v1.js'
 
 /** Backend snapshot, outside all author-controlled inputs. Identity changes on reopen. */
 export interface PermissionContext {
@@ -15,6 +15,12 @@ export type PermissionEffectAdmission = Readonly<{
   verify(): Promise<void>
   assertActive(): void
 }>
+
+// Either historical discriminator is enough to keep a retired question out of
+// live permission handling. The ledger still validates its full original snapshot.
+export function isRetiredOutcomeDecision(request: DecisionRequest): boolean {
+  return request.owner === 'core/unknown-outcome' || request.spec.purpose === 'unknown-outcome'
+}
 
 const permissionPurposes = new Set([
   'permission',
