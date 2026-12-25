@@ -353,10 +353,12 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
           decision.finish?.()
         }
       },
-      async openOnce(operation, newInstance = false, review) {
+      async openOnce(operation, newInstance = false, review, offerFocus = false) {
         current()
         check(
           typeof newInstance === 'boolean' &&
+            typeof offerFocus === 'boolean' &&
+            (!offerFocus || (!newInstance && strong && installed)) &&
             (newInstance ? strong && supportsInstance === true : installed) &&
             !requested &&
             typeof operation === 'string' &&
@@ -364,7 +366,14 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         )
         requested = true
         const once = new AbortController()
-        if (newInstance) {
+        if (offerFocus) {
+          const answer = await prompt('launch', ['cancel', 'once'], AbortSignal.any([signal, once.signal]))
+          current()
+          if (answer !== 'once' || expired()) {
+            once.abort()
+            return { error: 'ACCESS_CANCELLED' }
+          }
+        } else if (newInstance) {
           if (identified || review !== undefined) {
             check(
               review &&
@@ -409,9 +418,15 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
           operation,
           ...(newInstance ? { newInstance: true } : {}),
           signature: signed(
-            [newInstance ? 'agh-desktop-instance-v1' : 'agh-desktop-launch-v3', signature, operation].join(
-              '|',
-            ),
+            [
+              newInstance
+                ? 'agh-desktop-instance-v1'
+                : offerFocus
+                  ? 'agh-desktop-launch-focus-v1'
+                  : 'agh-desktop-launch-v3',
+              signature,
+              operation,
+            ].join('|'),
           ),
           commit() {
             check(!once.signal.aborted)
@@ -610,7 +625,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
               }
               if (req.reason === 'launch') {
                 phase = 'launch'
-                const result = await openOnce(req.operation, req.newInstance, req.approval)
+                const result = await openOnce(req.operation, req.newInstance, req.approval, req.offerFocus)
                 lifetime.signal.throwIfAborted()
                 if (result.error) {
                   phase = 'live'

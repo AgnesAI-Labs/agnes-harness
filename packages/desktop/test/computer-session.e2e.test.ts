@@ -257,7 +257,7 @@ function nativePeer(mode: Mode, socket: string) {
           const signed = JSON.parse(String((await approval)[0]))
           expect(signed).toMatchObject({ launch: true, operation: hash(op.operationId) })
           await redeem(
-            `agh-desktop-launch-v3|${selection.signature}|${hash(op.operationId)}`,
+            `agh-desktop-launch-focus-v1|${selection.signature}|${hash(op.operationId)}`,
             signed.signature,
           )
           changes.push(app)
@@ -456,11 +456,15 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     expect(resumed).toMatchObject({ ...original, viewGeneration: expect.any(Number) })
     expect(resumed.viewGeneration).toBeGreaterThan(original.viewGeneration)
     accept()
+    const approveLaunch = await ui.action('Allow once')
+    expect(ui.shadow().textContent).toContain('foreground during this launch only')
+    expect(peer.changes).toEqual([])
+    approveLaunch()
     const appHandle = 'editor-1'
     expect(await opening).toMatchObject({ appHandle, running: true })
     expect(await run('one', a)).toMatchObject({ appHandle, running: true })
     expect(peer.changes).toEqual([a.params.selector])
-    expect(ui.displayed).toEqual(['one/app', 'two/app', 'one/app'])
+    expect(ui.displayed).toEqual(['one/app', 'two/app', 'one/app', 'one/launch'])
     expect(ui.access.snapshot().grants).toMatchObject([{ term: 'session', bundle: 'org.editor' }])
     expect(lifecycle.snapshot()).toMatchObject({ paired: true })
 
@@ -556,12 +560,20 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     const c = await discover('three')
     const interrupted = run('three', c)
     const lost = await ui.action('Allow for this session')
-    expect(ui.displayed).toEqual(['one/app', 'two/app', 'one/app', 'two/app', 'two/newInstance', 'three/app'])
+    expect(ui.displayed).toEqual([
+      'one/app',
+      'two/app',
+      'one/app',
+      'one/launch',
+      'two/app',
+      'two/newInstance',
+      'three/app',
+    ])
     ui.disconnect()
     expect(await interrupted).toMatchObject({ kind: 'deny', code: 'PAIRING_INCOMPLETE' })
     await vi.waitFor(() => expect(ui.shadow().querySelector('button')).toBeNull())
     lost()
-    expect(ui.answers()).toEqual(['session', 'session', 'cancel'])
+    expect(ui.answers()).toEqual(['session', 'once', 'session', 'cancel'])
     expect(desktopLocator(home)).toBeUndefined()
     expect(peer.changes).toEqual([a.params.selector])
     await vi.waitFor(() => expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' }))

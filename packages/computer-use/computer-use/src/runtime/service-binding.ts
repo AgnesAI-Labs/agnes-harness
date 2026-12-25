@@ -285,7 +285,12 @@ export function bindService(
           target.platform === 'darwin' && op.method === 'getState'
             ? () => send(undefined, r.outputMaxBytes)
             : send
-        await device.invoke(op, r.id, operationId, signal, dispatch, r.stage, r.turnSignal)
+        const offerFocus =
+          target.platform === 'darwin' &&
+          op.method === 'getApp' &&
+          r.access.maxWay === 'focus' &&
+          r.access.allowActivation
+        await device.invoke(op, r.id, operationId, signal, dispatch, r.stage, r.turnSignal, offerFocus)
       }
       signal.throwIfAborted()
       state(call, op)

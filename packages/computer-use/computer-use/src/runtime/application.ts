@@ -146,7 +146,7 @@ export function applicationMethods(context: Application): MethodDevice {
       }
       checkCoordinates(op)
     },
-    async invoke(op, id, operationId, signal, send, stage, turnSignal) {
+    async invoke(op, id, operationId, signal, send, stage, turnSignal, offerFocus) {
       if (routesTo(op, 'catalog')) return applications(op, signal)
       check(approval && channel && candidate && readable())
       if (op.method === 'handoff') return context.park(op, id.toolUseId, operationId, signal)
@@ -165,6 +165,7 @@ export function applicationMethods(context: Application): MethodDevice {
             signal,
             op.method === 'launchApp',
             op.method === 'launchApp' ? id : undefined,
+            offerFocus,
           ))
         )
           throw Error('ACCESS_CANCELLED')

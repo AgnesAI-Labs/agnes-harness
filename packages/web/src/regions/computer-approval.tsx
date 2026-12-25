@@ -74,7 +74,10 @@ function presentation(card: Card, zh: boolean) {
     closeWindow: t('未保存的修改可能丢失。', 'Unsaved changes may be lost.'),
     step: t('仅允许本次操作。', 'Only this action will be allowed.'),
     newInstance: launch,
-    launch,
+    launch: t(
+      '仅本次启动时，允许此应用自行切换到前台。',
+      'Allow this app to bring itself to the foreground during this launch only.',
+    ),
     login: handoff,
     verification: handoff,
     user_action: handoff,

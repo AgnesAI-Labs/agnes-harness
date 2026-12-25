@@ -77,6 +77,7 @@ export interface MethodDevice {
     send?: Send,
     stage?: Stage,
     turnSignal?: AbortSignal,
+    offerFocus?: boolean,
   ): Promise<unknown>
 }
 function check(value: unknown): asserts value {
@@ -311,7 +312,7 @@ export function methodReview(
         check(sourceHash === digest(source) && digest(input) === request)
         // Keep the review live through a single signed launch and its process receipt.
         const opening = platform === 'darwin' && (op.method === 'getApp' || op.method === 'launchApp')
-        const deadline = performance.now() + (opening ? 22000 : 12000)
+        const deadline = performance.now() + (opening || plan.reopen ? 30000 : 12000)
         active = {
           id,
           reviewedId,

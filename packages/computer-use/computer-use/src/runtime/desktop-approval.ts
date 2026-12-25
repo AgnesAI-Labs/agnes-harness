@@ -465,7 +465,13 @@ export function desktopApproval(
       channel.destroy()
       return false
     },
-    async launch(operation: string, signal: AbortSignal, newInstance = false, next?: ActionReviewCall) {
+    async launch(
+      operation: string,
+      signal: AbortSignal,
+      newInstance = false,
+      next?: ActionReviewCall,
+      offerFocus = false,
+    ) {
       const channel = client
       const pipe = launchPipe
       launchPipe = undefined
@@ -485,8 +491,11 @@ export function desktopApproval(
       timed.throwIfAborted()
       try {
         channel.write(
-          JSON.stringify({ reason: 'launch', operation, ...(newInstance ? { newInstance, approval } : {}) }) +
-            '\n',
+          JSON.stringify({
+            reason: 'launch',
+            operation,
+            ...(newInstance ? { newInstance, approval } : offerFocus ? { offerFocus: true } : {}),
+          }) + '\n',
         )
         const reply = JSON.parse(await line(channel, timed))
         if (reply.error === 'ACCESS_CANCELLED') return false
