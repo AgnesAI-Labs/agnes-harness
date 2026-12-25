@@ -261,10 +261,23 @@ final class WindowWaitTests: XCTestCase {
   }
 
   func testForegroundAndReceivingWindowVaryIndependently() throws {
+    // During a relist the receiver moved from A to B. Only C still has a
+    // comparable focus baseline. A missing endpoint cannot prove even that.
+    let start = (active: false, receiver: "A")
+    let end = (active: false, receiver: "B")
+    for target in ["A", "B"] {
+      XCTAssertNil(WindowDiscovery.stableFocus(for: target, before: start, after: end))
+    }
+    XCTAssertEqual(WindowDiscovery.stableFocus(for: "C", before: start, after: end),
+      WindowSnapshot.Focus(active: false, receiver: false))
+    XCTAssertNil(WindowDiscovery.stableFocus(for: "C", before: start, after: nil))
+    XCTAssertNil(WindowDiscovery.stableFocus(for: "C", before: nil, after: end))
+    XCTAssertNil(WindowDiscovery.stableFocus(for: "A", before: start, after: (true, "A")))
     let request = try WindowWait([
       "appHandle": "i", "windowId": "w", "after": "s", "timeoutMs": 500, "condition": "focus",
     ])
-    let before = WindowSnapshot.Focus(active: false, receiver: true)
+    let before = try XCTUnwrap(WindowDiscovery.stableFocus(for: "A", before: start, after: start))
+    XCTAssertEqual(before, WindowSnapshot.Focus(active: false, receiver: true))
     for after in [
       WindowSnapshot.Focus(active: true, receiver: true),
       WindowSnapshot.Focus(active: false, receiver: false),

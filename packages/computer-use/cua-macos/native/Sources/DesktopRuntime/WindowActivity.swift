@@ -6,6 +6,9 @@ final class WindowActivity {
   struct Recipient {
     let pid: pid_t
     let id: CGWindowID?
+    // Negative evidence only. A gap must not erase an earlier number while
+    // delayed events can still arrive for this token.
+    fileprivate var lastID: CGWindowID?
     let ax: AXUIElement?
     let since: TimeInterval
     init(pid: pid_t, id: CGWindowID?, ax: AXUIElement? = nil,
@@ -13,6 +16,7 @@ final class WindowActivity {
       self.since = since
       self.pid = pid
       self.id = id == kCGNullWindowID ? nil : id
+      lastID = self.id
       self.ax = ax
     }
   }
@@ -108,10 +112,11 @@ final class WindowActivity {
       for (ref, prior) in windows {
         guard let fresh = next[ref] else { continue }
         if fresh.pid != prior.pid || fresh.ax != prior.ax
-          || (fresh.id != nil && prior.id != nil && fresh.id != prior.id) {
+          || (fresh.id != nil && prior.lastID != nil && fresh.id != prior.lastID) {
           changed[ref] = .invalidated
         }
         updated[ref] = Recipient(pid: fresh.pid, id: fresh.id, ax: fresh.ax, since: prior.since)
+        updated[ref]?.lastID = fresh.id ?? prior.lastID
       }
       windows = updated
       selectionRevision += 1
@@ -162,15 +167,15 @@ final class WindowActivity {
         // A system panel or renderer may carry the host's window number.
         // Conflicting event fields cannot establish an unrelated recipient.
         // Peer writes, in contrast, carry the writer's verified binding.
-        let sameNumber = id != nil && id == recipient.id
-        if pid > 0 && recipient.pid != pid && !(external && sameNumber) { continue }
+        let conflictingOwner = pid > 0 && recipient.pid != pid
+        if conflictingOwner && !(external && id != nil && id == recipient.lastID) { continue }
         if let id, id != kCGNullWindowID, let known = recipient.id {
           if known != id { continue }
-        } else if let resolved, let ax = recipient.ax, !CFEqual(ax, resolved) {
+        } else if !conflictingOwner, let resolved, let ax = recipient.ax, !CFEqual(ax, resolved) {
           continue
         }
         if changed[ref] == nil {
-          let exact = pid > 1 && pid == recipient.pid && sameNumber
+          let exact = pid > 1 && pid == recipient.pid && id != nil && id == recipient.id
           changed[ref] = external ? (exact ? .targetInput : .uncertainInput) : .peerWrite
         }
         if ref == selected { active = true }

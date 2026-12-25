@@ -22,13 +22,45 @@ final class WindowActivityTests: XCTestCase {
     events.publish(["w": .init(pid: 7, id: 33, since: 4)])
     assertStale(try events.select("w"))
 
+    // A queued renderer event may carry the host number from before the gap.
+    // It can veto input, but cannot prove the current recipient.
+    let delayed = WindowActivity()
+    let fence = SessionFence(windowActivity: delayed)
+    try fence.open("lease", 1)
+    delayed.publish(["host": .init(pid: 71, id: 11, since: 1)])
+    for since in [3.0, 4.0] {
+      delayed.publish(["host": .init(pid: 71, id: nil, since: since),
+        "sibling": .init(pid: 71, id: 12, since: 1)])
+    }
+    try delayed.select("host")
+    let baseline = fence.activity
+    XCTAssertFalse(delayed.record(pid: 72, id: 11, time: 0.5, external: true))
+    XCTAssertFalse(delayed.record(pid: 72, id: 13, time: 2, external: true))
+    try fence.checkInput(baseline)
+    XCTAssertTrue(delayed.record(pid: 72, id: 11, time: 2, external: true))
+    XCTAssertEqual(delayed.conflict, .uncertainInput)
+    XCTAssertThrowsError(try fence.dispatch("lease", epoch: 1, action: "old", activity: baseline) {
+      XCTFail("Queued input must stop dispatch")
+    }) { XCTAssertTrue($0 is UserBusy) }
+    try delayed.select("sibling")
+    try fence.checkInput(fence.activity)
+    assertStale(try delayed.select("host"))
+    delayed.publish(["host": .init(pid: 71, id: 11, since: 5)])
+    assertStale(try delayed.select("host"))
+    delayed.publish(["fresh": .init(pid: 71, id: 11, since: 6)])
+    try delayed.select("fresh")
+    XCTAssertFalse(delayed.record(pid: 72, id: 11, time: 2, external: true))
+
     // Reusing the token for a different window cannot transfer a held route.
-    for replacement in [WindowActivity.Recipient(pid: 8, id: 33), .init(pid: 7, id: 34)] {
-      let activity = WindowActivity()
-      activity.publish(["w": .init(pid: 7, id: 33)])
-      activity.publish(["w": replacement])
-      XCTAssertTrue(activity.isStale("w"))
-      assertStale(try activity.select("w"))
+    for gap in [false, true] {
+      for replacement in [WindowActivity.Recipient(pid: 8, id: 33), .init(pid: 7, id: 34)] {
+        let activity = WindowActivity()
+        activity.publish(["w": .init(pid: 7, id: 33)])
+        if gap { activity.publish(["w": .init(pid: 7, id: nil)]) }
+        activity.publish(["w": replacement])
+        XCTAssertTrue(activity.isStale("w"))
+        assertStale(try activity.select("w"))
+      }
     }
   }
 

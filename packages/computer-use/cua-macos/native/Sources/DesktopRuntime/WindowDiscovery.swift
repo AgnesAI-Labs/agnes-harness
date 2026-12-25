@@ -4,6 +4,17 @@ import MacPrivateAPI
 enum WindowDiscovery {
   struct Conflict: Error {}
 
+  // A wait observes this window's receiver status, not the identity of
+  // whichever sibling is focused. Unknown endpoints never establish a baseline.
+  static func stableFocus<Window: Equatable>(
+    for target: Window, before: (active: Bool, receiver: Window)?,
+    after: (active: Bool, receiver: Window)?
+  ) -> WindowSnapshot.Focus? {
+    guard let before, let after, before.active == after.active,
+      (before.receiver == target) == (after.receiver == target) else { return nil }
+    return .init(active: after.active, receiver: after.receiver == target)
+  }
+
   static func sample<T>(
     deadline: ContinuousClock.Instant, check: () throws -> Void, invalidate: () -> Void,
     read: (Bool) throws -> T
@@ -342,15 +353,19 @@ extension Desktop {
         id: baseline, instance: instance, rows: [:], inventoryConsistent: authorizedDesktop)
       return try publish(WindowStore(snapshot: empty))
     }
-    var states = [String: WindowSnapshot.Row]()
     var next = [String: WindowIdentity]()
     var rows = [Object]()
     var minimized = Set<String>()
     let membership = try WindowSnapshot.membership(found)
-    let focused = root.element(kAXFocusedWindowAttribute)
     let app = try process.validate()
-    let active = app.isActive
-    let front = NSWorkspace.shared.frontmostApplication
+    func focusSample() -> (active: Bool, receiver: AXUIElement)? {
+      let active = app.isActive
+      guard let front = NSWorkspace.shared.frontmostApplication, active == (app == front),
+        let focused = root.element(kAXFocusedWindowAttribute),
+        focused.belongs(to: process.pid), found.contains(focused) else { return nil }
+      return (active, focused)
+    }
+    let initialFocus = authorizedDesktop ? focusSample() : nil
     let hidden = app.isHidden
     let previous = previousStore.previous
     let refs = try found.map { ax -> WindowRef? in
@@ -424,13 +439,6 @@ extension Desktop {
       }
       next[token] = identity
       if isMinimized { minimized.insert(token) }
-      let state = authorizedDesktop ? placement.state : "available"
-      var focus: WindowSnapshot.Focus?
-      if let focused, focused.belongs(to: process.pid), found.contains(focused) {
-        focus = .init(active: active, receiver: focused == w.ax)
-      }
-      states[token] = .init(
-        identity: identity, state: .init(bounds: identity.rect, visibility: state), focus: focus)
       try demand(identity.rect.isFiniteRect)
       let onScreen = record.map { !hidden && !isMinimized && $0.onScreen } ?? WindowDiscovery.isOnScreen(
         pid: process.pid, bounds: identity.rect, peers: peers, layers: inventory,
@@ -472,16 +480,16 @@ extension Desktop {
         ax.read(kAXMinimizedAttribute) as? Bool == minimized.contains(token),
         ax.read(kAXTitleAttribute) as? String == identity.title else { throw WindowDiscovery.Conflict() }
     }
-    // Focus is a wait baseline, not a requirement for a window inventory.
-    if active != app.isActive || front == nil || active != (app == front)
-      || front != NSWorkspace.shared.frontmostApplication
-      || focused != root.element(kAXFocusedWindowAttribute) {
-      states = states.mapValues { .init(identity: $0.identity, state: $0.state, focus: nil) }
-    }
     try validate()
     var snapshot: WindowSnapshot?
-    if authorizedDesktop && states.count == found.count && !next.values.contains(where: { $0.window.readOnly }),
+    if authorizedDesktop && next.count == found.count && !next.values.contains(where: { $0.window.readOnly }),
       WindowDiscovery.inventoryMatches(inventory, pid: process.pid, associated: bound) {
+      let finalFocus = initialFocus == nil ? nil : focusSample()
+      let states = next.mapValues { identity in
+        WindowSnapshot.Row(identity: identity,
+          state: .init(bounds: identity.rect, visibility: identity.placement?.state ?? "unknown"),
+          focus: WindowDiscovery.stableFocus(for: identity.window.ax, before: initialFocus, after: finalFocus))
+      }
       snapshot = WindowSnapshot(
         id: baseline, instance: instance, rows: states, inventoryConsistent: true)
     }
