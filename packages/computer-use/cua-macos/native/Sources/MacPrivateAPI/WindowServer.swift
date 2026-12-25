@@ -47,6 +47,13 @@ package final class WindowServerAPI {
       .postPID: skyLight("SLEventPostToPid"),
       .localPoint: skyLight("CGEventSetWindowLocation"),
       .integerField: skyLight("SLEventSetIntegerValueField"),
+      // DSH 9e7a095561 ExactWindowFocus, window-owner path only.
+      // Probe availability without casting or invoking any focus function.
+      .windowOwner: skyLight("SLSGetWindowOwner"),
+      .connectionPSN: skyLight("SLSGetConnectionPSN"),
+      .processPID: services("GetProcessPID"),
+      .setFrontProcess: skyLight("SLPSSetFrontProcessWithOptions") ?? skyLight("_SLPSSetFrontProcessWithOptions"),
+      .postEventRecord: skyLight("SLPSPostEventRecordTo"),
     ]
     return symbols.compactMapValues { $0 }
   }

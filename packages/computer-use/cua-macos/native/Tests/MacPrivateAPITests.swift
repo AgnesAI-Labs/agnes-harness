@@ -302,9 +302,10 @@ final class MacPrivateAPITests: XCTestCase {
     XCTAssertNil(state.delivery(approved, window: true, postAllowed: true))
     XCTAssertEqual(state.delivery(approved, window: false, postAllowed: true), .skyLight)
     XCTAssertNil(state.delivery(nil, window: false, postAllowed: true))
-    let focus = PrivateAvailability(host: host, symbols: [])
-    XCTAssertFalse(focus.allows(.exactFocus, .init(host: host, mechanisms: [.exactFocus], receipts: receipts)))
-    XCTAssertTrue(focus.allows(.exactFocus, .init(host: host, mechanisms: [.exactFocus], receipts: [.exactFocusL2])))
+    let focus = PrivateAcceptance(host: host, mechanisms: [.exactFocus], receipts: [.exactFocusL2])
+    XCTAssertFalse(PrivateAvailability(host: host, symbols: []).allows(.exactFocus, focus))
+    XCTAssertFalse(state.allows(.exactFocus, .init(host: host, mechanisms: [.exactFocus], receipts: receipts)))
+    XCTAssertTrue(state.allows(.exactFocus, focus))
     for other in [
       PrivateAPIHost(build: "new-build", arch: "arm64", wordSize: 8),
       PrivateAPIHost(build: host.build, arch: "x86_64", wordSize: 8),
@@ -312,6 +313,7 @@ final class MacPrivateAPITests: XCTestCase {
       let changed = PrivateAvailability(host: other, symbols: all)
       XCTAssertNil(changed.delivery(approved, window: false, postAllowed: true))
       XCTAssertFalse(changed.allows(.axIdentity, approved))
+      XCTAssertFalse(changed.allows(.exactFocus, focus))
     }
     for unsupported in [
       PrivateAPIHost(build: host.build, arch: "unknown", wordSize: 8),
@@ -323,6 +325,32 @@ final class MacPrivateAPITests: XCTestCase {
       XCTAssertNil(changed.delivery(matching, window: false, postAllowed: true))
       XCTAssertFalse(changed.allows(.axIdentity, matching))
       XCTAssertFalse(changed.canQuery(.membership))
+    }
+  }
+
+  func testExactFocusNeedsWindowOwnerSymbolsAndIndependentL2Evidence() {
+    let focus = PrivateAcceptance(host: host, mechanisms: [.exactFocus], receipts: [.exactFocusL2])
+    let owner: Set<String> = ["CGSMainConnectionID", "SLSGetWindowOwner", "SLSGetConnectionPSN",
+      "SLPSPostEventRecordTo"]
+    let pointer: Set<String> = ["SLEventPostToPid", "CGEventSetWindowLocation", "SLEventSetIntegerValueField"]
+    func state(_ sky: Set<String>, services: Set<String> = ["GetProcessPID"],
+      disabled: Set<PrivateMechanism> = []) -> PrivateAvailability {
+      let resolved = WindowServerAPI.resolve(
+        skyLight: { sky.contains($0) ? $0 : nil }, services: { services.contains($0) ? $0 : nil })
+      return PrivateAvailability(host: host, symbols: Set(resolved.keys), disabled: disabled)
+    }
+    for front in ["SLPSSetFrontProcessWithOptions", "_SLPSSetFrontProcessWithOptions"] {
+      let required = owner.union([front])
+      XCTAssertTrue(state(required).allows(.exactFocus, focus))
+      XCTAssertFalse(state(required).allows(.exactFocus, nil))
+      XCTAssertFalse(state(required, disabled: [.exactFocus]).allows(.exactFocus, focus))
+      XCTAssertFalse(state(required.union(["GetProcessPID"]), services: []).allows(.exactFocus, focus))
+      for missing in required {
+        let partial = state(required.subtracting([missing]).union(pointer),
+          services: ["GetProcessPID", "GetProcessForPID", missing])
+        XCTAssertFalse(partial.allows(.exactFocus, focus), missing)
+        XCTAssertEqual(partial.delivery(proof, window: true, postAllowed: true), .skyLight, missing)
+      }
     }
   }
 

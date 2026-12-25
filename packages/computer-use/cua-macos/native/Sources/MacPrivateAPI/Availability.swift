@@ -29,6 +29,7 @@ package struct PrivateAPIHost: Equatable {
 package enum PrivateSymbol: CaseIterable {
   case connection, spaces, display, displaySpaces, currentSpace, orderedIn
   case axWindow, postPID, localPoint, integerField
+  case windowOwner, connectionPSN, processPID, setFrontProcess, postEventRecord
 }
 
 package enum PrivateMechanism {
@@ -119,7 +120,11 @@ package struct PrivateAvailability {
     switch mechanism {
     case .axIdentity: return symbols.contains(.axWindow)
     case .keyboard: return false // Requires the exact stroke below.
-    case .exactFocus: return proof.receipts.contains(.exactFocusL2)
+    case .exactFocus:
+      // A PID alone cannot establish ownership of the original window.
+      return proof.receipts.contains(.exactFocusL2) && symbols.isSuperset(of: [
+        .connection, .windowOwner, .connectionPSN, .processPID, .setFrontProcess, .postEventRecord,
+      ])
     case .privatePID, .publicPID, .windowPointer:
       let route = pidRoute
       guard accepted(route.mechanism), proof.receipts.contains(.process(route.delivery)) else { return false }
