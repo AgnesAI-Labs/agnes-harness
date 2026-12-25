@@ -1309,7 +1309,7 @@ it.each([
 )
 
 describe('reconciliation and calls that never ran', () => {
-  it('records a reconciliation as the fact confirmed, never as a permission granted', async () => {
+  it('omits legacy outcome questions and answers from transcript links and details', async () => {
     const asked: UINode = {
       kind: 'approval',
       id: 'reconcile',
@@ -1318,32 +1318,30 @@ describe('reconciliation and calls that never ran', () => {
       summary: 'did mcp_manage happen? allowed = it happened, rejected = it did not',
       risk: 'unknown',
       options: ['allow_once', 'reject_once'],
-      reconcile: { tool: 'mcp_manage' },
+      ...{ reconcile: { tool: 'mcp_manage' } },
+    }
+    const byPurpose: UINode = {
+      kind: 'approval',
+      id: 'by-purpose',
+      seq: 6,
+      summary: asked.summary,
+      purpose: 'unknown-outcome',
+      state: 'pending',
+      risk: 'unknown',
+      options: ['allow_once', 'reject_once'],
     }
     const store = createConversationProjectionStore({ sessionId: 'session', nodes: [asked] })
     await mount(store)
-    const row = () => item('reconcile')
-    expect(row()?.querySelector('.tool-status')?.textContent).toBe('等你确认是否执行了')
-    expect(row()?.querySelector('.approval-summary')?.textContent).toBe(
-      '这个操作执行了吗？mcp_manage 已经发出，但没收到结果',
-    )
-    expect(row()?.textContent).not.toContain('did mcp_manage happen')
-    await update(store, [
-      { ...asked, state: 'decided', decision: { verdict: 'allowed-session', via: 'human' } } as UINode,
-    ])
-    expect(row()?.querySelector('.tool-status')?.textContent).toBe('你确认：执行了')
-    expect(row()?.getAttribute('aria-label')).toBe('你确认：执行了')
-    expect(row()?.textContent).not.toContain('已允许本会话执行')
-    await update(store, [
-      {
-        ...asked,
-        state: 'decided',
-        decision: { verdict: 'rejected', via: 'human', reason: 'user-rejected' },
-      } as UINode,
-    ])
-    expect(row()?.querySelector('.tool-status')?.textContent).toBe('你确认：没执行')
-    // «It did not run» is a fact, not a refusal: the row is not drawn as cancelled.
-    expect(row()?.querySelector('[data-state="cancelled"]')).toBeNull()
+    expect(item('reconcile')).toBeNull()
+    for (const verdict of ['allowed-session', 'rejected']) {
+      await update(store, [
+        { ...asked, state: 'decided', decision: { verdict, via: 'human' } } as UINode,
+        byPurpose,
+      ])
+      expect(item('reconcile')).toBeNull()
+      expect(item('by-purpose')).toBeNull()
+      expect(document.body.innerHTML).not.toContain('did mcp_manage happen')
+    }
   })
 
   it('keeps a literal path target out of translation', async () => {
@@ -1695,15 +1693,58 @@ it('renders the handoff state even when the tool prevents automatic continuation
   }
 })
 
+it.each(['en', 'zh-CN'] as const)('shows a clean dispatch without claiming effect in %s', async (locale) => {
+  const translate: ConversationMessagesProps['t'] = (key) => webUiLocaleCatalog[locale][key] ?? key
+  const zh = locale === 'zh-CN'
+  for (const [status, outcome, errorCode] of [
+    ['completed', 'sent', undefined],
+    ['failed', 'sent', undefined],
+    ['cancelled', 'sent', undefined],
+    ['completed', 'sent', 'READBACK_FAILED'],
+    ['completed', 'sent', 'PARTIAL'],
+    ['completed', 'unknown', undefined],
+  ] as const) {
+    const node: UINode = {
+      kind: 'tool',
+      id: 'write',
+      seq: 1,
+      toolUseId: 'write',
+      name: 'computer_use',
+      summary: 'PRIVATE',
+      status,
+      computerAction: { action: 'click', phase: 'settled', outcome, ...(errorCode ? { errorCode } : {}) },
+    }
+    await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes: [node] })))
+    const button = host.querySelector('[data-testid="tool-detail-toggle"]')
+    expect(button).toBeTruthy()
+    expect(host.textContent).not.toMatch(/PRIVATE|执行完成|已生效|completed|effect confirmed/i)
+    if (status === 'completed' && outcome === 'sent' && !errorCode) {
+      expect(button?.getAttribute('aria-label')).toMatch(zh ? /已派发$/ : /Dispatched$/)
+      expect(button?.hasAttribute('data-state')).toBe(false)
+      expect(host.textContent).not.toMatch(
+        /unknown|unconfirmed|may have run|repeat|未确认|结果未知|可能已执行|重复/i,
+      )
+    } else {
+      expect(button?.getAttribute('data-state')).toBe('attention')
+      expect(host.textContent).toMatch(/do not repeat|请勿重复/i)
+    }
+  }
+})
+
 it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s', async (locale) => {
   const translate: ConversationMessagesProps['t'] = (key) => webUiLocaleCatalog[locale][key] ?? key
   const zh = locale === 'zh-CN'
   const cases = [
     ['not_sent', 'USER_BUSY', zh ? '当前暂时无法操作，本次未执行' : 'temporarily unavailable'],
-    ['sent', 'USER_BUSY', zh ? '已发送，待核对' : 'Sent, verify'],
-    ['unknown', 'USER_BUSY', zh ? '操作可能已执行，请核对结果' : 'may have run'],
+    ['sent', 'USER_BUSY', zh ? '已发送，结果未确认' : 'Sent, outcome unconfirmed'],
+    ['unknown', 'USER_BUSY', zh ? '操作可能已执行，结果未确认' : 'may have run'],
+    ['sent', 'PARTIAL', zh ? '部分操作已发出' : 'Only part of the action was sent'],
+    ['failed', 'READBACK_FAILED', zh ? '回读失败' : 'Readback failed'],
+    ['unknown', 'PARTIAL', zh ? '部分操作已发出' : 'Only part of the action was sent'],
+    ['sent', 'READBACK_FAILED', zh ? '回读失败' : 'Readback failed'],
     ['unknown', 'CLEANUP_FAILED', zh ? '输入状态待确认' : 'input state'],
     ['failed', 'WINDOW_NOT_EXPOSED', zh ? '窗口控件' : 'window controls'],
+    ['unknown', 'VERIFY_REQUIRED', zh ? '上次操作结果未确认' : 'Previous outcome unconfirmed'],
     ['not_sent', 'INPUT_ISOLATED', zh ? '松开按键' : 'check again'],
     ['sent', 'ACCESS_CANCELLED', zh ? '已拒绝或取消' : 'denied or cancelled'],
     ['unknown', 'PERMISSION_REQUIRED', zh ? '系统设置' : 'System Settings'],
@@ -1730,9 +1771,17 @@ it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s
     await act(async () => root.render(createElement(ConversationMessages, { t: translate, nodes: [node] })))
     expect(host.querySelectorAll('[data-testid="tool-detail-toggle"]')).toHaveLength(1)
     expect(host.textContent).toContain(expected)
+    expect(host.textContent).not.toMatch(/核对|请确认结果|please check|verify the|check the result/i)
     expect(host.textContent).not.toMatch(/PRIVATE|took control|resume|keyboard|接管|键盘|正在重新检查/i)
     if (outcome === 'sent' || outcome === 'unknown')
       expect(host.textContent).not.toMatch(/未执行|执行完成|not run|completed|temporarily unavailable/i)
+    if (errorCode === 'PARTIAL' || errorCode === 'READBACK_FAILED') {
+      expect(host.textContent).toMatch(/请勿重复|do not repeat/i)
+      expect(host.textContent).not.toMatch(/computer\.|未执行|执行完成|not run|completed|重试|retry/i)
+      expect(host.querySelector('[data-testid="tool-detail-toggle"]')?.textContent).toMatch(
+        /结果未知|结果未确认|outcome unknown|outcome unconfirmed/i,
+      )
+    }
     if (outcome === 'confirmed') {
       await act(async () =>
         root.render(
@@ -1760,6 +1809,8 @@ it('shows directed scrolling and supported shortcuts, and keeps uncertain delive
   })
   const nodes = [
     row({ action: 'getCapabilities', outcome: 'confirmed' }),
+    row({ action: 'listApps' }),
+    row({ action: 'typeText' }),
     row({ action: 'findApps', outcome: 'failed', errorCode: 'CATALOG_TIMEOUT' }, 'failed'),
     row({ action: 'screenshot', outcome: 'confirmed' }),
     row({ action: 'scroll', detail: { deltaLinesX: 2, deltaLinesY: -3 }, outcome: 'sent' }),
@@ -1780,9 +1831,11 @@ it('shows directed scrolling and supported shortcuts, and keeps uncertain delive
   )
   expect(labels).toEqual([
     expect.stringMatching(/检查电脑控制能力.*执行完成/),
+    expect.stringMatching(/执行完成/),
+    expect.stringMatching(/结果未知/),
     expect.stringMatching(/查找应用.*执行失败/),
     expect.stringMatching(/截取窗口.*执行完成/),
-    expect.stringMatching(/向左滚动.*2 行.*向下滚动.*3 行.*已发送，待核对/),
+    expect.stringMatching(/向左滚动.*2 行.*向下滚动.*3 行.*已派发/),
     expect.stringMatching(/按下快捷键.*⇧Tab.*执行完成/),
     expect.stringMatching(/按住按键.*shift.*执行完成/),
     expect.stringMatching(/松开鼠标.*执行完成/),

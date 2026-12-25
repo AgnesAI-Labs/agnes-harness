@@ -32,6 +32,7 @@ it.each(['before', 'after'])(
   async (timing) => {
     const binding = new SessionBindingOwner()
     const session = { id: 'A' } as Session
+    let permission!: Parameters<Session['onPermissionRequest']>[0]
     let admit!: (session: Session) => void
     let showPreview!: (view: unknown) => void
     let finishOpening!: () => void
@@ -59,8 +60,9 @@ it.each(['before', 'after'])(
       },
       client: {
         session: {
-          open: () =>
+          open: (_id: string, options: { onPermissionRequest: typeof permission }) =>
             new Promise<Session>((resolve) => {
+              permission = options.onPermissionRequest
               admit = resolve
             }),
           view: () =>
@@ -133,6 +135,27 @@ it.each(['before', 'after'])(
     finishControls()
     await work
     expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
+    const request = {
+      sessionId: 'A',
+      toolCall: {
+        toolCallId: 'old',
+        _meta: { 'ai.agnes.harness': { category: 'question', purpose: 'unknown-outcome' } },
+      },
+      options: [{ kind: 'allow_once' as const, name: 'allow_once', optionId: 'once' }],
+    }
+    context.render.mockClear()
+    const abort = new AbortController()
+    const result = permission(request, { signal: abort.signal })
+    expect(context.render).not.toHaveBeenCalled()
+    await expect(result).resolves.toEqual({ unanswered: 'detached' })
+    // A normal question still reaches the session. Tool arguments cannot retire it.
+    const ordinary = permission(
+      { ...request, toolCall: { toolCallId: 'new', rawInput: { purpose: 'unknown-outcome' } } },
+      { signal: abort.signal },
+    )
+    expect(context.render).toHaveBeenCalled()
+    abort.abort()
+    await expect(ordinary).resolves.toEqual({ unanswered: 'detached' })
   },
 )
 

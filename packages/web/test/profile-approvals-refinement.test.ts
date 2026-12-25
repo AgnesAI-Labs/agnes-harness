@@ -85,7 +85,17 @@ async function open(decisions: unknown[], language: 'en' | 'zh-CN') {
 it.each(['en', 'zh-CN'] as const)(
   'labels a save of task experience as task experience, never as a plugin (%s)',
   async (language) => {
-    const { panel, inventory } = await open([saving], language)
+    const retired = {
+      ...plugin,
+      request: {
+        ...plugin.request,
+        owner: 'core/unknown-outcome',
+        spec: { ...plugin.request.spec, prompt: 'Did the operation run?' },
+      },
+    }
+    const { panel, inventory } = await open([retired, saving], language)
+    expect(panel.textContent).not.toContain('Did the operation run?')
+    expect(panel.querySelectorAll('[data-approval-action]')).toHaveLength(2)
     const zh = language === 'zh-CN'
     await vi.waitFor(() => expect(panel.querySelector('h2')).not.toBeNull())
     expect(panel.querySelector('h2')?.textContent).toBe(

@@ -199,7 +199,7 @@ describe('web projection adapter', () => {
     expect(actions[1]?.label).toContain('`git push`')
   })
 
-  it('answers a reconciliation with «执行了 / 没执行» on the same options', () => {
+  it('never offers or quotes a retired decision, even with session grants', () => {
     const asked: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
       kind: 'approval',
       id: 'r',
@@ -208,14 +208,14 @@ describe('web projection adapter', () => {
       summary: 'did mcp_manage happen? allowed = it happened, rejected = it did not',
       risk: 'unknown',
       options: ['allow_once', 'allow_always', 'reject_once'],
-      reconcile: { tool: 'mcp_manage' },
+      ...{ reconcile: { tool: 'mcp_manage' } },
       decisionRef: { sessionId: 's', id: 'reconcile', revision: 1 },
     }
-    // One «it ran» even when several allowed options are offered; no session-wide grant wording.
-    expect(durableApprovalActions(asked, zhT)).toEqual([
-      { option: 'allow_once', label: '执行了', verdict: 'allowed-once' },
-      { option: 'reject_once', label: '没执行', verdict: 'rejected' },
-    ])
+    expect(durableApprovalActions(asked, zhT)).toEqual([])
+    expect(nodeText(asked)).toBe('')
+    const view = webView(timeline([asked]), undefined, zhT)
+    expect(view.approval).toBeUndefined()
+    expect(view.nodes).toEqual([])
   })
 
   it('removes an expired durable ticket from actions without claiming task success', () => {

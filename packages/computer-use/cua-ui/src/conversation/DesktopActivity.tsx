@@ -35,11 +35,21 @@ function Review({
     />
   )
   if (viewer.live) return handoff ?? null
+  const observation = data.shots.length === 1 && data.shots[0]?.phase === 'observation'
+  const delivery =
+    data.dispatched === undefined
+      ? observation
+        ? 'observation'
+        : 'dispatchUnknown'
+      : data.dispatched
+        ? 'dispatched'
+        : 'notDispatched'
   return (
     <>
       <p role="status">
-        {t(data.way)} · {t('outcome')} · {t(data.outcome)}{' '}
-        {['sent', 'local_echo', 'unknown'].includes(data.outcome) && t('uncertain')}
+        {t(data.way)} · {t(delivery)}{' '}
+        {(delivery === 'dispatchUnknown' || (delivery === 'dispatched' && selection.warning)) &&
+          t('uncertain')}
       </p>
       {handoff}
       <Button size="small" aria-expanded={expanded} onClick={() => set(expanded ? undefined : viewer)}>
@@ -88,7 +98,8 @@ export function createDesktopActivity(ctx: ClientContext) {
     }
     return (
       <article key={key}>
-        <strong>{s.title}</strong> · {t('toolState')} · {t(s.status)} {s.status === 'failed' && t('recovery')}
+        <strong>{s.title}</strong> · {t('toolState')} · {t(s.status === 'completed' ? 'returned' : s.status)}{' '}
+        {s.status === 'failed' && t('recovery')}
         {!desktopViewer && context.openRecord && <p>{t('textOnly')}</p>}
         {desktopViewer && (
           <Review

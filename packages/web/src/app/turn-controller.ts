@@ -5,8 +5,8 @@ import type { ApprovalAction } from '@agnes/web-conversation/approval'
 import {
   approvalIsDelegated,
   approvalIsPermission,
-  approvalIsReconciliation,
   approvalToolName,
+  isRetiredLiveRequest,
   liveApprovalCard,
 } from '@agnes/web-conversation/approval-card'
 import {
@@ -14,7 +14,7 @@ import {
   approvalOutsideWindow,
   findApproval,
 } from '@agnes/web-conversation/live-projection'
-import { approvalSummary, decisionPresentation } from '@agnes/web-ui'
+import { approvalSummary, decisionPresentation, isRetiredDecision } from '@agnes/web-ui'
 import type { ApprovalView } from '@agnes/web-units/shell'
 import type { AppSessionContext } from '../app.js'
 import { rememberWebComposer } from '../composer-memory.js'
@@ -27,7 +27,7 @@ import {
   type WebView,
   webView,
 } from '../view.js'
-import { type ApprovalNode, answeredApproval, approvalExpiry, pendingApproval } from './pending-approval.js'
+import { type ApprovalNode, approvalExpiry, lookupApproval } from './pending-approval.js'
 import { createSessionBookmarks } from './session-bookmarks.js'
 
 function requiresLocalReview(node: ApprovalNode) {
@@ -99,6 +99,7 @@ export function createTurnController(
     changed: () => render(),
   })
   let cachedApproval: { session: typeof context.live; ticket: string; node: ApprovalNode } | undefined
+  let retiredId: string | undefined
   let activeSearch: object | undefined
   let approvalBinding = context.sessionBinding.capture()
   const syncApprovalScope = () => {
@@ -106,6 +107,7 @@ export function createTurnController(
     if (next === approvalBinding) return
     approvalBinding = next
     cachedApproval = undefined
+    retiredId = undefined
     activeSearch = undefined
     context.approvalBusy = false
     context.approvalSearch = 'idle'
@@ -116,7 +118,23 @@ export function createTurnController(
     return ref ? JSON.stringify(ref) : undefined
   }
 
+  function retiredPark(): boolean {
+    const ref = context.projection?.opState?.parked?.decisionRef
+    if (!ref) return false
+    return (
+      retiredId === ref.id ||
+      !!context.projection?.nodes.some(
+        (node) =>
+          node.kind === 'approval' &&
+          node.decisionRef?.sessionId === ref.sessionId &&
+          node.decisionRef.id === ref.id &&
+          isRetiredDecision(node),
+      )
+    )
+  }
+
   function render(): void {
+    syncApprovalScope()
     if (!context.projection) {
       context.topbarRuntime.setStatus(context.t('app.status.newTask'), 'idle')
       context.sessionActivity.showing(undefined, false)
@@ -196,12 +214,17 @@ export function createTurnController(
     }
     if (view.busy) context.submissions.promptStarted()
     if (!view.busy && receipt?.reason && receipt.endSeq > context.stopAfterSeq) context.stopping = false
-    const awaitingApproval = Boolean(
-      context.liveApproval ||
-        view.approval ||
-        context.projection.opState?.parked ||
-        (!view.busy && receipt?.reason === 'parked'),
-    )
+    // A parked receipt alone says nothing about whether the user has a decision to make.
+    const retired = retiredPark()
+    const outside = !retired && approvalOutsideWindow(context.projection)
+    const cached =
+      cachedApproval?.session === context.live && cachedApproval?.ticket === parkedTicket()
+        ? cachedApproval?.node
+        : undefined
+    const awaitingApproval = context.liveApproval
+      ? !isRetiredLiveRequest(context.liveApproval.request)
+      : !retired && Boolean(view.approval || cached?.state === 'pending')
+    const searching = outside && !cached && context.approvalSearch !== 'not-found'
     const turn =
       context.projection.turns.find((candidate) => candidate.turn === context.projection?.opState?.turn) ??
       context.projection.turns.at(-1)
@@ -212,7 +235,9 @@ export function createTurnController(
           ? context.t('app.status.stoppingWait')
           : awaitingApproval
             ? context.t('app.status.awaitingApproval')
-            : view.status,
+            : searching
+              ? context.t('app.status.locatingRecord')
+              : view.status,
         context.stopping
           ? 'stopping'
           : awaitingApproval
@@ -223,14 +248,15 @@ export function createTurnController(
         {
           sessionId: viewId,
           startedAt: turn?.startedAt,
-          accessibleLabel: !context.stopping && !awaitingApproval && view.busy ? view.statusLabel : undefined,
+          accessibleLabel:
+            !context.stopping && !awaitingApproval && !searching && view.busy ? view.statusLabel : undefined,
         },
       )
     context.sessionActivity.showing(viewId, !!context.current && view.busy && !context.readOnly)
     const meta = transcriptMeta()
     context.renderer.render(view.nodes, context.projection.turns, meta)
     renderTrace(view, context.projection.turns, meta)
-    if (approvalOutsideWindow(context.projection)) {
+    if (outside) {
       const ticket = parkedTicket()
       // A different parked approval is looked for afresh.
       if (ticket !== context.approvalSearchTicket) context.approvalSearch = 'idle'
@@ -248,7 +274,10 @@ export function createTurnController(
       context.sessionPending ||
       !context.current ||
       (context.projection && context.projection.sessionId !== context.current.id) ||
-      (context.liveApproval && context.liveApproval.request.sessionId !== context.current.id)
+      (context.liveApproval
+        ? context.liveApproval.request.sessionId !== context.current.id ||
+          isRetiredLiveRequest(context.liveApproval.request)
+        : retiredPark())
     ) {
       context.approvalRuntime.render(undefined)
       return
@@ -273,7 +302,7 @@ export function createTurnController(
         !localReview &&
         (live
           ? approvalIsPermission(live.request.toolCall)
-          : !known?.reconcile && known?.purpose !== 'plan.exit' && known?.category === 'permission'))
+          : known?.purpose !== 'plan.exit' && known?.category === 'permission'))
     ) {
       context.approvalRuntime.render(undefined, localSession)
       return
@@ -285,21 +314,19 @@ export function createTurnController(
       (parkedRef
         ? context.projection?.nodes.find(
             (node): node is ApprovalNode =>
-              node.kind === 'approval' && node.state === 'decided' && node.decisionRef?.id === parkedRef.id,
+              node.kind === 'approval' &&
+              node.state === 'decided' &&
+              node.decisionRef?.sessionId === parkedRef.sessionId &&
+              node.decisionRef.id === parkedRef.id,
           )
         : undefined)
     if (!context.liveApproval && !durable && answered) {
       const stick = context.conversationRuntime.isTranscriptNearBottom()
-      const ran = answered.decision?.verdict.startsWith('allow')
       context.approvalRuntime.render({
         key: `answered:${answered.decisionRef?.id ?? answered.id}`,
         kind: 'answered',
         title: context.t('app.approval.answeredTitle'),
-        summary: answered.reconcile
-          ? context.t(ran ? 'app.reconcile.answeredRan' : 'app.reconcile.answeredNotRan', {
-              tool: answered.reconcile.tool,
-            })
-          : approvalSummary(answered, context.t),
+        summary: approvalSummary(answered, context.t),
         impact: context.t('app.approval.answeredImpact'),
         actions: [],
         disabled: true,
@@ -309,22 +336,19 @@ export function createTurnController(
     }
     const parked =
       !context.liveApproval && !durable && context.projection ? context.projection.opState?.parked : undefined
-    if (parked && context.approvalSearch !== 'idle') {
+    if (parked && context.approvalSearch === 'not-found') {
       const stick = context.conversationRuntime.isTranscriptNearBottom()
-      const searching = context.approvalSearch === 'searching'
       // Never infer verdicts from parked state alone. Resolve the current decision or its history.
       context.approvalRuntime.render({
         key: `parked:${parked.decisionRef.id}`,
-        title: searching ? context.t('app.approval.searching') : context.t('app.approval.parkedTitle'),
+        title: context.t('app.approval.parkedTitle'),
         summary: context.t('app.approval.parkedSummary', {
           expiry: approvalExpiry(parked.expiresAt, context.t),
         }),
-        impact: searching
-          ? context.t('app.approval.searchingImpact')
-          : context.t('app.approval.locateImpact'),
-        actions: searching
-          ? []
-          : [{ id: 'locate', label: context.t('app.approval.locate'), onSelect: () => searchApproval() }],
+        impact: context.t('app.approval.locateImpact'),
+        actions: [
+          { id: 'locate', label: context.t('app.approval.locate'), onSelect: () => searchApproval() },
+        ],
         disabled: !context.connected,
       })
       if (stick) context.renderer.pinToBottom()
@@ -343,37 +367,20 @@ export function createTurnController(
     }
 
     const call = live?.request.toolCall
-    // A live question can arrive before its projection or while a previous approval is visible.
-    // Never borrow the other tool's name or classify by localized prompt text.
-    const reconcile = call
-      ? approvalIsReconciliation(call)
-        ? {
-            tool:
-              (durable?.toolUseId === call.toolCallId ? durable?.reconcile?.tool : undefined) ??
-              approvalToolName(call) ??
-              context.t('app.reconcile.action'),
-          }
-        : undefined
-      : durable?.reconcile
-    const card = call && !reconcile ? liveApprovalCard(call, context.t) : undefined
+    const card = call ? liveApprovalCard(call, context.t) : undefined
     const presentation = live ? undefined : decisionPresentation(durable?.presentation)
-    const summary = reconcile
-      ? context.t('app.reconcile.summary', { tool: reconcile.tool })
-      : (card?.summary ??
-        (typeof call?.title === 'string' ? call.title : undefined) ??
-        presentation?.title ??
-        (durable ? approvalSummary(durable, context.t) : context.t('app.approval.defaultSummary')))
+    const summary =
+      card?.summary ??
+      (typeof call?.title === 'string' ? call.title : undefined) ??
+      presentation?.title ??
+      (durable ? approvalSummary(durable, context.t) : context.t('app.approval.defaultSummary'))
     const risks = {
       destructive: context.t('app.risk.destructive'),
       always: context.t('app.risk.always'),
       budget: context.t('app.risk.budget'),
       unknown: context.t('app.risk.unknown'),
     }
-    const impact = reconcile
-      ? context.t('app.reconcile.impact')
-      : durable
-        ? risks[durable.risk]
-        : (card?.impact ?? context.t('app.approval.toolImpact'))
+    const impact = durable ? risks[durable.risk] : (card?.impact ?? context.t('app.approval.toolImpact'))
     const rewrite = context.liveApproval ? undefined : durable?.rewrite
     const rewritten = rewrite
       ? rewrite.by.length
@@ -389,6 +396,7 @@ export function createTurnController(
         context.run(async () => {
           if (
             !current() ||
+            (live ? live !== context.liveApproval || isRetiredLiveRequest(live.request) : retiredPark()) ||
             context.approvalBusy ||
             context.stopping ||
             context.sessionPending ||
@@ -425,12 +433,6 @@ export function createTurnController(
         ...(card?.sessionLabel === undefined ? {} : { allow_always: card.sessionLabel }),
       }
       for (const option of request.request.options) {
-        if (reconcile) {
-          if (option.kind !== 'allow_once' && option.kind !== 'reject_once') continue
-          const label = context.t(option.kind === 'allow_once' ? 'app.reconcile.ran' : 'app.reconcile.notRan')
-          decide(`live:${option.kind}`, label, async () => request.finish({ optionId: option.optionId }))
-          continue
-        }
         if (option.name === 'allow_always' && labels.allow_always === undefined) continue
         decide(`live:${option.name}`, labels[option.name] ?? option.name, async () =>
           request.finish({ optionId: option.optionId }),
@@ -457,7 +459,6 @@ export function createTurnController(
       // A reason replaces the response value, so it is offered only where that value is unused.
       if (
         !localReview &&
-        !durable.reconcile &&
         presentation?.responseValue == null &&
         offered.some(({ verdict }) => verdict === 'rejected')
       )
@@ -472,16 +473,15 @@ export function createTurnController(
         }
     }
     // Plain text only: who asked, and what «always allow» would keep (first three, the rest on hover).
-    const origin = reconcile
-      ? undefined
-      : [
-          durable?.origin?.package && context.t('app.approval.from', { value: durable.origin.package }),
-          durable?.origin?.role && context.t('app.approval.role', { value: durable.origin.role }),
-          durable?.origin?.mcpServer && context.t('app.approval.mcp', { value: durable.origin.mcpServer }),
-        ]
-          .filter(Boolean)
-          .join(' · ') || undefined
-    const scopes = reconcile || context.liveApproval ? [] : (durable?.grantScopes ?? [])
+    const origin =
+      [
+        durable?.origin?.package && context.t('app.approval.from', { value: durable.origin.package }),
+        durable?.origin?.role && context.t('app.approval.role', { value: durable.origin.role }),
+        durable?.origin?.mcpServer && context.t('app.approval.mcp', { value: durable.origin.mcpServer }),
+      ]
+        .filter(Boolean)
+        .join(' · ') || undefined
+    const scopes = context.liveApproval ? [] : (durable?.grantScopes ?? [])
     const stores = scopes.length
       ? {
           text: context.t('app.approval.stores', {
@@ -490,8 +490,7 @@ export function createTurnController(
           ...(scopes.length > 3 ? { title: scopes.join(', ') } : {}),
         }
       : undefined
-    // A reconciliation's subject is bookkeeping (ids, turn, step), not something to review.
-    const preview = reconcile || localReview ? undefined : (card?.preview ?? durable?.subjectText)
+    const preview = localReview ? undefined : (card?.preview ?? durable?.subjectText)
     const planApproval = context.liveApproval
       ? approvalToolName(context.liveApproval.request.toolCall) === 'exit_plan_mode'
       : context.projection?.nodes.some(
@@ -510,8 +509,7 @@ export function createTurnController(
           }
         : {}),
       ...(planApproval ? { kind: 'plan' as const } : {}),
-      ...(reconcile ? { kind: 'reconcile' as const } : {}),
-      title: context.t(reconcile ? 'app.reconcile.title' : 'app.approval.title'),
+      title: context.t('app.approval.title'),
       summary: localReview
         ? document.documentElement.lang.startsWith('zh')
           ? '外发消息 · 仅提交这一次'
@@ -525,8 +523,8 @@ export function createTurnController(
       ]
         .filter(Boolean)
         .join(' · '),
-      ...(durable && !reconcile ? { risk: durable.risk } : {}),
-      ...((card?.warning || durable?.prefixGrant?.runsProjectCode) && !reconcile
+      ...(durable ? { risk: durable.risk } : {}),
+      ...(card?.warning || durable?.prefixGrant?.runsProjectCode
         ? {
             warning: [
               card?.warning,
@@ -598,6 +596,7 @@ export function createTurnController(
     const session = context.live
     if (
       !session ||
+      retiredPark() ||
       context.approvalSearch === 'searching' ||
       (limit !== undefined && context.approvalSearch !== 'idle')
     )
@@ -624,20 +623,37 @@ export function createTurnController(
           .then(() => context.client.approval.list(ref.sessionId))
           .then(({ decisions }) => {
             if (!current()) return
-            const node = pendingApproval(decisions, ref) ?? answeredApproval(decisions, ref)
+            const node = lookupApproval(decisions, ref)
+            if (node === 'retired') {
+              retiredId = ref.id
+              cachedApproval = undefined
+              context.approvalSearch = 'idle'
+              render()
+              return
+            }
+            if (retiredPark()) return
             cachedApproval = node ? { session, ticket: JSON.stringify(ref), node } : undefined
-            renderApproval()
+            if (node) render()
             if (node?.state === 'pending' && limit === undefined) {
               context.approvalRuntime.focus()
               focused = true
             }
           })
       : Promise.resolve()
-    const history = findApproval(session, () => (current() ? context.projection : undefined), limit)
+    const history = findApproval(
+      session,
+      () => (current() && !retiredPark() ? context.projection : undefined),
+      limit,
+    )
     void Promise.allSettled([lookup, history]).then(([decision, found]) => {
       if (!current()) return
+      if (retiredPark()) {
+        context.approvalSearch = 'idle'
+        renderApproval()
+        return
+      }
       context.approvalSearch = found.status === 'fulfilled' && found.value ? 'idle' : 'not-found'
-      renderApproval()
+      render()
       if (limit === undefined && !focused) context.approvalRuntime.focus()
       for (const result of [decision, found])
         if (result.status === 'rejected') context.showError(result.reason)

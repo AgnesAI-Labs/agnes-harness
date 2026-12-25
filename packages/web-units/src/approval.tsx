@@ -51,11 +51,8 @@ export interface ApprovalView {
     onSubmit(reason: string): void
   }
   disabled: boolean
-  /**
-   * Presentation marker; the supplied actions remain authoritative. `reconcile`: Core asks whether a
-   * call that lost its result ran. `answered`: already answered, waiting for the Agent to continue.
-   */
-  kind?: 'plan' | 'reconcile' | 'answered' | 'computer-access'
+  /** Presentation marker. The supplied actions remain authoritative. */
+  kind?: 'plan' | 'answered' | 'computer-access'
 }
 
 export interface ApprovalHandle {

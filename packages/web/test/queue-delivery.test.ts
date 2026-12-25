@@ -293,6 +293,7 @@ it.each(['overloaded', 'uncertain'] as const)(
       expect(controller.context.notice.setText).toHaveBeenCalledWith(
         enT(outcome === 'uncertain' ? 'app.command.unconfirmed' : 'app.command.pending'),
       )
+      expect(controller.context.notice.setText.mock.calls.at(-1)?.[0]).not.toMatch(/please check/i)
       // Even explicitly retyping cannot create a second command while the SDK owns the first.
       controller.context.composerRuntime.setDraft('run once')
       controller.submitComposer()
@@ -368,8 +369,8 @@ it('reconstructs unconfirmed feedback after journal reopen and keeps it scoped t
     context as unknown as Parameters<typeof showCommandFeedback>[0],
     session as unknown as Parameters<typeof showCommandFeedback>[1],
   )
-  expect(context.notice.setText).toHaveBeenLastCalledWith('结果未确认，请核对')
-  expect(context.notice.offer).toHaveBeenLastCalledWith(expect.objectContaining({ label: '核对' }))
+  expect(context.notice.setText).toHaveBeenLastCalledWith('消息送达情况未确认，请勿重复发送')
+  expect(context.notice.offer).toHaveBeenLastCalledWith(expect.objectContaining({ label: '恢复原提交' }))
   context.current = runningSession()
   context.sessionBinding.begin()
   context.sessionBinding.attach(context.sessionBinding.capture(), {

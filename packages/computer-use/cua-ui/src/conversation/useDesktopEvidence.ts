@@ -7,7 +7,7 @@ export type Phase = Shot['phase']
 export type Preview = { phase: Phase; state: Shot['state']; expiresAt: string }
 type Review = {
   way: Way
-  outcome: 'sent' | 'local_echo' | 'confirmed' | 'unknown' | 'not_sent'
+  dispatched?: boolean
   shots: readonly Preview[]
   handoff?: {
     reason: Handoff['reason']
@@ -41,7 +41,7 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
     raw.revision !== s.revision ||
     raw.ref !== s.ref ||
     !member(raw.way, ['background', 'restore', 'focus', 'system_input']) ||
-    !member(raw.outcome, ['sent', 'local_echo', 'confirmed', 'unknown', 'not_sent']) ||
+    (raw.dispatched !== undefined && typeof raw.dispatched !== 'boolean') ||
     !Array.isArray(raw.shots) ||
     raw.shots.length > 3
   )
@@ -66,7 +66,9 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
       return
     shots.push({ phase: p.phase, state: p.state, expiresAt: p.expiresAt })
   }
-  const result: Review = { way: raw.way, outcome: raw.outcome, shots }
+  // Missing dispatch evidence cannot be inferred from historical claims or the attached images.
+  const result: Review = { way: raw.way, shots }
+  if (raw.dispatched !== undefined) result.dispatched = raw.dispatched
   const h = raw.handoff
   if (h !== undefined) {
     if (

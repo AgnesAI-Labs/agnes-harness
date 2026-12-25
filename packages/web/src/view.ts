@@ -1,7 +1,7 @@
 import type { EventEnvelope, TurnEnd, UINode, UITimeline, UITurn } from '@agnes/protocol'
 import type { LocaleVars } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { turnVerificationStatus } from '@agnes/web-ui'
+import { isRetiredDecision, turnVerificationStatus } from '@agnes/web-ui'
 
 type ApprovalNode = Extract<UINode, { kind: 'approval' }>
 type ApprovalOption = ApprovalNode['options'][number]
@@ -20,18 +20,7 @@ const DURABLE_APPROVAL_KEYS: Record<ApprovalOption, string> = {
 
 /** The UI may act only on options the durable approval event actually offered. */
 export function durableApprovalActions(node: ApprovalNode, t: Translate): DurableApprovalAction[] {
-  // A reconciliation asks a question of fact: the first allowed option means «it ran», reject «it did not».
-  if (node.reconcile) {
-    const ran = node.options.find((option) => option !== 'reject_once')
-    return [
-      ...(ran
-        ? [{ option: ran, label: t('app.reconcile.ran'), verdict: DURABLE_APPROVAL_VERDICTS[ran] }]
-        : []),
-      ...(node.options.includes('reject_once')
-        ? [{ option: 'reject_once' as const, label: t('app.reconcile.notRan'), verdict: 'rejected' as const }]
-        : []),
-    ]
-  }
+  if (isRetiredDecision(node)) return []
   // Core's own offer, rendered as given; only an option kind this view knows is offered at all.
   const prefix = node.state === 'pending' ? node.prefixGrant : undefined
   return node.options.flatMap((option): DurableApprovalAction[] => {
@@ -120,7 +109,8 @@ export function webView(
   t: (key: string, vars?: LocaleVars) => string = (key) => key,
 ): WebView {
   const parked = timeline.opState?.parked?.decisionRef
-  const approval = timeline.nodes.find(
+  const nodes = timeline.nodes.filter((node) => node.kind !== 'approval' || !isRetiredDecision(node))
+  const approval = nodes.find(
     (node): node is ApprovalNode =>
       node.kind === 'approval' &&
       node.state === 'pending' &&
@@ -146,7 +136,7 @@ export function webView(
     statusLabel: phaseKey ? t('timeline.status.runningPhase', { phase: phaseLabel }) : phaseLabel,
     ...(approval ? { approval } : {}),
     // Keep a stable timeline container for slot nodes; show a placeholder when no claim matches.
-    nodes: timeline.nodes,
+    nodes,
     ...(verification ? { statusState: 'not-verified' as const } : {}),
     status: approval
       ? t('timeline.status.awaitingApproval')
@@ -171,7 +161,7 @@ export function nodeText(node: UINode): string {
   if (node.kind === 'assistant') return [node.thinking, node.text].filter(Boolean).join('\n')
   if (node.kind === 'tool')
     return [node.summary, node.argsPreview, node.resultPreview].filter(Boolean).join('\n\n')
-  if (node.kind === 'approval') return node.summary
+  if (node.kind === 'approval') return isRetiredDecision(node) ? '' : node.summary
   if (node.kind === 'cost') return node.credits === undefined ? node.source : `${node.credits} credits`
   if (node.kind === 'artifact') return node.name
   if (node.kind === 'compaction') return node.summary ?? `Compacted ${node.range.join('–')}`

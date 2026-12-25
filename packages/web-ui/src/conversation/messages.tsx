@@ -1,5 +1,6 @@
 import type { UINode, UITurn } from '@agnes/protocol'
 import { type ReactNode, useMemo, useRef } from 'react'
+import { isRetiredDecision } from '../tool-presentation.js'
 import { PushStack } from '../ui/push-stack.js'
 import { Bubble, type BubbleItemType } from '../x/index.js'
 import type { ConversationMessagesProps } from './messages/context.js'
@@ -109,7 +110,9 @@ export function ConversationMessages(props: ConversationMessagesProps) {
   )
   const visible = props.visibleNodeIds ? new Set(props.visibleNodeIds) : undefined
   const nodes = conversationNodes(stable.nodes)
-  if (visible) for (const id of [...nodes.keys()]) if (!visible.has(id)) nodes.delete(id)
+  for (const [id, node] of nodes)
+    if ((visible && !visible.has(id)) || (node.kind === 'approval' && isRetiredDecision(node)))
+      nodes.delete(id)
   // The approval region owns the decision controls. Its transcript link would repeat the
   // computer action and could expose the generic prompt in text or a tooltip.
   const computerCalls = new Set<string>()
@@ -119,7 +122,6 @@ export function ConversationMessages(props: ConversationMessagesProps) {
     for (const [id, node] of nodes)
       if (
         node.kind === 'approval' &&
-        !node.reconcile &&
         node.toolName === 'computer_use' &&
         node.toolUseId &&
         computerCalls.has(node.toolUseId)

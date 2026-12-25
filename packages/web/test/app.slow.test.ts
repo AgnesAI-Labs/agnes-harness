@@ -4793,12 +4793,12 @@ describe('incremental opening', () => {
       { approval: { list: decisions, decide: vi.fn(async () => undefined) } },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    // The automatic search of earlier pages ends without the decision: the card says where it is.
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    // No decision was found. The only available action is to fetch records.
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     expect(approval.textContent).not.toContain('已过期')
     const buttons = [...approval.querySelectorAll('button')].map((button) => button.textContent)
-    expect(buttons).toEqual(['定位审批'])
-    // «定位审批» looks the decision up again, by its id, instead of giving up.
+    expect(buttons).toEqual(['查找记录'])
+    // «查找记录» looks the decision up again, by its id, instead of giving up.
     const lookups = decisions.mock.calls.length
     approval.querySelector('button')?.click()
     await vi.waitFor(() => expect(decisions.mock.calls.length).toBeGreaterThan(lookups))
@@ -4819,6 +4819,33 @@ describe('incremental opening', () => {
     },
   })
 
+  it('does not revive a retired decision after an opening or a gap', async () => {
+    const list = vi.fn(async () => ({
+      decisions: [
+        {
+          handle: { sessionId: 's', id: 't-1' },
+          revision: 1,
+          request: {
+            owner: 'core/unknown-outcome',
+            spec: { prompt: 'Did it run?', options: ['allowed-once', 'rejected'] },
+          },
+        },
+      ],
+    }))
+    const decide = vi.fn()
+    const { old, emit } = await bootWith(async () => parkedTimeline(), true, undefined, {
+      approval: { list, decide },
+    })
+    await vi.waitFor(() => expect(list).toHaveBeenCalledWith('s'))
+    const openings = old.projectUIOpening.mock.calls.length
+    emit('gap', { sessionId: 'old', earliestSeq: 1 })
+    await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBeGreaterThan(openings))
+    expect(document.querySelector('#approval [data-testid="approval-card"]')).toBeNull()
+    expect(document.getElementById('status')?.dataset.state).not.toBe('approval')
+    expect(document.body.textContent).not.toContain('Did it run?')
+    expect(decide).not.toHaveBeenCalled()
+  })
+
   it('says it is looking while it loads earlier pages for a pending approval', async () => {
     await bootWith(
       async () => parkedTimeline(),
@@ -4832,7 +4859,12 @@ describe('incremental opening', () => {
       },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
     expect(approval.querySelectorAll('button')).toHaveLength(0)
   })
 
@@ -4929,7 +4961,7 @@ describe('incremental opening', () => {
   it('looks for the approval again after a reopen, and ignores gaps of other sessions', async () => {
     const { old, emit } = await bootWith(async () => parkedTimeline())
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     const openings = old.projectUIOpening.mock.calls.length
     emit('gap', { sessionId: 'other', earliestSeq: 1 })
     emit('generationChanged', { sessionId: 'other', generation: 2 })
@@ -4943,7 +4975,12 @@ describe('incremental opening', () => {
     old.projectUIHistory.mockImplementation(() => new Promise(() => undefined))
     emit('gap', { sessionId: 'old', earliestSeq: 1 })
     await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBe(openings + 1))
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
   })
 })
 

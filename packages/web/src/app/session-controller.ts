@@ -1,5 +1,6 @@
 import { type PageSessionMeta, readSessionTitle, type UITurn, type WorkspaceEntry } from '@agnes/protocol'
 import type { LedgerEvent, PermissionOutcome, Session } from '@agnes/sdk/browser'
+import { isRetiredLiveRequest } from '@agnes/web-conversation/approval-card'
 import { createLiveProjection } from '@agnes/web-conversation/live-projection'
 import type { KnownSessionModel } from '@agnes/web-conversation/presentation'
 import { preserveRouteParams, reportSuccess } from '@agnes/web-ui'
@@ -179,6 +180,7 @@ export function createSessionController(
           const reject = () => pending.finish({ unanswered: 'detached' })
           if (
             permissionContext.signal.aborted ||
+            isRetiredLiveRequest(request) ||
             !context.sessionBinding.isCurrent(epoch) ||
             context.permissionMode === 'view'
           ) {

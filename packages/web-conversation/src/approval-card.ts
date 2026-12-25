@@ -1,4 +1,4 @@
-import { baseToolTitle, localizeToolSummary } from '@agnes/web-ui'
+import { baseToolTitle, isRetiredDecision, localizeToolSummary } from '@agnes/web-ui'
 // What the live approval card says about a tool call: what it will do, the arguments it will run with,
 // and what the session-wide choice covers. Pure, so the wording and the "can everything be seen"
 // rule are tested without a page.
@@ -40,9 +40,20 @@ export function approvalIsPermission(toolCall: Record<string, unknown>): boolean
   return approvalMetadata(toolCall)?.category === 'permission'
 }
 
-export function approvalIsReconciliation(toolCall: Record<string, unknown>): boolean {
-  const meta = approvalMetadata(toolCall)
-  return meta?.category === 'question' && meta.purpose === 'unknown-outcome'
+export function isRetiredLiveRequest(request: {
+  toolCall: Record<string, unknown>
+  options: readonly { kind: string; name: string }[]
+}): boolean {
+  const meta = approvalMetadata(request.toolCall)
+  if (meta && isRetiredDecision(meta)) return true
+  // Older unclassified requests used this specific pair of fact answers. Never infer from tool text.
+  return (
+    !meta?.category &&
+    !meta?.purpose &&
+    request.options.length === 2 &&
+    request.options.some((option) => option.kind === 'allow_once' && option.name === 'Executed') &&
+    request.options.some((option) => option.kind === 'reject_once' && option.name === 'Not executed')
+  )
 }
 
 /** Delivery metadata only: the child, rather than its parent turn, owns this question's lifetime. */

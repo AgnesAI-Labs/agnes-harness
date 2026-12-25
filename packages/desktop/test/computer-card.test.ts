@@ -148,6 +148,7 @@ it.each([
       locale === 'zh-CN' ? /中断.*重新检查.*不会重复/ : /interrupted.*recheck.*will not repeat/i,
     )
     expect(root.textContent).not.toMatch(/after takeover|you took control|你已接管/i)
+    expect(root.textContent).not.toMatch(/核对上次|是否执行|verify the (last|previous)|did .* run/i)
   }
   expect(root.textContent).not.toMatch(/Always allow|始终允许/)
   expect(root.querySelectorAll('button')).toHaveLength(2)

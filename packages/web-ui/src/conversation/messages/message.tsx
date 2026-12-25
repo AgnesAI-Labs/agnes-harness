@@ -33,17 +33,10 @@ const APPROVAL_STEP_KEYS: Record<string, string> = {
 function ApprovalStep({ node, t, primaryCard }: { node: ApprovalNode; t: Translate; primaryCard?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const decided = node.state === 'decided' && node.decision
-  // Core asking whether a call that lost its result ran is a question of fact, not a permission.
-  const reconcile = node.reconcile
-  const key =
-    !reconcile && decided && !node.decision?.reason
-      ? APPROVAL_STEP_KEYS[node.decision?.verdict ?? '']
-      : undefined
-  const refused = decided && !reconcile && !node.decision?.verdict.startsWith('allow')
+  const key = decided && !node.decision?.reason ? APPROVAL_STEP_KEYS[node.decision?.verdict ?? ''] : undefined
+  const refused = decided && !node.decision?.verdict.startsWith('allow')
   const presentation = decisionPresentation(node.presentation)
-  const summary = reconcile
-    ? t('activity.reconcile.summary', { tool: reconcile.tool })
-    : (presentation?.title ?? approvalSummary(node, t))
+  const summary = presentation?.title ?? approvalSummary(node, t)
   if (node.state === 'pending' && primaryCard)
     return (
       <Button
@@ -79,8 +72,6 @@ function ApprovalStep({ node, t, primaryCard }: { node: ApprovalNode; t: Transla
       <div className="tool-detail-text approval-detail" hidden={!expanded}>
         {presentation ? (
           <DecisionFields view={presentation} />
-        ) : reconcile ? (
-          summary
         ) : node.rewrite ? (
           `${node.rewrite.summary}\n\n${node.summary}`
         ) : (

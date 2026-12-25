@@ -239,7 +239,7 @@ it('mounts controlled images on demand and clears them on close, expiry or revis
     revision: 2,
     ref: 'opaque',
     way: 'background',
-    outcome: 'local_echo',
+    dispatched: true,
     shots: [{ phase: 'before', state: 'available', expiresAt: new Date(Date.now() + 1000).toISOString() }],
   }
   const source = store(snapshot)
@@ -248,7 +248,19 @@ it('mounts controlled images on demand and clears them on close, expiry or revis
   const context = { t, desktopViewer: viewer }
   act(() => root.render(<Activity card={card} context={context} />))
   expect(read).not.toHaveBeenCalled()
-  expect(host.textContent).toContain('Do not submit again')
+  expect(host.textContent).toContain('Dispatched')
+  expect(host.textContent).not.toMatch(/Check the app|Outcome confirmed|unconfirmed|submit again|Completed/)
+  for (const node of [
+    { ...card.data.node, status: 'failed' },
+    { ...card.data.node, computerAction: { action: 'click', errorCode: 'READBACK_FAILED' } },
+    { ...card.data.node, computerAction: { action: 'click', outcome: 'unknown' } },
+  ]) {
+    const failed = { ...card, data: { ...card.data, node } }
+    act(() => root.render(<Activity card={failed} context={context} />))
+    expect(host.textContent).toContain('Outcome unconfirmed. Do not submit again.')
+    expect(host.textContent).not.toMatch(/Check the app|Outcome confirmed/)
+  }
+  act(() => root.render(<Activity card={card} context={context} />))
   await act(async () => click('Screenshots'))
   const thumb = host.querySelector('img')
   expect(thumb?.src).toBe('blob:test-4-1')
@@ -270,6 +282,32 @@ it('mounts controlled images on demand and clears them on close, expiry or revis
   expect(host.textContent).toContain('Permission expired')
   act(() => root.render(null))
   expect(source.count()).toBe(0)
+})
+
+it('never derives dispatch or success from legacy claims, screenshots or tool completion', () => {
+  const { activity, root, host } = fixture()
+  const Activity = activity.component
+  const snapshot = {
+    session: 'one',
+    toolUseId: 'call',
+    callSeq: 12,
+    revision: 2,
+    ref: 'opaque',
+    way: 'background',
+    shots: [{ phase: 'after', state: 'available', expiresAt: new Date(Date.now() + 30000).toISOString() }],
+    outcome: 'confirmed',
+  }
+  const source = store<unknown>(snapshot)
+  const context = { t, desktopViewer: { ...source, Image: () => null } }
+  act(() => root.render(<Activity card={card} context={context} />))
+  expect(host.textContent).toContain('Dispatch unknown')
+  expect(host.textContent).toContain('Do not submit again')
+  expect(host.textContent).not.toMatch(/Outcome confirmed|Not dispatched|Completed/)
+  for (const dispatched of ['false', 1, null]) {
+    act(() => source.set({ ...snapshot, dispatched }))
+    expect(host.textContent).toContain('Permission expired')
+    expect(host.textContent).not.toContain('Screenshots')
+  }
 })
 
 it('aborts late reads on unmount and revocation, and never reopens a revoked scope', async () => {
@@ -361,7 +399,6 @@ it('drops expired and stale handoff actions and never treats an empty history as
     ref: 'opaque',
     revision: 2,
     way: 'focus',
-    outcome: 'unknown',
     shots: [],
     handoff,
   }
@@ -385,6 +422,7 @@ it('drops expired and stale handoff actions and never treats an empty history as
   expect(host.textContent).not.toContain('not authorized')
   act(() => source.set({ ...snapshot, handoff: { ...handoff, state: 'paused', revision: 4 } }))
   expect(host.textContent).toContain('Paused')
+  expect(host.textContent).not.toContain('Check the app')
   expect(host.textContent).toContain('Check 4')
   expect(host.textContent).not.toContain('Check 3')
   act(() => source.set(snapshot))
@@ -414,7 +452,7 @@ it('unmounts private images when switching record viewers or losing the session'
     ref: 'opaque',
     revision: 2,
     way: 'background',
-    outcome: 'confirmed',
+    dispatched: false,
     shots: ['before', 'after'].map((phase) => ({
       phase,
       state: 'available',
@@ -430,6 +468,8 @@ it('unmounts private images when switching record viewers or losing the session'
   expect(host.querySelectorAll('img')).toHaveLength(4)
   expect(host.textContent).not.toContain('Show action markers')
   expect(host.textContent).toContain('Private')
+  expect(host.textContent).toContain('Not dispatched')
+  expect(host.textContent).not.toMatch(/Outcome confirmed|Do not submit again/)
   await render({ ...store(snapshot), Image })
   expect(revoke).toHaveBeenCalledTimes(4)
   expect(read).toHaveBeenCalledTimes(4)
@@ -451,8 +491,7 @@ it('keeps safety prompts and interpolated values in the Chinese desktop card', (
     ref: 'opaque',
     revision: 2,
     way: 'focus',
-    outcome: 'unknown',
-    shots: [{ phase: 'observation', state: 'available', expiresAt }],
+    shots: [{ phase: 'before', state: 'available', expiresAt }],
     handoff: { state: 'waiting_for_user', reason: 'login', revision: 1, appName: '合成编辑器', expiresAt },
   }
   const source = store(snapshot)
@@ -469,13 +508,18 @@ it('keeps safety prompts and interpolated values in the Chinese desktop card', (
   act(() => root.render(<Activity card={pending} context={context} />))
   expect(host.textContent).toContain('核对目标、全文和后果')
   expect(host.textContent).toContain('拒绝')
-  expect(host.textContent).toContain('勿重复提交')
+  expect(host.textContent).toContain('派发情况未知')
+  expect(host.textContent).toContain('结果未确认，请勿重复提交')
+  expect(host.textContent).not.toMatch(/核对原应用|核对应用现状|业务已确认/)
   expect(host.textContent).toContain('合成编辑器')
   expect(host.textContent).toContain('密码或验证码')
   click('查看图证')
   expect(host.textContent).toContain('另行同意')
   expect(host.textContent).toContain('1 分钟')
   expect(host.textContent).not.toContain('对比')
+  act(() => source.set({ ...snapshot, shots: [{ phase: 'observation', state: 'available', expiresAt }] }))
+  expect(host.textContent).toContain('观察')
+  expect(host.textContent).not.toMatch(/派发|重复提交/)
   act(() => source.set({ ...snapshot, revision: 3 }))
   expect(host.textContent).toContain('许可已失效')
   expect(host.textContent).not.toContain('放大')

@@ -111,7 +111,10 @@ it('clears stale grants, refreshes visible settings and checks again after retur
     await act(async () => {
       window.dispatchEvent(new Event('focus'))
     })
-    expect(panel.textContent).toMatch(/松开.*重新检查|release.*check again/i)
+    expect(panel.textContent).toMatch(
+      /松开按键和鼠标按钮.*重新检查|release keys and mouse buttons.*check again/i,
+    )
+    expect(panel.textContent).not.toMatch(/核对上次操作|verify the last result/i)
     expect(panel.textContent).not.toMatch(/可以申请操作|Actions can be requested|请解锁|Unlock the Mac/)
     inputIsolated = false
     connection = 'version'

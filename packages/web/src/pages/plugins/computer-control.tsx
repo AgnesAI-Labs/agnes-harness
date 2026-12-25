@@ -181,8 +181,8 @@ function useControl(view: PluginView | undefined, details = false) {
               : t('组件未响应或连接验证失败', 'No response or connection verification failed')
   const unavailable = state?.inputIsolated
     ? t(
-        '无法确认上次输入已释放。请松开按键和鼠标按钮，核对上次操作结果，等控制结束后重新检查。',
-        'Input release is unconfirmed. Release keys and mouse buttons, verify the last result, then check again after control ends.',
+        '无法确认上次输入已释放。请松开按键和鼠标按钮，等控制结束后重新检查输入释放状态。',
+        'Input release is unconfirmed. Release keys and mouse buttons, then check again for input release after control ends.',
       )
     : t('请解锁 Mac，关闭其他权限窗口后重试', 'Unlock the Mac and close other permission windows')
   const status = failed

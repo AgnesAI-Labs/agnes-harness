@@ -7,7 +7,7 @@ export type Selection = Pick<
   Extract<UINode, { kind: 'tool' }>,
   'seq' | 'toolUseId' | 'resultSeq' | 'status'
 > &
-  Pick<ToolCardInlinePayload, 'title'> & { ref: string; revision: number }
+  Pick<ToolCardInlinePayload, 'title'> & { ref: string; revision: number; warning: boolean }
 
 export function desktopRecord(data: unknown): Selection | undefined {
   if (!object(data) || data.extId !== desktopRow) return
@@ -47,6 +47,11 @@ export function desktopRecord(data: unknown): Selection | undefined {
     seq: node.seq,
     toolUseId: node.toolUseId,
     status: node.status,
+    // A projected error can require a warning. Only the bound viewer can establish dispatch.
+    warning:
+      node.status !== 'completed' ||
+      (object(node.computerAction) &&
+        (node.computerAction.errorCode !== undefined || node.computerAction.outcome === 'unknown')),
     ...(node.resultSeq === undefined ? {} : { resultSeq: node.resultSeq }),
   }
 }

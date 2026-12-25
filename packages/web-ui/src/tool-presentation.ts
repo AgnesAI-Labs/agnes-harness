@@ -35,6 +35,15 @@ export function localizeToolSummary(summary: string, t: Translate, name?: string
   return replace ? [title + leadWithReason.slice(lead.length), ...rest].join(' · ') : summary
 }
 
+/** Retired post-action questions may still arrive from history or an older transport. */
+export function isRetiredDecision(value: object): boolean {
+  return (
+    ('purpose' in value && value.purpose === 'unknown-outcome') ||
+    ('owner' in value && value.owner === 'core/unknown-outcome') ||
+    'reconcile' in value
+  )
+}
+
 export function approvalSummary(node: Extract<UINode, { kind: 'approval' }>, t: Translate): string {
   let name: string | undefined = node.toolName
   try {

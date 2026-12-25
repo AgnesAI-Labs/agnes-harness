@@ -5,7 +5,15 @@ import {
   withRemoteFrontend,
 } from '@agnes/protocol'
 import type { HostAgnesClient, LocaleService } from '@agnes/web-client'
-import { Button, Dialog, decisionPresentation, getOverlayContainer, Icon, Tooltip } from '@agnes/web-ui'
+import {
+  Button,
+  Dialog,
+  decisionPresentation,
+  getOverlayContainer,
+  Icon,
+  isRetiredDecision,
+  Tooltip,
+} from '@agnes/web-ui'
 import { Approval, type ApprovalHandle, type ApprovalView } from '@agnes/web-units/shell'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { broadcast, onBroadcast } from '../app/global-events.js'
@@ -18,6 +26,9 @@ import {
   waitingAutomation,
 } from './profile-attention.js'
 import { createProfileAttention, type ProfileAttention } from './profile-attention-state.js'
+
+const retired = ({ request }: DecisionSnapshot) =>
+  isRetiredDecision(request) || isRetiredDecision(request.spec)
 
 /** The Host's own decisions about saving task experience: no plugin and no package stand behind them. */
 const taskExperience = (snapshot: DecisionSnapshot): boolean =>
@@ -144,11 +155,12 @@ export function ProfileApprovals({
             waitingAutomation(client),
           ])
           if (alive) {
-            // Package names label plugin requests only; the Host's own decisions name no package.
-            if (
-              profile.status === 'fulfilled' &&
-              profile.value.decisions.some((decision) => !taskExperience(decision))
-            ) {
+            const decisions =
+              profile.status === 'fulfilled'
+                ? profile.value.decisions.filter((decision) => !retired(decision))
+                : undefined
+            // Package names label plugin requests only.
+            if (decisions?.some((decision) => !taskExperience(decision))) {
               void homeAdmin()
                 .then(({ api }) => api.list())
                 .then(
@@ -158,7 +170,7 @@ export function ProfileApprovals({
                   () => undefined,
                 )
             }
-            if (profile.status === 'fulfilled') setDecisions(profile.value.decisions)
+            if (decisions) setDecisions(decisions)
             if (runs.status === 'fulfilled' && runs.value !== undefined) setAutomation(runs.value)
             setReadFailed(
               profile.status === 'rejected' &&
@@ -217,7 +229,7 @@ export function ProfileApprovals({
     }
   }, [client])
   const answer = async (snapshot: DecisionSnapshot, option: string) => {
-    if (answering.current) return
+    if (answering.current || retired(snapshot)) return
     const scope = answerScope.current
     const reread = refresh.current
     const current = () => !!scope && scope === answerScope.current && !scope.signal.aborted

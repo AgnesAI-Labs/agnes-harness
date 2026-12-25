@@ -64,6 +64,8 @@ export function computerStep(node: ToolNode, t: Translate) {
 type Status = { label: string; icon: IconName; state: ActivityState; reason?: string }
 export function computerStatus(node: ToolNode, t: Translate, turn?: UITurn['status']): Status {
   const { outcome, phase, errorCode } = node.computerAction ?? {}
+  if (node.status === 'completed' && outcome === 'sent' && errorCode === undefined)
+    return { label: t('computer.dispatched'), icon: 'send', state: undefined }
   const uncertain = outcome === 'unknown' || outcome === 'sent' || errorCode === 'UNKNOWN_OUTCOME'
   // A busy response carries no evidence about the source of input or a takeover.
   const reasonKey =
@@ -106,6 +108,11 @@ export function computerStatus(node: ToolNode, t: Translate, turn?: UITurn['stat
       return status(t('tool.status.running'), 'loader-circle', 'running')
     return status(t('tool.status.planned'), 'clock')
   }
+  // Partial delivery and failed readback cannot establish either success or a safe retry.
+  if (errorCode === 'PARTIAL' || errorCode === 'READBACK_FAILED') {
+    const sent = errorCode === 'READBACK_FAILED' && outcome === 'sent'
+    return status(t(sent ? 'computer.sent' : 'computer.uncertain'), 'circle-alert', 'attention')
+  }
   if (
     outcome === 'not_sent' ||
     (!done && phase !== 'executing' && phase !== 'settled' && node.status !== 'running')
@@ -118,12 +125,23 @@ export function computerStatus(node: ToolNode, t: Translate, turn?: UITurn['stat
           : 'tool.status.notRun'
     return status(t(key), 'x', node.status === 'failed' ? 'failed' : 'cancelled')
   }
-  if (
-    (!node.computerAction && node.status === 'completed') ||
-    !done ||
-    uncertain ||
-    errorCode === 'CLEANUP_FAILED'
-  ) {
+  // Older projections can have a terminal tool status with no action receipt.
+  // Only queries can use tool completion alone. getApp may launch a process.
+  const missingReceipt =
+    node.status === 'completed' &&
+    outcome === undefined &&
+    ![
+      'getCapabilities',
+      'findApps',
+      'listApps',
+      'listWindows',
+      'getState',
+      'screenshot',
+      'listActions',
+      'getActionSchema',
+      'wait',
+    ].includes(node.computerAction?.action ?? 'unknown')
+  if (missingReceipt || !done || uncertain || errorCode === 'CLEANUP_FAILED') {
     const label = t(outcome === 'sent' ? 'computer.sent' : 'computer.uncertain')
     return status(label, 'circle-alert', 'attention')
   }
