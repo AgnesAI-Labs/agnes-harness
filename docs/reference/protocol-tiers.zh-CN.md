@@ -109,11 +109,13 @@
 
 ### 会话内容、工作区与界面
 
-`_agnes/v1/session.workspace.readIfChanged` 预留给通过 `initialize` 单独协商条件文件读取的客户端。
+以下三种工作区读取需要分别协商。客户端可在 `initialize` 中取得能力，在支持首次附加协商的连接上也可使用当前 `session.attach` 返回的 `workspaceReadOnAttach` 授权。未取得对应能力时使用普通读取。
 
-`_agnes/v1/session.workspace.changeSummary` 预留独立的 `initialize` 能力。当前运行时拒绝此方法。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
+- `workspaceReadIfChanged` 支持 `_agnes/v1/session.workspace.readIfChanged`，可按文件版本判断内容是否变化。
+- `workspaceChangeSummary` 支持 `_agnes/v1/session.workspace.changeSummary`。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
+- `workspaceListBatch` 支持 `_agnes/v1/session.workspace.listBatch`。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
 
-`_agnes/v1/session.workspace.listBatch` 在 `initialize` 中预留 `workspaceListBatch` 能力。当前守护进程拒绝此方法。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
+工作台使用 `@agnes/sdk/workspace-read-scope` 中的 `workspaceReadScope(session)` 获取当前读取范围标识，用 `subscribeWorkspaceReadScope` 监听失效。调用 `workspaceListBatch` 时传入同一会话的有效标识。标识改变后丢弃旧结果，重新读取。标识仅用于本地比对，不能作为访问凭据。
 
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`

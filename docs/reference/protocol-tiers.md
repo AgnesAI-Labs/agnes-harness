@@ -116,11 +116,13 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ### Session content, workspace and surfaces
 
-`_agnes/v1/session.workspace.readIfChanged` is reserved for clients that negotiate conditional file reads separately at `initialize`.
+Negotiate each of these workspace reads separately. Use the capability advertised during `initialize` or, on eligible connections, the `workspaceReadOnAttach` grant returned for the current `session.attach`. Use ordinary reads when the capability is absent.
 
-`_agnes/v1/session.workspace.changeSummary` reserves a separate `initialize` capability. Current runtimes refuse the method. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
+- `workspaceReadIfChanged` enables `_agnes/v1/session.workspace.readIfChanged` for conditional file reads by revision.
+- `workspaceChangeSummary` enables `_agnes/v1/session.workspace.changeSummary`. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
+- `workspaceListBatch` enables `_agnes/v1/session.workspace.listBatch`. See the [workspace directory batch contract](api.md#workspace-directory-batch-contract).
 
-`_agnes/v1/session.workspace.listBatch` reserves the `workspaceListBatch` capability at `initialize`. The current daemon refuses the method. See the [workspace directory batch contract](api.md#workspace-directory-batch-contract).
+The workbench uses `workspaceReadScope(session)` from `@agnes/sdk/workspace-read-scope` to obtain the current binding token and `subscribeWorkspaceReadScope` to observe invalidation. Pass the same session’s current token to `workspaceListBatch`. Discard stale results and read again when the token changes. The token is for local comparison only and grants no access.
 
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
