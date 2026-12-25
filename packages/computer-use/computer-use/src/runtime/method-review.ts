@@ -3,6 +3,7 @@ import {
   type CuaProvider,
   digest,
   interactionLimits,
+  MethodError,
   type NativeChannel,
   type RuntimePorts,
   type SendEvidence,
@@ -19,7 +20,7 @@ import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
-import { submissionRequest, textBody, type writeGuard } from './input.js'
+import { submissionRequest, textBody } from './input.js'
 import { bindService, type Prepared } from './service-binding.js'
 
 type Report = Parameters<ActionReviewPort['prepare']>[4]
@@ -57,6 +58,7 @@ export interface MethodDevice {
   clipboard?(): boolean
   mode: 'app' | 'step'
   selected?: boolean
+  bundle?: string
   strongIdentity?: boolean
   signedLaunch?: boolean
   sample?: SampleReview
@@ -81,15 +83,97 @@ function check(value: unknown): asserts value {
   if (!value) throw Error('STALE_REVIEW')
 }
 
-// desktopOwners shares one write guard across the application rows of a single
-// principal and lane. Keep only the latest direct message's restrictions there,
-// never its text, a device grant or an approval decision.
 type Limits = ReturnType<typeof interactionLimits>
 type Task = { seq: number; policy: string; sourceDigest: string; limits: Limits }
-const tasks = new WeakMap<ReturnType<typeof writeGuard>, Task>()
+export type ReplayTarget = Pick<MethodDevice, 'identity' | 'bundle'> & Pick<LaunchSpec, 'device' | 'desktop'>
 
-function taskLimits(writes: ReturnType<typeof writeGuard>, seq: number, policy: string, text: string) {
-  const previous = tasks.get(writes)
+// Window IDs, handles and selectors can change across observations and reconnects.
+// Only a separately authenticated application on this desktop proves independence.
+function replayTarget(device: MethodDevice): ReplayTarget | undefined {
+  if (
+    !device.selected ||
+    !device.strongIdentity ||
+    !device.signedLaunch ||
+    !/^[a-f0-9]{64}$/u.test(device.identity)
+  )
+    return
+  return {
+    device: device.target.device,
+    desktop: device.target.desktop,
+    identity: device.identity,
+    ...(device.bundle && { bundle: device.bundle.toLowerCase() }),
+  }
+}
+
+export class ReviewScope {
+  task?: Task
+  inFlight = false
+  isolated = false
+  sampleUsed = false
+  readonly pending = new Set<ReplayTarget | undefined>()
+
+  overlaps(target?: ReplayTarget | Pick<ReplayTarget, 'identity' | 'bundle'>) {
+    if (this.pending.size >= 256) return true
+    for (const prior of this.pending) {
+      if (
+        !prior ||
+        !target ||
+        prior.identity === target.identity ||
+        (prior.bundle && prior.bundle === target.bundle?.toLowerCase())
+      )
+        return true
+      if ('desktop' in target && (prior.device !== target.device || prior.desktop !== target.desktop))
+        return true
+    }
+    return false
+  }
+}
+
+function releasing(op: CuaOperation) {
+  return (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
+}
+
+function blocked(scope: ReviewScope, op: CuaOperation, target: ReplayTarget | undefined, sample: boolean) {
+  if (scope.isolated) return 'INPUT_ISOLATED'
+  if (scope.inFlight) return 'RESOURCE_BUSY'
+  // The diagnostic fixture has exactly one outward effect. A reworded prompt or
+  // a different interaction on the same control cannot authorize a second send.
+  if (!releasing(op) && ((sample && scope.sampleUsed) || scope.overlaps(target))) return 'VERIFY_REQUIRED'
+}
+
+// A fresh review is possible only for a technical failure known to precede dispatch.
+// Do not infer non-delivery from an error code or trust arbitrary provider details.
+function unsent(error: unknown, r: Prepared) {
+  if (!(error instanceof MethodError) || !r.ready || !r.effectId) return false
+  if (
+    ![
+      'TIMEOUT',
+      'USER_BUSY',
+      'DESKTOP_QUEUE_TIMEOUT',
+      'UNSUPPORTED',
+      'STALE_TARGET',
+      'WINDOW_NOT_EXPOSED',
+    ].includes(error.code)
+  )
+    return false
+  const details = Object.getOwnPropertyDescriptor(error, 'details')?.value
+  const connection = r.device.connection?.peer?.connection
+  return (
+    !!connection &&
+    Object.isFrozen(details) &&
+    equal(details, {
+      connection,
+      operationId: r.ready.operationId,
+      epoch: r.ready.cancelEpoch,
+      actionId: r.ready.actionId,
+      effectId: r.effectId,
+      dispatched: false,
+    })
+  )
+}
+
+function taskLimits(scope: ReviewScope, seq: number, policy: string, text: string) {
+  const previous = scope.task
   if (!Number.isSafeInteger(seq) || seq <= 0 || !policy || (previous && seq < previous.seq)) return
   const sourceDigest = digest(text)
   if (previous?.seq === seq && previous.policy === policy && previous.sourceDigest === sourceDigest)
@@ -110,13 +194,13 @@ function taskLimits(writes: ReturnType<typeof writeGuard>, seq: number, policy: 
   }
   // Replacing the snapshot also invalidates reviews on sibling application rows.
   Object.freeze(next.deniedEffects)
-  tasks.set(writes, { seq, policy, sourceDigest, limits: Object.freeze(next) })
+  scope.task = { seq, policy, sourceDigest, limits: Object.freeze(next) }
   return next
 }
 
 export function methodReview(
   identity: Pick<ActionReviewPort, 'instanceId' | 'integrity' | 'generation'>,
-  writes: ReturnType<typeof writeGuard>,
+  scope: ReviewScope,
   open: (
     id: ActionReviewCall,
     op: CuaOperation,
@@ -134,7 +218,8 @@ export function methodReview(
   let busy = false
   function live() {
     const r = active
-    check(r && equal(r.id, r.reviewedId) && tasks.get(writes)?.limits === r.limits)
+    check(r && equal(r.id, r.reviewedId) && scope.task?.limits === r.limits)
+    check(equal(r.target, replayTarget(r.device)))
     check(r.mode === r.device.mode && r.mode === r.device.owner.permissionMode)
     if (r.decision) check(r.decision.expires > Date.now())
     check(
@@ -178,7 +263,7 @@ export function methodReview(
         const submit = submission && ['invoke', 'performAction', 'click'].includes(op.method)
         // Unbound probes of an existing diagnostic sample cannot advance
         // its observation sequence. Native decisions always update task scope.
-        const prior = tasks.get(writes)
+        const prior = scope.task
         if (
           submit &&
           prior &&
@@ -189,37 +274,25 @@ export function methodReview(
           runtime.device.sample?.isStandaloneProbe(reviewedId, source)
         )
           return { kind: 'deny', code: 'UNVERIFIED' }
-        const limits = taskLimits(writes, seq, reviewedId.policyHash, instruction)
+        const limits = taskLimits(scope, seq, reviewedId.policyHash, instruction)
         if (!limits) return { kind: 'deny', code: 'STALE_REVIEW' }
         if (submission && !submit && op.method !== 'getApp' && op.method !== 'getState')
           return { kind: 'deny', code: 'UNVERIFIED' }
         if (submission && op.method === 'getApp' && op.params.selector !== 'selected')
           return { kind: 'deny', code: 'UNVERIFIED' }
         const kind = operationKind(op.method)
-        const releasing =
-          (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
-        const layout = op.method === 'moveWindow' || op.method === 'resizeWindow'
-        if (kind === 'write' && !layout && !writes.allowed(reviewedId.session))
-          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
+        if (kind === 'write' && scope.isolated) return { kind: 'deny', code: 'INPUT_ISOLATED' }
+        if (kind === 'write' && scope.inFlight) return { kind: 'deny', code: 'RESOURCE_BUSY' }
         const body = textBody(op, source)
         if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
         const request = digest(op)
         const device = await open(id, op, signal, report, seq)
         const mode = device.mode
-        check(tasks.get(writes)?.limits === limits && device.target.platform === platform)
+        check(scope.task?.limits === limits && device.target.platform === platform)
         check((mode === 'app' || mode === 'step') && mode === device.owner.permissionMode)
-        // Only a selected provider target identifies the owner of a window.
-        // Diagnostic handles, new leases and window references cannot do so.
-        const geometry =
-          layout &&
-          device.selected &&
-          device.strongIdentity &&
-          device.signedLaunch &&
-          /^[a-f0-9]{64}$/u.test(device.identity)
-            ? { device: device.target.device, desktop: device.target.desktop, app: device.identity }
-            : undefined
-        if (layout && !writes.allowed(reviewedId.session, geometry))
-          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
+        const target = replayTarget(device)
+        const refusal = kind === 'write' && blocked(scope, op, target, !!device.sample)
+        if (refusal) return { kind: 'deny', code: refusal }
         const sample = submission && mode === 'step' ? device.sample?.prepare(op, source) : undefined
         if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
           return { kind: 'deny', code: 'UNVERIFIED' }
@@ -229,7 +302,7 @@ export function methodReview(
         await device.authorize(op, id, signal)
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
-        check(tasks.get(writes)?.limits === limits && device.mode === mode)
+        check(scope.task?.limits === limits && device.mode === mode)
         check(
           seq === source.seq &&
             instruction === source.text &&
@@ -250,7 +323,7 @@ export function methodReview(
           revision,
           device,
           sample,
-          geometry,
+          target,
           limits,
           mode,
           allowClipboard,
@@ -268,10 +341,10 @@ export function methodReview(
             deadline,
           }),
           ...(preview && { edit: Object.freeze(body.fields) }),
-          ordinary: releasing || (op.method === 'getApp' && device.selected === true),
+          ordinary: releasing(op) || (op.method === 'getApp' && device.selected === true),
           deadline,
         }
-        runtime ??= bindService(identity, device, live, writes, actionCatalog)
+        runtime ??= bindService(identity, device, live, actionCatalog)
         check(runtime.device === device)
         const ready = await runtime.review.prepare(id, op, signal)
         if (ready.kind === 'access') return { kind: 'deny', code: 'STALE_REVIEW' }
@@ -323,13 +396,29 @@ export function methodReview(
         async invoke(toolUseId, input, signal, stage, turnSignal, outputMaxBytes) {
           check(!busy)
           const r = live()
+          const write = r.ready?.kind === 'write'
+          if (write) {
+            const refusal = blocked(scope, r.op, r.target, !!r.device.sample)
+            if (refusal) {
+              active = undefined
+              throw Error(refusal)
+            }
+            scope.inFlight = true
+          }
           busy = true
           r.stage = stage
           r.turnSignal = turnSignal
           r.outputMaxBytes = outputMaxBytes
           try {
             return await invocation.invoke(toolUseId, input, signal, stage, turnSignal)
+          } catch (error) {
+            if (write && r.attempted && !unsent(error, r)) scope.pending.add(r.target)
+            if (error instanceof MethodError && error.code === 'CLEANUP_FAILED') scope.isolated = true
+            throw error
           } finally {
+            if (r.device.connection?.peer?.inputIsolation?.aborted) scope.isolated = true
+            if (r.attempted && r.sample?.approve) scope.sampleUsed = true
+            if (write) scope.inFlight = false
             busy = false
             active = undefined
           }

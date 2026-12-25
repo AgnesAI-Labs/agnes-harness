@@ -50,7 +50,6 @@ function createRow(
   let opened = false
 
   let uncertain = false
-  const writes = options.writes
   let active: DesktopSession | undefined
   let connection = 0
   let pending: Promise<DesktopSession> | undefined
@@ -121,7 +120,7 @@ function createRow(
   }
   review = methodReview(
     identity,
-    writes,
+    options.reviewScope,
     async (id, op, signal, report, reportSeq) => {
       check(current() && !retiring && !uncertain && platform.afterHandoff(profile, id, reportSeq))
       if (!active) {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { approvedBody, submissionIntent, submissionRequest, writeGuard } from '../../src/runtime/input.js'
+import { approvedBody, submissionIntent, submissionRequest } from '../../src/runtime/input.js'
 
 const input = (text: string) => ({ text, seq: 5 })
 it.each(['粘贴「hello」', 'Please paste "hello".', '请粘贴“hello”。'])(
@@ -92,26 +92,4 @@ it.each(['个人', '群聊'])('distinguishes the destination and refuses incompl
     content: 'hello',
     contentRevision: 2,
   })
-})
-it('keeps unresolved geometry separate from in-flight writes and late settlements', () => {
-  const guard = writeGuard()
-  const first = { device: 'mac', desktop: 'local', app: 'first' }
-  const second = { ...first, app: 'second' }
-  const lost = guard.begin('session', first)
-  expect(guard.allowed('other-session')).toBe(true)
-  expect(() => guard.begin('session', second)).toThrow('VERIFY_REQUIRED')
-  lost('unresolved')
-  lost('settled')
-  expect(guard.allowed('session')).toBe(false)
-  expect(guard.allowed('session', { ...first })).toBe(false)
-  expect(guard.allowed('session', { ...second, desktop: 'changed' })).toBe(false)
-  expect(guard.allowed('session', second)).toBe(true)
-  const done = guard.begin('session', second)
-  done('settled')
-  const next = guard.begin('session', second)
-  done('settled')
-  next('unresolved')
-  expect(guard.allowed('session', second)).toBe(false)
-  expect(guard.allowed('session', first)).toBe(false)
-  expect(guard.allowed('session', { ...first, app: 'third' })).toBe(true)
 })

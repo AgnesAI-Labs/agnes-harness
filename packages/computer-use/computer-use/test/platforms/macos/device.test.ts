@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { acquireMacPlatform } from '../../../src/platforms/macos/device.js'
 import { applicationCatalog } from '../../../src/runtime/catalog.js'
 import { connectDesktop } from '../../../src/runtime/connection.js'
-import { writeGuard } from '../../../src/runtime/input.js'
+import { ReviewScope } from '../../../src/runtime/method-review.js'
 import type { DesktopPlatform, SessionScope } from '../../../src/runtime/platform.js'
 import { setup } from '../../fixtures/desktop.js'
 
@@ -78,7 +78,7 @@ function scope(op: SessionScope['op']): SessionScope {
     identity: { generation: id.generation, instanceId: 'test', integrity: 'test' },
     options: {
       instanceId: 'test',
-      writes: writeGuard(),
+      reviewScope: new ReviewScope(),
       drained() {},
       ...(op.method === 'listApps' || op.method === 'findApps' ? { catalog: applicationCatalog() } : {}),
     },

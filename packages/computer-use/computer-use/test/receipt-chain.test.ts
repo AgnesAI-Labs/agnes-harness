@@ -9,6 +9,21 @@ import { expect, it } from 'vitest'
 import { createToolDefinition } from '../src/plugin.js'
 import { element, session, signal, window } from './fixtures/windows.js'
 
+// No transport or application data may escape the private invocation.
+function expectDetails(error: unknown, connection: string, operationId: string, dispatched?: boolean) {
+  const details = Object.getOwnPropertyDescriptor(error, 'details')
+  expect(details?.enumerable).toBe(false)
+  expect(Object.isFrozen(details?.value)).toBe(true)
+  expect(details?.value).toStrictEqual({
+    connection,
+    operationId,
+    epoch: 7,
+    actionId: expect.any(String),
+    effectId: expect.any(String),
+    ...(dispatched === undefined ? {} : { dispatched }),
+  })
+}
+
 async function connected(
   fault?: Parameters<typeof nativePeer>[2],
   receive?: (op: CuaOperation, call: MethodCall) => void,
@@ -41,20 +56,13 @@ it.each([
 ] as const)(
   'keeps %s preflight feedback bound to the reviewed call (%s)',
   async (method, params, text, code, detail) => {
-    const { prepare, review, peer, connection } = await connected({ code, detail })
+    const { prepare, review, peer, connection, peerId } = await connected({ code, detail })
     try {
       const request = await prepare(method, params, text)
       if (request.ready.kind !== 'write') throw Error('missing write review')
-      await expect(request.run()).rejects.toMatchObject({
-        code,
-        details: {
-          operationId: request.ready.operationId,
-          dispatch: 'not_sent',
-          effect: 'not_attempted',
-          cleanup: 'clear',
-          detail,
-        },
-      })
+      const error = await request.run().catch((e) => e)
+      expect(error).toMatchObject({ code, detail })
+      expectDetails(error, peerId, request.ready.operationId, false)
       expect(peer.seen).toEqual(['open', 'operate'])
       expect(peer.script.dispatches).toEqual([])
     } finally {
@@ -113,13 +121,20 @@ it('keeps app commands free of element selectors and pins app key up to the orig
 })
 
 it.each<[string, Record<string, JsonValue>, string, 'UNSUPPORTED' | 'STALE_TARGET']>([
-  ['pressKey', { appHandle: window.appHandle, key: 'n', modifiers: ['command'] }, '新建空白文档', 'UNSUPPORTED'],
+  [
+    'pressKey',
+    { appHandle: window.appHandle, key: 'n', modifiers: ['command'] },
+    '新建空白文档',
+    'UNSUPPORTED',
+  ],
   ['typeText', { ...window, text: 'hello' }, 'type "hello"', 'STALE_TARGET'],
   ['typeText', { ...window, text: 'hello' }, 'type "hello"', 'UNSUPPORTED'],
   ['click', { ...window, x: 25, y: 40, relative: true }, '仅后台操作', 'STALE_TARGET'],
 ])('never substitutes input after %s refusal (%j, %s, %s)', async (method, params, text, code) => {
   const received: CuaOperation[] = []
-  const { prepare, review, peer, connection, invoke } = await connected({ code }, (op) => received.push(op))
+  const { prepare, review, peer, connection, peerId, invoke } = await connected({ code }, (op) =>
+    received.push(op),
+  )
   try {
     if (method === 'click') {
       await expect(prepare(method, { ...params, x: 1000 }, text)).rejects.toThrow('INVALID_REQUEST')
@@ -129,13 +144,9 @@ it.each<[string, Record<string, JsonValue>, string, 'UNSUPPORTED' | 'STALE_TARGE
     if (request.ready.kind !== 'write') throw Error('missing write review')
     expect(request.ready.approval).toBe('covered')
     // A bare native error carries no proof of non-delivery, even with a silent receiver.
-    await expect(request.run()).rejects.toMatchObject({
-      details: {
-        operationId: request.ready.operationId,
-        dispatch: 'may_have_sent',
-        effect: 'effect_unconfirmed',
-      },
-    })
+    const error = await request.run().catch((e) => e)
+    expect(error).toMatchObject({ code })
+    expectDetails(error, peerId, request.ready.operationId)
     await expect(request.run()).rejects.toThrow()
     expect(peer.seen).toEqual(['open', 'operate'])
     const call = peer.requests[1]?.payload as MethodCall
@@ -152,7 +163,7 @@ it.each<[string, Record<string, JsonValue>, string, 'UNSUPPORTED' | 'STALE_TARGE
 
 it('keeps a menu paste pending after clipboard takeover without retrying or sending keys', async () => {
   const publications: string[] = []
-  const { prepare, review, peer, connection, invoke } = await connected(undefined, (op, call) => {
+  const { prepare, review, peer, connection, peerId, invoke } = await connected(undefined, (op, call) => {
     if (op.method === 'paste' && call.menuPaste) publications.push(op.params.text)
   })
   try {
@@ -165,10 +176,9 @@ it('keeps a menu paste pending after clipboard takeover without retrying or send
     expect(await local.verify()).toBe(true)
     const id = request.ready.operationId
     peer.script.inject(id, { afterDispatch: 'CONTROL_LOST' })
-    await expect(request.run()).rejects.toMatchObject({
-      code: 'UNKNOWN_OUTCOME',
-      details: { operationId: id, dispatch: 'may_have_sent', effect: 'effect_unconfirmed' },
-    })
+    const error = await request.run().catch((e) => e)
+    expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME' })
+    expectDetails(error, peerId, id)
     expect((await prepare('typeText', request.op.params, 'type "hello"', 2)).ready).toMatchObject({
       kind: 'deny',
       code: 'VERIFY_REQUIRED',
@@ -250,7 +260,9 @@ it.each(['lost-receipt', 'cancel', 'revoke', 'disconnect', 'unclean'] as const)(
   'keeps the original input isolated or independently drained after %s',
   async (mode) => {
     const received: CuaOperation[] = []
-    const { prepare, review, peer, connection, invoke } = await connected(undefined, (op) => received.push(op))
+    const { prepare, review, peer, connection, peerId, invoke } = await connected(undefined, (op) =>
+      received.push(op),
+    )
     const opening = connection.open
     let lease: Lease | undefined
     connection.open = async (...args) => {
@@ -265,11 +277,11 @@ it.each(['lost-receipt', 'cancel', 'revoke', 'disconnect', 'unclean'] as const)(
         const release = await request('up')
         if (release.ready.kind !== 'write') throw Error('missing release review')
         peer.script.inject(release.ready.operationId, mode)
-        await expect(release.run()).rejects.toMatchObject({
-          code: 'UNKNOWN_OUTCOME',
-          details: { dispatch: 'may_have_sent', effect: 'effect_unconfirmed', cleanup: 'unknown' },
-        })
-        expect((await request('up')).ready).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
+        const error = await release.run().catch((e) => e)
+        expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME' })
+        expectDetails(error, peerId, release.ready.operationId)
+        expect(connection.peer?.inputIsolation?.aborted).toBe(true)
+        expect((await request('down')).ready).toMatchObject({ kind: 'deny', code: 'INPUT_ISOLATED' })
       } else if (mode === 'disconnect') {
         await connection.dispose()
       } else {
@@ -299,30 +311,33 @@ it.each(['lost-receipt', 'cancel', 'revoke', 'disconnect', 'unclean'] as const)(
 )
 
 it.each([
-  [undefined, 'sent', 'clear', 1],
-  ['DESKTOP_QUEUE_TIMEOUT', 'not_sent', 'clear', 0],
-  ['before-busy', 'not_sent', 'clear', 0],
-  ['before-denied', 'not_sent', 'clear', 0],
-  ['USER_BUSY', 'may_have_sent', 'clear', 0],
-  ['after-busy', 'may_have_sent', 'clear', 1],
-  ['cleanup', 'sent', 'unknown', 1],
-  ['failed-drain', 'partial', 'failed', 1],
-  ['TIMEOUT', 'may_have_sent', 'clear', 1],
-  ['lost-receipt', 'may_have_sent', 'unknown', 1],
-  ['malformed-receipt', 'may_have_sent', 'clear', 1],
-  ['PARTIAL', 'partial', 'clear', 1],
-  ['READBACK_FAILED', 'sent', 'clear', 1],
+  [undefined, true, undefined, 1],
+  ['DESKTOP_QUEUE_TIMEOUT', false, 'DESKTOP_QUEUE_TIMEOUT', 0],
+  ['before-busy', false, 'USER_BUSY', 0],
+  ['before-denied', false, 'DENIED', 0],
+  ['USER_BUSY', undefined, 'USER_BUSY', 0],
+  ['after-busy', undefined, 'UNKNOWN_OUTCOME', 1],
+  ['cleanup', true, 'CLEANUP_FAILED', 1],
+  ['failed-drain', true, 'PARTIAL', 1],
+  ['TIMEOUT', undefined, 'UNKNOWN_OUTCOME', 1],
+  ['lost-receipt', undefined, 'UNKNOWN_OUTCOME', 1],
+  ['malformed-receipt', undefined, 'UNKNOWN_OUTCOME', 1],
+  ['PARTIAL', true, 'PARTIAL', 1],
+  ['READBACK_FAILED', true, 'READBACK_FAILED', 1],
 ] as const)(
   'carries %s from the authenticated peer through the reviewed tool to Core',
-  async (fault, dispatch, cleanup, count) => {
+  async (fault, dispatched, code, count) => {
     const { review, device, peer, connection, peerId } = await connected()
     const args =
       fault === 'failed-drain'
         ? { method: 'sendKeyEvent', params: { ...window, key: 'shift', direction: 'down' } }
         : { method: 'pressKey', params: { ...window, key: 'Escape' } }
     let recheck: (() => ReturnType<typeof review.prepare>) | undefined
+    const asks: string[] = []
     const registry = new ToolRegistry()
     let operationId: string | undefined
+    let ids: { actionId: string; effectId: string } | undefined
+    let failure: unknown
     registry.add(createToolDefinition('vision'), {
       source: 'test/official',
       trust: 'trusted',
@@ -331,6 +346,23 @@ it.each([
       executionDomain: 'host-native-action',
       actionReview: {
         ...review,
+        issuePermit(call, proof, signal) {
+          ids = { actionId: proof.actionId, effectId: proof.effectId }
+          return review.issuePermit(call, proof, signal)
+        },
+        invocation(token) {
+          const operation = review.invocation(token)
+          return {
+            async invoke(...args) {
+              try {
+                return await operation.invoke(...args)
+              } catch (error) {
+                failure = error
+                throw error
+              }
+            },
+          }
+        },
         async prepare(id, ...rest) {
           const { session, actor, lane, definitionFingerprint } = id
           Object.assign(device.owner, { session, actor, lane, definitionFingerprint })
@@ -371,10 +403,10 @@ it.each([
       },
       seams: fakeSeams({
         approval: {
-          ask: async (request) =>
-            request.kind === 'unknown-outcome' && fault === 'PARTIAL'
-              ? { ticket: 'pending', expiresAt: new Date(Date.now() + 60000).toISOString() }
-              : { verdict: 'allowed-once', answeredBy: actor },
+          async ask(request) {
+            asks.push(request.kind)
+            return { verdict: 'allowed-once', answeredBy: actor }
+          },
         },
       }),
     })
@@ -389,54 +421,53 @@ it.each([
       const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
       const tool = (await projectUI(rows, { sessionKey: core.key })).nodes.find((n) => n.kind === 'tool')
       const result = rows.find((e) => e.type === 'tool/result')?.data
-      const pending = !!fault && dispatch !== 'not_sent'
-      const diagnostic = { dispatch, effect: pending ? 'effect_unconfirmed' : 'not_attempted', cleanup }
+      const pending = !!fault && dispatched !== false
       expect(result).toMatchObject({ isError: !!fault })
-      if (!operationId || !recheck) throw Error('missing reviewed operation')
+      if (!operationId || !recheck || !ids) throw Error('missing reviewed operation')
+      if (fault) {
+        expectDetails(failure, peerId, operationId, dispatched)
+        expect(failure).toMatchObject({ code, details: ids })
+      } else expect(failure).toBeUndefined()
       expect(peer.script.dispatches).toEqual(count ? [operationId] : [])
       expect(tool?.kind === 'tool' && tool.computerAction).toMatchObject({
         phase: 'settled',
-        outcome: pending ? 'unknown' : dispatch,
+        outcome: dispatched === undefined ? 'unknown' : dispatched ? 'sent' : 'not_sent',
+        ...(code && dispatched !== undefined && { errorCode: code === 'DENIED' ? 'ACCESS_CANCELLED' : code }),
       })
-      expect(rows.filter((r) => r.type === 'x/core/unknown-outcome')).toHaveLength(pending ? 1 : 0)
-      if (fault === 'PARTIAL') {
-        const pendingDecision = (await core.decisions.list()).find(
-          (d) => d.request.spec.purpose === 'unknown-outcome',
-        )
-        if (!pendingDecision) throw Error('missing reconciliation decision')
-        expect(provider.requests).toHaveLength(1)
-        await core.decisions.answer(
-          {
-            handle: pendingDecision.handle,
-            revision: pendingDecision.revision,
-            commandId: 'resolve',
-            response: { option: 'allowed-once', value: null },
-          },
-          { actor, category: 'human', authorize: () => {} },
-        )
-      }
-      if (fault)
+      expect(rows.filter((r) => r.type === 'tool/result')).toHaveLength(1)
+      expect(rows.filter((r) => r.type === 'x/core/unknown-outcome')).toHaveLength(0)
+      expect(asks).not.toContain('unknown-outcome')
+      expect(await core.decisions.list()).toHaveLength(0)
+      if (fault) {
         expect(result).toMatchObject({
           code: pending ? 'TOOL_OUTCOME_UNKNOWN' : 'TOOL_REJECTED_BEFORE_EFFECT',
-          structured: diagnostic,
         })
+        expect(result?.structured).toStrictEqual({
+          code,
+          ...(dispatched === undefined ? {} : { dispatched }),
+        })
+      }
       expect(rows.find((e) => e.type === 'x/core/tool-dispatch')?.data).toMatchObject({
         phase: pending ? 'may_have_sent' : fault ? 'not_sent' : 'responded',
       })
-      if (fault === 'PARTIAL') await core.run({ until: 'turn-end', signal })
-      else await core.runInference()
+      await core.runInference()
+      expect(provider.requests).toHaveLength(2)
       const next = JSON.stringify(provider.requests[1])
-      expect(next).toContain(fault ? diagnostic.effect : 'dispatched')
+      expect(next).toContain(code ?? 'dispatched')
       expect(next).not.toContain(operationId)
       expect(next).not.toContain(peerId)
+      expect(next).not.toMatch(/effect_unconfirmed|not_attempted|unknown-outcome/)
       if (!pending) expect(next).not.toContain('TOOL_OUTCOME_UNKNOWN')
-      if (pending || fault === 'before-denied')
+      if (fault === 'cleanup' || fault === 'failed-drain')
+        expect(await recheck()).toMatchObject({ kind: 'deny', code: 'INPUT_ISOLATED' })
+      else if (pending || fault === 'before-denied')
         expect(await recheck()).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
       else if (fault) expect(await recheck()).toMatchObject({ kind: 'write' })
       expect(peer.script.dispatches).toHaveLength(count)
     } finally {
       await core.close()
-      if (cleanup !== 'clear') await expect(review.close()).rejects.toThrow('CLEANUP_FAILED')
+      if (fault === 'cleanup' || fault === 'failed-drain' || fault === 'lost-receipt')
+        await expect(review.close()).rejects.toThrow('CLEANUP_FAILED')
       else await review.close()
       await connection.dispose()
     }

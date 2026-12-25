@@ -98,6 +98,11 @@ it.each([
       'sample',
     )
     expect(invoke).not.toHaveBeenCalled()
-    expect((await prepare(method, params, intent)).ready).toEqual({ kind: 'deny', code: 'VERIFY_REQUIRED' })
+    const consumed = { kind: 'deny', code: 'VERIFY_REQUIRED' }
+    expect((await prepare(method, params, intent)).ready).toEqual(consumed)
+    expect((await prepare('pressKey', { ...window, key: 'enter' }, 'try again', 2)).ready).toEqual(consumed)
+    expect((await prepare('invoke', { ...element, snapshotId: 'new' }, 'click', 3)).ready).toEqual(consumed)
+    expect(presentSample).toHaveBeenCalledTimes(1)
+    expect(operate.mock.calls.map(([op]) => op.method)).toEqual(['getState', method])
   },
 )

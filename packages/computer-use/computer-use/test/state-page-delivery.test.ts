@@ -219,7 +219,9 @@ it('rotates metadata independently of AX siblings and retires delivered coordina
     expect(confirmations).toEqual(['readPixels', 'pixels'])
     expect(frames).toHaveLength(1)
     expect(frames[0]?.current()).toBe(true)
-    const after = (peer.requests.at(-1)?.payload as MethodCall).toolUseId
+    const screenshot = peer.requests.at(-1)
+    if (screenshot?.header.method !== 'operate') throw Error('missing screenshot operation')
+    const after = (screenshot.payload as MethodCall).toolUseId
     ax.bounds.x += 60
     token = 'cg-3'
     expect(await run(list)).toEqual(rows())
@@ -258,115 +260,130 @@ it.each([
   ['modal sheet', { modal: true }],
   ['process replacement', { generation: 2 }],
   ['read-only AX root', { readOnly: true }],
-] as const)('checks a reviewed partial-tree button against the original receiver after %s', async (_, change) => {
-  const live = {
-    x: 20,
-    focus: 'other',
-    generation: 1,
-    document: 1,
-    element: 'original',
-    modal: false,
-    readOnly: false,
-  }
-  const effects = new Map([['window', 0], ['other', 0], ['third', 0]])
-  const received: string[] = []
-  let observed: typeof live | undefined
-  const { open, lifecycle, run, peer, writes } = reviewedWindows((op) => {
-    received.push(op.method)
-    const windows = [...effects.keys()].map((windowId) => ({
-      ...documentWindow,
-      windowId,
-      bounds: { ...documentWindow.bounds, x: windowId === target.windowId ? live.x : 20 },
-    }))
-    if (op.method === 'getApp') return editor
-    if (op.method === 'listWindows') return windows
-    if (op.method === 'getState') {
-      const row = JSON.parse(page.tree)
-      const count = effects.get(op.params.windowId ?? '')
-      const snapshotId = observed ? 'readback' : page.snapshotId
-      observed = { ...live }
-      return {
-        ...page,
-        snapshotId,
-        windows,
-        focusedWindowId: live.focus,
-        hasUnreadableElements: true,
-        tree: JSON.stringify({
-          ...row,
-          label: 'Run ' + count,
-          coverage: { ...row.coverage, unreadable: true, limits: ['depth'] },
-        }),
-      }
+] as const)(
+  'checks a reviewed partial-tree button against the original receiver after %s',
+  async (_, change) => {
+    const live = {
+      x: 20,
+      focus: 'other',
+      generation: 1,
+      document: 1,
+      element: 'original',
+      modal: false,
+      readOnly: false,
     }
-    if (op.method === 'invoke') {
-      const key = op.params.windowId ?? ''
-      effects.set(key, (effects.get(key) ?? 0) + 1)
-      return { dispatched: true }
-    }
-    throw Error('unexpected fallback')
-  })
-  try {
-    await open()
-    await run(list)
-    const readTarget = { method: 'getState', params: target } as const
-    expect(await run(readTarget)).toMatchObject({
-      snapshotId: button.snapshotId,
-      tree: expect.stringContaining('Run 0'),
-      focusedWindowId: 'other',
-      hasUnreadableElements: true,
-    })
-    const request = { method: 'invoke', params: button } as const
-    const result = run(request, (operationId) => {
-      // Inject the race after review. Only the simulated peer sees the live AX binding.
-      if (!observed) throw Error('missing observation')
-      Object.assign(live, change)
-      if (live.readOnly || live.modal) peer.script.inject(operationId, 'DENIED')
-      else if (
-        live.generation !== observed.generation ||
-        live.document !== observed.document ||
-        live.element !== observed.element
-      )
-        peer.script.inject(operationId, 'STALE_TARGET')
-    })
-    const allowed = 'x' in change || 'focus' in change
-    if (allowed) await expect(result).resolves.toEqual({ dispatched: true })
-    else
-      await expect(result).rejects.toMatchObject({
-        code: 'modal' in change || 'readOnly' in change ? 'DENIED' : 'STALE_TARGET',
-        // A generic refusal alone does not attest to delivery. Count the simulated receiver below.
-        details: { dispatch: 'may_have_sent', effect: 'effect_unconfirmed', cleanup: 'clear' },
-      })
-    const calls = peer.requests
-      .filter((r) => r.header.method === 'operate')
-      .map((r) => r.payload as MethodCall)
-    expect(calls.map((call) => JSON.parse(call.request)).slice(1)).toEqual([list, readTarget, request])
-    expect(writes).toEqual([calls.at(-1)?.operationId])
-    expect(peer.script.dispatches.filter((id) => writes.includes(id))).toEqual(allowed ? writes : [])
-    // Never read the replacement process through the original app handle.
-    if (!('generation' in change))
-      expect(await run(readTarget)).toMatchObject({
-        snapshotId: 'readback',
-        tree: expect.stringContaining(allowed ? 'Run 1' : 'Run 0'),
-        focusedWindowId: 'focus' in change ? 'third' : 'other',
-        windows: expect.arrayContaining([
-          expect.objectContaining({
-            windowId: target.windowId,
-            bounds: { ...documentWindow.bounds, x: live.x },
-          }),
-        ]),
-      })
-    expect(Object.fromEntries(effects)).toEqual({ window: allowed ? 1 : 0, other: 0, third: 0 })
-    expect(received).toEqual([
-      'getApp',
-      'listWindows',
-      'getState',
-      ...(allowed ? ['invoke'] : []),
-      ...('generation' in change ? [] : ['getState']),
+    const effects = new Map([
+      ['window', 0],
+      ['other', 0],
+      ['third', 0],
     ])
-  } finally {
-    expect(await lifecycle.close('exit')).toEqual({ state: 'settled' })
-  }
-})
+    const received: string[] = []
+    let observed: typeof live | undefined
+    const { open, lifecycle, run, peer, writes } = reviewedWindows((op) => {
+      received.push(op.method)
+      const windows = [...effects.keys()].map((windowId) => ({
+        ...documentWindow,
+        windowId,
+        bounds: { ...documentWindow.bounds, x: windowId === target.windowId ? live.x : 20 },
+      }))
+      if (op.method === 'getApp') return editor
+      if (op.method === 'listWindows') return windows
+      if (op.method === 'getState') {
+        const row = JSON.parse(page.tree)
+        const count = effects.get(op.params.windowId ?? '')
+        const snapshotId = observed ? 'readback' : page.snapshotId
+        observed = { ...live }
+        return {
+          ...page,
+          snapshotId,
+          windows,
+          focusedWindowId: live.focus,
+          hasUnreadableElements: true,
+          tree: JSON.stringify({
+            ...row,
+            label: 'Run ' + count,
+            coverage: { ...row.coverage, unreadable: true, limits: ['depth'] },
+          }),
+        }
+      }
+      if (op.method === 'invoke') {
+        const key = op.params.windowId ?? ''
+        effects.set(key, (effects.get(key) ?? 0) + 1)
+        return { dispatched: true }
+      }
+      throw Error('unexpected fallback')
+    })
+    try {
+      await open()
+      await run(list)
+      const readTarget = { method: 'getState', params: target } as const
+      expect(await run(readTarget)).toMatchObject({
+        snapshotId: button.snapshotId,
+        tree: expect.stringContaining('Run 0'),
+        focusedWindowId: 'other',
+        hasUnreadableElements: true,
+      })
+      const request = { method: 'invoke', params: button } as const
+      const result = run(request, (operationId) => {
+        // Inject the race after review. Only the simulated peer sees the live AX binding.
+        if (!observed) throw Error('missing observation')
+        Object.assign(live, change)
+        if (live.readOnly || live.modal) peer.script.inject(operationId, 'DENIED')
+        else if (
+          live.generation !== observed.generation ||
+          live.document !== observed.document ||
+          live.element !== observed.element
+        )
+          peer.script.inject(operationId, 'STALE_TARGET')
+      })
+      const allowed = 'x' in change || 'focus' in change
+      if (allowed) await expect(result).resolves.toEqual({ dispatched: true })
+      else {
+        const error = await result.catch((e) => e)
+        expect(error).toBeInstanceOf(Error)
+        expect(error.code).toBe('modal' in change || 'readOnly' in change ? 'DENIED' : 'STALE_TARGET')
+        // A generic refusal alone does not attest to delivery. Count the simulated receiver below.
+        expect(Object.isFrozen(error.details)).toBe(true)
+        expect(error.details).toStrictEqual({
+          connection: expect.any(String),
+          operationId: writes[0],
+          epoch: expect.any(Number),
+          actionId: expect.any(String),
+          effectId: expect.any(String),
+        })
+      }
+      const calls = peer.requests
+        .filter((r) => r.header.method === 'operate')
+        .map((r) => r.payload as MethodCall)
+      expect(calls.map((call) => JSON.parse(call.request)).slice(1)).toEqual([list, readTarget, request])
+      expect(writes).toEqual([calls.at(-1)?.operationId])
+      expect(peer.script.dispatches.filter((id) => writes.includes(id))).toEqual(allowed ? writes : [])
+      // Never read the replacement process through the original app handle.
+      if (!('generation' in change))
+        expect(await run(readTarget)).toMatchObject({
+          snapshotId: 'readback',
+          tree: expect.stringContaining(allowed ? 'Run 1' : 'Run 0'),
+          focusedWindowId: 'focus' in change ? 'third' : 'other',
+          windows: expect.arrayContaining([
+            expect.objectContaining({
+              windowId: target.windowId,
+              bounds: { ...documentWindow.bounds, x: live.x },
+            }),
+          ]),
+        })
+      expect(Object.fromEntries(effects)).toEqual({ window: allowed ? 1 : 0, other: 0, third: 0 })
+      expect(received).toEqual([
+        'getApp',
+        'listWindows',
+        'getState',
+        ...(allowed ? ['invoke'] : []),
+        ...('generation' in change ? [] : ['getState']),
+      ])
+    } finally {
+      expect(await lifecycle.close('exit')).toEqual({ state: 'settled' })
+    }
+  },
+)
 
 // Exercise Core's real typed retention and the reviewed, authenticated work lane.
 async function deliver(limit: number, outputs: unknown[], steps: Script[], window = 128000) {

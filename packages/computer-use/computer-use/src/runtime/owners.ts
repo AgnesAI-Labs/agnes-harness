@@ -4,7 +4,7 @@ import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import { applicationCatalog, type Candidate } from './catalog.js'
-import { writeGuard } from './input.js'
+import { ReviewScope } from './method-review.js'
 
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
 type Row = { review: ActionReviewPort; lifecycle: Lifecycle }
@@ -13,7 +13,7 @@ export type BindingOptions = {
   instanceId: string
   local?: boolean
   schema?: boolean
-  writes: ReturnType<typeof writeGuard>
+  reviewScope: ReviewScope
   catalog?: ReturnType<typeof applicationCatalog>
   candidate?: Candidate
   selectionCurrent?: () => boolean
@@ -22,11 +22,10 @@ export type BindingOptions = {
   drained(unknown: boolean): void
 }
 
-function namespace(session: string, writes = writeGuard()) {
+function namespace(reviewScope = new ReviewScope()) {
   return {
-    session,
     local: undefined as Row | undefined,
-    writes,
+    reviewScope,
     catalog: applicationCatalog(),
     selections: new Map<string, Row>(),
     bindings: new Map<string, Row>(),
@@ -141,16 +140,25 @@ export function desktopOwners(
       for (const [k, value] of owners) {
         if (value.children.size || now - value.touched < 120000) continue
         // Expire discovery data, but idle time cannot settle an attempted write.
-        if (value.writes.allowed(value.session)) owners.delete(k)
-        else owners.set(k, namespace(value.session, value.writes))
+        const { reviewScope } = value
+        if (
+          reviewScope.pending.size ||
+          reviewScope.isolated ||
+          reviewScope.sampleUsed ||
+          reviewScope.inFlight
+        )
+          owners.set(k, namespace(reviewScope))
+        else owners.delete(k)
       }
-      const owner = owners.get(key) ?? namespace(id.session)
+      const owner = owners.get(key) ?? namespace()
       owner.touched = now
       owners.set(key, owner)
       const discovery = op.method === 'listApps' || op.method === 'findApps'
       const schema = op.method === 'getActionSchema'
       const summary = op.method === 'getCapabilities' || schema
       const candidate = op.method === 'getApp' ? owner.catalog.resolve(op.params.selector) : undefined
+      if (candidate && owner.reviewScope.overlaps(candidate.strong ? candidate : undefined))
+        return { kind: 'deny', code: 'VERIFY_REQUIRED' }
       const fixture = diagnostics && op.method === 'findApps' && op.params.query === diagnostics.sample
       const useLocal =
         (!!diagnostics?.local && !summary) ||
@@ -172,7 +180,7 @@ export function desktopOwners(
         row = create({
           instanceId,
           schema,
-          writes: owner.writes,
+          reviewScope: owner.reviewScope,
           local: useLocal,
           drained(unknown) {
             if (unknown) uncertain = true

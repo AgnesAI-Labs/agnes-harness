@@ -12,7 +12,7 @@ export type DesktopRecord = Readonly<{
   actionId?: string
   title: string
   way: Way
-  outcome: 'sent' | 'local_echo' | 'confirmed' | 'unknown' | 'not_sent'
+  dispatched?: boolean
 }>
 
 function check(ok: unknown): asserts ok {
@@ -34,11 +34,12 @@ export async function projectDesktopRecord(
     record &&
       record.toolUseId === toolUseId &&
       record.operationId &&
+      (record.dispatched === undefined || (record.actionId && typeof record.dispatched === 'boolean')) &&
       (record.actionId === undefined || !!record.actionId) &&
       Number.isSafeInteger(record.callSeq) &&
       record.callSeq > 0,
   )
-  const { title, ref, revision, callSeq, way, outcome } = record
+  const { title, ref, revision, callSeq, way, dispatched } = record
   const payload = { title, desktopRecord: { v: 1, ref, revision } } as const
   check(validateAgainst(ToolCardInlinePayload, payload).ok)
   const current = () => check(isDeepStrictEqual(resolve(scope, toolUseId), record))
@@ -65,7 +66,7 @@ export async function projectDesktopRecord(
       ref,
       revision,
       way,
-      outcome,
+      ...(dispatched !== undefined && { dispatched }),
       markers: shots.some((s) => 'marked' in s && s.marked === true),
       shots: shots.map(({ phase, state, expiresAt }) => ({ phase, state, expiresAt })),
     },

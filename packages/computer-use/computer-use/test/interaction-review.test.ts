@@ -1,8 +1,7 @@
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { sampleReview } from '../src/diagnostics/sample.js'
-import { writeGuard } from '../src/runtime/input.js'
-import { methodReview } from '../src/runtime/method-review.js'
+import { methodReview, ReviewScope } from '../src/runtime/method-review.js'
 import { setup } from './fixtures/desktop.js'
 import { element, session, signal, window } from './fixtures/windows.js'
 
@@ -109,13 +108,13 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
   'retires a sibling app review when the task %s changes, without crossing owners',
   async (change) => {
     const { id } = setup()
-    const writes = writeGuard()
+    const scope = new ReviewScope()
     const row = (name: string) => {
       const { device } = session('app')
       device.identity = name
       return methodReview(
         { instanceId: 'mount', integrity: 'verified', generation: id.generation },
-        writes,
+        scope,
         async () => device,
         () => true,
         device.target.platform,

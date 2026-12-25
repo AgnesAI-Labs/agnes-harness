@@ -56,20 +56,24 @@ export function historyIndex(db: DatabaseSync, key: Buffer) {
           : method === 'show' || method.endsWith('Window')
             ? 'restore'
             : 'background',
-      outcome:
-        dispatched === true
-          ? 'sent'
-          : dispatched === false || method === 'screenshot'
-            ? 'not_sent'
-            : 'unknown',
+      ...(method !== 'screenshot' && dispatched !== undefined && { dispatched }),
     }
     const entry = seal(derive('record'), id, Buffer.from(JSON.stringify({ owner, record })))
     db.prepare('INSERT OR IGNORE INTO desktop_records VALUES (?,?,?)').run(id, chat, entry)
   }
-  function resolve(session: string, tool: string) {
+  function resolve(session: string, tool: string): Entry | undefined {
     const id = address(session, tool)
     const row = db.prepare('SELECT entry FROM desktop_records WHERE address=?').get(id)
-    return row && decrypt<Entry>(id, row.entry as Uint8Array)
+    if (!row) return
+    const entry = decrypt<Entry>(id, row.entry as Uint8Array)
+    // Older sealed entries stored the display label. Recover only explicit dispatch facts.
+    if ('outcome' in entry.record) {
+      const { outcome, ...record } = entry.record
+      if (record.actionId && (outcome === 'sent' || outcome === 'not_sent'))
+        return { owner: entry.owner, record: { ...record, dispatched: outcome === 'sent' } }
+      return { owner: entry.owner, record }
+    }
+    return entry
   }
   function chats() {
     return db

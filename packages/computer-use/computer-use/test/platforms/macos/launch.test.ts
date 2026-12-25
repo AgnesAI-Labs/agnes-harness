@@ -5,9 +5,9 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { duplexPair } from 'node:stream'
+import { nativePeer } from '@agnes/cua/testkit'
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { readCatalog } from '@agnes/cua-macos/catalog'
-import { nativePeer } from '@agnes/cua/testkit'
 import { virtualClock } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
@@ -363,29 +363,38 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       expect(result).toBeInstanceOf(Error)
       expect(result).toMatchObject({
         code: cancelling ? 'ACCESS_CANCELLED' : scenario === 'stale' ? 'STALE_TARGET' : 'UNAVAILABLE',
-        details: { dispatch: scenario === 'stale' ? 'may_have_sent' : 'not_sent' },
       })
+      expect(Object.isFrozen(result.details)).toBe(true)
+      if (scenario === 'stale') expect(result.details).not.toHaveProperty('dispatched')
+      else expect(result.details.dispatched).toBe(false)
       expect(received).toEqual(['getApp'])
       expect(launches).toBe(0)
     } else if (
-      ['lost', 'disconnect', 'lostInstance', 'readback', 'singleton', 'declinedInstance', 'foreground'].includes(
-        scenario,
-      )
+      [
+        'lost',
+        'disconnect',
+        'lostInstance',
+        'readback',
+        'singleton',
+        'declinedInstance',
+        'foreground',
+      ].includes(scenario)
     ) {
       expect(result).toBeInstanceOf(Error)
+      expect(Object.isFrozen(result.details)).toBe(true)
       if (scenario === 'declinedInstance') {
-        expect(result).toMatchObject({ code: 'UNSUPPORTED', details: { dispatch: 'may_have_sent' } })
+        expect(result).toMatchObject({ code: 'UNSUPPORTED', details: { dispatched: true } })
       }
       if (scenario === 'foreground' || scenario === 'readback' || scenario === 'singleton') {
-        expect(result).toMatchObject({ code: 'READBACK_FAILED', details: { dispatch: 'sent' } })
+        expect(result).toMatchObject({ code: 'READBACK_FAILED', details: { dispatched: true } })
       }
       if (scenario === 'lost' || scenario === 'disconnect' || scenario === 'lostInstance') {
-        expect(result).toMatchObject({ code: 'UNKNOWN_OUTCOME', details: { dispatch: 'may_have_sent' } })
+        expect(result.code).toBe('UNKNOWN_OUTCOME')
+        expect(result.details).not.toHaveProperty('dispatched')
       }
       if (scenario === 'disconnect') {
         // A lost work lane cannot prove lease cleanup. The entire mount
         // stays closed to new work, even discovery, until recovery.
-        expect(result).toMatchObject({ details: { cleanup: 'unknown' } })
         expect(lifecycle.snapshot()).toMatchObject({ enabled: false, cleanup: 'unknown' })
         expect(await run(find)).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
         expect(await run(get)).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })

@@ -15,8 +15,8 @@ import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
-import type { GeometryTarget, TextBody, writeGuard } from './input.js'
-import type { MethodDevice, SampleReview } from './method-review.js'
+import type { TextBody } from './input.js'
+import type { MethodDevice, ReplayTarget, SampleReview } from './method-review.js'
 
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
 export interface Prepared {
@@ -27,7 +27,7 @@ export interface Prepared {
   id: ActionReviewCall
   reviewedId: ActionReviewCall
   op: CuaOperation
-  geometry: GeometryTarget | undefined
+  target: ReplayTarget | undefined
   scope: string
   edit?: TextBody['fields']
   decision?: { id: string; expires: number }
@@ -41,7 +41,8 @@ export interface Prepared {
   turnSignal?: AbortSignal | undefined
   outputMaxBytes?: number | undefined
   submitted?: string
-  finishWrite?: (outcome: 'settled' | 'unresolved') => void
+  effectId?: string
+  attempted?: boolean
 }
 
 function check(ok: unknown): asserts ok {
@@ -143,7 +144,6 @@ export function bindService(
   identity: Identity,
   device: MethodDevice,
   live: () => Prepared,
-  writes: ReturnType<typeof writeGuard>,
   actionCatalog?: CuaProvider['actionCatalog'],
 ) {
   const { owner, target, connection } = device
@@ -262,6 +262,7 @@ export function bindService(
     async verifyCommit(call, proof) {
       const r = state(call)
       check(r.permit && r.permit === proof.permit && r.ready?.operationId === proof.operationId)
+      r.effectId = proof.effectId
       delete r.permit
     },
     async catalog(call, op, signal) {
@@ -281,17 +282,8 @@ export function bindService(
     async around(call, op, operationId, signal, send) {
       const r = state(call, op)
       if (r.ready?.kind === 'write') {
-        check(call.session === r.reviewedId.session)
-        if (r.geometry)
-          check(
-            device.selected &&
-              device.strongIdentity &&
-              device.signedLaunch &&
-              r.geometry.device === device.target.device &&
-              r.geometry.desktop === device.target.desktop &&
-              r.geometry.app === device.identity,
-          )
-        r.finishWrite = writes.begin(call.session, r.geometry)
+        check(call.session === r.reviewedId.session && operationId === r.ready.operationId)
+        r.attempted = true
       }
       if (r.sample) {
         await r.sample.invoke(() => send('sample'))
@@ -306,30 +298,10 @@ export function bindService(
       signal.throwIfAborted()
       state(call, op)
     },
-    recordReceipt(call, receipt, failure) {
-      const r = state(call)
-      check(r.ready?.operationId === receipt.operationId && receipt.epoch === call.cancelEpoch)
-      check(connection?.peer?.connection === receipt.connection)
-      if (r.sample?.approve || receipt.cleanup !== 'clear') return
-      // A fresh review may follow an unsent technical failure. An error
-      // string alone cannot release the guard on an attempted write.
-      const settled =
-        !failure ||
-        (receipt.dispatch === 'not_sent' &&
-          receipt.effect === 'not_attempted' &&
-          [
-            'TIMEOUT',
-            'USER_BUSY',
-            'DESKTOP_QUEUE_TIMEOUT',
-            'UNSUPPORTED',
-            'STALE_TARGET',
-            'WINDOW_NOT_EXPOSED',
-          ].includes(failure))
-      r.finishWrite?.(settled ? 'settled' : 'unresolved')
-      delete r.finishWrite
-    },
     async verifySubmission(call, evidence, operationId) {
       const r = state(call)
+      // Only the private sample route reaches here. Its native receiver verifies
+      // the accepted marker against the baseline before returning from send.
       check(r.submitted === operationId && r.sample?.present && equal(evidence, r.sample.evidence))
       return {
         sameAction: true,

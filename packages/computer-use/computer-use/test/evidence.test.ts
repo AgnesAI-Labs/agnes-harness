@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall as call } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
 import { createDesktopEvidence } from '../src/runtime/evidence.js'
+import { historyIndex } from '../src/runtime/history-index.js'
 import { projectDesktopRecord } from '../src/runtime/record.js'
 
 const image = () =>
@@ -72,6 +73,23 @@ it('retains only authorized masked pixels, seals ownership and consumes each del
     db = new DatabaseSync(file)
     history = open()
     expect(await history.list(call, step.toolUseId)).toEqual([shot])
+    const index = historyIndex(db, key)
+    for (const dispatched of [true, false, undefined]) {
+      const toolUseId = `write-${dispatched}`
+      const owner = { ...call, toolUseId }
+      index.settle(owner, toolUseId, 'invoke', dispatched)
+      // A later duplicate cannot replace an uncertain record with a successful one.
+      index.settle(owner, toolUseId, 'invoke', true)
+      const entry = index.resolve(owner.session, toolUseId)
+      if (!entry) throw Error('missing sealed entry')
+      const { record } = entry
+      const view = await projectDesktopRecord(history, owner, toolUseId, () => ({ ...record, callSeq: 13 }))
+      for (const value of [record, view.snapshot]) {
+        expect(value).not.toHaveProperty('outcome')
+        if (dispatched === undefined) expect(value).not.toHaveProperty('dispatched')
+        else expect(value.dispatched).toBe(dispatched)
+      }
+    }
     const record = {
       toolUseId: step.toolUseId,
       operationId: step.operationId,
@@ -80,7 +98,7 @@ it('retains only authorized masked pixels, seals ownership and consumes each del
       ref: 'opaque',
       revision: 1,
       way: 'background',
-      outcome: 'confirmed',
+      dispatched: true,
       title: 'Edit text',
     } as const
     let current = { ...record, revision: 1 }
@@ -90,6 +108,8 @@ it('retains only authorized masked pixels, seals ownership and consumes each del
       title: 'Edit text',
       desktopRecord: { v: 1, ref: 'opaque', revision: 1 },
     })
+    expect(view.snapshot.dispatched).toBe(true)
+    expect(view.snapshot).not.toHaveProperty('outcome')
     expect(view.snapshot.shots).toEqual([{ state: 'available', phase: 'before', expiresAt: shot.expiresAt }])
     expect(JSON.stringify(view)).not.toContain(shot.id)
     const selection = { phase: 'before', variant: 'thumb', markers: false } as const

@@ -91,6 +91,7 @@ function mount(profile: (typeof platforms)[number]) {
     stale: false,
     rev: 1,
     replaced: false,
+    independent: false,
     preflight: async () => {},
     beforePermit: async () => {},
     afterPermit: async () => {},
@@ -148,10 +149,10 @@ function mount(profile: (typeof platforms)[number]) {
         },
         async catalog(op) {
           const editor = {
-            name: 'Editor',
-            bundle: 'example.editor',
-            identity: (live.replaced ? 'e' : 'a').repeat(64),
-            binding: (live.replaced ? 'f' : 'b').repeat(64),
+            name: live.independent ? 'Notes' : 'Editor',
+            bundle: live.independent ? 'example.notes' : 'example.editor',
+            identity: (live.independent ? '1' : live.replaced ? 'e' : 'a').repeat(64),
+            binding: (live.independent ? '2' : live.replaced ? 'f' : 'b').repeat(64),
             running: true,
             strong: true,
           }
@@ -559,10 +560,15 @@ it.each(['immediate', 'ignored', 'delayed', 'lost receipt'] as const)(
       const attempt = run('invoke', button)
       const unresolved = outcome === 'lost receipt'
       if (unresolved) {
-        await expect(attempt).rejects.toMatchObject({
-          code: 'UNKNOWN_OUTCOME',
-          next: 'verify',
-          details: { dispatch: 'may_have_sent', effect: 'effect_unconfirmed', cleanup: 'clear' },
+        const error = await attempt.catch((e) => e)
+        expect(error).toMatchObject({ code: 'UNKNOWN_OUTCOME', next: 'verify' })
+        expect(Object.isFrozen(error.details)).toBe(true)
+        expect(error.details).toStrictEqual({
+          connection: expect.any(String),
+          operationId: expect.any(String),
+          epoch: 0,
+          actionId: expect.any(String),
+          effectId: expect.any(String),
         })
       } else expect(await attempt).toMatchObject({ dispatched: true })
       const copies = outcome === 'ignored' ? 0 : 1
@@ -607,6 +613,14 @@ it.each(['immediate', 'ignored', 'delayed', 'lost receipt'] as const)(
         const selector = await discover()
         expect(await run('getApp', { selector })).toMatchObject(denied)
         expect(live.resources).toBe(1)
+        live.independent = true
+        const notes = await bind()
+        const state = await run('getState', notes.window)
+        const copy = { ...notes.window, snapshotId: state.snapshotId, elementId: 'button' }
+        expect(await run('invoke', copy)).toEqual({ dispatched: true })
+        expect(notes).toMatchObject({ received: 1, document: { copies: 1 } })
+        live.independent = false
+        expect(await run('getApp', { selector: await discover() })).toEqual(denied)
       } else {
         const next = await bind()
         expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })

@@ -147,6 +147,8 @@ it.skipIf(process.platform !== 'darwin')(
       session: 'one',
       shots: [{ state: 'available' }],
     })
+    expect(card.snapshot).not.toHaveProperty('dispatched')
+    expect(card.snapshot).not.toHaveProperty('outcome')
     expect(JSON.stringify(card)).not.toMatch(/consent|generation|privateRegions|pixels|\.sqlite/)
     const detail = '12/' + card.snapshot.ref + '/observation/detail/1'
     const proof = access.viewerProof(active, detail)

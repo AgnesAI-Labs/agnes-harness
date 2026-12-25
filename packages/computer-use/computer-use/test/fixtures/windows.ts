@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import type { JsonValue } from '@agnes/protocol'
 import { vi } from 'vitest'
-import { writeGuard } from '../../src/runtime/input.js'
-import { type MethodDevice, methodReview } from '../../src/runtime/method-review.js'
+import { type MethodDevice, methodReview, ReviewScope } from '../../src/runtime/method-review.js'
 import { setup } from './desktop.js'
 
 export const window = { appHandle: 'editor', windowId: 'front' }
@@ -45,7 +44,7 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
   }
   const review = methodReview(
     { instanceId: 'instance', generation: id.generation, integrity: 'trusted' },
-    writeGuard(),
+    new ReviewScope(),
     async () => device,
     () => live.current,
     device.target.platform,

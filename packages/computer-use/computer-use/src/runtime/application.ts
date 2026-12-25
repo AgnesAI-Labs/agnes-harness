@@ -91,6 +91,7 @@ export function applicationMethods(context: Application): MethodDevice {
     clipboard,
     mode: owner.permissionMode,
     selected: !!candidate,
+    ...(candidate && { bundle: candidate.bundle }),
     strongIdentity: candidate?.strong === true,
     signedLaunch: !!approval && !!candidate,
     ...(approval && candidate && { presentEdit: approval.releasePresenter }),
