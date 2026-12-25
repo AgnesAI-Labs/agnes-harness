@@ -6,6 +6,7 @@ struct WindowCommand {
   let mechanism: WindowOperation
   var deadline: ContinuousClock.Instant
   var argument: WindowLayout.Argument? = nil
+  var reopenFocus = false
 
   func run(access: SessionFence, activity: Int, resolve: () throws -> WindowOperation,
     send: (WindowAttempt) throws -> Void) throws -> WindowAttempt {
@@ -31,7 +32,9 @@ struct WindowCommand {
         if let layout = WindowLayout(rawValue: action) {
           guard layout.mechanism == mechanism, attempt.verifiedLayout else { throw Refusal.unconfirmed }
         } else {
-          guard attempt.onCurrentSpace == true, attempt.focusChanged == (mechanism.way == "focus")
+          let approved = reopenFocus && mechanism == .reopen && attempt.focusChanged == true
+            && attempt.receiver == true
+          guard attempt.onCurrentSpace == true, approved || attempt.focusChanged == (mechanism.way == "focus")
           else { throw Refusal.unconfirmed }
         }
       } catch {

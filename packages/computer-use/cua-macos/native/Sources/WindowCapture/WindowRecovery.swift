@@ -212,9 +212,10 @@ enum WindowRecovery: String {
       }
       _ = try owner.validate()
       guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
-      guard current == front, !app.isActive else {
-        attempt.focusChanged = true
-        throw Refusal.unconfirmed
+      if self == .reopen, attempt.focusChanged == true {
+        guard current == app, app.isActive else { throw Refusal.unconfirmed }
+      } else {
+        guard current == front, !app.isActive else { throw Refusal.unconfirmed }
       }
     }
     try validate()
@@ -246,7 +247,7 @@ enum WindowRecovery: String {
       try validate()
     }
     attempt.onCurrentSpace = true
-    attempt.focusChanged = false
+    if attempt.focusChanged == nil { attempt.focusChanged = false }
     return result
   }
 }

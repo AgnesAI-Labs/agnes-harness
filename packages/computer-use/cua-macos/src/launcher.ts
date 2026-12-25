@@ -247,8 +247,11 @@ export function macDevelopmentDial(
           if (input.menuPaste === true) fields.push('menuPaste', 'true')
           if (input.actionRef !== undefined && input.schemaRevision !== undefined)
             fields.push('actionRef', input.actionRef, 'schemaRevision', input.schemaRevision)
+          // Bind the extra one-shot scope in the MAC, never in the wire payload.
+          const { reopenFocus, ...wire } = input as MethodCall & { reopenFocus?: true }
+          if (input.allowReopen && reopenFocus === true) fields.push('reopenFocus', 'true')
           const permit = createHmac('sha256', secret).update(fields.join('\0')).digest('base64')
-          return connection.operate(lease, { ...input, permit }, abort, view)
+          return connection.operate(lease, { ...wire, permit }, abort, view)
         },
       }
     } catch (e) {

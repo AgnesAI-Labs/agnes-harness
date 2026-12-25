@@ -1,7 +1,12 @@
 import AppKit
 
 struct ShowContext<Front: Equatable, Receiver: Equatable> {
-  let front: Front
+  var front: Front
+
+  mutating func acceptReopenFront(_ current: Front, target: Front) throws {
+    guard receiver == nil, current == target else { throw Refusal.stale }
+    front = current
+  }
   let receiver: Receiver?
   let spaces: [String: UInt64]
 
@@ -190,13 +195,19 @@ extension Desktop {
     }
     let expectedID = initial == nil ? nil : windows[target]?.catalogID
     let selected = initial == nil ? nil : windows[target]?.window.ax
+    var baseline = initial
     var receiver = initial?.receiver
     func checkShow(_ attempt: WindowAttempt? = nil) throws {
-      guard let initial else { return }
+      guard var initial = baseline else { return }
       if let showReview, attempt?.dispatched != true || attempt?.feedback != nil {
         try checkShowMembers(showReview, deadline: deadline)
       }
       let current = try showContext()
+      if call.reopenFocus, target == instance, attempt?.dispatched == true, initial.front != current.front {
+        try initial.acceptReopenFront(current.front, target: process.validate())
+        baseline = initial
+        attempt?.focusChanged = true
+      }
       try initial.observe(current, sent: attempt?.dispatched == true, selected: selected, pinned: &receiver)
       if let showReview {
         guard try showReview.verify(showSample(current), events: access.windowActivity) == target
@@ -255,7 +266,7 @@ extension Desktop {
     let plan = WindowCommand(
       lease: lease, operation: call.operation, action: effect,
       target: target, epoch: call.epoch, mechanism: mechanism, deadline: deadline,
-      argument: argument)
+      argument: argument, reopenFocus: call.reopenFocus)
     let activity = named?.activity ?? initialActivity ?? access.activity
     try admission?.admit(plan, access: access, activity: activity)
     let attempt = try plan.run(access: access, activity: activity, resolve: {
@@ -277,7 +288,7 @@ extension Desktop {
     if named != nil { return result }
     if call.kind == .show {
       result["windowId"] = target == instance ? NSNull() as Any : target
-      result["foregroundChanged"] = false
+      result["foregroundChanged"] = attempt.focusChanged == true
     } else if let layout {
       result["windowId"] = target
       result["onCurrentSpace"] = (attempt.onCurrentSpace as Any?) ?? NSNull()

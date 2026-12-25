@@ -17,6 +17,7 @@ package struct MethodCall {
   package let history, sample: Bool
   package let stateBytes: Int?
   package let allowReopen: Bool
+  package let reopenFocus: Bool
   package let semanticHover: Bool
   package let menuPaste: Bool
   package let actionRef: String?
@@ -83,10 +84,12 @@ package struct MethodCall {
       actionRef = nil
       schemaRevision = nil
     }
-    try demand(
+    func signed(_ subject: [String]) -> Bool {
       HMAC<SHA256>.isValidAuthenticationCode(
-        permit,
-        authenticating: Data(fields.joined(separator: "\u{0}").utf8), using: key))
+        permit, authenticating: Data(subject.joined(separator: "\u{0}").utf8), using: key)
+    }
+    reopenFocus = allowReopen && signed(fields + ["reopenFocus", "true"])
+    try demand(reopenFocus || signed(fields))
     let op = try Wire.object(bytes)
     try op.fields(["method", "params"])
     let method = try op.string("method")
