@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createNativeProvider } from '@agnes/cua'
 import { macActionCatalog } from '@agnes/cua-macos'
-import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
+import { syntheticCall, syntheticDesktop, virtualClock } from '@agnes/cua-testkit'
 import { windowsCapabilities } from '@agnes/cua-windows'
 import type { ProfileManagedInit, ToolDef } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
@@ -16,11 +16,69 @@ const platforms = [
   { platform: 'win32', backend: 'windows' },
 ] as const
 
+// Each bound editor has its own document. Neither a successful transport
+// reply nor the provider's dispatch log advances the document.
+function editor(state: ReturnType<typeof syntheticDesktop>['state'], windowId: string) {
+  const window = { appHandle: 'app', windowId }
+  const row = {
+    windowId,
+    title: 'Draft',
+    appName: 'Editor',
+    isOnScreen: true,
+    onCurrentSpace: true,
+    bounds: { x: 1, y: 1, width: 20, height: 20 },
+  }
+  const document = { original: 'untouched', copies: 0, focus: windowId }
+  let due: number | undefined
+  return {
+    state,
+    window,
+    row,
+    document,
+    reads: 0,
+    received: 0,
+    truncated: false,
+    outcome: 'immediate' as 'immediate' | 'ignored' | 'delayed' | 'lost receipt',
+    press() {
+      this.received++
+      if (this.outcome === 'delayed') due = performance.now() + 50
+      else if (this.outcome !== 'ignored') document.copies++
+      if (this.outcome === 'lost receipt') throw Error('TIMEOUT')
+    },
+    flush() {
+      if (due !== undefined && performance.now() >= due) {
+        due = undefined
+        document.copies++
+      }
+    },
+    read() {
+      this.reads++
+      return {
+        ...window,
+        snapshotId: `obs-${this.reads}`,
+        tree: this.truncated
+          ? 'Draft'
+          : `button: Copy; original=${document.original}; copies=${document.copies}`,
+        focusedWindowId: document.focus,
+        windows: [row],
+        truncated: this.truncated,
+      }
+    },
+  }
+}
+
 function mount(profile: (typeof platforms)[number]) {
   const { origin, id } = setup()
   const primary = syntheticDesktop(syntheticCall, profile)
-  let presses = 0
+  type Approval = { session: string; operationId: string; params: Record<string, JsonValue> }
+  const approvals = new Map<string, Approval>()
   const live = {
+    editors: new Map<string, ReturnType<typeof editor>>(),
+    queue: async (_session: string, _signal: AbortSignal) => {},
+    isolated: false,
+    locked: false,
+    accessibility: true,
+    vision: false,
     resources: 0,
     lost: new Map<string, () => void>(),
     exited: new Map<string, () => void>(),
@@ -36,6 +94,7 @@ function mount(profile: (typeof platforms)[number]) {
     preflight: async () => {},
     beforePermit: async () => {},
     afterPermit: async () => {},
+    beforeInvoke: () => {},
   }
   const unsupported = (): never => {
     throw Error('Unexpected interaction')
@@ -72,12 +131,16 @@ function mount(profile: (typeof platforms)[number]) {
           : undefined,
         inspect: () => {
           live.inspections++
+          const status = {
+            permissions: { accessibility: live.accessibility, screenRecording: live.screen },
+            sessionLocked: live.locked,
+            inputIsolated: live.isolated,
+          }
+          probe.change(status)
           return {
             capabilities: probe.live,
             ready: true,
-            permissions: { accessibility: true, screenRecording: live.screen },
-            sessionLocked: false,
-            inputIsolated: false,
+            ...status,
             ...(profile.platform === 'win32' && {
               windows: { integrity: true, interactiveDesktop: live.interactive },
             }),
@@ -106,10 +169,17 @@ function mount(profile: (typeof platforms)[number]) {
           ]
         },
         provider(authority, onExit, onTargetLost) {
+          const original = call.session === id.session && !live.replaced
+          const target = editor(state, original ? 'window' : randomUUID())
+          live.editors.set(call.session, target)
           live.exited.set(call.session, onExit)
           live.lost.set(call.session, onTargetLost)
           return createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
             ...connection,
+            async open(owner, abort) {
+              await live.queue(owner.session, abort)
+              return connection.open(owner, abort)
+            },
             async operate(lease, signed, abort) {
               // Signing and the transport both check the same lease, without
               // starting a fresh desktop status process inside either check.
@@ -119,18 +189,20 @@ function mount(profile: (typeof platforms)[number]) {
               live.signingProbes += live.inspections - before
               const result = await connection.operate(lease, signed, abort)
               if (live.stale) live.rev++
-              // Model a recipient whose next observation exposes its own event
-              // count. A dispatch receipt alone cannot establish the effect.
-              const op = state.operations.at(-1)
-              if (op?.method === 'invoke' && op.params.elementId === 'button') presses++
-              if (
-                op?.method === 'getState' &&
-                presses &&
-                result &&
-                typeof result === 'object' &&
-                'tree' in result
-              )
-                return { ...result, snapshotId: 'after', tree: `presses=${presses}` }
+              const op = JSON.parse(signed.request)
+              if (op.method === 'invoke') {
+                expect(approvals.get(signed.toolUseId)).toEqual({
+                  session: call.session,
+                  operationId: signed.operationId,
+                  params: op.params,
+                })
+                approvals.delete(signed.toolUseId)
+                expect(op.params.elementId).toBe('button')
+                expect(op.params.windowId).toBe(target.window.windowId)
+                target.press()
+              }
+              if (op.method === 'getState' && op.params.windowId === target.window.windowId)
+                return target.read()
               return result
             },
           }))
@@ -189,17 +261,26 @@ function mount(profile: (typeof platforms)[number]) {
     close: (reason: Parameters<typeof shutdown>[0]) => shutdown(reason),
   }
   const signal = AbortSignal.timeout(5000)
-  async function run(method: string, params: Record<string, JsonValue>, session = id.session) {
+  async function run(
+    method: string,
+    params: Record<string, JsonValue>,
+    session = id.session,
+    abort = signal,
+  ) {
     const input = { method, params }
     const call = {
       ...id,
       session,
       toolUseId: randomUUID(),
       generation: review.generation,
-      imageInput: method === 'screenshot' || id.imageInput,
+      imageInput: method === 'screenshot' || live.vision || id.imageInput,
     }
-    const ready = await review.prepare(call, input, signal, { seq: 1, text: 'Inspect Editor' })
+    const ready = await review.prepare(call, input, abort, {
+      seq: 1,
+      text: 'Inspect Editor and copy the draft',
+    })
     if (!('reviewId' in ready)) return ready
+    if (method === 'invoke') expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
     if (method === 'getApp') await live.beforePermit()
     const permit = await review.issuePermit(
       call,
@@ -212,15 +293,27 @@ function mount(profile: (typeof platforms)[number]) {
         intentSeq: '1',
         decisionId: randomUUID(),
       },
-      signal,
+      abort,
     )
     if (method === 'getApp') await live.afterPermit()
-    const result = await tool.execute(input, {
-      session: { toolUseId: call.toolUseId },
-      nativeActionInvocation: review.invocation(permit),
-      signal,
-    } as never)
-    expect(() => review.invocation(permit)).toThrow('STALE_REVIEW')
+    if (method === 'invoke') {
+      approvals.set(call.toolUseId, {
+        session,
+        operationId: ready.operationId,
+        params: structuredClone(params),
+      })
+      live.beforeInvoke()
+    }
+    let result: Awaited<ReturnType<ToolDef['execute']>>
+    try {
+      result = await tool.execute(input, {
+        session: { toolUseId: call.toolUseId },
+        nativeActionInvocation: review.invocation(permit),
+        signal: abort,
+      } as never)
+    } finally {
+      expect(() => review.invocation(permit)).toThrow('STALE_REVIEW')
+    }
     const block = result.content[0]
     if (result.isError || block?.type !== 'text') throw Error('Invalid tool output')
     return JSON.parse(block.text)
@@ -232,7 +325,18 @@ function mount(profile: (typeof platforms)[number]) {
       throw Error('missing discovery')
     return first.id
   }
-  return { lifecycle, run, discover, signal, state: primary.state, live }
+  async function bind(session = id.session) {
+    expect(await run('getApp', { selector: await discover(session) }, session)).toMatchObject({
+      appHandle: 'app',
+    })
+    const target = live.editors.get(session)
+    if (!target) throw Error('missing editor')
+    target.state.result = [target.row]
+    expect(await run('listWindows', { appHandle: 'app' }, session)).toEqual([target.row])
+    target.state.result = undefined
+    return target
+  }
+  return { lifecycle, run, discover, bind, signal, state: primary.state, live }
 }
 
 it('keeps schema lookups independent of interleaved native lists and the active lease', async () => {
@@ -325,11 +429,15 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
     expect(live.confirmations).toBe(0)
     expect(live.signingProbes).toBe(0)
     state.result = undefined
-    expect(await run('getState', window)).toMatchObject({ snapshotId: 'obs' })
-    expect(await run('invoke', { ...window, snapshotId: 'obs', elementId: 'button' })).toMatchObject({
+    const { snapshotId } = await run('getState', window)
+    expect(snapshotId).toBe('obs-1')
+    expect(await run('invoke', { ...window, snapshotId, elementId: 'button' })).toMatchObject({
       dispatched: true,
     })
-    expect(await run('getState', window)).toMatchObject({ snapshotId: 'after', tree: 'presses=1' })
+    expect(await run('getState', window)).toMatchObject({
+      snapshotId: 'obs-2',
+      tree: 'button: Copy; original=untouched; copies=1',
+    })
     expect(state.opens).toBe(1)
     expect(state.operations.map((op) => op.method)).toEqual([
       'getApp',
@@ -347,17 +455,198 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
   expect(state.opens).toBe(1)
 })
 
+it.each([true, false])('keeps hot AX after queued cancellation (screen %s)', async (screen) => {
+  const { lifecycle, run, bind, discover, signal, live } = mount(platforms[0])
+  live.screen = screen
+  live.vision = true
+  await lifecycle.open(signal)
+  const cancel = new AbortController()
+  try {
+    const cold = await run('getCapabilities', {})
+    expect(cold.permissions).toEqual({ accessibility: true, screenRecording: screen })
+    expect(cold.methods).toContain('invoke')
+    expect(cold.methods.includes('screenshot')).toBe(screen)
+    const first = await bind()
+    const queued = Promise.withResolvers<void>()
+    live.queue = async (session, abort) => {
+      if (session !== 'other') throw Error('unexpected lease')
+      queued.resolve()
+      await new Promise<void>((_, reject) => {
+        abort.addEventListener('abort', () => reject(abort.reason), { once: true })
+      })
+    }
+    const second = run('getApp', { selector: await discover('other') }, 'other', cancel.signal)
+    await queued.promise
+    const waiting = live.editors.get('other')
+    expect(await run('getCapabilities', {})).toEqual(cold)
+    const before = await run('getState', first.window)
+    cancel.abort(Error('cancel queued binding'))
+    await expect(second).rejects.toThrow('cancel queued binding')
+    expect(waiting?.state).toMatchObject({ stopped: true, opens: 0, operations: [] })
+    expect(live.resources).toBe(1)
+    live.queue = async () => {}
+    expect(await run('getCapabilities', {}, 'other')).toEqual(cold)
+    const other = await bind('other')
+    const button = { ...first.window, snapshotId: before.snapshotId, elementId: 'button' }
+    expect(await run('invoke', button, 'other')).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('invoke', button)).toMatchObject({ dispatched: true })
+    expect(await run('getState', first.window)).toMatchObject({ tree: expect.stringContaining('copies=1') })
+    expect(await run('getState', other.window, 'other')).toMatchObject({
+      tree: expect.stringContaining('copies=0'),
+    })
+    expect(first).toMatchObject({ reads: 2, received: 1, state: { opens: 1 } })
+    expect(other).toMatchObject({ reads: 1, received: 0, state: { opens: 1 } })
+    expect(first.state.operations.map((op) => op.method)).toEqual([
+      'getApp',
+      'listWindows',
+      'getState',
+      'invoke',
+      'getState',
+    ])
+    expect(other.state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState'])
+    expect(live.confirmations).toBe(0)
+    expect(live.signingProbes).toBe(0)
+  } finally {
+    cancel.abort()
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
+})
+
+it('withdraws hot input on isolation, AX revocation and lock with no extra dispatch', async () => {
+  const { lifecycle, run, bind, signal, live } = mount(platforms[0])
+  await lifecycle.open(signal)
+  try {
+    const first = await bind()
+    live.isolated = true
+    const isolated = await run('getCapabilities', {})
+    expect(isolated.methods).toContain('getState')
+    expect(isolated.methods).not.toContain('invoke')
+    const { snapshotId } = await run('getState', first.window)
+    const button = { ...first.window, snapshotId, elementId: 'button' }
+    expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
+    live.isolated = false
+    for (const fault of ['locked', 'accessibility'] as const) {
+      live[fault] = fault === 'locked'
+      expect((await run('getCapabilities', {})).methods).not.toContain('invoke')
+      await expect(run('invoke', button)).rejects.toThrow('NATIVE_UNAVAILABLE')
+      live[fault] = fault !== 'locked'
+    }
+    expect(first).toMatchObject({ received: 0, reads: 1, document: { copies: 0 } })
+    expect(first.state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState'])
+  } finally {
+    await lifecycle.close('exit')
+  }
+  expect(live.resources).toBe(0)
+})
+
+it.each(['immediate', 'ignored', 'delayed', 'lost receipt'] as const)(
+  'checks the original editor independently of dispatch, then retires its references (%s)',
+  async (outcome) => {
+    const { lifecycle, run, bind, discover, signal, live } = mount(platforms[0])
+    const clock = virtualClock()
+    const tick = vi.spyOn(performance, 'now').mockImplementation(clock.now)
+    try {
+      await lifecycle.open(signal)
+      const first = await bind()
+      first.outcome = outcome
+      first.truncated = true
+      expect(await run('getState', first.window)).toMatchObject({ truncated: true, tree: 'Draft' })
+      first.truncated = false
+      const before = await run('getState', first.window)
+      expect(before).toMatchObject({ truncated: false, tree: 'button: Copy; original=untouched; copies=0' })
+      const button = { ...first.window, snapshotId: before.snapshotId, elementId: 'button' }
+      const attempt = run('invoke', button)
+      const unresolved = outcome === 'lost receipt'
+      if (unresolved) {
+        await expect(attempt).rejects.toMatchObject({
+          code: 'UNKNOWN_OUTCOME',
+          next: 'verify',
+          details: { dispatch: 'may_have_sent', effect: 'effect_unconfirmed', cleanup: 'clear' },
+        })
+      } else expect(await attempt).toMatchObject({ dispatched: true })
+      const copies = outcome === 'ignored' ? 0 : 1
+      if (outcome === 'delayed') {
+        expect((await run('getState', first.window)).tree).toContain('copies=0')
+        clock.advance(50)
+        first.flush()
+      }
+      const after = await run('getState', first.window)
+      expect(after).toMatchObject({
+        tree: `button: Copy; original=untouched; copies=${copies}`,
+        focusedWindowId: first.window.windowId,
+        truncated: false,
+      })
+      expect(first.document).toEqual({ original: 'untouched', copies, focus: first.window.windowId })
+      expect(first.received).toBe(1)
+      expect(first.reads).toBe(outcome === 'delayed' ? 4 : 3)
+      const denied = { kind: 'deny', code: 'VERIFY_REQUIRED' }
+      if (unresolved) {
+        expect(await run('invoke', { ...button, snapshotId: after.snapshotId })).toMatchObject(denied)
+        expect(await run('pressKey', { ...first.window, key: 'Enter' })).toMatchObject(denied)
+      }
+      const other = await bind('other')
+      const lost = live.lost.get(syntheticCall.session)
+      if (!lost) throw Error('missing editor lifecycle')
+      lost()
+      await vi.waitFor(() => expect(live.resources).toBe(1))
+      expect(first.state.stopped).toBe(true)
+      expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+      expect(first.state.operations.map((op) => op.method)).toEqual([
+        'getApp',
+        'listWindows',
+        'getState',
+        'getState',
+        'invoke',
+        'getState',
+        ...(outcome === 'delayed' ? ['getState'] : []),
+      ])
+      live.replaced = true
+      if (unresolved) {
+        clock.advance(120001)
+        const selector = await discover()
+        expect(await run('getApp', { selector })).toMatchObject(denied)
+        expect(live.resources).toBe(1)
+      } else {
+        const next = await bind()
+        expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+        expect((await run('getState', next.window)).tree).toContain('copies=0')
+        expect(next).toMatchObject({ reads: 1, received: 0, state: { opens: 1 } })
+      }
+      const observed = await run('getState', other.window, 'other')
+      expect(observed.tree).toContain('copies=0')
+      expect(other).toMatchObject({ received: 0, reads: 1, state: { opens: 1, stopped: false } })
+      if (unresolved) {
+        const own = { ...other.window, snapshotId: observed.snapshotId, elementId: 'button' }
+        expect(await run('invoke', own, 'other')).toMatchObject({ dispatched: true })
+        expect((await run('getState', other.window, 'other')).tree).toContain('copies=1')
+        expect(other).toMatchObject({ received: 1, reads: 2, document: { copies: 1 } })
+        expect(first).toMatchObject({ received: 1, reads: 3, document: { copies: 1 } })
+      }
+    } finally {
+      tick.mockRestore()
+      await lifecycle.close('exit')
+    }
+    expect(live.resources).toBe(0)
+  },
+)
+
 it('retires only the lost target and rebinds after cleanup without an idle timeout', async () => {
-  const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+  const { lifecycle, run, discover, bind, signal, state, live } = mount(platforms[0])
   await lifecycle.open(signal)
   try {
     const selector = await discover()
-    await run('getApp', { selector })
+    const first = await bind()
+    const { snapshotId } = await run('getState', first.window)
     const [lost] = live.lost.values()
     await run('getApp', { selector: await discover('other') }, 'other')
     expect(live.resources).toBe(2)
     if (!lost) throw Error('Missing target lifecycle')
-    lost()
+    live.beforeInvoke = lost
+    await expect(run('invoke', { ...first.window, snapshotId, elementId: 'button' })).rejects.toThrow(
+      'STALE_REVIEW',
+    )
+    expect(first).toMatchObject({ received: 0, reads: 1, document: { copies: 0 } })
     await vi.waitFor(() => expect(live.resources).toBe(1))
     expect(state.stopped).toBe(true)
     expect(await run('listWindows', { appHandle: 'app' })).toMatchObject({
@@ -369,7 +658,7 @@ it('retires only the lost target and rebinds after cleanup without an idle timeo
     expect(await run('getApp', { selector: await discover() })).toMatchObject({ appHandle: 'app' })
     lost()
     expect(live.resources).toBe(2)
-    expect(state.operations.map((op) => op.method)).toEqual(['getApp'])
+    expect(state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState'])
   } finally {
     await lifecycle.close('exit')
   }
@@ -377,17 +666,24 @@ it('retires only the lost target and rebinds after cleanup without an idle timeo
 })
 
 it('keeps an unconfirmed target release isolated even when its broker exits', async () => {
-  const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+  const { lifecycle, run, bind, signal, state, live } = mount(platforms[0])
   await lifecycle.open(signal)
   try {
-    await run('getApp', { selector: await discover() })
+    const first = await bind()
+    const { snapshotId } = await run('getState', first.window)
     state.cleanup = 'unknown'
     for (const lost of live.lost.values()) lost()
     for (const exited of live.exited.values()) exited()
     await vi.waitFor(() => expect(lifecycle.snapshot()).toMatchObject({ cleanup: 'unknown' }))
     expect(await run('listApps', {})).toMatchObject({ kind: 'deny', code: 'NOT_CURRENT' })
+    expect(await run('invoke', { ...first.window, snapshotId, elementId: 'button' })).toMatchObject({
+      kind: 'deny',
+      code: 'NOT_CURRENT',
+    })
+    expect(first).toMatchObject({ reads: 1, received: 0, document: { copies: 0 } })
+    expect(state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState'])
   } finally {
-    await lifecycle.close('exit')
+    expect(await lifecycle.close('exit')).toMatchObject({ state: 'unknown' })
   }
   expect(live.resources).toBe(0)
 })

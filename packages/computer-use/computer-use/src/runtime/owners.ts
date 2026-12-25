@@ -22,10 +22,11 @@ export type BindingOptions = {
   drained(unknown: boolean): void
 }
 
-function namespace() {
+function namespace(session: string, writes = writeGuard()) {
   return {
+    session,
     local: undefined as Row | undefined,
-    writes: writeGuard(),
+    writes,
     catalog: applicationCatalog(),
     selections: new Map<string, Row>(),
     bindings: new Map<string, Row>(),
@@ -138,9 +139,12 @@ export function desktopOwners(
       const key = JSON.stringify([id.org, id.actor, id.session, id.lane, id.definitionFingerprint])
       const now = performance.now()
       for (const [k, value] of owners) {
-        if (!value.children.size && now - value.touched >= 120000) owners.delete(k)
+        if (value.children.size || now - value.touched < 120000) continue
+        // Expire discovery data, but idle time cannot settle an attempted write.
+        if (value.writes.allowed(value.session)) owners.delete(k)
+        else owners.set(k, namespace(value.session, value.writes))
       }
-      const owner = owners.get(key) ?? namespace()
+      const owner = owners.get(key) ?? namespace(id.session)
       owner.touched = now
       owners.set(key, owner)
       const discovery = op.method === 'listApps' || op.method === 'findApps'
