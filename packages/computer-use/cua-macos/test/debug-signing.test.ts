@@ -7,6 +7,8 @@ vi.mock('node:child_process', () => ({
     if (command !== '/usr/bin/codesign') throw new Error('Unexpected command')
     const identity = 'B'.repeat(40)
     if (args.includes('--sign')) {
+      expect(args).toContain('--entitlements')
+      expect(args[args.indexOf('--entitlements') + 1]).toMatch(/Automation\.entitlements$/)
       const value = args[args.indexOf('--sign') + 1]
       if (
         value === '-' ||

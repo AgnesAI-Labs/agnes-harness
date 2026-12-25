@@ -27,7 +27,7 @@ import {
   verifyDebug,
   verifyRelease,
 } from './artifact.mjs'
-import { debugInputs, signDebug } from './debug.mjs'
+import { debugInputs, helperEntitlements, signDebug } from './debug.mjs'
 import { notarize, releaseId, signingInputs, signManifest } from './release.mjs'
 
 const native = join(root, 'native')
@@ -101,6 +101,8 @@ function assemble(payload, signing, work) {
     '--timestamp',
     '--options',
     'runtime',
+    '--entitlements',
+    helperEntitlements,
     app,
   ])
   notarize(app, work, releaseId, signing)

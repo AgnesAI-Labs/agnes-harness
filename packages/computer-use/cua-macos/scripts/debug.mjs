@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
+export const helperEntitlements = fileURLToPath(new URL('../native/Automation.entitlements', import.meta.url))
 export const debugId = 'ai.agnes.computer-use.debug'
 
 // codesign treats a full certificate hash as an exact identity selector. A
@@ -51,7 +53,15 @@ export function signDebug(app, debug) {
     console.warn(
       'Ad hoc debug signing. Rebuilding may invalidate Accessibility and Screen Recording permissions. Reuse the verified build or set AGH_CU_DEBUG_IDENTITY.',
     )
-  const args = ['--force', '--sign', adhoc ? '-' : identity, '--options', 'runtime']
+  const args = [
+    '--force',
+    '--sign',
+    adhoc ? '-' : identity,
+    '--options',
+    'runtime',
+    '--entitlements',
+    helperEntitlements,
+  ]
   if (keychain) args.push('--keychain', keychain)
   const result = spawnSync('/usr/bin/codesign', [...args, app], { timeout: 60000, stdio: 'ignore' })
   assert(

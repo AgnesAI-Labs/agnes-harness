@@ -10,5 +10,6 @@
 <key>CFBundleVersion</key><string>3</string>
 <key>CFBundleShortVersionString</key><string>1.3.1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSAppleEventsUsageDescription</key><string>With your approval, reopen a window in the selected running app when it has no windows. This may create a new document.</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
