@@ -246,8 +246,10 @@ async function directInput(s: SessionImpl, call: PlannedCall) {
   if (event?.type === 'assistant/message' && event.origin === 'model' && (event.lane ?? 'main') === s.lane) {
     const parts = (event.data as AssistantMessage).content.filter((p) => p.type === 'text')
     const body = parts.length === 1 ? parts[0]?.text : undefined
-    const text = body && body.length <= 8192 && /^```agh-draft\n([\s\S]+)\n```\s*$/u.exec(body)?.[1]
-    if (text && !text.includes('```'))
+    const fence = body && body.length <= 8192 ? /```agh-draft\r?\n([\s\S]+?)\r?\n```/u.exec(body) : undefined
+    const text = fence?.[1]
+    const fences = body?.match(/```/gu)?.length ?? 0
+    if (text && !text.includes('```') && fences === 2)
       return Object.freeze({ ...direct, draft: Object.freeze({ seq: event.seq, text }) })
   }
   return Object.freeze(direct)

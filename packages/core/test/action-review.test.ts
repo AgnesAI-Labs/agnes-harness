@@ -219,7 +219,10 @@ async function run(
     })
   const script = toolTurn(name, args)
   if (scenario === 'draft')
-    script.splice(1, 0, { type: 'text_delta', delta: '```agh-draft\nMoon\nLight\n```' })
+    script.splice(1, 0, {
+      type: 'text_delta',
+      delta: 'Here is the draft for review:\n\n```agh-draft\nMoon\nLight\n```',
+    })
   const provider = fakeProvider([script])
   const { session, log } = await openSession({
     provider,
