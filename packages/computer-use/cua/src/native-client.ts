@@ -569,7 +569,12 @@ function session(
         !signal.aborted &&
         t.grantCurrent(state.lease, op.grantRevision) === true
       try {
-        const reply = await rpc<{ result: unknown }>('operate', op, {
+        // Keep the local signature scope through the reviewed-call comparison.
+        // Only the permit carries it across the frozen wire boundary.
+        const { reopenFocus, ...payload } = op as typeof op & { reopenFocus?: true }
+        if (reopenFocus !== undefined)
+          requireWire(reopenFocus === true && op.allowReopen === true && !!pendingWrite)
+        const reply = await rpc<{ result: unknown }>('operate', payload, {
           signal,
           leaseId: lease.id,
           // Mac installation verification precedes the bounded 10 s workspace launch.

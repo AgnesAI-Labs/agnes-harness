@@ -166,7 +166,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 Desktop 窗口验收从 `listWindows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 标识原窗口，无窗重开时标识原实例。恢复后的接收窗由 `receiverFocused` 单列。
 
 - 窗口已在当前空间显示或目标已聚焦时，对应动作重验后返回 `already_satisfied`、`not_sent` 和 `not_attempted`。原引用保留，`actualEffects` 为空。
-- `show` 使用 L3。指定窗口的恢复不会改为重开。后台应用经核实无窗口时，仅传应用句柄可申请单次重开，可能创建新内容。首次使用时 macOS 可能另行请求对该应用的自动化权限。拒绝或失去目标时停止。操作后重新列窗获取新引用。
+- `getApp` 仍请求后台启动。仅在策略允许且用户明确批准本次前台影响时，允许经核验的新进程自行前置。该审批不能用于另开实例。
+- `show` 默认使用 L3。指定窗口的恢复不会改为重开。仅在空窗口重开的 L2 审批明确包含前台影响时，才接受同一目标进程自行前置并返回 `foregroundChanged: true`。后台应用经核实无窗口时，仅传应用句柄可申请单次重开，可能创建新内容。首次使用时 macOS 可能另行请求对该应用的自动化权限。拒绝或失去目标时停止。操作后重新列窗获取新引用。
 - `activate` 使用 L2。Helper 在原租约中重新列窗，多窗时核对焦点、窗口成员和模态状态。激活不创建窗口，也不代表输入框已聚焦。
 - `focusChanged` 比较操作前后的前台应用，同一目标应用内提升窗口时比较 AX 焦点窗口。不会读取其他应用的 AX 内容。`onCurrentSpace` 表示已核实目标位于当前空间。证据不足时相应字段为 `unknown`。
 - 恢复或激活一经尝试，重新调用 `listWindows` 并获取新观察。未确认时只读核验，不重发。测试人工最小化时先用当前窗口请求 `handoff(user_action)`，继续核查后以新请求重新列窗。
