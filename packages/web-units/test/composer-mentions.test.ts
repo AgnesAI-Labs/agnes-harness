@@ -296,6 +296,25 @@ describe('file chips in the draft', () => {
       act(() => handle.restoreDraftReferences(restored.getDraftReferences()))
       act(() => handle.setDraft(`${remaining} @demo.md.bak @other/demo.md`))
       expect(handle.getAttachmentBlocks()).toEqual([link])
+
+      // The old writer saved files in text order and kept only path, name and directory.
+      const legacyReferences = {
+        files: files.map(({ path, name, directory }) => ({ path, name, directory })),
+        skills: [],
+      }
+      const reopened = mount({ initialDraft: text, initialDraftReferences: legacyReferences }).handle
+      act(() => {
+        handle.setDraft(text)
+        handle.clearImageBlocks()
+      })
+      expect(handle.getAttachmentBlocks()).toEqual([])
+      act(() => handle.restoreDraftReferences(legacyReferences))
+      for (const draft of [reopened, handle]) {
+        expect(draft.getAttachmentBlocks()).toEqual(links)
+        expect(draft.getDraftReferences()).toEqual(saved)
+        act(() => draft.setDraft(remaining))
+        expect(draft.getAttachmentBlocks()).toEqual([link])
+      }
     },
   )
 
@@ -305,6 +324,16 @@ describe('file chips in the draft', () => {
       initialDraftReferences: { files: [a, b], skills: [] },
     })
     expect(handle.getAttachmentBlocks()).toEqual([linkA, linkB])
+    // A hand-typed path alongside a saved short label does not rebind the file.
+    act(() => {
+      handle.setDraft('@b/demo.md @demo.md')
+      handle.restoreDraftReferences({ files: [b], skills: [] })
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
+    act(() => handle.setDraft('@b/demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([])
+    act(() => handle.restoreDraftReferences({ files: [b], skills: [] }))
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
     const windows = { ...b, path: 'C:\\synthetic\\b\\demo.md' }
     for (const label of ['b/demo.md', 'synthetic/b/demo.md', windows.path, 'demo.md']) {
       act(() => {
@@ -320,6 +349,11 @@ describe('file chips in the draft', () => {
       })
       expect(handle.getAttachmentBlocks()).toEqual([])
     }
+    act(() => {
+      handle.setDraft('@b/demo.md')
+      handle.restoreDraftReferences({ files: [{ ...b, label: 'synthetic/b/demo.md' }], skills: [] })
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
     const nested = { ...b, path: '/synthetic/c/b/demo.md' }
     act(() => {
       handle.setDraft('@b/demo.md')

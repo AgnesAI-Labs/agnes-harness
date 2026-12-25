@@ -130,7 +130,7 @@ When the bot is ready and the binding screen asks for a private message, Feishu 
 
 ### Attach files and images
 
-When you select two workspace files with the same name using `@`, the composer adds a folder to distinguish them, for example `@demo.md` and `@b/demo.md`. Each label keeps its original path when you reorder the references, delete one, or restore the draft. Typing a filename alone does not attach a file.
+When you select two workspace files with the same name using `@`, the composer adds a folder to distinguish them, for example `@demo.md` and `@b/demo.md`. Each label keeps its original path when you reorder the references, delete one, or restore the draft. For older drafts, the composer checks labels against the saved paths in the order the references first appear in the text. Typing a filename alone does not attach a file.
 
 Click the paperclip beside Send, paste files, or drag them onto the composer. Up to 50 attachments are accepted, including empty files. Files and images upload originals in sequential 1 MiB chunks with progress, verification and Cancel. Originals are limited to 100 MiB per file and message; PNG/JPEG visual originals are additionally limited to 20 MiB and 64 million pixels. An interrupted upload can resume in the same live worker by selecting Retry; a worker restart requires a new upload. Intake expires after 30 minutes and is cleared on session close. Reloading the page requires selecting the source again. Generic files retain their declared MIME; visual images are validated against their bytes.
 
