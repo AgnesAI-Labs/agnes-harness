@@ -324,6 +324,21 @@ describe('file chips in the draft', () => {
       initialDraftReferences: { files: [a, b], skills: [] },
     })
     expect(handle.getAttachmentBlocks()).toEqual([linkA, linkB])
+    // A typed path before the first saved reference cannot be the second saved file.
+    const legacy = { files: [b, a], skills: [] }
+    act(() => {
+      handle.setDraft('@a/demo.md @b/demo.md @demo.md')
+      handle.restoreDraftReferences(legacy)
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkB, linkA])
+    act(() => handle.setDraft('@demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([linkA])
+    // Both possible assignments now fit the saved order. Leave uncertain text unlinked.
+    act(() => {
+      handle.setDraft('@b/demo.md @demo.md @a/demo.md')
+      handle.restoreDraftReferences(legacy)
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
     // A hand-typed path alongside a saved short label does not rebind the file.
     act(() => {
       handle.setDraft('@b/demo.md @demo.md')
