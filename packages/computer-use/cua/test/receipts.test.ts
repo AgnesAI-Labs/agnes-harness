@@ -82,9 +82,9 @@ describe.each(writes)('S5 reviewed $method', (request) => {
     // stage, failure, dispatched (absent if unknown), receiver events, completed effects
     ['before queue', 'TIMEOUT', false, 0, 0],
     ['queue', 'DESKTOP_QUEUE_TIMEOUT', false, 0, 0],
-    ['before native call', 'UNKNOWN_OUTCOME', undefined, 0, 0],
-    ['during native call', 'UNKNOWN_OUTCOME', undefined, 0, 0],
-    ['after effect', 'UNKNOWN_OUTCOME', undefined, 1, 1],
+    ['before native call', 'TIMEOUT', undefined, 0, 0],
+    ['during native call', 'TIMEOUT', undefined, 0, 0],
+    ['after effect', 'TIMEOUT', undefined, 1, 1],
     ['prefix', 'PARTIAL', true, 1, 0],
     ['cleanup after prefix', 'CLEANUP_FAILED', true, 1, 0],
     ['readback', 'READBACK_FAILED', true, 1, 1],
@@ -161,6 +161,8 @@ describe.each(writes)('S5 reviewed $method', (request) => {
         .catch((error: unknown) => error)
       drain?.()
       expect(result).toMatchObject({ code })
+      // An authenticated timeout is a reason, never proof of non-delivery.
+      if (code === 'TIMEOUT' && dispatched === undefined) expect(result).toMatchObject({ next: 'verify' })
       if (!(result instanceof Error)) throw Error('expected failure')
       const facts = Object.getOwnPropertyDescriptor(result, 'details')
       expect(facts).toMatchObject({ enumerable: false, writable: false, configurable: false })

@@ -1,6 +1,11 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { type DeviceMethod, declareCapabilities, type ProviderCapabilities } from '@agnes/cua'
+import {
+  type DeviceMethod,
+  declareCapabilities,
+  type MethodError,
+  type ProviderCapabilities,
+} from '@agnes/cua'
 import type { ConnectionPeer, DeviceSource } from '@agnes/cua-contract'
 import { parseJson } from '@agnes/cua-contract/wire'
 import { type DesktopStamp, macControlStamp } from './control.js'
@@ -73,10 +78,15 @@ export function readStatus(bytes: Buffer) {
 }
 
 export function probeFailure(error: unknown) {
-  const failure = error as { status?: number; code?: string | number }
-  if (failure.status === 75 || failure.code === 75 || failure.code === 'ETIMEDOUT') return 'TIMEOUT'
-  if (failure.status === 78 || failure.code === 78) return 'DESKTOP_UPDATE_REQUIRED'
-  return 'DESKTOP_UNAVAILABLE'
+  const failure = error as { status?: number; code?: string | number } | null
+  const status = failure?.status
+  const code =
+    status === 75 || failure?.code === 75 || failure?.code === 'ETIMEDOUT'
+      ? 'TIMEOUT'
+      : status === 78 || failure?.code === 78
+        ? 'DESKTOP_UPDATE_REQUIRED'
+        : 'DESKTOP_UNAVAILABLE'
+  return code satisfies MethodError['code']
 }
 
 // Only routes with no independent AX implementation disappear. Element clicks,

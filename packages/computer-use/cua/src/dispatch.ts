@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Connection, Lease, MethodCall } from '@agnes/cua-contract'
+import type { Connection, Lease, MethodCall, Failure as NativeFailure } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
 import { verifySend } from './policy.js'
 import {
@@ -53,10 +53,12 @@ const recovery = {
   NATIVE_UNAVAILABLE: 'stop',
   APP_NOT_RUNNING: 'stop',
   SESSION_LOCKED: 'stop',
+  EXPIRED_PLAN: 'review',
+  DESKTOP_UPDATE_REQUIRED: 'stop',
   DESKTOP_UNAVAILABLE: 'stop',
   UNSUPPORTED: 'stop',
   TIMEOUT: 'stop',
-} as const
+} as const satisfies Record<NativeFailure, string> & Record<string, string>
 
 type Failure = keyof typeof recovery
 export class MethodError extends Error {
@@ -419,10 +421,15 @@ export async function dispatchMethod(
     const cause = pending?.failure ?? error
     let reason = failure(cause, signal)
     if (!write) throw reason
-    if (['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(reason.code))
+    const refusal = refusalFor(pending?.failure, lease, proof.operationId)
+    // Only an authenticated reply can distinguish a native timeout from
+    // a lost receipt. Neither authorizes a retry after a possible dispatch.
+    if (refusal && pending?.dispatched !== false && reason.code !== 'CLEANUP_FAILED')
+      reason = new MethodError(refusal.code, 'verify')
+    else if (['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(reason.code))
       reason = new MethodError('UNKNOWN_OUTCOME')
     const rejected = writeError(reason, lease, proof.operationId, ids, pending?.dispatched)
-    const detail = refusalFor(pending?.failure, lease, proof.operationId)?.detail
+    const detail = refusal?.detail
     if (detail) Object.defineProperty(rejected, 'detail', { value: detail })
     if (pending?.axCode !== undefined) axCodes.set(rejected, pending.axCode)
     throw rejected
