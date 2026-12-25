@@ -64,6 +64,13 @@ require separate checks.
 
 ## Local debug builds
 
+A local debug build with a pinned signing certificate declares `macos-ax-v1`.
+The CLI pins its certificate fingerprint and build sequence. The installer verifies
+the manifest, archive, signer and registered owner. The launcher verifies the same
+signer and executable digest again before starting the broker. Desktop approval,
+device permissions and the single-use operation permit still apply.
+
+Ad hoc builds declare `diagnostics-v1` and cannot open an execution lease.
 Leave all three debug variables unset for ad hoc signing. Rebuilding can change
 the identity macOS uses for Accessibility and Screen Recording. Reuse the same
 verified build for ordinary testing. To test upgrades, configure the same inputs

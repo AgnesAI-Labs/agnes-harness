@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createActionApi } from '@agnes/cua/protocol'
 import type { Call, LaunchSpec } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
+import { verifyDebug } from '../scripts/artifact.mjs'
 import { createProvider, macControlStamp, macDevelopmentDial } from '../src/index.js'
 
 const dir = fileURLToPath(new URL(`../dist/native/darwin-${process.arch}/`, import.meta.url))
@@ -23,7 +24,11 @@ it.skipIf(!live && process.env.AGH_CUA_MACOS_AX_ONLY !== '1')(
   async () => {
     const raw = stage('manifest.json')
     const m = JSON.parse(raw.toString())
+    const pair = verifyDebug()
     expect(m.channel).toBe('debug')
+    expect(pair.debugIdentity).toMatch(/^[A-F0-9]{40}$/)
+    expect(m.capabilitySet).toBe('macos-ax-v1')
+    expect(raw.toString('base64')).toBe(pair.manifest)
     expect(verify(null, raw, readFileSync(join(dir, 'raw/debug.pub')), stage('manifest.sig'))).toBe(true)
     expect(sha(stage('helper.zip'))).toBe(m.sha256)
     const root = mkdtempSync(join(realpathSync(tmpdir()), 'agh-mac-'))
@@ -44,6 +49,8 @@ it.skipIf(!live && process.env.AGH_CUA_MACOS_AX_ONLY !== '1')(
       const install = {
         desktopControl,
         app,
+        debugIdentity: pair.debugIdentity,
+        capabilitySet: m.capabilitySet,
         contractSha256: m.contractSha256,
         helperBuild: m.helperBuild,
         manifestDigest: sha(raw),

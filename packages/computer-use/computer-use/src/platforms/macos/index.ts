@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { macActionCatalog } from '@agnes/cua-macos'
 import type { MacPayload } from '@agnes/cua-macos/install'
+import { matchesMacCapabilities } from '@agnes/cua-macos/pair'
 import { connectLocal } from '../../diagnostics/local.js'
 import type { HandoffViewer } from '../../runtime/handoff-control.js'
 import { afterHandoff } from '../../runtime/handoff-store.js'
@@ -39,7 +40,7 @@ export const macOS = {
   targets: ['darwin-arm64', 'darwin-x64'],
   provider: '@agnes/cua-macos',
   identity: 'apple',
-  capabilities: { debug: 'diagnostics-v1', release: 'macos-ax-v1' },
+  accepts: matchesMacCapabilities,
   load(artifact: WithoutArchive<MacPayload>, archive: string) {
     const payload = { ...artifact, archive }
     return {

@@ -26,7 +26,7 @@ export function selectPlatform(artifact: Artifact, pin: Manifest, archive: () =>
     pin.provider !== adapter.provider ||
     pin.identity?.kind !== adapter.identity ||
     pin.channel !== (artifact.channel ?? 'debug') ||
-    pin.capabilitySet !== adapter.capabilities[pin.channel] ||
+    !adapter.accepts(pin, artifact) ||
     !artifact.contractSha256 ||
     pin.contractSha256 !== artifact.contractSha256
   )

@@ -118,6 +118,7 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
         app,
         helperBuild: manifest.helperBuild,
         capabilitySet: manifest.capabilitySet,
+        ...(target.debug && { debugIdentity: target.debug.identity }),
         contractSha256: manifest.contractSha256,
         manifestDigest: digest,
         executableSha256: sha(binary),

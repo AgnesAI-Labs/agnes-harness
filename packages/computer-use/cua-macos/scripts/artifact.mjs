@@ -66,7 +66,7 @@ export function manifestBytes(zip, expandedBytes, trust, debug) {
       sizeBytes: zip.length,
       expandedBytes,
       identity: trust?.identity ?? { kind: 'apple', id: debugId, publisher: debug.identity },
-      capabilitySet: trust ? 'macos-ax-v1' : 'diagnostics-v1',
+      capabilitySet: trust || debug.identity !== 'adhoc' ? 'macos-ax-v1' : 'diagnostics-v1',
       keyId: trust?.keyId ?? 'debug-local',
     })}\n`,
   )

@@ -51,9 +51,11 @@ async function exercise(executable: string, args: string[]) {
           }),
         )
       : readFileSync(staged)
-  const { channel, helperBuild, contractSha256, capabilitySet } = JSON.parse(manifest.toString())
+  const { channel, helperBuild, contractSha256, capabilitySet, identity } = JSON.parse(manifest.toString())
   expect(channel).toBe('debug')
-  expect(capabilitySet).toBe('diagnostics-v1')
+  // --diagnostic-ipc must deny actions even inside an execution-capable app.
+  const fixed = executable !== debugWorker && /^[A-F0-9]{40}$/.test(identity?.publisher)
+  expect(capabilitySet).toBe(fixed ? 'macos-ax-v1' : 'diagnostics-v1')
   const spec = {
     platform: 'darwin',
     arch: process.arch as 'x64' | 'arm64',

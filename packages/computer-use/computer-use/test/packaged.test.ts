@@ -9,7 +9,7 @@ const pin = {
   capabilitySet: 'diagnostics-v1',
   triple: 'darwin-arm64',
   channel: 'debug',
-  identity: { kind: 'apple' },
+  identity: { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: 'adhoc' },
   contractSha256: 'a'.repeat(64),
 } as Manifest
 const artifact: Artifact = {
@@ -40,6 +40,42 @@ it('binds the matching packaged platform lazily without opening a device', async
   } finally {
     await row.lifecycle.close('exit')
   }
+})
+
+it('requires matching build trust, leaf, sequence and execution declaration for a fixed development build', () => {
+  host('darwin', 'arm64')
+  const leaf = 'B'.repeat(40)
+  const signed = {
+    ...pin,
+    keyId: 'debug-local',
+    identity: { kind: 'apple' as const, id: 'ai.agnes.computer-use.debug', publisher: leaf },
+    releaseSequence: 2,
+    capabilitySet: 'macos-ax-v1',
+  }
+  const build = {
+    ...artifact,
+    manifest: Buffer.from(JSON.stringify(signed)).toString('base64'),
+    debugIdentity: leaf,
+    debugSequence: 2,
+  }
+  const archive = vi.fn(() => 'fixture')
+  for (const change of [
+    { debugSequence: 1 },
+    { debugIdentity: 'C'.repeat(40) },
+    { debugIdentity: 'adhoc' },
+    { debugIdentity: undefined },
+  ])
+    expect(() => selectPlatform({ ...build, ...change } as Artifact, signed, archive)).toThrow(
+      'UNVERIFIED_HELPER',
+    )
+  for (const change of [
+    { capabilitySet: 'diagnostics-v1' },
+    { keyId: 'release-1' },
+    { identity: { ...signed.identity, id: 'ai.agnes.computer-use' } },
+  ])
+    expect(() => selectPlatform(build, { ...signed, ...change }, archive)).toThrow('UNVERIFIED_HELPER')
+  expect(archive).not.toHaveBeenCalled()
+  expect(selectPlatform(build, signed, archive).mount).toBeTypeOf('function')
 })
 
 it('rejects mismatched pins before reading an archive or selecting an execution device', () => {

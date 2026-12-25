@@ -18,6 +18,7 @@ import { crc32 } from 'node:zlib'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { withLease } from '../src/device.js'
 import { executable, name } from '../src/files.js'
+import { macDevelopmentDial, macLaunchSpec } from '../src/index.js'
 import { type MacPayload, macInstaller } from '../src/install.js'
 import { ownerRef } from '../src/registry.js'
 
@@ -25,6 +26,14 @@ const system = vi.hoisted(() => ({ leaf: '', busy: false, healthy: true, trusted
 vi.mock('node:child_process', () => ({
   execFile() {
     throw Error('Unexpected native command')
+  },
+  execFileSync(command: string, args: string[]) {
+    if (
+      command === '/usr/bin/codesign' &&
+      args.includes(`=identifier "ai.agnes.computer-use.debug" and certificate leaf = H"${'B'.repeat(40)}"`)
+    )
+      throw Error('SIGNER_CHANGED')
+    throw Error('Unexpected execution')
   },
   spawnSync(command: string, args: string[]) {
     const result = (status: number, stdout = '') => ({
@@ -84,6 +93,7 @@ function fixture(
   build = sequence,
   channel: 'debug' | 'release' = 'release',
   debugIdentity?: string,
+  capabilitySet = channel === 'release' || debugIdentity ? 'macos-ax-v1' : 'diagnostics-v1',
 ): MacPayload {
   const locals: Buffer[] = []
   const central: Buffer[] = []
@@ -149,7 +159,7 @@ function fixture(
       sizeBytes: archive.length,
       expandedBytes,
       identity: { kind: 'apple', id: `ai.agnes.computer-use${release ? '' : '.debug'}`, publisher },
-      capabilitySet: release ? 'macos-ax-v1' : 'diagnostics-v1',
+      capabilitySet,
       keyId,
     }),
   )
@@ -376,9 +386,15 @@ mac('never adopts a redirected registry or a changed debug build', () => {
   expect(readFileSync(join(old.app, executable), 'utf8')).toBe('1')
 })
 
-mac('pins the debug leaf across independent builds and restores the last healthy app', () => {
+mac('pins the debug leaf across independent builds and restores the last healthy app', async () => {
   const home = temporaryHome()
   const leaf = 'B'.repeat(40)
+  for (const mismatched of [
+    fixture(1, 1, 'debug', undefined, 'macos-ax-v1'),
+    fixture(1, 1, 'debug', leaf, 'diagnostics-v1'),
+    fixture(1, 1, 'debug', leaf, 'unknown'),
+  ])
+    expect(macInstaller(mismatched, home, owner).install).toThrow('UNTRUSTED_DISTRIBUTION')
   const one = fixture(1, 1, 'debug', leaf)
   const two = fixture(2, 2, 'debug', leaf)
   const old = macInstaller(one, home, owner)
@@ -399,6 +415,18 @@ mac('pins the debug leaf across independent builds and restores the last healthy
     )
   old.install()
   const before = old.verify()
+  expect(before).toMatchObject({ capabilitySet: 'macos-ax-v1', debugIdentity: leaf })
+  // A changed signature after verify() must fail before even starting the broker.
+  const spec = macLaunchSpec(before, 'arm64', { device: 'fixture', desktop: 'seat' })
+  const dial = (capabilitySet: string) =>
+    macDevelopmentDial({
+      ...before,
+      capabilitySet,
+      grantCurrent: () => false,
+      consumeMethod: () => false,
+    })(spec, AbortSignal.timeout(2000))
+  await expect(dial('diagnostics-v1')).rejects.toThrow('UNVERIFIED_HELPER')
+  await expect(dial(before.capabilitySet)).rejects.toThrow('SIGNER_CHANGED')
   const journal = join(home, 'Library/Application Support/AGH Computer Use/debug.json')
   const original = readFileSync(journal)
   const damaged = JSON.parse(original.toString())

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, createPublicKey } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { type VerifiedDistribution, validateDistribution } from '@agnes/cua/distribution'
-import { nativeProtocol } from '@agnes/cua-contract/manifest'
+import { type Manifest, nativeProtocol } from '@agnes/cua-contract/manifest'
 import { compare, executable, type FileRecord, requireSafe, type Tree } from './files.js'
 import type { Source } from './registry.js'
 
@@ -20,6 +20,36 @@ export type MacPayload = Source & {
         manifestSha256: string
       }
   )
+
+// Match the declaration to the immutable build inputs before opening an
+// archive, then check the same rule against the authenticated manifest.
+export function matchesMacCapabilities(
+  pin: Manifest,
+  build: { channel?: Manifest['channel']; debugIdentity?: string; debugSequence?: number },
+) {
+  if (pin.channel === 'release') return build.channel === 'release' && pin.capabilitySet === 'macos-ax-v1'
+  if (build.channel === 'release' || pin.channel !== 'debug') return false
+  const { debugIdentity, debugSequence } = build
+  if (debugIdentity === undefined)
+    return (
+      debugSequence === undefined &&
+      pin.capabilitySet === 'diagnostics-v1' &&
+      pin.identity.publisher === 'adhoc'
+    )
+  return (
+    typeof debugIdentity === 'string' &&
+    /^[A-F0-9]{40}$/.test(debugIdentity) &&
+    typeof debugSequence === 'number' &&
+    Number.isSafeInteger(debugSequence) &&
+    debugSequence > 0 &&
+    debugSequence <= 999999999 &&
+    pin.keyId === 'debug-local' &&
+    pin.identity.id === 'ai.agnes.computer-use.debug' &&
+    pin.identity.publisher === debugIdentity &&
+    pin.releaseSequence === debugSequence &&
+    pin.capabilitySet === 'macos-ax-v1'
+  )
+}
 
 export const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
@@ -95,16 +125,7 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
       )
     } else {
       requireSafe(!previous && !('teamId' in payload) && !('manifestSha256' in payload))
-      if (debug)
-        requireSafe(
-          typeof payload.debugIdentity === 'string' &&
-            /^[A-F0-9]{40}$/.test(payload.debugIdentity) &&
-            typeof payload.debugSequence === 'number' &&
-            Number.isSafeInteger(payload.debugSequence) &&
-            payload.debugSequence > 0 &&
-            payload.debugSequence <= 999999999,
-        )
-      else requireSafe(!('debugSequence' in payload) && !('debugIdentity' in payload))
+      if (!debug) requireSafe(!('debugSequence' in payload) && !('debugIdentity' in payload))
     }
     const bundle = validateDistribution(
       { manifest, signature: decode(source.signature), archive: decode(source.archive) },
@@ -130,17 +151,11 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
       },
     )
     requireSafe(bundle.manifest.helperBuild.endsWith(`+${channel}`))
-    if (payload.channel === 'release')
+    requireSafe(matchesMacCapabilities(bundle.manifest, payload))
+    if (payload.channel === 'release' && !previous)
       requireSafe(
-        bundle.manifest.capabilitySet === 'macos-ax-v1' &&
-          (previous ||
-            (bundle.manifest.releaseSequence === payload.releaseSequence &&
-              bundle.manifest.helperBuild === payload.helperBuild)),
-      )
-    else
-      requireSafe(
-        bundle.manifest.capabilitySet === 'diagnostics-v1' &&
-          (!debug || bundle.manifest.releaseSequence === payload.debugSequence),
+        bundle.manifest.releaseSequence === payload.releaseSequence &&
+          bundle.manifest.helperBuild === payload.helperBuild,
       )
     const tree = unpack(bundle)
     const files: FileRecord = {}

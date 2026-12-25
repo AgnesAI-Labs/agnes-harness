@@ -101,6 +101,8 @@ it.skipIf(!live)(
     expect(installer.verify()).toEqual({
       app,
       manifestDigest: sha(manifest),
+      capabilitySet: 'macos-ax-v1',
+      debugIdentity: payload.debugIdentity,
       executableSha256: sha(readFileSync(bin)),
       helperBuild: JSON.parse(manifest.toString()).helperBuild,
       contractSha256: payload.contractSha256,

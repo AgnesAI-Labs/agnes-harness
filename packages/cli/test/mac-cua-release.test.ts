@@ -35,7 +35,7 @@ it('includes the verified helper in the plugin digest and refuses mixed installa
         contractSha256,
         channel: 'debug',
         capabilitySet: 'diagnostics-v1',
-        identity: { kind: 'apple' },
+        identity: { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: 'adhoc' },
         provider: '@agnes/cua-macos',
         bundle: 'helper.zip',
         sizeBytes: archive.length,
@@ -198,7 +198,10 @@ it.skipIf(process.platform !== 'darwin')(
       expect(() => verifyArtifact(input, publicKey, trust)).toThrow('Unsafe helper archive')
       expect(() => verifyArtifact(input, publicKey, { ...trust, releaseSequence: 13 })).toThrow('mismatch')
       const debug = manifestBytes(archive, 1, undefined, debugInputs({}))
-      expect(JSON.parse(debug.toString()).protocol).toEqual({ min: 2, max: 2 })
+      expect(JSON.parse(debug.toString())).toMatchObject({
+        capabilitySet: 'diagnostics-v1',
+        protocol: { min: 2, max: 2 },
+      })
       const identity = 'B'.repeat(40)
       const env = {
         AGH_CU_DEBUG_IDENTITY: identity.toLowerCase(),
@@ -220,7 +223,7 @@ it.skipIf(process.platform !== 'darwin')(
       const signed = manifestBytes(archive, 1, undefined, local)
       expect(JSON.parse(signed.toString())).toMatchObject({
         channel: 'debug',
-        capabilitySet: 'diagnostics-v1',
+        capabilitySet: 'macos-ax-v1',
         keyId: 'debug-local',
         releaseSequence: 2,
         identity: { id: 'ai.agnes.computer-use.debug', publisher: identity },

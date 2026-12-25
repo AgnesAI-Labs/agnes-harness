@@ -7,13 +7,15 @@ import { createNativeDial, type NativeDial } from '@agnes/cua/native-client'
 import type { LaunchSpec, Lease, MethodCall } from '@agnes/cua-contract'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { packet } from '@agnes/cua-contract/wire'
-import { macDevice } from './capabilities.js'
+import { macCapabilities, macDevice } from './capabilities.js'
 import { type DesktopStamp, macControlStamp } from './control.js'
 import { confirmPairing } from './pairing.js'
 
 export interface MacInstallation {
   readonly desktopControl?: DesktopStamp
   readonly channel?: 'release'
+  readonly capabilitySet: string
+  readonly debugIdentity?: string
   readonly teamId?: string
   readonly app: string
   readonly executableSha256: string
@@ -31,6 +33,10 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
   const release = install.channel === 'release'
   const bin = join(install.app, 'Contents', 'MacOS', 'AGH Computer Use')
   if (
+    install.capabilitySet !== macCapabilities.capabilitySet ||
+    (release
+      ? install.debugIdentity !== undefined
+      : !install.debugIdentity || !/^[A-F0-9]{40}$/.test(install.debugIdentity)) ||
     spec.protocol !== nativeProtocol ||
     spec.platform !== 'darwin' ||
     spec.helperBuild !== install.helperBuild ||
@@ -50,7 +56,7 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
       '-R',
       release
         ? `=anchor apple generic and identifier "ai.agnes.computer-use" and certificate leaf[subject.OU] = "${install.teamId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
-        : '=identifier "ai.agnes.computer-use.debug"',
+        : `=identifier "ai.agnes.computer-use.debug" and certificate leaf = H"${install.debugIdentity}"`,
       install.app,
     ],
     { timeout: 3000, stdio: 'ignore' },
