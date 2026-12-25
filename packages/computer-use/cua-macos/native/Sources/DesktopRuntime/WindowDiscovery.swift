@@ -77,15 +77,17 @@ enum WindowDiscovery {
   // match when the AX window and the owner's normal layer are unambiguous.
   static func isOnScreen(
     pid: pid_t, bounds: CGRect, peers: [CGRect?], layers: [WindowLayer]?,
-    hidden: Bool, minimized: Bool
+    hidden: Bool, minimized: Bool, expected: CGWindowID? = nil
   ) -> Bool {
     guard !hidden, !minimized, let layers,
       peers.allSatisfy({ $0?.isFiniteRect == true && $0?.isEmpty == false }),
       peers.filter({ $0 == bounds }).count == 1
     else { return false }
     let matches = layers.filter { $0.pid == pid && $0.layer == 0 && $0.bounds == bounds }
-    return matches.count == 1 && matches[0].onScreen && matches[0].id != kCGNullWindowID
-      && layers.filter({ $0.id == matches[0].id }).count == 1
+    // Matching geometry cannot replace an existing AX number with a same-frame sibling.
+    guard matches.count == 1, let match = matches.first, match.onScreen, match.id != kCGNullWindowID,
+      expected == nil || expected == match.id else { return false }
+    return layers.filter({ $0.id == match.id }).count == 1
   }
 
   // WindowServer can enumerate a parked window that AX does not expose.
@@ -442,7 +444,7 @@ extension Desktop {
       try demand(identity.rect.isFiniteRect)
       let onScreen = record.map { !hidden && !isMinimized && $0.onScreen } ?? WindowDiscovery.isOnScreen(
         pid: process.pid, bounds: identity.rect, peers: peers, layers: inventory,
-        hidden: hidden, minimized: isMinimized)
+        hidden: hidden, minimized: isMinimized, expected: w.binding.number ?? catalogID)
       let space = record.map { WindowSpace.read($0.id) }
       var row = WindowDiscovery.row(token, app: label, title: identity.title, bounds: identity.rect,
         onScreen: onScreen, currentSpace: space?.current)

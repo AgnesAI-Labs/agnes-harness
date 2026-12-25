@@ -176,6 +176,32 @@ final class WindowDiscoveryTests: XCTestCase {
     let missing = WindowStore()
     XCTAssertThrowsError(try missing.metadataState(app: "app", requested: second, after: shown))
     XCTAssertThrowsError(try missing.displayedForShow(after: shown))
+
+    // A CG number may now belong to a verified AX row. The old metadata
+    // request cannot migrate to that row or to the remaining same-frame twin.
+    let twin = WindowLayer(id: 8, pid: 42, bounds: bounds, layer: 0, alpha: 1)
+    let records = [(twin, "Document"), (layer, "Document")]
+    var mixed = WindowStore()
+    try mixed.supplement(records, pid: 42, app: "Lab")
+    let oldTwin = try XCTUnwrap(mixed.catalog[8])
+    let oldTarget = try XCTUnwrap(mixed.catalog[7])
+    let ax = WindowDiscovery.row("window", app: "Lab", title: "Document", bounds: bounds,
+      onScreen: true, currentSpace: true)
+    var refreshed = WindowStore()
+    try refreshed.supplement(records, pid: 42, app: "Lab", associated: [7: ax])
+    XCTAssertThrowsError(try refreshed.metadataState(app: "app", requested: oldTarget, after: mixed))
+    let request = try signedCall("getState", ["appHandle": "app", "windowId": oldTwin])
+    let reply = try refreshed.metadataState(app: request.params.string("appHandle"),
+      requested: request.params.string("windowId"), after: mixed)
+    let rows = try XCTUnwrap(reply["windows"] as? [Object])
+    let fresh = try XCTUnwrap(refreshed.catalog[8])
+    XCTAssertEqual(try rows.map { try $0.string("windowId") }, [fresh, "window"])
+    XCTAssertNotEqual(fresh, oldTwin)
+    XCTAssertEqual(rows[0]["metadataOnly"] as? Bool, true)
+    XCTAssertNil(rows[1]["metadataOnly"])
+    for token in [oldTarget, oldTwin, fresh] {
+      XCTAssertThrowsError(try refreshed.explicitTarget(token))
+    }
   }
 
   func testShowContractOnOriginalSpace() throws {
@@ -871,6 +897,16 @@ extension WindowDiscoveryTests {
         hidden: false, minimized: minimized)
     }
     XCTAssertTrue(onScreen([other, window]))
+    let adjacent = WindowLayer(id: 8, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    for candidate in [window, adjacent] {
+      XCTAssertEqual(WindowDiscovery.isOnScreen(pid: 1, bounds: rect, peers: [rect],
+        layers: [candidate], hidden: false, minimized: false, expected: 7), candidate.id == 7)
+    }
+    let moved = rect.offsetBy(dx: 60, dy: 0)
+    XCTAssertFalse(WindowDiscovery.displayed(.bound(window), id: 7, bounds: moved,
+      space: local, stageManager: false))
+    XCTAssertFalse(WindowDiscovery.isOnScreen(pid: 1, bounds: moved, peers: [moved],
+      layers: [window], hidden: false, minimized: false, expected: 7))
     XCTAssertFalse(onScreen([window], minimized: true))
     XCTAssertFalse(onScreen([parked]))
     XCTAssertFalse(onScreen([other]))

@@ -314,6 +314,8 @@ describe('connection window targets', () => {
     const read = { method: 'getState', params: { ...app, windowId: 'm' } } as const
     const limited = { ...observed('m', [displayed]), truncated: true, hasUnreadableElements: true }
     for (const reply of [
+      { ...limited, windows: [metadata, displayed] },
+      { ...limited, focusedWindowId: 'm' },
       { ...limited, windows: [row('m')] },
       { ...limited, windows: [row('m'), displayed] },
       { ...limited, windowId: 'd' },
@@ -333,6 +335,12 @@ describe('connection window targets', () => {
     refs.require('sibling', 'getState')
     refs.require('d', 'getState')
     for (const id of ['m', 'lost', 'unseen']) expect(refs.has(id)).toBe(false)
+    for (const retired of ['m', 'lost']) {
+      expect(() => refs.begin(list)([row(retired)])).toThrow('INVALID_RESULT')
+      expect(() => refs.begin(state)(observed('w', [row(retired)]))).toThrow('INVALID_RESULT')
+      expect(() => refs.resolve('activate', [row(retired)])).toThrow('INVALID_RESULT')
+      expect(refs.has(retired)).toBe(false)
+    }
     expect(() => refs.begin(state)(observed('w', [row('d')]))).toThrow('INVALID_RESULT')
     expect(() => refs.begin(list)([row('d')])).toThrow('INVALID_RESULT')
     expect(() => refs.require('d', 'click')).toThrow('WINDOW_NOT_EXPOSED')
@@ -341,6 +349,10 @@ describe('connection window targets', () => {
     refs.require('w', 'click')
     expect(() => interrupted(observed('d', [row('d')]))).toThrow('INVALID_RESULT')
     expect(refs.has('d')).toBe(false)
+    refs.clear()
+    expect(() => refs.begin(list)([row('d')])).toThrow('INVALID_RESULT')
+    refs.begin(list)([row('new-ax')])
+    refs.require('new-ax', 'invoke')
   })
 
   it('carries approved menu reads through a window cursor and denies a missing live capability', async () => {

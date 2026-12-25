@@ -369,12 +369,11 @@ export function createObservations(now: () => number) {
   }
 }
 
-function windowScope(row: CuaWindowInfo, prior?: ReadonlyMap<string, WindowScope>): WindowScope {
+function windowScope(row: CuaWindowInfo, metadata?: ReadonlySet<string>): WindowScope {
   if (row.metadataOnly) return row.displayedOnSpace ? 'displayed' : 'metadata'
   // A CG-only token cannot become writable. A show receipt can name an
   // AX window before its first public listWindows or getState observation.
-  const old = prior?.get(row.windowId)
-  check(old === undefined || old === 'shown' || old === 'window', 'INVALID_RESULT')
+  check(!metadata?.has(digest(row.windowId)), 'INVALID_RESULT')
   return 'window'
 }
 
@@ -393,6 +392,9 @@ const invalidating: ReadonlySet<CuaMethod> = new Set([
 export function createWindowTargets(remember: (id: string) => void, options?: ActionOptions) {
   // Replacing the map also retires outstanding completions, even if it was already empty.
   let known = new Map<string, WindowScope>()
+  // Keep negative evidence for this connection, even across an empty list,
+  // a lost refresh or clear(). A retired CG token can never name an AX window.
+  const metadata = new Set<string>()
   let showPreflight: { candidates: 'displayed' | ReadonlySet<string>; review?: ShowReview } | undefined
   function clear() {
     showPreflight = undefined
@@ -416,7 +418,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     const found = new Map<string, WindowScope>()
     for (const row of rows) {
       if (found.has(row.windowId)) throw Error('INVALID_RESULT')
-      found.set(row.windowId, windowScope(row, known))
+      found.set(row.windowId, windowScope(row, metadata))
     }
     const scopes = new Set(found.values())
     const displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
@@ -440,6 +442,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       if (!fresh) known.delete(id)
       else if (fresh !== 'window') known.set(id, fresh)
     }
+    if (displayedPreflight && rows[0]) metadata.add(digest(rows[0].windowId))
   }
 
   /** Call immediately before sending. Commit once, only after validating the live connection and grant. */
@@ -497,7 +500,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
         }
       } else if (request.method === 'listWindows') {
         for (const row of validateActionResult<'listWindows'>(request, result))
-          updates.set(row.windowId, windowScope(row, prior))
+          updates.set(row.windowId, windowScope(row, metadata))
       } else {
         const state = validateActionResult<'getState'>(request, result, options)
         const rows = state.windows
@@ -507,7 +510,9 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
               state.tree === '' &&
               state.truncated &&
               state.hasUnreadableElements &&
-              rows.some((row) => row.metadataOnly),
+              rows.some((row) => row.metadataOnly) &&
+              rows.every((row) => !row.metadataOnly || !metadata.has(digest(row.windowId))) &&
+              (!state.focusedWindowId || rows.some((row) => row.windowId === state.focusedWindowId)),
             'INVALID_RESULT',
           )
         }
@@ -520,8 +525,8 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
         for (const row of rows) {
           // A metadata refresh re-enumerates the catalog. New AX siblings
           // need a separate full observation before they can be targeted.
-          const scope = windowScope(row, prior)
-          if (limited && scope === 'window' && !prior.has(row.windowId)) continue
+          const scope = windowScope(row, metadata)
+          if (limited && scope === 'window' && prior.get(row.windowId) !== 'window') continue
           updates.set(row.windowId, limited && row.metadataOnly ? 'metadata' : scope)
         }
       }
@@ -531,6 +536,9 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
         remember(id)
         if (current !== known) throw Error('STALE_TARGET')
         next.set(id, scope)
+      }
+      for (const [id, scope] of updates) {
+        if (scope === 'metadata' || scope === 'displayed') metadata.add(digest(id))
       }
       known = next
     }
