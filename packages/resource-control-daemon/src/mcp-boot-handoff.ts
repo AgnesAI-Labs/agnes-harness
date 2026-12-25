@@ -120,7 +120,7 @@ export function createMcpBootHandoff({ store, profile, pool }: ResourceAdapterOp
   }
   const confirmOn =
     (launch: LaunchFreshMcpWorker): Handoff['confirm'] =>
-    async ({ snapshotRevision, targets, signal }) => {
+    async ({ snapshotRevision, snapshotWasReplacedBy, targets, signal }) => {
       if (!pool.isCurrentSharedWorker) return
       signal.throwIfAborted()
       const link = await launch(signal)
@@ -132,8 +132,10 @@ export function createMcpBootHandoff({ store, profile, pool }: ResourceAdapterOp
       if (!current()) throw new Error('shared worker retired before MCP boot confirmation')
       const registration = registrationFor(link, hello, profile.hash)
       if (!registration || !link.onExit) return
-      if (registration.snapshotRevision !== snapshotRevision)
-        throw new Error('MCP boot snapshot changed before confirmation')
+      if (registration.snapshotRevision !== snapshotRevision) {
+        if (snapshotWasReplacedBy(registration.snapshotRevision)) return
+        protocolError(link, 'MCP boot snapshot contradicts the published recovery snapshot')
+      }
       const expected = new Map(targets.map(({ serverId, revision }) => [serverId, revision]))
       if (registration.rows.some(({ serverId, revision }) => expected.get(serverId) !== revision))
         protocolError(link, 'MCP boot registration contradicts durable recovery targets')
@@ -164,28 +166,37 @@ export function createMcpBootHandoff({ store, profile, pool }: ResourceAdapterOp
         ]),
       )
       const sentAt = performance.now()
-      const raw = await link.command(
-        'resourceMcpConfirmBoot',
-        { mcpObservation: invitation, mcpBootRegistration: registration },
-        { timeoutMs: 31_000, signal: requestSignal },
-      )
+      let raw: unknown
+      try {
+        raw = await link.command(
+          'resourceMcpConfirmBoot',
+          { mcpObservation: invitation, mcpBootRegistration: registration },
+          { timeoutMs: 31_000, signal: requestSignal },
+        )
+      } catch (error) {
+        requestSignal.throwIfAborted()
+        // A registration with only settled rows has no outstanding attempt to expire.
+        if (
+          (error as { code?: unknown } | null)?.code === 'E_MCP_BOOT_CONFIRM_EXPIRED' &&
+          registration.rows.some((row) => row.remainingMs !== null) &&
+          selected.live() &&
+          targets.every(({ serverId }) => witness.bootIsCurrent(serverId))
+        )
+          return
+        throw error
+      }
       requestSignal.throwIfAborted()
       const rows = confirmedRows(raw, registration)
       if (!rows || rows.some(({ serverId, sequence }) => sequence <= (before.get(serverId) ?? 0)))
         protocolError(link, 'invalid shared MCP boot confirmation')
       // Use local dispatch time as a conservative bound. The Worker still owns the actual
       // attempt and the first turn's wait. No daemon timer or new connection is started here.
-      const isCurrent = () =>
-        selected.live() &&
-        rows.every(
-          ({ serverId, remainingMs }) =>
-            witness.bootIsCurrent(serverId) &&
-            (remainingMs === null || performance.now() < sentAt + remainingMs),
-        )
       return {
         invitation,
         rows,
-        isCurrent,
+        isCurrent: () => selected.live() && rows.every(({ serverId }) => witness.bootIsCurrent(serverId)),
+        isExpired: () =>
+          rows.some(({ remainingMs }) => remainingMs !== null && performance.now() >= sentAt + remainingMs),
         adopt: () => {
           selected.adopted = true
         },
@@ -198,6 +209,9 @@ export function createMcpBootHandoff({ store, profile, pool }: ResourceAdapterOp
         .recoverWithMcpBootHandoff(profile.name, {
           signal: lifetime.signal,
           confirm: confirmOn(launch),
+        })
+        .then(() => {
+          if (!binding?.adopted) binding = undefined
         })
         .catch(async (error: unknown) => {
           stop()

@@ -111,3 +111,54 @@ export async function verifyWorkspaceChangeSummaries({ page, runtime }: { page: 
     ),
   )
 }
+
+export async function prepareChangesReconnect(page: Page, path: string) {
+  let disconnect: (() => Promise<void>) | undefined
+  let connections = 0
+  let holdAfter: number | undefined
+  const heldChanges: Array<() => void> = []
+  await page.routeWebSocket('**', (socket) => {
+    const connection = ++connections
+    const server = socket.connectToServer()
+    const pending = new Set<number | string>()
+    disconnect = () => socket.close({ code: 1001, reason: 'Synthetic reconnect' })
+    socket.onMessage((raw) => {
+      const { id, method, params } = JSON.parse(raw.toString())
+      if (
+        holdAfter !== undefined &&
+        connection > holdAfter &&
+        method === '_agnes/v1/session.workspace.changes' &&
+        params?.path === path
+      )
+        pending.add(id)
+      server.send(raw)
+    })
+    server.onMessage((raw) => {
+      if (pending.delete(JSON.parse(raw.toString()).id) && holdAfter !== undefined)
+        heldChanges.push(() => socket.send(raw))
+      else socket.send(raw)
+    })
+  })
+  return async (beforeText: string, afterText: string) => {
+    const panel = page.getByTestId('changes-panel')
+    const diff = panel.getByTestId('changes-diff')
+    await panel.getByTestId('changes-scope-turn').check()
+    const before = panel.getByTestId('changes-version-before')
+    await before.check()
+    await expect(diff).toContainText(beforeText)
+    if (!disconnect) throw new Error('Missing workbench socket')
+    holdAfter = connections
+    try {
+      await disconnect()
+      // Projection reopening may cancel the first read and issue another on the same socket.
+      await expect.poll(() => heldChanges.length).toBeGreaterThan(0)
+      await expect(diff).toHaveCount(0)
+    } finally {
+      holdAfter = undefined
+      for (const release of heldChanges.splice(0)) release()
+    }
+    await expect(before).toBeChecked()
+    await expect(diff).toContainText(beforeText)
+    await expect(diff).not.toContainText(afterText)
+  }
+}

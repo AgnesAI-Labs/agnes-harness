@@ -7,11 +7,7 @@ import {
   terminalError,
   toContentBlocks,
 } from './prompt-budget.js'
-import {
-  listSessionWorkspace,
-  type ReferenceSearchOptions,
-  searchSessionReferences,
-} from './reference-search.js'
+import { type ReferenceSearchOptions, searchSessionReferences } from './reference-search.js'
 import * as scoped from './scoped-prompt.js'
 
 export type { PermissionOption, PermissionOutcome, PermissionRequest } from './permission.js'
@@ -28,6 +24,7 @@ import {
   type EventEnvelope,
   getHarnessMeta,
   type HarnessMeta,
+  JSONRPC_ERRORS,
   type SessionBudgetResult,
   type SessionDeliverablesResult,
   type SessionJob,
@@ -496,11 +493,11 @@ export class Session {
   }
 
   workspaceList(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this, path, false, options.signal)
+    return this.reads.workspaceList(path, false, options.signal)
   }
 
   workspaceBrowse(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this, path, true, options.signal)
+    return this.reads.workspaceList(path, true, options.signal)
   }
 
   searchReferences(
@@ -555,11 +552,24 @@ export class Session {
 
   async setModel(sel: Omit<SessionSetModelParams, 'sessionId' | 'permissionReceipt'>) {
     const conditional = sel.ifModelSwitch !== undefined
-    const result = await this.client.call<SessionSetModelResult>('_agnes/v1/session.setModel', {
-      sessionId: this.id,
-      ...sel,
-      ...scoped.configurationReceipt(this),
-    })
+    const result = await this.client
+      .call<SessionSetModelResult>('_agnes/v1/session.setModel', {
+        sessionId: this.id,
+        ...sel,
+        ...scoped.configurationReceipt(this),
+      })
+      .catch((error: unknown) => {
+        if (
+          conditional &&
+          error instanceof JsonRpcError &&
+          error.code === JSONRPC_ERRORS.INVALID_PARAMS &&
+          error.data.code === 'UNKNOWN_KEY' &&
+          error.data.key === 'ifModelSwitch'
+        )
+          error.message =
+            'The daemon does not support ifModelSwitch. Upgrade the daemon to use a conditional model switch.'
+        throw error
+      })
     if (conditional && result.modelSwitch?.seq !== result.effectiveFromSeq)
       throw new ProtocolViolation('Missing or mismatched model switch reference')
     return result

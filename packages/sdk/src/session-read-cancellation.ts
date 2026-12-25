@@ -1,4 +1,5 @@
 import {
+  AGNES_ERRORS,
   type AppServerParams,
   type AppServerResult,
   META_KEY,
@@ -9,7 +10,7 @@ import {
 } from '@agnes/protocol'
 import type { Client } from './client.js'
 import type { CallOptions, InitializeInfo, InitializeResponseBody } from './client-types.js'
-import { ProtocolViolation, RequestTimeout, TransportClosed } from './errors.js'
+import { JsonRpcError, ProtocolViolation, RequestTimeout, TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 import { recordWorkspaceAttachOffer, type WorkspaceAttachGrant } from './workspace-read-attach.js'
@@ -52,9 +53,58 @@ export function checkWorkspaceReadResult(method: string, result: unknown): void 
 }
 
 export type SessionReadBinding = {
+  sessionId: string
   initializing: Promise<InitializeInfo>
   workspaceAttachment?: WorkspaceAttachGrant
+  allowFallback?: boolean
   isCurrent: () => boolean
+}
+
+// A refusal of the negotiated form can leave the ordinary read available. Remember only the
+// exact offer that failed, on its connection or on its individual attachment.
+const retiredReadOffers = new WeakMap<InitializeInfo | WorkspaceAttachGrant, Map<string, Set<string>>>()
+const cancellationUnavailable = 'SESSION_READ_CANCELLATION_UNAVAILABLE'
+const compactUnavailable = {
+  [conditionalWorkspaceReadMethod]: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE',
+  [workspaceChangeSummaryMethod]: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE',
+  [workspaceListBatchMethod]: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE',
+} as const
+
+export function retireReadOffer(
+  info: InitializeInfo,
+  binding: SessionReadBinding,
+  method: string,
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  if (
+    binding.allowFallback === false ||
+    !(error instanceof JsonRpcError) ||
+    error.code !== AGNES_ERRORS.SEMANTIC_REJECTED ||
+    error.data.code !==
+      (compactUnavailable[method as keyof typeof compactUnavailable] ?? cancellationUnavailable)
+  )
+    return false
+  signal?.throwIfAborted()
+  if (!binding.isCurrent()) throw new TransportClosed({ reason: 'closed' })
+  const key = binding.workspaceAttachment ?? info
+  const sessions = retiredReadOffers.get(key) ?? new Map()
+  const methods = sessions.get(binding.sessionId) ?? new Set<string>()
+  methods.add(method)
+  sessions.set(binding.sessionId, methods)
+  retiredReadOffers.set(key, sessions)
+  return true
+}
+
+function readOfferCurrent(info: InitializeInfo, method: string, binding?: SessionReadBinding): boolean {
+  return (
+    !binding ||
+    binding.allowFallback === false ||
+    !retiredReadOffers
+      .get(binding.workspaceAttachment ?? info)
+      ?.get(binding.sessionId)
+      ?.has(method)
+  )
 }
 
 // Package-private opt-in. Session methods expose only the signal.
@@ -65,6 +115,7 @@ type SessionReadCallOptions = CallOptions & {
     sessionId: string
     binding: SessionReadBinding | undefined
     onDispatch?: () => void
+    ordinary?: boolean
   }
 }
 
@@ -76,28 +127,58 @@ export type SessionReadRpcOptions = RequestOptions & {
   }
 }
 
-export function callCancellableSessionRead<M extends WorkspaceReadRequest>(
+export async function callCancellableSessionRead<M extends WorkspaceReadRequest>(
   client: Client,
   method: M,
   params: AppServerParams<M>,
   signal?: AbortSignal,
-  binding?: SessionReadBinding,
+  binding?: SessionReadBinding | (() => SessionReadBinding),
+  ordinary = false,
 ): Promise<AppServerResult<M>> {
+  signal?.throwIfAborted()
   if (!signal && !binding) return client.call<AppServerResult<M>>(method, params)
+  const offeredMethod = workspaceCancellationMethod(method)
+  let negotiated: InitializeInfo | undefined
+  const dispatch = {
+    method: offeredMethod,
+    sessionId: params.sessionId,
+    binding: typeof binding === 'function' ? undefined : binding,
+    ordinary,
+  }
   const options: SessionReadCallOptions = {
     ...(signal ? { signal } : {}),
-    [sessionReadCancellation]: {
-      method: workspaceCancellationMethod(method),
-      sessionId: params.sessionId,
-      binding,
+    checkCapabilities(info) {
+      if (typeof binding === 'function') dispatch.binding ??= binding()
+      if (!ordinary && signal && supportsSessionReadCancellation(info, offeredMethod, dispatch.binding))
+        negotiated = info
     },
+    [sessionReadCancellation]: dispatch,
   }
-  const pending = client.call<AppServerResult<M>>(method, params, options)
-  if (!binding?.workspaceAttachment) return pending
-  return pending.then((result) => {
-    if (!binding.isCurrent()) throw new TransportClosed({ reason: 'closed' })
+  try {
+    const result = await client.call<AppServerResult<M>>(method, params, options)
+    if (
+      (negotiated || dispatch.binding?.workspaceAttachment) &&
+      dispatch.binding &&
+      !dispatch.binding.isCurrent()
+    )
+      throw new TransportClosed({ reason: 'closed' })
+    if (negotiated && !readOfferCurrent(negotiated, offeredMethod, dispatch.binding))
+      throw new TransportClosed({ reason: 'closed' })
     return result
-  })
+  } catch (error) {
+    const current = dispatch.binding
+    if (
+      method !== offeredMethod ||
+      !negotiated ||
+      !current ||
+      !retireReadOffer(negotiated, current, method, error, signal)
+    )
+      throw error
+    const fallback = await client.call<AppServerResult<M>>(method, params, options)
+    signal?.throwIfAborted()
+    if (!current.isCurrent()) throw new TransportClosed({ reason: 'closed' })
+    return fallback
+  }
 }
 
 /** Keep the original projection RPC deadline while the caller can independently stop waiting. */
@@ -120,7 +201,7 @@ export function dispatchProjectionRead<M extends ProjectionReadMethod>(
         method,
         sessionId,
         // Release this exact request even if its session handle has detached in the meantime.
-        binding: { initializing: binding.initializing, isCurrent: () => true },
+        binding: { sessionId, initializing: binding.initializing, isCurrent: () => true },
       },
     }
     void client
@@ -221,24 +302,27 @@ export function captureInitializeInfo(result: InitializeResponseBody, local: boo
   return info
 }
 
-export function supportsConditionalWorkspaceRead(
-  info: InitializeInfo,
-  attachment?: WorkspaceAttachGrant,
-): boolean {
-  return conditionalWorkspaceReads.has(info) || attachment?.offer.workspaceReadIfChanged === true
-}
-
-export function supportsWorkspaceChangeSummary(
-  info: InitializeInfo,
-  attachment?: WorkspaceAttachGrant,
-): boolean {
-  return workspaceChangeSummaries.has(info) || attachment?.offer.workspaceChangeSummary === true
-}
-
-export function supportsWorkspaceListBatch(info: InitializeInfo, attachment?: WorkspaceAttachGrant): boolean {
+export function supportsConditionalWorkspaceRead(info: InitializeInfo, binding: SessionReadBinding): boolean {
   return (
-    (workspaceListBatches.has(info) && supportsSessionReadCancellation(info, workspaceListMethod)) ||
-    attachment?.offer.workspaceListBatch === true
+    readOfferCurrent(info, conditionalWorkspaceReadMethod, binding) &&
+    (conditionalWorkspaceReads.has(info) ||
+      binding.workspaceAttachment?.offer.workspaceReadIfChanged === true)
+  )
+}
+
+export function supportsWorkspaceChangeSummary(info: InitializeInfo, binding: SessionReadBinding): boolean {
+  return (
+    readOfferCurrent(info, workspaceChangeSummaryMethod, binding) &&
+    (workspaceChangeSummaries.has(info) || binding.workspaceAttachment?.offer.workspaceChangeSummary === true)
+  )
+}
+
+export function supportsWorkspaceListBatch(info: InitializeInfo, binding: SessionReadBinding): boolean {
+  return (
+    readOfferCurrent(info, workspaceListBatchMethod, binding) &&
+    ((workspaceListBatches.has(info) &&
+      supportsSessionReadCancellation(info, workspaceListMethod, binding)) ||
+      binding.workspaceAttachment?.offer.workspaceListBatch === true)
   )
 }
 
@@ -261,10 +345,11 @@ export function initializeForReadCall(
 export function supportsSessionReadCancellation(
   info: InitializeInfo,
   method: string,
-  attachment?: WorkspaceAttachGrant,
+  binding?: SessionReadBinding,
 ): boolean {
+  if (!readOfferCurrent(info, method, binding)) return false
   if (cancellableReads.get(info)?.includes(method.slice('_agnes/v1/'.length))) return true
-  const offer = attachment?.offer
+  const offer = binding?.workspaceAttachment?.offer
   return (
     (method === workspaceListMethod && offer?.workspaceListBatch === true) ||
     (method === workspaceReadMethod && offer?.workspaceReadIfChanged === true) ||
@@ -286,7 +371,7 @@ export function readRpcOptions(
   if (!options.signal) return rpcOptions
   options.signal.throwIfAborted()
   if (!read.method) return rpcOptions
-  if (!supportsSessionReadCancellation(info, read.method, read.binding?.workspaceAttachment)) {
+  if (read.ordinary || !supportsSessionReadCancellation(info, read.method, read.binding)) {
     // Legacy list, read and changes RPCs hold the in-flight slot until the RPC really settles.
     if (read.method !== '_agnes/v1/session.workspace.browse') delete rpcOptions.signal
     return rpcOptions

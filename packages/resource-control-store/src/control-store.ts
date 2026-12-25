@@ -26,7 +26,10 @@ export class ResourceControlStore implements ResourceStateStore {
   private readonly directory: string
   private readonly tails = new Map<string, Promise<unknown>>()
   private readonly drives = new Map<string, Promise<unknown>>()
-  private readonly snapshotRevisions = new Map<string, string>()
+  private readonly publishedSnapshots = new Map<
+    string,
+    { revision: string; mcp: Awaited<ReturnType<McpResourceStore['workerManaged']>> }
+  >()
   private readonly snapshotWrites = new Map<string, number>()
   private onSuccessfulSnapshot:
     | ((profile: string, change?: { skillControlRevision: string }) => void)
@@ -194,7 +197,10 @@ export class ResourceControlStore implements ResourceStateStore {
             this.onSuccessfulSnapshot?.(
               params.profile as string,
               ['_agnes/v1/resources.desired.set', '_agnes/v1/skills.trust.set'].includes(method)
-                ? { skillControlRevision: this.snapshotRevisions.get(params.profile as string) ?? '' }
+                ? {
+                    skillControlRevision:
+                      this.publishedSnapshots.get(params.profile as string)?.revision ?? '',
+                  }
                 : undefined,
             ),
         )
@@ -230,12 +236,17 @@ export class ResourceControlStore implements ResourceStateStore {
       profile,
       publishSnapshot: async () => {
         await write(profile)
-        const revision = this.snapshotRevisions.get(profile)
+        const revision = this.publishedSnapshots.get(profile)?.revision
         if (!revision) throw new Error('missing published resource snapshot')
         return {
           revision,
+          currentRevision: () => this.publishedSnapshots.get(profile)?.revision,
+          matchesMcp: (rows) => {
+            const published = this.publishedSnapshots.get(profile)
+            return !!published && !this.snapshotWrites.has(profile) && jcs(published.mcp) === rows
+          },
           isCurrent: () =>
-            this.snapshotRevisions.get(profile) === revision &&
+            this.publishedSnapshots.get(profile)?.revision === revision &&
             !this.snapshotWrites.has(profile) &&
             !this.tails.has(profile) &&
             !this.drives.has(profile),
@@ -281,12 +292,12 @@ export class ResourceControlStore implements ResourceStateStore {
       mcpAuthority: 'resource-control' as const,
     }
     const bytes = JSON.stringify(snapshot)
-    const revision = createHash('sha256').update(bytes).digest('hex')
+    const published = { revision: createHash('sha256').update(bytes).digest('hex'), mcp: snapshot.mcp }
     const target = this.snapshotPath(profile)
     const windows = process.platform === 'win32' // guards-allow-platform: select shared Windows persistence; retain POSIX.
     if (windows) {
       await windowsWritePrivateFile(target, Buffer.from(bytes))
-      this.snapshotRevisions.set(profile, revision)
+      this.publishedSnapshots.set(profile, published)
       return
     }
     await mkdir(join(this.directory, 'worker-snapshots'), { recursive: true, mode: 0o700 })
@@ -300,7 +311,7 @@ export class ResourceControlStore implements ResourceStateStore {
         await handle.close()
       }
       await rename(temporary, target)
-      this.snapshotRevisions.set(profile, revision)
+      this.publishedSnapshots.set(profile, published)
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined)
     }

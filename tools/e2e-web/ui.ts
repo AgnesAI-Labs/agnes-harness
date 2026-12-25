@@ -1,5 +1,6 @@
-import { realpath } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { mkdir, realpath } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import type { NodeClient } from '@agnes/sdk'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { accessible, settled, translated } from './quality.js'
@@ -514,6 +515,36 @@ export async function expectWorkspacePath(page: Page, path: string) {
   await expect(hint).toBeHidden()
 }
 
+export async function registerSameNameWorkspace(client: NodeClient, workspace: string) {
+  const originalPath = await realpath(workspace)
+  const alternatePath = join(dirname(workspace), 'alternate-root', basename(workspace))
+  await mkdir(alternatePath, { recursive: true })
+  const { workspace: alternate } = await client.workspace.add(alternatePath)
+  const original = (await client.workspace.list()).items.find((item) => item.path === originalPath)
+  if (!original?.workspaceId || !alternate.workspaceId) throw new Error('Expected two registered workspaces')
+  expect(alternate.name).toBe(original.name)
+  return {
+    original: { ...original, workspaceId: original.workspaceId },
+    alternate: { ...alternate, workspaceId: alternate.workspaceId },
+  }
+}
+
+export async function chooseOtherSameNameWorkspace(
+  page: Page,
+  { original, alternate }: Awaited<ReturnType<typeof registerSameNameWorkspace>>,
+) {
+  const picker = workspacePicker(page)
+  await page.locator('#composer-workspace').click()
+  await expect(picker.getByRole('searchbox')).toBeFocused()
+  const current = await picker.locator('button[aria-current="true"]').first().getAttribute('title')
+  const [selected, sameName] = current === alternate.path ? [original, alternate] : [alternate, original]
+  await expect(picker.getByTitle(sameName.path, { exact: true })).toBeVisible()
+  await picker.getByTitle(selected.path, { exact: true }).click()
+  await expect(picker).toBeHidden()
+  await expectWorkspacePath(page, selected.path)
+  return selected
+}
+
 export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'workspace'>, locale = 'en') {
   const workspacePath = await realpath(runtime.workspace)
   const skip = page.getByTestId('first-run-skip')
@@ -662,6 +693,18 @@ export async function openWorkspace(page: Page, runtime: Runtime) {
     await page.getByTestId('first-run-skip').click()
     await expect(guide).toBeHidden()
   }
+  await chooseWorkspace(page, runtime)
+  await fresh(page)
+}
+
+/** Start in the runtime's workspace, defaulting the preferences only for a new browser context. */
+export async function openWorkbench(page: Page, runtime: Runtime) {
+  await page.addInitScript(() => {
+    if (location.protocol !== 'http:') return
+    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
+    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
+  })
+  await page.goto(runtime.url)
   await chooseWorkspace(page, runtime)
   await fresh(page)
 }

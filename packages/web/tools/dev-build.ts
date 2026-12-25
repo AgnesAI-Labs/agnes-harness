@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
+import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { BuildResult } from 'esbuild'
@@ -145,6 +145,18 @@ function publishCold(stage: string, backup: string) {
   }
 }
 
+function backupAsset(source: string, target: string) {
+  try {
+    linkSync(source, target)
+  } catch (error) {
+    // Some mounted workspaces permit regular files but cannot create hard links.
+    const code = (error as NodeJS.ErrnoException).code
+    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EXDEV', 'EMLINK'].includes(code)) throw error
+    if (!lstatSync(source).isFile()) throw error
+    copyFileSync(source, target, constants.COPYFILE_EXCL)
+  }
+}
+
 function publishChanges(stage: string, backup: string, writes: Set<string>, stale: string[]) {
   const replaced = new Set<string>()
   const paths = [...writes, ...stale]
@@ -154,10 +166,10 @@ function publishChanges(stage: string, backup: string, writes: Set<string>, stal
     mkdirSync(dirname(destination), { recursive: true })
     mkdirSync(dirname(join(backup, path)), { recursive: true })
     try {
-      linkSync(destination, join(backup, path))
+      backupAsset(destination, join(backup, path))
       replaced.add(path)
     } catch (error) {
-      if (!missing(error)) throw error
+      if (!missing(error) || lstatSync(destination, { throwIfNoEntry: false })) throw error
     }
   }
 

@@ -1582,16 +1582,17 @@ describe('Inference segment', () => {
   it.each([
     { code: 'RATE_LIMIT', hint: 2499, backoff: 1000, wait: 2499 },
     { code: 'RATE_LIMIT', hint: 2500, backoff: 1000, wait: 2500 },
-    { code: 'RATE_LIMIT', hint: 2501, backoff: 1000, wait: null },
+    { code: 'RATE_LIMIT', hint: 2501, backoff: 1000, wait: 2501 },
     { code: 'RATE_LIMIT', hint: 1000, backoff: 2500, wait: 2500 },
-    { code: 'RATE_LIMIT', hint: 1000, backoff: 2501, wait: null },
+    { code: 'RATE_LIMIT', hint: 1000, backoff: 2501, wait: 2501 },
     { code: 'RATE_LIMIT', hint: undefined, backoff: 2501, wait: 2501 },
     { code: 'RATE_LIMIT', hint: 0, backoff: 2501, wait: 2501 },
     { code: 'RATE_LIMIT', hint: -1, backoff: 2501, wait: 2501 },
     { code: 'RATE_LIMIT', hint: 1000.5, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 2500.5, backoff: 1000, wait: 2501 },
     { code: 'TRANSPORT', hint: 2501, backoff: 1000, wait: 2501 },
   ] as const)(
-    'settles $code with hint $hint ms and backoff $backoff ms against a 2500 ms model limit',
+    'settles $code with hint $hint ms and backoff $backoff ms independently of a 2500 ms model limit',
     async ({ code, hint, backoff, wait }) => {
       let now = 1_757_203_200_000
       const provider = fakeProvider([
@@ -1613,37 +1614,26 @@ describe('Inference segment', () => {
       preset.model.timeoutMs = 2500
       preset.model.retry.baseDelayMs = backoff
       const { session, log } = await openSession({ provider, preset, clock: () => now })
-      const signal = new AbortController().signal
       try {
         await session.enqueue('next-turn', {
           actor,
           content: [{ type: 'text', text: 'go' }],
-          ...(wait === null || wait <= 2500 ? { timeLimitMs: 2501 } : {}),
+          ...(wait <= 2500 ? { timeLimitMs: 2501 } : {}),
         })
         await session.acceptInput()
-        if (wait === null) {
-          expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
-          expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
-            reason: 'error',
-            error: { code: 'RATE_LIMIT', message: 'busy. Retry wait 2501 ms exceeds model timeout 2500 ms' },
-          })
-          expect(provider.calls).toBe(1)
-          expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(1)
-        } else {
-          expect(await session.runInference()).toEqual({ phase: 'inference' })
-          const notBefore = now + wait
-          expect(session.op()?.phase).toMatchObject({
-            kind: 'inference',
-            gen: { status: 'retry_wait', attempt: 1, notBefore: new Date(notBefore).toISOString() },
-          })
-          now = notBefore - 1
-          await session.runInference()
-          expect(provider.calls).toBe(1)
-          now = notBefore
-          await session.runInference()
-          expect(provider.calls).toBe(2)
-          expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(2)
-        }
+        expect(await session.runInference()).toEqual({ phase: 'inference' })
+        const notBefore = now + wait
+        expect(session.op()?.phase).toMatchObject({
+          kind: 'inference',
+          gen: { status: 'retry_wait', attempt: 1, notBefore: new Date(notBefore).toISOString() },
+        })
+        now = notBefore - 1
+        await session.runInference()
+        expect(provider.calls).toBe(1)
+        now = notBefore
+        await session.runInference()
+        expect(provider.calls).toBe(2)
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(2)
         expect(session.pendingEffects()).toEqual([])
       } finally {
         await session.close()
@@ -2923,7 +2913,7 @@ it.each([Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, Number.MAX_VALUE])
       await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
       expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
         reason: 'error',
-        error: { code: 'RATE_LIMIT', message: 'capacity exhausted; retries exhausted after 1 attempts' },
+        error: { code: 'RATE_LIMIT', message: 'capacity exhausted. Retry wait exceeds the supported limit' },
       })
       expect(provider.calls).toBe(1)
     } finally {

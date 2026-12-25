@@ -1,4 +1,6 @@
 import {
+  AGNES_ERRORS,
+  attachmentErrorCode,
   type ContentBlock,
   decodeSafeImages,
   MAX_FRAME_BYTES,
@@ -23,6 +25,7 @@ import {
 } from '@agnes/web-client'
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
+import { fileMentionOf } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import type { ComposerDraftReferences, ComposerDrafts } from '../composer-drafts.js'
 import { showCommandFeedback } from './command-feedback.js'
@@ -44,6 +47,46 @@ function updateDraftStorage(key: string, value: string | null): void {
     }
   } catch {
     // Local draft bookkeeping must not change the SDK submission outcome.
+  }
+}
+
+function mergeFileReferences(
+  original: ComposerDraftReferences['files'],
+  newer: ComposerDraftReferences['files'],
+) {
+  const byLabel = new Map(newer.map((file) => [file.label ?? file.name, file]))
+  let reselect = false
+  const recovered = original.filter((file) => {
+    const next = byLabel.get(file.label ?? file.name)
+    reselect ||= !!next && next.path !== file.path
+    return !next
+  })
+  return { files: [...recovered, ...newer], reselect }
+}
+
+/** Keep the user's attachments in the draft, without resubmitting or reviving a rejected receipt. */
+function restoreDraftAttachments(
+  runtime: AppSessionContext['composerRuntime'],
+  submitted: ReturnType<typeof runtime.getAttachmentBlocks>,
+  error: unknown,
+): boolean {
+  const original = submitted.filter((block) => !fileMentionOf(block))
+  if (!original.length) return true
+  if (runtime.hasPendingImages()) return false
+  const code = attachmentErrorCode(error)
+  const rejected =
+    code === 'ATTACHMENT_MISSING' ||
+    code === 'ATTACHMENT_NOT_AUTHORIZED' ||
+    code === 'ATTACHMENT_HASH_MISMATCH'
+  const reusable = rejected ? original.filter((block) => block.type !== 'resource_link') : original
+  if (!reusable.length) return false
+  const combined = [...reusable, ...runtime.getAttachmentBlocks().filter((block) => !fileMentionOf(block))]
+  try {
+    validateUserAttachments(combined)
+    runtime.restoreAttachmentBlocks(combined)
+    return reusable.length === original.length
+  } catch {
+    return false
   }
 }
 
@@ -618,39 +661,71 @@ export function createSubmissionController(
             context.sessionYoloEnabled = undefined
             context.render()
           }
-          // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
-          // already accepted. That is not a failed send, so the sent text must not come back as a draft.
-          if (composer && cleared && !context.intentionalClose && !unresolvedSubmission(error)) {
+          const tracked = unresolvedSubmission(error)
+          const rpcCode = error instanceof JsonRpcError ? error.code : undefined
+          const errorCode = (error as { data?: { code?: unknown } } | null)?.data?.code
+          const uncertain =
+            sendAttempted &&
+            (rpcCode === AGNES_ERRORS.REQUEST_TIMEOUT ||
+              rpcCode === AGNES_ERRORS.OUTCOME_UNKNOWN ||
+              errorCode === 'UNCERTAIN' ||
+              errorCode === 'OUTCOME_UNKNOWN' ||
+              errorCode === 'REQUEST_TIMEOUT' ||
+              (rpcCode === undefined && submission.snapshot.phase !== 'refused'))
+          let reselect = false
+          // Tracked commands recover by their original ID. Intentional connection closure
+          // can reject a prompt the daemon has already accepted.
+          const recoverDraft = composer && cleared && !context.intentionalClose && !tracked
+          if (recoverDraft) {
             const laterDraft = runtime.getDraft()
             const later = runtime.getDraftReferences()
-            const restoreAttachments =
-              !later.files.length && !runtime.getAttachmentBlocks().length && !runtime.hasPendingImages()
             const aside = parseSideQuestion(laterDraft) !== undefined
             const text = aside ? composer.draft : [composer.draft, laterDraft].filter(Boolean).join('\n')
             if (!aside && composer.draft) runtime.setDraft(text)
             if (aside || composer.draft) updateDraftStorage(context.composerDraftKey, text)
-            if (restoreAttachments) runtime.restoreAttachmentBlocks(composer.attachments)
-            let visible = later
-            if (!sendAttempted || submission.snapshot.phase === 'refused' || error instanceof JsonRpcError) {
-              if (!aside) {
-                visible = {
-                  files: restoreAttachments ? composer.inline.files : later.files,
-                  skills: [
-                    ...composer.inline.skills.filter(
-                      (skill) => !later.skills.some((next) => next.name === skill.name),
-                    ),
-                    ...later.skills,
-                  ],
-                }
-              }
+            reselect = !restoreDraftAttachments(runtime, composer.attachments, error)
+            if (uncertain) {
+              reselect ||= !!(
+                composer.inline.files.length ||
+                composer.inline.skills.length ||
+                composer.references.length
+              )
+              drafts().setReferences(aside ? { files: [], skills: [] } : later, text)
+            } else {
+              const merged = mergeFileReferences(composer.inline.files, later.files)
+              const restored = aside
+                ? composer.inline
+                : {
+                    files: merged.files,
+                    skills: [
+                      ...composer.inline.skills.filter(
+                        (skill) => !later.skills.some((next) => next.name === skill.name),
+                      ),
+                      ...later.skills,
+                    ],
+                  }
+              reselect ||= !aside && merged.reselect
               // A private question stays visible, but only the main draft belongs in storage.
-              drafts().setReferences(aside ? composer.inline : visible, text)
+              drafts().setReferences(restored, text)
+              if (!aside) runtime.restoreDraftReferences(restored)
+              context.references.restore([...composer.references, ...context.references.getSnapshot()])
             }
-            runtime.restoreDraftReferences(visible)
-            context.references.restore([...composer.references, ...context.references.getSnapshot()])
           }
-          if (!unresolvedSubmission(error)) context.showError(error)
-          if (session) await showCommandFeedback(context, session).catch(context.showError)
+          if (!tracked) context.showError(error)
+          const feedback = session && (await showCommandFeedback(context, session).catch(context.showError))
+          if (recoverDraft && !feedback && context.submissions.isCurrent(submission)) {
+            const key = uncertain
+              ? reselect
+                ? 'app.command.unknownDraftReferences'
+                : 'app.command.unknownDraft'
+              : reselect
+                ? 'app.command.reselectDraftReferences'
+                : undefined
+            if (key) {
+              context.notice.setText(() => (context.submissions.isCurrent(submission) ? context.t(key) : ''))
+              context.notice.setKind('warning')
+            }
+          }
         }
       })
       .finally(() => {

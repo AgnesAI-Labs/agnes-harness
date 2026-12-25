@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import type { Locator } from '@playwright/test'
 import { startProviderFixture } from '../acceptance/provider-fixture.js'
 import { installAgentSource } from './developer-example.js'
@@ -8,6 +8,7 @@ import { expect, root as it, test } from './fixtures.js'
 import { command, describingFirst, prompt, toolResult } from './sdk.js'
 import {
   addExternalTool,
+  chooseOtherSameNameWorkspace,
   chooseWorkspace,
   closeSettings,
   expand,
@@ -18,13 +19,13 @@ import {
   installPluginFromSource,
   openDemoSession,
   preferences,
+  registerSameNameWorkspace,
   scheduledTaskForSession,
   section,
   selectValue,
   send,
   settings,
   turn,
-  workspacePicker,
 } from './ui.js'
 import { verifySkillsScopeBeforeStartupRead } from './v3-skills-scope.js'
 
@@ -671,13 +672,13 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const workspace = join(dirname(runtime.workspace), 'alternate-workspace')
-  await mkdir(workspace)
-  await client.workspace.add(workspace)
-  const workspaces = (await client.workspace.list()).items.filter((ws) => ws.available && ws.kind !== 'chats')
+  const workspaces = await registerSameNameWorkspace(client, runtime.workspace)
+  const {
+    original: other,
+    alternate: { workspaceId: linked },
+  } = workspaces
   const local = page
   const workspaceChip = local.locator('#composer-workspace')
-  const picker = workspacePicker(page)
   const query = (key: string) => new URL(page.url()).searchParams.get(key)
 
   await page.goto(`${runtime.url}/?settings=model`)
@@ -689,14 +690,7 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
   await expect(local.getByPlaceholder(/\/ for commands/)).toBeVisible()
   await expect(workspaceChip).toBeVisible()
   expect(query('new')).toBeNull()
-  await workspaceChip.click()
-  await expect(picker.getByRole('searchbox')).toBeFocused()
-  const before = await picker.locator('button[aria-current="true"]').first().getAttribute('title')
-  const selected = workspaces.find((item) => item.path !== before && item.workspaceId)
-  if (!selected) throw new Error('Expected another registered workspace')
-  await picker.getByTitle(selected.path, { exact: true }).click()
-  await expect(picker).toBeHidden()
-  await expectWorkspacePath(page, selected.path)
+  const selected = await chooseOtherSameNameWorkspace(page, workspaces)
   await expect.poll(() => query('new')).toBe('1')
   expect(query('workspaceId')).toBe(selected.workspaceId)
   await local.getByTestId('home-entry-rsi').click()
@@ -706,10 +700,12 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
   await expect(workspaceChip.locator('[data-workspace-label]')).toHaveText(selected.name)
   expect(query('workspaceId')).toBe(selected.workspaceId)
   expect(query('session')).toBeNull()
+  // The composer is hidden on the RSI page. Return to the draft to see its full path.
+  await local.locator('#new').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeHidden()
+  await expectWorkspacePath(page, selected.path)
+  expect(query('workspaceId')).toBe(selected.workspaceId)
 
-  const [other, named] = workspaces
-  const linked = named?.workspaceId
-  if (!linked || !other?.workspaceId) throw new Error('Expected two registered workspaces')
   const requestedWorkspaces: (string | undefined)[] = []
   const skillsPath = '/admin/resources/api/skills/list'
   page.on('request', (request) => {

@@ -994,6 +994,13 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     )
     const reload = await apply('mcp:reload', { serverId: 'a', mcpObservation: null })
     expect(reload.result).toEqual(on.result)
+    await writeFile(snapshotPath, '{')
+    const unverified = await apply('mcp:unverified-reload', { serverId: 'a', mcpObservation: null })
+    expect(unverified.error).toBeDefined()
+    expect(unverified.result).toBeUndefined()
+    await writeFile(snapshotPath, JSON.stringify(original))
+    const recovered = await apply('mcp:recovered-reload', { serverId: 'a', mcpObservation: null })
+    expect(recovered.result).toEqual(on.result)
   }
 
   it.each(['legacy supervisor', 'negotiated supervisor'])(

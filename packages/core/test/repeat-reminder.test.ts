@@ -314,6 +314,8 @@ describe('repeated discovery in accepted reasoning steps', () => {
       expect(
         provider.requests[3]?.messages.findLast((message) => message.role === 'tool_result')?.content,
       ).toEqual(expect.arrayContaining([{ type: 'text', text: offeredNote }]))
+      expect(provider.requests[3]?.system).toEqual(provider.requests[2]?.system)
+      expect(provider.requests[3]?.tools).toEqual(provider.requests[2]?.tools)
     } finally {
       await opened.session.close()
     }

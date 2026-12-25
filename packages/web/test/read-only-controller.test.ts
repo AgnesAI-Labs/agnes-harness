@@ -354,6 +354,42 @@ it('shows an unverified preview without a notice and ignores one that finishes a
   expect(context.projection).toEqual({ sessionId: 'live' })
 })
 
+it.each(['admitted', 'pending', 'superseded'])(
+  'uses the current presentation authority when opening replies arrive together (%s)',
+  async (state) => {
+    const { context, controller, pending } = setup()
+    const scopes: (string | undefined)[] = []
+    context.clientModules.reconciler.reconcileNow = async () => {
+      scopes.push(context.current?.id)
+    }
+    vi.useFakeTimers()
+    try {
+      const epoch = context.sessionBinding.capture()
+      const racing = controller.preview('A', epoch, { row: Promise.resolve(titleRow) })
+      pending.get('A:50')?.(view('A'))
+      await vi.advanceTimersByTimeAsync(0)
+      if (state === 'admitted') {
+        context.sessionBinding.attach(epoch, { session: { id: 'A' } as Session })
+        context.clientModules.session.setSession('A', 'connecting')
+      } else if (state === 'superseded') context.sessionBinding.begin('B')
+      await vi.runAllTimersAsync()
+      await racing
+      if (state === 'superseded') {
+        expect(scopes).toEqual([])
+        expect(context.render).not.toHaveBeenCalled()
+        return
+      }
+      expect(scopes).toEqual([state === 'admitted' ? 'A' : undefined])
+      expect(context.clientModules.session.readiness.getSnapshot().status).toBe(
+        state === 'admitted' ? 'connecting' : 'history-only',
+      )
+      expect(context.render).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
 it('keeps reading until the integrity fact settles, without labelling the unverified history', async () => {
   const { context, controller } = setup()
   vi.useFakeTimers()

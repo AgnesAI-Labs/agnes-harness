@@ -98,6 +98,11 @@ function onAbort(signal: AbortSignal, cancel: () => void): () => void {
   }
 }
 
+/** The Unicode pattern leaves valid pairs intact and replaces isolated code units one for one. */
+export function replaceLoneSurrogates(text: string): string {
+  return text.replace(/[\uD800-\uDFFF]/gu, '\ufffd')
+}
+
 /** With text left, an empty chunk means the current payload must be flushed first. */
 export function nextTextChunk(text: string, offset: number, max: number, used = 0): string {
   if (!Number.isSafeInteger(max) || max < 1) throw new RangeError('max must be a positive integer')
@@ -114,8 +119,7 @@ export function nextTextChunk(text: string, offset: number, max: number, used = 
       chunk = chunk.slice(0, -1)
     }
   }
-  if (/[\uD800-\uDFFF]/u.test(chunk)) throw new RangeError('Channel text contains malformed UTF-16')
-  return chunk
+  return replaceLoneSurrogates(chunk)
 }
 
 export function chunkText(text: string, max: number): string[] {

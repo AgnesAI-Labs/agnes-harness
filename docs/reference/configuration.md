@@ -122,6 +122,23 @@ Two independent opt-in preset fields support controlled runs. Setting `tools.log
 
 These keys belong in an exported preset, including a [bundle-provided preset](../extend/bundles-and-profiles.md), rather than at the profile top level. A package contributes a preset by exporting `presets` from the module entry named by `exports` or `main`. That package does not also need an `agnes.plugins` row. A static bundle declared in `agnes.bundles` without `agnes.plugins` is not executed. For a headless run, select that bundle in the profile's `bundles`, set `presets: { default: trial, allowed: [trial] }`, and run `AGNES_PROFILE=trial agh --preset trial -p 'your request'`. Define `trial` with `extends: standard` and enable only the desired fields above. Start a fresh session after changing configuration. No environment variable changes these switches.
 
+### Restore role model following in Superagent
+
+Older Superagent releases selected role models without saving a receipt. The session ledger records that the selection happened, and both the old automatic write and a manual write have the same form. Superagent keeps the current selection until the operator explicitly asks it to follow the role again. This also applies to sessions already marked as externally managed.
+
+1. In the same AGH home and profile, run `agh export SESSION_ID --format agnes -o session.jsonl` from the local owner client. In the export, find the latest trusted system `x/core/model-switch` event with `data.slot` equal to `primary`. Review its selection and check for later `x/core/preset-switch` events. If a preset change is newer or no primary switch exists, deliberately select the intended primary model in the session, export again, and use the resulting model-switch event.
+2. In the Superagent `stateDir` shown on its **Deployment** page, save `follow-role-model.json` for that session. Use `orchestrator` for the main session or `worker` for a ticket session. Copy the event’s exact `seq` and `id`.
+
+   ```json
+   { "sessionId": "superagent:orchestrator", "role": "orchestrator", "modelSwitch": { "seq": 42, "id": "EVENT_ID" } }
+   ```
+
+3. Restart Superagent. It applies the configured role model, or the AGH default when the role has no model, when the registered session is used again. For a ticket, you can also re-save the **Executor** model settings to sync the role. Verify the new primary switch in a fresh export and remove the recovery file. The new receipt persists across restarts. A later manual selection or preset switch makes a conflicting recovery fail. Review the current session again before submitting a fresh receipt.
+
+### Model retries and turn time limits
+
+The model request timeout applies to one request. After a retryable failure, Core waits for the larger of the provider’s `Retry-After` and the preset’s retry backoff, within the configured attempt count. Cancellation or the turn deadline can end that wait. Waits above 2,147,483,647 ms are refused with the provider error preserved. Pi hands a valid server wait beyond its in-request retry window back to Core when another attempt is available.
+
 ## Task step limits
 
 Normal tasks have no cumulative step ceiling. The Core default and the shipped `base`, `standard`, and `claw` presets use `budget.max_steps: null`; they no longer stop after 50, 80, or 200 steps. A step is one primary model iteration and may contain multiple tool calls. Completion, cancellation, provider failures, per-request timeouts, credit checks, and loop-hygiene checks still apply. The frozen `minimal-rl` evaluation preset retains its explicit 100-step ceiling.

@@ -155,6 +155,7 @@ it('negotiates during the ordinary first attach and uses that grant only on its 
   await expect(workspaceListBatch(other, workspaceReadScope(other), [input('src')])).resolves.toEqual({
     supported: false,
   })
+  await expect(other.workspaceList('src', { signal: input('src').signal })).resolves.toEqual(listing('src'))
   expect(await client.initialize()).toBe(info)
   expect(info.capabilities._meta).toEqual({ [META_KEY]: { workspaceReadOnAttach: false } })
   expect(calls.filter(({ method }) => method === 'initialize' || method === attach)).toEqual([
@@ -165,7 +166,10 @@ it('negotiates during the ordinary first attach and uses that grant only on its 
     },
     { method: attach, params: { sessionId: 'other', filter: { acpUpdates: false } } },
   ])
-  expect(frames.map(({ method }) => method)).toEqual([method])
+  expect(frames).toEqual([
+    expect.objectContaining({ method }),
+    { jsonrpc: '2.0', id: expect.any(Number), method: list, params: { sessionId: other.id, path: 'src' } },
+  ])
 })
 
 it.each([
@@ -616,9 +620,9 @@ it.each([
 })
 
 it.each([
-  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' }),
   rpcError('CAPABILITY_DENIED'),
   rpcError('METHOD_NOT_FOUND'),
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }),
 ])('surfaces a batch RPC error with code $code without fallback', async (error) => {
   const { client, frames } = setup({
     [method]: () => {
@@ -630,6 +634,27 @@ it.each([
     workspaceListBatch(session, workspaceReadScope(session), [input('src')]),
   ).rejects.toMatchObject({ code: error.code, data: error.data })
   expect(frames.map(({ method }) => method)).toEqual([method])
+})
+
+it('retires a refused batch offer only for the addressed session', async () => {
+  const { client, frames } = setup({
+    [method]: (params) => {
+      if ((params as SessionWorkspaceListBatchParams).sessionId === 's')
+        throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' })
+      return batchReply(params)
+    },
+  })
+  const session = await client.session.attach('s')
+  const other = await client.session.attach('other')
+  const batch = () => workspaceListBatch(session, workspaceReadScope(session), [input('src')])
+  await expect(batch()).resolves.toEqual({ supported: false })
+  await expect(batch()).resolves.toEqual({ supported: false })
+  await expect(workspaceListBatch(other, workspaceReadScope(other), [input('docs')])).resolves.toEqual({
+    supported: true,
+    items: [{ index: 0, result: listing('docs') }],
+  })
+  await expect(session.workspaceList('src')).resolves.toEqual(listing('src'))
+  expect(frames.map(({ method }) => method)).toEqual([method, method, list])
 })
 
 it('redacts an item aborted after the server completes its response', async () => {

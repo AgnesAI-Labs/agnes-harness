@@ -87,26 +87,35 @@ export function registerSessionList(ep: LocalEndpoint, cx: ListContext) {
       ...(p.limit !== undefined ? { limit: p.limit } : {}),
     }
     if (archived && archive) return listArchivedSessions(c, archive, cx.lister, query, enrich)
-    const candidates = ownership.activePageIds
-      ? ownerRead(() => cx.sessionPageCandidates?.(principalId, query))
-      : undefined
     const activeIds = (keys?: readonly string[]) =>
       ownerRead(() =>
         keys !== undefined && ownership.activePageIds
           ? ownership.activePageIds(principalId, keys)
           : ownership.activeSessionIds(principalId),
       )
-    const sessionIds = activeIds(candidates)
-    const scope = new Set(sessionIds)
-    const { items, cursor } = await cx.lister.list({ ...query, sessionIds })
-    const scoped = items.filter(({ sessionId }) => scope.has(sessionId))
-    const active = new Set(activeIds(scoped.map(({ sessionId }) => sessionId)))
-    const visible = scoped.filter(({ sessionId }) => active.has(sessionId))
-    // An opaque cursor may name a row that lost access while titles or worker state were loading.
-    if (cursor !== undefined && visible.length !== items.length) throw ownerUnavailable()
-    return {
-      items: visible.map(enrich),
-      ...(cursor !== undefined ? { next: cursor } : {}),
+    for (let attempt = 0; ; attempt += 1) {
+      c.signal.throwIfAborted()
+      const candidates = ownership.activePageIds
+        ? ownerRead(() => cx.sessionPageCandidates?.(principalId, query))
+        : undefined
+      const sessionIds = activeIds(candidates)
+      const scope = new Set(sessionIds)
+      const { items, cursor } = await cx.lister.list({ ...query, sessionIds })
+      const scoped = items.filter(({ sessionId }) => scope.has(sessionId))
+      const active = new Set(activeIds(scoped.map(({ sessionId }) => sessionId)))
+      const visible = scoped.filter(({ sessionId }) => active.has(sessionId))
+      if (cursor !== undefined && visible.length !== items.length) {
+        if (scoped.length !== items.length || attempt > 0) throw ownerUnavailable()
+        // The cursor is opaque. Re-read the same page using current ownership instead of
+        // returning a continuation that may refer to a withdrawn session.
+        continue
+      }
+      const keys = visible.map(({ sessionId }) => sessionId)
+      c.beforeRespond?.(() => {
+        const approved = new Set(activeIds(keys))
+        if (keys.some((key) => !approved.has(key))) throw ownerUnavailable()
+      })
+      return { items: visible.map(enrich), ...(cursor !== undefined ? { next: cursor } : {}) }
     }
   })
 }

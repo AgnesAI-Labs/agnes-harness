@@ -36,6 +36,18 @@ function retryable(code: string, phase: Failure['phase']): boolean {
   return TRANSIENT.has(code) || (code === 'ENOTFOUND' && phase === 'connect')
 }
 
+/** Structured DNS or socket setup failures can precede any application bytes. */
+export function failedBeforeConnect(error: unknown): boolean {
+  for (let depth = 0; depth < 8 && error && typeof error === 'object'; depth++) {
+    const { code, syscall, cause } = error as { code?: unknown; syscall?: unknown; cause?: unknown }
+    if (syscall === 'getaddrinfo' && code === 'EAI_AGAIN') return true
+    if (syscall === 'connect' && (code === 'ECONNREFUSED' || code === 'ENETUNREACH' || code === 'ETIMEDOUT'))
+      return true
+    error = cause
+  }
+  return false
+}
+
 /** Keep only known transport facts. Neither exception bodies nor URLs enter stored events. */
 export function networkFailure(error: unknown, phase: Failure['phase']): Failure | undefined {
   let disconnected = false

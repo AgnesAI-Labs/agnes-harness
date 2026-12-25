@@ -277,14 +277,7 @@ export function registerSessionHistory(
     const unattachedOwnership = !bound && requestId !== undefined ? new AbortController() : undefined
     const ownership = bound?.ownership.signal ?? unattachedOwnership?.signal
     let reader: Reader | undefined
-    const verifyAuthority = (checkReader = false) => {
-      try {
-        if (checkReader && bound && reader) sampleAuthorizedOwner(p.sessionId, c, bound, reader)
-        else authorize(p.sessionId, c, bound)
-      } catch (error) {
-        unattachedOwnership?.abort()
-        throw error
-      }
+    const verifyContext = (checkReader = false) => {
       const current = cx.registry.get(p.sessionId)
       if (current && current.generation !== decoded.generation)
         throw rpcError('GENERATION_STALE', { generation: current.generation })
@@ -300,11 +293,22 @@ export function registerSessionHistory(
       )
         throw denied()
     }
+    const verifyAuthority = (checkReader = false) => {
+      try {
+        if (checkReader && bound && reader) sampleAuthorizedOwner(p.sessionId, c, bound, reader)
+        else authorize(p.sessionId, c, bound)
+      } catch (error) {
+        unattachedOwnership?.abort()
+        throw error
+      }
+      verifyContext(checkReader)
+    }
     const registerCancellation = () => {
       if (requestId === undefined) return
       const registerResponse = c.openingResponse
       if (!registerResponse) throw rpcError('INTERNAL_ERROR')
-      verifyAuthority()
+      // The boundary checked ownership before decoding the cursor in this synchronous step.
+      verifyContext()
       const binding = session.historyReadCancellationBinding
       if (typeof binding !== 'symbol') throw workspaceReadCancellationUnavailable()
       const verifySessionBinding = () => {

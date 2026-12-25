@@ -368,6 +368,7 @@ describe('turn limits the model is told about', () => {
     { code: 'TRANSPORT', hard: true, deadline: 1000, hint: undefined },
     { code: 'RATE_LIMIT', hard: true, deadline: 2100, hint: 2501 },
     { code: 'RATE_LIMIT', hard: false, deadline: 2500, hint: 2501 },
+    { code: 'RATE_LIMIT', hard: true, deadline: 3000, hint: 3500 },
     { code: 'RATE_LIMIT', hard: true, deadline: 2499, hint: 2499 },
     { code: 'RATE_LIMIT', hard: false, deadline: 2500, hint: 2500 },
     { code: 'RATE_LIMIT', hard: false, deadline: 2498, hint: 2499 },

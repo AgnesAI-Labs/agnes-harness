@@ -10,7 +10,15 @@ import {
   Segmented,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
 import { fileReadScope } from './file-read-scope.js'
@@ -46,15 +54,27 @@ export function ChangesPanel({ context, headerId }: { context: UiExtensionContex
 
 type Version = 'before' | 'after' | 'current'
 
+function lostWorkspaceReadAuthority(cause: unknown) {
+  const code = (cause as { data?: { code?: unknown } } | null)?.data?.code
+  return (
+    code === 'CAPABILITY_DENIED' ||
+    code === 'AUTH_INVALID' ||
+    code === 'CLAIM_DENIED' ||
+    code === 'SESSION_NOT_FOUND' ||
+    code === 'WORKSPACE_PATH_DENIED'
+  )
+}
+
 function SessionChangesPanel({ context }: { context: UiExtensionContext; headerId?: string }) {
   const { session, mention, timeline, workspace, panelVisible = true } = panelContext(context),
     { t } = context
   const visible = useWorkspaceReadVisibility(panelVisible)
   const scopeSource = useMemo(() => fileReadScope(session), [session])
   const binding = useSyncExternalStore(scopeSource.subscribe, scopeSource.snapshot)
+  const cwd = session?.cwd
   const authority = useMemo(
-    () => ({ session, root: workspace?.path, binding }),
-    [session, workspace?.path, binding],
+    () => ({ session, root: workspace?.path ?? cwd, binding }),
+    [session, workspace?.path, cwd, binding],
   )
   const opening = timeline && projectionOpenings.get(timeline)
   const position = useMemo(() => ({ authority, opening }), [authority, opening])
@@ -77,16 +97,44 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
   const [loading, setLoading] = useState(true)
   const [outsideHistory, setOutsideHistory] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [version, setVersion] = useState<Version>('after')
+  // The exact session handle identifies the same authenticated client. The choice is local UI
+  // state; the result above is still scoped to the current workspace read token.
+  const selection = useMemo(
+    () => ({ session, cwd, root: workspace?.path, path, expectedRevision }),
+    [session, cwd, workspace?.path, path, expectedRevision],
+  )
+  const [choice, setChoice] = useState<{
+    selection: typeof selection
+    value: Version
+    binding: typeof binding
+  }>()
+  const version =
+    choice?.selection === selection && (choice.value !== 'current' || choice.binding === binding)
+      ? choice.value
+      : 'after'
+  const readRefusal = useRef(0)
+  const refuseCurrentFile = useCallback(
+    (cause: unknown) => {
+      if (!lostWorkspaceReadAuthority(cause)) return false
+      // A changes poll may still be returning evidence read before the refusal.
+      readRefusal.current++
+      setChoice(undefined)
+      setReview({
+        position,
+        error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+      })
+      return true
+    },
+    [position, t],
+  )
   useLayoutEffect(() => {
     setPath(incoming?.path ?? '')
     setExpectedRevision(incoming?.revision)
     setReview(undefined)
     setOutsideHistory(false)
   }, [incoming?.path, incoming?.revision])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a newly chosen file opens on its recorded change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: discard the old provenance notice on a file or authority change.
   useEffect(() => {
-    setVersion('after')
     setOutsideHistory(false)
   }, [path, authority])
   useLayoutEffect(() => {
@@ -99,6 +147,8 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     const { signal } = controller
     const isCurrent = () => !signal.aborted && scopeSource.snapshot() === binding
     const read = async () => {
+      const refusal = readRefusal.current
+      const canApply = () => isCurrent() && refusal === readRefusal.current
       const count =
         scope === 'session' && !path && !expectedRevision
           ? observeChangesCount(
@@ -115,15 +165,18 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
           },
           { signal },
         )
-        if (!isCurrent()) return
+        if (!canApply()) return
         setReview({ position, snapshot: result, confirmedRefresh: refresh })
+        if (path && (result.selected?.diffStatus !== 'available' || result.selected.kind === 'added'))
+          setChoice((previous) => (previous?.value === 'before' ? undefined : previous))
         if (count) {
           const summary = projectWorkspaceChangeSummary(result, 'count')
           if (summary.ok) count.accept(summary.result.count)
         }
       } catch (cause) {
-        if (!isCurrent()) return
+        if (!canApply()) return
         count?.refuse(cause)
+        if (lostWorkspaceReadAuthority(cause)) setChoice(undefined)
         setReview({
           position,
           error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
@@ -296,7 +349,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
                 label={t('workbench.changes.version')}
                 value={version}
                 testId="changes-version"
-                onChange={(value) => setVersion(value as Version)}
+                onChange={(value) => setChoice({ selection, value: value as Version, binding })}
                 options={(['before', 'after', 'current'] as const).map((value) => ({
                   value,
                   label: t(`workbench.changes.version.${value}`),
@@ -357,6 +410,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
                 path={selected.path}
                 revision={selected.currentRevision}
                 confirmedRefresh={confirmedRefresh}
+                onRefusal={refuseCurrentFile}
               />
             ) : selected.diffStatus === 'available' ? (
               <DiffView
@@ -514,11 +568,13 @@ function CurrentFile({
   path,
   revision,
   confirmedRefresh,
+  onRefusal,
 }: {
   context: UiExtensionContext
   path: string
   revision: string
   confirmedRefresh: number
+  onRefusal(cause: unknown): boolean
 }) {
   const { session, workspace, panelVisible = true } = panelContext(context),
     { t } = context
@@ -548,7 +604,7 @@ function CurrentFile({
       },
       (cause) => {
         pending = false
-        if (signal.aborted) return
+        if (signal.aborted || onRefusal(cause)) return
         setRecord({
           authority,
           error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
@@ -558,7 +614,7 @@ function CurrentFile({
     return () => {
       if (pending) controller.abort()
     }
-  }, [session, visible, authority, path, revision, file, error, t])
+  }, [session, visible, authority, path, revision, file, error, t, onRefusal])
   if (error) return <SettingsState tone="error">{error}</SettingsState>
   if (!file) return <SettingsState tone="loading">{t('workbench.files.loading')}</SettingsState>
   if (file.binary) return <SettingsState tone="empty">{t('workbench.files.binary')}</SettingsState>

@@ -1643,6 +1643,8 @@ describe('authenticated session ownership RPC guard', () => {
   it.each([
     'withdraw',
     'withdraw-cursor',
+    'withdraw-twice',
+    'withdraw-handoff',
     'outside-cursor',
     'corrupt',
     'corrupt-empty',
@@ -1664,9 +1666,14 @@ describe('authenticated session ownership RPC guard', () => {
       async list(query) {
         expect(query).not.toHaveProperty('principalId')
         const ids = query.sessionIds ?? []
+        if (change === 'withdraw-twice' && ids.length === 1 && ids.includes('keeping')) {
+          ownership.withdraw('keeping', 'owner')
+          return { items: ids.map(meta), cursor: 'next' }
+        }
         if (!ids.includes('own-key')) return { items: ids.map(meta) }
         expect(ids).toEqual(exact ? ['own-key'] : ['keeping', 'own-key'])
         if (change === 'outside-cursor') return { items: [meta('foreign')], cursor: 'opaque' }
+        if (change === 'withdraw-handoff') return { items: ids.map(meta), cursor: 'opaque' }
         if (change.startsWith('corrupt')) {
           table.exec(
             "UPDATE session_principal_ownership SET reservation_kind = 'broken' WHERE session_id = 'own-key'",
@@ -1674,7 +1681,7 @@ describe('authenticated session ownership RPC guard', () => {
           return { items: change.startsWith('corrupt-empty') ? [] : ids.map(meta) }
         }
         ownership.withdraw('own-key', 'owner')
-        if (change === 'withdraw-cursor' || exact)
+        if (change === 'withdraw-cursor' || change === 'withdraw-twice' || exact)
           return { items: ids.map(meta), cursor: JSON.stringify(['time', 'own-key']) }
         ownership.activateNew('pending', 'owner')
         return { items: [...ids, 'foreign', 'pending'].map(meta) }
@@ -1698,18 +1705,29 @@ describe('authenticated session ownership RPC guard', () => {
         })
       } else await endpoint.handle(initialize)
       const params = exact ? { q: { exactSessionId: 'own-key' } } : {}
-      const read = () => endpoint.handle({ jsonrpc: '2.0', id: 2, method: '_agnes/v1/session.list', params })
-      const response = await read()
+      const request = { jsonrpc: '2.0' as const, id: 2, method: '_agnes/v1/session.list', params }
+      let response: unknown
+      if (change === 'withdraw-handoff') {
+        const ready = await endpoint.handleForSend(request)
+        if (!ready) throw new Error('missing list response')
+        ownership.withdraw('own-key', 'owner')
+        response = endpoint.beforeSend(ready)
+        endpoint.finishSend(ready, false)
+      } else response = await endpoint.handle(request)
       const kept = { result: { items: [meta('keeping')] } }
       if (change === 'withdraw-exact') expect(response).toHaveProperty('result', { items: [] })
-      else if (change === 'withdraw') expect(response).toMatchObject(kept)
-      else {
+      else if (change === 'withdraw' || change === 'withdraw-cursor') {
+        expect(response).toMatchObject(kept)
+        expect(response).not.toHaveProperty('result.next')
+      } else {
         expect(response).toMatchObject({
-          error: { data: { code: 'CAPABILITY_DENIED', reason: 'session owner unavailable' } },
+          error: { data: { code: 'CAPABILITY_DENIED' } },
         })
+        if (change !== 'withdraw-handoff')
+          expect(response).toHaveProperty('error.data.reason', 'session owner unavailable')
+        expect(response).not.toHaveProperty('result.next')
         expect(JSON.stringify(response)).not.toContain('own-key')
         expect(JSON.stringify(response)).not.toContain('foreign')
-        if (change === 'withdraw-cursor') await expect(read()).resolves.toMatchObject(kept)
       }
     } finally {
       await endpoint.close()

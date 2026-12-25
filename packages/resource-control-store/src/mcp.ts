@@ -16,6 +16,7 @@ import {
 import type { McpLifecycleAdapter } from './adapters.js'
 import {
   definedRow,
+  mcpWorkerRows,
   onlyDisclosureChanged,
   onlyToolReviewsChanged,
   withToolReviews,
@@ -289,15 +290,7 @@ export class McpResourceStore {
       localStartApproval?: string
     }>
   > {
-    return this.journal.read(profile, (journal) =>
-      Object.values(journal.servers).map((row) => ({
-        definition: copy(row.definition),
-        ...(row.localStartApproval ? { localStartApproval: row.localStartApproval } : {}),
-        revision: row.revision,
-        desired: row.desired,
-        trust: row.trust,
-      })),
-    )
+    return this.journal.read(profile, (journal) => mcpWorkerRows(journal.servers))
   }
   /** One-way migration seam for already parsed, trusted legacy preset definitions. It is idempotent
    * for byte-identical input and fail-closed on an existing managed server id. */

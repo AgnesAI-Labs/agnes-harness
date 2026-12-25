@@ -85,6 +85,8 @@ PackageManager 产生已核验快照和治理状态；runtime target 组合普�
 
 MCP 控制面保存定义、信任与启用状态。session worker 从资源快照为每个合格服务器挂载 Host `ext:` 行，启动与轮次边界重载使用同一条 apply 路径；专用资源管理 service worker 使用 manager。OAuth 服务的连接在每个请求前读取保存的登录，具体调用链与限制见[MCP 运行方式](../guide/mcp.zh-CN.md#运行方式与版本)。
 
+已启用但仍需确认信任的服务器在重启时保持不可用。重连在派发前取消时，可以接受当前 worker 上此前已确认的安装发出的新观测。命令已派发且回执不确定时，daemon 通过常规快照应用确认活跃 worker 的实际安装。状态和工具目录依然受当前定义、信任和观测序号约束。
+
 Skills 包含磁盘/包资源治理与运行时 Cordis 贡献。当前共享 worker 承接 Skill 扫描/删除命令，Host 的 Skills 行可在资源变化后增量刷新；会话工作区仍决定可见磁盘 Skill。它与 MCP 的逐服务器行是不同的生命周期，不应推定所有 Skill 来源都各有独立 Host 行。
 
 ## App Server 与客户端
@@ -95,7 +97,7 @@ AGH 的 App Server 为客户端提供共享的任务运行基础：daemon 管理
 
 daemon 依次取得 home owner lock、建立 stores 与快照、worker pool、私有 worker 监听、runtime adapters、重建客户端模块、结束 boot verification，再开放客户端监听并发布 discovery。各资源 owner 在 [AssemblyLifetime](../../packages/daemon/src/supervisor/assembly-lifetime.ts) 中只登记一份生命周期记录；启动中止与正常停止共用同一逆序列表：停止入口和计时器，在 worker grace 内排空，强制终止超时 worker，再释放资源，并等待退出恢复后释放所有权。仅用于启动的请求与引用端口，在初始化前和关闭后均拒绝调用。
 
-桌面端通过 IPC 启动器新建本地 Web daemon 时，可以传入仅用于这一次启动的 MCP 调度提示。生产 daemon 先恢复 Skills 和未完成的 MCP 操作、发布资源快照并恢复非远端 MCP 条目，再尝试接管新建共享 worker 的观测。复核通过后，即使某个远端 MCP 工具目录仍在连接，daemon 也可以开始服务客户端。首次使用该目录时仍由 worker 按原有规则等待。交接证据不完整或版本不支持时回退到同步恢复，证据矛盾时拒绝启动。关停时取消并排空交接。该提示不代表桌面身份、权限或 MCP 可用。普通 CLI、Web 启动和远端 daemon 使用常规恢复。复用或重连 daemon 时沿用已有启动安排。
+桌面端通过 IPC 启动器新建本地 Web daemon 时，可以传入仅用于这一次启动的 MCP 调度提示。生产 daemon 先恢复 Skills 和未完成的 MCP 操作、发布资源快照并恢复非远端 MCP 条目，再尝试接管新建共享 worker 的观测。复核通过后，即使某个远端 MCP 工具目录仍在连接，daemon 也可以开始服务客户端。首次使用该目录时仍由 worker 按原有规则等待。如果 worker 不支持交接或启动登记不全、已核实为同一组安装的首连预算在确认或回执传递期间到期，或持久状态已取代原批次，daemon 进行一轮同步恢复。每个条目必须仍符合日志中的恢复条件，已发布的资源快照也必须反映当前 MCP 设置，worker 才会重载。证据矛盾、worker 身份不符或控制面存储失败时拒绝启动。关停时取消并排空交接。该提示不代表桌面身份、权限或 MCP 可用。普通 CLI、Web 启动和远端 daemon 使用常规恢复。复用或重连 daemon 时沿用已有启动安排。
 
 ## 可复用场景的范围
 

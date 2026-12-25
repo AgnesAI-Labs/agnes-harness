@@ -1,5 +1,6 @@
 /** @vitest-environment happy-dom */
-import type { Session } from '@agnes/sdk/browser'
+import { rpcError } from '@agnes/protocol'
+import { JsonRpcError, type Session } from '@agnes/sdk/browser'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
@@ -7,7 +8,7 @@ import { ChangesPanel } from '../src/workbench/changes-panel.js'
 import { diffSide, foldDiff, parseDiff } from '../src/workbench/diff-lines.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
 import { changesCount } from '../src/workbench/tab-counts.js'
-import { act } from './workbench-act.js'
+import { act, deferred } from './workbench-act.js'
 
 const hash = (c: string) => c.repeat(64)
 const effect = {
@@ -211,6 +212,29 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'recovered text' })
     refresh()
     await vi.waitFor(() => expect(preview()).toContain('recovered text'))
+
+    currentRevision = hash('9')
+    const pendingFile = deferred<typeof original>()
+    workspaceRead.mockReturnValueOnce(pendingFile.promise)
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.files.loading')))
+    const oldChanges = await workspaceChanges({ scope: 'session', path: 'styles/theme.css' })
+    const lagging = deferred<typeof oldChanges>()
+    const started = deferred<void>()
+    workspaceChanges.mockImplementationOnce(() => {
+      started.resolve()
+      return lagging.promise
+    })
+    refresh()
+    await started.promise
+    await act(async () => pendingFile.reject(new JsonRpcError(rpcError('CAPABILITY_DENIED'))))
+    await vi.waitFor(() => expect(preview()).toBeUndefined())
+    expect(host.querySelector('[data-testid=changed-file]')).toBeNull()
+    await act(async () => lagging.resolve(oldChanges))
+    expect(preview()).toBeUndefined()
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain('new line'))
+    expect((host.querySelector('[data-testid=changes-version-after]') as HTMLInputElement).checked).toBe(true)
 
     // A new file has no "before" version.
     flushSync(() => host.querySelector<HTMLButtonElement>('[data-path="boot-portal.html"]')?.click())

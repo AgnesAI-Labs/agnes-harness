@@ -10,7 +10,7 @@ import {
   SettingsInput,
   unmountRegion,
 } from '@agnes/web-ui'
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { SESSION_SEARCH_EVENT } from './regions/session-tools.js'
 
 export type SessionSearchHit = {
@@ -107,6 +107,51 @@ const workspaceName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-
 /** The empty state is a shortcut, not the sidebar's full list; it never offers more than this. */
 const RECENT_LIMIT = 8
 
+// A new query shares the same index build. Keep one request in flight and only the latest
+// debounced edit behind it. A stalled transport must not block that edit indefinitely.
+function firstPageQueue(request: SessionSearchRequest) {
+  let active: AbortController | undefined
+  let waiting: (() => void) | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  function advance() {
+    clearTimeout(deadline)
+    deadline = undefined
+    active = undefined
+    const next = waiting
+    waiting = undefined
+    next?.()
+  }
+  return {
+    search(input: SessionSearchInput, show: (page: SessionSearchPage) => void, fail: () => void) {
+      const start = async () => {
+        const current = new AbortController()
+        active = current
+        try {
+          show(await request(input, current.signal))
+        } catch {
+          fail()
+        } finally {
+          if (active === current) advance()
+        }
+      }
+      if (!active) return void start()
+      waiting = start
+      deadline ??= setTimeout(() => {
+        active?.abort()
+        advance()
+      }, 2000)
+    },
+    discardEdit() {
+      waiting = undefined
+    },
+    close() {
+      waiting = undefined
+      active?.abort()
+      advance()
+    },
+  }
+}
+
 export function SessionSearch({
   open,
   t,
@@ -146,6 +191,8 @@ export function SessionSearch({
   const [loadingMore, setLoadingMore] = useState(false)
   const moreRequest = useRef<AbortController>()
   const searching = Boolean(query.trim() || title.trim() || workspace.trim())
+  const pages = useMemo(() => firstPageQueue(request), [request])
+  useEffect(() => () => pages.close(), [pages])
   useEffect(() => {
     if (open) return
     setQuery('')
@@ -163,31 +210,34 @@ export function SessionSearch({
     setNext(undefined)
     setTruncated(false)
     if (!open || !searching) {
+      pages.close()
       setStatus('idle')
       return
     }
-    const abort = new AbortController()
+    let current = true
     setStatus('loading')
     const timer = setTimeout(() => {
-      request({ query: query.trim(), title: title.trim(), workspace: workspace.trim() }, abort.signal).then(
+      pages.search(
+        { query: query.trim(), title: title.trim(), workspace: workspace.trim() },
         (page) => {
-          if (abort.signal.aborted) return
+          if (!current) return
           setHits(page.items)
           setNext(page.next)
           setTruncated(Boolean(page.truncated))
           setStatus('done')
         },
         () => {
-          if (!abort.signal.aborted) setStatus('error')
+          if (current) setStatus('error')
         },
       )
     }, 180)
     return () => {
       clearTimeout(timer)
-      abort.abort()
+      current = false
+      pages.discardEdit()
       moreRequest.current?.abort()
     }
-  }, [open, searching, query, title, workspace, request])
+  }, [open, searching, query, title, workspace, pages])
   const loadMore = () => {
     if (!open || !next || moreRequest.current) return
     const abort = new AbortController()

@@ -127,10 +127,10 @@ export function createSidebarPagination(
       if (append || !page.next) group.openPages = pagesOf(group.items.length)
     }
   }
-  const restorePages = async (group: Group, pages: number, current: () => boolean) => {
+  const restorePages = async (group: Group, pages: number, current: () => boolean, initial: Row[]) => {
     const staged: PageStage = {
       page: { items: [], total: group.total, revision: group.revision },
-      previous: new Map(group.items.map((row) => [row.sessionId, row])),
+      previous: new Map(initial.map((row) => [row.sessionId, row])),
       seenIds: new Set(),
       cursors: new Set(),
     }
@@ -140,6 +140,27 @@ export function createSidebarPagination(
       if (!current()) return
       applyPage(group, page, cursor !== undefined, staged)
     } while (staged.page.next && pagesOf(staged.page.items.length) < pages)
+    // A rename can arrive while the first page is queued or in flight. The fresh page
+    // owns membership, order and sequence numbers. Carry over only the edited title.
+    if (group.items !== initial) {
+      const edits = new Map(group.items.map((row) => [row.sessionId, row]))
+      staged.page.items = staged.page.items.map((item) => {
+        const edit = edits.get(item.sessionId)
+        if (
+          !edit ||
+          edit === staged.previous.get(item.sessionId) ||
+          edit.generation !== item.generation ||
+          edit.createdAt !== item.createdAt
+        )
+          return item
+        const { title: _title, titleSource: _source, ...fresh } = item
+        return {
+          ...fresh,
+          ...(edit.title !== undefined ? { title: edit.title } : {}),
+          ...(edit.titleSource !== undefined ? { titleSource: edit.titleSource } : {}),
+        }
+      })
+    }
     Object.assign(group, staged.page, { loaded: true, stale: false })
     if (!group.next) group.openPages = pagesOf(group.items.length)
   }
@@ -157,7 +178,8 @@ export function createSidebarPagination(
     const generation = ++group.generation,
       connection = epoch,
       mutation = mutations,
-      pages = group.openPages
+      pages = group.openPages,
+      initial = group.items
     let staging = mode === 'reread' || (append && group.stale === true)
     const owned = () => connection === epoch && group.generation === generation && groups.includes(group)
     const current = () =>
@@ -170,7 +192,7 @@ export function createSidebarPagination(
     delete group.error
     delete group.retryAppend
     const restore = async () => {
-      if (current()) await restorePages(group, pages, current)
+      if (current()) await restorePages(group, pages, current, initial)
     }
     const read = async () => {
       try {
@@ -334,7 +356,8 @@ export function createSidebarPagination(
         if (!group.items.some((previous) => previous.sessionId === row.sessionId)) continue
         // Fence older replies without discarding loaded pages, cursors or an idle retry state.
         group.refreshing = false
-        if (group.pending) {
+        const replacingPage = group.stale && group.revision !== group.pageRevision && !group.appending
+        if (group.pending && !replacingPage) {
           invalidate(group)
           group.stale = false
         }

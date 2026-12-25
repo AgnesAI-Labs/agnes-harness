@@ -9,6 +9,7 @@ import { verifyEnvironment } from '../../src/runtime/environment.js'
 import { createHookStateCell } from '../../src/runtime/hook-state.js'
 import { DATABASE_FILE, type SdkClient } from '../../src/runtime/index.js'
 import { createLifecycle, sdkSessionControl, sessionsOnly } from '../../src/runtime/lifecycle.js'
+import { deferred } from '../fixtures/async.js'
 import { hostFloor, startDaemon, stopAllDaemons } from '../fixtures/daemon-harness.js'
 import { startGitHttpRemote } from '../fixtures/git-http-remote.js'
 import { AGENT_CREDENTIAL } from '../fixtures/homes.js'
@@ -74,6 +75,8 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   const remote = await startGitHttpRemote({ users: { [AGENT_CREDENTIAL.user]: AGENT_CREDENTIAL.password } })
   cleanups.push(() => remote.close())
   const env = await prepareAgentEnvironment(root, remote.url)
+  const finishResumedTurn = deferred()
+  let resumedTurnHeld = false
   // The daemon starts as usual. These sessions are the test's own, without the agent's environment, so their git
   // reaches the remote with the agent's credential in its URL.
   const daemon = await startDaemon({
@@ -81,6 +84,17 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
     home: env.home,
     path: env.path,
     plugins: [],
+    disableBundledSuperagent: true,
+    async respond({ messages, lastRole }) {
+      const resumed = messages.some(
+        ({ role, content }) => role === 'user' && JSON.stringify(content)?.includes('[[RESUME TOOL'),
+      )
+      if (resumed && lastRole === 'tool') {
+        resumedTurnHeld = true
+        await finishResumedTurn.promise
+      }
+      return undefined
+    },
     onHandle: (handle) => cleanups.push(() => handle.stop()),
   })
   const client = () => daemon.client as unknown as SdkClient
@@ -126,6 +140,7 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
     runningTicket('T-1', {}, { execution: { name: 'T-1', directory: ticketDir, assignment: 'do it' } }),
   )
   const sessions = sdkAdapter(client)
+  const warnings: string[] = []
   const build = (log: string[]) => {
     const app = fakeApp(log, () => ids)
     const hooks = createHookStateCell()
@@ -135,6 +150,7 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
       control: sdkSessionControl(client()),
       hooks,
       hookState: sessionsOnly,
+      log: { warn: (message) => warnings.push(message) },
       environment: async () => ({ stateDir: env.stateDir, account: env.config }),
       createApp: () => app,
       writeEnvironment: (dir, cfg) => env.write(dir, cfg),
@@ -282,14 +298,29 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   await second.lifecycle.ticketEnded('T-1')
   expect(await listed(), 'the ended ticket keeps its workspace').toContain(ticketDir)
   const resumed = await client().session.open(worker.id)
-  await resumed.followUp(tool('RESUME', { command: 'pwd' }), { commandId: 'superagent:m-reply' })
-  const answered = await until('the resumed worker turn', () =>
-    daemon
-      .modelRequests()
-      .find((request) => request.marker.startsWith('RESUME') && request.lastRole === 'tool'),
-  )
-  expect(answered.toolResult, 'the same session works in the same directory').toContain(ticketDir)
-  await until('the resumed turn to end', async () => !(await sessions.state(worker.id)).running)
+  expect(resumed.id, 'the same Superagent worker resumes').toBe(workerKey('T-1'))
+  // The prompt response joins the daemon's runner. Polling the ledger's opState can report an
+  // ended turn before the daemon clears its in-flight marker used by workspace removal.
+  const finished = resumed.prompt(tool('RESUME', { command: 'pwd' }))
+  void finished.catch(() => {})
+  try {
+    const answered = await until('the resumed worker turn', () =>
+      daemon
+        .modelRequests()
+        .find((request) => request.marker.startsWith('RESUME') && request.lastRole === 'tool'),
+    )
+    expect(answered.toolResult, 'the same session works in the same directory').toContain(ticketDir)
+    expect(resumedTurnHeld, 'the fixture has held the final model response').toBe(true)
+    expect((await sessions.state(worker.id)).running).toBe(true)
+    await expect(sdkSessionControl(client()).removeWorkspaces([ticketDir])).rejects.toMatchObject({
+      code: -32011,
+      data: { code: 'WORKSPACE_RUNNING' },
+    })
+    expect(await listed(), 'the running ticket keeps its workspace').toContain(ticketDir)
+  } finally {
+    finishResumedTurn.resolve()
+  }
+  await expect(finished).resolves.toMatchObject({ reason: 'completed' })
 
   // Once retention archived its conversation (here: ended more than 14 days ago, no thread left), it is retired.
   store.tickets.save({
@@ -297,7 +328,10 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
     ended: { at: new Date(Date.now() - 15 * 24 * 3600_000).toISOString(), by: 'human', outcome: 'stopped' },
   })
   await second.lifecycle.ticketEnded('T-1')
+  expect(warnings.filter((warning) => warning.includes('workspaces of retired tickets'))).toEqual([])
   expect(await listed(), 'the retired ticket loses its workspace').not.toContain(ticketDir)
+  const archived = await client().session.list({ q: { archivedOnly: true } })
+  expect(archived.items).toContainEqual(expect.objectContaining({ sessionId: worker.id, archived: true }))
   await daemon.stop()
   // Windows runners take up to about 190 s here; leave the same room as the identity flow.
 }, 480_000)

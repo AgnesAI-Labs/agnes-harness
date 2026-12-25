@@ -49,6 +49,8 @@
 
 Core 在切换模型和预设共用的会话锁内检查可选条件 `ifModelSwitch`。省略时仍无条件写入。`null` 要求本会话从未单独切换该槽位，也未切换过预设。传入 `{seq, id}` 时，两者必须指向本会话该槽位的同一条 `x/core/model-switch` 事件。之后再次选择该槽位的模型（即使同名）或切换任何预设都会使条件失效，其他槽位的切换不影响它。冲突时账本和当前设置均不变。要确认某次写入，应在同一会话按返回的序号读取对应事件，不能用最新事件代替。
 
+Superagent 把成功写入的模型切换回执保存在自己的角色状态里。旧账本事件记录了选择结果，但无法标识调用方是否为 Superagent。管理员可引用核对过的具体事件为这些会话[请求恢复跟随](../reference/configuration.zh-CN.md#恢复-superagent-会话的角色模型跟随)。Core 在会话锁内核对事件及其有效性，Superagent 记录已处理的回执，重启后不会重复提交同一恢复请求。
+
 | 状态 | 权威（位置、格式） | 修改端口 | 读取方 | 副本（类别） | 不一致规则 | 恢复 |
 | --- | --- | --- | --- | --- | --- | --- |
 | A1 会话事件 | `events` 表，每个事件一行、哈希链接，键 `(session_key, seq)`（`packages/host-infrastructure/src/adapters/ddl.ts:9`；链校验在 `packages/core-ledger/src/log/integrity.ts:101`） | 持有写者声明（writer claim）的 `SessionLogImpl` 追加（`packages/core-ledger/src/log/session-log.ts:698`） | Core、daemon 列表、历史索引、经事件读取的客户端 | 本表以下各项（投影） | 账本说了算；冷打开检出的断裂或既往封存直接拒绝打开（`E_LEDGER_INTEGRITY`，`session-log.ts:231-246`），checkpoint 以前的正文篡改由后台检出后立即故障封存当前会话并阻断后续操作与重开（`session-log.ts:517-544`） | `SessionLogImpl.open` 在暴露状态前校验序号连续性、checkpoint/尾段哈希与追加水位（`session-log.ts:240`）；前缀全量哈希在后台分段完成（`session-log.ts:475`）并作为证明类操作的准入门槛（`session-log.ts:450`） |

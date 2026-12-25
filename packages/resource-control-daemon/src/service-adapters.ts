@@ -134,6 +134,24 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     signal.throwIfAborted()
     if (!isCurrentSharedWorker(link)) throw new Error('shared session worker is unavailable')
   }
+  const observedReply = (raw: unknown, serverId: string, negotiated: boolean) => {
+    const reply = negotiated ? parseMcpReply(raw) : { status: raw, observation: undefined }
+    if (
+      !validateResourceControlData('McpStatus', reply.status).ok ||
+      (reply.status as McpStatus).serverId !== serverId
+    )
+      throw new Error('invalid resource MCP status reply')
+    const status = reply.status as McpStatus
+    if (
+      negotiated &&
+      ((!reply.observation && status.connectionState === 'ready') ||
+        (reply.observation &&
+          status.observedRevision !== null &&
+          status.observedRevision !== reply.observation.revision))
+    )
+      throw new Error('MCP reply has no valid observation of the installed row')
+    return { status, observation: reply.observation }
+  }
   /** Forces a server's row to remount and reconnect right now (design §3.3), through the same
    *  run-admission barrier a session turn's own reload uses - a turn in flight is let to finish
    *  before rows are replaced. `resourceMcpReconnect` additionally bumps a worker-local epoch so a
@@ -150,40 +168,51 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     const invitation = link.mcpObservation
     const witness = localResourceStore.mcp.workerObservations
     const ticket = witness?.command(signal, isCurrent, invitation)
-    const raw = await link.command(
-      method,
-      {
-        serverId,
-        ...(invitation ? { mcpObservation: ticket ?? null } : {}),
-      },
-      { timeoutMs: 31_000 },
-    )
-    assertCurrentMcpWorker(link, signal)
-    const reply = invitation ? parseMcpReply(raw) : { status: raw, observation: undefined }
-    if (
-      !validateResourceControlData('McpStatus', reply.status).ok ||
-      (reply.status as McpStatus).serverId !== serverId
-    )
-      throw new Error('invalid resource MCP status reply')
-    const status = reply.status as McpStatus
-    if (
-      method === 'resourceMcpSignOut' &&
-      status.connectionState !== 'unavailable' &&
-      status.connectionState !== 'disabled'
-    )
-      throw new Error('MCP sign-out reply did not confirm a stopped connection')
-    if (invitation) {
-      if (
-        !witness ||
-        (!reply.observation && status.connectionState === 'ready') ||
-        (reply.observation &&
-          status.observedRevision !== null &&
-          status.observedRevision !== reply.observation.revision)
+    try {
+      const raw = await link.command(
+        method,
+        {
+          serverId,
+          ...(invitation ? { mcpObservation: ticket ?? null } : {}),
+        },
+        { timeoutMs: 31_000 },
       )
-        throw new Error('MCP reply has no valid observation of the installed row')
-      witness.reply(signal, reply.observation)
+      assertCurrentMcpWorker(link, signal)
+      const reply = observedReply(raw, serverId, !!invitation)
+      if (
+        method === 'resourceMcpSignOut' &&
+        reply.status.connectionState !== 'unavailable' &&
+        reply.status.connectionState !== 'disabled'
+      )
+        throw new Error('MCP sign-out reply did not confirm a stopped connection')
+      if (invitation) witness.reply(signal, reply.observation)
+      return {
+        status: reply.status,
+        fallback: !!invitation && !!ticket && ticket.id !== reply.observation?.id,
+      }
+    } catch (error) {
+      if (method === 'resourceMcpReconnect' && invitation && ticket && pool.isCurrentSharedWorker) {
+        const active = isCurrent() ? link : await pool.acquireSharedWorker().catch(() => undefined)
+        const worker = active?.mcpObservation
+        if (active && worker)
+          await witness.confirmReconnect(
+            signal,
+            worker,
+            () => isCurrentSharedWorker(active) && active.mcpObservation === worker,
+            async () =>
+              observedReply(
+                await active.command(
+                  'resourceMcpApply',
+                  { serverId, mcpObservation: null },
+                  { timeoutMs: 31_000 },
+                ),
+                serverId,
+                true,
+              ),
+          )
+      }
+      throw error
     }
-    return { status, fallback: !!invitation && !!ticket && ticket.id !== reply.observation?.id }
   }
   const observeMcpStatus: ReturnType<typeof installResourceServiceAdapters>['observeMcpStatus'] = (
     update,

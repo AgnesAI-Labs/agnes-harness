@@ -271,6 +271,10 @@
       width var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
+  :root:not(.dark) .agh-segmented-thumb {
+    outline: 1px solid var(--agnes-brand-focus-ring);
+    outline-offset: -1px;
+  }
   .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
     visibility: hidden;
   }
@@ -335,6 +339,9 @@
     outline: var(--focus-outline);
     outline-offset: 1px;
     box-shadow: var(--focus-line);
+  }
+  :root:not(.dark) .agh-segmented-option:is(:focus-visible, :has(input:focus-visible)) {
+    outline-color: var(--agnes-brand-focus-ring);
   }
   .agh-segmented-option:has(input:disabled),
   .agh-segmented-option:disabled {

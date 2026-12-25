@@ -16,6 +16,7 @@ import { windowsTestHostEnv } from '../../../../tools/test-fixtures/windows-host
 import { killTree, trackRoot } from './process-tree.js'
 
 const repository = fileURLToPath(new URL('../../../../', import.meta.url))
+const SUPERAGENT_PACKAGE = '@agnes/superagent'
 
 /**
  * The directory the daemon made for its socket outside its home, which a test removes when it stops: none for a
@@ -343,6 +344,7 @@ export async function stopAllDaemons(): Promise<void> {
  * Starts the source daemon on `aghHome` with the process environment reduced to what is given: `HOME` and `PATH`
  * exactly as passed (plus `TMPDIR`, `AGH_HOME` and `env`), nothing else of the caller's environment. `plugins` are plugin
  * source directories; each is installed, trusted and enabled once, before the first start returns.
+ * Tests using a fake Superagent lifecycle can explicitly disable the bundled package before opening any sessions.
  *
  * Stopping is possible from the first moment: `onHandle` receives a `stop()` before anything is spawned, so a
  * caller can register its cleanup before the (slow) start, and `stopAllDaemons()` covers the rest. The whole start
@@ -360,6 +362,7 @@ export async function startDaemon(opts: {
   home: string
   path: string
   plugins: string[]
+  disableBundledSuperagent?: boolean
   onHandle?: (handle: DaemonHandle) => void
   startTimeoutMs?: number
   /** Answers the sessions' turns in place of the `[[...]]` script (see `Respond`). */
@@ -465,7 +468,21 @@ export async function startDaemon(opts: {
     await killTree(process_)
   }
 
-  const installPlugins = async (client: DaemonClient) => {
+  const bundledSuperagent = async (client: DaemonClient) => {
+    const { packages } = await client.packages.list({ profile: PROFILE })
+    return packages.find((pkg) => pkg.id === SUPERAGENT_PACKAGE)
+  }
+  const verifyPluginIsolation = async (client: DaemonClient) => {
+    if (!opts.disableBundledSuperagent) return
+    const pkg = await bundledSuperagent(client)
+    if (
+      pkg &&
+      (pkg.desired !== 'installed-disabled' || pkg.actual === 'running' || pkg.actual === 'starting')
+    )
+      throw new Error('The simulated lifecycle requires the bundled Superagent package to be disabled')
+  }
+
+  const configurePlugins = async (client: DaemonClient) => {
     const command = async () => ({
       profile: PROFILE,
       clientId: await client.clientId(),
@@ -516,6 +533,9 @@ export async function startDaemon(opts: {
       )
       await finished(await client.packages.enable({ ...(await command()), id }))
     }
+    if (opts.disableBundledSuperagent && (await bundledSuperagent(client))?.desired === 'enabled')
+      await finished(await client.packages.disable({ ...(await command()), id: SUPERAGENT_PACKAGE }))
+    await verifyPluginIsolation(client)
   }
 
   const handle: DaemonHandle = {
@@ -555,7 +575,7 @@ export async function startDaemon(opts: {
     if (stopped) throw new Error('daemon stopped during startup')
     writeProfile(opts.aghHome, model.baseUrl)
     await launch()
-    await installPlugins(current as DaemonClient)
+    await configurePlugins(current as DaemonClient)
   })()
   startup.catch(() => {})
   try {
@@ -582,6 +602,7 @@ export async function startDaemon(opts: {
       try {
         await terminate()
         await launch()
+        await verifyPluginIsolation(current as DaemonClient)
       } catch (error) {
         await terminate()
         throw error

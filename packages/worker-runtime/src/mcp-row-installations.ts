@@ -245,7 +245,8 @@ export function createMcpRowInstallations(
             attempt.settledAt !== undefined && attempt.settledAt < attempt.deadline
               ? null
               : Math.ceil(attempt.deadline - performance.now())
-          if (remainingMs !== null && remainingMs <= 0) return undefined
+          // Keep the identity even after expiry so confirmation can distinguish it from
+          // a remount. The caller never registers or reports an expired row.
           const row: McpBootRegistrationRow = {
             serverId,
             revision,

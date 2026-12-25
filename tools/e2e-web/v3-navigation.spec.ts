@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, realpath } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
 import type { NodeClient } from '@agnes/sdk'
 import { expect, root as it, test } from './fixtures.js'
 import {
@@ -11,6 +9,7 @@ import {
   expectWorkspacePath,
   fresh,
   preferences,
+  registerSameNameWorkspace,
   section,
   selectValue,
   settings,
@@ -212,9 +211,7 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const alternateWorkspace = join(dirname(runtime.workspace), 'alternate-workspace')
-  await mkdir(alternateWorkspace)
-  const { workspace: alternate } = await client.workspace.add(alternateWorkspace)
+  const { alternate } = await registerSameNameWorkspace(client, runtime.workspace)
   const older = await createWorkspaceSession(client, runtime.workspace)
   const newer = await createWorkspaceSession(client, runtime.workspace)
   const link = (session: string) => `${runtime.url}/?session=${encodeURIComponent(session)}`
@@ -493,7 +490,7 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   expect(query('session')).toBeNull()
   await page.goto(`${runtime.url}/?new=1&workspaceId=${alternate.workspaceId}`)
   const workspaceChip = local.locator('#composer-workspace')
-  const alternatePath = await realpath(alternateWorkspace)
+  const alternatePath = alternate.path
   await expectWorkspacePath(page, alternatePath)
   await local.getByTestId('home-entry-rsi').click()
   await expect.poll(() => query('page')).toBe('rsi')
@@ -504,6 +501,13 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   expect(query('new')).toBe('1')
   expect(query('workspaceId')).toBe(alternate.workspaceId)
   expect(query('session')).toBeNull()
+  // The composer is hidden on the RSI page. Open it again to distinguish the two project roots.
+  await local.locator('#new').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeHidden()
+  await expectWorkspacePath(page, alternatePath)
+  expect(query('workspaceId')).toBe(alternate.workspaceId)
+  await local.getByTestId('home-entry-rsi').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeVisible()
 
   await cloudTab.click()
   await expect(cloud.locator('output')).toHaveText('cloud-a')

@@ -1275,7 +1275,9 @@ describe('PiAdapter', () => {
       }),
     )
     expect(over.seen).toHaveLength(1)
-    expect(refused).toMatchObject([{ type: 'error', code: 'RATE_LIMIT', retryAfterMs: 30_000 }])
+    expect(refused).toMatchObject([
+      { type: 'error', code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000 },
+    ])
 
     const waits: number[] = []
     const within = fakeStream([
@@ -1312,6 +1314,33 @@ describe('PiAdapter', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(wire.seen).toHaveLength(2)
       expect((await pending).at(-1)).toMatchObject({ type: 'error', retryable: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an out-of-request server minimum across an early invocation', async () => {
+    vi.useFakeTimers()
+    try {
+      const wire = fakeStream([
+        [err('429 Too Many Requests, retry-after: 30')],
+        [{ type: 'done', reason: 'stop', message: assistant() }],
+      ])
+      const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, maxRetries: 2 })
+      const request = fakeRequest({ route: 'gw', model: 'flash' })
+      const options = { ...opts(), timeoutMs: { firstToken: 100, total: 1000 } }
+      await expect(collect(adapter.stream('gw', request, options))).resolves.toMatchObject([
+        { code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000 },
+      ])
+      await expect(collect(adapter.stream('gw', request, options))).resolves.toMatchObject([
+        { code: 'TIMEOUT', retryable: false, retryAfterMs: 30_000 },
+      ])
+      await vi.advanceTimersByTimeAsync(29_999)
+      const pending = collect(adapter.stream('gw', request, options))
+      expect(wire.seen).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await pending).at(-1)).toMatchObject({ type: 'done' })
+      expect(wire.seen).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }

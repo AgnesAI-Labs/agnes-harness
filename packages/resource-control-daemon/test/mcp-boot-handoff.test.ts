@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { McpServerDefinitionInput, McpStatus } from '@agnes/protocol'
@@ -134,6 +134,7 @@ async function fixture(includeLocal = false) {
   return {
     adapter,
     acquireSharedWorker,
+    directory,
     store,
     link,
     command,
@@ -277,26 +278,39 @@ it('waits for the non-remote observation before launching the private remote han
 it.each([
   'one mismatched installation',
   'missing status frame',
+  'unrelated snapshot',
+  'wrong profile',
   'malformed reply',
-  'expired budget',
   'same-version remount',
+  'expiry without a pending attempt',
 ])('refuses a handoff with %s without dispatching an apply against the old proof', async (mode) => {
   const f = await fixture()
-  const expiredBudget = mode === 'expired budget'
-  let clockOffsetMs = 0
-  if (expiredBudget) {
-    const now = performance.now.bind(performance)
-    vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffsetMs)
+  if (mode === 'wrong profile') f.link.hello = Promise.resolve({ ...f.hello, profileHash: 'c'.repeat(64) })
+  if (mode === 'expiry without a pending attempt')
+    f.link.hello = Promise.resolve({
+      ...f.hello,
+      mcpBootRegistration: {
+        ...f.registration,
+        rows: f.registration.rows.map((row) => ({ ...row, remainingMs: null })),
+      },
+    })
+  if (mode === 'unrelated snapshot') {
+    const snapshotRevision = 'd'.repeat(64)
+    f.link.hello = Promise.resolve({
+      ...f.hello,
+      resources: { ...f.hello.resources, snapshotRevision },
+      mcpBootRegistration: { ...f.registration, snapshotRevision },
+    })
   }
   f.command.mockImplementation(async () => {
+    if (mode === 'expiry without a pending attempt')
+      throw Object.assign(new Error('MCP boot attempt expired'), { code: 'E_MCP_BOOT_CONFIRM_EXPIRED' })
     if (mode === 'same-version remount')
       throw Object.assign(new Error('MCP boot confirmation refused'), { code: 'E_MCP_BOOT_CONFIRM_REFUSED' })
     if (mode === 'malformed reply') return { rows: [] }
     if (mode === 'missing status frame')
       return { rows: f.registration.rows.map((row, index) => ({ ...row, sequence: index + 3 })) }
     const reply = f.confirm()
-    // Dispatch has already captured its timestamp. Advance the clock before delivering the reply.
-    if (expiredBudget) clockOffsetMs = 10_000
     return mode === 'one mismatched installation'
       ? {
           rows: reply.rows.map((row, index) =>
@@ -306,24 +320,114 @@ it.each([
       : reply
   })
   try {
-    await expect(f.start()).rejects.toThrow(
-      expiredBudget ? 'MCP boot observations did not confirm the current recovery batch' : /MCP boot/,
+    await expect(f.start()).rejects.toThrow(/MCP boot/)
+    const invalidHello = mode === 'wrong profile' || mode === 'unrelated snapshot'
+    expect(f.command.mock.calls.map(([method]) => method)).toEqual(
+      invalidHello ? [] : ['resourceMcpConfirmBoot'],
     )
-    expect(f.command.mock.calls.map(([method]) => method)).toEqual(['resourceMcpConfirmBoot'])
     expect(f.acquireSharedWorker).not.toHaveBeenCalled()
-    if (expiredBudget) {
-      expect(await f.status('slow')).toEqual(f.state('slow', 'connecting'))
-      expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
-    }
     if (mode === 'missing status frame' || mode === 'same-version remount')
       expect(await f.status('slow')).toMatchObject({ lastSafeError: { code: 'MCP_RESTART_REQUIRED' } })
-    if (mode === 'one mismatched installation' || mode === 'malformed reply') expect(f.link.alive).toBe(false)
+    if (invalidHello || mode === 'one mismatched installation' || mode === 'malformed reply')
+      expect(f.link.alive).toBe(false)
   } finally {
     vi.restoreAllMocks()
   }
 })
 
-it.each(['disable', 'reconnect', 'disconnect', 'stop'])(
+it.each(['worker', 'daemon'])(
+  'falls back once after the %s verifies expiry of the same installation',
+  async (side) => {
+    const f = await fixture()
+    let clockOffsetMs = 0
+    const now = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffsetMs)
+    f.command.mockImplementation(async (method) => {
+      if (method === 'resourceMcpApply')
+        return {
+          status: f.state('slow', 'ready'),
+          observation: { id: invitation, revision: f.revisionOf('slow'), sequence: 5 },
+        }
+      expect(method).toBe('resourceMcpConfirmBoot')
+      if (side === 'worker') {
+        f.report('offline', 'unavailable', 4)
+        await vi.waitFor(async () =>
+          expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable')),
+        )
+        throw Object.assign(new Error('MCP boot attempt expired'), { code: 'E_MCP_BOOT_CONFIRM_EXPIRED' })
+      }
+      const proof = f.confirm()
+      clockOffsetMs = 10_000
+      return proof
+    })
+    try {
+      await f.start()
+      expect(f.command.mock.calls.map(([method]) => method)).toEqual([
+        'resourceMcpConfirmBoot',
+        'resourceMcpApply',
+      ])
+      expect(await f.status('slow')).toEqual(f.state('slow', 'ready'))
+      expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
+
+it('propagates journal corruption encountered after a complete worker reply', async () => {
+  const f = await fixture()
+  f.command.mockImplementation(async () => {
+    const confirmation = f.confirm()
+    await vi.waitFor(async () => expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable')))
+    await writeFile(join(f.directory, 'mcp', `${name}.mcp.json`), '{')
+    return confirmation
+  })
+  await expect(f.start()).rejects.toMatchObject({ data: { code: 'MCP_JOURNAL_CORRUPT' } })
+  expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+})
+
+it('uses ordinary recovery when the worker registers a proven newer snapshot', async () => {
+  const f = await fixture()
+  f.command.mockImplementation(async (method, params) => {
+    expect(method).toBe('resourceMcpApply')
+    const { serverId } = params as { serverId: string }
+    return {
+      status: f.state(serverId, 'ready'),
+      observation: { id: invitation, revision: f.revisionOf(serverId), sequence: 1 },
+    }
+  })
+  await f.adapter.startMcpBootRecovery(async () => {
+    await f.store.mcp.call(
+      '_agnes/v1/mcp.servers.create',
+      {
+        profile: name,
+        commandId: 'new-untrusted',
+        definition: {
+          serverId: 'new',
+          displayName: 'New target',
+          transport: { kind: 'http', url: 'https://new.example.test/mcp' },
+          secretBinding: { kind: 'none' },
+        },
+      },
+      authority,
+    )
+    await f.store.writeWorkerSnapshot(name)
+    const snapshotRevision = createHash('sha256')
+      .update(await readFile(f.store.snapshotPath(name)))
+      .digest('hex')
+    f.link.hello = Promise.resolve({
+      ...f.hello,
+      resources: { ...f.hello.resources, snapshotRevision },
+      mcpBootRegistration: { ...f.registration, snapshotRevision },
+    })
+    return f.link
+  })
+  expect(f.command.mock.calls.map(([method]) => method)).toEqual(['resourceMcpApply', 'resourceMcpApply'])
+  expect(await f.status('slow')).toEqual(f.state('slow', 'ready'))
+  expect(await f.status('new')).toMatchObject({ toolCount: 0 })
+})
+
+it.each(['disable', 'unpublished disable', 'reconnect', 'disconnect', 'stop'] as const)(
   'fences late frames when %s wins during confirmation',
   async (mode) => {
     const f = await fixture()
@@ -337,27 +441,39 @@ it.each(['disable', 'reconnect', 'disconnect', 'stop'])(
       return f.confirm()
     })
     const started = f.start()
-    const refused = expect(started).rejects.toThrow()
+    const revoked = mode === 'disable' || mode === 'unpublished disable' || mode === 'reconnect'
+    const settled = revoked ? expect(started).resolves.toBeUndefined() : expect(started).rejects.toThrow()
     try {
       await entered.promise
       if (mode === 'disable' || mode === 'reconnect') await f.alter(mode)
+      if (mode === 'unpublished disable') await f.alter('disable')
+      if (mode === 'disable') await f.store.writeWorkerSnapshot(name)
       if (mode === 'disconnect') f.link.close()
       if (mode === 'stop') f.adapter.stopMcpBootRecovery()
       expect(signal?.aborted).toBe(true)
       f.report('slow', 'ready', 6)
     } finally {
       continueReply.finish()
-      await refused
+      await settled
       await f.adapter.drainMcpBootRecovery()
     }
     expect(await f.status('slow')).not.toEqual(f.state('slow', 'ready'))
-    expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+    if (revoked && mode !== 'unpublished disable') {
+      expect(f.command.mock.calls.slice(1).map(([, params]) => params)).toEqual([
+        { serverId: 'offline', mcpObservation: null },
+      ])
+    } else expect(f.acquireSharedWorker).not.toHaveBeenCalled()
   },
 )
 
-it('refuses an otherwise valid reply if a new durable target came in during IPC', async () => {
+it('recovers unchanged targets if a new durable target came in during IPC', async () => {
   const f = await fixture()
-  f.command.mockImplementation(async () => {
+  f.command.mockImplementation(async (method) => {
+    if (method === 'resourceMcpApply')
+      return {
+        status: f.state('slow', 'ready'),
+        observation: { id: invitation, revision: f.revisionOf('slow'), sequence: 5 },
+      }
     const params = { profile: name, serverId: 'new' }
     await f.store.mcp.call(
       '_agnes/v1/mcp.servers.create',
@@ -382,7 +498,9 @@ it('refuses an otherwise valid reply if a new durable target came in during IPC'
     await f.store.writeWorkerSnapshot(name)
     return f.confirm()
   })
-  await expect(f.start()).rejects.toThrow('MCP boot observations did not confirm the current recovery batch')
-  expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+  await f.start()
+  expect(f.command.mock.calls.slice(1).map(([, params]) => params)).toEqual([
+    { serverId: 'slow', mcpObservation: null },
+  ])
   expect(await f.status('new')).toMatchObject({ connectionState: 'unavailable' })
 })

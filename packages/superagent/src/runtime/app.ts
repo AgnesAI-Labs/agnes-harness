@@ -31,6 +31,7 @@ import { type HookState, stoppedHookState, withinSessions } from './hook-state.j
 import { createHookState } from './hooks.js'
 import type { PromptBinding } from './prompt.js'
 import type { ModelCatalog } from './resources.js'
+import { readRoleModelRecovery } from './role-model-recovery.js'
 import { RoleModels } from './role-models.js'
 import { type SessionClient, SessionRegistry, Sessions } from './sessions.js'
 import type { Tool } from './tool.js'
@@ -282,7 +283,10 @@ export function createRuntimeParts(input: {
   const client = input.grant.client as SessionClient
   const machine = input.machine ?? machineOf({ stateDir: input.grant.stateDirectory })
   const registry = new SessionRegistry(store)
-  const roleModels = new RoleModels({ client, store, lifetime: input.lifetime })
+  const roleModels = new RoleModels(
+    { client, store, lifetime: input.lifetime, ...(input.log ? { log: input.log } : {}) },
+    readRoleModelRecovery(machine.stateDir, input.log),
+  )
   const sessions = new Sessions({
     client,
     registry,

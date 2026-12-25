@@ -64,13 +64,16 @@ describe('MCP boot registration', () => {
       await named
       expect(result.bootRegistration?.()).toBeUndefined()
       report.mockClear()
-      expect(result.confirmBoot?.(issued)).toBeUndefined()
+      const disputed = issued.map((row) => ({ ...row, installation: row.installation + 1 }))
+      expect(result.confirmBoot?.(disputed)).toBeUndefined()
+      const expired = () => result.confirmBoot?.(issued)
+      expect(expired).toThrow(expect.objectContaining({ code: 'E_MCP_BOOT_CONFIRM_EXPIRED' }))
       expect(report).not.toHaveBeenCalled()
       release()
       await vi.advanceTimersByTimeAsync(0)
       expect(runtime.status('alpha')?.connectionState).toBe('unavailable')
       report.mockClear()
-      expect(result.confirmBoot?.(issued)).toBeUndefined()
+      expect(expired).toThrow(expect.objectContaining({ code: 'E_MCP_BOOT_CONFIRM_EXPIRED' }))
       expect(report).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()

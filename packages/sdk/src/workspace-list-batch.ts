@@ -9,6 +9,7 @@ import {
   cancelWorkspaceListItem,
   dispatchWorkspaceListBatch,
   workspaceListBatchMethod as method,
+  retireReadOffer,
   supportsWorkspaceListBatch,
 } from './session-read-cancellation.js'
 import {
@@ -86,7 +87,7 @@ export async function workspaceListBatch(
   checkCurrent()
   const initializing = client.initialize()
   const attachment = attachedWorkspaceReadBinding(session)
-  const binding = { ...attachment, initializing, isCurrent }
+  const binding = { ...attachment, sessionId, initializing, isCurrent }
   const params: SessionWorkspaceListBatchParams = { sessionId, items: items.map((item) => item.wire) }
   let dispatched: BatchItem[] = []
   const sentCancellations = new Set<BatchItem>()
@@ -112,17 +113,21 @@ export async function workspaceListBatch(
     checkCurrent()
     const info = await initializing
     checkCurrent()
-    if (!supportsWorkspaceListBatch(info, binding.workspaceAttachment)) return { supported: false }
+    if (!supportsWorkspaceListBatch(info, binding)) return { supported: false }
 
     const reply = await dispatchWorkspaceListBatch(client, params, binding, stop.signal, () => {
       checkCurrent()
       // The client may have yielded since validating params. A subset preserves their validity.
       dispatched = items.filter(({ signal }) => !signal.aborted)
       params.items = dispatched.map((item) => item.wire)
+    }).catch((error: unknown) => {
+      if (!retireReadOffer(info, binding, method, error, stop.signal)) throw error
+      return undefined
     })
     // Client.request validates the closed success/error variants. Check cross-item invariants
     // against the exact wire request before discarding locally cancelled bodies.
     checkCurrent()
+    if (!reply || !supportsWorkspaceListBatch(info, binding)) return { supported: false }
     const outcomes = checkedOutcomes(reply, dispatched)
     checkCurrent()
     return {

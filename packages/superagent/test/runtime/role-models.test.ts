@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openStore } from '../../src/app/store.js'
 import { SettingsSchema } from '../../src/policy.js'
@@ -548,6 +550,97 @@ describe('role models', () => {
       } finally {
         store.close()
       }
+    },
+  )
+
+  it.each([
+    'untracked',
+    'external',
+    'default model',
+    'same-name manual switch',
+    'preset switch',
+    'different role',
+    'malformed request',
+  ] as const)(
+    'recovers an explicitly reviewed legacy selection only against its exact receipt (%s)',
+    async (status) => {
+      const { fake, sessions, models, grant, setModels, holdWrite, useDefault } = setup()
+      const id = await sessions.ensureOrchestrator()
+      const entry = getFakeSession(fake, id)
+      // The old RoleModels called setModel without a condition or durable follow state.
+      roles(chat, null)
+      await entry.handle.setModel({ slot: 'primary', route: chat.provider, model: chat.model })
+      const legacyReceipt = entry.modelSwitch
+      assert.isDefined(legacyReceipt)
+      models.stop()
+
+      const warn = vi.fn()
+      const restart = () =>
+        createRuntimeParts({
+          store: temp.store,
+          grant,
+          lifetime: new AbortController().signal,
+          log: { warn },
+        })
+      const upgraded = restart()
+      await upgraded.sessions.ensureOrchestrator()
+      expect(setModels(id)).toHaveLength(1)
+      expect(temp.store.get(`superagent-role-model:${id}`)).toBeUndefined()
+      roles(reasoner, null)
+      if (status === 'external') {
+        await upgraded.roleModels.sync()
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('follow-role-model.json'))
+        warn.mockClear()
+        expect(temp.store.get(`superagent-role-model:${id}`)).toEqual({
+          role: 'orchestrator',
+          mode: 'external',
+        })
+      }
+      upgraded.roleModels.stop()
+      if (status === 'default model') {
+        roles(null, null)
+        await useDefault(0, reasoner.model)
+      }
+
+      writeFileSync(
+        join(temp.dir, 'follow-role-model.json'),
+        JSON.stringify({
+          sessionId: id,
+          role: status === 'different role' ? 'worker' : 'orchestrator',
+          modelSwitch: status === 'malformed request' ? { seq: 0, id: 'invalid' } : legacyReceipt,
+        }),
+      )
+      const recovering = restart()
+      const manualSetModel = entry.handle.setModel.bind(entry.handle)
+      const atWrite =
+        status === 'same-name manual switch' || status === 'preset switch' ? holdWrite(id) : undefined
+      const ready = recovering.sessions.ensureOrchestrator()
+      if (atWrite) {
+        expect(await Promise.race([atWrite.entered.then(() => 'writing'), ready])).toBe('writing')
+        if (status === 'preset switch') entry.modelSwitch = null
+        else await manualSetModel({ slot: 'primary', route: chat.provider, model: chat.model })
+        atWrite.release()
+      }
+      await ready
+      if (atWrite || status === 'malformed request')
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('follow-role-model.json'))
+      else expect(warn).not.toHaveBeenCalled()
+      recovering.roleModels.stop()
+      const expected = entry.modelSwitch
+      const next = restart()
+      roles(gpt, null)
+      await next.sessions.ensureOrchestrator()
+      if (status === 'untracked' || status === 'external' || status === 'default model') {
+        expect(setModels(id).slice(-2)).toMatchObject([
+          { model: reasoner.model, ifModelSwitch: legacyReceipt },
+          { model: gpt.model, ifModelSwitch: expected },
+        ])
+        expect(entry.modelSwitch).not.toEqual(expected)
+      } else {
+        expect(entry.modelSwitch).toEqual(expected)
+        expect(setModels(id)).not.toContainEqual(expect.objectContaining({ model: gpt.model }))
+      }
+      next.roleModels.stop()
     },
   )
 

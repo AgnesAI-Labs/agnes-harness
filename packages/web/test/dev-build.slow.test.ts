@@ -28,6 +28,7 @@ const fixture = vi.hoisted(() => ({
   subscriptions: new Map<string, { recursive: boolean; receive: WatchListener }>(),
   trace: [] as string[],
   beforeBuild: undefined as (() => Promise<void>) | undefined,
+  noHardLinks: false,
   beforeRename: undefined as ((from: string, to: string) => void) | undefined,
   beforeRemove: undefined as ((path: string) => void) | undefined,
 }))
@@ -63,6 +64,11 @@ vi.mock('node:fs', async (load) => {
           if (fixture.subscriptions.get(path) === subscription) fixture.subscriptions.delete(path)
         },
       })
+    },
+    linkSync(...args: Parameters<typeof actual.linkSync>) {
+      if (fixture.noHardLinks && String(args[0]).startsWith(fixture.web + sep))
+        throw Object.assign(new Error('No hard links'), { code: 'ENOTSUP' })
+      actual.linkSync(...args)
     },
     renameSync(...args: Parameters<typeof actual.renameSync>) {
       fixture.beforeRename?.(String(args[0]), String(args[1]))
@@ -292,6 +298,7 @@ afterEach(async () => {
   dev = undefined
   fixture.beforeBuild = undefined
   fixture.beforeRename = undefined
+  fixture.noHardLinks = false
   fixture.beforeRemove = undefined
   fixture.subscriptions.clear()
   fixture.controlled = false
@@ -399,36 +406,40 @@ describe('controlled file notifications', () => {
     expect(await readFile(output('vendor/conversation.js'), 'utf8')).toContain('startup-edit')
   })
 
-  it('restores replaced assets if publication fails after staging', async () => {
-    const oldApp = await readFile(output('app.js'), 'utf8')
-    const oldStyle = await readFile(output('style.css'), 'utf8')
-    fixture.beforeRename = (_from, to) => {
-      if (to !== output('style.css')) return
-      fixture.beforeRename = undefined
-      throw new Error('Fixture could not replace a served asset')
-    }
-    await Promise.all([
-      edit(source('src/app.ts'), 'console.log("publication-retry")'),
-      edit(source('public/styles/fixture.css'), '.first-publication { color: red }\n'),
-    ])
-    await until(() =>
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('rebuild failed'),
-        expect.objectContaining({
-          message: 'Web dev publication failed',
-          cause: expect.objectContaining({ message: 'Fixture could not replace a served asset' }),
-        }),
-      ),
-    )
-    expect(rebuilt).not.toHaveBeenCalled()
-    expect(await readFile(output('app.js'), 'utf8')).toBe(oldApp)
-    expect(await readFile(output('style.css'), 'utf8')).toBe(oldStyle)
+  it.each([true, false])(
+    'restores replaced assets after a failed publish (hard links: %s)',
+    async (links) => {
+      fixture.noHardLinks = !links
+      const oldApp = await readFile(output('app.js'), 'utf8')
+      const oldStyle = await readFile(output('style.css'), 'utf8')
+      fixture.beforeRename = (_from, to) => {
+        if (to !== output('style.css')) return
+        fixture.beforeRename = undefined
+        throw new Error('Fixture could not replace a served asset')
+      }
+      await Promise.all([
+        edit(source('src/app.ts'), 'console.log("publication-retry")'),
+        edit(source('public/styles/fixture.css'), '.first-publication { color: red }\n'),
+      ])
+      await until(() =>
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining('rebuild failed'),
+          expect.objectContaining({
+            message: 'Web dev publication failed',
+            cause: expect.objectContaining({ message: 'Fixture could not replace a served asset' }),
+          }),
+        ),
+      )
+      expect(rebuilt).not.toHaveBeenCalled()
+      expect(await readFile(output('app.js'), 'utf8')).toBe(oldApp)
+      expect(await readFile(output('style.css'), 'utf8')).toBe(oldStyle)
 
-    await edit(source('public/styles/fixture.css'), '.second-publication { color: blue }\n')
-    await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
-    expect(await readFile(output('app.js'), 'utf8')).toContain('publication-retry')
-    expect(await readFile(output('style.css'), 'utf8')).toContain('.second-publication')
-  })
+      await edit(source('public/styles/fixture.css'), '.second-publication { color: blue }\n')
+      await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
+      expect(await readFile(output('app.js'), 'utf8')).toContain('publication-retry')
+      expect(await readFile(output('style.css'), 'utf8')).toContain('.second-publication')
+    },
+  )
 
   it('keeps the last successful directory when startup publication and restoration both fail', async () => {
     await dev?.close()

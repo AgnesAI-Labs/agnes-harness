@@ -114,6 +114,23 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 字段写在导出的预设中，包括 [bundle 提供的预设](../extend/bundles-and-profiles.zh-CN.md)，不放在 profile 顶层。包通过 `exports` 或 `main` 指向的入口导出 `presets` 来提供预设，不需要再声明 `agnes.plugins`。在 `agnes.bundles` 中声明且不含 `agnes.plugins` 的静态 bundle 不会执行代码。无界面运行时，在 profile 的 `bundles` 选择该 bundle，设 `presets: { default: trial, allowed: [trial] }`，再运行 `AGNES_PROFILE=trial agh --preset trial -p '你的请求'`。`trial` 定义使用 `extends: standard`，每次只开启要测的字段；修改后新建会话。没有控制这些开关的环境变量。
 
+### 恢复 Superagent 会话的角色模型跟随
+
+旧版 Superagent 选择角色模型时没有保存写入回执。会话账本记录了模型切换，旧版自动切换与手动切换的记录格式相同。需由管理员明确要求恢复跟随后，Superagent 才接管当前选择。已标记为外部管理的会话同样适用。
+
+1. 在同一个 AGH 主目录和 Profile 下，通过本地所有者客户端运行 `agh export SESSION_ID --format agnes -o session.jsonl`。找到最新一条受信任的系统 `x/core/model-switch` 事件，其中 `data.slot` 为 `primary`。核对选择，并查看此后是否有 `x/core/preset-switch`。若预设切换更新，或没有主模型切换事件，请先在会话中明确选择所需的主模型，再次导出并使用新产生的模型切换事件。
+2. 在 Superagent **Deployment** 页面显示的 `stateDir` 中，为该会话保存 `follow-role-model.json`。主会话使用 `orchestrator`，工单会话使用 `worker`。原样复制事件的 `seq` 和 `id`。
+
+   ```json
+   { "sessionId": "superagent:orchestrator", "role": "orchestrator", "modelSwitch": { "seq": 42, "id": "EVENT_ID" } }
+   ```
+
+3. 重启 Superagent。下次使用该注册会话时，它会应用角色配置的模型，角色未配置时则应用 AGH 默认模型。工单会话也可通过重新保存 **Executor** 的模型设置来同步。重新导出并核对新的主模型切换事件，然后移除恢复文件。新回执会跨重启保留。如果期间再次手动选模或切换预设，冲突的恢复请求会被拒绝。提交新回执前请重新核对当前会话。
+
+### 模型重试和回合时限
+
+模型请求超时限制单次请求。出现可重试错误后，Core 取服务端 `Retry-After` 与预设重试退避中的较大值作为等待时长，并受配置的尝试次数约束。取消或回合截止可结束等待。超过 2,147,483,647 毫秒的等待会被拒绝并保留服务端错误。如果还有尝试次数，Pi 会把超出请求内重试窗口的有效服务端等待交回 Core。
+
 ## 任务步数限制
 
 普通任务默认不设累计执行步数上限。Core 默认值及内置 `base`、`standard`、`claw` preset 均使用 `budget.max_steps: null`，不会再因为达到 50、80 或 200 步而截停。一“步”是主模型的一轮执行，可包含多个工具调用。任务完成、用户取消、模型请求失败、单次请求超时、费用预算和循环检查仍然生效。冻结的 `minimal-rl` 评测 preset 保留其明确配置的 100 步上限。

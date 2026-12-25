@@ -1,6 +1,7 @@
 import { jcs, type McpStatus, validateResourceControlData } from '@agnes/protocol'
 import type { McpLifecycleAdapter } from './adapters.js'
 import type { McpOperation, McpRow } from './mcp.js'
+import { mcpWorkerRows } from './mcp-definition-row.js'
 import type { McpJournal, McpJournalStore } from './mcp-journal.js'
 import { observedRow, status } from './mcp-observation.js'
 
@@ -10,19 +11,26 @@ type BootConfirmation = Readonly<{
   invitation: string
   rows: readonly (Target & { sequence: number })[]
   isCurrent(): boolean
+  isExpired(): boolean
   adopt(): void
 }>
 export type McpBootHandoff = Readonly<{
   signal: AbortSignal
   confirm(input: {
     snapshotRevision: string
+    snapshotWasReplacedBy(revision: string): boolean
     targets: readonly Target[]
     signal: AbortSignal
   }): Promise<BootConfirmation | undefined>
 }>
 export type McpBootRecovery = McpBootHandoff & {
   profile: string
-  publishSnapshot(): Promise<{ revision: string; isCurrent(): boolean }>
+  publishSnapshot(): Promise<{
+    revision: string
+    currentRevision(): string | undefined
+    matchesMcp(rows: string): boolean
+    isCurrent(): boolean
+  }>
 }
 type BootSequence = (profile: string, serverId: string, revision: string, invitation: string) => number
 
@@ -65,10 +73,16 @@ export class McpStartupRecovery {
         if (row.desired === 'disabled' && row.status.connectionState === 'disabled') continue
         const updated = {
           ...row,
-          status: status(serverId, 'unavailable', {
-            code: 'MCP_RESTART_REQUIRED',
-            message: 'MCP connection awaits current Host observation',
-          }),
+          status: status(
+            serverId,
+            'unavailable',
+            row.desired === 'enabled' && row.trust !== 'trusted'
+              ? { code: 'MCP_UNTRUSTED_REVISION', message: 'MCP connection awaits trust review' }
+              : {
+                  code: 'MCP_RESTART_REQUIRED',
+                  message: 'MCP connection awaits current Host observation',
+                },
+          ),
         }
         servers[serverId] = updated
         if (updated.trust === 'trusted' && updated.desired === 'enabled')
@@ -139,8 +153,12 @@ export class McpStartupRecovery {
       boot.signal.throwIfAborted()
       const adapter = getAdapter()
       const snapshot = await boot.publishSnapshot()
-      await this.restoreRequests(profile, batch, getAdapter, { signal: boot.signal, nonRemoteOnly: true })
+      const recovery = { signal: boot.signal, matchesMcp: snapshot.matchesMcp }
+      await this.restoreRequests(profile, batch, getAdapter, { ...recovery, nonRemoteOnly: true })
       if (await this.handoff(profile, batch, boot, snapshot, () => adapter === getAdapter())) return
+      // Apply reloads every MCP row. Require a snapshot that includes even changes to servers
+      // outside the remaining requests, so it cannot remount a row the journal has revoked.
+      return this.restoreRequests(profile, batch, getAdapter, recovery)
     }
     await this.restoreRequests(profile, batch, getAdapter, boot)
   }
@@ -149,7 +167,7 @@ export class McpStartupRecovery {
     profile: string,
     batch: Batch,
     getAdapter: () => McpLifecycleAdapter | undefined,
-    boot?: { signal: AbortSignal; nonRemoteOnly?: boolean },
+    boot?: { signal: AbortSignal; nonRemoteOnly?: boolean; matchesMcp?(rows: string): boolean },
   ): Promise<void> {
     for (const [serverId, request] of batch.requests) {
       if (boot?.nonRemoteOnly && isRemote(request.row)) continue
@@ -162,20 +180,23 @@ export class McpStartupRecovery {
           const adapter = getAdapter()
           const current = this.current(profile, serverId, batch, request, journal)
           if (!adapter || !current) return
+          if (boot?.matchesMcp && !boot.matchesMcp(jcs(mcpWorkerRows(journal.servers)))) return
           // Dispatch under the journal's ordering, but release it while the Host is responding.
           return {
             adapter,
-            reply: adapter.reconcile({
-              profile,
-              serverId,
-              definition: current.definition,
-              enabled: true,
-              signal,
-            }),
+            reply: (async () =>
+              adapter.reconcile({
+                profile,
+                serverId,
+                definition: current.definition,
+                enabled: true,
+                signal,
+              }))().catch(() => undefined),
           }
         })
         if (!started) continue
         const result = await started.reply
+        if (!result) continue
         const observed = structuredClone(result.status)
         if (!validObservation(serverId, request.row.revision, observed, !!result.error)) continue
         await this.journal.txn(profile, (journal) => {
@@ -191,8 +212,6 @@ export class McpStartupRecovery {
             canCommit: () => started.adapter === getAdapter() && this.replyIsCurrent(signal),
           }
         })
-      } catch {
-        // Keep the unavailable restart status or the newer observation already in the journal.
       } finally {
         batch.requests.delete(serverId)
       }
@@ -211,13 +230,14 @@ export class McpStartupRecovery {
     if (!candidate?.targets.length) return false
     const { targets, revoked } = candidate
     const signal = AbortSignal.any([boot.signal, revoked.signal])
+    const targetsAreCurrent = (journal: McpJournal) => jcs(remoteTargets(journal)) === jcs(targets)
     const current = (journal: McpJournal) =>
       !signal.aborted &&
       this.generation === batch.generation &&
       this.batches.get(profile) === batch &&
       adapterIsCurrent() &&
       snapshot.isCurrent() &&
-      jcs(remoteTargets(journal)) === jcs(targets) &&
+      targetsAreCurrent(journal) &&
       !journal.operations.some(
         ({ operation }) =>
           (operation.state === 'received' || operation.state === 'running') &&
@@ -226,11 +246,35 @@ export class McpStartupRecovery {
       )
     if (!(await this.journal.inspect(profile, current))) return false
     // The Worker reports through the ordinary status observer while the journal queue is free.
-    const proof = await boot.confirm({ snapshotRevision: snapshot.revision, targets, signal })
+    let confirmed: BootConfirmation | undefined
+    try {
+      confirmed = await boot.confirm({
+        snapshotRevision: snapshot.revision,
+        snapshotWasReplacedBy: (revision) =>
+          revision !== snapshot.revision && revision === snapshot.currentRevision(),
+        targets,
+        signal,
+      })
+    } catch (error) {
+      if (!boot.signal.aborted && revoked.signal.aborted && error === revoked.signal.reason) return false
+      // The Worker can refuse a superseded publication using the same code as for other
+      // refusals. Require independent daemon evidence before treating it as obsolete.
+      if (
+        !boot.signal.aborted &&
+        (error as { code?: string } | null)?.code === 'E_MCP_BOOT_CONFIRM_REFUSED' &&
+        (revoked.signal.aborted ||
+          snapshot.currentRevision() !== snapshot.revision ||
+          !(await this.journal.inspect(profile, targetsAreCurrent)))
+      )
+        return false
+      throw error
+    }
+    const proof = confirmed
     if (!proof) return false
     return this.journal.inspect(profile, (journal) => {
+      boot.signal.throwIfAborted()
+      if (!current(journal)) return false
       if (
-        !current(journal) ||
         !proof.isCurrent() ||
         proof.rows.length !== targets.length ||
         !targets.every(({ serverId, revision }) =>
@@ -243,6 +287,7 @@ export class McpStartupRecovery {
         )
       )
         throw new Error('MCP boot observations did not confirm the current recovery batch')
+      if (proof.isExpired()) return false
       proof.adopt()
       return true
     })

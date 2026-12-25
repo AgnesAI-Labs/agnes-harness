@@ -102,6 +102,8 @@ ACP 初始化版本仍为 1，AGH 扩展仍使用 `_agnes/v1`。v1 客户端应�
 
 本地 App Server 的 owner、启动锁与 discovery 位于 `<AGH_HOME>/daemon`，以规范化 home（含符号链接别名）为身份。配置档和数据目录是该实例的受校验配置，不会产生额外服务身份；更改前须停止已有服务。从旧数据目录 owner 布局升级时须先停止旧服务。诊断日志查询最多扫描最近 `4096 × limit` 字节，limit 限于 1–1000，精确 ID 查询也受限。精确 ID 使用 limit 1，因此重启后较旧 ID 可能不可用，即使日志行仍存在。见[诊断保留规则](../guide/observability.zh-CN.md)。
 
+调用 `Session.setModel({ slot, route, model, ifModelSwitch })` 时，SDK 发送给定的模型切换引用，并要求成功响应返回新的模型切换引用，其序号须与 `effectiveFromSeq` 相同。采用封闭参数 schema 的旧版守护进程会以 `INVALID_PARAMS` 和 `UNKNOWN_KEY` 拒绝该字段。SDK 保留原 RPC 错误详情，并提示升级守护进程后使用条件写入。该操作不会降级为无条件切换。
+
 ## 会话进程任务
 
 `_agnes/v1/session.jobs.read({sessionId, jobId?})` 返回有上限的任务快照。`_agnes/v1/session.jobs.control({sessionId, commandId, operation, ...})` 经既有服务命令 journal 执行终端副作用。两者校验会话所有权；控制操作拒绝另一会话的任务；对本会话 agent 所有的任务只接受 `kill`。打开终端、运行命令和输入遵守会话权限策略；打开时使用已准入 cwd 与会话 sandbox。`operation: "run"` 接受 `command`（1 到 8 KiB，不含 NUL）和可选的 `timeoutMs`（1 秒到 10 分钟，默认 120 秒），在会话 cwd 里经与 `open` 相同的 sandbox 与授权，把它作为非交互 shell 任务执行一次，并返回属主为 human 的 `SessionJob`；用 `session.jobs.read({sessionId, jobId})` 轮询输出和退出码，用 `signal` 或 `kill` 取消。超时先发 SIGTERM，2 秒后 SIGKILL，状态为 `killed`。run 任务不会进入模型的「Jobs completed」上下文。关闭 dock 和分离会话不会结束任务。见[工作台面板](../extend/workbench-panels.zh-CN.md)。

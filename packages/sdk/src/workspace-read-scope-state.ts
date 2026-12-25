@@ -72,6 +72,20 @@ export class WorkspaceReadScope {
     return this.session === session
   }
 
+  readLifetime(): () => boolean {
+    const { cwd } = this.session
+    const invalidations = this.invalidations
+    const permissionActive = this.permissionActive?.()
+    return () =>
+      this.invalidations === invalidations &&
+      this.session.cwd === cwd &&
+      this.permissionActive?.() === permissionActive
+  }
+
+  allowsReadFallback(): boolean {
+    return !ordinaryReads.has(this.session) && !this.permissionActive?.()
+  }
+
   attachmentEligibility(): () => boolean {
     const allowed = !ordinaryReads.has(this.session)
     const invalidations = this.invalidations
@@ -84,7 +98,7 @@ export class WorkspaceReadScope {
     const scope = this.snapshot()
     const workspaceAttachment = this.grant?.value
     if (scope && workspaceAttachment)
-      return { workspaceAttachment, isCurrent: () => this.snapshot() === scope }
+      return { sessionId: this.session.id, workspaceAttachment, isCurrent: () => this.snapshot() === scope }
   }
 
   retireGrant(): boolean {

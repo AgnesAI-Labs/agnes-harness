@@ -7,25 +7,13 @@ import { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
 import type { Page, TestInfo } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
-import type { Runtime } from './runtime.js'
 import { toolResult } from './sdk.js'
 import { verifyOffPageStartup } from './startup-session.js'
 import { sandboxedSession } from './test/sandbox.js'
-import { chooseWorkspace, fresh, openGoal, turn, workbenchTab } from './ui.js'
-import { verifyWorkspaceChangeSummaries } from './workbench-change-summaries.js'
+import { openGoal, openWorkbench, turn, workbenchTab } from './ui.js'
+import { prepareChangesReconnect, verifyWorkspaceChangeSummaries } from './workbench-change-summaries.js'
 
 test('workbench requests change count, marks and full review as needed', verifyWorkspaceChangeSummaries)
-
-async function openWorkbench(page: Page, runtime: Runtime) {
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
-}
 
 // Every gate validates the locale/theme/viewport matrix; the private report is an optional copy.
 async function workbenchScreen(page: Page, info: TestInfo, name: string, folder?: string) {
@@ -691,6 +679,7 @@ test('changed files review follows confirmed agent effects and preserves current
   runtime,
 }, info) => {
   test.setTimeout(300_000)
+  const verifyReconnect = await prepareChangesReconnect(page, 'review.ts')
   await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for confirmed file review')
@@ -812,6 +801,7 @@ test('changed files review follows confirmed agent effects and preserves current
   await expect(page.locator('.trace-inspector [data-link="receipt"]')).toBeVisible()
   await page.locator('#view-chat').click()
   await workbenchTab(page, 'changed-files')
+  await verifyReconnect('answer = 1', 'answer = 2')
   await page.setViewportSize({ width: 375, height: 812 })
   await page.getByTestId('workbench-tab-changed-files').press('Escape')
   await expect(panel).toBeHidden()
