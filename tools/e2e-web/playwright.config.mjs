@@ -5,6 +5,9 @@ import { checkToolchain } from '../toolchain/check.mjs'
 checkToolchain()
 
 const output = resolve(process.env.AGH_WEB_TEST_OUTPUT ?? '.agnes-tmp/e2e-web')
+// A hosted runner can need more than ten seconds just to open a page. A wait ends as soon as its
+// condition holds, so the longer limit costs time only in a case that fails.
+const wait = process.env.CI ? 30_000 : 10_000
 export default defineConfig({
   testDir: '.',
   testMatch: [
@@ -63,7 +66,7 @@ export default defineConfig({
   timeout: 60_000,
   globalTimeout: (process.env.AGH_REAL_AGENT_SWEEP === '1' ? 100 : 12) * 60_000,
   // Screenshots are run evidence only: there is no pixel comparison or baseline on any platform.
-  expect: { timeout: 10_000 },
+  expect: { timeout: wait },
   outputDir: resolve(output, 'results'),
   reporter: [
     ['list'],
@@ -74,8 +77,8 @@ export default defineConfig({
     browserName: 'chromium',
     headless: true,
     viewport: { width: 1280, height: 900 },
-    actionTimeout: 10_000,
-    navigationTimeout: 15_000,
+    actionTimeout: wait,
+    navigationTimeout: Math.max(15_000, wait),
     serviceWorkers: 'block',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

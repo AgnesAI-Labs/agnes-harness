@@ -345,7 +345,7 @@
         "id": "main-2",
         "args": ["candidate-review.spec.ts", "credentials.spec.ts", "diagnostics.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-3",
@@ -370,7 +370,7 @@
           "tool-recovery.spec.ts"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-5",
@@ -383,7 +383,7 @@
           "session-create.spec.ts"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-6",
@@ -440,7 +440,7 @@
         "id": "main-12",
         "args": ["v3-actions.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-13",

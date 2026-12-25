@@ -8,6 +8,15 @@ const fail = (reason) => {
 }
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9-]*$/
 const batchKeys = ['args', 'id', 'timeoutMinutes', 'widths']
+const extendedLinuxBatches = new Set([
+  'main-2',
+  'main-4',
+  'main-5',
+  'main-7',
+  'main-12',
+  'main-13',
+  'main-16',
+])
 function validateBatch(batch, platform) {
   if (
     !batch ||
@@ -19,7 +28,8 @@ function validateBatch(batch, platform) {
   const nightly = platform === 'nightly'
   const expectedWidths = nightly ? '' : ({ 'narrow-phone': '375', 'narrow-tablet': '768' }[batch.id] ?? '')
   let expectedTimeout = nightly ? 20 : 10
-  if (platform === 'linux' && ['main-7', 'main-13', 'main-16'].includes(batch.id)) expectedTimeout = 15
+  // Each of these has needed ten minutes or more on a slow hosted runner.
+  if (platform === 'linux' && extendedLinuxBatches.has(batch.id)) expectedTimeout = 15
   if (batch.widths !== expectedWidths || batch.timeoutMinutes !== expectedTimeout)
     fail('invalid batch widths or timeout')
   if (
