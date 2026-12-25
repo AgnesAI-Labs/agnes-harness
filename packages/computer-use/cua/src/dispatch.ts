@@ -170,8 +170,9 @@ export async function dispatch(
   const conn = connection
   const ports = bindings
   const { grantRevision } = p
-  if (isCatalog(op) || op.method === 'handoff' || !hot) await recheck()
-  if (isCatalog(op)) {
+  const catalog = isCatalog(op)
+  if (catalog || ready.kind === 'handoff' || !hot) await recheck()
+  if (catalog) {
     if (p.device.summary === null) {
       check(op.method === 'getCapabilities' && !p.facts.identity && ports.discovery, 'UNSUPPORTED')
       const summary = validateActionResult<'getCapabilities'>(op, ports.discovery(call, signal))
@@ -184,7 +185,7 @@ export async function dispatch(
     await permitted(p, ports, signal)
     return validateActionResult(op, value)
   }
-  if (op.method === 'handoff') {
+  if (ready.kind === 'handoff') {
     const value = await park(p, ports, signal)
     await permitted(p, ports, signal)
     return validateActionResult(op, value)

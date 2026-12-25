@@ -14,7 +14,16 @@ import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import type { NativeDial } from './native-client.js'
 import type { CuaMethod, CuaParameters, CuaResult } from './protocol.js'
 
-export const localMethods = Object.freeze(['getCapabilities', 'listApps', 'findApps', 'handoff'] as const)
+import { actionMethods, actionRoute, type RoutedMethod } from './tool/actions.js'
+
+// Schema lookup runs locally but requires a provider-owned action catalog.
+type LocalMethod = RoutedMethod<'summary' | 'catalog' | 'handoff'>
+export const localMethods = Object.freeze(
+  actionMethods.filter((method): method is LocalMethod => {
+    const route = actionRoute(method)
+    return route === 'summary' || route === 'catalog' || route === 'handoff'
+  }),
+)
 export type DeviceMethod = Exclude<CuaMethod, (typeof localMethods)[number]>
 export type SystemInputMethod = {
   [M in DeviceMethod]: 'useSystemInput' extends keyof CuaParameters<M> ? M : never

@@ -16,7 +16,7 @@ import {
   type SchemaPorts,
 } from './review.js'
 import { createObservations } from './targets.js'
-import { snapshotCandidate } from './tool/actions.js'
+import { actionRoute, snapshotCandidate } from './tool/actions.js'
 
 export { desktopVerified, readsPixels, summarizeCapabilities } from './capabilities.js'
 export { type NativeAuthority, type NativeChannel, openNativeChannel } from './channel.js'
@@ -207,7 +207,7 @@ export function createRuntime(
         const { combined } = active(call, signal)
         current = combined
         // The same runtime owns the review map before and after a cold dial.
-        if (request.method !== 'getActionSchema' && !conn && typeof source === 'function') {
+        if (actionRoute(request.method) !== 'schema' && !conn && typeof source === 'function') {
           connecting ??= connect(source).finally(() => {
             connecting = undefined
           })

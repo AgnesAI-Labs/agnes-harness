@@ -7,13 +7,7 @@ import type {
 } from '@agnes/cua-contract'
 import { menuPasteSupported, semanticClick, withinScope } from './interaction.js'
 import { permitsMethod } from './policy.js'
-import {
-  type CuaCapabilities,
-  type CuaMethod,
-  type CuaOperation,
-  operationKind,
-  Request,
-} from './protocol.js'
+import { type CuaCapabilities, type CuaMethod, type CuaOperation, operationKind } from './protocol.js'
 import {
   type ActionCatalog,
   intersectCapabilities,
@@ -23,10 +17,9 @@ import {
   verifyInspection,
 } from './provider.js'
 import type { TargetFacts } from './review.js'
-import { acceptsVariant } from './tool/actions.js'
+import { acceptsVariant, actionMethods } from './tool/actions.js'
 
 const local = new Set<CuaMethod>(localMethods)
-const methods = Request.anyOf.map((branch) => branch.properties.method.const)
 const systemMethods: readonly SystemInputMethod[] = [
   'toggleMouse',
   'mouseMove',
@@ -136,7 +129,7 @@ function available(
     pixelAccess(facts) &&
     supported?.methods.includes('screenshot') &&
     facts.admitted.includes('screenshot')
-  const admitted = methods.filter((method) => {
+  const admitted = actionMethods.filter((method) => {
     if (!facts.admitted.includes(method)) return false
     if (method === 'getCapabilities') return true
     if (method === 'getActionSchema')

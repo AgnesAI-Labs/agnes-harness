@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createNativeProvider, createRuntimeFor, localMethods, permitsInteraction } from '@agnes/cua'
-import { actionResults, actionSchema, validateOperation } from '@agnes/cua/protocol'
+import {
+  actionResults,
+  actionRoute,
+  actionSchema,
+  operationKind,
+  Request,
+  validateOperation,
+} from '@agnes/cua/protocol'
 import { wireMethods } from '@agnes/cua-contract/wire'
 import { syntheticCall as call, type DeviceFixture, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
@@ -12,7 +19,17 @@ const vectors = JSON.parse(
 ) as ['allow' | 'deny', { method: string; params: object }][]
 const schema = actionSchema('vision')
 it('covers every published method in the shared native corpus', () => {
-  expect(wireMethods).toHaveLength(28)
+  const methods = Request.anyOf.map((branch) => branch.properties.method.const)
+  expect(methods.filter((m) => actionRoute(m) === 'catalog')).toEqual(['listApps', 'findApps'])
+  expect(methods.filter((m) => actionRoute(m) === 'summary')).toEqual(['getCapabilities'])
+  expect(methods.filter((m) => actionRoute(m) === 'selection')).toEqual(['getApp'])
+  expect(operationKind('getApp')).toBe('write')
+  expect(methods.filter((m) => actionRoute(m) === 'schema')).toEqual(['getActionSchema'])
+  expect(methods.filter((m) => actionRoute(m) === 'handoff')).toEqual(['handoff'])
+  expect(new Set(localMethods)).toEqual(new Set(['listApps', 'findApps', 'getCapabilities', 'handoff']))
+  expect(new Set(wireMethods)).toEqual(
+    new Set(methods.filter((m) => !localMethods.some((local) => local === m))),
+  )
   expect(new Set([...wireMethods, ...localMethods])).toEqual(new Set(Object.keys(actionResults)))
   expect(new Set(vectors.filter(([v]) => v === 'allow').map(([, op]) => op.method))).toEqual(
     new Set(Object.keys(actionResults)),

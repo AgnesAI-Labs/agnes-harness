@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { type createWindowTargets, type NativeChannel, readsPixels } from '@agnes/cua'
-import { type CuaCapabilities, type CuaOperation, type CuaResult, operationKind } from '@agnes/cua/protocol'
+import {
+  routesTo,
+  type CuaCapabilities,
+  type CuaOperation,
+  type CuaResult,
+  operationKind,
+} from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
 import { validateCatalogQuery } from './catalog.js'
 import { historyRecorder, type SessionHistory } from './history.js'
@@ -102,7 +108,7 @@ export function applicationMethods(context: Application): MethodDevice {
     label: candidate?.name ?? 'Computer Use',
     async authorize(op, id, signal) {
       if (op.method === 'getCapabilities') return
-      if (op.method === 'listApps' || op.method === 'findApps') {
+      if (routesTo(op, 'catalog')) {
         check(catalog && readable())
         if (op.method === 'findApps') validateCatalogQuery(op.params.query)
         return
@@ -139,7 +145,7 @@ export function applicationMethods(context: Application): MethodDevice {
       checkCoordinates(op)
     },
     async invoke(op, id, operationId, signal, send, stage, turnSignal) {
-      if (op.method === 'listApps' || op.method === 'findApps') return applications(op, signal)
+      if (routesTo(op, 'catalog')) return applications(op, signal)
       check(approval && channel && candidate && readable())
       if (op.method === 'handoff') return context.park(op, id.toolUseId, operationId, signal)
       const grantRevision = revision()

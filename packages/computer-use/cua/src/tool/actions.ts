@@ -5,40 +5,64 @@ import type { SystemInputMethod } from '../provider.js'
 import * as P from './protocol.js'
 import type { CuaMethod, CuaOperation, CuaParameters } from './types.js'
 
-export const actionResults = {
-  getCapabilities: P.CapabilitiesResult,
-  listApps: P.AppsResult,
-  findApps: P.AppsResult,
-  getApp: P.AppResult,
-  launchApp: P.ActionResult,
-  activate: P.ActionResult,
-  show: P.ShowResult,
-  listWindows: P.WindowsResult,
-  getState: P.StateResult,
-  screenshot: P.ScreenshotResult,
-  listActions: P.ActionNamesResult,
-  getActionSchema: P.ActionSchemaResult,
-  performAction: P.ActionResult,
-  invoke: P.ActionResult,
-  setValue: P.ActionResult,
-  selectText: P.ActionResult,
-  typeText: P.ActionResult,
-  paste: P.ActionResult,
-  pressKey: P.ActionResult,
-  sendKeyEvent: P.ActionResult,
-  toggleMouse: P.ActionResult,
-  mouseMove: P.HoverResult,
-  click: P.ActionResult,
-  scroll: P.ActionResult,
-  drag: P.ActionResult,
-  wait: P.WaitResult,
-  handoff: P.HandoffResult,
-  moveWindow: P.MoveWindowResult,
-  resizeWindow: P.ResizeWindowResult,
-  minimizeWindow: P.MinimizeWindowResult,
-  restoreWindow: P.RestoreWindowResult,
-  closeWindow: P.CloseWindowResult,
-} as const satisfies Record<CuaMethod, TSchema>
+// The protocol owns the method set. Each result binding also selects its
+// execution path. A cold selection may launch an app, so it is a write.
+type Route = 'summary' | 'catalog' | 'schema' | 'selection' | 'native' | 'handoff'
+const actions = {
+  getCapabilities: ['read', 'summary', P.CapabilitiesResult],
+  listApps: ['read', 'catalog', P.AppsResult],
+  findApps: ['read', 'catalog', P.AppsResult],
+  getApp: ['write', 'selection', P.AppResult],
+  launchApp: ['write', 'native', P.ActionResult],
+  activate: ['write', 'native', P.ActionResult],
+  show: ['write', 'native', P.ShowResult],
+  listWindows: ['read', 'native', P.WindowsResult],
+  getState: ['read', 'native', P.StateResult],
+  screenshot: ['read', 'native', P.ScreenshotResult],
+  listActions: ['read', 'native', P.ActionNamesResult],
+  getActionSchema: ['read', 'schema', P.ActionSchemaResult],
+  performAction: ['write', 'native', P.ActionResult],
+  invoke: ['write', 'native', P.ActionResult],
+  setValue: ['write', 'native', P.ActionResult],
+  selectText: ['write', 'native', P.ActionResult],
+  typeText: ['write', 'native', P.ActionResult],
+  paste: ['write', 'native', P.ActionResult],
+  pressKey: ['write', 'native', P.ActionResult],
+  sendKeyEvent: ['write', 'native', P.ActionResult],
+  toggleMouse: ['write', 'native', P.ActionResult],
+  mouseMove: ['write', 'native', P.HoverResult],
+  click: ['write', 'native', P.ActionResult],
+  scroll: ['write', 'native', P.ActionResult],
+  drag: ['write', 'native', P.ActionResult],
+  wait: ['read', 'native', P.WaitResult],
+  handoff: ['handoff', 'handoff', P.HandoffResult],
+  moveWindow: ['write', 'native', P.MoveWindowResult],
+  resizeWindow: ['write', 'native', P.ResizeWindowResult],
+  minimizeWindow: ['write', 'native', P.MinimizeWindowResult],
+  restoreWindow: ['write', 'native', P.RestoreWindowResult],
+  closeWindow: ['write', 'native', P.CloseWindowResult],
+} as const satisfies Record<CuaMethod, readonly ['read' | 'write' | 'handoff', Route, TSchema]>
+
+export const actionMethods = Object.freeze(P.Request.anyOf.map((branch) => branch.properties.method.const))
+export const actionResults = Object.fromEntries(actionMethods.map((m) => [m, actions[m][2]])) as {
+  readonly [M in CuaMethod]: (typeof actions)[M][2]
+}
+
+export function operationKind(method: CuaMethod) {
+  return actions[method][0]
+}
+
+export function actionRoute<M extends CuaMethod>(method: M): (typeof actions)[M][1] {
+  return actions[method][1]
+}
+
+export type RoutedMethod<R extends Route> = {
+  [M in CuaMethod]: (typeof actions)[M][1] extends R ? M : never
+}[CuaMethod]
+
+export function routesTo<R extends Route>(op: CuaOperation, route: R): op is CuaOperation<RoutedMethod<R>> {
+  return actionRoute(op.method) === route
+}
 
 export type CuaResult<M extends CuaMethod> = Static<(typeof actionResults)[M]>
 export type CuaActionApi = {
@@ -46,23 +70,6 @@ export type CuaActionApi = {
 }
 export type CuaCapabilities = CuaResult<'getCapabilities'>
 export type CuaWindowInfo = CuaResult<'listWindows'>[number]
-
-const reads: ReadonlySet<CuaMethod> = new Set([
-  'getCapabilities',
-  'listApps',
-  'findApps',
-  'listWindows',
-  'getState',
-  'listActions',
-  'getActionSchema',
-  'screenshot',
-  'wait',
-])
-export function operationKind(method: CuaMethod) {
-  if (method === 'handoff') return 'handoff'
-  // A cold getApp may start a process. Never classify it as unconditionally read-only.
-  return reads.has(method) ? 'read' : 'write'
-}
 
 type View = 'text' | 'vision'
 export type ActionOptions = OperationView<SystemInputMethod> & { readonly html?: boolean }
@@ -280,10 +287,9 @@ export function createActionApi(
   options?: ActionOptions,
 ): CuaActionApi {
   if (typeof invoke !== 'function') invalid()
-  const methods = Object.keys(actionResults) as CuaMethod[]
   return Object.freeze(
     Object.fromEntries(
-      methods.map((method) => [
+      actionMethods.map((method) => [
         method,
         async (params: unknown) => {
           const op = snapshotOperation({ method, params }, view, options)

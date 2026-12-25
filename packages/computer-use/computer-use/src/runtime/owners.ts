@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { actionDescription, actionSchema, validateOperation } from '@agnes/cua/protocol'
+import {
+  actionDescription,
+  actionRoute,
+  actionSchema,
+  routesTo,
+  validateOperation,
+} from '@agnes/cua/protocol'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
@@ -153,10 +159,11 @@ export function desktopOwners(
       const owner = owners.get(key) ?? namespace()
       owner.touched = now
       owners.set(key, owner)
-      const discovery = op.method === 'listApps' || op.method === 'findApps'
-      const schema = op.method === 'getActionSchema'
-      const summary = op.method === 'getCapabilities' || schema
-      const candidate = op.method === 'getApp' ? owner.catalog.resolve(op.params.selector) : undefined
+      const route = actionRoute(op.method)
+      const discovery = route === 'catalog'
+      const schema = route === 'schema'
+      const summary = route === 'summary' || schema
+      const candidate = routesTo(op, 'selection') ? owner.catalog.resolve(op.params.selector) : undefined
       if (candidate && owner.reviewScope.overlaps(candidate.strong ? candidate : undefined))
         return { kind: 'deny', code: 'VERIFY_REQUIRED' }
       const fixture = diagnostics && op.method === 'findApps' && op.params.query === diagnostics.sample

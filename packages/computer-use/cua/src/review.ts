@@ -27,6 +27,7 @@ import {
 } from './policy.js'
 import {
   actionResults,
+  routesTo,
   type CuaCapabilities,
   type CuaMethod,
   type CuaOperation,
@@ -64,7 +65,7 @@ export function check(ok: unknown, code = 'STALE_REVIEW'): asserts ok {
 export type Profile = { platform: Platform; backends: readonly Backend[] }
 export type CatalogOperation = CuaOperation<'getCapabilities' | 'listApps' | 'findApps'>
 export function isCatalog(op: CuaOperation): op is CatalogOperation {
-  return op.method === 'getCapabilities' || op.method === 'listApps' || op.method === 'findApps'
+  return routesTo(op, 'summary') || routesTo(op, 'catalog')
 }
 
 export type TargetFacts = Readonly<{
@@ -494,7 +495,7 @@ export function createReviewer(
   }
   async function review(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Access | Reviewed> {
     const limit = now() + 30000
-    if (op.method === 'getActionSchema') {
+    if (routesTo(op, 'schema')) {
       const schema = resolveSchema(ports, profile.platform, op)
       const ids = issue(limit)
       const ready: Ready = {
