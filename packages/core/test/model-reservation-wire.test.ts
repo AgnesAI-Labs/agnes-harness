@@ -28,7 +28,7 @@ import { fixture as structuredSession } from './helpers/context-pipeline.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
 
-it('settles a primary rate-limit wait beyond the model timeout while preserving the Pi cooldown', async () => {
+it('can cancel a primary rate-limit wait beyond the request timeout without clearing the Pi cooldown', async () => {
   const requests: string[] = []
   const server = createServer((req, res) => {
     req.resume()
@@ -70,6 +70,7 @@ it('settles a primary rate-limit wait beyond the model timeout while preserving 
     const { session, log } = await openSession({
       provider: physical,
       preset,
+      clock: Date.now,
       contract: { contract_id: null, parser_version: PARSER_VERSION },
       seams: fakeSeams({ billing: { record: billed } }),
     })
@@ -77,12 +78,15 @@ it('settles a primary rate-limit wait beyond the model timeout while preserving 
       await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
       await session.acceptInput()
       const started = Date.now()
-      expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
+      expect(await session.runInference()).toEqual({ phase: 'inference' })
+      const phase = session.op()?.phase
+      if (phase?.kind !== 'inference' || phase.gen.status !== 'retry_wait')
+        throw new Error('expected a persisted rate-limit wait')
+      expect(phase.gen).toMatchObject({ attempt: 1, code: 'RATE_LIMIT' })
+      expect(Date.parse(phase.gen.notBefore)).toBeGreaterThanOrEqual(started + 20_000)
+      await session.abort(actor)
       const signal = new AbortController().signal
-      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
-        reason: 'error',
-        error: { code: 'RATE_LIMIT', message: expect.stringContaining('exceeds model timeout 5000 ms') },
-      })
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'aborted' })
       expect(requests).toEqual(['/v1/chat/completions'])
       expect(ledger.read(`${session.key}\0default\0m`)?.resumeAt).toBeGreaterThanOrEqual(started + 20_000)
       expect(billed).toHaveBeenCalledTimes(1)
