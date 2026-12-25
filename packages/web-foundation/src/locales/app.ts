@@ -44,6 +44,12 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.command.unconfirmed': 'Result unconfirmed. Please check before sending again.',
     'app.command.pending': 'Message pending recovery. Please check before sending again.',
     'app.command.check': 'Check result',
+    'app.command.unknownDraft':
+      'Delivery could not be confirmed. Check the conversation before sending again.',
+    'app.command.unknownDraftReferences':
+      'Delivery could not be confirmed. Check the conversation before sending again. If needed, select the original references, skills or attachments again.',
+    'app.command.reselectDraftReferences':
+      'Some references or attachments could not be restored. Select them again if needed.',
     'app.stop.retry': 'Retry stop',
     'app.stop.force': 'Force end',
     'app.status.awaitingApproval': 'Awaiting approval',
@@ -238,6 +244,10 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.command.unconfirmed': '结果未确认，请核对',
     'app.command.pending': '消息等待恢复，请核对后再发送',
     'app.command.check': '核对',
+    'app.command.unknownDraft': '无法确认消息是否送达。再次发送前请先核对会话。',
+    'app.command.unknownDraftReferences':
+      '无法确认消息是否送达。再次发送前请先核对会话。如有需要，请重新选择原来的引用、技能或附件。',
+    'app.command.reselectDraftReferences': '部分引用或附件未能恢复。如有需要，请重新选择。',
     'app.stop.retry': '重试停止',
     'app.stop.force': '强制结束',
     'app.status.awaitingApproval': '等待你审批',

@@ -184,11 +184,18 @@ it('retranslates retained errors and recovery details when the language changes'
     expect(document.querySelector('.agh-notification')?.textContent).toContain('历史任务打开失败。')
     expect(host.textContent).not.toContain('Opening the task failed.')
     expect(host.textContent).toContain('DIAG-123')
-    await act(async () => appNotice.setText(message))
+    await act(async () => {
+      appNotice.setText(() => tr('app.command.unknownDraftReferences'))
+      appNotice.setKind('warning')
+    })
+    const notice = host.querySelector('#notice[role="alert"][data-kind="warning"]')
+    expect(notice?.textContent).toContain('再次发送前请先核对会话')
+    expect(notice?.textContent).toContain('重新选择原来的引用、技能或附件')
     await act(async () => {
       document.documentElement.lang = 'en'
     })
-    expect(host.querySelector('#notice')?.textContent).toContain('Opening the task failed.')
+    expect(notice?.textContent).toContain('Check the conversation before sending again')
+    expect(notice?.textContent).toContain('select the original references, skills or attachments again')
   } finally {
     await act(async () => {
       appNotice.clearErrors()

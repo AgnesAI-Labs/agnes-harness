@@ -36,7 +36,7 @@ import {
 } from '../src/workbench/files-panel.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
 import { changesCount } from '../src/workbench/tab-counts.js'
-import { act } from './workbench-act.js'
+import { act, deferred } from './workbench-act.js'
 
 const TEXT: Record<string, string> = {
   'portal.html': '<!doctype html>\n<h1>Hi</h1>',
@@ -1165,16 +1165,6 @@ describe('conditional file previews', () => {
   const meta = () => q('[data-testid="file-meta"] time')
   const preview = () => q('[data-testid="file-preview"]')
 
-  function deferred<T>() {
-    let resolve!: (value: T) => void
-    let reject!: (reason: unknown) => void
-    const promise = new Promise<T>((onResolve, onReject) => {
-      resolve = onResolve
-      reject = onReject
-    })
-    return { promise, resolve, reject }
-  }
-
   async function setup({
     conditional = true,
     cancellable = true,
@@ -1884,6 +1874,110 @@ describe('conditional file previews', () => {
       }
     },
   )
+
+  it('preserves Before across a same-session reconnect only after a fresh authorized read', async () => {
+    const { client, session, handlers, drop } = await setup({ changeSummary: true })
+    const changed = {
+      path,
+      kind: 'modified',
+      basis: 'session',
+      diffStatus: 'available',
+      freshness: 'current',
+      afterRevision: revision,
+      currentRevision: revision,
+      effects: [],
+    } as const
+    const revisionOf = (text: string, selectedPath = path) => ({
+      scope: 'session',
+      revision,
+      observedAt: file.observedAt,
+      fromSeq: 1,
+      toSeq: 3,
+      turn: 1,
+      truncated: false,
+      unrecorded: false,
+      files: [changed],
+      selected: {
+        ...changed,
+        path: selectedPath,
+        beforeRevision: 'b'.repeat(64),
+        diff: `@@ -1 +1 @@\n-${text}\n+after\n`,
+      },
+    })
+    const newer = deferred<ReturnType<typeof revisionOf>>()
+    const detail = vi.fn<(params: { path: string }) => unknown>(({ path }) => revisionOf('fresh', path))
+    handlers.set('_agnes/v1/session.workspace.changes', detail as (params: unknown) => unknown)
+    const view = workbenchSessionView(session)
+    const t = createCatalogTranslator(workbenchLocaleCatalog, 'en')
+    const render = (selectedPath = path, root = '/w', active = view) =>
+      act(async () =>
+        renderRegion(
+          host,
+          <ChangesPanel
+            context={{
+              t,
+              data: { session: active, workspace: { name: 'Work', path: root } },
+              selection: { sessionId: active.id, path: selectedPath },
+            }}
+          />,
+        ),
+      )
+    const diff = () => q('[data-testid=changes-diff]')?.textContent
+    const beforeSelected = () =>
+      (q('[data-testid=changes-version-before]') as HTMLInputElement | null)?.checked
+    try {
+      detail.mockReturnValueOnce(revisionOf('old connection'))
+      await render()
+      await vi.waitFor(() => expect(diff()).toContain('old connection'))
+      await act(async () => click('[data-testid=changes-version-before]'))
+      expect(beforeSelected()).toBe(true)
+      expect(diff()).toContain('old connection')
+
+      detail.mockReturnValueOnce(newer.promise)
+      const disconnected = new Promise<void>((resolve) => client.on('reconnecting', () => resolve()))
+      const recovered = new Promise<void>((resolve) => client.on('reconnected', () => resolve()))
+      await act(async () => {
+        drop()
+        await disconnected
+      })
+      expect(diff()).toBeUndefined()
+      await act(async () => recovered)
+      await vi.waitFor(() => expect(detail).toHaveBeenCalledTimes(2))
+      expect(diff()).toBeUndefined()
+      await act(async () => newer.resolve(revisionOf('new connection')))
+      expect(diff()).toContain('new connection')
+      expect(diff()).not.toContain('old connection')
+      expect(beforeSelected()).toBe(true)
+
+      detail.mockImplementationOnce(() => {
+        throw rpcError('CAPABILITY_DENIED')
+      })
+      await act(async () => click('[data-testid=changes-refresh]'))
+      expect(diff()).toBeUndefined()
+      await act(async () => click('[data-testid=changes-refresh]'))
+      expect(diff()).toContain('fresh')
+      expect(beforeSelected()).toBe(false)
+
+      await act(async () => click('[data-testid=changes-version-before]'))
+      await render('main.ts')
+      expect(beforeSelected()).toBe(false)
+      await act(async () => click('[data-testid=changes-version-before]'))
+      await render('main.ts', '/other')
+      expect(beforeSelected()).toBe(false)
+      await act(async () => click('[data-testid=changes-version-before]'))
+      const replacement = {
+        id: session.id,
+        workspaceChanges: async () => revisionOf('new identity', 'main.ts'),
+      } as unknown as Session
+      await render('main.ts', '/other', replacement)
+      expect(diff()).toContain('new identity')
+      expect(beforeSelected()).toBe(false)
+    } finally {
+      newer.resolve(revisionOf('unused'))
+      await act(async () => unmountRegion(host))
+      await client.close()
+    }
+  })
 
   it.each(['late success', 'late failure', 'failed restore'])(
     'clears both tabs during same-object reclaim with %s',

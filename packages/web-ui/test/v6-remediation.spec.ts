@@ -15,7 +15,7 @@ const css = [
 ].join('\n')
 
 // One probe bundle renders every V6 R2 surface; the touch pages and the desktop page both load it.
-async function remediationProbe() {
+async function remediationProbe(includeSegmented = false) {
   const result = await build({
     stdin: {
       resolveDir: resolve(root, 'packages/web-ui'),
@@ -27,11 +27,20 @@ async function remediationProbe() {
     import { Disclosure } from './src/ui/disclosure.js'
     import { FactList } from './src/ui/fact-list.js'
     import { Field } from './src/ui/field.js'
+    import { Segmented } from './src/ui/segmented.js'
     import { SettingsInput } from './src/settings-layout.js'
     function Probe() {
       const [visible, setVisible] = useState(false)
       const [wrappedVisible, setWrappedVisible] = useState(false)
+      const [version, setVersion] = useState('before')
+      const [view, setView] = useState('conversation')
       return <main style={{ maxWidth: 912, margin: '0 auto', padding: 16, display: 'grid', gap: 16, alignContent: 'start' }}>
+        {${includeSegmented} && <>
+          <Segmented label="File version" value={version} onChange={setVersion}
+            options={[{ value: 'before', label: 'Before' }, { value: 'after', label: 'After' }]} />
+          <Segmented label="Session view" navigation="tabs" className="session-view-switch" value={view} onChange={setView}
+            options={[{ value: 'conversation', label: 'Conversation' }, { value: 'trace', label: 'Trace' }]} />
+        </>}
         <form className="credential-editor-form credential-editor-card" id="r2-cred-card">
           <Field label="Name">
             <SettingsInput id="credential-label" data-testid="credential-label" defaultValue="Audit key" />
@@ -188,6 +197,98 @@ async function remediationProbe() {
   })
   return result.outputFiles[0]?.text ?? ''
 }
+
+test('light segmented thumbs and keyboard focus are distinct and use the active skin', async ({ page }) => {
+  await page.setContent(`<html lang="en"><head><style>${css} body { display: block }</style></head>
+    <body data-agnes-region="app"><div id="fixture"></div></body></html>`)
+  await page.addScriptTag({ content: await remediationProbe(true) })
+  const radio = page.getByRole('radiogroup', { name: 'File version' })
+  const tabs = page.getByRole('tablist', { name: 'Session view' })
+  await expect(radio).toBeVisible()
+  const before = radio.getByRole('radio', { name: 'Before' })
+  const conversation = tabs.getByRole('tab', { name: 'Conversation' })
+  await page.keyboard.press('Tab')
+  await expect(before).toBeFocused()
+  await before.press('ArrowRight')
+  const after = radio.getByRole('radio', { name: 'After' })
+  await expect(after).toBeFocused()
+  await expect(after).toBeChecked()
+  await page.keyboard.press('Tab')
+  await expect(conversation).toBeFocused()
+  await conversation.press('ArrowRight')
+  const trace = tabs.getByRole('tab', { name: 'Trace' })
+  await expect(trace).toBeFocused()
+  await expect(trace).toHaveAttribute('aria-selected', 'true')
+
+  for (const group of [radio, tabs]) {
+    const cues = await group.evaluate((node) => {
+      const thumb = node.querySelector('.agh-segmented-thumb')
+      const selected = node.querySelector('[data-selected="true"]')
+      if (!thumb || !selected) throw new Error('Missing selected segmented option')
+      const track = getComputedStyle(node).backgroundColor
+      const thumbStyle = getComputedStyle(thumb)
+      const option = getComputedStyle(selected)
+      const sample = document.createElement('canvas').getContext('2d')
+      if (!sample) throw new Error('Cannot sample computed colors')
+      const luminance = (...colors: string[]) => {
+        sample.clearRect(0, 0, 1, 1)
+        for (const color of colors) {
+          sample.fillStyle = color
+          sample.fillRect(0, 0, 1, 1)
+        }
+        const rgb = [...sample.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => {
+          const s = value / 255
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * (rgb[0] ?? 0) + 0.7152 * (rgb[1] ?? 0) + 0.0722 * (rgb[2] ?? 0)
+      }
+      const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+      const trackLightness = luminance(track)
+      const thumbLightness = luminance(track, thumbStyle.backgroundColor)
+      return {
+        edgeStyle: thumbStyle.outlineStyle,
+        edgeWidth: Number.parseFloat(thumbStyle.outlineWidth),
+        edgeContrast: contrast(trackLightness, luminance(track, thumbStyle.outlineColor)),
+        textContrast: contrast(thumbLightness, luminance(track, thumbStyle.backgroundColor, option.color)),
+      }
+    })
+    expect(cues.edgeStyle).toBe('solid')
+    expect(cues.edgeWidth).toBeGreaterThanOrEqual(1)
+    expect(cues.edgeContrast).toBeGreaterThanOrEqual(3)
+    expect(cues.textContrast).toBeGreaterThanOrEqual(4.5)
+  }
+  // The focused outline is separate from the selected thumb and uses the same semantic color.
+  await expect(trace).toHaveCSS('outline-width', '2px')
+  await expect(trace).toHaveCSS('outline-color', 'rgb(50, 72, 175)')
+  await trace.press('Shift+Tab')
+  await expect(after).toBeFocused()
+  await expect(radio.locator('[data-selected="true"]')).toHaveCSS('outline-color', 'rgb(50, 72, 175)')
+  await after.press('Tab')
+  await expect(trace).toBeFocused()
+  await page.locator('html').evaluate((root) => {
+    root.style.setProperty('--agnes-segment-track', '#e2efe8')
+    root.style.setProperty('--agnes-bg-control', '#b9dac9')
+    root.style.setProperty('--agnes-brand-focus-ring', '#174d39')
+  })
+  await expect(radio).toHaveCSS('background-color', 'rgb(226, 239, 232)')
+  await expect(radio.locator('.agh-segmented-thumb')).toHaveCSS('background-color', 'rgb(185, 218, 201)')
+  await expect(radio.locator('.agh-segmented-thumb')).toHaveCSS('outline-color', 'rgb(23, 77, 57)')
+  await expect(trace).toHaveCSS('outline-color', 'rgb(23, 77, 57)')
+  await page.locator('html').evaluate((root) => {
+    root.removeAttribute('style')
+    root.classList.add('dark')
+  })
+  await expect(radio.locator('.agh-segmented-thumb')).toHaveCSS('outline-style', 'none')
+  const darkTrack = await radio.evaluate((node) => {
+    const probe = document.createElement('span')
+    probe.style.backgroundColor = 'var(--agnes-segment-track)'
+    node.append(probe)
+    const color = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return color
+  })
+  await expect(radio).toHaveCSS('background-color', darkTrack)
+})
 
 // 1. [P1 #1] Real mobile Chromium touchscreen.tap across 320/360/390px, DSF 1 & 3, and integer + fractional vertical offsets:
 // tapping all 4 inner edges of Secret input NEVER triggers Show/Hide via touch-target adjustment.
