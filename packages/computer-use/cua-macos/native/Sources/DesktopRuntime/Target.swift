@@ -14,6 +14,27 @@ extension AXUIElement {
   }
 }
 
+// Only a fresh enumeration can carry a window token across a gap in CG
+// inventory. The original AX binding must independently attest the number.
+struct WindowSample<Element: Equatable>: Equatable {
+  let binding: AXWindowBinding<Element>
+  let catalogID: CGWindowID?
+  let rect: CGRect
+  let title: String
+
+  func continues(_ prior: Self) -> Bool {
+    guard binding == prior.binding else { return false }
+    guard let number = binding.number else { return catalogID == prior.catalogID }
+    return number != kCGNullWindowID && (catalogID ?? number) == number
+      && (prior.catalogID ?? number) == number
+  }
+
+  // A retained token never carries an old point, frame or page to a new sample.
+  func matches(rect current: CGRect?, title currentTitle: @autoclosure () -> String?) -> Bool {
+    rect == current && title == currentTitle()
+  }
+}
+
 struct WindowIdentity {
   let window: WindowRef
   let rect: CGRect
@@ -21,8 +42,10 @@ struct WindowIdentity {
   var layout = false
   var placement: WindowPlacement?
   var screenID: CGWindowID? { placement?.id }
-  // A changed catalog entry vetoes reuse even without a usable placement.
   let catalogID: CGWindowID?
+  var sample: WindowSample<AXUIElement> {
+    .init(binding: window.binding, catalogID: catalogID, rect: rect, title: title)
+  }
   // Negative evidence only. A prior CG number never authorizes a screen operation.
   var priorID: CGWindowID?
   let pointerDisplay: PointerDisplay?
@@ -35,25 +58,28 @@ struct WindowIdentity {
     self.title = title
     self.window = window
     self.catalogID = catalogID
-    let previousMatch = previous.first {
-      $0.window.binding == window.binding && $0.catalogID == catalogID
-        && $0.rect == rect && $0.title == title
-    }
+    // The minimized-dialog exception still needs an exact prior sample.
+    let current = WindowSample(binding: window.binding, catalogID: catalogID, rect: rect, title: title)
+    let previousMatch = previous.first { $0.sample == current }
     knownStandard = previousMatch != nil
     priorID = previousMatch?.screenID ?? previousMatch?.priorID
   }
-  // The AX object identifies the document window. Its current page and frame
-  // are evidence for a particular observation, never a way to identify a peer.
-  func sameWindow(as other: WindowIdentity) -> Bool {
-    guard window.binding == other.window.binding, catalogID == other.catalogID else { return false }
-    if let expected = screenID ?? priorID, let actual = other.screenID {
+
+  func canRelist(as other: WindowIdentity) -> Bool {
+    guard other.sample.continues(sample) else { return false }
+    if let expected = screenID ?? priorID, let actual = other.screenID ?? other.catalogID {
       return expected == actual
     }
     return true
   }
 
+  // Existing requests cannot acquire a new mapping through a relist.
+  func sameWindow(as other: WindowIdentity) -> Bool {
+    catalogID == other.catalogID && canRelist(as: other)
+  }
+
   var attributesCurrent: Bool {
-    rect == window.ax.bounds && window.ax.read(kAXTitleAttribute) as? String == title
+    sample.matches(rect: window.ax.bounds, title: window.ax.read(kAXTitleAttribute) as? String)
   }
 
   func check() throws {

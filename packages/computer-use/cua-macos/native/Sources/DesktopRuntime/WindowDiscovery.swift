@@ -5,10 +5,14 @@ enum WindowDiscovery {
   struct Conflict: Error {}
 
   static func sample<T>(
-    deadline: ContinuousClock.Instant, check: () throws -> Void, read: (Bool) throws -> T
+    deadline: ContinuousClock.Instant, check: () throws -> Void, invalidate: () -> Void,
+    read: (Bool) throws -> T
   ) throws -> T {
     do { return try read(false) }
     catch is Conflict {
+      // Even if a window moves back before the retry, the old frame and
+      // point are stale. Keep only candidates for a fresh enumeration.
+      invalidate()
       try Task.checkCancellation()
       try check()
       guard .now + .milliseconds(350) < deadline else { throw Refusal.unavailable }
@@ -230,7 +234,7 @@ struct WindowStore {
   ) -> String {
     identities.first { target, prior in
       activity?.isStale(target) != true && minimized.contains(target) == isMinimized
-        && prior.sameWindow(as: identity) && prior.window.readScope == identity.window.readScope
+        && prior.canRelist(as: identity) && prior.window.readScope == identity.window.readScope
     }?.key ?? ref()
   }
 }
@@ -252,7 +256,9 @@ extension Desktop {
       }
     }
     do {
-      return try WindowDiscovery.sample(deadline: deadline, check: validate) { retry in
+      return try WindowDiscovery.sample(
+        deadline: deadline, check: validate, invalidate: withdrawWindows
+      ) { retry in
         try validate()
         let catalog = authorizedDesktop ? try? WindowLayer.catalog(pid: process.pid) : nil
         try validate()

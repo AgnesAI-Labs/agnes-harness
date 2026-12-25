@@ -37,6 +37,10 @@ final class WindowCatalogTests: XCTestCase {
     XCTAssertEqual(next.published.count, 2)
     XCTAssertEqual(Set(next.catalog.values).count, 2)
     XCTAssertTrue(Set(first.catalog.values).isDisjoint(with: next.catalog.values))
+    for token in Array(first.catalog.values) + Array(next.catalog.values) {
+      XCTAssertThrowsError(try next.explicitTarget(token))
+      XCTAssertThrowsError(try next.readable(token))
+    }
     XCTAssertTrue(next.identities.isEmpty)
     XCTAssertNil(next.snapshot)
   }
@@ -84,18 +88,48 @@ final class WindowCatalogTests: XCTestCase {
     XCTAssertNil(mixed.snapshot)
   }
 
-  func testRecycledNumberCannotCarryAnOriginalBindingAcrossWindowsOrRestarts() {
+  func testRecycledNumberCannotCarryAnOriginalBindingAcrossWindowsOrRestarts() throws {
     func binding(_ ax: String, start: UInt64 = 1, pid: pid_t = 22, number: CGWindowID? = 72)
       -> AXWindowBinding<String> {
       .init(pid: pid, launched: start, element: ax, number: number)
     }
     let original = binding("ax-original")
-    XCTAssertEqual(original, binding("ax-original"))
+    let bounds = layer(72, 0).bounds
+    func sample(_ owner: AXWindowBinding<String>, catalog: CGWindowID? = 72,
+      rect: CGRect? = nil, title: String = "Document") -> WindowSample<String> {
+      .init(binding: owner, catalogID: catalog, rect: rect ?? bounds, title: title)
+    }
+    let listed = sample(original)
+    let moved = bounds.offsetBy(dx: -60, dy: 15)
+    let source = CaptureSurface(window: 72, bounds: bounds, content: bounds, scale: 1)
+    let frame = try source.geometry(maxEdge: 512)
+    for rect in [moved, bounds.insetBy(dx: 1, dy: 1)] {
+      let fresh = sample(original, rect: rect)
+      XCTAssertTrue(fresh.continues(listed))
+      XCTAssertFalse(listed.matches(rect: rect, title: listed.title))
+      XCTAssertThrowsError(try source.verify(
+        CaptureSurface(window: 72, bounds: rect, content: rect, scale: 1),
+        geometry: frame, width: frame.width, height: frame.height))
+    }
+    let renamed = sample(original, title: "Next")
+    XCTAssertTrue(renamed.continues(listed))
+    XCTAssertFalse(listed.matches(rect: bounds, title: renamed.title))
+    XCTAssertTrue(renamed.matches(rect: bounds, title: renamed.title))
+    let gap = sample(original, catalog: nil, rect: moved)
+    XCTAssertTrue(gap.continues(listed))
+    XCTAssertTrue(renamed.continues(gap))
+    XCTAssertFalse(sample(original, catalog: 73).continues(gap))
+    let conflicting = sample(original, catalog: 73)
+    XCTAssertFalse(conflicting.continues(conflicting))
+    let unnumbered = binding("ax-original", number: nil)
+    XCTAssertTrue(sample(unnumbered, rect: moved).continues(sample(unnumbered)))
+    XCTAssertFalse(sample(unnumbered, catalog: nil).continues(sample(unnumbered)))
+    XCTAssertFalse(sample(unnumbered, catalog: 73).continues(sample(unnumbered)))
     for replacement in [
       binding("ax-new"), binding("ax-original", start: 2), binding("ax-original", pid: 23),
       binding("ax-original", number: 73), binding("ax-original", number: nil),
     ] {
-      XCTAssertNotEqual(original, replacement)
+      XCTAssertFalse(sample(replacement).continues(listed))
     }
   }
 

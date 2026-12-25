@@ -41,8 +41,11 @@ final class WindowDiscoveryTests: XCTestCase {
 
   func testConflictingSamplesAreReplacedOnceAndNeverCombined() throws {
     var conflicts = 1
+    var observedPoint: CGPoint? = CGPoint(x: 10, y: 20)
     func read() throws -> [Int] {
-      try WindowDiscovery.sample(deadline: .now + .seconds(2), check: {}) { _ in
+      try WindowDiscovery.sample(deadline: .now + .seconds(2), check: {},
+        invalidate: { observedPoint = nil }) { retry in
+        if retry { XCTAssertNil(observedPoint) }
         if conflicts > 0 {
           conflicts -= 1
           throw WindowDiscovery.Conflict()
@@ -51,11 +54,15 @@ final class WindowDiscoveryTests: XCTestCase {
       }
     }
     XCTAssertEqual(try read(), [7, 9])
+    XCTAssertNil(observedPoint)
+    observedPoint = CGPoint(x: 30, y: 40)
+    XCTAssertEqual(try read(), [7, 9])
+    XCTAssertNotNil(observedPoint)
     conflicts = 2
     XCTAssertThrowsError(try read()) { XCTAssertEqual(DiagnosticSession.failureCode($0), "UNAVAILABLE") }
     var revoked = false
     XCTAssertThrowsError(try WindowDiscovery.sample(deadline: .now + .seconds(2),
-      check: { if revoked { throw CancellationError() } }) { _ in
+      check: { if revoked { throw CancellationError() } }, invalidate: {}) { _ in
         revoked = true
         throw WindowDiscovery.Conflict()
       }) { XCTAssertTrue($0 is CancellationError) }
