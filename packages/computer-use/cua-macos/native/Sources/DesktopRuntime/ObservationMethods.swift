@@ -121,9 +121,11 @@ extension Desktop {
       try access.check(lease, call.epoch)
       guard .now < readDeadline else { throw Refusal.unavailable }
     }
+    let required = MethodAccess(call.kind, params)
     let validate = {
       try checkLease()
-      try demand(desktopAvailable() && Permissions.probe().permits(call.kind, params))
+      try demand(desktopAvailable() && required.permits(
+        accessibility: Permissions.accessibilityGranted, screen: CGPreflightScreenCaptureAccess()))
     }
     try validate()
     let budget = AXReadBudget(recoveryCalls: options.limit, deadline: readDeadline, check: checkLease)

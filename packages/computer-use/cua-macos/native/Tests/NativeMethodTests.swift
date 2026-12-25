@@ -20,10 +20,21 @@ final class NativeMethodTests: XCTestCase {
       (.scroll, ["x": 0], false), (.drag, ["fromX": 0], false),
     ]
     for (kind, params, allowsAX) in branches {
-      XCTAssertEqual(ax.permits(kind, params), allowsAX, kind.rawValue)
-      XCTAssertTrue(all.permits(kind, params))
-      XCTAssertFalse(pixelsOnly.permits(kind, params))
-      XCTAssertFalse(Permissions.denied.permits(kind, params))
+      let required = MethodAccess(kind, params)
+      func permits(_ grants: Permissions) -> Bool {
+        var queried = false
+        func screen() -> Bool {
+          queried = true
+          return grants.screen
+        }
+        let allowed = required.permits(accessibility: grants.accessibility, screen: screen())
+        XCTAssertEqual(queried, grants.accessibility && !allowsAX, kind.rawValue)
+        return allowed
+      }
+      XCTAssertEqual(permits(ax), allowsAX, kind.rawValue)
+      XCTAssertTrue(permits(all))
+      XCTAssertFalse(permits(pixelsOnly))
+      XCTAssertFalse(permits(.denied))
     }
   }
 

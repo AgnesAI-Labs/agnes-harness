@@ -2,19 +2,24 @@
   import AppKit
   import CryptoKit
 
-  extension Permissions {
-    // The signed request already passed the method schema. A frame can only
-    // supply pixels or absolute pointer coordinates while its grant is live.
-    func permits(_ method: CUAProtocol.Method, _ params: Object) -> Bool {
-      guard accessibility else { return false }
+  // Only the request shape is stable across scheduling and readback. The
+  // grants themselves must be queried again at each checkpoint.
+  struct MethodAccess {
+    private let needsScreen: Bool
+
+    init(_ method: CUAProtocol.Method, _ params: Object) {
       switch method {
-      case .screenshot: return screen
+      case .screenshot: needsScreen = true
       case .wait:
-        return screen || (params["condition"] as? String != "pixels" && params["source"] as? String != "pixels")
+        needsScreen = params["condition"] as? String == "pixels" || params["source"] as? String == "pixels"
       case .click, .mouseMove, .drag, .scroll:
-        return screen || params["relative"] as? Bool == true || (params["x"] == nil && params["fromX"] == nil)
-      default: return true
+        needsScreen = params["relative"] as? Bool != true && (params["x"] != nil || params["fromX"] != nil)
+      default: needsScreen = false
       }
+    }
+
+    func permits(accessibility: Bool, screen: @autoclosure () -> Bool) -> Bool {
+      accessibility && (!needsScreen || screen())
     }
   }
 
@@ -76,14 +81,15 @@
         try context?.touch()
         guard let call, let lease else { return try open(p) }
         guard let arbiter else { throw Refusal.forbidden }
+        let required = MethodAccess(call.kind, call.params)
         let check = { [context, fence] in
           try Task.checkCancellation()
           try fence.check(lease, call.epoch)
           try context?.verifyGrant(call.grant)
           try arbiter.check()
-          let permissions = Permissions.probe()
-          guard permissions.permits(call.kind, call.params) else {
-            if !permissions.accessibility { fence.invalidate() }
+          let ax = Permissions.accessibilityGranted
+          guard required.permits(accessibility: ax, screen: CGPreflightScreenCaptureAccess()) else {
+            if !ax { fence.invalidate() }
             throw AXPermissionDenied()
           }
           guard .now < limit else { throw Refusal.unavailable }
