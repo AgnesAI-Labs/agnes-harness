@@ -70,9 +70,8 @@ enum WindowOperation: String {
 }
 
 extension Desktop {
-  // The selected AX element must remain unique. Never use an app activation
-  // to pick among siblings, or raise a document over a modal window.
-  func windowOperation(_ action: String, target: String) throws -> WindowOperation {
+  // Multi-window activation must stay on the same verified focused receiver.
+  func windowOperation(_ action: String, target: String, deadline: ContinuousClock.Instant = .now + .seconds(1)) throws -> WindowOperation {
     guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
     if target == instance && action == "show" {
@@ -105,6 +104,10 @@ extension Desktop {
         try WindowRef(owner: process, ax: focused).validate()
       }
     }
+    let multiple = action == "activate" && windows.count > 1
+    if multiple {
+      guard try activationTarget(deadline: deadline) == target else { throw Refusal.stale }
+    }
     var onCurrentSpace = false
     if action == "show" && minimized {
       guard listed.state == "minimized", !app.isActive,
@@ -116,7 +119,7 @@ extension Desktop {
       onCurrentSpace = true
     } else if !minimized, identity.screenID != nil {
       var current = identity
-      let activating = action == "activate" && !app.isActive
+      let activating = action == "activate" && !app.isActive && !multiple
       guard try current.locate(after: identity, single: activating), let placement = current.placement,
         let id = placement.id
       else { throw Refusal.stale }
@@ -136,7 +139,7 @@ extension Desktop {
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
       onCurrentSpace: onCurrentSpace)
-    let single = operation == .activate || (operation == .restore && identity.window.binding.number == nil)
+    let single = (operation == .activate && !multiple) || (operation == .restore && identity.window.binding.number == nil)
     try identity.checkPeers(root, activating: single, matchingScreen: true)
     if operation == .raise {
       try demand(identity.window.ax.actions().contains(kAXRaiseAction))
@@ -153,7 +156,7 @@ extension Desktop {
     named: NamedLayout? = nil, checkShow: (WindowAttempt) throws -> Void
   ) throws {
     if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
-      guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
+      guard try windowOperation(plan.action, target: plan.target, deadline: plan.deadline) == plan.mechanism else {
         throw Refusal.stale
       }
       let rebound = try recovery.perform(
@@ -183,7 +186,7 @@ extension Desktop {
     }
     func beforeSend() throws {
       try check()
-      guard try windowOperation(plan.action, target: plan.target) == plan.mechanism,
+      guard try windowOperation(plan.action, target: plan.target, deadline: plan.deadline) == plan.mechanism,
         front == NSWorkspace.shared.frontmostApplication
       else { throw Refusal.stale }
       if plan.mechanism == .raise {
@@ -254,8 +257,12 @@ extension Desktop {
     }
     var rebound = try WindowIdentity(identity.window)
     try rebound.check()
-    try rebound.checkPeers(root, activating: plan.mechanism == .activate, matchingScreen: true)
-    guard !app.isHidden, try rebound.locate(after: identity, single: plan.mechanism == .activate)
+    let single = plan.mechanism == .activate && windows.count == 1
+    if plan.mechanism == .activate && !single {
+      try checkShowMembers(showSample(showContext()), deadline: plan.deadline)
+    }
+    try rebound.checkPeers(root, activating: single, matchingScreen: true)
+    guard !app.isHidden, try rebound.locate(after: identity, single: single)
     else { throw Refusal.unconfirmed }
     attempt.onCurrentSpace = true
     if let receiver = root.element(kAXFocusedWindowAttribute), receiver.belongs(to: process.pid) {

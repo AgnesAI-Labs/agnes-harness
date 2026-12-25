@@ -96,6 +96,13 @@ extension Desktop {
     return try ShowContext(front: front, receiver: receiver, spaces: WindowSpace.currentDisplays())
   }
 
+  // Reuse the signed multi-window membership and focused receiver checks.
+  func activationTarget(deadline: ContinuousClock.Instant) throws -> String {
+    let sample = try showSample(showContext())
+    try checkShowMembers(sample, deadline: deadline)
+    return try sample.verify(showSample(showContext()), events: access.windowActivity)
+  }
+
   private func resolveWindowTarget(
     _ call: MethodCall, show: ShowContext<NSRunningApplication, AXUIElement>?,
     review: NativeShowSample?, deadline: ContinuousClock.Instant, check: () throws -> Void
@@ -106,6 +113,13 @@ extension Desktop {
     }
     guard authorizedDesktop, !ownedSample, call.kind == .show || call.kind == .activate
     else { throw Refusal.forbidden }
+    if call.kind == .activate {
+      // Resolve under the current lease, never from a prior model observation.
+      _ = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+      guard windowStore.catalog.isEmpty, !windows.isEmpty else { throw WindowDiscovery.NoExposedWindow() }
+      if windows.count == 1, let only = windows.keys.first { return only }
+      return try activationTarget(deadline: deadline)
+    }
     if let review, let show {
       // Verify the original publication before refreshing. A new enumeration
       // must neither extend this review nor silently replace the original ID.
@@ -119,7 +133,7 @@ extension Desktop {
     }
     // getApp selects a process. Its initial empty cache says nothing about
     // whether a window exists. Resolve the app-scoped request in this lease.
-    if call.kind == .show && windows.isEmpty && !windowStore.catalog.isEmpty {
+    if windows.isEmpty && !windowStore.catalog.isEmpty {
       let prior = windowStore
       _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
       return try windowStore.displayedForShow(after: prior)
@@ -131,11 +145,9 @@ extension Desktop {
       return try windowStore.showTarget(show, reviewed: nil)
     }
     if !windowStore.catalog.isEmpty {
-      guard call.kind == .show else { throw WindowDiscovery.NoExposedWindow() }
       return try windowStore.displayedForShow()
     }
-    if windows.count == 1, let only = windows.keys.first { return only }
-    if call.kind == .show, windows.isEmpty, windowSnapshot?.rows.isEmpty == true {
+    if windows.isEmpty, windowSnapshot?.rows.isEmpty == true {
       guard show?.receiver == nil else { throw Refusal.stale }
       guard call.allowReopen else { throw Refusal.forbidden }
       return instance
@@ -224,7 +236,7 @@ extension Desktop {
         !minimizedTargets.contains(target), identity.placement?.state == "unknown" {
         return try identity.verifyOtherSpace()
       }
-      return try windowOperation(effect, target: target)
+      return try windowOperation(effect, target: target, deadline: deadline)
     }
     let mechanism = try ShowPreflightStale.inspect(call, resolve)
     if named != nil {
