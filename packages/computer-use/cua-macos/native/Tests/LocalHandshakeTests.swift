@@ -32,6 +32,27 @@
       }
     }
 
+    func testIsolationDuringSharedHandshakeRefusesDesktopLanes() throws {
+      try pair { client, worker in
+        let peer = try LocalHandshake(worker, runtime: "bound", command: "--desktop-session")
+        let request = try LocalHandshake(client, runtime: "bound", command: "--desktop-session")
+        let done = expectation(description: "isolated peer refused admission")
+        DispatchQueue.global().async {
+          defer { shutdown(worker, SHUT_RDWR); done.fulfill() }
+          var isolated = false
+          do {
+            _ = try peer.respondToShared(inspect: {
+              isolated = true
+              return ["accessibility": true, "screen": false, "inputMonitoring": false, "locked": false]
+            }, isolated: { isolated })
+            XCTFail("isolation must stop the admission handshake")
+          } catch { XCTAssertEqual(error as? Refusal, .unavailable) }
+        }
+        XCTAssertThrowsError(try request.query())
+        wait(for: [done], timeout: 2)
+      }
+    }
+
     func testRejectOtherUserRootAndChangedEffectiveUID() throws {
       try LocalHandshake.checkUser(501, current: 501, effective: 501)
       XCTAssertThrowsError(try LocalHandshake.checkUser(502, current: 501, effective: 501))

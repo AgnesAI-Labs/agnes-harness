@@ -143,6 +143,15 @@ extension ChannelTests {
 }
 
 extension ChannelTests {
+  func testIsolationAfterHandshakeRefusesNewConnection() throws {
+    let server = SharedHelperServer()
+    let context = ConnectionContext(channels: [:], host: getpid(), scheduler: server.scheduler)
+    let ticket = try server.scheduler.enter("previous", deadline: .now + .seconds(1))
+    server.scheduler.leave(ticket, isolated: true)
+    XCTAssertThrowsError(try server.accept(context))
+    XCTAssertTrue(server.scheduler.unsafe)
+  }
+
   func testTwoClientsOneRuntime() throws {
     let endpoint = try SharedEndpoint(root: FileManager.default.temporaryDirectory.path,
       audit: 1, digest: ref())
@@ -249,9 +258,32 @@ extension ChannelTests {
     let ready = try endpoint.publish()
     XCTAssertEqual(try endpoint.readReady()?.binding, ready.binding)
     XCTAssertThrowsError(try endpoint.inspect(), "published instance without a socket")
+    // A crash can leave both files behind. A live listener with a dead
+    // publisher is ambiguous, even in a private runtime directory.
+    let path = endpoint.readyPath
+    let dead = SharedEndpoint.Ready(sharedVersion: 1, key: ready.key, pid: Int32.max,
+      start: ready.start, instanceId: ready.instanceId)
+    let bytes = try JSONEncoder().encode(dead)
+    try bytes.write(to: URL(fileURLWithPath: path))
+    XCTAssertEqual(chmod(path, 0o600), 0)
+    XCTAssertNil(try endpoint.readReady())
+    XCTAssertNil(try endpoint.inspect())
+    let listener = try endpoint.socket(listening: true)
+    XCTAssertThrowsError(try endpoint.inspect())
+    XCTAssertEqual(close(listener), 0)
+    XCTAssertNil(try endpoint.inspect())
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), bytes)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.socketPath))
+    let owner = try LoginLock(path: endpoint.directory + "/fixture.lock")
+    let replacement = try endpoint.publish()
+    endpoint.retire(ready, holding: owner)
+    XCTAssertEqual(try endpoint.readReady(), replacement)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint.socketPath))
+    endpoint.retire(replacement, holding: owner)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.socketPath))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: path))
     let fake = SharedEndpoint.Ready(sharedVersion: 1, key: ready.key, pid: getpid(),
       start: "old", instanceId: ready.instanceId)
-    let path = endpoint.readyPath
     try JSONEncoder().encode(fake).write(to: URL(fileURLWithPath: path))
     XCTAssertEqual(chmod(path, 0o600), 0)
     XCTAssertThrowsError(try endpoint.readReady())

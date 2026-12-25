@@ -13,7 +13,7 @@
 
     func accept(_ context: ConnectionContext) throws {
       try lock.withLock {
-        try demand(!retiring && connections[context.connectionId] == nil)
+        try demand(!retiring && !scheduler.unsafe && connections[context.connectionId] == nil)
         connections[context.connectionId] = context
         served = true
       }
@@ -48,8 +48,7 @@
       DispatchQueue.global(qos: .userInitiated).async {
         server.listen(listener, endpoint: endpoint, ready: ready, reservation: reservation)
         Darwin.close(listener)
-        unlink(endpoint.readyPath)
-        unlink(endpoint.socketPath)
+        endpoint.retire(ready, holding: reservation)
         exit(0)
       }
       app.run()
@@ -95,7 +94,7 @@
           try demand(agh_receive_lanes(fd, &received, Int32(files.count)))
           let context = ConnectionContext(channels: Dictionary(uniqueKeysWithValues: zip(files, received)),
             host: host, scheduler: scheduler)
-          try demand(IndependentLaunch.parent(of: broker) == host)
+          try demand(reservation.current && IndependentLaunch.parent(of: broker) == host)
           try accept(context)
           do { try context.watchBroker(fd) }
           catch {

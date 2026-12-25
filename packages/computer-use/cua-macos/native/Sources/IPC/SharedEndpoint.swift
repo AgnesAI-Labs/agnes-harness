@@ -5,7 +5,7 @@
   /// Both sides derive the path locally. Neither a ready file nor a PID
   /// authorizes descriptor transfer. Authenticate the connected task too.
   struct SharedEndpoint {
-    struct Ready: Codable {
+    struct Ready: Codable, Equatable {
       let sharedVersion: Int
       let key: String
       let pid: pid_t
@@ -88,11 +88,20 @@
       return ready
     }
 
-    func socket(listening: Bool) throws -> Int32 {
+    // The listener is closed. Keep the login lock through removal and leave
+    // a replacement generation's publication untouched.
+    func retire(_ ready: Ready, holding lock: LoginLock) {
+      defer { withExtendedLifetime(lock) {} }
+      guard lock.current, ready.pid == getpid(), (try? readReady()) == ready else { return }
+      if unlink(readyPath) == 0 { unlink(socketPath) }
+    }
+
+    func socket(listening: Bool, nonblocking: Bool = false) throws -> Int32 {
       let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
       try demand(fd >= 0)
       do {
         try demand(fcntl(fd, F_SETFD, FD_CLOEXEC) == 0)
+        if nonblocking { try demand(fcntl(fd, F_SETFL, O_NONBLOCK) == 0) }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
@@ -111,6 +120,18 @@
     }
 
     private struct Stopping: Error {}
+
+    // readReady only returns nil for missing metadata or a confirmed dead PID.
+    // A socket can outlive its publisher. Never send data to an unknown listener
+    // or treat a busy or unverified peer as permission to start a replacement.
+    private func requireNoListener() throws {
+      guard try valid(socketPath, type: S_IFSOCK) else { return }
+      do {
+        let fd = try socket(listening: false, nonblocking: true)
+        close(fd)
+        throw Refusal.unavailable
+      } catch is Stopping { return }
+    }
 
     func withStartupLock<T>(until limit: ContinuousClock.Instant, _ body: () throws -> T) throws -> T {
       let path = directory + "/start"
@@ -137,7 +158,7 @@
       let limit = ContinuousClock.now + .seconds(3)
       return try withStartupLock(until: limit) {
         guard let ready = try readReady() else {
-          try demand(try !valid(socketPath, type: S_IFSOCK) && !valid(readyPath, type: S_IFREG))
+          try requireNoListener()
           return nil
         }
         try demand(try valid(socketPath, type: S_IFSOCK))
@@ -147,7 +168,7 @@
         let handshake = try LocalHandshake(fd, runtime: ready.binding, command: "--desktop-session",
           timeout: ContinuousClock.now.duration(to: limit))
         let status = try handshake.query(inspectOnly: true)
-        try demand(try readReady()?.binding == ready.binding)
+        try demand(try readReady() == ready)
         return status
       }
     }
@@ -171,17 +192,22 @@
               command: "--desktop-session", timeout: min(remaining, .seconds(3)))
             let status = try handshake.query()
             try demand(status["accessibility"] == true && status["locked"] == false)
-            try demand(getppid() > 1 && agh_send_lanes(socket, files, Int32(files.count)))
-            return socket
+            try demand(try readReady() == ready)
           } catch {
             close(socket)
             // A last-client shutdown may have won after connect but before
             // the signed peer handshake. Never retry against the same instance.
-            if attempt == 0 && (try? readReady()?.instanceId) != ready.instanceId {
+            if attempt == 0, try readReady() == nil {
               throw Stopping()
             }
             throw error
           }
+          // Once transfer starts, even a failed send cannot be replayed.
+          guard getppid() > 1 && agh_send_lanes(socket, files, Int32(files.count)) else {
+            close(socket)
+            throw Refusal.unavailable
+          }
+          return socket
         } catch is Stopping where attempt == 0 {
           // Only establishment can be retried, never a transferred request.
           usleep(50_000)
@@ -206,6 +232,7 @@
         guard let lock = owner else { throw LocalHandshake.Failure.version }
         defer { withExtendedLifetime(lock) {} }
         try demand(lock.current && (try readReady()) == nil)
+        try requireNoListener()
         if try valid(socketPath, type: S_IFSOCK) { try demand(unlink(socketPath) == 0) }
         if try valid(readyPath, type: S_IFREG) { try demand(unlink(readyPath) == 0) }
       }

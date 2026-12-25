@@ -94,7 +94,11 @@
       try send("ready", id)
       let request = try expect("query", id, allowInspection: isolated != nil)
       var status = inspect()
-      if request.kind == "inspect" { status["inputIsolated"] = isolated?() }
+      if request.kind == "inspect" {
+        status["inputIsolated"] = isolated?()
+      } else if isolated?() == true {
+        throw Refusal.unavailable
+      }
       try send("permissions", id, permissions: status)
       return request.kind == "query"
     }
