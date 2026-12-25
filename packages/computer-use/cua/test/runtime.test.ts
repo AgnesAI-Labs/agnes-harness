@@ -1500,7 +1500,7 @@ it.each(['listApps', 'findApps', 'handoff'])('retains %s in the Host', async (me
 })
 
 it('derives capabilities locally and re-evaluates the view for each call', async () => {
-  const { service, prepare, state, ports } = fixture()
+  const { service, prepare, state, ports, clock } = fixture()
   Object.assign(ports, {
     actionCatalog: () => ({
       platform: 'darwin',
@@ -1530,7 +1530,33 @@ it('derives capabilities locally and re-evaluates the view for each call', async
   expect(full.methods).toContain('screenshot')
   expect(full.systemInput).toBe(false)
   Object.assign(state.facts, { view: 'text' })
-  expect((await summary()).methods).toEqual(full.methods.filter((method) => method !== 'screenshot'))
+  const text = await summary()
+  expect(text.methods).toEqual(full.methods.filter((method) => method !== 'screenshot'))
+
+  // An unpaired read authorizes discovery, not a frozen permission snapshot.
+  Object.assign(state.facts, { identity: undefined, view: 'vision' })
+  let latest = full
+  Object.assign(ports, { discovery: () => latest })
+  const request = { method: 'getCapabilities', params: {} } as const
+  const pending = await prepare(request)
+  latest = text
+  await service.recheck(call, pending.reviewId, signal)
+  await expect(service.invokeOnce(call, proof(pending), signal)).resolves.toEqual(text)
+
+  const expired = await prepare(request)
+  Object.assign(ports, {
+    discovery: () => {
+      clock.advance(30001)
+      return text
+    },
+  })
+  await expect(service.invokeOnce(call, proof(expired), signal)).rejects.toMatchObject({
+    code: 'STALE_REVIEW',
+  })
+  Object.assign(ports, { discovery: () => text })
+  const stale = await prepare(request)
+  state.facts.helperBuild = 'replacement'
+  await expect(service.invokeOnce(call, proof(stale), signal)).rejects.toMatchObject({ code: 'STALE_REVIEW' })
   expect(state.opens).toBe(0)
   expect(state.operations).toEqual([])
   await service.close()

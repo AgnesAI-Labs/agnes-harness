@@ -197,7 +197,9 @@ export type Pending = {
   call: Call
   op: CuaOperation
   facts: TargetFacts
-  device: Awaited<ReturnType<typeof inspectCapabilities>> | { status: undefined; summary: CuaCapabilities }
+  device:
+    | Awaited<ReturnType<typeof inspectCapabilities>>
+    | { status: undefined; summary: CuaCapabilities | null }
   grantRevision: number
   ready: Ready
   deadline: number
@@ -400,6 +402,12 @@ export function createReviewer(
   async function inspect(call: Call, op: CuaOperation, signal: AbortSignal) {
     check('resolveTarget' in ports, 'UNSUPPORTED')
     const facts = await resolve(call, op, signal)
+    // Unbound capability reads have no device grant to approve. Bind the
+    // caller and target facts here and sample the live summary once at dispatch.
+    if (!facts.identity && op.method === 'getCapabilities' && ports.discovery) {
+      check(facts.base !== 'ask', 'BLOCKED')
+      return { facts, device: { status: undefined, summary: null }, grantRevision: 0 }
+    }
     const device = await inspectDevice(call, op, facts, signal)
     if (!facts.identity) {
       check(isCatalog(op) && facts.base !== 'ask', 'BLOCKED')
@@ -514,7 +522,8 @@ export function createReviewer(
     const facts = await resolve(call, op, signal)
     // Observation freshness may be renewed for the same receiver and authorized effects.
     check(equal({ ...facts, validUntilTick: undefined }, { ...p.facts, validUntilTick: undefined }))
-    if (stage !== 'scope') check(equal(await inspectDevice(call, op, facts, signal), p.device))
+    if (stage !== 'scope' && p.device.summary !== null)
+      check(equal(await inspectDevice(call, op, facts, signal), p.device))
     await permitted(p, ports, signal, stage)
     if (stage !== 'scope' && p.ready.kind === 'write') {
       const decision = await assess(call, op, facts, signal)

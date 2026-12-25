@@ -138,6 +138,14 @@ export async function dispatch(
   const { grantRevision } = p
   if (isCatalog(op) || op.method === 'handoff' || !hot) await recheck()
   if (isCatalog(op)) {
+    if (p.device.summary === null) {
+      check(op.method === 'getCapabilities' && !p.facts.identity && ports.discovery, 'UNSUPPORTED')
+      const summary = validateActionResult<'getCapabilities'>(op, ports.discovery(call, signal))
+      await recheck('scope')
+      signal.throwIfAborted()
+      check(summary.platform === p.facts.platform && summary.methods.includes(op.method), 'UNSUPPORTED')
+      return summary
+    }
     const value = op.method === 'getCapabilities' ? p.device.summary : await ports.catalog(call, op, signal)
     await permitted(p, ports, signal)
     return validateActionResult(op, value)
