@@ -36,6 +36,7 @@ import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
+import { failedBeforeConnect } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -189,7 +190,7 @@ export class PiAdapter extends WireAdapter {
     providerId?: string
     manualRoutes: ManualRoute[]
     streamLifetimeMs?: number
-    /** A synchronous construction or iterator acquisition failure yields one terminal error with `retryable: false`. */
+    /** Custom streams own their dispatch, so synchronous failures cannot be retried safely. */
     streamImpl?: PiStream
     resolveCredential?: (route: string, signal: AbortSignal) => Promise<string | ModelAuth>
     /**
@@ -555,6 +556,8 @@ export class PiAdapter extends WireAdapter {
           if (payloadError)
             return { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
         }
+        const fetch = guardedApis.has(decl.api) ? fetchBody(wire, observed, attempt, requestModel) : undefined
+        let fetchEntered = false
         const streamOptions = network.run(
           (): ProviderStreamOptions => ({
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
@@ -572,7 +575,15 @@ export class PiAdapter extends WireAdapter {
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-            ...(guardedApis.has(decl.api) ? { fetch: fetchBody(wire, observed, attempt, requestModel) } : {}),
+            ...(fetch
+              ? {
+                  fetch: (...args) => {
+                    attemptWatch.signal.throwIfAborted()
+                    fetchEntered = true
+                    return fetch(...args)
+                  },
+                }
+              : {}),
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
@@ -773,8 +784,17 @@ export class PiAdapter extends WireAdapter {
           const response = localError ? {} : withResponse(wire)
           if (event.retryable && (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)))
             event.retryable = false
-          if (!iterator) {
+          const knownUnsent = fetch !== undefined && this.streamImpl === streamOverApi && !fetchEntered
+          const safeInitializationRetry =
+            !iterator &&
+            !localError &&
+            knownUnsent &&
+            failedBeforeConnect(error) &&
+            event.retryable &&
+            canRetryFailure()
+          if (!iterator && !safeInitializationRetry) {
             // Finalize the attempt before the consumer can stop at its terminal event.
+            if (!knownUnsent && observed.status === 'not-sent') observed.status = 'unknown'
             initializationError = { ...event, retryable: false, ...response }
           } else if (event.retryable && canRetryFailure()) {
             if (attemptWatch.idleExpired || provisional.length) emptyFailures++
@@ -851,7 +871,8 @@ export class PiAdapter extends WireAdapter {
         if (retryError && retryAt !== undefined)
           retryAfter = Math.max(0, Math.ceil(retryAt - performance.now()))
         if (retryError && retryBudgetExceeded(retryAfter)) {
-          yield { ...retryError, retryable: false }
+          // The caller can wait outside this request. A committed server minimum survives this return.
+          yield { ...retryError, retryable: retryAt !== undefined && retryError.retryAfterMs !== undefined }
           return
         }
         // Server-classified failures must commit even when Retry-After is zero.

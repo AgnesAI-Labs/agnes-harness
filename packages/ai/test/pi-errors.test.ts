@@ -6,6 +6,7 @@ import { PiAdapter, toPiModel } from '../src/adapters/pi/index.js'
 import { networkEvent, networkFailure, watchResponse } from '../src/adapters/pi/network.js'
 import { AGNES_AI_BASE_URL, buffersToolCalls } from '../src/adapters/pi/providers/agnes-ai.js'
 import { translateEvent } from '../src/adapters/pi/translate.js'
+import * as piWire from '../src/adapters/pi/wire.js'
 import { AMBIENT_CREDENTIAL_APIS } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
 import { memoryRetryLedger } from '../src/retry.js'
@@ -682,7 +683,7 @@ it.each([
   ])
   expect(observed).toEqual([
     { attemptId: expect.any(String), status: 'not-sent', closed: false },
-    { attemptId: observed[0]?.attemptId, status: cancelled ? 'cancelled' : 'not-sent', closed: true },
+    { attemptId: observed[0]?.attemptId, status: cancelled ? 'cancelled' : 'unknown', closed: true },
   ])
   expect(streamImpl).toHaveBeenCalledTimes(1)
   expect(close).not.toHaveBeenCalled()
@@ -712,6 +713,46 @@ it('keeps a synchronous payload refusal classified as FORMAT during stream const
     },
   ])
 })
+
+it.each(['construction', 'iterator acquisition', 'fetch entered', 'abort', 'exhausted'] as const)(
+  'retries a synchronous DNS failure only while dispatch is still excluded (%s)',
+  async (stage) => {
+    const caller = new AbortController()
+    const fail = () => {
+      throw new Error('synthetic DNS failure', { cause: { syscall: 'getaddrinfo', code: 'EAI_AGAIN' } })
+    }
+    const completed = scripted({ type: 'done', reason: 'stop', message: msg('', 'stop') })
+    const impl = vi.spyOn(piWire, 'streamOverApi').mockImplementationOnce((_model, _context, options) => {
+      if (stage === 'fetch entered') void options?.fetch?.('invalid local test URL').catch(() => {})
+      if (stage === 'iterator acquisition') return { [Symbol.asyncIterator]: fail } as never
+      return fail()
+    })
+    impl.mockImplementation((...args) => completed(...args) as never)
+    const sleep = vi.fn(async () => {
+      if (stage === 'abort') caller.abort()
+    })
+    const retry = vi.fn()
+    try {
+      const a = new PiAdapter({ manualRoutes: [route], maxRetries: stage === 'exhausted' ? 0 : 1, sleep })
+      a.bindCredential('gw', 'k')
+      const events = await drain(a, { signal: caller.signal, timeoutMs: slow, reportRetry: retry })
+      if (stage === 'construction' || stage === 'iterator acquisition') {
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+        expect(impl).toHaveBeenCalledTimes(2)
+        expect(retry).toHaveBeenCalledWith(expect.objectContaining({ code: 'TRANSPORT' }))
+      } else {
+        expect(events).toMatchObject([
+          stage === 'abort'
+            ? { type: 'error', code: 'ABORTED', retryable: false }
+            : { type: 'error', code: 'TRANSPORT', retryable: false },
+        ])
+        expect(impl).toHaveBeenCalledTimes(1)
+      }
+    } finally {
+      impl.mockRestore()
+    }
+  },
+)
 
 it.each([
   { maxRetries: 0, cancelled: false, expected: 1, retryable: true },
