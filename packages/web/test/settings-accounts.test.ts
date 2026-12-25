@@ -5,9 +5,9 @@ import type { Client } from '@agnes/sdk/browser'
 import { createSettingsController } from '@agnes/web-admin/settings'
 import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
 import { unmountRegion } from '@agnes/web-ui'
+import { renderSettingsMarkup } from '@agnes/web-units/shell'
 import { Window } from 'happy-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { renderSettingsMarkup } from '../src/settings-region.js'
 import { zhT } from './helpers/locale.js'
 
 // i18n: these suites assert zh-CN catalog output; pin the translator before imports run.

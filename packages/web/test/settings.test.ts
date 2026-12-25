@@ -1,4 +1,5 @@
 import { installFeedbackSink, type OperationFeedback } from '@agnes/web-ui'
+import { renderSettingsMarkup } from '@agnes/web-units/shell'
 import { afterEach as feedbackAfterEach, beforeEach as feedbackBeforeEach } from 'vitest'
 // @vitest-environment happy-dom
 
@@ -9,7 +10,6 @@ import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
 import { unmountRegion } from '@agnes/web-ui'
 import { Window } from 'happy-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderSettingsMarkup } from '../src/settings-region.js'
 import { zhT } from './helpers/locale.js'
 
 // i18n: these suites assert zh-CN catalog output; pin the translator before imports run.

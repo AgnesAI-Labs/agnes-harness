@@ -1,10 +1,7 @@
-import { diffWork } from '@agnes/cli-tui'
+import { createAnsi, diffWork, PermissionModal, TuiTheme } from '@agnes/cli-tui'
 import type { PermissionRequest } from '@agnes/sdk'
 import { expect, it, vi } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
-import { PermissionModal } from '../../src/tui/permission-modal.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { ApprovalCard } from '../../src/tui/views/approval-card.js'
 
 const request: PermissionRequest = {

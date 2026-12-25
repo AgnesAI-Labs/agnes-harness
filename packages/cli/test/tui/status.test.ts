@@ -1,8 +1,7 @@
+import { ANSI_RE, createAnsi, TuiTheme } from '@agnes/cli-tui'
 import { describe, expect, it } from 'vitest'
-import { ANSI_RE, createAnsi } from '../../src/tui/ansi.js'
 import { Loader } from '../../src/tui/components/loader.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { Hints } from '../../src/tui/views/hints.js'
 import { StatusBar } from '../../src/tui/views/status-bar.js'
 

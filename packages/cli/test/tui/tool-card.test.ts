@@ -1,11 +1,17 @@
-import type { ToolDetailState } from '@agnes/cli-tui'
-import { childFacts, groupRuns, groupTitle, Timeline, ToolCards } from '@agnes/cli-tui'
+import {
+  childFacts,
+  collectSlots,
+  createAnsi,
+  groupRuns,
+  groupTitle,
+  Timeline,
+  ToolCards,
+  type ToolDetailState,
+  TuiTheme,
+} from '@agnes/cli-tui'
 import type { UINode, UITimeline } from '@agnes/protocol'
 import { expect, it } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
-import { collectSlots } from '../../src/tui/slots.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { renderBarChart, ToolCard } from '../../src/tui/views/tool-card.js'
 
 const node: Extract<UINode, { kind: 'tool' }> = {

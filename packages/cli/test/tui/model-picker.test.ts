@@ -1,6 +1,5 @@
+import { createAnsi, TuiTheme } from '@agnes/cli-tui'
 import { expect, it, vi } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { ModelPicker } from '../../src/tui/views/model-picker.js'
 
 it('a model without reasoning finishes in one step', () => {

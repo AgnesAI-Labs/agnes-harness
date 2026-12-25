@@ -1,6 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  applyUITimelinePatch,
+  applyWindowedUITimelinePatch,
+  OPENING_RETRY_MS,
+  TuiProjection,
+  type TuiProjectionWindow,
+} from '@agnes/cli-tui'
 import { createLocalEndpoint } from '@agnes/daemon/local'
 import { createTestHost } from '@agnes/host/testkit'
 import type {
@@ -12,13 +19,6 @@ import type {
 } from '@agnes/protocol'
 import { createClient, type LedgerEvent, type Session } from '@agnes/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
-import {
-  applyUITimelinePatch,
-  applyWindowedUITimelinePatch,
-  OPENING_RETRY_MS,
-  TuiProjection,
-  type TuiProjectionWindow,
-} from '../../src/tui/projection.js'
 import { say } from '../boot-host.js'
 
 afterEach(() => vi.useRealTimers())

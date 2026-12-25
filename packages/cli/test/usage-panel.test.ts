@@ -1,7 +1,6 @@
+import { createAnsi, TuiTheme } from '@agnes/cli-tui'
 import { expect, it } from 'vitest'
-import { createAnsi } from '../src/tui/ansi.js'
 import { displayWidth } from '../src/tui/terminal.js'
-import { TuiTheme } from '../src/tui/theme.js'
 import { UsagePanel } from '../src/tui/views/usage-panel.js'
 
 it('shows long reports within terminal bounds, scrolls, and restores editor input after Escape', () => {

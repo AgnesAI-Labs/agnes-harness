@@ -1,11 +1,9 @@
+import { createAnsi, Editor, type MentionState, TuiTheme, Vim } from '@agnes/cli-tui'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
 import { CURSOR_MARKER, VStack } from '../../src/tui/component.js'
-import { Editor, type MentionState, Vim } from '../../src/tui/editor.js'
 import { parseKey, parseMouse } from '../../src/tui/keys.js'
 import { Renderer } from '../../src/tui/renderer.js'
 import { displayWidth, FakeTerminal } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { emulate } from './harness.js'
 
 const type = (e: Editor, s: string): void => {

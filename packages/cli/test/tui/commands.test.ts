@@ -4,23 +4,25 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { KEY_HOLD_MS, thinkingMode } from '@agnes/cli-tui'
-import { attachmentLink, rpcError } from '@agnes/protocol'
-import { createClient } from '@agnes/sdk'
-import { describe, expect, it, vi } from 'vitest'
-import { resourceCapabilityMissing } from '../../src/commands/resources.js'
-import { type Colour, createAnsi } from '../../src/tui/ansi.js'
-import { formatTuiErrorNotice, TuiApp } from '../../src/tui/app.js'
 import {
   attachmentsFrom,
+  type Colour,
   completeToken,
+  createAnsi,
+  KEY_HOLD_MS,
   runSlash,
   SLASH_COMMANDS,
   slashCommand,
   slashCommandFor,
-} from '../../src/tui/commands.js'
+  TuiTheme,
+  thinkingMode,
+} from '@agnes/cli-tui'
+import { attachmentLink, rpcError } from '@agnes/protocol'
+import { createClient } from '@agnes/sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { resourceCapabilityMissing } from '../../src/commands/resources.js'
+import { formatTuiErrorNotice, TuiApp } from '../../src/tui/app.js'
 import { displayWidth, FakeTerminal } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { FAKE_SESSION_ID, scriptedEndpoint } from '../fake-endpoint.js'
 import { screenOf } from './harness.js'
 

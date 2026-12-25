@@ -2,15 +2,15 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { mentionText } from '@agnes/cli-tui'
-import { describe, expect, it, vi } from 'vitest'
 import {
   attachmentsFrom,
   createMentionSource,
   FileMentionSource,
   listWorkspaceFiles,
+  mentionText,
   mentionToken,
-} from '../../src/tui/commands.js'
+} from '@agnes/cli-tui'
+import { describe, expect, it, vi } from 'vitest'
 
 describe('mentionToken', () => {
   it('reads the mention before the cursor, quoted or bare, only at the start of a word', () => {

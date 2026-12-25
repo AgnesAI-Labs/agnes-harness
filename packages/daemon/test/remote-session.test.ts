@@ -1,9 +1,9 @@
 import type { Host, HostSession } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
+import { handleCommand } from '@agnes/worker-runtime'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeFrame } from '../src/supervisor/framing.js'
 import { RemoteSession } from '../src/supervisor/remote-session.js'
-import { handleCommand } from '../src/worker/commands.js'
 
 it('leases the worker for a group answer and discards a response after cancellation', async () => {
   let resolveResponse!: (value: unknown) => void

@@ -568,9 +568,6 @@ export {
 export {
   type ChildCandidate,
   listChildCandidates,
-  maintenanceTick,
-  type RepairResult,
-  repairChildCandidates,
   sessionsDbPath,
 } from './runtime/children/child-maintenance.js'
 export {

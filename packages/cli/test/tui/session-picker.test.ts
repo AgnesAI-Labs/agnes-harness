@@ -1,6 +1,5 @@
+import { createAnsi, TuiTheme } from '@agnes/cli-tui'
 import { expect, it, vi } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { SessionPicker } from '../../src/tui/views/session-picker.js'
 
 // The picker prints local time; pin the zone so the expectations hold on any machine.

@@ -1,7 +1,7 @@
+import { formatCallUsage } from '@agnes/cli-tui'
 import type { UINode, UITimeline } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { renderHtml } from '../src/html/template.js'
-import { formatCallUsage } from '../src/tui/usage-details.js'
 
 // DBH LOG-003 verification. Differential oracle: packages/cli-tui/src/usage-details.ts:5-8
 // (`formatCallUsage`) is an independent renderer of the same `cost` node that prefers

@@ -1,9 +1,8 @@
+import { ANSI_RE, createAnsi, TuiTheme, type TuiThemeName } from '@agnes/cli-tui'
 import { describe, expect, it } from 'vitest'
-import { ANSI_RE, createAnsi } from '../../src/tui/ansi.js'
 import { installKeymap, Keymap } from '../../src/tui/keymap.js'
 import type { KeyName } from '../../src/tui/keys.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme, type TuiThemeName } from '../../src/tui/theme.js'
 import { WelcomeBanner, type WelcomeFacts, welcomeTips } from '../../src/tui/views/welcome-banner.js'
 
 const BRANDING = { accent: '#5E57FE', mark: 'agnes', selfLabel: 'Agnes AI' }

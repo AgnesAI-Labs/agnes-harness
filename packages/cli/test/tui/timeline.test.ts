@@ -1,12 +1,16 @@
+import {
+  assistantView,
+  createAnsi,
+  renderMarkdown,
+  renderMarkdownChunk,
+  TuiTheme,
+  thinkingMode,
+} from '@agnes/cli-tui'
 import type { UINode, UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
 import { Text } from '../../src/tui/component.js'
-import { assistantView, thinkingMode } from '../../src/tui/footer-renderer.js'
 import { installKeymap, Keymap } from '../../src/tui/keymap.js'
 import type { KeyName } from '../../src/tui/keys.js'
-import { renderMarkdown, renderMarkdownChunk } from '../../src/tui/markdown.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { UserMessage } from '../../src/tui/views/message.js'
 import { Timeline } from '../../src/tui/views/timeline.js'
 
