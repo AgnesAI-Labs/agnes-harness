@@ -202,6 +202,15 @@ extension FrameTests {
     }
     XCTAssertTrue(visible([other, target, covered]))
     XCTAssertFalse(visible([covered, target]))
+    let field = CGRect(x: -590, y: 12, width: 380, height: 16)
+    func fieldVisibility(_ rect: CGRect, id: CGWindowID = 6) -> WindowLayer.Visibility {
+      WindowLayer.visibility([covered, target], pid: 5, bounds: bounds, id: id, field: rect)
+    }
+    XCTAssertEqual(fieldVisibility(field), .visible)
+    XCTAssertEqual(fieldVisibility(field.offsetBy(dx: 0, dy: 3)), .occluded)
+    XCTAssertEqual(fieldVisibility(field.offsetBy(dx: 0, dy: -3)), .unknown)
+    XCTAssertEqual(fieldVisibility(.zero), .unknown)
+    XCTAssertEqual(fieldVisibility(field, id: 7), .unknown)
     XCTAssertFalse(visible([target, target]))
     // A reused panel number must never hide a conflicting WindowServer row.
     let conflict = WindowLayer(id: 6, pid: 9, bounds: other.bounds, layer: 3, alpha: 1)
