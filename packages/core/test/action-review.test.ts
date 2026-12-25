@@ -492,6 +492,10 @@ it.each([
   ['read', 'INVALID_REQUEST', 'failed', 'INVALID_REQUEST'],
   ['deny', 'DESKTOP_UNAVAILABLE', 'not_sent', 'DESKTOP_UNAVAILABLE'],
   ['deny', 'INPUT_ISOLATED', 'not_sent', 'INPUT_ISOLATED'],
+  ['deny', 'SESSION_LOCKED', 'not_sent', 'SESSION_LOCKED'],
+  ['deny', 'PERMISSION_REQUIRED', 'not_sent', 'PERMISSION_REQUIRED'],
+  ['deny', 'RESOURCE_BUSY', 'not_sent', 'RESOURCE_BUSY'],
+  ['deny', 'DESKTOP_UPDATE_REQUIRED', 'not_sent', 'DESKTOP_UPDATE_REQUIRED'],
   ['deny', 'private-failure-detail', 'not_sent', 'PREPARE_FAILED'],
 ])(
   'reports %s failure for findApps without a decision or private details (%s)',

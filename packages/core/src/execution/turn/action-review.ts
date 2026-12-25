@@ -130,14 +130,16 @@ const reviewHints = new Map([
   ['APP_NOT_RUNNING', 'No matching selectable app. Ask the user to open the target application.'],
   ['ACCESS_CANCELLED', 'The user cancelled app access. Stop and do not retry.'],
   ['PAIRING_REQUIRED', 'Start with findApps or listApps to request application access.'],
-  ['NO_DRAFT', 'Use getState again and match the exact quoted input or visible agh-draft from this turn.'],
+  [
+    'NO_DRAFT',
+    'Match the exact content in the current direct input or visible agh-draft. A local preview requires approval.',
+  ],
 ])
 class ReviewRefusal extends Error {}
 export class NativePreparationFailure extends ReviewRefusal {}
 function publicCode(error: unknown, fallback: string) {
   if (!(error instanceof Error) || !reviewHints.has(error.message)) return fallback
   if (fallback === 'READ_FAILED') {
-    if (error.message === 'TIMEOUT') return 'READ_TIMEOUT'
     if (['UNKNOWN_OUTCOME', 'VERIFY_REQUIRED', 'READBACK_FAILED', 'PARTIAL'].includes(error.message))
       return fallback
   }
@@ -145,7 +147,9 @@ function publicCode(error: unknown, fallback: string) {
 }
 export function actionReviewFeedback(error: unknown, phase: 'prepare' | 'recheck') {
   const hint = error instanceof ReviewRefusal ? reviewHints.get(error.message) : undefined
-  if (hint) return error instanceof NativePreparationFailure ? error.message + '. ' + hint : hint
+  if (hint && error instanceof NativePreparationFailure)
+    return { message: error.message + '. ' + hint, structured: { code: error.message } }
+  if (hint) return hint
   return phase === 'recheck'
     ? 'Action changed. Check the target again.'
     : 'Action review failed before dispatch. Stop. Do not infer that the target app denied access.'
@@ -388,8 +392,9 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     readFailure: nativeRead
       ? async (error: unknown, timedOut: boolean) => {
           const code = timedOut ? 'READ_TIMEOUT' : publicCode(error, 'READ_FAILED')
-          await progress?.readFailed(code)
-          return { code, message: code + '. ' + reviewHints.get(code) }
+          const display = code === 'TIMEOUT' ? 'READ_TIMEOUT' : code
+          await progress?.readFailed(display)
+          return { code, message: code + '. ' + reviewHints.get(display) }
         }
       : undefined,
     present:
@@ -439,7 +444,8 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
         const code = error instanceof Error ? error.message : undefined
         await progress?.deny(code)
         alive()
-        if (typeof code === 'string' && reviewHints.has(code)) throw new ReviewRefusal(code)
+        if (typeof code === 'string' && reviewHints.has(code))
+          throw nativeComputer ? new NativePreparationFailure(code) : new ReviewRefusal(code)
         stale()
       }
     },
@@ -580,7 +586,7 @@ async function invokeReviewed(
     const diagnostic = writeFailure(error)
     if (diagnostic?.notSent) await progress?.deny(diagnostic.structured.code)
     else if (diagnostic?.structured.dispatched === true) await progress?.sent(diagnostic.structured.code)
-    else if (!nativeRead) await progress?.unknown()
+    else if (!nativeRead) await progress?.unknown(diagnostic?.structured.code)
     throw error
   }
   await progress?.finish(value, ready)

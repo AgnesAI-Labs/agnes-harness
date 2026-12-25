@@ -263,11 +263,12 @@ export async function refuse(
   s: SessionImpl,
   toolUseId: string,
   code: string,
-  message: string,
+  feedback: string | { message: string; structured: JsonValue },
   decision: string | { decisionId: string; policyId: string } = 'n/a',
   settled?: { handles: readonly DecisionHandle[]; source: DecisionSource },
   denialRows: EventInput[] = [],
 ): Promise<ToolResult> {
+  const message = typeof feedback === 'string' ? feedback : feedback.message
   const original = s.state.toolCalls.get(toolUseId)
   const channel = original
     ? toolChannel(original.name, s.turn?.snapshot.byName.get(original.name)?.meta)
@@ -276,6 +277,7 @@ export async function refuse(
     typeof decision === 'string'
       ? dispatchErrorResult(code, message)
       : policyDenial(code, decision.policyId, channel, message)
+  if (typeof feedback !== 'string') result.structured = feedback.structured
   const cost = boundedDiagnostic(s, toolUseId, result)
   const decisionId = typeof decision === 'string' ? decision : decision.decisionId
   const callSeq = original?.seq

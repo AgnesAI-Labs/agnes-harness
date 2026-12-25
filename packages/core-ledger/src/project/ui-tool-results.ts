@@ -45,9 +45,22 @@ export function applyToolResultEvent(
       : result.isError
         ? 'failed'
         : 'completed'
-  if (node.computerAction)
+  if (node.computerAction) {
     node.computerAction = settleComputerAction(node.computerAction, result, node.status, beforeDispatch)
-  else
+    // These public causes have no ComputerAction enum member. Only project
+    // the constant from a Core failure, never the tool's text or arguments.
+    const detail = result.structured
+    const code = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail.code : result.code
+    if (
+      event.origin === 'system' &&
+      event.trust === 'trusted' &&
+      result.isError &&
+      node.computerAction.phase === 'settled' &&
+      !node.computerAction.errorCode &&
+      (code === 'UNSUPPORTED' || code === 'TIMEOUT')
+    )
+      node.resultPreview = code
+  } else
     node.resultPreview = clipUtf16(
       result.content
         .filter((b) => b.type === 'text')

@@ -144,7 +144,7 @@ export function computerAction(s: SessionImpl, call: PlannedCall, id: ActionRevi
     executing: () => phase('executing'),
     deny: (code?: string) => phase('settled', { outcome: 'not_sent', ...reason(code) }),
     sent: (code: string) => phase('settled', { outcome: 'sent', ...reason(code) }),
-    unknown: () => phase('settled', { outcome: 'unknown' }),
+    unknown: (code?: string) => phase('settled', { outcome: 'unknown', ...reason(code) }),
     readFailed: (code: string) => phase('settled', { outcome: 'failed', ...reason(code) }),
     async finish(result: JsonValue, ready: ActionReady) {
       if (ready.kind === 'handoff') return phase('settled', { outcome: handoffOutcome(result) })
