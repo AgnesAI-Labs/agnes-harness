@@ -26,27 +26,64 @@ development path. The gated chat test uses a loopback protocol fixture, an isola
 daemon and two real AppKit windows. It checks one human approval request for a
 single write to the empty sample field, and confirms that the body stays out of
 the approval arguments. The Host derives a short-lived input reference from the
-direct turn only and binds it to that observation, window and field. Run it after installing the matching helper
-with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages/cli/test/mac-native-chat.e2e.test.ts --maxWorkers=1`.
+direct turn only and binds it to that observation, window and field. This signed
+chat scenario belongs to 26M-C.
 
-### Signed Mac preflight and 26M
+### Choosing a 26M check
 
-Use a managed debug installation with an existing registration, matching signing identity,
-staged helper and local CLI built with `build:mac-cua`. On an unlocked, idle desktop run
+Run the [acceptance runner](cua-macos/scripts/acceptance.mjs) from the repository
+root. The [delivery plan](../../docs/develop/computer-use-design.md#tasks) separates
+registration, simulated plugin behavior and actual effects. Keep the evidence for
+each check separate.
+
+**26M-B · portable plugin checks before task 27.** Use this mode for development.
+The legacy flag `--26m` selects B, even with native test flags in the environment.
+It uses an isolated home and an explicit test list without building payloads,
+installing a helper, accessing a desktop or launching signed code.
 
 ```sh
-mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m
+mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m-b
 ```
 
-This checks the CLI runtime digest, installed signature and helper archive before creating
-an ephemeral registration. It serializes the chat, Desktop and summary suites with retries
-disabled. The chat uses a loopback model fixture and an isolated daemon. The Desktop
-test uses a real signed AppKit child with controlled grant decisions. It checks denial
-without dispatch, an approved change with independent window enumeration, replay,
-disable, a second session and revocation. The suite verifies that the original registration
-survives cleanup. Keep failures, including user activity and stale targets, in the lab report.
-Start a fresh fixture for a new run. Never retry an uncertain write on the old target.
+The [test layers](../../docs/develop/computer-use-design.md#test-layers) cover
+L1 schema and vector checks, L2 real runtime with a fake provider and L3 the real
+[Wire v2 client](cua/src/native-client.ts) with an authenticated fake helper.
+Check approval, denial, revocation, stale targets, busy users, lost control,
+missing receipts, crashes, cleanup and late replies. Simulation cannot establish
+native delivery. Task 48A audits migration parity separately.
+
+**26M-A · existing registration and status only.** Use an authorized Mac with a
+managed debug installation, the matching staged helper and the paired CLI in
+`packages/cli/dist/local`. Follow the [fixed signing instructions](#use-a-fixed-signing-identity-for-macos-development).
+Set `AGH_HOME` to the absolute path of an already registered isolated home and
+`AGNES_PROFILE` to its owner profile (default `local-dev`). This check invokes
+signed status and requires a verified, unlocked, ready device with Accessibility
+and Screen Recording. It compares the registry before and after. Do not create a
+new registration, run a sample, capture a window or issue any application action.
+
+```sh
+mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m-a
+```
+
+**26M-C · signed Mac integration after 48B.** Require A and B evidence for the
+candidate, completed macOS native work and explicit authorization. Use an idle,
+unlocked, isolated Mac. Scope the action opt-in to this command.
+
+```sh
+AGH_CUA_MACOS_ACTIONS=1 mise exec -- node tools/toolchain/run.mjs exec node packages/computer-use/cua-macos/scripts/acceptance.mjs --26m-c
+```
+
+The runner checks the CLI runtime digest, signed installation and staged archive.
+Chat, Desktop and summary run serially with retries disabled. Verify one approved
+write and independent readback on the original target, zero denied dispatches,
+revocation, replay rejection, session isolation and disable. Only the temporary
+chat registration may be removed. Retain all failures, including user activity and
+stale targets. Start a fresh fixture for a new run. Never retry an uncertain write.
+Windows requires its own native checks through 58 before joint testing.
 The [05A experiment](cua-testkit/MODEL-A.md) has a separate freeze and evidence journal.
+For a failed chat step, the harness reports only the matching settled action, public
+error code and outcome from the session timeline. Missing or inconsistent evidence
+is inconclusive. Never infer a dispatch from a model-visible message.
 
 ## What runs here
 
@@ -57,25 +94,32 @@ The [05A experiment](cua-testkit/MODEL-A.md) has a separate freeze and evidence 
   `getCapabilities`, `listApps`, `findApps` and `handoff` locally. The other 28 methods use
   the target provider. Availability depends on its declaration, a verified probe, the current
   session and the approved scope.
-- `computer-use` registers the tool and its profile resource. The installation
-  code checks a paired manifest, detached signature, archive, ownership and rollback
-  state through Host-provided storage and platform operations.
+- The [plugin](computer-use/src/index.ts) registers the tool and its profile resource.
+  The [packaged entry](computer-use/src/packaged.ts) uses the
+  [platform selector](computer-use/src/platforms/index.ts) to bind one platform per instance.
+  On Mac the [installer](cua-macos/src/install.ts), [pairing checks](cua-macos/src/pair.ts)
+  and [registry](cua-macos/src/registry.ts) verify the signer, archive, ownership and
+  rollback state. [Archive validation](cua/src/distribution) is shared.
 - Packaged Mac rows and directly supplied providers share [one assembly](computer-use/src/runtime/execution.ts).
   [Session ownership](computer-use/src/runtime/session.ts) and
   [connection assembly](computer-use/src/runtime/connection.ts) are shared across platforms.
-  The [Mac adapter](computer-use/src/runtime/mac-platform.ts) supplies the verified device,
-  native approval UI, provider factory and platform resources. After application approval,
-  [service binding](computer-use/src/runtime/service-binding.ts) gives the scoped
+  The [Mac adapter](computer-use/src/platforms/macos/device.ts) supplies the verified
+  [device](cua-macos/src/device.ts), [channel](cua-macos/src/channel.ts),
+  [catalog](cua-macos/src/catalog.ts), native approval UI and provider factory.
+  After application approval, [service binding](computer-use/src/runtime/service-binding.ts) gives the scoped
   `createComputerUseService` and `createRuntimeFor` the same paired lease.
   [Shared admission](computer-use/src/runtime/admission.ts) binds Core's
   single-use permit to the reviewed operation. The runtime checks live capabilities
   and grant revisions again, dispatches once and validates the receipt. The shared
   session retires references and closes the lease on handoff or shutdown.
-  Catalog-only bindings cannot open a device. The separate attended terminal diagnostic
-  uses its own local confirmation UI and has no model destination.
+  Catalog-only bindings cannot open a device. [Attended diagnostics](computer-use/src/diagnostics)
+  use a separate confirmation UI with no model destination. Keep platform commands in
+  [platforms/macos](computer-use/src/platforms/macos/commands.ts) and shared history,
+  feedback and handoff in [runtime](computer-use/src/runtime). Dependency guards must reject
+  platform-specific files there and keep test doubles out of production.
 - `createCuaApi` binds existing instances, windows, observations and elements.
   Methods produce immutable requests for Host review. The objects hold no native
-  connection. The shared assembly selects the macOS or Windows adapter via `createRuntimeFor`.
+  connection. The selected platform supplies its provider to `createRuntimeFor`.
   Windows currently ships diagnostics only. Linux is outside the active rollout.
 - `cua` prepares and rechecks a request, consumes a single invocation and verifies
   the result. The [protocol bindings](cua/src/tool/actions.ts) associate each
@@ -170,8 +214,10 @@ elapsed wait time. It contains no event payloads or window identifiers.
 
 ## Reproducible checks
 
-From the repository root with the pinned Node and pnpm versions, use the repository
-toolchain entry. Prefix commands with `mise exec --` in a mise-managed checkout.
+For focused offline checks, use 26M-B above. The broader setup and packaging
+commands below belong to separate build and release work. Run them from the
+repository root with the pinned Node and pnpm versions. Prefix commands with
+`mise exec --` in a mise-managed checkout.
 
 ```sh
 node tools/toolchain/run.mjs install --frozen-lockfile
@@ -180,6 +226,13 @@ node tools/toolchain/run.mjs typecheck
 node tools/toolchain/run.mjs exec vitest run packages/cli/test/bundled-plugin-packaging.test.ts --maxWorkers=1
 node tools/toolchain/run.mjs exec vitest run packages/computer-use/ packages/computer-use/computer-use/test/desktop.test.ts packages/core/test/action-review.test.ts packages/host-extensions/test/native-action-grant.test.ts --maxWorkers=1
 ```
+
+The [Windows protocol checks](cua-windows/native/Protocol/README.md) run on .NET 8
+without a Windows desktop. Repository `gen:check` verifies the generated C# rules.
+The shared [action matrix](cua/test/action-matrix.test.ts) checks both simulated
+backends with system input disabled and with explicit variants. System input and
+clipboard access each require a literal boolean grant. The shipped Windows provider
+remains diagnostic-only until the transport and native execution qualify on Windows.
 
 ## macOS development and acceptance
 
@@ -238,12 +291,14 @@ manually after switching. See [local debug builds](cua-macos/scripts/RELEASE.md#
 
 ### Native acceptance
 
-On an unlocked Mac with Xcode, run the following from the repository root.
-It builds Swift, runs XCTest, packages and verifies the debug app, then exercises
-the native client, provider and distribution adapter in a temporary `AGH_HOME`.
+Reserve native suites for L4 or later on a dedicated, authorized Mac with Xcode.
+The full command below rebuilds Swift, runs XCTest, packages and verifies the debug
+app, then exercises the native client, provider and distribution adapter in a
+temporary `AGH_HOME`. The full suite, `test:document` and `test:actions` all require
+the explicit action flag. Keep these separate from registration and simulated checks.
 
 ```sh
-node tools/toolchain/run.mjs --filter @agnes/cua-macos test:native
+AGH_CUA_MACOS_ACTIONS=1 mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:native
 ```
 
 The AppKit scenarios open two temporary windows in a separate process. Only
@@ -268,10 +323,10 @@ preserving the idle app connection. In-flight input stops. Focus changes still
 yield to an active user. Sleep and login-session changes invalidate the connection.
 Never replay a write after an interruption.
 
-The command sets `AGH_CUA_MACOS_LIVE=1` for its children and runs one Vitest
-worker because a login session has one input lock across all homes. Ordinary
-test runs skip the GUI cases. Setting the flag requires staged artifacts.
-For a transport-only check without GUI automation, run these steps instead.
+The runner sets `AGH_CUA_MACOS_LIVE=1` for its children and runs one Vitest worker
+because a login session has one input lock across all homes. Use the runner to set
+child flags. The following transport check still builds and launches native code.
+Reserve it for the same authorized lab. Use 26M-B for simulated transport.
 
 ```sh
 node tools/toolchain/run.mjs --filter @agnes/cua-macos build:native --configuration debug
