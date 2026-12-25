@@ -354,6 +354,46 @@ it('shows an unverified preview without a notice and ignores one that finishes a
   expect(context.projection).toEqual({ sessionId: 'live' })
 })
 
+it.each(['admitted', 'pending', 'superseded'])(
+  'uses the current presentation authority when the opening preview reaches its first frame (%s)',
+  async (state) => {
+    const { context, controller, pending } = setup()
+    const scopes: (string | undefined)[] = []
+    context.clientModules.reconciler.reconcileNow = async () => {
+      scopes.push(context.current?.id)
+    }
+    let paint: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      paint = callback
+      return 1
+    })
+    try {
+      const epoch = context.sessionBinding.capture()
+      const racing = controller.preview('A', epoch, { row: Promise.resolve(titleRow) })
+      pending.get('A:50')?.(view('A'))
+      await tick()
+      if (state === 'admitted') {
+        context.sessionBinding.attach(epoch, { session: { id: 'A' } as Session })
+        context.clientModules.session.setSession('A', 'connecting')
+      } else if (state === 'superseded') context.sessionBinding.begin('B')
+      paint?.(16)
+      await racing
+      if (state === 'superseded') {
+        expect(scopes).toEqual([])
+        expect(context.render).not.toHaveBeenCalled()
+        return
+      }
+      expect(scopes).toEqual([state === 'admitted' ? 'A' : undefined])
+      expect(context.clientModules.session.readiness.getSnapshot().status).toBe(
+        state === 'admitted' ? 'connecting' : 'history-only',
+      )
+      expect(context.render).toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
 it('keeps reading until the integrity fact settles, without labelling the unverified history', async () => {
   const { context, controller } = setup()
   vi.useFakeTimers()

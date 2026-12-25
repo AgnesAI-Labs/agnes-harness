@@ -237,6 +237,13 @@ export function createReadOnlyController(
   async function preview(id: string, epoch: SessionBinding, opening?: OpeningPreview): Promise<void> {
     if (!(await load(id, PREVIEW_PAGE, epoch, opening))) return
     const ticket = latest
+    // A view and its admission often arrive in adjacent WebSocket messages. At the
+    // first paint opportunity, join the admitted roster if it is already loading
+    // instead of verifying the profile roster just to revoke it in the same frame.
+    if (opening && !context.current && typeof requestAnimationFrame === 'function') {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return
+    }
     // A cold page still needs its profile-level conversation/composer presenters to display the
     // preview. If admission raced this read, reconcile its current generation instead; load()
     // never downgrades an admitted binding to history-only. The first live timeline clears us.
