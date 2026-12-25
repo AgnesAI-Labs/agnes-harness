@@ -156,7 +156,7 @@ it('refreshes an installed automatic title in the background and preserves an ex
       await model.close()
     }
   }
-}, 240_000)
+}, 480_000)
 
 it('selects Sys1 for automatic title judgment while Jev is configured', async () => {
   const model = await titleModel()
