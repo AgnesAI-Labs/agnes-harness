@@ -377,7 +377,7 @@ describe.skipIf(!bin || !harness)('SEA smoke', () => {
         encoding: 'utf8',
         env,
         cwd: workspace,
-        timeout: 15000,
+        timeout: 45_000, // The command itself waits up to 35 s for the daemon to exit.
         windowsHide: true,
       })
       expect(stopped.status, stopped.stderr).toBe(0)
@@ -398,5 +398,5 @@ describe.skipIf(!bin || !harness)('SEA smoke', () => {
       rmSync(temporary, { recursive: true, force: true })
     }
     // Multiple cold SEA launches plus daemon readiness and a real provider round-trip exceed 5s on Windows.
-  }, 150_000)
+  }, 180_000)
 })

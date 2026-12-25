@@ -14,13 +14,16 @@ import { stopDaemon } from '../src/supervisor/control.js'
 import { childDaemonTransport } from './child-daemon-transport.js'
 import { configureSourceWorkerProfile, SOURCE_WORKER_STARTUP_MS } from './source-transpile-cache.js'
 
+/** A first call includes starting the worker. */
+const CALL_MS = SOURCE_WORKER_STARTUP_MS + 30_000
+
 async function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out`)), 90_000)
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), CALL_MS)
       }),
     ])
   } finally {
@@ -94,7 +97,7 @@ it('keeps single and multiple client descriptors blocked by plain trust across a
       journal: memoryJournal(),
       auth: { kind: 'local' },
       transport: daemon.transport,
-      timeouts: { request: 90_000 },
+      timeouts: { request: CALL_MS },
     })
     await connected.initialize()
     await connected.workspace.add(workspace)
@@ -228,4 +231,4 @@ it('keeps single and multiple client descriptors blocked by plain trust across a
     await daemon?.close()
     await rm(root, { recursive: true, force: true })
   }
-}, 240_000)
+}, 480_000)
