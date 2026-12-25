@@ -3,33 +3,34 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { macInstaller } from '@agnes/cua-macos/install'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { paired } from '@agnes/cua-macos/pair'
+import { readRegistry } from '@agnes/cua-macos/registry'
+import { expect, it, onTestFinished } from 'vitest'
 import { verifyDebug } from '../../../../cua-macos/scripts/artifact.mjs'
 import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { setup } from '../../fixtures/desktop.js'
-
-// Only substitute the installation root. Keep the real uid, signed binary, locks,
-// permission probes and admission path. Never install into the login user's home.
-const isolated = vi.hoisted(() => ({ home: '' }))
-vi.mock('node:os', async (load) => {
-  const os = await load<typeof import('node:os')>()
-  return {
-    ...os,
-    userInfo: () => ({ ...os.userInfo(), homedir: isolated.home }),
-  }
-})
 
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   'reviews repeated Mac capability reads across refusal and shutdown without UI access',
   async () => {
     const root = mkdtempSync(join(realpathSync(tmpdir()), 'agh-summary-'))
     onTestFinished(() => rmSync(root, { recursive: true, force: true }))
-    isolated.home = root
-    expect(userInfo().homedir).toBe(root)
-    const scope = { home: join(root, 'profile'), profile: 'local-dev' }
+    // The native guide verifies the real installation path using getpwuid.
+    // Only register a temporary owner of the already installed, matching pair.
+    const { homedir } = userInfo()
+    const scope = { home: root, profile: 'local-dev' }
     const payload = verifyDebug()
-    const installer = macInstaller(payload, root, scope)
+    const before = readRegistry(homedir, 'debug')
+    if (!before?.current || before.pending || before.current.digest !== paired(payload).digest)
+      throw Error('Expected a matching managed debug installation')
+    const installer = macInstaller(payload, homedir, scope)
     installer.install()
+    onTestFinished(() => {
+      const proof = installer.removal()
+      expect(proof.otherOwners).toBeGreaterThan(0)
+      expect(installer.uninstall(proof)).toBe('retained')
+      expect(readRegistry(homedir, 'debug')?.owners).toEqual(before.owners)
+    })
     installer.verify()
     const { origin, id } = setup()
     const mount = macNativeAction(payload, scope.profile, scope.home)
@@ -94,7 +95,6 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         code: 'NOT_CURRENT',
       })
     }
-    installer.uninstall()
   },
   60000,
 )
