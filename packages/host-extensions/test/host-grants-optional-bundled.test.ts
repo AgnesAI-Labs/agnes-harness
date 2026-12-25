@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
 import {
   chmodSync,
   cpSync,
@@ -557,6 +558,192 @@ it('grants only the explicitly approved market companion and rechecks trust, act
   utimesSync(entry, 1, 1)
   expect(grant(row)).toEqual({})
   expect(installedCompanionRelease(installed, [release])).toBeUndefined()
+})
+
+it('admits signed companion updates under the same publisher and capabilities, including rollback', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const { installed, release, entry } = companionFixture()
+  const root = dirname(entry)
+  const publisherKey = publicKey.export({ format: 'jwk' }).x
+  assert.isDefined(publisherKey)
+  const policy = { ...release, publisherKey }
+  const manifest = join(root, 'package.json')
+  const original = JSON.parse(readFileSync(manifest, 'utf8'))
+  const signature = join(root, 'dist/companion.sig')
+  mkdirSync(dirname(signature))
+  for (const version of ['0.1.1', '2.0.0', '0.1.1']) {
+    const commit = (version === '0.1.1' ? 'b' : 'c').repeat(40)
+    const source = { type: 'git' as const, ref: `git:https://github.com/${release.repository}.git#${commit}` }
+    writeFileSync(manifest, JSON.stringify({ ...original, version }))
+    writeFileSync(entry, `export const main = '${version}'`)
+    const payload = hashDirectory(root, { exclude: ['dist/companion.sig'] })
+    const message = Buffer.from(`skypilot-agh-plugin-v1:${version}:${release.capabilityHash}:${payload}`)
+    function candidate() {
+      const integrity = hashDirectory(root, { exclude: [] })
+      return {
+        ...installed,
+        entry: { ...installed.entry, version, source, integrity, treeIntegrity: integrity },
+      }
+    }
+    writeFileSync(signature, sign(null, message, privateKey))
+    const updated = candidate()
+    expect(installedCompanionRelease(updated, [policy])).toMatchObject({
+      version,
+      commit,
+      integrity: updated.entry.integrity,
+    })
+    expect(installedCompanionRelease(updated, [release])).toBeUndefined()
+    expect(
+      installedCompanionRelease(updated, [{ ...policy, capabilityHash: '0'.repeat(64) }]),
+    ).toBeUndefined()
+    expect(installedCompanionRelease(updated, [{ ...policy, repository: 'other/fork' }])).toBeUndefined()
+    expect(installedCompanionRelease({ ...updated, trusted: false }, [policy])).toBeUndefined()
+    expect(installedCompanionRelease({ ...updated, enabled: false }, [policy])).toBeUndefined()
+    writeFileSync(signature, sign(null, message, generateKeyPairSync('ed25519').privateKey))
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+    writeFileSync(signature, sign(null, message, privateKey))
+    writeFileSync(entry, 'export const main = 0')
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+    rmSync(signature)
+    expect(installedCompanionRelease(candidate(), [policy])).toBeUndefined()
+  }
+
+  // Reviewed contract evolution: pinned 0.1.0 remains strict, while signedUpdate admits only reviewed new capability digests.
+  type Capabilities = NonNullable<InstalledPackage['entry']['declaredCapabilities']>
+  type ServiceCapability = NonNullable<Capabilities['services']>[number]
+  const configGetService: ServiceCapability = {
+    name: 'skypilot.config.get',
+    scope: 'profile',
+    kind: 'query',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        manualOffTargets: { type: 'array' },
+        reasoningEffort: { enum: ['low', 'medium', 'high', 'off'] },
+      },
+      additionalProperties: false,
+    },
+    timeoutMs: 30000,
+    maxResultBytes: 65536,
+  }
+  const newCapabilities: Capabilities = {
+    ...installed.entry.declaredCapabilities,
+    services: [configGetService],
+  }
+  const intermediateCapabilities: Capabilities = {
+    ...installed.entry.declaredCapabilities,
+    services: [
+      {
+        ...configGetService,
+        outputSchema: {
+          type: 'object',
+          properties: { reasoningEffort: { enum: ['low', 'medium', 'high', 'off'] } },
+          additionalProperties: false,
+        },
+      },
+    ],
+  }
+  const reviewedHash = capabilityHash({ declaredCapabilities: newCapabilities, dependencies: {} })
+  const unreviewedHash = capabilityHash({ declaredCapabilities: intermediateCapabilities, dependencies: {} })
+  expect(reviewedHash).not.toBe(release.capabilityHash)
+  expect(unreviewedHash).not.toBe(reviewedHash)
+  const upgradedPolicy: ApprovedCompanionRelease = {
+    ...policy,
+    signedUpdateCapabilityHashes: [reviewedHash],
+  }
+
+  // Pinned 0.1.0 spoofing the new capabilityHash is rejected even with upgradedPolicy.
+  expect(
+    installedCompanionRelease({ ...installed, capabilityHash: reviewedHash }, [upgradedPolicy]),
+  ).toBeUndefined()
+
+  const buildSigned = (
+    version: string,
+    commitChar: string,
+    declaredCapabilities: Capabilities,
+    capHash: string,
+    signer = privateKey,
+    repo = release.repository,
+  ): InstalledPackage => {
+    const commit = commitChar.repeat(40)
+    const source = { type: 'git' as const, ref: `git:https://github.com/${repo}.git#${commit}` }
+    const plugins = [{ ...original.agnes.plugins[0], capabilities: declaredCapabilities }]
+    writeFileSync(manifest, JSON.stringify({ ...original, version, agnes: { plugins } }))
+    writeFileSync(entry, `export const main = '${version}:${commitChar}'`)
+    rmSync(signature, { force: true })
+    const payload = hashDirectory(root, { exclude: ['dist/companion.sig'] })
+    const msg = Buffer.from(`skypilot-agh-plugin-v1:${version}:${capHash}:${payload}`)
+    writeFileSync(signature, sign(null, msg, signer))
+    const integrity = hashDirectory(root, { exclude: [] })
+    return {
+      ...installed,
+      capabilityHash: capHash,
+      entry: {
+        ...installed.entry,
+        version,
+        source,
+        integrity,
+        treeIntegrity: integrity,
+        declaredCapabilities,
+      },
+    }
+  }
+
+  const v1New = buildSigned('0.1.1', 'd', newCapabilities, reviewedHash)
+  // Old policy without signedUpdateCapabilityHashes rejects the new contract even with a valid publisher signature.
+  expect(installedCompanionRelease(v1New, [policy])).toBeUndefined()
+  // Upgraded policy admits the reviewed contract and returns the candidate's capabilityHash, version, and treeIntegrity.
+  expect(installedCompanionRelease(v1New, [upgradedPolicy])).toMatchObject({
+    version: '0.1.1',
+    commit: 'd'.repeat(40),
+    integrity: v1New.entry.integrity,
+    treeIntegrity: v1New.entry.treeIntegrity,
+    capabilityHash: reviewedHash,
+  })
+  // Future version + commit under the same reviewed contract passes without modifying the allowlist.
+  const v2New = buildSigned('0.1.2', 'e', newCapabilities, reviewedHash)
+  expect(installedCompanionRelease(v2New, [upgradedPolicy])).toMatchObject({
+    version: '0.1.2',
+    commit: 'e'.repeat(40),
+    capabilityHash: reviewedHash,
+  })
+  // Unreviewed/intermediate capabilityHash with valid signature is rejected.
+  const vIntermediate = buildSigned('0.1.3', 'f', intermediateCapabilities, unreviewedHash)
+  expect(installedCompanionRelease(vIntermediate, [upgradedPolicy])).toBeUndefined()
+  // Wrong publisher key, wrong repository, another package/publisher, post-sign tamper, tree mismatch, or missing signature all reject.
+  const wrongKey = buildSigned(
+    '0.1.4',
+    '1',
+    newCapabilities,
+    reviewedHash,
+    generateKeyPairSync('ed25519').privateKey,
+  )
+  expect(installedCompanionRelease(wrongKey, [upgradedPolicy])).toBeUndefined()
+  const wrongRepo = buildSigned('0.1.4', '1', newCapabilities, reviewedHash, privateKey, 'other/fork')
+  expect(installedCompanionRelease(wrongRepo, [upgradedPolicy])).toBeUndefined()
+  const validAgain = buildSigned('0.1.4', '1', newCapabilities, reviewedHash)
+  const otherPublisherKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
+  assert.isDefined(otherPublisherKey)
+  expect(
+    installedCompanionRelease(validAgain, [
+      {
+        ...upgradedPolicy,
+        packageId: '@other/companion',
+        publisherKey: otherPublisherKey,
+      },
+    ]),
+  ).toBeUndefined()
+  expect(
+    installedCompanionRelease(
+      { ...validAgain, entry: { ...validAgain.entry, treeIntegrity: `sha256-${'0'.repeat(64)}` } },
+      [upgradedPolicy],
+    ),
+  ).toBeUndefined()
+  writeFileSync(entry, 'export const main = "tampered"')
+  expect(installedCompanionRelease(validAgain, [upgradedPolicy])).toBeUndefined()
+  rmSync(signature, { force: true })
+  expect(installedCompanionRelease(validAgain, [upgradedPolicy])).toBeUndefined()
 })
 
 it('denies a same-name fork, unreviewed commit, short pin or mismatched release evidence', () => {

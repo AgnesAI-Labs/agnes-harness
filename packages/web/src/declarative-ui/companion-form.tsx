@@ -110,7 +110,7 @@ function feedbackText({ task, action, error }: Feedback) {
 }
 
 function Editor({ client, config, models, saved, reload }: Loaded & { reload(saved: boolean): void }) {
-  const { profiles, live: activeLive, manual: activeManual, ...base } = config
+  const { profiles, manualOffTargets, live: activeLive, manual: activeManual, ...base } = config
   const { hasKey: activeLiveKey, ...initialLive } = activeLive
   const { hasKey: activeManualKey, ...initialManual } = activeManual
   const [changes, setChanges] = useState<CompanionSave>()
@@ -140,12 +140,45 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   const needManualKey = (changedManual || (!execution && activeManualKey)) && manual.apiKey === undefined
   const needVoice = !live.voice.trim()
   const needManualModel = !!(manual.apiKey ?? (execution?.hasKey && !changedManual)) && !manual.model.trim()
-  const valid = isCompanionSave(draft)
-  const canSave = valid && !needVoice && !needManualModel && !needLiveKey && !needManualKey
-  const validModel = isCompanionLiveModel(live.model, live.provider)
-  const validVad = Number.isInteger(live.vadMs) && live.vadMs >= 200 && live.vadMs <= 5000
   const selected = models?.find((item) => item.route === reuse.route && item.id === reuse.model)
   const choice = reuse.route ? JSON.stringify([reuse.route, reuse.model]) : ''
+  const invalidReuseThinking = !!(
+    selected &&
+    reuse.thinking &&
+    !selected.thinkingLevels.includes(reuse.thinking)
+  )
+  const trimmedManualUrl = manual.baseUrl.replace(/\/+$/, '')
+  const trimmedManualModel = manual.model.trim()
+  const validManualUrl =
+    !!manual.baseUrl &&
+    /^https:\/\/[^\s?#\\/@]+(?:\/[^\s?#\\]*)?$/.test(manual.baseUrl) &&
+    URL.canParse(manual.baseUrl)
+  const supportsManualOff =
+    manual.provider === 'openai' &&
+    !!manualOffTargets?.some(
+      (target) => target.baseUrls.includes(trimmedManualUrl) && target.models.includes(trimmedManualModel),
+    )
+  const preservedInactiveManualOff =
+    mode === 'reuse' &&
+    config.revision > 0 &&
+    manual.apiKey === undefined &&
+    activeManual.reasoningEffort === 'off' &&
+    manual.provider === activeManual.provider &&
+    manual.baseUrl === activeManual.baseUrl &&
+    trimmedManualModel === activeManual.model.trim()
+  const invalidManualOff =
+    manual.reasoningEffort === 'off' && !supportsManualOff && !preservedInactiveManualOff
+  const valid = isCompanionSave(draft)
+  const canSave =
+    valid &&
+    !needVoice &&
+    !needManualModel &&
+    !needLiveKey &&
+    !needManualKey &&
+    !invalidManualOff &&
+    !(mode === 'reuse' && invalidReuseThinking)
+  const validModel = isCompanionLiveModel(live.model, live.provider)
+  const validVad = Number.isInteger(live.vadMs) && live.vadMs >= 200 && live.vadMs <= 5000
 
   function edit(patch: Partial<CompanionSave>) {
     if (patch.live && (patch.live.provider !== live.provider || patch.live.wsUrl !== live.wsUrl))
@@ -438,6 +471,12 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
       </SettingsBlock>
 
       <SettingsBlock label={text('Execution model', '执行模型')} actions={testButton('cua')}>
+        <p className="agnes-settings-note">
+          {text(
+            'Choose a fast model that supports images and tool calls. If available, turn off thinking to reduce waiting time.',
+            '建议选择响应快、支持图片和工具调用的执行模型。如果模型支持，建议关闭思考，减少操作等待时间。',
+          )}
+        </p>
         <div className="companion-model-fields">
           <Field label={text('Model source', '模型来源')}>
             <SettingsSelect
@@ -495,7 +534,16 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                 </SettingsSelect>
               </Field>
               {!!(selected?.thinkingLevels.length || reuse.thinking) && (
-                <Field label={text('Thinking level', '推理偏好')}>
+                <Field
+                  label={text('Thinking level', '推理偏好')}
+                  error={
+                    invalidReuseThinking &&
+                    text(
+                      'This thinking level is no longer available for the selected model. Choose Default or another level.',
+                      '当前模型已不提供此档位，请选择默认或其他可用档位。',
+                    )
+                  }
+                >
                   <SettingsSelect
                     id="skypilot-thinking"
                     value={reuse.thinking}
@@ -503,9 +551,16 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                     onChange={(event) => edit({ reuse: { ...reuse, thinking: event.currentTarget.value } })}
                   >
                     <option value="">{text('Default', '默认')}</option>
+                    {invalidReuseThinking && (
+                      <option disabled value={reuse.thinking}>
+                        {reuse.thinking === 'off'
+                          ? text('Thinking off (unavailable)', '关闭思考（当前不可用）')
+                          : `${reuse.thinking} (${text('unavailable', '当前不可用')})`}
+                      </option>
+                    )}
                     {selected?.thinkingLevels.map((level) => (
                       <option key={level} value={level}>
-                        {level}
+                        {level === 'off' ? text('Thinking off', '关闭思考') : level}
                       </option>
                     ))}
                   </SettingsSelect>
@@ -561,7 +616,37 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                 />
               </Field>
               {keyField('manual', needManualKey)}
-              <Field label={text('Reasoning effort', '推理强度')}>
+              <Field
+                label={text('Reasoning effort', '推理强度')}
+                error={
+                  invalidManualOff &&
+                  text(
+                    'Thinking off is not confirmed for this URL and model. Choose another level or restore the previous setup.',
+                    '当前地址和模型无法确认支持关闭思考，请选择其他档位或恢复原配置。',
+                  )
+                }
+                hint={
+                  manual.provider === 'aliyun'
+                    ? text(
+                        'Bailian requests already try to disable thinking by default when supported by the model; this effort setting is not sent.',
+                        '当前百炼请求已默认尝试关闭思考，实际支持情况取决于模型，强度档位不参与请求。',
+                      )
+                    : manual.provider === 'gemini'
+                      ? text(
+                          'The current Gemini execution endpoint does not use this effort setting.',
+                          '当前 Gemini 执行接口不使用此强度设置。',
+                        )
+                      : !supportsManualOff &&
+                        !invalidManualOff &&
+                        manualOffTargets !== undefined &&
+                        !!trimmedManualModel &&
+                        validManualUrl &&
+                        text(
+                          'Thinking off is not yet confirmed for this URL and model. You can also reuse an AGH model that offers it.',
+                          '尚未确认这一组合支持关闭思考。也可以复用 AGH 中提供该选项的模型。',
+                        )
+                }
+              >
                 <SettingsSelect
                   id="skypilot-reasoning"
                   value={manual.reasoningEffort}
@@ -578,6 +663,11 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
                   <option value="low">{text('Low', '低')}</option>
                   <option value="medium">{text('Medium', '中')}</option>
                   <option value="high">{text('High', '高')}</option>
+                  {(supportsManualOff || manual.reasoningEffort === 'off') && (
+                    <option disabled={!supportsManualOff} value="off">
+                      {text('Thinking off', '关闭思考')}
+                    </option>
+                  )}
                 </SettingsSelect>
               </Field>
             </>
@@ -591,6 +681,14 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
           '请先保存再测试。测试使用已保存的配置，不采集屏幕。',
         )}
       </p>
+      {invalidManualOff && mode === 'reuse' && (
+        <SettingsState tone="error">
+          {text(
+            'Return to manual setup to change Thinking off or reload settings.',
+            '请回到手动配置，修正关闭思考的选择或重新加载。',
+          )}
+        </SettingsState>
+      )}
       {(needManualKey || needManualModel) && mode === 'reuse' && (
         <SettingsState tone="error">
           {text('Check the model ID and key in manual setup.', '请检查手动配置中的模型 ID 和密钥。')}

@@ -597,3 +597,201 @@ it('retries failed reads and drops a pending config response on a profile switch
   await vi.waitFor(() => expect(field('voice')?.value).toBe('Tina'))
   expect(detail()?.innerHTML).not.toContain('Private voice')
 })
+
+it('offers reuse thinking off only from the selected catalog entry and surfaces unavailable saved levels', async () => {
+  client.config.mockResolvedValueOnce({
+    ...config,
+    reuse: { route: 'work', model: 'vision', thinking: 'off' },
+  })
+  client.catalog.mockResolvedValueOnce([
+    { route: 'work', id: 'vision', name: 'Vision', thinkingLevels: ['off', 'low'] },
+    { route: 'lab', id: 'vision', name: 'Vision', thinkingLevels: ['minimal', 'medium', 'high'] },
+  ])
+  await openModels()
+  const notes = [...(detail()?.querySelectorAll('.agnes-settings-note') ?? [])].map((n) => n.textContent)
+  expect(
+    notes.filter((n) =>
+      n?.includes('Choose a fast model that supports images and tool calls. If available, turn off thinking'),
+    ),
+  ).toHaveLength(1)
+
+  const options = () =>
+    [...(detail()?.querySelectorAll<HTMLOptionElement>('#skypilot-thinking option') ?? [])].map((o) => ({
+      value: o.value,
+      label: o.textContent,
+      disabled: o.disabled,
+    }))
+  expect(options()).toEqual([
+    { value: '', label: 'Default', disabled: false },
+    { value: 'off', label: 'Thinking off', disabled: false },
+    { value: 'low', label: 'low', disabled: false },
+  ])
+  expect(field('thinking')?.value).toBe('off')
+
+  // Switching route with same model ID resets thinking to default "" and does not translate minimal to off
+  change('reuse', JSON.stringify(['lab', 'vision']))
+  expect(field('thinking')?.value).toBe('')
+  expect(options().map((o) => o.label)).toEqual(['Default', 'minimal', 'medium', 'high'])
+
+  // Reloading when previously saved off was removed from the selected catalog entry shows disabled unavailable option
+  document.documentElement.lang = 'zh-CN'
+  client.config.mockResolvedValueOnce({
+    ...config,
+    reuse: { route: 'work', model: 'vision', thinking: 'off' },
+  })
+  client.catalog.mockResolvedValueOnce([
+    { route: 'work', id: 'vision', name: 'Vision', thinkingLevels: ['low'] },
+  ])
+  flushSync(() => action('reload')?.click())
+  await vi.waitFor(() => expect(field('thinking')?.value).toBe('off'))
+  expect(options()).toEqual([
+    { value: '', label: '默认', disabled: false },
+    { value: 'off', label: '关闭思考（当前不可用）', disabled: true },
+    { value: 'low', label: 'low', disabled: false },
+  ])
+  expect(field('thinking')?.getAttribute('aria-invalid')).toBe('true')
+  expect(detail()?.textContent).toContain('当前模型已不提供此档位，请选择默认或其他可用档位。')
+  expect(
+    [...(detail()?.querySelectorAll('.agnes-settings-note') ?? [])].filter((n) =>
+      n.textContent?.includes('建议选择响应快、支持图片和工具调用的执行模型'),
+    ),
+  ).toHaveLength(1)
+  change('voice', 'Serena')
+  expect(action('save')?.disabled).toBe(true)
+  change('thinking', '')
+  expect(action('save')?.disabled).toBe(false)
+})
+
+it('offers manual off only for an advertised endpoint and model pair', async () => {
+  const manualOffTargets = [
+    {
+      baseUrls: ['https://api.deepseek.com', 'https://api.deepseek.com/v1'],
+      models: ['deepseek-flash'],
+    },
+    {
+      baseUrls: ['https://api.openai.com', 'https://api.openai.com/v1'],
+      models: ['gpt-5.4', 'gpt-5.4-mini'],
+    },
+  ]
+  const reasoningOptions = () =>
+    [...(detail()?.querySelectorAll<HTMLOptionElement>('#skypilot-reasoning option') ?? [])].map((o) => ({
+      value: o.value,
+      label: o.textContent,
+      disabled: o.disabled,
+    }))
+
+  // 1. Legacy plugin without manualOffTargets offers only low/medium/high even for DeepSeek
+  client.config.mockResolvedValueOnce({
+    ...config,
+    mode: 'manual',
+    manual: {
+      provider: 'openai',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+      reasoningEffort: 'low',
+      hasKey: true,
+    },
+  })
+  await openModels()
+  expect(reasoningOptions().map((o) => o.value)).toEqual(['low', 'medium', 'high'])
+
+  // 2. New plugin with manualOffTargets
+  client.config.mockResolvedValueOnce({
+    ...config,
+    mode: 'manual',
+    manualOffTargets,
+    manual: {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'deepseek-flash',
+      reasoningEffort: 'low',
+      hasKey: true,
+    },
+  })
+  flushSync(() => action('reload')?.click())
+  await vi.waitFor(() => expect(field('manual-model')?.value).toBe('deepseek-flash'))
+  // Cross-target mismatch does not offer off and shows neutral unconfirmed hint
+  expect(reasoningOptions().map((o) => o.value)).toEqual(['low', 'medium', 'high'])
+  expect(detail()?.textContent).toContain('Thinking off is not yet confirmed for this URL and model.')
+
+  // Matching single entry (with trailing slash and whitespace) offers Thinking off
+  change('manual-url', 'https://api.deepseek.com/')
+  change('manual-key', 'ds-key')
+  change('manual-model', '  deepseek-flash  ')
+  expect(reasoningOptions()).toEqual([
+    { value: 'low', label: 'Low', disabled: false },
+    { value: 'medium', label: 'Medium', disabled: false },
+    { value: 'high', label: 'High', disabled: false },
+    { value: 'off', label: 'Thinking off', disabled: false },
+  ])
+  change('reasoning', 'off')
+  expect(action('save')?.disabled).toBe(false)
+
+  // Editing away keeps off as disabled selected option, blocks save without WSS/HTTPS error, and blocks reuse switch
+  change('manual-model', 'deepseek-unknown')
+  expect(field('reasoning')?.value).toBe('off')
+  expect(reasoningOptions().find((o) => o.value === 'off')).toEqual({
+    value: 'off',
+    label: 'Thinking off',
+    disabled: true,
+  })
+  expect(field('reasoning')?.getAttribute('aria-invalid')).toBe('true')
+  expect(detail()?.textContent).toContain('Thinking off is not confirmed for this URL and model.')
+  expect(detail()?.textContent).not.toContain('Check the workspace WSS and manual HTTPS URLs')
+  expect(action('save')?.disabled).toBe(true)
+
+  change('mode', 'reuse')
+  expect(action('save')?.disabled).toBe(true)
+  expect(detail()?.textContent).toContain('Return to manual setup to change Thinking off or reload settings.')
+
+  // Restoring the matching model re-enables save and strips manualOffTargets from client.save
+  change('mode', 'manual')
+  change('manual-model', 'deepseek-flash')
+  expect(field('reasoning')?.getAttribute('aria-invalid')).not.toBe('true')
+  expect(action('save')?.disabled).toBe(false)
+
+  // Bailian and Gemini show provider-specific hints and never offer off
+  change('provider', 'aliyun')
+  expect(reasoningOptions().map((o) => o.value)).toEqual(['low', 'medium', 'high'])
+  expect(detail()?.textContent).toContain('Bailian requests already try to disable thinking by default')
+  change('provider', 'gemini')
+  expect(reasoningOptions().map((o) => o.value)).toEqual(['low', 'medium', 'high'])
+  expect(detail()?.textContent).toContain(
+    'The current Gemini execution endpoint does not use this effort setting.',
+  )
+
+  change('provider', 'openai')
+  change('manual-url', 'https://api.deepseek.com')
+  change('manual-model', 'deepseek-flash')
+  change('manual-key', 'ds-key')
+  change('reasoning', 'off')
+  client.config.mockResolvedValueOnce({
+    ...config,
+    revision: 9,
+    mode: 'manual',
+    manualOffTargets: [],
+    manual: {
+      provider: 'openai',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+      reasoningEffort: 'off',
+      hasKey: true,
+    },
+  })
+  action('save')?.click()
+  await vi.waitFor(() => expect(client.save).toHaveBeenCalledTimes(1))
+  const savedPayload = client.save.mock.calls[0]?.[0]
+  expect(savedPayload).not.toHaveProperty('manualOffTargets')
+  expect(savedPayload?.manual).toMatchObject({
+    provider: 'openai',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    reasoningEffort: 'off',
+  })
+
+  // Unchanged previously saved manual off whose target was later removed still allows saving reuse mode
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Settings saved'))
+  expect(field('reasoning')?.value).toBe('off')
+  change('mode', 'reuse')
+  expect(action('save')?.disabled).toBe(false)
+})
