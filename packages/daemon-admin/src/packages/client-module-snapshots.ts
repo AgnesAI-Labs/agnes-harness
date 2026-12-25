@@ -497,9 +497,13 @@ async function publishSnapshot(input: {
   quotaUsed(): Promise<number>
 }): Promise<'published' | 'present' | 'quota' | 'invalid'> {
   const { root, tree, declarations, files, records } = input
-  const existing = await verifySnapshot(root, tree.packageId, tree.integrity)
-  const existingFiles = new Map(existing?.manifest.files.map((file) => [file.path, file]))
-  if (existing && records.every((file) => sameAsset(existingFiles.get(file.path), file))) return 'present'
+  const verified = () => verifySnapshot(root, tree.packageId, tree.integrity)
+  const holdsRecords = (snapshot: Awaited<ReturnType<typeof verified>>) => {
+    const held = new Map(snapshot?.manifest.files.map((file) => [file.path, file]))
+    return !!snapshot && records.every((file) => sameAsset(held.get(file.path), file))
+  }
+  const existing = await verified()
+  if (holdsRecords(existing)) return 'present'
   const total = records.reduce((sum, file) => sum + file.bytes, 0)
   if (total > CLIENT_RESOURCE_MAX_TOTAL_BYTES) return 'invalid'
   const quotaAvailable = Math.max(0, input.quotaBytes - (await input.quotaUsed()) + (existing?.bytes ?? 0))
@@ -554,7 +558,8 @@ async function publishSnapshot(input: {
     if (existing) await rm(previous, { recursive: true, force: true }).catch(() => undefined)
     return 'published'
   } catch {
-    return 'invalid'
+    // A service that is being replaced can still publish into this directory and get there first.
+    return holdsRecords(await verified()) ? 'present' : 'invalid'
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
