@@ -519,6 +519,18 @@ it('leaves the cut cold after an unavailable marker or a marker change during sc
   expect(scan).toHaveBeenCalledTimes(5)
   expect(await history(cut, 3, {}, access)).toEqual(base)
   expect(scan).toHaveBeenCalledTimes(6)
+
+  // While writes invalidate every page, read fresh rows without retaining a new prefix each time.
+  for (let i = 0; i < 3; i++) {
+    await session.append([message('still writing')])
+    stamp.mockResolvedValue(Symbol())
+    expect(await history(cut, 3, {}, access)).toEqual(base)
+  }
+  // Once the marker stays put, the next scan can populate the cache again.
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(10)
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(10)
 })
 
 it('refreshes dynamic fills and rechecks the parent without replaying fills when the stamp moves', async () => {

@@ -2421,7 +2421,7 @@ export class SessionImpl {
         return historicalPage(full, cut, beforeIndex, bounds.limit, bounds.maxBytes, probe, check)
       }
       return reader !== undefined && check
-        ? this.historyCuts.read(this.d.log, cut, reader, check, page, signal)
+        ? this.historyCuts.read(this.d.log, cut, reader, check, page, opts, signal)
         : page()
     }
     return signal && check

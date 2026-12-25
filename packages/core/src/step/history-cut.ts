@@ -50,7 +50,7 @@ export function historyPageBounds(cut: Seq, beforeIndex: number, head: Seq, opts
 }
 
 type Snapshot = readonly string[]
-type CutEntry = { cut: Seq; reader: string; stamp: symbol; batches: Snapshot }
+type CutEntry = { cut: Seq; reader: string; stamp: symbol; invalidated: boolean; batches?: Snapshot }
 
 export async function scanHistoryCut(log: SessionLogImpl, cut: Seq, check?: () => void): Promise<Event[]> {
   const events: Event[] = []
@@ -188,6 +188,7 @@ export class HistoryCutCache {
     reader: string,
     check: () => void,
     project: (events: Event[], beforeFill: () => void) => Promise<T>,
+    opts: HistoryPageOptions,
     signal?: AbortSignal,
   ): Promise<T> {
     const eligible = () =>
@@ -228,28 +229,30 @@ export class HistoryCutCache {
       if (!stamp) return render(await scan())
 
       const entry = this.#entry
-      const hit = entry?.stamp === stamp && entry.cut === cut && entry.reader === reader ? entry : undefined
-      let events: Event[] | undefined
-      let batches = hit?.batches
-      if (!batches) {
-        events = await scan()
+      const sameCut = entry?.cut === cut && entry.reader === reader ? entry : undefined
+      const invalidated = !!sameCut && sameCut.stamp !== stamp
+      let batches = invalidated ? undefined : sameCut?.batches
+      const events = batches ? restore(batches) : await scan()
+      if ((await sample()) !== stamp) return render(await scan())
+      // After consecutive invalidations keep just the marker until writes settle. Dynamic
+      // fills still need an isolated prefix for the post-fill check without replaying them.
+      const moving = invalidated && sameCut?.invalidated
+      if (!batches && (!moving || opts.fills || opts.inlineFills || opts.liveFills)) {
         batches = snapshot(events, cut)
         if (!batches) return render(events)
       }
-      if ((await sample()) !== stamp) return render(await scan())
 
-      // A miss already owns the scanned rows. Its encoded copy is isolated before any fill runs.
-      const result = await render(events ?? restore(batches))
+      const result = await render(events)
       const after = await sample()
       if (after === stamp) {
-        next = hit ?? { cut, reader, stamp, batches }
+        next = { cut, reader, stamp, invalidated, ...(batches ? { batches } : {}) }
         return result
       }
       const fresh = await scan()
       if (!filled) return render(fresh)
       // An append or rollback may invalidate a stamp without changing the requested prefix.
       // If it did change, refuse the page rather than run already-invoked fill callbacks again.
-      if (!after || !matchesSnapshot(fresh, batches) || (await sample()) !== after)
+      if (!after || !batches || !matchesSnapshot(fresh, batches) || (await sample()) !== after)
         throw new CoreError('E_STORAGE_FAULT', 'history changed while filling the UI page')
       return result
     }
