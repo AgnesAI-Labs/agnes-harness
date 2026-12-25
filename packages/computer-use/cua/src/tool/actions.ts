@@ -14,7 +14,7 @@ const actions = {
   findApps: ['read', 'catalog', P.AppsResult],
   getApp: ['write', 'selection', P.AppResult],
   launchApp: ['write', 'native', P.ActionResult],
-  activate: ['write', 'native', P.ActionResult],
+  activate: ['write', 'native', P.ActivateResult],
   show: ['write', 'native', P.ShowResult],
   listWindows: ['read', 'native', P.WindowsResult],
   getState: ['read', 'native', P.StateResult],

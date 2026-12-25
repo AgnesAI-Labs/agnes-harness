@@ -308,16 +308,12 @@ describe('connection window targets', () => {
   it('rejects an actionable state, alias or reused writable token for a metadata target', () => {
     const { refs } = fixture()
     const read = { method: 'getState', params: { ...app, windowId: 'm' } } as const
-    const limited = { ...observed('m', [displayed]), truncated: true, hasUnreadableElements: true }
+    const limited = observed('m', [displayed])
     for (const reply of [
-      { ...limited, windows: [metadata, displayed] },
       { ...limited, focusedWindowId: 'm' },
       { ...limited, windows: [row('m')] },
-      { ...limited, windows: [row('m'), displayed] },
       { ...limited, windowId: 'd' },
       { ...limited, tree: 'button' },
-      { ...limited, truncated: false },
-      { ...limited, hasUnreadableElements: false },
       { ...limited, windows: [row('fresh')] },
     ]) {
       refs.begin(list)([metadata])
@@ -325,6 +321,10 @@ describe('connection window targets', () => {
       expect(() => refs.require('m', 'click')).toThrow()
       expect(refs.has('fresh')).toBe(false)
     }
+    refs.begin(list)([metadata])
+    expect(() => refs.begin(read)({ ...limited, windows: [metadata, displayed] })).not.toThrow()
+    expect(() => refs.require('m', 'click')).toThrow()
+    expect(refs.has('fresh')).toBe(false)
     refs.begin(list)([row('w'), row('sibling'), metadata, { ...metadata, windowId: 'lost' }])
     refs.begin(read)({ ...limited, windows: [row('w'), displayed, row('unseen')] })
     refs.require('w', 'click')

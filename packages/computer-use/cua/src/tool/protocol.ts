@@ -301,7 +301,13 @@ export const NativeAppsResult = applicationList({
   name: Type.String(),
   bundleId: optional(Type.String()),
 })
-export const AppsResult = applicationList({ id: nonempty, identity, displayName: Type.String() })
+export const AppsResult = applicationList({
+  id: nonempty,
+  identity,
+  displayName: Type.String(),
+  bundleId: optional(nonempty),
+  path: optional(nonempty),
+})
 export const WindowsResult = Type.Array(
   strict({
     windowId,
@@ -373,6 +379,26 @@ export const CapabilitiesResult = strict({
 export const ActionResult = strict({
   dispatched: Type.Boolean(),
   foregroundChanged: optional(nullable(Type.Boolean())),
+})
+const foregroundSample = strict({
+  frontPid: nullable(Type.Number()),
+  focusedWindowId: nullable(nonempty),
+  frontWindowId: nullable(nonempty),
+  frontWindowPid: nullable(Type.Number()),
+})
+export const ActivateResult = strict({
+  dispatched: Type.Boolean(),
+  foregroundChanged: optional(nullable(Type.Boolean())),
+  windowId: optional(nullable(windowId)),
+  foreground: optional(
+    strict({
+      requestId: nonempty,
+      targetPid: Type.Number(),
+      before: foregroundSample,
+      after: foregroundSample,
+      activationRequested: Type.Boolean(),
+    }),
+  ),
 })
 export const HoverResult = strict({
   ...ActionResult.properties,

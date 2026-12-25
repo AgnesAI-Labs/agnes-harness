@@ -400,7 +400,6 @@ export function createObservations(now: () => number) {
           !cursor &&
           window &&
           !result.tree &&
-          result.hasUnreadableElements &&
           result.windows.some((row) => row.metadataOnly) &&
           !result.windows.some((row) => row.windowId === window && !row.metadataOnly)
         ) {
@@ -563,10 +562,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
           check(
             !state.nextCursor &&
               state.tree === '' &&
-              state.truncated &&
-              state.hasUnreadableElements &&
               rows.some((row) => row.metadataOnly) &&
-              rows.every((row) => !row.metadataOnly || !metadata.has(digest(row.windowId))) &&
               (!state.focusedWindowId || rows.some((row) => row.windowId === state.focusedWindowId)),
             'INVALID_RESULT',
           )
