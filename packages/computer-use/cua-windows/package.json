@@ -9,6 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -b",
+    "gen:check": "node --import tsx scripts/generate-protocol.ts --check",
     "build:native": "node scripts/build-native.mjs",
     "stage": "node scripts/stage.mjs",
     "verify": "node scripts/verify.mjs"

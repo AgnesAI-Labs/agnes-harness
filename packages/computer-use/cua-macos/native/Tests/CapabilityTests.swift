@@ -28,6 +28,30 @@ extension Desktop {
 }
 
 final class CapabilityTests: XCTestCase {
+  func testSharedOperationResultsAgainstSignedMacRequests() throws {
+    let vectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../cua-windows/test/vectors.jsonl")
+    var tested = Set<String>()
+    for (i, line) in try String(contentsOf: vectors, encoding: .utf8).split(separator: "\n").enumerated() {
+      let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [Any])
+      guard vector[0] as? String == "OperationResult" else { continue }
+      let pair = try XCTUnwrap(vector[2] as? [Object])
+      let call = try signedCall(pair[0].string("method"), pair[0].object("params"))
+      // A Windows-only refusal of pagination is not a shared refusal.
+      if pair[1]["nextCursor"] != nil {
+        XCTAssertNoThrow(try call.validateReply(pair[1]))
+        continue
+      }
+      let expected = try XCTUnwrap(vector[1] as? Bool)
+      let accepted = (try? call.validateReply(pair[1])) != nil
+      XCTAssertEqual(accepted, expected, "vector \(i + 1)")
+      tested.insert("\(call.method)-\(expected)")
+    }
+    for method in ["wait", "show", "scroll", "getState", "moveWindow"] {
+      XCTAssertTrue(tested.contains("\(method)-true") && tested.contains("\(method)-false"))
+    }
+  }
+
   func testSharedContract() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     let vectors = try ["../../../cua-testkit/vectors/methods.json", "../../../cua-testkit/vectors/state-read.json"]

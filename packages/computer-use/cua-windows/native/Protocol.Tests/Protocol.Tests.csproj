@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Protocol/*.cs" />
+    <Compile Include="../AGHComputerUse/DesktopIdentity.cs" />
+    <Compile Include="../AGHComputerUse/Applications/*.cs" />
+    <Compile Include="../AGHComputerUse/SelfTests.cs" />
+    <EmbeddedResource Include="../../../cua-testkit/vectors/methods.json" LogicalName="methods.json" />
+    <EmbeddedResource Include="../../test/vectors.jsonl" LogicalName="vectors.jsonl" />
+  </ItemGroup>
+</Project>
