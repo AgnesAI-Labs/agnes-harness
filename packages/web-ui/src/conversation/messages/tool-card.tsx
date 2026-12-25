@@ -1,5 +1,5 @@
 import type { UITurn } from '@agnes/protocol'
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { Translate } from '../../locales/index.js'
 import { interactionToolPresentation } from '../interaction-result.js'
@@ -11,6 +11,9 @@ import { shellOutput } from './shell-output.js'
 import { ToolOutput } from './tool-output.js'
 import { toolStep } from './tool-step.js'
 import { WebSourceList, webSources } from './web-sources.js'
+
+/** Private to the timeline: host renderers can wrap the native card in their own components. */
+export const DeferredToolOutput = createContext<string | undefined>(undefined)
 
 // A shell result ends with `[exit N]`. When the projection marks that call failed, N says why: a
 // nonzero exit is the command's own answer, and what it printed is its output, not an error report.
@@ -69,8 +72,18 @@ export function ConversationToolCard({
   turnStatus?: UITurn['status'] | undefined
 }) {
   const [expanded, setExpanded] = useState(false)
+  const deferredId = useContext(DeferredToolOutput)
+  const deferOutput =
+    deferredId === node.id &&
+    !expanded &&
+    !presentation &&
+    !resultAppendix &&
+    (node.name === 'read' || !onExpandedChange)
+  const [hasMountedOutput, setHasMountedOutput] = useState(!deferOutput)
+  // Once mounted, the output owns the raw-arguments disclosure and the reader's selection.
+  const showOutput = hasMountedOutput || !deferOutput
+  if (showOutput && !hasMountedOutput) setHasMountedOutput(true)
   const cardHost = useRef<HTMLDivElement>(null)
-  const detailHost = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const article = cardHost.current?.closest<HTMLElement>('.timeline-node.tool')
     if (article && (expanded || article.dataset.expanded !== undefined))
@@ -85,14 +98,6 @@ export function ConversationToolCard({
   const notRun = node.status === 'planned' && turnStatus !== undefined && turnStatus !== 'running'
   const outcome = toolOutcome(node, t)
   const step = toolStep(node, t, interaction)
-  const nextDetail = useMemo(() => {
-    const output =
-      node.name === 'shell' && node.status === 'completed'
-        ? shellOutput(node.resultPreview)
-        : { text: node.resultPreview }
-    return { node, output, command: step.command, appendix: resultAppendix }
-  }, [node, step.command, resultAppendix])
-  const detail = useInteractionSnapshot(detailHost, nextDetail)
   const toggle = () => {
     const next = !expanded
     onExpandedChange?.(next)
@@ -147,18 +152,56 @@ export function ConversationToolCard({
           {sources.length > 0 && expanded && (
             <WebSourceList sources={sources} label={t('activity.sources', { n: sources.length })} />
           )}
-          <ToolOutput
-            host={detailHost}
-            node={detail.node}
-            command={detail.command}
-            output={sources.length ? undefined : detail.output.text}
-            environment={'environment' in detail.output ? detail.output.environment : undefined}
-            appendix={detail.appendix}
-            section={outcome.section}
-            t={t}
-          />
+          {showOutput && (
+            <ToolCardOutput
+              node={node}
+              command={step.command}
+              hasSources={sources.length > 0}
+              appendix={resultAppendix}
+              section={outcome.section}
+              t={t}
+            />
+          )}
         </div>
       </div>
     </div>
+  )
+}
+
+function ToolCardOutput({
+  node,
+  command,
+  hasSources,
+  appendix,
+  section,
+  t,
+}: {
+  node: ToolNode
+  command?: string | undefined
+  hasSources: boolean
+  appendix?: string | undefined
+  section: string
+  t: Translate
+}) {
+  const host = useRef<HTMLDivElement>(null)
+  const nextDetail = useMemo(() => {
+    const output =
+      node.name === 'shell' && node.status === 'completed'
+        ? shellOutput(node.resultPreview)
+        : { text: node.resultPreview }
+    return { node, output, command, appendix }
+  }, [node, command, appendix])
+  const detail = useInteractionSnapshot(host, nextDetail)
+  return (
+    <ToolOutput
+      host={host}
+      node={detail.node}
+      command={detail.command}
+      output={hasSources ? undefined : detail.output.text}
+      environment={'environment' in detail.output ? detail.output.environment : undefined}
+      appendix={detail.appendix}
+      section={section}
+      t={t}
+    />
   )
 }

@@ -689,6 +689,21 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "session_principal_active_exceptions",
+        "sql": "CREATE INDEX session_principal_active_exceptions
+        ON session_principal_ownership(principal_id) WHERE reservation_state = 'active' AND (
+  typeof(session_id) = 'text' AND length(session_id) BETWEEN 1 AND 512
+          AND instr(session_id, char(0)) = 0 AND session_id NOT GLOB '*[^ -~]*' AND (
+    (reservation_kind = 'new' AND parent_session_id IS NULL AND boundary_seq IS NULL) OR
+    (reservation_kind = 'fork' AND typeof(parent_session_id) = 'text' AND length(parent_session_id) BETWEEN 1 AND 512
+          AND instr(parent_session_id, char(0)) = 0 AND parent_session_id NOT GLOB '*[^ -~]*'
+      AND typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 1 AND 9007199254740991)
+  )
+) IS NOT TRUE",
+        "tbl_name": "session_principal_ownership",
+        "type": "index",
+      },
+      {
         "name": "sidebar_cwd",
         "sql": "CREATE INDEX sidebar_cwd ON session_workspaces (cwd)",
         "tbl_name": "session_workspaces",
@@ -884,6 +899,20 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "sqlite_autoindex_workspace_registry_1",
         "sql": null,
         "tbl_name": "workspace_registry",
+        "type": "index",
+      },
+      {
+        "name": "workspace_activity",
+        "sql": "CREATE INDEX workspace_activity ON session_workspaces (COALESCE(NULLIF(last_active_at, ''), created_at, '') DESC, session_key ASC)",
+        "tbl_name": "session_workspaces",
+        "type": "index",
+      },
+      {
+        "name": "workspace_activity_exceptions",
+        "sql": "CREATE INDEX workspace_activity_exceptions ON session_workspaces (session_key) WHERE (session_key GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*') OR COALESCE(NULLIF(last_active_at, ''), created_at, '') GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*')
+  OR instr(session_key, char(0)) OR instr(COALESCE(NULLIF(last_active_at, ''), created_at, ''), char(0)) OR instr(cwd, char(0))
+  OR typeof(session_key) != 'text' OR typeof(COALESCE(NULLIF(last_active_at, ''), created_at, '')) != 'text') = 1",
+        "tbl_name": "session_workspaces",
         "type": "index",
       },
       {

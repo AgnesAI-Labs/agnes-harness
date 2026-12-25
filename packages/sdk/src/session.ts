@@ -1,5 +1,4 @@
-import type { ReferenceSearchResult, ReferenceSelection } from '@agnes/protocol'
-import { sameFilter } from './attach-filter.js'
+import type { ReferenceSelection, SessionReferenceSearchResult } from '@agnes/protocol'
 import { PermissionGate, type PermissionHandler, type PermissionRequest } from './permission.js'
 import {
   negotiatePrompt,
@@ -8,7 +7,11 @@ import {
   terminalError,
   toContentBlocks,
 } from './prompt-budget.js'
-import { listSessionWorkspace, searchSessionReferences } from './reference-search.js'
+import {
+  listSessionWorkspace,
+  type ReferenceSearchOptions,
+  searchSessionReferences,
+} from './reference-search.js'
 import * as scoped from './scoped-prompt.js'
 
 export type { PermissionOption, PermissionOutcome, PermissionRequest } from './permission.js'
@@ -25,8 +28,6 @@ import {
   type EventEnvelope,
   getHarnessMeta,
   type HarnessMeta,
-  type SessionAttachParams,
-  type SessionAttachResult,
   type SessionBudgetResult,
   type SessionDeliverablesResult,
   type SessionJob,
@@ -39,16 +40,17 @@ import {
   type SessionProjectUIOpeningParams,
   type SessionProjectUIParams,
   type SessionProjectUIPatchParams,
+  type SessionSetModelParams,
+  type SessionSetModelResult,
   type SessionSetToolFilterResult,
   type SessionToolFilterRequest,
   type SessionUndoPreviewResult,
   type SessionUndoResult,
+  type SessionWorkspaceChangeSummaryResult,
   type SessionWorkspaceChangesParams,
-  type SessionWorkspaceChangesResult,
   type SessionWorkspaceListResult,
+  type SessionWorkspaceReadIfChangedResult,
   type SessionWorkspaceReadResult,
-  type SlotName,
-  type ThinkingLevel,
   type TurnEndReason,
   toAcpPrompt,
   toAcpStopReason,
@@ -66,6 +68,7 @@ import {
 import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 import { notifyListeners } from './events.js'
+import { SessionEventStream } from './session-event-stream.js'
 import { SessionReads } from './session-reads.js'
 import * as toolRecords from './session-tool-records.js'
 // A handle on one conversation. It owns two things the client cannot own for it:
@@ -79,6 +82,7 @@ import {
   submitCompactAware,
   submitInput,
 } from './submit.js'
+import { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type JobControlInput<P = SessionJobsControlParams> = P extends unknown
   ? Omit<P, 'sessionId' | 'commandId'> & { commandId?: string }
@@ -107,14 +111,12 @@ const REASON_FROM_STOP: Record<AcpStopReason, TurnEndReason> = {
 
 export type LedgerEvent = EventEnvelope & { _meta: HarnessMeta }
 
-/** Server-to-client notification carrying one raw ledger row. */
 const EVENT_METHOD = '_agnes/v1/session.event'
-/** Server-to-client notification carrying streamed text that is never a ledger row. */
-const PREVIEW_METHOD = '_agnes/v1/session.preview'
-/** Rows written to the journal every this many events, or on the timer below. */
 const CURSOR_EVERY = 50
 const CURSOR_INTERVAL_MS = 2_000
 
+/** Server-to-client notification carrying streamed text that is never a ledger row. */
+const PREVIEW_METHOD = '_agnes/v1/session.preview'
 export type SessionNotificationListener = (
   method: string,
   params: Record<string, unknown>,
@@ -181,30 +183,13 @@ function checkHistoryPage(
   if (page.hasEarlier !== page.startIndex > 0) invalidUIProjection('history continuation mismatch')
 }
 
-// The cursor convention, in one place, because three pieces of code write `fromSeq` and
-// they have to agree: **`fromSeq` is the last row already applied, and the server
-// resumes with the rows strictly after it.** Exclusive, so zero means "nothing applied
-// yet" - the same thing `SessionAttachResult.lastSeq` means coming back the other way,
-// and the only reading under which the schema's `minimum: 0` says anything. Every writer
-// therefore sends `lastApplied` verbatim: no `+ 1` anywhere. Getting it wrong is silent
-// either way - one spelling replays a row the consumer already took, the other drops a
-// row nobody ever sees.
-
 export class Session {
-  // Position and subscription state are readable but not writable: `attach()` and
-  // `events()` are how they change. A consumer that sets `attached = false` by hand gets
-  // a second subscription racing the first, and one that edits `filter` gets a stream
-  // that no longer matches what it says it is.
   private readonly reads: SessionReads
-  private seq = 0
-  private gen = 0
-  private serverSeq = 0
-  private isAttached = false
-  private currentFilter: AttachFilter = { acpUpdates: false }
-  private attaching: Promise<void> | null = null
-  private streamRecoveryTimer: ReturnType<typeof setTimeout> | null = null
-  private streamRecoveryEpoch = 0
-  private streamRecoveryAttempts = 0
+  private readonly stream: SessionEventStream
+  readonly #workspaceReadScope: WorkspaceReadScope
+  private readonly enders = new Set<() => void>()
+  private cursorDirty = 0
+  private cursorTimer: ReturnType<typeof setTimeout> | null = null
   private lastTurnEnd: TurnEndRecord | null = null
   // The promptTurnId off the most recent notification carrying harness meta, regardless of
   // phase. A prompt() that loses its transport uses this to recognise the terminal
@@ -215,25 +200,11 @@ export class Session {
   // moment the session closes for good - a wait nothing will ever answer otherwise, once
   // reconnection itself has been given up on.
   private readonly quiescenceWaiters = new Set<(err: Error) => void>()
-  // Two watermarks, deliberately separate. `lastAdmitted` is the highest row let
-  // through to the iterators, and is what makes a replayed prefix cheap to ignore.
-  // `lastApplied` is the highest row a consumer actually took, and is the only honest
-  // thing to persist as a cursor - anything still sitting in a buffer is not read yet.
-  // Both are session-wide, which is exactly right for the delivery gate and a known
-  // limit of the persisted cursor: with two iterators reading at different speeds,
-  // `lastApplied` tracks the leading one, so a restart resumes past rows the lagging
-  // one had buffered but never took. One consumer per session is the shape we ship.
-  private lastAdmitted = 0
-  private lastApplied = 0
-  private overflowed = false
-  private cursorDirty = 0
-  private cursorTimer: ReturnType<typeof setTimeout> | null = null
-  private isClosed = false
   // A runtime worker may be reclaimed while this client transport stays connected. Reopening the
   // durable session is only safe with the workspace supplied by session.new/load; never infer one
   // from process.cwd() in a browser-capable SDK.
   private workspace: string | null
-  private restoring: Promise<void> | null = null
+  private restoring: { epoch: number; promise: Promise<void> } | null = null
   private readonly permission = new PermissionGate()
   withdrawPermission(requestId: string, reason: 'stopped' | 'deadline' | 'detached'): void {
     this.permission.withdraw(requestId, reason)
@@ -245,16 +216,19 @@ export class Session {
     return this.permission.answer(request)
   }
   readonly listeners = new Set<SessionNotificationListener>()
-  // One entry per live iterator, called when the connection goes away: a reader
-  // parked in `next()` is waiting on a stream that will never produce again.
-  private readonly enders = new Set<() => void>()
 
   constructor(
     readonly client: Client,
     readonly id: string,
     cwd?: string,
   ) {
-    this.reads = new SessionReads(client, () => this)
+    this.#workspaceReadScope = new WorkspaceReadScope(this, () => this.restoring !== null)
+    this.reads = new SessionReads(client, () => this, this.#workspaceReadScope)
+    this.stream = new SessionEventStream(client, id, this.#workspaceReadScope, (attached, grant) => {
+      if (attached)
+        this.#workspaceReadScope.confirmAttachment(this.restoring?.epoch !== this.stream.epoch, grant)
+      else this.#workspaceReadScope.update()
+    })
     this.workspace = cwd || null
   }
 
@@ -265,37 +239,39 @@ export class Session {
 
   /** Called when a later explicit load supplies information an older cached handle lacked. */
   rememberWorkspace(cwd: string): void {
-    if (cwd) this.workspace = cwd
+    if (!cwd || cwd === this.workspace) return
+    this.workspace = cwd
+    this.#workspaceReadScope.update()
   }
 
   get lastSeq(): number {
-    return this.seq
+    return this.stream.lastSeq
   }
 
   get generation(): number {
-    return this.gen
+    return this.stream.generation
   }
 
   /** What the server reported as its own last row at the most recent attach. */
   get lastServerSeq(): number {
-    return this.serverSeq
+    return this.stream.lastServerSeq
   }
 
   get attached(): boolean {
-    return this.isAttached
+    return this.stream.attached
   }
 
   get closed(): boolean {
-    return this.isClosed
+    return this.stream.closed
   }
 
   /** A copy: the filter in force is a fact about the subscription, not a handle on it. */
   get filter(): AttachFilter {
-    return { ...this.currentFilter }
+    return this.stream.filter
   }
 
   cursor(): Cursor {
-    return { fromSeq: this.seq, generation: this.gen }
+    return this.stream.cursor()
   }
 
   /** Entry point for everything the client routes to this session id. */
@@ -304,7 +280,7 @@ export class Session {
       const seq = (params.event as { seq?: unknown } | undefined)?.seq
       // Deduplicated here rather than per iterator: the wire stream belongs to the
       // session, so two iterators must agree on which rows were already delivered.
-      if (typeof seq !== 'number' || seq <= this.lastAdmitted) return
+      if (typeof seq !== 'number' || seq <= this.stream.lastAdmitted) return
       // `METHODS` lists this notification, but `call()`'s validation covers what this
       // client sends, not what it receives, so the row is checked here before anyone can
       // see it as a `LedgerEvent`. Dropped rather than thrown: this runs on the
@@ -317,8 +293,7 @@ export class Session {
         this.client.notice({ kind: 'invalid-event', sessionId: this.id, seq, errors: row.errors })
         return
       }
-      this.streamRecoveryAttempts = 0
-      this.lastAdmitted = seq
+      this.stream.admit(seq)
     }
     const meta = getHarnessMeta(params)
     if (meta) {
@@ -329,8 +304,7 @@ export class Session {
       // reason: a replayed prefix after a re-attach must not walk them backwards. A
       // generation that went back would be persisted as the cursor's own, and the next
       // resume would be refused as stale.
-      if (meta.eventSequence > this.seq) this.seq = meta.eventSequence
-      if (meta.generation > this.gen) this.gen = meta.generation
+      this.stream.observe(meta)
       if (meta.turnEnd)
         this.lastTurnEnd = {
           ...terminalError(params._meta, params.event),
@@ -343,122 +317,38 @@ export class Session {
     notifyListeners(this.listeners, `session ${this.id}`, method, params, meta)
   }
 
-  // The in-flight attach is registered before the first await inside, so anything that
-  // asks for one in the same tick waits for it instead of racing it: two attaches in
-  // flight together settle `generation` and `filter` in whichever order they land.
   attach(opts: { cursor?: Cursor; filter?: AttachFilter } = {}): Promise<void> {
-    const p = this.doAttach(opts).finally(() => {
-      if (this.attaching === p) this.attaching = null
-    })
-    this.attaching = p
-    return p
+    return this.stream.attach(opts)
   }
 
-  // Waits behind an attach already in flight, then attaches only if the subscription is
-  // not already the one being asked for. Without the filter check an events(opts) call on
-  // an already-attached session sends nothing at all, and the caller silently gets the
-  // unfiltered stream it did not ask for.
-  private async ensureAttached(filter: AttachFilter, initialCursor?: Cursor): Promise<void> {
-    // Somebody else's failed attach is not this caller's error; the state check below
-    // decides what to do about it.
-    while (this.attaching) await this.attaching.catch(() => undefined)
-    if (this.isClosed || this.overflowed) return
-    if (this.isAttached && sameFilter(this.currentFilter, filter)) return
-    await this.attach({
-      filter,
-      // Re-subscribing, not starting: resume from where this session already is.
-      ...(this.isAttached
-        ? { cursor: { fromSeq: this.lastApplied, generation: this.gen } }
-        : initialCursor
-          ? { cursor: initialCursor }
-          : {}),
-    })
-  }
-
-  private async doAttach(opts: { cursor?: Cursor; filter?: AttachFilter } = {}): Promise<void> {
-    const stored = opts.cursor ?? (await this.client.journal.cursor(this.id))
-    // Generation numbering starts at one, so there is no way to spell "resume from the
-    // very beginning" as a cursor - a first attach sends no cursor at all.
-    const cursor = stored && stored.generation >= 1 ? stored : null
-    this.currentFilter = { acpUpdates: false, ...(opts.filter ?? {}) }
-    const params: SessionAttachParams = {
-      sessionId: this.id,
-      ...(cursor ? { cursor } : {}),
-      filter: this.currentFilter,
-    }
-    const r = await this.client.call<SessionAttachResult>('_agnes/v1/session.attach', params)
-    this.gen = r.generation
-    this.serverSeq = r.lastSeq
-    if (cursor) {
-      // Everything the cursor says was applied stays applied. Without the two watermarks
-      // a resumed session persists a position behind the one it resumed from, and a
-      // server that replays the boundary row hands it over a second time.
-      this.seq = Math.max(this.seq, cursor.fromSeq)
-      this.lastAdmitted = Math.max(this.lastAdmitted, cursor.fromSeq)
-      this.lastApplied = Math.max(this.lastApplied, cursor.fromSeq)
-    }
-    this.isAttached = true
+  /** Share the current or pending event subscription, creating a default one only if needed. */
+  joinEventStream(): Promise<void> {
+    return this.stream.join()
   }
 
   /** Recover only the dropped event subscription; never resend mutations or move approvals. */
   onStreamOverloaded(): void {
-    if ((!this.isAttached && !this.attaching) || this.isClosed || this.overflowed || this.streamRecoveryTimer)
-      return
-    if (++this.streamRecoveryAttempts > 3) {
-      this.isAttached = false
-      this.client.notice({ kind: 'stream-recovery-failed', sessionId: this.id })
-      return
-    }
-    const epoch = this.streamRecoveryEpoch
-    this.streamRecoveryTimer = setTimeout(() => {
-      this.streamRecoveryTimer = null
-      void (async () => {
-        while (this.attaching) await this.attaching.catch(() => undefined)
-        if (epoch !== this.streamRecoveryEpoch || this.isClosed || !this.isAttached) return
-        try {
-          await this.attachForRecovery({ fromSeq: this.lastApplied, generation: this.gen })
-        } catch {
-          this.isAttached = false
-          this.client.notice({ kind: 'stream-recovery-failed', sessionId: this.id })
-        }
-      })()
-    }, 500)
+    this.stream.onOverloaded(() => this.attachForRecovery())
   }
 
-  private cancelStreamRecovery(): void {
-    this.streamRecoveryEpoch++
-    if (this.streamRecoveryTimer) clearTimeout(this.streamRecoveryTimer)
-    this.streamRecoveryTimer = null
-  }
-
-  async detach(): Promise<void> {
+  detach(): Promise<void> {
+    const detaching = this.stream.detach(() => this.flushCursor())
     this.reads.invalidate()
-    this.cancelStreamRecovery()
-    this.overflowed = false
-    while (this.attaching) await this.attaching.catch(() => undefined)
-    await this.client.call('_agnes/v1/session.detach', { sessionId: this.id })
-    this.isAttached = false
-    await this.flushCursor()
+    return detaching
   }
 
-  // Called by the reconnect loop (Reconnector, in reattach.ts) for every session that was
-  // still `attached` when the transport dropped - `isAttached` itself is left alone by a
-  // mere drop, so it is exactly the caller's own intent, independent of whatever the
-  // connection is doing. Resends this session's pending writes before touching attach at
-  // all: a steer sitting in the journal from before the drop must reach the server before
-  // the event stream resumes, never after.
+  // Reconnect must replay pending writes before resuming the event stream.
   async recover(): Promise<void> {
+    const epoch = this.stream.epoch
     await this.client.resendPending(this.id)
-    // Verbatim, per the cursor convention above - no `+ 1`.
-    const cursor: Cursor = { fromSeq: this.lastApplied, generation: this.gen }
+    if (!this.stream.isCurrent(epoch)) return
     try {
-      await this.attachForRecovery(cursor)
+      await this.attachForRecovery()
     } catch (e) {
+      if (!this.stream.isCurrent(epoch)) return
       if (!this.isSessionNotFound(e)) throw e
       if (!this.workspace) {
-        // The daemon no longer holds this session, and a handle without the workspace session.new
-        // or load supplied cannot reopen it. Retrying fails the same way forever while every
-        // events() reader stays parked, so the handle ends as it would on a final close.
+        // A handle without the workspace session.new/load supplied cannot reopen a reclaimed session.
         await this.onClosed()
         return
       }
@@ -466,38 +356,36 @@ export class Session {
     }
   }
 
-  /** Applies the two cursor repairs shared by transport reconnect and idle-worker restoration. */
-  private async attachForRecovery(cursor: Cursor): Promise<void> {
+  /** Cursor repairs used by reconnect and idle-worker restoration. */
+  private async attachForRecovery(): Promise<void> {
+    const epoch = this.stream.epoch
+    const cursor = this.stream.appliedCursor()
     try {
-      await this.attach({ cursor, filter: this.currentFilter })
-    } catch (e) {
-      if (!(e instanceof JsonRpcError)) throw e
-      if (e.code === AGNES_ERRORS.GENERATION_STALE) {
-        // The server moved on to a new generation while this client was gone. Same
-        // fromSeq, new generation, and the caller finds out which: a client persisting
-        // the resumed cursor by itself would otherwise write back the generation this
-        // attach was just told is stale.
-        const generation = Number(e.data.generation)
-        this.gen = generation
+      await this.attach({ cursor, filter: this.filter })
+    } catch (error) {
+      this.stream.requireCurrent(epoch)
+      if (!(error instanceof JsonRpcError)) throw error
+      if (error.code === AGNES_ERRORS.GENERATION_STALE) {
+        const generation = Number(error.data.generation)
+        if (!Number.isSafeInteger(generation) || generation < 1 || generation < this.generation) throw error
+        this.stream.setGeneration(generation)
         this.client.emit('generationChanged', { sessionId: this.id, generation })
-        await this.attach({ cursor: { fromSeq: cursor.fromSeq, generation }, filter: this.currentFilter })
+        this.stream.requireCurrent(epoch)
+        if (generation < this.generation) throw error
+        await this.attach({ cursor: { fromSeq: cursor.fromSeq, generation }, filter: this.filter })
         return
       }
-      if (e.code === AGNES_ERRORS.CURSOR_OUT_OF_RANGE) {
-        // The row this session was about to resume from is gone - compacted, or past
-        // some retention edge - and `earliestSeq` is as far back as the server can still
-        // go. `earliestSeq - 1` (not `earliestSeq`) is the fromSeq that resumes exactly
-        // there, per the same exclusive convention: the server sends rows strictly after it.
-        const earliestSeq = Number(e.data.earliestSeq)
+      if (error.code === AGNES_ERRORS.CURSOR_OUT_OF_RANGE) {
+        if (cursor.generation < this.generation) throw error
+        const earliestSeq = Number(error.data.earliestSeq)
         this.client.emit('gap', { sessionId: this.id, earliestSeq })
-        this.lastApplied = Math.max(0, earliestSeq - 1)
-        await this.attach({
-          cursor: { fromSeq: this.lastApplied, generation: this.gen },
-          filter: this.currentFilter,
-        })
+        this.stream.requireCurrent(epoch)
+        if (cursor.generation < this.generation) throw error
+        this.stream.lastApplied = Math.max(0, earliestSeq - 1)
+        await this.attach({ cursor: this.stream.appliedCursor(), filter: this.filter })
         return
       }
-      throw e
+      throw error
     }
   }
 
@@ -507,20 +395,27 @@ export class Session {
 
   /** One load/attach sequence per handle, even if several callers observe the reclaimed worker. */
   private restoreAfterReclaim(): Promise<void> {
-    if (this.restoring) return this.restoring
+    if (this.restoring) return this.restoring.promise
     const cwd = this.workspace
     if (!cwd) return Promise.reject(new Error('session workspace unavailable'))
-    const wasAttached = this.isAttached
-    const restoring = (async () => {
-      await this.client.restoreSession(this.id, cwd)
-      if (wasAttached) {
-        await this.attachForRecovery({ fromSeq: this.lastApplied, generation: this.gen })
-      }
-    })().finally(() => {
-      if (this.restoring === restoring) this.restoring = null
-    })
-    this.restoring = restoring
-    return restoring
+    const wasAttached = this.attached
+    const epoch = this.stream.epoch
+    let restored = false
+    // Publish the attempt and retire its old binding before observers can reenter or the load can start.
+    const promise = Promise.resolve()
+      .then(async () => {
+        this.stream.requireCurrent(epoch)
+        await this.client.restoreSession(this.id, cwd)
+        if (wasAttached && this.stream.isCurrent(epoch)) await this.attachForRecovery()
+        restored = true
+      })
+      .finally(() => {
+        this.restoring = null
+        this.#workspaceReadScope.update(restored && this.stream.isCurrent(epoch))
+      })
+    this.restoring = { epoch, promise }
+    this.reads.invalidate()
+    return promise
   }
 
   budget(): Promise<SessionBudgetResult> {
@@ -567,8 +462,17 @@ export class Session {
 
   workspaceChanges(
     input: Omit<SessionWorkspaceChangesParams, 'sessionId'> = {},
-  ): Promise<SessionWorkspaceChangesResult> {
-    return this.reads.read('_agnes/v1/session.workspace.changes', { ...input, sessionId: this.id })
+    options: { signal?: AbortSignal } = {},
+  ): Promise<import('@agnes/protocol').SessionWorkspaceChangesResult> {
+    return this.reads.workspaceChanges({ ...input, sessionId: this.id }, options.signal)
+  }
+
+  /** Read the count or file marks from the unfiltered session-wide change list. */
+  workspaceChangeSummary(
+    mode: 'count' | 'marks',
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceChangeSummaryResult> {
+    return this.reads.workspaceChangeSummary(mode, signal)
   }
 
   /** What undoing a turn's file changes would do (the latest file-changing turn when `turn` is omitted). Read-only. */
@@ -591,23 +495,35 @@ export class Session {
     })
   }
 
-  workspaceList(path = ''): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this.client, this.id, path, false)
+  workspaceList(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
+    return listSessionWorkspace(this, path, false, options.signal)
   }
 
   workspaceBrowse(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this.client, this.id, path, true, options.signal)
+    return listSessionWorkspace(this, path, true, options.signal)
   }
 
-  searchReferences(query: string, options: { signal?: AbortSignal } = {}): Promise<ReferenceSearchResult> {
-    return searchSessionReferences(this.client, this.id, query, options.signal)
+  searchReferences(
+    query: string,
+    options: ReferenceSearchOptions = {},
+  ): Promise<SessionReferenceSearchResult> {
+    return searchSessionReferences(this.client, this.id, query, options)
   }
 
-  workspaceRead(path: string): Promise<SessionWorkspaceReadResult> {
-    return this.client.call<SessionWorkspaceReadResult>('_agnes/v1/session.workspace.read', {
-      sessionId: this.id,
-      path,
-    })
+  workspaceRead(
+    path: string,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceReadResult> {
+    return this.reads.workspaceRead(path, signal)
+  }
+
+  /** Revalidate a complete text copy using its returned workspace path and strong revision. */
+  workspaceReadIfChanged(
+    path: string,
+    revision: string,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceReadIfChangedResult> {
+    return this.reads.workspaceReadIfChanged(path, revision, signal)
   }
 
   setPreset(preset: string): Promise<EffectiveFromResult> {
@@ -637,18 +553,16 @@ export class Session {
     })
   }
 
-  setModel(sel: {
-    slot: SlotName
-    route: string
-    model: string
-    thinking?: ThinkingLevel | null
-    contextWindow?: number | null
-  }): Promise<EffectiveFromResult> {
-    return this.client.call<EffectiveFromResult>('_agnes/v1/session.setModel', {
+  async setModel(sel: Omit<SessionSetModelParams, 'sessionId' | 'permissionReceipt'>) {
+    const conditional = sel.ifModelSwitch !== undefined
+    const result = await this.client.call<SessionSetModelResult>('_agnes/v1/session.setModel', {
       sessionId: this.id,
       ...sel,
       ...scoped.configurationReceipt(this),
     })
+    if (conditional && result.modelSwitch?.seq !== result.effectiveFromSeq)
+      throw new ProtocolViolation('Missing or mismatched model switch reference')
+    return result
   }
 
   setYolo(enabled: boolean): Promise<EffectiveFromResult> {
@@ -674,40 +588,48 @@ export class Session {
     after: number,
     upto?: number,
     opts: Pick<SessionProjectUIPatchParams, 'surface'> = {},
+    options: { signal?: AbortSignal } = {},
   ): Promise<UIProjectionUpdate> {
-    return this.client.call<UIProjectionUpdate>('_agnes/v1/session.projectUIPatch', {
-      sessionId: this.id,
-      after,
-      ...(upto !== undefined ? { upto } : {}),
-      ...(opts.surface !== undefined ? { surface: opts.surface } : {}),
-    })
+    return this.reads.projectUIPatch(after, upto, opts, options.signal)
   }
 
   /**
    * Reads a bounded tail window at one stable ledger cut. The returned opaque history cursor is
    * only for projectUIHistory(); it is deliberately unrelated to the live event attach cursor.
    */
-  async projectUIOpening(opts: UIOpeningOptions = {}): Promise<UIOpeningResult> {
-    const result = await this.client.call<UIOpeningResult>('_agnes/v1/session.projectUIOpening', {
+  projectUIOpening(
+    opts: UIOpeningOptions = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<UIOpeningResult> {
+    const params = {
       sessionId: this.id,
       ...(opts.surface !== undefined ? { surface: opts.surface } : {}),
       ...(opts.maxNodes !== undefined ? { maxNodes: opts.maxNodes } : {}),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-    })
-    checkOpeningResult(this.id, result, opts.maxNodes, opts.maxBytes)
-    return result
+    }
+    return this.reads.projectUIOpening(
+      params,
+      options.signal,
+      (result) => checkOpeningResult(this.id, result, params.maxNodes, params.maxBytes),
+      opts.surface === 'tui' ? this.stream.pendingInitialAttachment() : undefined,
+    )
   }
 
   /** Reads the next older page without moving the live event/projection watermark. */
-  async projectUIHistory(cursor: UIHistoryCursor, opts: UIHistoryOptions = {}): Promise<UIHistoryPage> {
-    const result = await this.client.call<UIHistoryPage>('_agnes/v1/session.projectUIHistory', {
+  projectUIHistory(
+    cursor: UIHistoryCursor,
+    opts: UIHistoryOptions = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<UIHistoryPage> {
+    const params = {
       sessionId: this.id,
       cursor,
       ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-    })
-    checkHistoryPage(this.id, result, opts.limit, opts.maxBytes)
-    return result
+    }
+    return this.reads.projectUIHistory(params, options.signal, (result) =>
+      checkHistoryPage(this.id, result, params.limit, params.maxBytes),
+    )
   }
 
   /** Tools and authorized resources visible in this session's pinned runtime. */
@@ -815,7 +737,7 @@ export class Session {
         ...terminalError(r._meta),
         stopReason: r.stopReason,
         reason: end?.reason ?? REASON_FROM_STOP[r.stopReason],
-        lastSeq: end?.seq ?? this.seq,
+        lastSeq: end?.seq ?? this.lastSeq,
         ...(end?.credits ? { credits: end.credits } : {}),
       }
     } catch (e) {
@@ -823,9 +745,12 @@ export class Session {
       // was reclaimed. Recreate runtime state, restore the raw-event cursor, and retry this prompt
       // exactly once. No other failure is safe to replay here.
       if (scoped.hasPromptReceipt(this)) throw e
-      if (!restored && this.workspace && this.isSessionNotFound(e)) {
-        await this.restoreAfterReclaim()
-        return this.requestPrompt(input, before, true, titleLocale, references, limits)
+      if (this.isSessionNotFound(e)) {
+        if (!restored && this.workspace) {
+          await this.restoreAfterReclaim()
+          return this.requestPrompt(input, before, true, titleLocale, references, limits)
+        }
+        this.#workspaceReadScope.invalidateAttachment()
       }
       // The request itself failing to the transport dropping, not to a cancel or a
       // protocol error, is the one case with anything to wait for: the daemon may already
@@ -1004,87 +929,53 @@ export class Session {
     await this.control('cancel')
   }
 
-  // Stopping the stream is better than growing without bound: the daemon keeps the
-  // ledger, so a client that cannot keep up drops the subscription and comes back for
-  // the part it missed rather than holding an ever larger backlog in memory.
-  private async detachForOverflow(): Promise<void> {
-    if (this.overflowed) return
-    this.overflowed = true
-    this.isAttached = false
-    await this.client.call('_agnes/v1/session.detach', { sessionId: this.id }).catch(() => undefined)
+  private detachForOverflow(): void {
+    if (this.stream.overflowed) return
+    this.stream.overflowed = true
+    this.stream.loseAttachment()
+    void this.client.call('_agnes/v1/session.detach', { sessionId: this.id }).catch(() => undefined)
   }
 
   private reattachAfterDrain(): void {
-    if (!this.overflowed || this.isClosed) return
-    this.overflowed = false
-    // The same number flushCursor persists, per the cursor convention above.
-    this.attach({
-      cursor: { fromSeq: this.lastApplied, generation: this.gen },
-      filter: this.currentFilter,
-    }).catch(() => {
-      // A re-attach that failed leaves the session detached with nothing to bring it
-      // back, so the flag goes up again and the next drain retries.
-      this.overflowed = true
+    if (!this.stream.overflowed || this.closed) return
+    this.stream.overflowed = false
+    const epoch = this.stream.epoch
+    void this.attach({ cursor: this.stream.appliedCursor(), filter: this.filter }).catch(() => {
+      if (this.stream.isCurrent(epoch)) this.stream.overflowed = true
     })
   }
 
   private noteApplied(seq: number): void {
-    if (seq > this.lastApplied) this.lastApplied = seq
+    this.stream.apply(seq)
     this.cursorDirty++
     if (this.cursorDirty >= CURSOR_EVERY) {
-      // A cursor that could not be written is worth no more than the next attempt:
-      // failing the read the consumer is in the middle of would be worse.
-      this.flushCursor().catch(() => undefined)
+      void this.flushCursor().catch(() => undefined)
       return
     }
-    // One timer per burst, not one per event: it is armed by the first event after a
-    // write and survives until it fires or a write clears it.
     this.cursorTimer ??= setTimeout(() => {
       this.cursorTimer = null
-      this.flushCursor().catch(() => undefined)
+      void this.flushCursor().catch(() => undefined)
     }, CURSOR_INTERVAL_MS)
   }
 
   flushCursor(): Promise<void> {
-    if (this.cursorTimer) {
-      clearTimeout(this.cursorTimer)
-      this.cursorTimer = null
-    }
+    if (this.cursorTimer) clearTimeout(this.cursorTimer)
+    this.cursorTimer = null
     this.cursorDirty = 0
-    // Nothing worth writing before the first attach: generations start at one, so a
-    // zero here could not be sent back as a cursor anyway.
-    if (this.gen < 1) return Promise.resolve()
-    // `lastApplied`, not `lastAdmitted`: a row sitting in a buffer has not been read, and
-    // per the cursor convention above this position is one the consumer is done with.
-    return this.client.journal.setCursor(this.id, {
-      fromSeq: this.lastApplied,
-      generation: this.gen,
-    })
+    if (this.generation < 1) return Promise.resolve()
+    return this.client.journal.setCursor(this.id, this.stream.appliedCursor())
   }
 
-  // Called by the client when the connection is gone for good. The returned promise is
-  // the cursor write this session owes: close() waits for it, so the position a resume
-  // reads is the position the consumer actually reached.
+  // The client waits for the final cursor write before finishing close().
   onClosed(): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    this.stream.close()
     this.reads.invalidate()
-    this.cancelStreamRecovery()
-    if (this.isClosed) return Promise.resolve()
-    this.isClosed = true
     this.permission.close()
-    this.isAttached = false
-    // Snapshot and clear before firing: every entry is spent the moment it runs, and
-    // walking the live set while it drains is how a parked reader gets skipped and then
-    // waits forever on a stream that has already ended.
-    const ends = [...this.enders]
-    this.enders.clear()
-    for (const end of ends) end()
-    // Same reasoning for a prompt() parked in waitForQuiescence: the reconnect loop has
-    // given up for good, so the notification it was waiting on is never coming.
+    for (const end of this.enders) end()
     const waiters = [...this.quiescenceWaiters]
     this.quiescenceWaiters.clear()
     for (const reject of waiters) reject(new TransportClosed({ reason: 'closed' }))
-    // Also clears the cursor timer, which would otherwise hold a process open for two
-    // more seconds while following a stream that has already ended.
     return this.flushCursor().catch(() => undefined)
   }
 
@@ -1105,73 +996,76 @@ export class Session {
     }
   }
 
-  events(
-    opts: { types?: string[]; lanes?: string[]; preview?: boolean; cursor?: Cursor } = {},
-  ): AsyncIterable<LedgerEvent> {
+  events({
+    cursor,
+    ...requestedFilter
+  }: {
+    types?: string[]
+    lanes?: string[]
+    preview?: boolean
+    cursor?: Cursor
+  } = {}): AsyncIterable<LedgerEvent> {
     const session = this
-    const { cursor: initialCursor, ...requestedFilter } = opts
+    const stream = this.stream
     const limit = this.client.bufferLimit
     const drainMark = Math.floor(limit / 2)
     return {
       [Symbol.asyncIterator]() {
+        const epoch = stream.epoch
         const queue: LedgerEvent[] = []
         const waiters: Array<() => void> = []
         let done = false
         const wakeAll = () => {
-          for (const w of waiters.splice(0)) w()
+          for (const wake of waiters.splice(0)) wake()
         }
         let ended = false
         const listener: SessionNotificationListener = (method, params, meta) => {
           if (method !== EVENT_METHOD || !meta) return
           queue.push({ ...(params.event as EventEnvelope), _meta: meta })
-          if (queue.length > limit) void session.detachForOverflow()
+          if (queue.length > limit) session.detachForOverflow()
           wakeAll()
         }
-        // Ends the iterator without discarding what already arrived: the rows in hand
-        // are still worth reading, there will just be no more of them.
+        // End delivery but let an iterator drain the rows it already has.
         const end = () => {
           ended = true
           session.listeners.delete(listener)
+          session.enders.delete(end)
           wakeAll()
         }
         session.listeners.add(listener)
         session.enders.add(end)
-        if (session.isClosed) end()
-        const ensure = session.ensureAttached({ ...requestedFilter, acpUpdates: false }, initialCursor)
-        // Ending one iterator only unsubscribes it: other iterators may still be
-        // reading, so the session stays attached until someone detaches it outright.
+        if (stream.closed) end()
+        const ensure = stream.ensureAttached({ ...requestedFilter, acpUpdates: false }, cursor)
+        const stopInitialReads = stream.initialAttachmentConsumer(ensure)
+        void ensure.catch(end)
         const finish = async (): Promise<IteratorResult<LedgerEvent>> => {
           done = true
-          session.listeners.delete(listener)
-          session.enders.delete(end)
-          wakeAll()
-          // Swallowed like every other cursor write: a position that could not be
-          // persisted is worth no more than the next attempt, and it must not throw out
-          // of the `for await` the consumer is breaking out of.
-          await session.flushCursor().catch(() => undefined)
+          stopInitialReads?.()
+          end()
+          if (stream.epoch === epoch || stream.closed) await session.flushCursor().catch(() => undefined)
           return { value: undefined as never, done: true }
         }
         return {
           async next(): Promise<IteratorResult<LedgerEvent>> {
             await ensure
             while (!done) {
-              const e = queue.shift()
-              if (e) {
-                session.noteApplied(e.seq)
+              const event = queue.shift()
+              if (event) {
+                session.noteApplied(event.seq)
                 if (queue.length <= drainMark) session.reattachAfterDrain()
-                return { value: e, done: false }
+                return { value: event, done: false }
               }
               if (ended) break
-              await new Promise<void>((r) => {
-                waiters.push(r)
+              await new Promise<void>((resolve) => {
+                waiters.push(resolve)
               })
             }
             return { value: undefined as never, done: true }
           },
           return: finish,
-          async throw(e: unknown): Promise<IteratorResult<LedgerEvent>> {
+          async throw(error: unknown): Promise<IteratorResult<LedgerEvent>> {
             await finish()
-            throw e
+            throw error
           },
         }
       },

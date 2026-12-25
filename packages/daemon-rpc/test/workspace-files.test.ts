@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { AGH_DIR } from '@agnes/protocol'
+import { AGH_DIR, META_KEY } from '@agnes/protocol'
 import { listWorkspace, readWorkspace } from '@agnes/worker-runtime'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -155,6 +155,19 @@ describe('session workspace files', () => {
       if (!sessionId) throw new Error('session was not created')
       const call = (id: number, method: string, params: unknown) =>
         ep.handle({ jsonrpc: '2.0', id, method, params })
+
+      for (const operation of ['list', 'read', 'changes'])
+        await expect(
+          ep.handle({
+            jsonrpc: '2.0',
+            id: 53,
+            method: `_agnes/v1/session.workspace.${operation}`,
+            params: operation === 'read' ? { sessionId, path: 'report.md' } : { sessionId },
+            _meta: { [META_KEY]: { readRequestId: 'no-worker-capability' } },
+          }),
+        ).resolves.toMatchObject({
+          error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
+        })
 
       const listed = (await call(3, '_agnes/v1/session.workspace.list', { sessionId })) as {
         result: { path: string; entries: { name: string; kind: string; git?: string }[]; truncated: boolean }

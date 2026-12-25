@@ -39,7 +39,7 @@ const turns: UITurn[] = [
   },
 ]
 
-function mount() {
+function mount(store?: Pick<Storage, 'getItem' | 'setItem'>) {
   const root = document.createElement('aside')
   const toggle = document.createElement('button')
   const chat = document.createElement('button')
@@ -49,16 +49,16 @@ function mount() {
   document.body.append(root, toggle, chat, conversation)
   const handle = { current: null as TraceHandle | null }
   const reactRoot = createRoot(root)
+  roots.push(reactRoot)
   flushSync(() =>
     reactRoot.render(
       createElement(Trace, {
         ref: handle,
         root,
-        options: { toggle, chatToggle: chat, conversation, store: sessionStorage },
+        options: { toggle, chatToggle: chat, conversation, ...(store && { store }) },
       }),
     ),
   )
-  roots.push(reactRoot)
   const panel = handle.current as TraceHandle
   /** What the person sees: the trace (true) or the conversation with its composer (false). */
   const showingTrace = () => {
@@ -67,6 +67,7 @@ function mount() {
     expect(toggle.getAttribute('aria-selected')).toBe(String(trace))
     expect(chat.getAttribute('aria-selected')).toBe(String(!trace))
     expect(document.body.classList.contains('trace-open')).toBe(trace)
+    if (trace) expect(root.querySelector('.trace-row')?.textContent).toContain('帮我安装 mcp')
     return trace
   }
   return { panel, toggle, chat, showingTrace }
@@ -93,23 +94,75 @@ it('opens an older session with nothing recorded on the conversation', () => {
   expect(showingTrace()).toBe(false)
 })
 
-it('returns each session with records to the view it was left in', () => {
-  const { panel, toggle, chat, showingTrace } = mount()
-  panel.render(recorded, turns, { hasEarlier: false, sessionId: 'traced' })
-  flushSync(() => toggle.click())
-  panel.render(recorded, turns, { hasEarlier: false, sessionId: 'chatted' })
-  expect(showingTrace()).toBe(false)
-  panel.render(recorded, turns, { hasEarlier: false, sessionId: 'traced' })
-  expect(showingTrace()).toBe(true)
-  panel.render(recorded, turns, { hasEarlier: false, sessionId: 'chatted' })
-  flushSync(() => chat.click())
-  expect(showingTrace()).toBe(false)
-  // While a session is still loading (no records yet), the conversation shows; its view returns
-  // as soon as its records arrive.
-  panel.render([], [], { hasEarlier: false, sessionId: 'traced' })
-  expect(showingTrace()).toBe(false)
-  panel.render(recorded, turns, { hasEarlier: false, sessionId: 'traced' })
-  expect(showingTrace()).toBe(true)
+it.each([
+  ['default', undefined],
+  ['getter', undefined],
+  ['read', undefined],
+  ['write', undefined],
+  ['read', TRACE_PANEL_STORAGE_KEY],
+  ['write', TRACE_PANEL_STORAGE_KEY],
+  ['read', TRACE_VIEWS_STORAGE_KEY],
+  ['write', TRACE_VIEWS_STORAGE_KEY],
+] as const)('returns each session with records to the view it was left in (%s, %s)', (denied, key) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  const deny = () => {
+    throw new DOMException('Storage denied', 'SecurityError')
+  }
+  const saved = new Map([
+    [TRACE_PANEL_STORAGE_KEY, 'open'],
+    [TRACE_VIEWS_STORAGE_KEY, JSON.stringify([['restored', true]])],
+  ])
+  const store = {
+    getItem(item: string) {
+      if (denied === 'read' && (!key || key === item)) deny()
+      return saved.get(item) ?? null
+    },
+    setItem(item: string, value: string) {
+      if (denied === 'write' && (!key || key === item)) deny()
+      saved.set(item, value)
+    },
+  }
+  try {
+    if (denied === 'getter')
+      Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get: deny })
+    const injected = denied === 'read' || denied === 'write'
+    const { panel, toggle, chat, showingTrace } = mount(injected ? store : undefined)
+    const show = (sessionId: string) => panel.render(recorded, turns, { hasEarlier: false, sessionId })
+    show('first')
+    expect(showingTrace()).toBe(injected && (denied !== 'read' || key === TRACE_VIEWS_STORAGE_KEY))
+    show('restored')
+    expect(showingTrace()).toBe(injected && (denied !== 'read' || key === TRACE_PANEL_STORAGE_KEY))
+    show('traced')
+    expect(showingTrace()).toBe(false)
+    flushSync(() => toggle.click())
+    expect(showingTrace()).toBe(true)
+    panel.render([], [])
+    expect(showingTrace()).toBe(false)
+    show('chatted')
+    expect(showingTrace()).toBe(false)
+    flushSync(() => toggle.click())
+    expect(showingTrace()).toBe(true)
+    flushSync(() => chat.click())
+    expect(showingTrace()).toBe(false)
+    show('traced')
+    expect(showingTrace()).toBe(true)
+    show('chatted')
+    expect(showingTrace()).toBe(false)
+    // A loading session returns to its remembered view when records arrive.
+    panel.render([], [], { hasEarlier: false, sessionId: 'traced' })
+    expect(showingTrace()).toBe(false)
+    show('traced')
+    expect(showingTrace()).toBe(true)
+    if (injected && (denied !== 'write' || key === TRACE_VIEWS_STORAGE_KEY))
+      expect(saved.get(TRACE_PANEL_STORAGE_KEY)).toBe('closed')
+    if (injected && (denied !== 'write' || key === TRACE_PANEL_STORAGE_KEY))
+      expect(JSON.parse(saved.get(TRACE_VIEWS_STORAGE_KEY) ?? '[]')).toContainEqual(['traced', true])
+  } finally {
+    if (denied === 'getter') {
+      if (descriptor) Object.defineProperty(globalThis, 'sessionStorage', descriptor)
+      else Reflect.deleteProperty(globalThis, 'sessionStorage')
+    }
+  }
 })
 
 it('remembers views per session in this tab and survives a reload', () => {

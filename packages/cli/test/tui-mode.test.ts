@@ -130,7 +130,6 @@ describe('runTui model selection', () => {
     })
     const endpoint = createLocalEndpoint(host, { pollMs: 5 })
     const client = createClient({ transport: { kind: 'inproc', endpoint }, journal: memoryJournal() })
-    let raw = false
     try {
       // This is the session shape old CLI launches reused. Leave a next-turn item in it exactly as
       // the reported failure did, then start the real TUI in the same cwd.
@@ -138,16 +137,20 @@ describe('runTui model selection', () => {
       const stale = await client.session.new({ cwd: dir })
       await stale.followUp('stale queued message')
 
+      const inputReady = Promise.withResolvers<void>()
+      const secondAnswer = Promise.withResolvers<void>()
       const stdin = Object.assign(new PassThrough(), {
         setRawMode: (value: boolean) => {
-          raw = value
+          if (value) inputReady.resolve()
         },
       })
       const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
       let rendered = ''
       stdout.on('data', (chunk) => {
         rendered += String(chunk)
+        if (rendered.includes('fresh answer two')) secondAnswer.resolve()
       })
+      let cancel: (() => Promise<void>) | undefined
       const running = runTui(
         {
           client,
@@ -163,24 +166,43 @@ describe('runTui model selection', () => {
           stdout,
           env: { NO_COLOR: '1' },
           cwd: dir,
-          registerCancel: () => undefined,
+          registerCancel: (hook) => {
+            cancel = hook
+          },
           signal: () => undefined,
         },
       )
 
-      await vi.waitFor(() => expect(raw).toBe(true))
-      for (const char of 'fresh prompt one') stdin.write(char)
-      stdin.write('\r')
-      for (const char of 'fresh prompt two') stdin.write(char)
-      stdin.write('\r')
-      await vi.waitFor(() => expect(rendered).toContain('fresh answer two'))
-      expect(rendered).toContain('fresh prompt one')
-      expect(rendered).toContain('fresh prompt two')
-      expect(rendered).not.toContain('stale queued message')
+      const waitFor = async (phase: string, ready: Promise<void>) => {
+        const timeout = Promise.withResolvers<never>()
+        const timer = setTimeout(() => timeout.reject(new Error(`Timed out waiting for ${phase}`)), 3_000)
+        try {
+          const code = await Promise.race([running, ready, timeout.promise])
+          if (code !== undefined) throw new Error(`TUI exited with code ${code} while waiting for ${phase}`)
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+      try {
+        await waitFor('stdin raw mode', inputReady.promise)
+        for (const char of 'fresh prompt one') stdin.write(char)
+        stdin.write('\r')
+        for (const char of 'fresh prompt two') stdin.write(char)
+        stdin.write('\r')
+        await waitFor('fresh answer two', secondAnswer.promise)
+        expect(rendered).toContain('fresh answer two')
+        expect(rendered).toContain('fresh prompt one')
+        expect(rendered).toContain('fresh prompt two')
+        expect(rendered).not.toContain('stale queued message')
 
-      stdin.write('\x03')
-      stdin.write('\x03')
-      await expect(running).resolves.toBe(0)
+        stdin.write('\x03')
+        stdin.write('\x03')
+        await expect(running).resolves.toBe(0)
+      } catch (error) {
+        await cancel?.().catch(() => undefined)
+        await running.catch(() => undefined)
+        throw error
+      }
       // The transcript is not echoed back; after the screen is restored: how long the run lasted, how
       // many messages the session holds, and the line that names the session.
       expect(rendered.slice(rendered.lastIndexOf('\x1b[?1049l'))).toMatch(

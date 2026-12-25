@@ -96,15 +96,15 @@
     padding: var(--s16) 0 var(--s12);
     border-top: 0;
   }
-  #model-settings-pane .config-accounts-heading h3 {
-    font-size: var(--font-size-sm);
-    font-weight: 600;
-    letter-spacing: 0;
-  }
   .config-accounts-heading h3,
   .config-detail-heading h3 {
     color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
+    letter-spacing: 0;
+  }
+  #model-settings-pane .config-accounts-heading h3 {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
     letter-spacing: 0;
   }
   /* Inside a card the card's own padding frames the heading. */
@@ -303,15 +303,6 @@
     line-height: 1.6;
     text-align: start;
   }
-  :is(#account-dialog, .account-page-host) .config-detail-footer {
-    position: static;
-    flex: 0 0 auto;
-  }
-  /* 模型账户页的字段整行铺开（用户要求改成上下结构）；
-   设置弹窗整体在 #config-form 内，故用面板 id 收窄作用范围。 */
-  #config-form #model-settings-pane .config-section {
-    grid-template-columns: minmax(0, 1fr);
-  }
   :is(#config-form, #account-dialog) .config-section {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -321,6 +312,10 @@
     margin-top: var(--s20);
     padding-top: var(--s20);
     border-top: 1px solid var(--agnes-line-primary);
+  }
+  /* 模型账户页的字段在设置弹窗内整行铺开。 */
+  #config-form #model-settings-pane .config-section {
+    grid-template-columns: minmax(0, 1fr);
   }
   :is(#config-form, #account-dialog) .config-section legend {
     grid-column: 1 / -1;
@@ -437,6 +432,10 @@
     padding: var(--s16) var(--s20);
     border-top: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
+  }
+  :is(#account-dialog, .account-page-host) .config-detail-footer {
+    position: static;
+    flex: 0 0 auto;
   }
   /* Actions end at the trailing edge whether or not a status sits on the left. */
   .config-detail-footer > .agnes-settings-actions {
@@ -792,7 +791,8 @@
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
-  /* The hint stays for assistive tech; a segment is self-explanatory. */
+  /* Segments and thumbnails keep their hints available to assistive tech. */
+  .appearance-thumbs .appearance-option-hint,
   .appearance-choices .appearance-option .appearance-option-hint {
     position: absolute;
     width: 1px;
@@ -840,9 +840,6 @@
     flex: 1 1 0;
     justify-content: center;
   }
-  .agnes-settings-item-control > .appearance-thumbs {
-    justify-content: space-between;
-  }
   .appearance-picker p.appearance-option-hint {
     margin: 0;
     text-align: end;
@@ -880,6 +877,9 @@
     justify-content: flex-end;
     gap: var(--s10);
   }
+  .agnes-settings-item-control > .appearance-thumbs {
+    justify-content: space-between;
+  }
   .appearance-thumbs .appearance-option {
     flex-direction: column;
     align-items: center;
@@ -901,15 +901,6 @@
   }
   .appearance-thumbs .appearance-option:has(input:checked) .appearance-option-name {
     font-weight: var(--font-weight-medium);
-  }
-  /* The thumbnail already says what the choice is; the hint stays for assistive tech. */
-  .appearance-thumbs .appearance-option-hint {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
   .agh-scheme-thumbnail {
     display: block;
@@ -995,24 +986,6 @@
     }
   }
 
-  /* On a settings page the page header names the account form, so the form drops its own title
-   bar and the dialog's dividers: the steps follow the page description, 取消 / 继续 close the page. */
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-heading {
-    display: none;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] {
-    max-height: none;
-    overflow: visible;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-grid {
-    padding: 0;
-    overflow: visible;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-footer {
-    padding: var(--s16) 0 0;
-    border-top: 0;
-    background: transparent;
-  }
   /* Account setup shares one stable native region in settings and the first-run guide. */
   #account-dialog {
     width: min(560px, calc(100vw - var(--s32)));
@@ -1057,6 +1030,24 @@
   .account-dialog-body[data-inline="true"] {
     max-height: none;
     overflow: visible;
+  }
+  /* On a settings page the page header names the account form, so the form drops its own title
+   bar and the dialog's dividers: the steps follow the page description, 取消 / 继续 close the page. */
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-heading {
+    display: none;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] {
+    max-height: none;
+    overflow: visible;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-grid {
+    padding: 0;
+    overflow: visible;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-footer {
+    padding: var(--s16) 0 0;
+    border-top: 0;
+    background: transparent;
   }
   /* Primary model summary row: serene top row inside the unified SettingsGroup card. */
   .config-accounts-summary {
@@ -1957,15 +1948,6 @@
     padding-inline: var(--s10);
     font-size: var(--font-size-xs);
   }
-  /* Inline expanding side-model editor: framed as an Apple Grouped Inset Card right inside the section. */
-  .side-models .side-editor {
-    margin-top: var(--s8);
-    padding: var(--s16) var(--s20);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
-  }
   .side-editor-header {
     display: flex;
     align-items: center;
@@ -1980,19 +1962,6 @@
     font-size: var(--font-size-body);
     font-weight: var(--font-weight-semibold);
     line-height: 1.35;
-  }
-  .side-models .side-editor > .agnes-settings-section {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s12);
-    padding: var(--s16) 0;
-  }
-  .side-models .side-editor > .side-editor-header + .agnes-settings-section {
-    padding-top: var(--s16);
-  }
-  .side-models .side-editor > .side-editor-footer {
-    position: static;
-    padding: var(--s16) 0 0;
-    background: transparent;
   }
   .side-models-empty-actions {
     display: flex;
@@ -2096,17 +2065,31 @@
     overflow-wrap: anywhere;
   }
 
-  /* The side-model page: three titled groups, each its note on the left and fields on the right. */
   .side-editor {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
   }
+  /* An inline editor is framed as a card within the model list. */
+  .side-models .side-editor {
+    margin-top: var(--s8);
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  /* The full page puts the section note on the left and fields on the right. */
   .side-editor > .agnes-settings-section {
     display: grid;
     grid-template-columns: minmax(9rem, 12.5rem) minmax(0, 1fr);
     gap: var(--s24);
     padding: var(--s20) 0;
     border-bottom: 1px solid var(--agnes-line-primary);
+  }
+  .side-models .side-editor > .agnes-settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    padding: var(--s16) 0;
   }
   .side-editor-fields {
     display: grid;
@@ -2185,6 +2168,11 @@
     padding: var(--s16) 0;
     border-top: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-surface);
+  }
+  .side-models .side-editor > .side-editor-footer {
+    position: static;
+    padding: var(--s16) 0 0;
+    background: transparent;
   }
   :is(#settings-sections-pane, .settings-shell)
     .agnes-settings-subpage-body:not([hidden]):has(> .side-model-page-host > .side-editor) {

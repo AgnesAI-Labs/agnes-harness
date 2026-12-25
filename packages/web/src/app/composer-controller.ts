@@ -23,9 +23,10 @@ import type { AppSessionContext } from '../app.js'
 import { loopIdentity, updateLoopPicker } from '../loop-picker.js'
 import { frontendBackendIdentity, selectedRemoteOrigin } from '../remote-frontend.js'
 import { defaultPermissionLevel, defaultRecipe, permissionModeOf } from '../session-permission.js'
-import { webView } from '../view.js'
+import { isTimelineBusy } from '../view.js'
 import { renderWorkbench, unmountWorkbenchSoon } from '../workbench/dock.js'
 import { currentChats } from '../workspace-picker.js'
+import type { FusionView } from './fusion-composer.js'
 import { FUSION_BUNDLE, FUSION_PRESET } from './fusion-selection.js'
 import { isolationNoteKey } from './isolation-note.js'
 import { createSideQuestions, parseSideQuestion } from './side-question.js'
@@ -148,10 +149,32 @@ export function createComposerController(
     | 'updateSidebar'
     | 'workspaceRows'
   >,
+  resumeDeferredReturns: () => void,
   runtimePlatform?: () => string | undefined,
 ) {
-  const side = createSideQuestions(context, renderControls)
+  const side = createSideQuestions(context, () => {
+    if (!context.composerRuntime.getDraft()) resumeDeferredReturns()
+    renderControls()
+  })
   function renderControls(): void {
+    renderControlState('all')
+  }
+
+  function renderControlState(scope: 'all' | 'draft'): void {
+    renderSessionChrome()
+    const view = readComposerView()
+    updateDraftComposition()
+    context.composerRuntime.render(view)
+    // Draft edits refresh composer affordances without rebuilding sidebar snapshots.
+    if (scope === 'all') context.updateSidebar()
+    if (context.sessionPending) {
+      context.topbarRuntime.setStatus(context.t('topbar.preparing'), 'loading')
+    }
+    context.conversationRuntime.setEmptyStateVisible(shouldShowEmptyState(context.projection))
+    context.renderNewSessionControls()
+  }
+
+  function renderSessionChrome(): void {
     const remoteOrigin = selectedRemoteOrigin()
     const workbench: WorkbenchContext = {
       terminalBackend: {
@@ -237,9 +260,10 @@ export function createComposerController(
       endSessionRead()
       endSessionRead = undefined
     }
-    const available = context.connected
-    const lastTurn = context.projection?.turns.at(-1)
-    const busy = context.projection ? webView(context.projection, undefined, context.t).busy : false
+  }
+
+  function readComposerView(): ComposerView {
+    const busy = isTimelineBusy(context.projection)
     const images = context.composerRuntime.getAttachmentBlocks()
     const hasInput =
       context.composerRuntime.getDraft().trim().length > 0 ||
@@ -251,303 +275,36 @@ export function createComposerController(
       context.t,
     )
     context.notice.disableRecovery(context.recoveryDisabled())
-    const canStartDraft =
-      context.draftingNew &&
-      context.selectedWorkspace?.available === true &&
-      context.selectedWorkspace.managedRole !== 'legacy'
-    const inputDisabled =
-      !available ||
-      (!context.current &&
-        !context.draftingNew &&
-        !(context.sessionPending && context.sessionBinding.targetId)) ||
-      context.stopping ||
-      (!!context.readOnly && !context.sessionPending) ||
-      initialSubmissionPending
-    const sessionId = !context.draftingNew ? context.current?.id : undefined
-    const commands =
-      inputDisabled || context.readOnly || context.sessionPending
-        ? []
-        : composerSlashCommands({
-            plan: sessionId ? !!context.selectedWorkspace?.path : canStartDraft,
-            sessionId,
-            sessions: context.sessionRows,
-            skills: Boolean(sessionId || canStartDraft),
-          })
-    const permissionUnknown =
-      context.current !== undefined &&
-      (context.permissionRefreshPending || context.sessionYoloEnabled === undefined)
-    // When the session's model is gone, the first model the configured accounts offer is the way on.
+
+    const access = composerAccess(busy, initialSubmissionPending)
+    const turn = composerTurnState(busy)
+    const input = composerInput(access, turn)
     const fusion = context.fusion.view(context, renderControls)
-    const selected = context.fusion.active ? context.fusion.planner : context.knownSessionModel
-    const fallbackModel = context.fusion.locked ? undefined : context.runtimeModels[0]
-    const isolationNote = isolationNoteKey({
-      connected: context.connected,
-      os: context.runtimeCatalog?.security?.platform.os,
-      draftingNew: context.draftingNew,
-      currentId: context.current?.id,
-      isolation: context.sessionIsolation,
-    })
-    const selectedRecord = context.runtimeModels.find(
-      (m) => m.route === selected?.route && m.id === selected?.id,
-    )
-    const ownRecord = context.fusion.active ? undefined : selectedRecord
-    const displayedModel = context.knownSessionModel && {
-      ...context.knownSessionModel,
-      ...(ownRecord?.name ? { name: ownRecord.name } : {}),
-    }
-    const count = images.filter(
-      (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
+    const model = composerModel(fusion, access.selectorsDisabled, busy)
+    const imageCount = images.filter(
+      (block) => block.type === 'image' || (storedAttachment(block) && block.attachment.image),
     ).length
-    const policy = userImagePolicy(selectedRecord)
-    const imageUnsupported = count > 0 && (!policy.supported || count > policy.maxCount)
+    const imageUnsupported =
+      imageCount > 0 && (!model.imagePolicy.supported || imageCount > model.imagePolicy.maxCount)
     const queueAction = context.submissions.queueAction
-    const composerView: ComposerView = {
-      imagePolicy: userImagePolicy(selectedRecord),
-      cancel: {
-        disabled:
-          !context.connected ||
-          !busy ||
-          context.stopping ||
-          context.sessionPending ||
-          (queueAction?.kind === 'sendNow' && queueAction.pending),
-        hidden: !busy && !context.stopping,
-        label: context.stopping ? context.t('composer.cancel.stopping') : context.t('composer.cancel.stop'),
-      },
-      children:
-        !effectiveApplication()?.workbench && context.sessionControls?.sessionId === context.current?.id
-          ? (context.sessionControls?.value.children ?? [])
-          : [],
-      childrenDisabled: !context.connected || context.sessionPending || context.stopping,
-      controls: {
-        paused:
-          context.sessionControls?.sessionId === context.current?.id &&
-          context.sessionControls?.value.paused === true,
-        pending: context.submissions.controlPending,
-        disabled: !context.connected || !busy || context.sessionPending || context.stopping,
-        pauseSupported:
-          context.sessionControls?.sessionId === context.current?.id &&
-          context.sessionControls?.value.controls.pause === true,
-        interruptSupported:
-          context.sessionControls?.sessionId === context.current?.id &&
-          context.sessionControls?.value.controls.interrupt === true,
-        reason: context.t(
-          context.sessionControls?.sessionId === context.current?.id
-            ? 'composer.control.unsupported'
-            : 'composer.control.syncing',
-        ),
-      },
+    const view: ComposerView = {
+      ...composerTurnControls(turn, queueAction),
       connected: context.connected,
       configured: context.configured,
       readOnly: !!context.readOnly,
       hasSession: context.current !== undefined || context.draftingNew || context.readOnly !== undefined,
-      hint: context.sessionPending
-        ? { kind: 'state', text: context.t('composer.action.preparing') }
-        : context.readOnly
-          ? {
-              kind: 'state',
-              text: context.t('composer.hint.readOnly'),
-            }
-          : busy && context.sessionControls?.sessionId !== context.current?.id
-            ? { kind: 'state', text: context.t('composer.control.syncing') }
-            : busy && !permissionUnknown
-              ? // When queued messages arrive is said by the queue tray, not by a line under the input.
-                { kind: 'state', text: '' }
-              : permissionUnknown
-                ? {
-                    kind: 'state',
-                    text: context.permissionRefreshPending
-                      ? context.t('composer.hint.permissionSyncing')
-                      : context.t('composer.hint.permissionRequired'),
-                  }
-                : (selected || (context.draftingNew && context.fusion.active && !fusion?.loading)) &&
-                    !context.selectedModelAvailable()
-                  ? fallbackModel
-                    ? {
-                        kind: 'state',
-                        text: context.t('composer.hint.modelGone'),
-                        action: {
-                          label: context.t('composer.hint.useModel', {
-                            model: fallbackModel.label
-                              ? `${fallbackModel.label} · ${fallbackModel.id}`
-                              : fallbackModel.id,
-                          }),
-                          model: fallbackModel,
-                        },
-                      }
-                    : { kind: 'state', text: context.t('composer.hint.modelUnavailable') }
-                  : imageUnsupported
-                    ? { kind: 'state', text: context.t('composer.hint.imageUnsupported') }
-                    : composerHintPresentation(
-                        {
-                          connected: context.connected,
-                          configured: context.configured,
-                          hasSession: context.current !== undefined || context.draftingNew,
-                          busy,
-                          stopping: context.stopping,
-                          loading: context.sessionPending,
-                        },
-                        context.t,
-                      ),
-      input: {
-        ...(!context.draftingNew &&
-        !context.readOnly &&
-        !context.sessionPending &&
-        context.current &&
-        lastTurn
-          ? {
-              hintScope: {
-                sessionId: context.current.id,
-                turn: lastTurn.turn,
-                completed: !busy && lastTurn.reason === 'completed',
-              },
-            }
-          : {}),
-        exampleHint: context.draftingNew && !context.readOnly,
-        disabled: inputDisabled,
-        commands,
-        placeholder:
-          busy && !context.readOnly
-            ? context.sessionControls?.sessionId === context.current?.id &&
-              context.sessionControls?.value.paused === true
-              ? context.t('composer.placeholder.paused')
-              : context.t('composer.placeholder.busy', { shortcut: shortcutLabel(['mod', 'enter']) })
-            : context.t(
-                commands.length ? 'composer.placeholder.idle' : 'composer.placeholder.idleNoCommands',
-              ),
-      },
+      hint: composerHint(turn, access.permissionUnknown, model, imageUnsupported),
+      input,
       loading: context.sessionPending,
-      model: {
-        ...(fusion ? { fusion } : {}),
-        auxiliaryAvailable: !!context.current,
-        accessibleName: modelSelectAccessibleName(displayedModel, context.t),
-        disabled:
-          !available ||
-          (!context.current && !context.draftingNew) ||
-          busy ||
-          context.sessionPending ||
-          initialSubmissionPending ||
-          (!context.runtimeModels.length && !context.fusion.active),
-        // A running reply is the one temporary lock worth explaining on the trigger.
-        ...(available && busy ? { disabledReason: context.t('settings.modelPicker.busy') } : {}),
-        label: modelSelectLabel(displayedModel, context.t),
-        options: context.runtimeModels,
-        pending: context.modelChangePending,
-        ...(context.knownSessionModel ? { selected: context.knownSessionModel } : {}),
-      },
-      ...(context.knownSessionModel && ownRecord?.contextWindow
-        ? {
-            modelSettings: {
-              settings:
-                context.knownSessionModel.settings ??
-                context.modelDefaults(context.knownSessionModel).settings ??
-                {},
-              contextWindow: ownRecord.contextWindow,
-              thinkingLevelMap: ownRecord.thinkingLevelMap,
-            },
-          }
-        : {}),
-      permission: {
-        ...(isolationNote ? { isolationNote: context.t(isolationNote) } : {}),
-        disabled:
-          !available ||
-          (!context.current && !context.draftingNew) ||
-          busy ||
-          context.sessionPending ||
-          initialSubmissionPending ||
-          context.permissionRefreshPending,
-        pending: context.permissionChangePending || context.permissionRefreshPending,
-        selected: permissionUnknown ? null : context.permissionMode,
-        // Only a Host that lists permission levels says which one is the default.
-        ...(context.runtimeCatalog?.permissions
-          ? {
-              defaultMode: permissionModeOf(
-                defaultPermissionLevel(context.newSessionCatalog?.defaults, context.runtimeCatalog),
-              ),
-            }
-          : {}),
-      },
-      queue: {
-        items:
-          context.current && context.projection?.sessionId === context.current.id
-            ? (context.projection.pendingInputs ?? []).flatMap((item, index) => {
-                const pending = context.sessionControls?.value.pending.find(
-                  (candidate) => candidate.itemId === item.itemId,
-                )
-                // An idle session's prompt reaches the inbox before turn/start and may precede its controls.
-                if (
-                  context.submissions.sending &&
-                  !busy &&
-                  index === 0 &&
-                  (!pending || pending.kind === 'prompt')
-                )
-                  return []
-                return {
-                  ...item,
-                  ...(pending?.kind ? { kind: pending.kind } : {}),
-                  editText:
-                    pending?.content
-                      .filter((block) => block.type === 'text')
-                      .map((block) => block.text)
-                      .join('\n') ?? item.preview,
-                }
-              })
-            : [],
-        interruptSupported:
-          context.sessionControls?.sessionId === context.current?.id &&
-          context.sessionControls?.value.controls.interrupt === true,
-        promoteSupported:
-          context.sessionControls?.sessionId === context.current?.id &&
-          context.sessionControls?.value.controls.steer === true,
-        reason: context.t('composer.control.unsupported'),
-        removeDisabled:
-          !available ||
-          !context.current ||
-          context.sessionPending ||
-          context.stopping ||
-          queueAction?.pending === true,
-        disabled:
-          !available ||
-          !context.configured ||
-          !context.selectedModelAvailable() ||
-          !context.current ||
-          context.sessionPending ||
-          context.stopping ||
-          context.permissionChangePending ||
-          permissionUnknown ||
-          queueAction?.pending === true,
-        ...(queueAction
-          ? {
-              ...(queueAction.pending
-                ? queueAction.kind === 'sendNow'
-                  ? { sending: queueAction.itemId }
-                  : queueAction.kind === 'promote'
-                    ? { promoting: queueAction.itemId }
-                    : { removing: queueAction.itemId }
-                : {}),
-              ...(queueAction.error ? { error: queueAction.error } : {}),
-            }
-          : {}),
-      },
+      model: model.picker,
+      ...(model.settings ? { modelSettings: model.settings } : {}),
+      imagePolicy: model.imagePolicy,
+      permission: composerPermission(access),
+      queue: composerQueue(turn, access.permissionUnknown, queueAction),
       sending: context.submissions.sending,
       send: {
-        disabled:
-          !available ||
-          !context.configured ||
-          !context.selectedModelAvailable() ||
-          (!context.current && !canStartDraft) ||
-          !hasInput ||
-          // While the agent runs, Enter queues a message; that needs only this session's controls.
-          (busy && context.sessionControls?.sessionId !== context.current?.id) ||
-          context.composerRuntime.hasPendingImages() ||
-          Boolean(imageUnsupported) ||
-          context.submissions.sending ||
-          context.stopping ||
-          context.sessionPending ||
-          context.permissionChangePending ||
-          permissionUnknown,
-        label: action.label,
-        mode: action.mode,
-        title: action.title,
+        ...action,
+        disabled: turnSendDisabled(access, turn, hasInput, imageUnsupported),
       },
       stopping: context.stopping,
       usage: context.projection?.usage,
@@ -556,37 +313,338 @@ export function createComposerController(
         rows: context.workspaceRows,
         current: Boolean(context.current),
         drafting: !context.readOnly && (!context.current || context.draftingNew),
-        disabled: !available || context.submissions.sending || context.sessionPending,
+        disabled: !context.connected || context.submissions.sending || context.sessionPending,
         t: context.t,
       }),
     }
+    applySendMode(view, access)
+    return view
+  }
+
+  function composerAccess(busy: boolean, initialSubmissionPending: boolean) {
+    const hasEditableSession = !!context.current || context.draftingNew
+    return {
+      canStartDraft:
+        context.draftingNew &&
+        context.selectedWorkspace?.available === true &&
+        context.selectedWorkspace.managedRole !== 'legacy',
+      inputDisabled:
+        !context.connected ||
+        (!hasEditableSession && !(context.sessionPending && context.sessionBinding.targetId)) ||
+        context.stopping ||
+        (!!context.readOnly && !context.sessionPending) ||
+        initialSubmissionPending,
+      selectorsDisabled:
+        !context.connected ||
+        !hasEditableSession ||
+        busy ||
+        context.sessionPending ||
+        initialSubmissionPending,
+      permissionUnknown:
+        context.current !== undefined &&
+        (context.permissionRefreshPending || context.sessionYoloEnabled === undefined),
+    }
+  }
+
+  function composerTurnState(busy: boolean) {
+    const controlsMatch = context.sessionControls?.sessionId === context.current?.id
+    return {
+      busy,
+      controlsMatch,
+      controls: controlsMatch ? context.sessionControls?.value : undefined,
+      locked: !context.connected || context.sessionPending || context.stopping,
+    }
+  }
+
+  function composerInput(
+    access: ReturnType<typeof composerAccess>,
+    turn: ReturnType<typeof composerTurnState>,
+  ): ComposerView['input'] {
+    const session = context.draftingNew ? undefined : context.current
+    const sessionId = session?.id
+    const commands =
+      access.inputDisabled || context.readOnly || context.sessionPending
+        ? []
+        : composerSlashCommands({
+            plan: sessionId ? !!context.selectedWorkspace?.path : access.canStartDraft,
+            sessionId,
+            sessions: context.sessionRows,
+            skills: Boolean(sessionId || access.canStartDraft),
+          })
+    const lastTurn = context.projection?.turns.at(-1)
+    const hintScope =
+      session && !context.readOnly && !context.sessionPending && lastTurn
+        ? {
+            sessionId: session.id,
+            turn: lastTurn.turn,
+            completed: !turn.busy && lastTurn.reason === 'completed',
+          }
+        : undefined
+    let placeholder: string
+    if (!turn.busy || context.readOnly) {
+      placeholder = context.t(
+        commands.length ? 'composer.placeholder.idle' : 'composer.placeholder.idleNoCommands',
+      )
+    } else if (turn.controls?.paused === true) {
+      placeholder = context.t('composer.placeholder.paused')
+    } else {
+      placeholder = context.t('composer.placeholder.busy', { shortcut: shortcutLabel(['mod', 'enter']) })
+    }
+    return {
+      ...(hintScope ? { hintScope } : {}),
+      exampleHint: context.draftingNew && !context.readOnly,
+      disabled: access.inputDisabled,
+      commands,
+      placeholder,
+    }
+  }
+
+  function composerModel(fusion: FusionView | undefined, selectorsDisabled: boolean, busy: boolean) {
+    const known = context.knownSessionModel
+    const selected = context.fusion.active ? context.fusion.planner : known
+    const selectedRecord = context.runtimeModels.find(
+      (record) => record.route === selected?.route && record.id === selected?.id,
+    )
+    const ownRecord = context.fusion.active ? undefined : selectedRecord
+    const displayed = known && { ...known, ...(ownRecord?.name ? { name: ownRecord.name } : {}) }
+    const picker: ComposerView['model'] & { fusion?: FusionView } = {
+      ...(fusion ? { fusion } : {}),
+      auxiliaryAvailable: !!context.current,
+      accessibleName: modelSelectAccessibleName(displayed, context.t),
+      disabled: selectorsDisabled || (!context.runtimeModels.length && !context.fusion.active),
+      // A running reply is the one temporary lock worth explaining on the trigger.
+      ...(context.connected && busy ? { disabledReason: context.t('settings.modelPicker.busy') } : {}),
+      label: modelSelectLabel(displayed, context.t),
+      options: context.runtimeModels,
+      pending: context.modelChangePending,
+      ...(known ? { selected: known } : {}),
+    }
+    return {
+      selected,
+      fallback: context.fusion.locked ? undefined : context.runtimeModels[0],
+      imagePolicy: userImagePolicy(selectedRecord),
+      picker,
+      settings:
+        known && ownRecord?.contextWindow
+          ? {
+              settings: known.settings ?? context.modelDefaults(known).settings ?? {},
+              contextWindow: ownRecord.contextWindow,
+              thinkingLevelMap: ownRecord.thinkingLevelMap,
+            }
+          : undefined,
+    }
+  }
+
+  function composerHint(
+    turn: ReturnType<typeof composerTurnState>,
+    permissionUnknown: boolean,
+    model: ReturnType<typeof composerModel>,
+    imageUnsupported: boolean,
+  ): ComposerView['hint'] {
+    if (context.sessionPending) return { kind: 'state', text: context.t('composer.action.preparing') }
+    if (context.readOnly) return { kind: 'state', text: context.t('composer.hint.readOnly') }
+    if (turn.busy && !turn.controlsMatch)
+      return { kind: 'state', text: context.t('composer.control.syncing') }
+    // The queue tray explains when queued messages arrive.
+    if (turn.busy && !permissionUnknown) return { kind: 'state', text: '' }
+    if (permissionUnknown) {
+      return {
+        kind: 'state',
+        text: context.t(
+          context.permissionRefreshPending
+            ? 'composer.hint.permissionSyncing'
+            : 'composer.hint.permissionRequired',
+        ),
+      }
+    }
+    if (
+      (model.selected || (context.draftingNew && context.fusion.active && !model.picker.fusion?.loading)) &&
+      !context.selectedModelAvailable()
+    ) {
+      const fallback = model.fallback
+      if (!fallback) return { kind: 'state', text: context.t('composer.hint.modelUnavailable') }
+      return {
+        kind: 'state',
+        text: context.t('composer.hint.modelGone'),
+        action: {
+          label: context.t('composer.hint.useModel', {
+            model: fallback.label ? `${fallback.label} · ${fallback.id}` : fallback.id,
+          }),
+          model: fallback,
+        },
+      }
+    }
+    if (imageUnsupported) return { kind: 'state', text: context.t('composer.hint.imageUnsupported') }
+    return composerHintPresentation(
+      {
+        connected: context.connected,
+        configured: context.configured,
+        hasSession: context.current !== undefined || context.draftingNew,
+        busy: turn.busy,
+        stopping: context.stopping,
+        loading: context.sessionPending,
+      },
+      context.t,
+    )
+  }
+
+  function composerPermission(access: ReturnType<typeof composerAccess>): ComposerView['permission'] {
+    const isolationNote = isolationNoteKey({
+      connected: context.connected,
+      os: context.runtimeCatalog?.security?.platform.os,
+      draftingNew: context.draftingNew,
+      currentId: context.current?.id,
+      isolation: context.sessionIsolation,
+    })
+    return {
+      ...(isolationNote ? { isolationNote: context.t(isolationNote) } : {}),
+      disabled: access.selectorsDisabled || context.permissionRefreshPending,
+      pending: context.permissionChangePending || context.permissionRefreshPending,
+      selected: access.permissionUnknown ? null : context.permissionMode,
+      // Only a Host that lists permission levels says which one is the default.
+      ...(context.runtimeCatalog?.permissions
+        ? {
+            defaultMode: permissionModeOf(
+              defaultPermissionLevel(context.newSessionCatalog?.defaults, context.runtimeCatalog),
+            ),
+          }
+        : {}),
+    }
+  }
+
+  function composerTurnControls(
+    turn: ReturnType<typeof composerTurnState>,
+    queueAction: AppSessionContext['submissions']['queueAction'],
+  ): Pick<ComposerView, 'cancel' | 'children' | 'childrenDisabled' | 'controls'> {
+    const disabled = turn.locked || !turn.busy
+    return {
+      cancel: {
+        disabled: disabled || (queueAction?.kind === 'sendNow' && queueAction.pending),
+        hidden: !turn.busy && !context.stopping,
+        label: context.t(context.stopping ? 'composer.cancel.stopping' : 'composer.cancel.stop'),
+      },
+      children: !effectiveApplication()?.workbench ? (turn.controls?.children ?? []) : [],
+      childrenDisabled: turn.locked,
+      controls: {
+        paused: turn.controls?.paused === true,
+        pending: context.submissions.controlPending,
+        disabled,
+        pauseSupported: turn.controls?.controls.pause === true,
+        interruptSupported: turn.controls?.controls.interrupt === true,
+        reason: context.t(turn.controlsMatch ? 'composer.control.unsupported' : 'composer.control.syncing'),
+      },
+    }
+  }
+
+  function composerQueue(
+    turn: ReturnType<typeof composerTurnState>,
+    permissionUnknown: boolean,
+    action: AppSessionContext['submissions']['queueAction'],
+  ): NonNullable<ComposerView['queue']> {
+    const queue: NonNullable<ComposerView['queue']> = {
+      items: composerQueueItems(turn.busy),
+      interruptSupported: turn.controls?.controls.interrupt === true,
+      promoteSupported: turn.controls?.controls.steer === true,
+      reason: context.t('composer.control.unsupported'),
+      removeDisabled: turn.locked || !context.current || action?.pending === true,
+      disabled:
+        !context.connected ||
+        !context.configured ||
+        !context.selectedModelAvailable() ||
+        !context.current ||
+        context.sessionPending ||
+        context.stopping ||
+        context.permissionChangePending ||
+        permissionUnknown ||
+        action?.pending === true,
+    }
+    if (action?.pending) {
+      if (action.kind === 'sendNow') queue.sending = action.itemId
+      else if (action.kind === 'promote') queue.promoting = action.itemId
+      else queue.removing = action.itemId
+    }
+    if (action?.error) queue.error = action.error
+    return queue
+  }
+
+  function composerQueueItems(busy: boolean): NonNullable<ComposerView['queue']>['items'] {
+    const projection = context.projection
+    if (!context.current || projection?.sessionId !== context.current.id) return []
+    return (projection.pendingInputs ?? []).flatMap((item, index) => {
+      const pending = context.sessionControls?.value.pending.find(
+        (candidate) => candidate.itemId === item.itemId,
+      )
+      // An idle session's prompt reaches the inbox before turn/start and may precede its controls.
+      if (context.submissions.sending && !busy && index === 0 && (!pending || pending.kind === 'prompt'))
+        return []
+      return {
+        ...item,
+        ...(pending?.kind ? { kind: pending.kind } : {}),
+        editText:
+          pending?.content
+            .filter((block) => block.type === 'text')
+            .map((block) => block.text)
+            .join('\n') ?? item.preview,
+      }
+    })
+  }
+
+  function turnSendDisabled(
+    access: ReturnType<typeof composerAccess>,
+    turn: ReturnType<typeof composerTurnState>,
+    hasInput: boolean,
+    imageUnsupported: boolean,
+  ): boolean {
+    return (
+      !context.connected ||
+      !context.configured ||
+      !context.selectedModelAvailable() ||
+      (!context.current && !access.canStartDraft) ||
+      !hasInput ||
+      // While the agent runs, Enter queues a message; that needs only this session's controls.
+      (turn.busy && !turn.controlsMatch) ||
+      context.composerRuntime.hasPendingImages() ||
+      imageUnsupported ||
+      context.submissions.sending ||
+      context.stopping ||
+      context.sessionPending ||
+      context.permissionChangePending ||
+      access.permissionUnknown
+    )
+  }
+
+  function applySendMode(view: ComposerView, access: ReturnType<typeof composerAccess>): void {
     const sideView = side.read()
-    if (sideView) composerView.side = sideView
+    if (sideView) view.side = sideView
     if (parseSideQuestion(context.composerRuntime.getDraft()) !== undefined) {
       const label = context.t('composer.side.send')
-      composerView.send = {
+      view.send = {
         disabled:
-          inputDisabled ||
+          access.inputDisabled ||
           !context.configured ||
           !context.selectedModelAvailable() ||
           !!sideView?.busy ||
           context.sessionPending ||
           context.permissionChangePending ||
-          permissionUnknown,
+          access.permissionUnknown,
         label,
         title: label,
-        mode: action.mode,
+        mode: view.send.mode,
       }
     }
-    if (context.draftingNew && !context.draftLoopAvailable()) composerView.send.disabled = true
-    // A level the deployment refuses, or one an older Host cannot apply to the recipe, is not sent.
-    if (context.draftingNew && !context.draftSessionRequest()) composerView.send.disabled = true
-    if (context.draftingNew && context.loopCatalogPending) composerView.send.disabled = true
-    if (
-      context.draftingNew &&
-      context.draftBundles.some((id) => !context.runtimeCatalog?.bundles?.some((bundle) => bundle.id === id))
-    )
-      composerView.send.disabled = true
+    if (context.draftingNew) {
+      const loopAvailable = context.draftLoopAvailable()
+      // A level the deployment refuses, or one an older Host cannot apply to the recipe, is not sent.
+      const request = context.draftSessionRequest()
+      const catalogPending = context.loopCatalogPending
+      const missingBundle = context.draftBundles.some(
+        (id) => !context.runtimeCatalog?.bundles?.some((bundle) => bundle.id === id),
+      )
+      if (!loopAvailable || !request || catalogPending || missingBundle) view.send.disabled = true
+    }
+  }
+
+  function updateDraftComposition(): void {
     const adminLoop = context.newSessionCatalog && defaultLoop(context.newSessionCatalog.defaults)
     updateLoopPicker({
       visible: context.draftingNew && !context.fusion.active,
@@ -632,13 +690,6 @@ export function createComposerController(
         renderControls()
       },
     })
-    context.composerRuntime.render(composerView)
-    context.updateSidebar()
-    if (context.sessionPending) {
-      context.topbarRuntime.setStatus(context.t('topbar.preparing'), 'loading')
-    }
-    context.conversationRuntime.setEmptyStateVisible(shouldShowEmptyState(context.projection))
-    context.renderNewSessionControls()
   }
 
   function handleComposerWorkspace(): void {
@@ -649,13 +700,15 @@ export function createComposerController(
   }
 
   function handleComposerDraftChange(value: string): void {
+    const mainDraft = parseSideQuestion(value) === undefined
     try {
-      if (parseSideQuestion(value) === undefined) sessionStorage.setItem(context.composerDraftKey, value)
+      if (mainDraft) sessionStorage.setItem(context.composerDraftKey, value)
       else sessionStorage.removeItem(context.composerDraftKey)
     } catch {
       // The current draft stays in the composer and is retained in memory on a switch.
     }
-    renderControls()
+    if (mainDraft) resumeDeferredReturns()
+    renderControlState('draft')
   }
 
   return {

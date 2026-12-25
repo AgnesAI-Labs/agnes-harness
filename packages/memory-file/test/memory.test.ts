@@ -13,6 +13,7 @@ import type {
 } from '@agnes/extension-api'
 import { SECRET_LIKE_PATTERN } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
+import { hash } from '../src/content.js'
 import {
   buildView,
   createDefaultPipeline,
@@ -377,9 +378,54 @@ describe('file memory contract', () => {
       code: 'MEMORY_CONSOLIDATION_REQUIRED',
     })
     expect((await readdir(f.session.root)).filter((name) => name.endsWith('.md')).sort()).toEqual(names)
-    expect((await f.session.inspect()).files).toHaveLength(128)
+    expect((await f.session.inspect()).files.map(({ path }) => path)).toEqual(names)
     await f.files(2).write(join(f.session.root, 'topic-0.md'), 'Updated topic')
     expect((await f.session.readFile('topic-0.md')).content).toBe('Updated topic')
+  })
+
+  it('reports all bytes and prioritizes the index only when the listing is truncated', async () => {
+    const f = await fixture()
+    await f.session.configure({ mode: 'auto' })
+    const displayed = Array.from({ length: 127 }, (_, i) => `A-${String(i).padStart(3, '0')}.md`)
+    const extra = 'A-127.md'
+    await Promise.all(displayed.map((leaf) => writeFile(join(f.session.root, leaf), '')))
+    await writeFile(f.index, 'é\n')
+
+    const atLimit = await f.session.inspect()
+    expect(atLimit.files.map(({ path }) => path)).toEqual([...displayed, 'MEMORY.md'])
+    expect(atLimit.files.at(-1)).toEqual({ path: 'MEMORY.md', hash: hash('é\n'), bytes: 3, lines: 2 })
+    expect(atLimit.bytes).toBe(3)
+
+    await writeFile(f.index, 'ø\n')
+    await writeFile(join(f.session.root, extra), Buffer.from([0xff]))
+    const overLimit = await f.session.inspect()
+    expect(overLimit.files.map(({ path }) => path)).toEqual(['MEMORY.md', ...displayed])
+    expect(overLimit.files[0]).toEqual({ path: 'MEMORY.md', hash: hash('ø\n'), bytes: 3, lines: 2 })
+    expect(overLimit.bytes).toBe(6)
+
+    await rm(f.index)
+    await writeFile(join(f.session.root, 'z-last.md'), 'last')
+    const withoutIndex = await f.session.inspect()
+    expect(withoutIndex.files.map(({ path }) => path)).toEqual([...displayed, extra])
+    expect(withoutIndex.bytes).toBe(7)
+  })
+
+  it('checks files beyond the listing limit before writer metadata and settings', async () => {
+    const f = await fixture()
+    await f.session.configure({ mode: 'auto' })
+    await Promise.all(
+      Array.from({ length: 128 }, (_, i) => writeFile(join(f.session.root, `topic-${i}.md`), '')),
+    )
+    const invalidFile = join(f.session.root, 'zzz invalid.md')
+    const writer = join(f.session.root, 'writer.json')
+    await writeFile(invalidFile, '')
+    await writeFile(writer, '{')
+    await writeFile(join(f.session.root, 'settings.json'), '{')
+    await expect(f.session.inspect()).rejects.toMatchObject({ code: 'MEMORY_SCOPE_DENIED' })
+    await rm(invalidFile)
+    await expect(f.session.inspect()).rejects.toMatchObject({ code: 'MEMORY_INVALID_METADATA' })
+    await rm(writer)
+    await expect(f.session.inspect()).rejects.toMatchObject({ code: 'MEMORY_INVALID_SETTINGS' })
   })
 
   it('records the published file when an external file prevents post-commit enumeration', async () => {

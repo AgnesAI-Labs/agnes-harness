@@ -1,3 +1,4 @@
+import { rpcError } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { RpcConnection } from '../src/rpc.js'
 import { inprocTransport, type RpcEndpoint } from '../src/transport/inproc.js'
@@ -164,6 +165,53 @@ describe('inproc transport', () => {
 
     expect(order).toEqual(['caller bookkeeping', 'reply'])
   })
+
+  it.each(['accepted', 'cancelled', 'closed', 'partial'])(
+    'settles an in-process opening response when it is %s',
+    async (mode) => {
+      const original = { jsonrpc: '2.0', id: 1, result: { text: 'synthetic opening' } } as const
+      const refused = {
+        jsonrpc: '2.0',
+        id: 1,
+        error: rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }),
+      } as const
+      const finished: Array<[JsonRpcMessage, boolean]> = []
+      let prepared = false
+      let cancelled = false
+      const ep = Object.assign(fakeEndpoint({ handle: async () => original }), {
+        async handleForSend() {
+          prepared = true
+          return original
+        },
+        beforeSend: (message: JsonRpcMessage) => (cancelled ? refused : message),
+        finishSend:
+          mode === 'partial'
+            ? undefined
+            : (message: JsonRpcMessage, sent: boolean) => finished.push([message, sent]),
+      })
+      const delivered: JsonRpcMessage[] = []
+      const transport = await inprocTransport(ep)({
+        onMessage: (message) => {
+          expect(finished).toEqual([])
+          delivered.push(message)
+        },
+        onClose: () => {},
+      })
+      const sending = transport.send({ jsonrpc: '2.0', id: 1, method: '_agnes/v1/session.projectUIOpening' })
+      cancelled = mode === 'cancelled'
+      if (mode === 'closed') await transport.close()
+      await sending
+      await flush()
+      expect(prepared).toBe(mode !== 'partial')
+      expect(delivered).toEqual(mode === 'closed' ? [] : [cancelled ? refused : original])
+      if (mode === 'partial') expect(finished).toEqual([])
+      else {
+        expect(finished.map(([, sent]) => sent)).toEqual([mode === 'accepted'])
+        expect(finished[0]?.[0]).toBe(original)
+      }
+      await transport.close()
+    },
+  )
 
   it('surfaces a rejecting endpoint.handle as a rejected request and closes only once', async () => {
     const ep = fakeEndpoint({ handle: async () => Promise.reject(new Error('nope')) })

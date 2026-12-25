@@ -13,9 +13,23 @@ export function parseArgs(call: Record<string, unknown>): unknown {
 
 /** Returns the inclusive index of the brace that closes the root object, or -1 while incomplete. */
 export function balancedClose(text: string): number {
-  let depth = 0
-  let quote: '"' | "'" | undefined
-  let escaped = false
+  const result = scanBalanced(text)
+  return typeof result === 'number' ? result : -1
+}
+
+export type Balance = {
+  depth: number
+  quote: '"' | "'" | undefined
+  escaped: boolean
+  offset: number
+}
+
+/** Returns the absolute closing brace index or read-only progress for the next chunk. */
+export function scanBalanced(text: string, previous?: Balance): number | Balance {
+  let depth = previous?.depth ?? 0
+  let quote = previous?.quote
+  let escaped = previous?.escaped ?? false
+  const offset = previous?.offset ?? 0
   for (let index = 0; index < text.length; index++) {
     const char = text[index]
     if (quote !== undefined) {
@@ -28,10 +42,10 @@ export function balancedClose(text: string): number {
     else if (char === '{') depth++
     else if (char === '}') {
       depth--
-      if (depth === 0) return index
+      if (depth === 0) return offset + index
     }
   }
-  return -1
+  return { depth, quote, escaped, offset: offset + text.length }
 }
 
 function couldOpenInline(tail: string): boolean {

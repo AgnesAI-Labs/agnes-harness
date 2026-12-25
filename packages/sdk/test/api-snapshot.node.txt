@@ -33,6 +33,7 @@ createPackageAdminClient
 createPluginStreamsClient
 createRelay
 createResourceControlClient
+createSessionJobsPoller
 createSurfaceRelay
 encodeFrame
 fileJournal

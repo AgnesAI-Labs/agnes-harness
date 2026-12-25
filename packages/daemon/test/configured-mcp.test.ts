@@ -65,7 +65,7 @@ it('reads the configured MCP connections eligible for launch with its own read-o
         serverId,
         connectionState,
         observedRevision: connectionState === 'ready' ? await revision(serverId) : null,
-        catalogRevision: null,
+        catalogRevision: connectionState === 'ready' ? 'a'.repeat(64) : null,
         toolCount: 0,
         observedAt: new Date().toISOString(),
         ...(code === undefined ? {} : { lastSafeError: { code, message: code } }),

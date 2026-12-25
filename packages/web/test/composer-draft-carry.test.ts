@@ -124,6 +124,8 @@ it('can clear the currently selected saved draft', () => {
   drafts.select('profile', undefined, '')
   expect(drafts.select('profile', undefined, '@', { preserve: true })).toBe('@')
   drafts.clear()
+  storage.set(drafts.key, 'updated outside the composer')
+  drafts.clear()
   expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', undefined, '')).toBe('')
   drafts.select('profile', undefined, 'separate unsent draft', { carry: true })
   drafts.select('profile', 'bound-session', 'separate unsent draft')
@@ -138,51 +140,146 @@ it('restores saved file and skill references with their draft', () => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
   }
-  const drafts = new ComposerDrafts(persistent, 'http://synthetic')
-  drafts.select('profile', 'session', '')
-  drafts.setReferences({
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
-    skills: [{ name: 'review-brief', description: 'Review a product brief.', priority: 3 }],
-  })
+  const openDraft = () => {
+    const drafts = new ComposerDrafts(persistent, 'http://synthetic')
+    drafts.select('profile', 'session', '')
+    return drafts
+  }
+  const drafts = openDraft()
+  const brief = { path: '/synthetic/brief.md', name: 'brief.md', directory: false }
+  const references = {
+    files: [brief, { ...brief, path: '/synthetic/b/brief.md', label: 'b/brief.md' }],
+    skills: [
+      {
+        name: 'review-brief',
+        description: 'Review a product brief.',
+        priority: 3,
+        source: { scope: 'workspace', rootKey: 'local' },
+      },
+    ],
+  }
+  const text = '@brief.md @b/brief.md $review-brief'
+  drafts.setReferences(references, text)
+  expect(openDraft().readReferences()).toEqual(references)
 
-  const restored = new ComposerDrafts(persistent, 'http://synthetic')
-  restored.select('profile', 'session', '')
-  expect(restored.readReferences()).toEqual({
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
-    skills: [{ name: 'review-brief', description: 'Review a product brief.', priority: 3 }],
-  })
+  storage.set(`${drafts.key}:references`, JSON.stringify({ files: [{ ...brief, label: 42 }] }))
+  drafts.setReferences(structuredClone(references), `${text} edited`)
+  expect(openDraft().readReferences()).toEqual({ files: [brief], skills: [] })
+  expect(drafts.readReferences()).toEqual(references)
+
+  const empty = { files: [], skills: [] }
+  drafts.setReferences(empty)
+  expect(openDraft().readReferences()).toEqual(empty)
+  openDraft().setReferences(references)
+  drafts.setReferences({ files: [], skills: [] })
+  expect(openDraft().readReferences()).toEqual(references)
+
+  const editing = openDraft()
+  editing.setReferences(references, ` /btw ${text}`)
+  expect(openDraft().readReferences()).toEqual(empty)
+  editing.setReferences(references, text)
+  expect(openDraft().readWithReferences()).toEqual({ text: '', references: empty })
+  for (const [stored, restored] of [
+    ['', ''],
+    ['  ', '  '],
+    [`/btw ${text}`, ''],
+  ] as const) {
+    storage.set(drafts.key, stored)
+    expect(openDraft().readWithReferences()).toEqual({ text: restored, references: empty })
+  }
+  storage.set(drafts.key, text)
+  expect(openDraft().readWithReferences()).toEqual({ text, references })
+  const denied = new ComposerDrafts(
+    {
+      ...persistent,
+      getItem(key) {
+        if (key === drafts.key) throw new Error('read denied')
+        return persistent.getItem(key)
+      },
+    },
+    'http://synthetic',
+  )
+  denied.select('profile', 'session', '')
+  expect(denied.readReferences()).toEqual(references)
+  expect(denied.readWithReferences()).toEqual({ text: '', references: empty })
+})
+
+it('keeps failed reference edits in memory and retries them when storage recovers', () => {
+  const storage = new Map<string, string>()
+  let blocked = false
+  const persistent = {
+    getItem(key: string) {
+      if (blocked) throw new Error('read denied')
+      return storage.get(key) ?? null
+    },
+    setItem(key: string, value: string) {
+      if (blocked) throw new Error('write denied')
+      storage.set(key, value)
+    },
+  }
+  const drafts = new ComposerDrafts(persistent, 'http://synthetic')
+  const saved = { files: [], skills: [{ name: 'review', source: { scope: 'workspace', rootKey: 'a' } }] }
+  const edited = { files: [], skills: [{ name: 'review', source: { scope: 'workspace', rootKey: 'b' } }] }
+  drafts.setReferences(saved)
+  blocked = true
+  drafts.setReferences(edited)
+  expect(drafts.readReferences()).toEqual(edited)
+  drafts.setReferences(saved)
+  expect(drafts.readReferences()).toEqual(saved)
+  drafts.setReferences(edited)
+  blocked = false
+  expect(new ComposerDrafts(persistent, 'http://synthetic').readReferences()).toEqual(saved)
+  drafts.setReferences(edited)
+  expect(new ComposerDrafts(persistent, 'http://synthetic').readReferences()).toEqual(edited)
 })
 
 it('switches drafts with their references, carries them on request and drops a lone @', () => {
   const storage = new Map<string, string>()
-  const drafts = new ComposerDrafts(
-    { getItem: (key: string) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    'http://synthetic',
-  )
+  const persistent = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  }
+  const drafts = new ComposerDrafts(persistent, 'http://synthetic')
   const brief = {
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
+    files: [
+      { path: '/synthetic/b/brief.md', name: 'brief.md', directory: false, label: 'b/brief.md' },
+      { path: '/synthetic/brief.md', name: 'brief.md', directory: false },
+    ],
     skills: [{ name: 'review-brief' }],
   }
+  const current = { text: '@b/brief.md @brief.md $review-brief', references: brief }
+  const empty = { text: '', references: { files: [], skills: [] } }
+  const target = new ComposerDrafts(persistent, 'http://synthetic')
+  target.select('profile', 'two', '')
+  target.setReferences(brief)
   drafts.select('profile', 'one', '')
-  expect(drafts.selectWithReferences('profile', 'two', { text: '@brief.md', references: brief })).toEqual({
-    text: '',
-    references: { files: [], skills: [] },
-  })
-  expect(drafts.selectWithReferences('profile', 'one', { text: '', references: brief })).toEqual({
+  expect.soft(drafts.selectWithReferences('profile', 'two', current)).toEqual(empty)
+  const source = {
     text: '@brief.md',
-    references: brief,
-  })
+    references: {
+      files: [{ path: '/synthetic/a/brief.md', name: 'brief.md', directory: false }],
+      skills: [],
+    },
+  }
+  expect.soft(target.selectWithReferences('profile', 'one', source, { preserve: true })).toEqual(source)
+  expect(target.readReferences()).toEqual(brief)
+  const restored = drafts.selectWithReferences('profile', 'one', { text: '', references: brief })
+  expect(restored).toEqual(current)
+  expect(drafts.selectWithReferences('profile', 'three', restored, { carry: true, preserve: true })).toEqual(
+    current,
+  )
+  const reloaded = new ComposerDrafts(persistent, 'http://synthetic')
+  expect(reloaded.select('profile', 'three', '')).toBe(current.text)
+  expect(reloaded.readReferences()).toEqual(brief)
+
+  const aside = { text: '/btw question', references: source.references }
+  expect(drafts.selectWithReferences('profile', 'one', aside, { preserve: true })).toEqual(current)
+  expect(drafts.selectWithReferences('profile', 'four', aside, { carry: true })).toEqual(empty)
+  expect(reloaded.read()).toBe('')
+  expect(reloaded.readReferences()).toEqual(empty.references)
   expect(
-    drafts.selectWithReferences(
-      'profile',
-      'three',
-      { text: '$review-brief', references: brief },
-      { carry: true },
-    ),
-  ).toEqual({ text: '$review-brief', references: brief })
-  expect(
-    drafts.selectWithReferences('profile', 'four', { text: '@', references: brief }, { carry: true }),
-  ).toEqual({ text: '', references: { files: [], skills: [] } })
+    drafts.selectWithReferences('profile', 'five', { text: '@', references: brief }, { carry: true }),
+  ).toEqual(empty)
   expect(drafts.read()).toBe('')
 })
 
@@ -284,7 +381,7 @@ it('shares attachment and composer session creation and carries the draft', asyn
     t: (key: string) => key,
     settingsText: (key: string) => key,
   } as unknown as Parameters<typeof createSubmissionController>[0]
-  const controller = createSubmissionController(context)
+  const controller = createSubmissionController(context, () => ({ setReferences: vi.fn() }))
   const attachment = controller.prepareAttachmentSession()
   const composer = controller.prepareComposerSession()
   await expect(attachment).resolves.toBe('created')
@@ -326,6 +423,7 @@ it('ignores a stale session opening after a different draft creates its session'
   }
   const controller = createSubmissionController(
     context as unknown as Parameters<typeof createSubmissionController>[0],
+    () => ({ setReferences: vi.fn() }),
   )
   const previous = controller.prepareComposerSession()
   binding.begin()

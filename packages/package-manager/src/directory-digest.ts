@@ -98,12 +98,14 @@ function treeKey(root: string, rules: readonly string[]): string {
 }
 
 function treeSignature(
-  files: ReadonlyArray<
-    Readonly<{ rel: string; stat: Readonly<{ size: number; mtimeMs: number; ino: number }> }>
-  >,
+  files: ReadonlyArray<Readonly<{ rel: string; stat: Stats }>>,
+  includeChangeTime = false,
 ): string {
   const hash = createHash('sha256')
-  for (const { rel, stat } of files) hash.update(`${rel}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}\n`)
+  for (const { rel, stat } of files)
+    hash.update(
+      `${rel}\0${stat.size}\0${stat.mtimeMs}\0${stat.ino}${includeChangeTime ? `\0${stat.ctimeMs}` : ''}\n`,
+    )
   return hash.digest('hex')
 }
 
@@ -224,6 +226,12 @@ type DigestOptions = {
   signal?: AbortSignal
   verifyFiles?: ReadonlyMap<string, Uint8Array>
 }
+export type ObserveDirectoryDigest = (
+  directory: string,
+  root: string,
+  paths: ReadonlyMap<string, Stats>,
+) => void
+type ObservedDigestOptions = DigestOptions & { observeTree?: ObserveDirectoryDigest }
 type LeafCapture = {
   root: Stats
   paths: ReadonlySet<string>
@@ -332,7 +340,16 @@ async function withObservedFile<T>(
 }
 
 /** Same wire digest and exclusions as hashDirectory; yields for filesystem IO and streams file bytes. */
-export async function hashDirectoryAsync(dir: string, opts: DigestOptions = {}): Promise<string> {
+export function hashDirectoryAsync(dir: string, opts: DigestOptions = {}): Promise<string> {
+  return hashDirectoryWithRetries(dir, opts)
+}
+
+/** Internal hash options for a traversal whose observations are rechecked under the lock. */
+export function observedDirectoryDigestOptions(observeTree: ObserveDirectoryDigest): ObservedDigestOptions {
+  return { exclude: [], observeTree }
+}
+
+async function hashDirectoryWithRetries(dir: string, opts: ObservedDigestOptions): Promise<string> {
   if (opts.verifyFiles) {
     const remaining = new Map<string, Buffer>()
     for (const [path, bytes] of opts.verifyFiles) {
@@ -357,7 +374,7 @@ export async function hashDirectoryAsync(dir: string, opts: DigestOptions = {}):
 
 async function hashDirectoryOnce(
   dir: string,
-  opts: DigestOptions,
+  opts: ObservedDigestOptions,
   verification?: LeafVerification,
 ): Promise<string> {
   const started = Date.now()
@@ -376,7 +393,7 @@ async function hashDirectoryOnce(
   const capture = verification?.capture
   if (capture && (root !== dir || !sameFileObservation(rootStat, capture.root)))
     throw sourceError('package directory changed while hashing', 'tree-changed')
-  const directories = verification ? new Map([[root, rootStat]]) : undefined
+  const directories = verification || opts.observeTree ? new Map([[root, rootStat]]) : undefined
   const rules = normalizedExcludes(opts.exclude ?? [...DEFAULT_EXCLUDES])
   const files: { rel: string; file: string; observed: Stats }[] = []
   // Reuse the bounded metadata pool for sibling directories too. Nested entry checks stay
@@ -384,7 +401,7 @@ async function hashDirectoryOnce(
   await walkFileChecks([root], async (current) => {
     const next: string[] = []
     checkCancelled(opts.signal)
-    if (directories) await verifyDirectory(current, directories.get(current))
+    if (verification) await verifyDirectory(current, directories?.get(current))
     const entries = await asyncFs.readdir(current, { withFileTypes: true })
     const observed = await mapFileChecks(entries, async (entry) => {
       checkCancelled(opts.signal)
@@ -406,15 +423,26 @@ async function hashDirectoryOnce(
     return next
   })
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
+  const observe = () => {
+    if (!opts.observeTree || !directories) return
+    for (const { file, observed } of files) directories.set(file, observed)
+    opts.observeTree(dir, root, directories)
+  }
   const cache = verification
     ? undefined
     : {
-        key: treeKey(root, rules),
-        signature: treeSignature(files.map(({ rel, observed }) => ({ rel, stat: observed }))),
+        key: opts.observeTree ? `${treeKey(root, rules)}\0observed` : treeKey(root, rules),
+        signature: treeSignature(
+          files.map(({ rel, observed }) => ({ rel, stat: observed })),
+          opts.observeTree !== undefined,
+        ),
       }
   if (cache) {
     const known = knownDigest(cache.key, rootStat, cache.signature)
-    if (known !== undefined) return known
+    if (known !== undefined) {
+      observe()
+      return known
+    }
   }
   const hashFile = async ({ rel, file, observed }: (typeof files)[number], chunk: Uint8Array) => {
     checkCancelled(opts.signal)
@@ -460,7 +488,7 @@ async function hashDirectoryOnce(
     )
       throw sourceError('package file changed while hashing', 'tree-changed')
   })
-  if (directories)
+  if (verification && directories)
     await mapFileChecks([...directories], async ([directory, observed]) => {
       checkCancelled(opts.signal)
       await verifyDirectory(directory, observed)
@@ -493,6 +521,7 @@ async function hashDirectoryOnce(
       files.map(({ observed }) => observed.mtimeMs),
       manifest,
     )
+  observe()
   return rememberManifest(digest, manifest)
 }
 
@@ -507,7 +536,7 @@ async function verifyDirectory(directory: string, observed: Stats | undefined): 
     throw sourceError('package directory changed while hashing', 'tree-changed')
 }
 
-function sameFileObservation(a: Stats, b: Stats): boolean {
+export function sameFileObservation(a: Stats, b: Stats): boolean {
   return (
     a.dev === b.dev &&
     a.ino === b.ino &&

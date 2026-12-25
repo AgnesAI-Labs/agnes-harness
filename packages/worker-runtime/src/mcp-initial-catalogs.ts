@@ -1,7 +1,6 @@
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/base'
 
-/** How long a cold catalog attempt remains joinable. Matches the live apply cap. */
-export const FIRST_ATTEMPT_TIMEOUT_MS = 10_000
+export { FIRST_ATTEMPT_TIMEOUT_MS } from './mcp-attempt-budget.js'
 
 /** Waits until every attempt settled, the deadline elapsed, or the caller aborted. Never rejects. */
 export async function settledWithin(
@@ -64,14 +63,18 @@ function selectsBackground(
  */
 export function createMcpInitialCatalogs() {
   const attempts = new Map<Promise<unknown>, { deadline: number; serverId: string | undefined }>()
+  const trackUntil = (ready: Promise<unknown>, deadline: number, backgroundServerId?: string) => {
+    attempts.set(ready, { deadline, serverId: backgroundServerId })
+    const remove = () => {
+      attempts.delete(ready)
+    }
+    void ready.then(remove, remove)
+  }
   return {
     track(ready: Promise<unknown>, timeoutMs: number, backgroundServerId?: string) {
-      attempts.set(ready, { deadline: performance.now() + timeoutMs, serverId: backgroundServerId })
-      const remove = () => {
-        attempts.delete(ready)
-      }
-      void ready.then(remove, remove)
+      trackUntil(ready, performance.now() + timeoutMs, backgroundServerId)
     },
+    trackUntil,
     async settle(
       signal?: AbortSignal,
       explicitTools?: () => Iterable<string>,

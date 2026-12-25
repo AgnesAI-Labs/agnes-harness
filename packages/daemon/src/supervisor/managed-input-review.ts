@@ -1,12 +1,14 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { ManagedInputResult } from '@agnes/extension-api'
 import {
+  type ManagedInputCountResult,
   type ManagedInputDecideParams,
   type ManagedInputDecideResult,
   type ManagedInputGetParams,
   type ManagedInputGetResult,
   type ManagedInputListResult,
   rpcError,
+  validateMethod,
 } from '@agnes/protocol'
 import type { OwnerInputAttention } from './managed-input-notes.js'
 import type { ManagedInputRow } from './managed-session-inputs.js'
@@ -134,28 +136,76 @@ function listed(item: OwnerInputAttention): ManagedInputListResult['inputs'][num
 }
 
 export function registerManagedInputReview(ep: LocalEndpoint, deps: ManagedInputReviewDeps): void {
-  // The owner finds what needs them without knowing a key: inputs and parked receipts across sessions.
-  ep.register('_agnes/v1/managedInput.list', async (_params, context): Promise<ManagedInputListResult> => {
-    requireOwnerPage('managedInput.list', context)
+  async function readList(
+    method: 'managedInput.list' | 'managedInput.count',
+    context: CallContext,
+  ): Promise<ManagedInputListResult> {
+    requireOwnerPage(method, context)
+    const { principalId } = context.conn
+    const selectedSessions = new Set<string>()
+    const receiptSessions = new Map<string, string | null>()
     const mine = (sessionId: string) => {
+      if (selectedSessions.has(sessionId)) return true
       try {
-        deps.requireOwner('managedInput.list', sessionId, context)
+        deps.requireOwner(method, sessionId, context)
+        selectedSessions.add(sessionId)
         return true
       } catch {
         return false
       }
     }
-    const session = (owner: string) => {
+    const verify = () => {
+      if (context.signal.aborted || context.conn.principalId !== principalId)
+        throw rpcError('CAPABILITY_DENIED')
+      try {
+        requireOwnerPage(method, context)
+        for (const sessionId of selectedSessions) deps.requireOwner(method, sessionId, context)
+        for (const [owner, sessionId] of receiptSessions) {
+          if (sessionId !== null && deps.receiptSession(owner) !== sessionId)
+            throw rpcError('CAPABILITY_DENIED')
+        }
+      } catch {
+        // A revoked read carries no session id or details from the Worker or ownership gate.
+        throw rpcError('CAPABILITY_DENIED')
+      }
+    }
+    const inputs = deps.engine
+      .attention(LIST_LIMIT)
+      .slice(0, LIST_LIMIT)
+      .filter((item) => mine(item.input.sessionId))
+      .map(listed)
+    let receipts: unknown
+    try {
+      receipts = await deps.receipts({ op: 'parkedAll', limit: LIST_LIMIT })
+    } finally {
+      // Check the initial selection before using the Worker reply or reporting its failure.
+      verify()
+    }
+    const parkedReceipts = allParked(receipts, (owner) => {
+      const selected = receiptSessions.get(owner)
+      if (selected !== undefined) return selected
       const sessionId = deps.receiptSession(owner)
-      return sessionId !== undefined && mine(sessionId) ? sessionId : null
-    }
-    return {
-      inputs: deps.engine
-        .attention(LIST_LIMIT)
-        .filter((item) => mine(item.input.sessionId))
-        .map(listed),
-      parkedReceipts: allParked(await deps.receipts({ op: 'parkedAll', limit: LIST_LIMIT }), session),
-    }
+      const mapped = sessionId !== undefined && mine(sessionId) ? sessionId : null
+      receiptSessions.set(owner, mapped)
+      return mapped
+    })
+    context.beforeRespond?.(verify)
+    return { inputs, parkedReceipts }
+  }
+
+  // Both reads start from the same owner-scoped list across sessions.
+  ep.register('_agnes/v1/managedInput.list', (_params, context) => readList('managedInput.list', context))
+  ep.register('_agnes/v1/managedInput.count', async (_params, context): Promise<ManagedInputCountResult> => {
+    const result = await readList('managedInput.count', context)
+    // The endpoint checks list results on the wire. Check the same rows before discarding them.
+    const validation = validateMethod('_agnes/v1/managedInput.list', 'result', result)
+    if (!validation.ok)
+      throw rpcError('INTERNAL_ERROR', {
+        code: 'RESULT_INVALID',
+        method: '_agnes/v1/managedInput.count',
+        errors: validation.errors,
+      })
+    return { count: result.inputs.length + result.parkedReceipts.length }
   })
   ep.register('_agnes/v1/managedInput.get', async (params, context): Promise<ManagedInputGetResult> => {
     const { sessionId, key } = params as ManagedInputGetParams

@@ -1,36 +1,18 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
+import '@agnes/core'
 import {
-  type BeforeCompactPayload,
-  type CompactionPlan,
-  type Enforcement,
-  type Operation,
-  type SandboxExecBackend,
-  type SandboxSeam,
-  type SandboxWorkspaceBackend,
-  SEAM_NAMES,
-  type SeamName,
-  type WorkspaceHookSandbox,
-} from '@agnes/core'
-import {
-  type CompactionEngine,
   definePersistenceProvider,
-  type ExtensionManifest,
-  type HookInvocationSnapshot,
-  type Logger,
   type PersistenceProvider,
   ProviderError,
   type SandboxProvider,
 } from '@agnes/extension-api'
-import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
-import type { PrivacyTrajectoryCapability } from '@agnes/host-artifacts/trajectory-contract'
 import { HostError, type HostErrorCode } from '@agnes/host-common/errors'
 import type { Lockfile } from '@agnes/host-common/packages/lockfile'
 import { packageDir } from '@agnes/host-common/packages/sources'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
-import type { ComputerUseBackendProvider } from '@agnes/host-computer-use/computer-use/windows-driver-backend'
 import {
   type AgnesPluginManifestEntry,
   loadPackagePlugins,
@@ -39,32 +21,19 @@ import {
   preflightPackagePluginsAsync,
   type RuntimePluginSnapshot,
 } from '@agnes/package-manager'
-import type { PackageSnapshotCandidateRef } from '@agnes/plugin-runtime/host'
-import { normalizePluginExport, type VerifiedRowEntry } from '@agnes/plugin-runtime/host'
+import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { checkProvidedExternals, PluginModuleError } from '@agnes/plugin-runtime/provided-externals'
-import type { JsonValue } from '@agnes/protocol'
-import type { SeamAdapters } from '../contracts/adapters.js'
 import type {
   BuildCompactionPlan,
-  IsolatedEcosystemFactory,
-  IsolatedEcosystemPreparation,
   LoadedRuntimePackage,
-  OperationDeps,
   OperationTable,
   PackageLoader,
   PackageModule,
-  RuntimeFactory,
-  RuntimeLanguage,
   SandboxWorkspaceProbeFactory,
-  SeamFactory,
-  SeamInitContext,
-  SeamProfileView,
-  SkillRuntimeDiscovery,
 } from '../contracts/package.js'
 import { RUNTIME_LANGUAGES } from '../contracts/package.js'
 import { PluginImportError } from '../ext-host/loader.js'
 import { resolveEntry } from '../ext-host/manifest.js'
-import type { SkillRuntimeInput } from '../resources/skills.js'
 
 export type { WorkflowRunDefinition, WorkflowRunReader, WorkflowRunSource } from '@agnes/extension-api'
 export type {

@@ -2,19 +2,22 @@ import { copyFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { AGH_DIR } from '@agnes/protocol'
 import { expect, test } from './fixtures.js'
-import { accessible, screen, translated } from './quality.js'
+import { accessible, screen, settled, translated } from './quality.js'
 import {
   advanced,
   chooseWorkspace,
   closeSettings,
   expand,
   fresh,
+  newProject,
   preferences,
   section,
   sectionSurface,
   selectValue,
   settings,
   turn,
+  workspaceDialog,
+  workspacePicker,
 } from './ui.js'
 
 const pages = [
@@ -81,31 +84,24 @@ for (const locale of ['en', 'zh-CN'])
         await page.goto(runtime.url)
         await expect(page.getByTestId('first-run-skip')).toBeVisible()
         await page.getByTestId('first-run-skip').click()
-        // CLI setup may already have selected the workspace. Open the same picker explicitly.
-        const workspace = page.getByRole('dialog', {
-          name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
-          exact: true,
-        })
+        // CLI setup may already have selected a workspace. Open the path form from the composer.
+        const workspace = workspaceDialog(page, locale)
         if (!(await workspace.isVisible())) {
-          const createWorkspace = page
-            .getByRole('region', { name: locale === 'en' ? 'Select workspace' : '选择工作区', exact: true })
-            .getByRole('button', { name: locale === 'en' ? 'New workspace…' : '新建工作区…', exact: true })
+          const chip = page.locator('#composer-workspace')
+          const picker = workspacePicker(page, locale)
+          const createWorkspace = newProject(page, locale)
           await expect(async () => {
             if (await workspace.isVisible()) return
-            await expect(page.locator('#composer-workspace')).toBeEnabled({ timeout: 10_000 })
-            if (!(await createWorkspace.isVisible())) await page.locator('#composer-workspace').click()
+            await expect(chip).toBeEnabled({ timeout: 10_000 })
+            if (!(await picker.isVisible())) await chip.press('Enter')
             await expect(createWorkspace).toBeVisible({ timeout: 2_000 })
+            await expect(picker.getByRole('searchbox')).toBeFocused({ timeout: 2_000 })
             await createWorkspace.click({ timeout: 2_000 })
             await expect(workspace).toBeVisible({ timeout: 2_000 })
+            await expect(picker).toBeHidden({ timeout: 2_000 })
           }).toPass({ timeout: 30_000 })
         }
-
-        await expect(
-          page.getByRole('dialog', {
-            name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
-            exact: true,
-          }),
-        ).toBeVisible()
+        await expect(workspace).toBeVisible()
         const quality = async (name: string, visual = false) => {
           await translated(page)
           expect(
@@ -138,6 +134,7 @@ for (const locale of ['en', 'zh-CN'])
           await expect(page.locator('#permission-picker-popover')).toBeVisible()
           await quality('agent-options', true)
           await page.keyboard.press('Escape')
+          await expect(page.locator('#composer-permission')).toBeFocused()
           await settings(page, locale)
           await section(page, 'model')
           const add = page.locator('#config-add-account')
@@ -159,13 +156,9 @@ for (const locale of ['en', 'zh-CN'])
           await expect(account).toBeHidden()
           await expect(add).toBeVisible()
         } else await advanced(page)
-        let fieldSurface = ''
         let popupSurface = ''
         let inputSurface = ''
         const readSurfaces = async () => {
-          fieldSurface = await page
-            .getByRole('searchbox', { name: locale === 'en' ? 'Search plugins' : '搜索插件', exact: true })
-            .evaluate((input) => getComputedStyle(input).backgroundColor)
           popupSurface = await page.getByTestId('home-page-plugins').evaluate((owner) => {
             const probe = document.createElement('div')
             probe.style.background = 'var(--agnes-bg-control)'
@@ -206,16 +199,16 @@ for (const locale of ['en', 'zh-CN'])
           }
           if (id === 'search') {
             await quality('settings-search', true)
+            const query = page.getByTestId('search-test-query')
+            await expect(query).toBeVisible()
+            await expect(query).toHaveCSS('background-color', inputSurface)
             await page.getByTestId('search-add').click()
             await expand(page.getByTestId('search-advanced'))
             await expect(page.getByTestId('search-api-key')).toBeEnabled()
-            for (const control of [
-              'search-api-key',
-              'search-endpoint',
-              'search-max-results',
-              'search-test-query',
-            ]) {
-              await expect(page.locator(`#${control}`)).toHaveCSS('background-color', fieldSurface)
+            for (const field of ['search-api-key', 'search-endpoint', 'search-max-results']) {
+              const control = page.locator(`#${field}`)
+              await expect(control).toBeVisible()
+              await expect(control).toHaveCSS('background-color', inputSurface)
             }
             await accessible(page, info, 'search-editor')
             await page.getByRole('button', { name: locale === 'en' ? 'Cancel' : '取消', exact: true }).click()
@@ -284,7 +277,7 @@ for (const locale of ['en', 'zh-CN'])
             await expect(page.locator('#mcp-secret')).toHaveAttribute('placeholder', /secret:\/\//)
             await page.mouse.move(0, 0)
             for (const control of ['mcp-name', 'mcp-executable', 'mcp-args', 'mcp-secret', 'mcp-tools']) {
-              await expect(page.locator(`#${control}`)).toHaveCSS('background-color', fieldSurface)
+              await expect(page.locator(`#${control}`)).toHaveCSS('background-color', inputSurface)
             }
             await expect(page.locator('#mcp-sandbox-trigger')).toHaveCSS('background-color', inputSurface)
             await accessible(page, info, 'mcp-advanced')
@@ -348,7 +341,13 @@ for (const locale of ['en', 'zh-CN'])
             await packageRow.scrollIntoViewIfNeeded()
             await expect(packageRow).toBeVisible()
             await screen(page, info, `discover-duplicate-versions-${locale}-${theme}`)
+            // Bring the click target into view before recording the card's position.
+            await picker.scrollIntoViewIfNeeded()
+            await picker.hover()
+            await settled(page)
+            await accessible(page, info, 'discover-duplicate-versions-hover')
             const cardBefore = await packageRow.boundingBox()
+            expect(cardBefore).not.toBeNull()
             await picker.click()
             await expect(combo).toHaveAttribute('aria-expanded', 'true')
             const listId = await combo.getAttribute('aria-controls')
@@ -363,8 +362,11 @@ for (const locale of ['en', 'zh-CN'])
             await expect(selectedVersion).toHaveCSS('border-radius', '12px')
             await expect(selectedVersion.locator('svg')).toBeVisible()
             await expect(otherVersion).toHaveAttribute('title', '')
+            await settled(page)
+            expect(await packageRow.boundingBox()).toEqual(cardBefore)
             await otherVersion.hover()
             await expect(otherVersion.locator('svg')).toHaveCount(0)
+            await settled(page)
             const hoverColor = await otherVersion.evaluate((row) => getComputedStyle(row).backgroundColor)
             await expect(selectedVersion).not.toHaveCSS('background-color', hoverColor)
             expect(await packageRow.boundingBox()).toEqual(cardBefore)

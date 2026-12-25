@@ -3,17 +3,20 @@ import type { SidebarGroupState, SidebarPaging } from '@agnes/web-units/shell'
 
 /** The server returns a session group one page at a time; 「展开显示」 adds one page per click. */
 const PAGE_ROWS = 5
+const MAX_REFRESH_GROUPS = 8
+const INVALID_PAGE = 'SESSION_SIDEBAR_PAGE_INVALID'
 
 const pagesOf = (rows: number): number => Math.max(1, Math.ceil(rows / PAGE_ROWS))
 
 type Row = PageSessionMeta['items'][number]
+type Schedule = (read: () => Promise<void>) => Promise<void>
 
 type Group = SidebarGroupState & {
   generation: number
   firstNext?: string | undefined
   pageRevision?: string | undefined
   pending?: Promise<void> | undefined
-  appending?: boolean
+  appending?: { refresh?: Schedule }
   retryAppend?: boolean
   /**
    * How many pages the user keeps open with 「展开显示」. A list change makes the page cursors stale,
@@ -23,8 +26,11 @@ type Group = SidebarGroupState & {
    */
   openPages: number
 }
-type PageStage = Pick<Group, 'total' | 'revision' | 'next' | 'firstNext' | 'pageRevision'> & {
-  items: Row[]
+type PageStage = {
+  page: Pick<Group, 'total' | 'revision' | 'next' | 'firstNext' | 'pageRevision'> & { items: Row[] }
+  previous: Map<string, Row>
+  seenIds: Set<string>
+  cursors: Set<string>
 }
 type Port = {
   groups(): Promise<SessionGroupsResult>
@@ -68,7 +74,7 @@ export function createSidebarPagination(
         ...view,
         // Waiting for the summary is part of an open group's background refresh too.
         loading: view.loading || (loading && view.opened),
-        refreshing: loading && refreshingMetadata && view.loaded && !appending,
+        refreshing: loading && view.refreshing === true && !appending,
       }),
     ),
     ready,
@@ -77,110 +83,140 @@ export function createSidebarPagination(
   })
   const rows = () => groups.flatMap((group) => group.items)
   const failCode = (value: unknown): string | undefined => (value as { data?: { code?: string } })?.data?.code
-  /**
-   * Reads one page. The guards in `load` decide when a caller may ask for it.
-   *
-   * A `sink` stages the rows instead of writing them to `group.items`: a refresh that rereads a
-   * multi-page group keeps the opened rows on screen and commits the whole staged list at once, so
-   * the intermediate one-page list never renders (and never collapses the group).
-   */
-  const readPage = (group: Group, append: boolean, sink?: PageStage): Promise<void> => {
-    const pageState = sink ?? group
-    if (group.pending) return group.pending
-    if (!group.opened || !group.ready || (append && (!pageState.next || group.stale)))
-      return Promise.resolve()
+  const readPage = (group: Group, cursor?: string) =>
+    port.list({ sidebar: { groupId: group.groupId }, limit: PAGE_ROWS, ...(cursor ? { cursor } : {}) })
+  const applyPage = (group: Group, page: PageSessionMeta, append: boolean, sink?: PageStage) => {
+    const pageState = sink?.page ?? group
+    if (page.total === undefined || page.revision === undefined || page.items.length > PAGE_ROWS)
+      throw new Error(sink ? INVALID_PAGE : 'SESSION_SIDEBAR_UNAVAILABLE')
+    if (sink) {
+      if (
+        (append && (page.revision !== pageState.pageRevision || page.total !== pageState.total)) ||
+        (!page.items.length && (append || page.next !== undefined || page.total !== 0)) ||
+        (page.next !== undefined && (!page.next || sink.cursors.has(page.next)))
+      )
+        throw new Error(INVALID_PAGE)
+      if (page.next !== undefined) sink.cursors.add(page.next)
+      for (const { sessionId } of page.items) {
+        if (sink.seenIds.has(sessionId)) throw new Error(INVALID_PAGE)
+        sink.seenIds.add(sessionId)
+      }
+    } else if (append && page.revision !== pageState.pageRevision) {
+      group.stale = true
+      return
+    }
+    const old = sink?.previous ?? new Map(group.items.map((row) => [row.sessionId, row]))
+    const incoming = page.items.map((row) => {
+      const previous = old.get(row.sessionId)
+      return previous && JSON.stringify(previous) === JSON.stringify(row) ? previous : row
+    })
+    if (!sink && append && incoming.some((row) => old.has(row.sessionId))) {
+      group.stale = true
+      return
+    }
+    if (sink) sink.page.items.push(...incoming)
+    else group.items = append ? [...group.items, ...incoming] : incoming
+    pageState.total = page.total
+    pageState.revision = page.revision
+    pageState.pageRevision = page.revision
+    pageState.next = page.next
+    if (!append) pageState.firstNext = page.next
+    if (!sink) {
+      group.loaded = true
+      group.stale = false
+      if (append || !page.next) group.openPages = pagesOf(group.items.length)
+    }
+  }
+  const restorePages = async (group: Group, pages: number, current: () => boolean) => {
+    const staged: PageStage = {
+      page: { items: [], total: group.total, revision: group.revision },
+      previous: new Map(group.items.map((row) => [row.sessionId, row])),
+      seenIds: new Set(),
+      cursors: new Set(),
+    }
+    do {
+      const cursor = staged.page.next
+      const page = await readPage(group, cursor)
+      if (!current()) return
+      applyPage(group, page, cursor !== undefined, staged)
+    } while (staged.page.next && pagesOf(staged.page.items.length) < pages)
+    Object.assign(group, staged.page, { loaded: true, stale: false })
+    if (!group.next) group.openPages = pagesOf(group.items.length)
+  }
+  const load = (
+    group: Group,
+    mode: 'first' | 'append' | 'reread' = 'first',
+    schedule?: Schedule,
+  ): Promise<void> => {
+    if (group.pending) {
+      if (schedule && group.appending) group.appending.refresh = schedule
+      return group.pending
+    }
+    const append = mode === 'append'
+    if (!group.opened || !group.ready || (append && !group.stale && !group.next)) return Promise.resolve()
     const generation = ++group.generation,
       connection = epoch,
-      cursor = append ? pageState.next : undefined
+      mutation = mutations,
+      pages = group.openPages
+    let staging = mode === 'reread' || (append && group.stale === true)
+    const owned = () => connection === epoch && group.generation === generation && groups.includes(group)
+    const current = () =>
+      owned() &&
+      group.opened &&
+      group.ready &&
+      ((!schedule && !staging) || (mutation === mutations && group.openPages >= pages))
     group.loading = true
-    group.appending = append && !sink
+    if (append) group.appending = {}
     delete group.error
     delete group.retryAppend
-    changed()
-    const current = () =>
-      epoch === connection && group.generation === generation && groups.includes(group) && group.opened
-    const pending = Promise.resolve().then(async () => {
+    const restore = async () => {
+      if (current()) await restorePages(group, pages, current)
+    }
+    const read = async () => {
       try {
-        const page = await port.list({
-          sidebar: { groupId: group.groupId },
-          limit: PAGE_ROWS,
-          ...(cursor ? { cursor } : {}),
-        })
         if (!current()) return
-        if (page.total === undefined || page.revision === undefined || page.items.length > PAGE_ROWS)
-          throw new Error('SESSION_SIDEBAR_UNAVAILABLE')
-        if (append && page.revision !== pageState.pageRevision) {
-          group.stale = true
-          return
+        if (!staging) {
+          try {
+            const page = await readPage(group, append ? group.next : undefined)
+            if (!current()) return
+            if (!group.appending?.refresh) applyPage(group, page, append)
+          } catch (failure) {
+            if (!current() || failCode(failure) !== 'SESSION_SIDEBAR_CURSOR_STALE') throw failure
+            group.stale = true
+          }
+          if (!append) return
+          // A focus refresh that joined this append already awaits us, even on a stale cursor.
+          const followUp = group.appending?.refresh
+          if (!group.stale && !followUp) return
+          staging = true
+          if (followUp) {
+            await followUp(restore)
+            return
+          }
+          if (refreshing) await refreshing
         }
-        // Identity of unchanged rows is matched against the list this page extends: the staged rows
-        // when the caller is rebuilding the group off-screen, the visible rows otherwise.
-        const source = sink && append ? sink.items : group.items
-        const old = new Map(source.map((row) => [row.sessionId, row]))
-        const incoming = page.items.map((row) => {
-          const previous = old.get(row.sessionId)
-          return previous && JSON.stringify(previous) === JSON.stringify(row) ? previous : row
-        })
-        if (append && incoming.some((row) => old.has(row.sessionId))) {
-          group.stale = true
-          return
-        }
-        if (sink) {
-          if (!append) sink.items.length = 0
-          sink.items.push(...incoming)
-        } else group.items = append ? [...group.items, ...incoming] : incoming
-        pageState.total = page.total
-        pageState.revision = page.revision
-        pageState.pageRevision = page.revision
-        pageState.next = page.next
-        group.loaded = true
-        group.stale = false
-        if (!append) pageState.firstNext = page.next
-        // A full group has nothing left to restore; an appended page moves the target along.
-        if (!sink && (append || page.next === undefined)) group.openPages = pagesOf(group.items.length)
+        await restore()
       } catch (failure) {
         if (!current()) return
-        group.retryAppend = append
-        if (failCode(failure) === 'SESSION_SIDEBAR_CURSOR_STALE') group.stale = true
-        else group.error = errorText(failure)
+        group.retryAppend = append && !staging && !group.appending?.refresh
+        // A stale error offers reload, which would fold the retained pages instead of retrying them.
+        if (staging && group.openPages > 1) group.stale = false
+        group.error = errorText(
+          failCode(failure) === 'SESSION_SIDEBAR_CURSOR_STALE' ? new Error(INVALID_PAGE) : failure,
+        )
       } finally {
-        if (current()) {
+        if (owned()) {
           group.loading = false
           group.pending = undefined
           delete group.appending
           changed()
         }
       }
-    })
-    group.pending = pending
-    return pending
-  }
-  const load = (group: Group, append = false): Promise<void> => {
-    // A summary read may replace the cursor even before a page request starts. A refresh that has
-    // just read its first page from that summary reads the rest through `restorePages` instead.
-    if (append && refreshing) return refreshing
-    return readPage(group, append)
-  }
-  /** Loads the pages an automatic reread folded away back, until `pages` pages are showing again. */
-  const restorePages = async (group: Group, pages: number, sink?: PageStage): Promise<boolean> => {
-    // A staged restore measures the rows collected so far; the visible list keeps its open pages.
-    const shown = () => sink?.items ?? group.items
-    // `readPage` answers without a request while its own guards hold (an unready summary, a page
-    // already in flight), so stop as soon as a read adds no row: a guarded no-op must not spin here.
-    while (
-      group.opened &&
-      (sink ?? group).next &&
-      !group.stale &&
-      !group.error &&
-      pagesOf(shown().length) < pages
-    ) {
-      const before = shown().length
-      const generation = group.generation
-      await readPage(group, true, sink)
-      if (sink && group.generation !== generation + 1) return false
-      if (shown().length === before) return false
     }
-    return true
+    const pending = schedule ? schedule(read) : Promise.resolve().then(read)
+    group.pending = pending
+    if (!schedule && (mode !== 'reread' || !loading)) changed()
+    return pending
   }
   const invalidate = (group: Group) => {
     delete group.retryAppend
@@ -202,6 +238,7 @@ export function createSidebarPagination(
       readRows = refreshRows
     refreshRows = false
     refreshingMetadata = readRows
+    for (const group of groups) group.refreshing = group.loaded && !group.stale
     loading = true
     error = undefined
     changed()
@@ -210,8 +247,7 @@ export function createSidebarPagination(
         const summary = await port.groups()
         if (connection !== epoch || mutation !== mutations) return
         const old = new Map(groups.map((group) => [group.groupId, group]))
-        const reload: Group[] = []
-        const reread: { group: Group; pages: number }[] = []
+        const reload = new Set<Group>()
         groups = summary.items.map((item) => {
           const group = old.get(item.groupId) ?? {
             ...item,
@@ -226,12 +262,6 @@ export function createSidebarPagination(
           if (group.stale || group.revision !== item.revision) {
             invalidate(group)
             group.stale = true
-            // 列表变了就替用户重读首页，不再让人点「重新加载」；随后把用户展开的页数补回来，
-            // 新建会话或发消息不会把列表折回收起状态。
-            if (group.opened && item.ready) {
-              reread.push({ group, pages: group.openPages })
-              reload.push(group)
-            }
           }
           // Counts alongside retained multi-page rows belong to that page's snapshot.
           const total = group.stale && group.items.length > PAGE_ROWS ? group.total : item.total
@@ -242,11 +272,10 @@ export function createSidebarPagination(
           if (
             group.opened &&
             group.ready &&
-            !group.pending &&
-            (!group.loaded || readRows) &&
-            group.items.length <= PAGE_ROWS
+            (!group.pending || group.appending) &&
+            (group.stale || !group.loaded || (readRows && group.refreshing))
           )
-            reload.push(group)
+            reload.add(group)
           return group
         })
         ready = summary.ready
@@ -259,42 +288,29 @@ export function createSidebarPagination(
             )
             if (first) {
               first.opened = true
-              reload.push(first)
+              reload.add(first)
             }
           }
         }
+        // Register pending reads before notifying observers so a patch can fence even a queued group.
+        const waiting: (() => void)[] = []
+        let scheduled = 0,
+          next = 0
+        const schedule: Schedule = (read) => {
+          const turn =
+            scheduled++ < MAX_REFRESH_GROUPS
+              ? Promise.resolve()
+              : new Promise<void>((start) => waiting.push(start))
+          return turn.then(read).finally(() => {
+            scheduled--
+            if (next < waiting.length) waiting[next++]?.()
+          })
+        }
+        const reads = Array.from(reload, (group) =>
+          load(group, group.stale || group.openPages > 1 ? 'reread' : 'first', schedule),
+        )
         changed()
-        // A reread group stages its whole multi-page list off-screen and commits once; every other
-        // group reads its first page straight into the visible list.
-        const rereading = new Set(reread.map(({ group }) => group))
-        await Promise.all([
-          ...[...new Set(reload)].filter((group) => !rereading.has(group)).map((group) => load(group)),
-          ...reread.map(async ({ group, pages }) => {
-            const staged: PageStage = {
-              items: [],
-              total: group.total,
-              revision: group.revision,
-              pageRevision: group.pageRevision,
-              next: group.next,
-              firstNext: group.firstNext,
-            }
-            const current = () =>
-              connection === epoch &&
-              mutation === mutations &&
-              groups.includes(group) &&
-              group.opened &&
-              group.openPages >= pages
-            const generation = group.generation
-            await readPage(group, false, staged)
-            if (!current() || group.generation !== generation + 1) return
-            if (!group.error && !group.stale && !(await restorePages(group, pages, staged))) return
-            // A failed or stale staged read keeps the rows already on screen; the next refresh retries.
-            if (!current() || group.error || group.stale) return
-            Object.assign(group, staged)
-            if (!group.next) group.openPages = pagesOf(staged.items.length)
-            changed()
-          }),
-        ])
+        await Promise.all(reads)
       } catch (failure) {
         if (connection === epoch) error = errorText(failure)
       } finally {
@@ -317,24 +333,25 @@ export function createSidebarPagination(
       for (const group of groups) {
         if (!group.items.some((previous) => previous.sessionId === row.sessionId)) continue
         // Fence older replies without discarding loaded pages, cursors or an idle retry state.
-        if (group.pending) invalidate(group)
+        group.refreshing = false
+        if (group.pending) {
+          invalidate(group)
+          group.stale = false
+        }
         group.items = group.items.map((previous) => (previous.sessionId === row.sessionId ? row : previous))
       }
       changed()
     },
     async created(workspaceId: string) {
       touched = true
-      // The refresh caused by the new session opens the group and restores the pages the user had
-      // open; this only has to make sure the group exists and shows its first page.
+      // Refresh owns an open group even if the user closes it or a page fails during the read.
+      if (groups.some((group) => group.groupId === workspaceId && group.opened)) return refresh()
+      const connection = epoch
       await refresh()
       const group = groups.find((item) => item.groupId === workspaceId)
-      if (!group) return
+      if (connection !== epoch || !group || group.opened) return
       group.opened = true
-      if (!group.loaded || group.stale || group.error) {
-        invalidate(group)
-        await load(group)
-      }
-      await restorePages(group, group.openPages)
+      await load(group)
     },
     reset() {
       epoch++
@@ -356,6 +373,7 @@ export function createSidebarPagination(
           invalidate(group)
           group.items = []
           group.loaded = false
+          group.refreshing = false
           group.stale = false
           group.openPages = 1
           delete group.next
@@ -386,8 +404,7 @@ export function createSidebarPagination(
           mutation = mutations,
           pages = pagesOf(group.items.length) + 1
         group.openPages = pages
-        // Focusing the frame can start a metadata refresh between pointerdown and click.
-        // Keep the click's intent, then use the refreshed cursor rather than the old one.
+        // Opening a session or focusing the frame can refresh the cursor between pointerdown and click.
         while (refreshing) {
           await refreshing
           if (
@@ -399,33 +416,12 @@ export function createSidebarPagination(
           )
             return
         }
-        if (!group.ready || error || group.error) return
-        if (group.stale) await load(group)
-        if (connection === epoch && groups.includes(group) && group.opened)
-          await restorePages(group, group.openPages)
-        if (mutation !== mutations) return
-        if (connection === epoch && groups.includes(group) && group.opened && group.stale) {
-          await load(group)
-          if (
-            connection === epoch &&
-            mutation === mutations &&
-            groups.includes(group) &&
-            group.opened &&
-            group.openPages >= pages
-          )
-            await restorePages(group, pages)
-        }
+        if (error || group.error || pagesOf(group.items.length) >= pages) return
+        await load(group, 'append')
       } else {
-        if (group.items.length > PAGE_ROWS || group.stale) {
-          // A failed staged refresh retained the old rows and cursor together. Rebuild the opened
-          // pages through the same staging path instead of appending to that older snapshot.
-          group.stale = true
-          await refresh()
-          return
-        }
-        await load(group, !group.stale && group.retryAppend === true)
-        // 追加页遇到过期游标时同样自动重读首页，不把「请重新加载」抛给用户。
-        if (group.stale && group.opened) await refresh()
+        if (refreshing) return refreshing
+        if (group.retryAppend) await load(group, 'append')
+        else await load(group, group.stale || group.openPages > 1 ? 'reread' : 'first')
       }
     },
     /** A locally persisted message must fence a page already in flight before the summary arrives. */
@@ -440,6 +436,7 @@ export function createSidebarPagination(
       for (const group of groups)
         if (group.groupId === groupId || group.items.some((row) => row.sessionId === id)) {
           invalidate(group)
+          group.refreshing = false
           group.stale = true
         }
     },

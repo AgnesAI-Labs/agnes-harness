@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { createAnsi } from '../../src/tui/ansi.js'
 import { CURSOR_MARKER, VStack } from '../../src/tui/component.js'
 import { Editor, type MentionState, Vim } from '../../src/tui/editor.js'
@@ -22,8 +22,13 @@ const unbox = (rows: string[]): string[] =>
 // about the screen and the hardware cursor rather than about the marker string.
 const draw = async (e: Editor, cols: number, rows = 4) => {
   const term = new FakeTerminal({ columns: cols, rows })
-  new Renderer(term, new VStack([e])).start()
-  return emulate(term, cols, rows)
+  const renderer = new Renderer(term, new VStack([e]))
+  try {
+    renderer.start()
+    return await emulate(term, cols, rows)
+  } finally {
+    renderer.stop()
+  }
 }
 
 describe('parseKey', () => {
@@ -68,6 +73,7 @@ describe('parseKey', () => {
       },
     }
     const renderer = new Renderer(term, root, false, { wheel: () => {}, copy: (text) => copied.push(text) })
+    onTestFinished(() => renderer.stop())
     renderer.start()
     expect(term.writes.join('')).toContain('\x1b[?1002h\x1b[?1006h')
     term.feed('\x1b[<0;7;1M')
@@ -926,9 +932,11 @@ describe('Editor on screen', () => {
 
   it('puts the cursor in front of the placeholder on an empty buffer', async () => {
     const e = new Editor({ placeholder: 'ask', onSubmit: () => {} })
+    const exitListeners = process.listeners('exit')
     const s = await draw(e, 12)
     expect(s.lines[0]).toBe('❯ ask')
     expect(s.cursor).toEqual({ row: 0, col: 2 })
+    expect(process.listeners('exit')).toEqual(exitListeners)
   })
 
   it('a line exactly as wide as the editor puts the cursor on the next row, not off the edge', async () => {

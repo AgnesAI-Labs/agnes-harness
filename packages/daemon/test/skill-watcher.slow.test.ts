@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { type BigIntStats, lstatSync, renameSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGH_DIR } from '@agnes/protocol'
-import { createResourceControlService, createSkillResourceStore } from '@agnes/resource-control-store'
+import {
+  createResourceControlService,
+  createSkillResourceStore,
+  type ResourceControlService,
+} from '@agnes/resource-control-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemorySessionWorkspaces } from '../src/storage/lister.js'
 import { MemoryWorkspaceStore, WorkspaceCatalog } from '../src/storage/workspaces.js'
@@ -12,10 +17,60 @@ import {
   isSkillChange,
   refreshThroughService,
   type SkillRefreshTarget,
+  type SkillWatcher,
   startSkillWatcher,
   type WatchFn,
   watchedPath,
 } from '../src/supervisor/skill-watcher.js'
+
+const contextIo = vi.hoisted(() => ({
+  file: '',
+  exists: 0,
+  opens: 0,
+  probes: 0,
+  watchPaths: new Set<string>(),
+  afterOpen: undefined as (() => void) | undefined,
+  probe: undefined as ((read: () => BigIntStats) => BigIntStats | Promise<BigIntStats>) | undefined,
+}))
+
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  return {
+    ...fs,
+    existsSync: (path: Parameters<typeof fs.existsSync>[0]) => {
+      if (path === contextIo.file) contextIo.exists++
+      return fs.existsSync(path)
+    },
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      const fd = fs.openSync(...args)
+      if (args[0] === contextIo.file) {
+        contextIo.opens++
+        contextIo.afterOpen?.()
+      }
+      return fd
+    },
+    watch: (...args: Parameters<typeof fs.watch>) => {
+      if (typeof args[0] === 'string' && contextIo.watchPaths.has(args[0]))
+        return { on: () => undefined, close: () => undefined }
+      return fs.watch(...args)
+    },
+  }
+})
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    lstat: async (...args: Parameters<typeof fs.lstat>) => {
+      const [path] = args
+      if (path === contextIo.file) {
+        contextIo.probes++
+        if (contextIo.probe) return contextIo.probe(() => lstatSync(path, { bigint: true }))
+      }
+      return fs.lstat(...args)
+    },
+  }
+})
 
 type FakeHandle = {
   path: string
@@ -33,12 +88,9 @@ function fakeFs(initial: string[] = []) {
       path,
       recursive,
       closed: false,
-      emit: (file) => {
-        if (!handle.closed) onEvent(file)
-      },
-      fail: (error) => {
-        if (!handle.closed) onError(error)
-      },
+      // Tests can also deliver callbacks queued before the handle was closed.
+      emit: onEvent,
+      fail: onError,
     }
     handles.push(handle)
     return {
@@ -189,6 +241,131 @@ describe('createSkillWatcher', () => {
     await watcher.close()
   })
 
+  describe('missing built-in user Skill root', () => {
+    const target = { rootKey: 'user-agnes' }
+    const fixtureRoot = '/fixture-root'
+    const skills = `${fixtureRoot}/skills`
+    const custom = `${fixtureRoot}/custom`
+    let watcher: SkillWatcher
+
+    afterEach(async () => {
+      await watcher.close()
+      vi.useRealTimers()
+    })
+
+    function start(
+      initial: string[],
+      existsOverride?: (fs: ReturnType<typeof fakeFs>, path: string) => boolean,
+    ) {
+      vi.useFakeTimers()
+      const fs = fakeFs(initial)
+      const exists = vi.fn((path: string) => (existsOverride ? existsOverride(fs, path) : fs.exists(path)))
+      const rec = recorder()
+      watcher = createSkillWatcher({
+        refresh: rec.refresh,
+        debounceMs: 10,
+        retryMs: 100,
+        watch: fs.watch,
+        exists,
+        log: { warn: vi.fn() },
+      })
+      return { fs, exists, calls: rec.calls }
+    }
+
+    it('recovers a missed create despite ancestor noise and stops probing once present', async () => {
+      const { fs, exists, calls } = start([fixtureRoot, '/workspace'])
+      watcher.watchRoot(target, [skills, custom])
+      watcher.watchWorkspace('w', '/workspace/skills', { refresh: false })
+
+      for (let elapsed = 0; elapsed < 180; elapsed += 30) {
+        await vi.advanceTimersByTimeAsync(30)
+        for (const handle of fs.live(fixtureRoot)) handle.emit('unrelated')
+      }
+      expect(calls).toEqual([])
+      fs.existing.add(skills)
+      fs.existing.add(custom)
+      fs.existing.add('/workspace/skills')
+      await vi.advanceTimersByTimeAsync(19)
+      expect(fs.live(skills)).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      expect(calls).toEqual([])
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+      expect(fs.live(custom)).toHaveLength(0)
+      expect(fs.live('/workspace/skills')).toHaveLength(0)
+      exists.mockClear()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(exists).not.toHaveBeenCalled()
+      expect(calls).toEqual([target])
+    })
+
+    it('refreshes when the root appears between the ancestor event probe and rearm', async () => {
+      let appearOnProbe = false
+      const { fs, calls } = start(['/'], (fs, path) => {
+        const exists = fs.exists(path)
+        if (appearOnProbe && path === skills) {
+          appearOnProbe = false
+          fs.existing.add(path)
+        }
+        return exists
+      })
+      watcher.watchRoot(target, skills)
+      fs.existing.add(fixtureRoot)
+      appearOnProbe = true
+      fs.live('/')[0]?.emit('fixture-root')
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+    })
+
+    it('detects the new root during error recovery and ignores late ancestor callbacks', async () => {
+      const { fs, calls } = start([fixtureRoot])
+      watcher.watchRoot(target, skills)
+      const [ancestor] = fs.live(fixtureRoot)
+      ancestor?.fail(new Error('EMFILE'))
+      fs.existing.add(skills)
+      await vi.advanceTimersByTimeAsync(110)
+      expect(calls).toEqual([target])
+      ancestor?.emit('skills')
+      ancestor?.fail(new Error('late'))
+      expect(fs.live(skills)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(calls).toEqual([target])
+    })
+
+    it.each(['close', 'replace'])('stops probing the old root on %s', async (action) => {
+      const { fs, exists, calls } = start([fixtureRoot, '/replacement'])
+      watcher.watchRoot(target, skills)
+      const [ancestor] = fs.live(fixtureRoot)
+      if (action === 'close') await watcher.close()
+      else watcher.watchRoot(target, '/replacement')
+      fs.existing.add(skills)
+      exists.mockClear()
+      ancestor?.emit('skills')
+      ancestor?.fail(new Error('late'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(exists).not.toHaveBeenCalled()
+      expect(fs.live(skills)).toHaveLength(0)
+      expect(calls).toEqual([])
+    })
+
+    it('drops a queued discovery when the root is replaced during debounce', async () => {
+      const { fs, calls } = start([fixtureRoot, '/replacement'])
+      watcher.watchRoot(target, skills)
+      fs.existing.add(skills)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fs.live(skills)[0]?.recursive).toBe(true)
+      expect(calls).toEqual([])
+      watcher.watchRoot(target, '/replacement')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(calls).toEqual([])
+      fs.live('/replacement')[0]?.emit('new/SKILL.md')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(calls).toEqual([target])
+    })
+  })
+
   it('falls back to the ancestor and refreshes when the Skill root is deleted', async () => {
     const fs = fakeFs(['/u', '/'])
     const rec = recorder()
@@ -292,18 +469,23 @@ describe('createSkillWatcher', () => {
       links: () => links,
     })
     watcher.watchRoot({ rootKey: 'user-claude' }, '/u', { followLinks: true })
-    expect(fs.live('/elsewhere/linked')[0]?.recursive).toBe(true)
+    const [linked] = fs.live('/elsewhere/linked')
+    expect(linked?.recursive).toBe(true)
     expect(fs.live('/elsewhere/solo.md')[0]?.recursive).toBe(false)
-    fs.live('/elsewhere/linked')[0]?.emit('.git/HEAD')
+    linked?.emit('.git/HEAD')
     await settle()
     expect(rec.calls).toEqual([])
-    fs.live('/elsewhere/linked')[0]?.emit('SKILL.md')
+    linked?.emit('SKILL.md')
     await settle()
     expect(rec.calls).toEqual([{ rootKey: 'user-claude' }])
     links = []
     fs.live('/u')[0]?.emit('linked')
     expect(fs.live('/elsewhere/linked')).toHaveLength(0)
     expect(fs.live('/elsewhere/solo.md')).toHaveLength(0)
+    await settle()
+    linked?.emit('SKILL.md')
+    await settle()
+    expect(rec.calls).toHaveLength(2)
     await watcher.close()
   })
 
@@ -587,5 +769,261 @@ describe('startSkillWatcher at daemon start', () => {
     await settle(400)
     expect(seen).toEqual([{ workspaceId }])
     await watcher.close()
+  })
+})
+
+describe('startSkillWatcher context configuration polling', () => {
+  const startupRefreshMs = 750
+  const configRefreshMs = 1_500
+  let directory = ''
+  let watcher: SkillWatcher | undefined
+
+  afterEach(async () => {
+    await watcher?.close()
+    watcher = undefined
+    vi.useRealTimers()
+    Object.assign(contextIo, { file: '', afterOpen: undefined, probe: undefined })
+    contextIo.watchPaths.clear()
+    if (directory) await rm(directory, { recursive: true, force: true })
+    directory = ''
+  })
+
+  async function fixture({ realTimers = false } = {}) {
+    directory = await realpath(await mkdtemp(join(tmpdir(), 'agnes-skill-watcher-context-')))
+    const home = join(directory, 'home')
+    const rootA = join(directory, 'custom-a')
+    const rootB = join(directory, 'custom-b')
+    await Promise.all([mkdir(join(home, 'skills'), { recursive: true }), mkdir(rootA), mkdir(rootB)])
+    const file = join(home, 'context.json')
+    const config = (root: string) => JSON.stringify({ customSkillRoots: [root] })
+    const warn = vi.fn()
+    const refresh = vi.fn()
+    const service: ResourceControlService = {
+      async call(method, params) {
+        if (method !== '_agnes/v1/skills.refresh') return { state: 'succeeded' }
+        expect(params).toMatchObject({ rootKey: 'user-agnes' })
+        refresh()
+        return { operationId: 'synthetic' }
+      },
+      recover: async () => undefined,
+    }
+    const catalog = new WorkspaceCatalog(
+      new MemoryWorkspaceStore(),
+      new MemorySessionWorkspaces(),
+      async (path) => ({ path, name: 'ws' }),
+    )
+    const start = async () => {
+      watcher = await startSkillWatcher({
+        service,
+        profile: 'p',
+        catalog,
+        env: { AGH_HOME: home },
+        log: { warn },
+      })
+    }
+    Object.assign(contextIo, {
+      file,
+      exists: 0,
+      opens: 0,
+      probes: 0,
+      probe: realTimers ? undefined : (read: () => BigIntStats) => read(),
+    })
+    // These fixtures exercise config polls; root file events are covered by the real watcher tests above.
+    for (const path of [join(home, 'skills'), rootA, rootB]) contextIo.watchPaths.add(path)
+    if (!realTimers) vi.useFakeTimers()
+    return { file, config, rootA, rootB, refresh, warn, start }
+  }
+
+  it.each([false, true])(
+    'avoids repeated sync configuration reads with a stable file=%s',
+    async (present) => {
+      const { file, config, rootA, refresh, warn, start } = await fixture()
+      if (present) await writeFile(file, config(rootA))
+      await start()
+      await vi.advanceTimersByTimeAsync(startupRefreshMs)
+      expect(refresh).toHaveBeenCalledTimes(1)
+      const { exists, opens } = contextIo
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(contextIo.exists - exists).toBeLessThan(6)
+      expect(contextIo.opens - opens).toBeLessThan(6)
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(warn).not.toHaveBeenCalled()
+    },
+  )
+
+  it('detects replacement, reports a continuous failure once, and refreshes on removal and repair', async () => {
+    const { file, config, rootA, rootB, refresh, warn, start } = await fixture()
+    await writeFile(file, config(rootA))
+    const oldTime = new Date('2025-01-01T00:00:00Z')
+    await utimes(file, oldTime, oldTime)
+    await start()
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    const replacement = `${file}.new`
+    await writeFile(replacement, config(rootB))
+    await utimes(replacement, oldTime, oldTime)
+    const before = await lstat(file, { bigint: true })
+    await rename(replacement, file)
+    const after = await lstat(file, { bigint: true })
+    expect(after.size).toBe(before.size)
+    expect(after.mtimeNs).toBe(before.mtimeNs)
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    await writeFile(file, '{')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('invalid context configuration'))
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    await rm(file)
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    await writeFile(file, config(rootA))
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(4)
+    await writeFile(file, '{')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(refresh).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps startup validation and catches a replacement during the startup read', async () => {
+    const { file, config, rootA, rootB, refresh, start } = await fixture()
+    await writeFile(file, '{')
+    await expect(start()).rejects.toThrow(SyntaxError)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+
+    await writeFile(file, config(rootA))
+    const replacement = `${file}.new`
+    await writeFile(replacement, config(rootB))
+    contextIo.afterOpen = () => {
+      contextIo.afterOpen = undefined
+      renameSync(replacement, file)
+    }
+    await start()
+    await vi.advanceTimersByTimeAsync(startupRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('validates the file again when it was replaced while being read', async () => {
+    const { file, config, rootA, rootB, refresh, start } = await fixture()
+    await writeFile(file, config(rootA))
+    await start()
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    const replacement = `${file}.new`
+    await writeFile(replacement, config(rootA))
+    await writeFile(file, config(rootB))
+    contextIo.afterOpen = () => {
+      contextIo.afterOpen = undefined
+      renameSync(replacement, file)
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await writeFile(file, config(rootB))
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces busy poll ticks into one follow-up and drops in-flight results on close', async () => {
+    const { file, config, rootA, rootB, refresh, warn, start } = await fixture()
+    await writeFile(file, config(rootA))
+    await start()
+    await vi.advanceTimersByTimeAsync(startupRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    const holdProbe = async () => {
+      const held = Promise.withResolvers<void>()
+      contextIo.probe = async (read) => {
+        contextIo.probe = (next) => next()
+        const observation = read()
+        await held.promise
+        return observation
+      }
+      const probesBefore = contextIo.probes
+      await vi.advanceTimersToNextTimerAsync()
+      expect(contextIo.probes).toBeGreaterThan(probesBefore)
+      return held.resolve
+    }
+    const release = await holdProbe()
+    const probesWhileBlocked = contextIo.probes
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(contextIo.probes).toBe(probesWhileBlocked)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    const replacement = `${file}.new`
+    await writeFile(replacement, config(rootB))
+    await rename(replacement, file)
+    release()
+    // The deferred work should finish promptly, before another regular poll is needed.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(contextIo.probes - probesWhileBlocked).toBeLessThanOrEqual(3)
+
+    await writeFile(file, config(rootA))
+    const releaseAfterClose = await holdProbe()
+    await vi.advanceTimersByTimeAsync(3_000)
+    const probesAtClose = contextIo.probes
+    const readsAtClose = contextIo.exists
+    await watcher?.close()
+    releaseAfterClose()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(contextIo.probes).toBe(probesAtClose)
+    expect(contextIo.exists).toBe(readsAtClose)
+    expect(warn).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('revalidates a matching identity and keeps invalid or unidentifiable observations out of the shortcut', async () => {
+    const { file, config, rootA, rootB, refresh, warn, start } = await fixture()
+    await writeFile(file, config(rootA))
+    const fixedIdentity = lstatSync(file, { bigint: true })
+    contextIo.probe = () => fixedIdentity
+    await start()
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await writeFile(file, config(rootB))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    await writeFile(file, ' '.repeat(65_537))
+    contextIo.probe = (read) => Object.assign(read(), { ino: 0n })
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('context configuration too large'))
+    expect(refresh).toHaveBeenCalledTimes(2)
+    await writeFile(file, config(rootA))
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(3)
+
+    await writeFile(file, config(rootB))
+    contextIo.probe = () => {
+      throw Object.assign(new Error('synthetic stat refusal'), { code: 'EACCES' })
+    }
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('synthetic stat refusal'))
+    contextIo.probe = (read) => read()
+    await vi.advanceTimersByTimeAsync(configRefreshMs)
+    expect(refresh).toHaveBeenCalledTimes(4)
+  })
+
+  it('notifies the resource service with real metadata probes and timers', async () => {
+    const { file, config, rootA, rootB, refresh, start } = await fixture({ realTimers: true })
+    await writeFile(file, config(rootA))
+    await start()
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    const replacement = `${file}.new`
+    await writeFile(replacement, config(rootB))
+    await rename(replacement, file)
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { timeout: 2_000 })
   })
 })

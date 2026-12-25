@@ -75,6 +75,8 @@ export function appRun(deps: AppDeps, state: AppState, core: Core, parts: Engine
     try {
       await sessions.ensureOrchestrator()
     } catch (error) {
+      const signal = deps.roleModels?.lifetime
+      if (closing() && signal?.aborted && error === signal.reason) return
       if (!(error instanceof SessionTaken) || closing()) throw error
       state.problem = new SetupError('sessionTaken', { session: error.key }).problem
       state.deployment = undefined

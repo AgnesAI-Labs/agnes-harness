@@ -49,6 +49,7 @@ type OpStateShape = { step?: number } | null
  *    `openForResume` starts opens the session inside core, which bumps `generation` and overwrites
  *    this very row in its own transaction. Releasing here first would leave a window between this
  *    delete and that open where a third writer could claim the session from under the resume.
+ *    An opener that awaits preparation can recheck the claim before starting the open.
  *    `openForResume(...).session.resume()` is then called and a `'resumed'` notice emitted.
  *  - `resume()` throwing is recorded (`resumed:false`, no notice, no claim touched) and left for the
  *    next pass rather than thrown onward, so one bad session in a batch does not stop the rest.
@@ -56,11 +57,16 @@ type OpStateShape = { step?: number } | null
 export async function reclaimExpired(o: {
   store: ReclaimStore
   now: number
-  /** Null when the session is already open, or opening, in this daemon: its writer is alive. */
+  /** Null when the opener declines recovery. After async preparation, call recheck just before opening. */
   openForResume: (
     sessionKey: string,
     runId: string,
-  ) => Promise<{ session: { resume(): Promise<ResumeReport> } } | null>
+    recheck: () => boolean,
+  ) => Promise<{
+    session: { resume(): Promise<ResumeReport> }
+    /** This attempt can still resume and report success. */
+    isCurrent?: () => boolean
+  } | null>
   notices: ReclaimNotices
   log?: (m: string) => void
   signal?: AbortSignal
@@ -70,21 +76,29 @@ export async function reclaimExpired(o: {
     if (o.signal?.aborted) break
     // A writer that is alive takes its lease back on its next write; if it did so after the listing,
     // the claim is no longer the one listed and is left alone.
-    const claimed = o.store.claimForReclaim(c.sessionKey, c.runId, c.until, o.now)
+    const readClaim = () => o.store.claimForReclaim(c.sessionKey, c.runId, c.until, o.now)
+    const claimed = readClaim()
     if (!claimed) continue
-    const op = claimed.opState ? (claimed.opState.data as OpStateShape) : null
-    if (!op) {
+    const opState = claimed.opState
+    const op = opState?.data as OpStateShape | undefined
+    if (!opState || !op) {
       out.push({ sessionKey: c.sessionKey, lastSeq: claimed.seq, resumed: false })
       continue
     }
-    const lastSeq = (claimed.opState as { seq: number }).seq
+    const lastSeq = opState.seq
+    const recheck = (): boolean => {
+      if (o.signal?.aborted) return false
+      // An idle claim can have been released by this read. Only the original open op may proceed.
+      const current = readClaim()?.opState
+      return current?.seq === lastSeq && Boolean(current.data)
+    }
     try {
-      const opened = await o.openForResume(c.sessionKey, c.runId)
+      const opened = await o.openForResume(c.sessionKey, c.runId, recheck)
       if (o.signal?.aborted) break
-      if (!opened) continue
-      const { session } = opened
-      const report = await session.resume()
+      if (!opened || opened.isCurrent?.() === false) continue
+      const report = await opened.session.resume()
       if (o.signal?.aborted) break
+      if (opened.isCurrent?.() === false) continue
       o.notices.emit('resumed', {
         sessionId: c.sessionKey,
         detail: {

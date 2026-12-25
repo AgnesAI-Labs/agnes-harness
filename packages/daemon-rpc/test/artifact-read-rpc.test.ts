@@ -353,10 +353,17 @@ describe('authenticated artifact read RPC', () => {
       },
       body: Uint8Array.from(bytes),
     }
+    const getMime = vi.fn(() => artifact.mime)
+    const hiddenMime = Object.defineProperty({ ...artifact }, 'mime', { enumerable: false })
+    const accessorMime = Object.defineProperty({ ...artifact }, 'mime', { get: getMime })
     const variants = [
       { ...base, artifact: { ...artifact, size: artifact.size + 1 } },
       { ...base, artifact: { ...artifact, mime: 'image/jpeg' } },
       { ...base, artifact: { ...artifact, sha256: 'f'.repeat(64) } },
+      { ...base, artifact: { sha256: artifact.sha256, size: artifact.size } },
+      { ...base, artifact: { ...artifact, [Symbol('extra')]: true } },
+      { ...base, artifact: hiddenMime },
+      { ...base, artifact: accessorMime },
       { ...base, headers: { ...base.headers, acceptRanges: 'items' } },
       { ...base, headers: { ...base.headers, contentType: 'image/jpeg' } },
       { ...base, headers: { ...base.headers, etag: `"${'f'.repeat(64)}"` } },
@@ -372,6 +379,7 @@ describe('authenticated artifact read RPC', () => {
         result: { ok: false, status: 500, code: 'artifact_unavailable' },
       })
     }
+    expect(getMime).not.toHaveBeenCalled()
 
     for (const result of [
       { ...base, status: 206 as const, body: Uint8Array.from(bytes.slice(0, 4)) },

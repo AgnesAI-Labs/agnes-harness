@@ -178,6 +178,8 @@ export function parseCaptureResult(value: unknown): ComputerUseCaptureResult {
   const source = raw.elements ?? textElements(wrapped.text)
   if (!Array.isArray(source)) throw new TypeError('capture.elements must be an array')
   const elements = source.map(element)
+  // Structured and text captures share the same action index lookup.
+  // A duplicate index can bind input to the wrong element.
   const indexes = new Set<number>()
   for (const entry of elements) {
     if (indexes.has(entry.index)) throw new TypeError('capture element indices must be unique')

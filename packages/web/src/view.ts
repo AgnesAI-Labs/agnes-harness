@@ -114,6 +114,10 @@ export type WebView = {
   statusState?: 'not-verified'
 }
 
+export function isTimelineBusy(timeline: UITimeline | undefined): boolean {
+  return timeline ? timeline.opState !== null : false
+}
+
 export function webView(
   timeline: UITimeline,
   receipt?: RunReceipt,
@@ -142,7 +146,7 @@ export function webView(
       ? turnVerificationStatus(last)
       : undefined
   return {
-    busy: timeline.opState !== null,
+    busy: isTimelineBusy(timeline),
     statusLabel: phaseKey ? t('timeline.status.runningPhase', { phase: phaseLabel }) : phaseLabel,
     ...(approval ? { approval } : {}),
     // Keep a stable timeline container for slot nodes; show a placeholder when no claim matches.

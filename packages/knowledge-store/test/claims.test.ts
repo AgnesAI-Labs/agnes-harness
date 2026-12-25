@@ -210,32 +210,71 @@ describe('claims in search', () => {
   })
 
   it('reports conflicts only across sources and only among the caller’s visible claims', () => {
-    const { store } = open()
-    store.addClaim(claim({ text: 'refund window is 30 days' }), me)
-    store.addClaim(
+    const { store, clock } = open()
+    const statement = 'refund window is 30 days'
+    const original = store.addClaim(claim({ text: statement }), me)
+    const receipt = store.addClaim(
       claim({ text: 'refund window needs a receipt', cite: '[kb:policy@v1#L3-3]', quote: 'receipt' }),
       me,
     )
     store.ingest(
-      { uri: 'handbook', text: 'Refunds within 60 days.', origin: text, trust: 'trusted' },
+      {
+        uri: 'handbook',
+        text: 'Refunds within 30 days.\nExceptions allow 60 days.',
+        origin: text,
+        trust: 'trusted',
+      },
       { principal: null },
     )
-    store.addClaim(
-      { ...claim({ text: 'refund window is 60 days', cite: '[kb:handbook@v1#L1-1]', quote: '60 days' }) },
-      { principal: 'bob' },
-    )
+    const exception = claim({
+      text: 'refund window is 60 days',
+      cite: '[kb:handbook@v1#L2-2]',
+      quote: '60 days',
+    })
+    store.addClaim(exception, { principal: 'bob' })
     const mine = search(store, 'refund window').filter((h) => h.kind === 'claim')
     expect(mine).toHaveLength(2)
     expect(mine.every((h) => h.claims[0]?.conflict === undefined)).toBe(true)
-    store.addClaim(
-      { ...claim({ text: 'refund window is 60 days', cite: '[kb:handbook@v1#L1-1]', quote: '60 days' }) },
-      me,
-    )
+    store.addClaim(claim({ text: statement, cite: '[kb:handbook@v1#L1-1]' }), me)
+    const byPolicy = (asOf?: number) =>
+      store
+        .search({ query: 'refund window', uri: 'policy', ...me, ...(asOf === undefined ? {} : { asOf }) })
+        .hits.filter((hit) => hit.kind === 'claim')
+        .map((hit) => [hit.claims[0]?.id, hit.claims[0]?.conflict])
+    const overlap = (line: number) =>
+      store
+        .read({ uri: 'policy', lineStart: line, lineEnd: line, ...me })
+        .claims.map((c) => [c.id, c.conflict])
+
+    const withoutException = [
+      [original.id, undefined],
+      [receipt.id, 'refund window'],
+    ]
+    expect(byPolicy()).toEqual(withoutException)
+    expect(overlap(1)).toEqual([[original.id, undefined]])
+    expect(overlap(3)).toEqual([[receipt.id, 'refund window']])
+
+    const different = store.addClaim(exception, me)
     const conflicted = search(store, 'refund window').filter((h) => h.kind === 'claim')
     expect(conflicted.map((h) => [h.uri, h.claims[0]?.conflict])).toEqual([
       ['policy', 'refund window'],
       ['policy', 'refund window'],
       ['handbook', 'refund window'],
+      ['handbook', 'refund window'],
+    ])
+    const beforeRetraction = clock.now
+    store.retract({ id: different.id, reason: 'exception withdrawn' }, me)
+    expect(byPolicy(beforeRetraction)).toEqual([
+      [original.id, 'refund window'],
+      [receipt.id, 'refund window'],
+    ])
+    expect(byPolicy()).toEqual(withoutException)
+    const beforeDeletion = clock.now
+    store.ingest({ uri: 'handbook', deleted: true, origin: text }, { principal: null })
+    expect(byPolicy(beforeDeletion)).toEqual(withoutException)
+    expect(byPolicy()).toEqual([
+      [original.id, undefined],
+      [receipt.id, undefined],
     ])
     store.close()
   })

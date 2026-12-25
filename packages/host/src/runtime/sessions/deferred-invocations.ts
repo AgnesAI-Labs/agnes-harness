@@ -7,7 +7,7 @@ import {
   type DeferredInvocationLedgerPort,
   type DeferredInvocationsService,
 } from '@agnes/host-providers/assemble/deferred-invocations'
-import type { Actor, EventEnvelope } from '@agnes/protocol'
+import type { EventEnvelope } from '@agnes/protocol'
 import type { Assembled } from '../assemble/assemble.js'
 import type { HostSession } from '../lifecycle/host.js'
 import { enqueueSystemInput } from './system-input.js'

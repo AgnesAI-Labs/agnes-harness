@@ -3,15 +3,23 @@
 // asserted on the AGH session calls and events instead of a DSH agent.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Effects } from '../../src/app/effects.js'
-import { type Candidate, Engine, key, latestReport, type Policy, type Trigger } from '../../src/core/index.js'
+import {
+  type Candidate,
+  Engine,
+  key,
+  latestAssignment,
+  latestReport,
+  type Policy,
+  type Trigger,
+} from '../../src/core/index.js'
 import { HealthBoard } from '../../src/infra/health.js'
 import { SettingsSchema } from '../../src/policy.js'
 import { SessionDelivery } from '../../src/runtime/delivery.js'
 import { SuperagentExecutor } from '../../src/runtime/executor.js'
 import { SessionRegistry, Sessions } from '../../src/runtime/sessions.js'
-import { fakeClient } from './fake-sdk.js'
+import { type FakeSession, fakeClient } from './fake-sdk.js'
 import { tempStore } from './helpers.js'
 
 let temp: ReturnType<typeof tempStore>
@@ -71,14 +79,16 @@ function setup(prepare = '') {
   }
   let closing = false
   let engine!: Engine
-  const deliveries = new HealthBoard().claim('deliveries')
+  const board = new HealthBoard()
+  const health = board.claim('worker')
+  const deliveries = board.claim('deliveries')
   const executor = new SuperagentExecutor({
     get engine() {
       return engine
     },
     store: temp.store,
     effects,
-    health: new HealthBoard().claim('worker'),
+    health,
     deliveries,
     stateDir: temp.dir,
     lifetime: lifetime.signal,
@@ -100,8 +110,8 @@ function setup(prepare = '') {
     outbox: { send: () => {}, status: () => undefined, withdraw: () => {} },
     prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome),
   })
-  const accept = () => {
-    engine.receive(message('1'))
+  const accept = (trigger = message('1')) => {
+    engine.receive(trigger)
     engine.evaluateDue()
     const candidate = requests.at(-1)!
     return engine.decide(candidate.triggers[0]!.id, {
@@ -127,7 +137,75 @@ function setup(prepare = '') {
     await stop()
     await effects.drain()
   })
-  return { fake, engine, executor, effects, relays, deliveries, accept, worker, watched, stop }
+  return {
+    fake,
+    engine,
+    executor,
+    effects,
+    sessions,
+    relays,
+    deliveries,
+    health,
+    lifetime,
+    accept,
+    worker,
+    watched,
+    stop,
+  }
+}
+
+async function restartWorker() {
+  const first = setup()
+  const ticketId = first.accept()
+  await first.effects.idle('launch')
+  await first.stop()
+  const session = first.worker(ticketId)
+  assert.isDefined(session)
+  const again = setup()
+  again.fake.sessions.set(session.id, session)
+  return { again, ticketId, session }
+}
+
+function delayedWorkerStream(session: FakeSession) {
+  let resolve!: () => void
+  let refuse!: (error: Error) => void
+  let attached = false
+  const subscribing = new Promise<void>((ok, fail) => {
+    resolve = ok
+    refuse = fail
+  }).then(() => {
+    attached = true
+  })
+  // The fake may be refused even if a test failed before an observer joined it.
+  void subscribing.catch(() => {})
+  const events = session.handle.events.bind(session.handle)
+  let canJoin = false
+  const filters: Parameters<typeof events>[0][] = []
+  let extraSubscriptions = 0
+  Object.assign(session.handle, {
+    events: (filter: Parameters<typeof events>[0]) => ({
+      [Symbol.asyncIterator]() {
+        const iterator = events(filter)[Symbol.asyncIterator]()
+        filters.push(filter)
+        canJoin = true
+        queueMicrotask(() => {
+          canJoin = false
+        })
+        return {
+          async next() {
+            await subscribing
+            return iterator.next()
+          },
+          return: iterator.return?.bind(iterator),
+        }
+      },
+    }),
+    joinEventStream: () => {
+      if (!canJoin) extraSubscriptions++
+      return subscribing
+    },
+  })
+  return { resolve, refuse, subscribing, attached: () => attached, extra: () => extraSubscriptions, filters }
 }
 
 describe('the executor', () => {
@@ -409,6 +487,229 @@ describe('the executor', () => {
     expect(reopened.pending.some((item) => item.preview.includes('also check the logout page'))).toBe(true)
     await stop()
   })
+
+  it.each([false, true])(
+    'reads the recovered worker head after its filtered subscribe with an early event: %s',
+    async (earlyEvent) => {
+      const { again, ticketId, session } = await restartWorker()
+      const stream = delayedWorkerStream(session)
+      if (earlyEvent) {
+        again.executor.watch(session.id, ticketId)
+        await again.watched(ticketId)
+        session.emit({ type: 'turn/start', data: {} })
+      }
+      const recoveryRead = again.executor.resume(false).then(async () => {
+        const binding = stream.attached()
+        const snapshot = await again.sessions.state(session.id)
+        await stream.subscribing
+        if (binding !== stream.attached()) throw new Error('transport closed: closed')
+        return snapshot
+      })
+      // Listen for failures even if the filter assertion below fails.
+      void recoveryRead.catch(() => {})
+      await again.watched(ticketId)
+      expect(stream.filters).toEqual([{ types: ['turn/start', 'turn/end', 'user/message'] }])
+      stream.resolve()
+      await expect(recoveryRead).resolves.toMatchObject({ running: false })
+      expect(stream.filters).toHaveLength(1)
+      expect(stream.extra()).toBe(0)
+      if (earlyEvent) await vi.waitFor(() => expect(again.executor.activeCount()).toBe(1))
+      expect(ticketOf(ticketId).assignments).toHaveLength(1)
+    },
+  )
+
+  it('completes the first assignment head read before its worker subscription can change the binding', async () => {
+    const { accept, effects, executor, fake, watched, worker } = setup()
+    let readStarted!: () => void
+    let finishRead!: () => void
+    const firstRead = new Promise<void>((resolve) => {
+      readStarted = resolve
+    })
+    const release = new Promise<void>((resolve) => {
+      finishRead = resolve
+    })
+    const create = fake.client.session.new
+    let headPending = true
+    let stream: ReturnType<typeof delayedWorkerStream> | undefined
+    fake.client.session.new = async (options) => {
+      const handle = await create(options)
+      const session = fake.sessions.get(handle.id)
+      assert.isDefined(session)
+      const subscription = delayedWorkerStream(session)
+      stream = subscription
+      const events = handle.events
+      handle.events = (filter) => ({
+        [Symbol.asyncIterator]() {
+          const iterator = events(filter)[Symbol.asyncIterator]()
+          if (headPending) subscription.resolve()
+          return iterator
+        },
+      })
+      const open = handle.projectUIOpening
+      let opening = false
+      handle.projectUIOpening = async (options) => {
+        const binding = subscription.attached()
+        const first = !opening
+        opening = true
+        const result = await open(options)
+        if (first) {
+          readStarted()
+          await release
+        }
+        if (binding !== subscription.attached()) throw new Error('transport closed: closed')
+        return result
+      }
+      const followUp = handle.followUp
+      handle.followUp = async (...args) => {
+        const sent = await followUp(...args)
+        session.emit({ type: 'turn/start', data: {} })
+        return sent
+      }
+      return handle
+    }
+    const ticketId = accept()
+    await firstRead
+    // Let an independent observer read and subscribe while the first projection is still in flight.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    headPending = false
+    finishRead()
+    await effects.idle('launch')
+    expect(ticketOf(ticketId).assignments.map((item) => item.state)).toEqual(['running'])
+    expect(worker(ticketId)?.pending).toHaveLength(1)
+    await watched(ticketId)
+    assert.isDefined(stream)
+    expect(stream.filters).toHaveLength(1)
+    expect(stream.attached()).toBe(false)
+    stream.resolve()
+    await vi.waitFor(() => expect(executor.activeCount()).toBe(1))
+  })
+
+  it('keeps recovery reads and watches serial and reports a subscription refusal without skipping the next worker', async () => {
+    const first = setup()
+    const refusedId = first.accept()
+    const goodId = first.accept({
+      ...message('2'),
+      threads: [{ source: 'chat', id: 'other' }],
+      channel: { source: 'chat', thread: 'other', address: { message: '2' } },
+    })
+    await first.effects.idle('launch')
+    await first.stop()
+
+    temp.store.tickets.save({ ...ticketOf(refusedId), createdAt: '2026-11-14T00:00:01Z' })
+    temp.store.tickets.save({ ...ticketOf(goodId), createdAt: '2026-11-14T00:00:02Z' })
+    const again = setup()
+    const refused = first.worker(refusedId)
+    const good = first.worker(goodId)
+    assert.isDefined(refused)
+    assert.isDefined(good)
+    again.fake.sessions.set(refused.id, refused)
+    again.fake.sessions.set(good.id, good)
+    const stream = delayedWorkerStream(refused)
+    const nextStream = delayedWorkerStream(good)
+    const resume = again.executor.resume(false)
+    await again.watched(refusedId)
+    expect(again.fake.loads).not.toContain(good.id)
+    stream.refuse(new Error('worker event subscription denied'))
+    await again.watched(goodId)
+    nextStream.resolve()
+    await resume
+    await vi.waitFor(() =>
+      expect(again.health.get()).toMatchObject({
+        state: 'error',
+        detail: 'Error: worker event subscription denied',
+      }),
+    )
+    expect(refused.listening()).toBe(0)
+    expect(good.listening()).toBe(1)
+    expect(ticketOf(refusedId).assignments).toHaveLength(1)
+    expect(ticketOf(goodId).assignments).toHaveLength(1)
+  })
+
+  it.each(['lifetime', 'shutdown'] as const)('releases a stalled subscription on %s', async (by) => {
+    const { again, ticketId, session } = await restartWorker()
+    const stream = delayedWorkerStream(session)
+    const resume = again.executor.resume(false)
+    await again.watched(ticketId)
+    if (by === 'lifetime') again.lifetime.abort()
+    else await again.executor.shutdown()
+    await resume
+    expect(session.listening()).toBe(0)
+    expect(stream.filters).toHaveLength(1)
+    expect(stream.extra()).toBe(0)
+    stream.refuse(new Error('late subscription failure'))
+  })
+
+  it('closes recovery during the initial head read without starting a late subscription', async () => {
+    const { again, session } = await restartWorker()
+    const stream = delayedWorkerStream(session)
+    let began!: () => void
+    let fail!: (error: Error) => void
+    const reading = new Promise<void>((resolve) => {
+      began = resolve
+    })
+    session.handle.projectUIOpening = () => {
+      began()
+      return new Promise((_, reject) => {
+        fail = reject
+      })
+    }
+    const resume = again.executor.resume(false)
+    await reading
+    await again.executor.shutdown()
+    await resume
+    fail(new Error('late opening failure'))
+    expect(stream.filters).toEqual([])
+    expect(stream.extra()).toBe(0)
+  })
+
+  it('preserves the watcher of the same SDK handle when recovery re-dispatches work', async () => {
+    const { again, ticketId, session } = await restartWorker()
+    const stream = delayedWorkerStream(session)
+    const resume = again.executor.resume(false)
+    await again.watched(ticketId)
+    stream.resolve()
+    await resume
+    const loading = again.sessions.currentHandle(session.id)
+    const assignment = latestAssignment(ticketOf(ticketId))
+    assert.isDefined(assignment)
+    again.engine.assignmentInterrupted(ticketId, assignment.id)
+    await again.effects.idle('launch')
+    expect(again.sessions.currentHandle(session.id)).not.toBe(loading)
+    expect(ticketOf(ticketId).assignments.map((item) => item.state)).toEqual(['ended', 'running'])
+    session.emit({ type: 'turn/start', data: {} })
+    await vi.waitFor(() => expect(again.executor.activeCount()).toBe(1))
+    expect(stream.filters).toHaveLength(1)
+  })
+
+  it.each(['subscription', 'next'] as const)(
+    'observes a replacement worker while the old %s is in flight',
+    async (waiting) => {
+      const { again, ticketId, session: original } = await restartWorker()
+      const stream = delayedWorkerStream(original)
+      const resume = again.executor.resume(false)
+      await again.watched(ticketId)
+      if (waiting === 'next') {
+        stream.resolve()
+        await resume
+      }
+      again.fake.remove(original.id)
+      const assignment = latestAssignment(ticketOf(ticketId))
+      assert.isDefined(assignment)
+      again.engine.assignmentInterrupted(ticketId, assignment.id)
+      await again.effects.idle('launch')
+      await resume
+      await again.watched(ticketId)
+      const replacement = again.worker(ticketId)
+      assert.isDefined(replacement)
+      expect(replacement).not.toBe(original)
+      expect(original.listening()).toBe(0)
+      if (waiting === 'subscription') stream.refuse(new Error('late subscription failure'))
+      replacement.emit({ type: 'turn/start', data: {} })
+      await vi.waitFor(() => expect(again.executor.activeCount()).toBe(1))
+      expect(stream.filters).toHaveLength(1)
+      expect(stream.extra()).toBe(0)
+    },
+  )
 
   it('after a restart, re-dispatches an assignment whose worker no longer runs and keeps one that still does', async () => {
     const first = setup()

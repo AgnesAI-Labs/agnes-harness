@@ -126,7 +126,8 @@ it('renders GFM blocks in body and thinking without interpreting user HTML', asy
   expect(host.textContent).toContain('<script>window.pwned = true</script>')
   await render('ALPHA\nBETA\nGAMMA\n\n```\none\ntwo\n```')
   const lines = host.querySelector('.conversation-markdown p')
-  expect([...lines!.childNodes].map((node) => (node.nodeName === 'BR' ? '<br>' : node.textContent))).toEqual([
+  if (!lines) throw Error('Markdown paragraph missing')
+  expect([...lines.childNodes].map((node) => (node.nodeName === 'BR' ? '<br>' : node.textContent))).toEqual([
     'ALPHA',
     '<br>',
     'BETA',
@@ -255,14 +256,28 @@ it('resolves a reference and copies exact displayed code with success and failur
   expect(button?.textContent).toBe('复制失败')
 })
 
-it('preserves escaped tags in code and entities in prose without creating image requests', async () => {
+it('preserves escaped tags in code and entities and literal dollars in prose without creating links or images', async () => {
+  const collision = '\uE000AGH_LITERAL_0\uE001'
   await render(
-    'Fish &amp; Chips and &lt;em&gt;literal&lt;/em&gt;\n\n`\\<img src="https://example.test/inline.png">`\n\n```txt\n\\<img src="https://example.test/code.png">\n```',
+    [
+      'A \\<fee value="$"> B',
+      'A \\<fee value="$$"> B',
+      `${collision} \\<img src="https://example.test/p?a=1&amp;b=2"> \\<fee value="$">`,
+      'Fish &amp; Chips and &lt;em&gt;literal&lt;/em&gt;',
+      '`\\<img src="https://example.test/inline.png">`',
+      '```txt\n\\<img src="https://example.test/code.png">\n```',
+    ].join('\n\n'),
   )
-  expect(host.textContent).toContain('Fish & Chips and <em>literal</em>')
-  expect(host.querySelector('p code')?.textContent).toContain('\\<img src="https://example.test/inline.png">')
+  expect([...host.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+    'A <fee value="$"> B',
+    'A <fee value="$$"> B',
+    `${collision} <img src="https://example.test/p?a=1&b=2"> <fee value="$">`,
+    'Fish & Chips and <em>literal</em>',
+    '\\<img src="https://example.test/inline.png">',
+  ])
+  expect(host.querySelector('p code')?.textContent).toBe('\\<img src="https://example.test/inline.png">')
   expect(host.querySelector('pre code')?.textContent).toContain('\\<img src="https://example.test/code.png">')
-  expect(host.querySelector('img')).toBeNull()
+  expect(host.querySelector('img, a, fee, em')).toBeNull()
 })
 
 it('keeps an unterminated escaped tag literal and does not autolink its URL', async () => {

@@ -12,7 +12,6 @@ import {
   MetaText,
   reportSuccess,
   Segmented,
-  SettingsDetails,
   SettingsList,
   SettingsPageActions,
   SettingsPageDescription,
@@ -53,24 +52,16 @@ import {
   rowsOf,
   type ScheduleChoices,
   type ScheduleRow,
-  type ScheduleRun,
   type SessionInfo,
   sessionsOf,
   type Workspace,
   workspacesOf,
 } from './schedule-model.js'
 import { useScheduleOrder } from './schedule-order.js'
-import { OutcomeTag, ScheduleHistory, ScheduleRecords, type ScheduleRecordsApi } from './schedule-records.js'
+import { ScheduleHistory, ScheduleRecords, type ScheduleRecordsApi } from './schedule-records.js'
 import { useScheduleRefresh } from './schedule-refresh.js'
-import {
-  codeOf,
-  describeSchedule,
-  moment,
-  reasonText,
-  runDuration,
-  type Text,
-  when,
-} from './schedule-text.js'
+import { OutcomeTag, RunHistory, sessionHref } from './schedule-run-history.js'
+import { codeOf, describeSchedule, reasonText, type Text, when } from './schedule-text.js'
 
 export { describeSchedule, localTimeZone } from './schedule-text.js'
 
@@ -91,63 +82,6 @@ export type SchedulesApi = ScheduleRecordsApi & {
 }
 
 const NO_CHOICES: ScheduleChoices = { modes: [], presets: [], models: [] }
-
-/** The session a run happened in, opened in the workbench. */
-const sessionHref = (key: string) => `/?session=${encodeURIComponent(key)}`
-
-function RunHistory({ runs, ux }: { runs: readonly ScheduleRun[]; ux: Text }) {
-  return (
-    <SettingsDetails
-      compact
-      title={ux('historyCount', { count: runs.length })}
-      data-testid="schedules-history"
-    >
-      <ul className="automation-history">
-        {[...runs].reverse().map((run) => {
-          const took = runDuration(run, ux)
-          const reason =
-            run.needsAttention ||
-            run.outcome === 'failed' ||
-            run.outcome === 'waiting_approval' ||
-            run.outcome === 'needs_attention'
-              ? (reasonText(run.reason, ux) ?? run.detail)
-              : undefined
-          return (
-            <li
-              key={`${run.at}:${run.sessionKey ?? ''}:${run.outcome}`}
-              data-testid="schedules-delivery"
-              data-outcome={run.outcome}
-              data-failed={run.outcome === 'failed' ? true : undefined}
-            >
-              <Icon
-                name={
-                  run.outcome === 'failed'
-                    ? 'x'
-                    : ['waiting_approval', 'needs_attention'].includes(run.outcome)
-                      ? 'clock'
-                      : 'check'
-                }
-                size={16}
-              />
-              {moment(run.at)}
-              <OutcomeTag run={run} ux={ux} />
-              {(run.needsAttention || ['waiting_approval', 'needs_attention'].includes(run.outcome)) && (
-                <MetaText>{ux('needsAttention')}</MetaText>
-              )}
-              {took && <MetaText>{took}</MetaText>}
-              {reason && <MetaText>{reason}</MetaText>}
-              {run.sessionKey && (
-                <a data-testid="schedules-run-session" href={sessionHref(run.sessionKey)}>
-                  {run.outcome === 'waiting_approval' ? ux('approve') : ux('openRunSession')}
-                </a>
-              )}
-            </li>
-          )
-        })}
-      </ul>
-    </SettingsDetails>
-  )
-}
 
 /** A one-line read of a code-bearing failure; the generic sentence when there is no known code. */
 function failureText(error: unknown, ux: Text, t: Text): string {

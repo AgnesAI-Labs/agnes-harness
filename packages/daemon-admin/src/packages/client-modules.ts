@@ -1,15 +1,8 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { clientModuleRowIdForContribution } from '@agnes/daemon-foundation/composite-desired'
+import { additiveUiBindingDigest, type CompositionPatch, CompositionSessionStore } from '@agnes/host'
 import {
-  additiveUiBindingDigest,
-  type CompositionPatch,
-  CompositionSessionStore,
-  compositionModuleAllowed,
-} from '@agnes/host'
-import {
-  CLIENT_MAX_TOTAL_BYTES,
-  CLIENT_RESOURCE_MAX_TOTAL_BYTES,
   clientReleaseEvidence,
   hashDirectoryAsync,
   type InstalledInventory,
@@ -44,25 +37,45 @@ import {
   assetAuthority,
   authoritySet,
   checkAuthority,
+  clientAssetRowVisible,
   createPublishedAssetReads,
+  filterClientRoster as filterRoster,
   isAdditiveAssetPath,
   MAX_BATCH_READS,
   type ObservationStatus,
   observationAllows,
   type PendingRead,
+  type PublishedDocumentRead,
+  type PublishedSnapshotRows,
+  publishedDocumentReadState,
   type ReadAuthority,
   type ReadInput,
   type RowAssets,
   readAssetBatch,
+  requestedPublishedPaths,
+  retryAssetReadBatch,
   assetRoute as route,
   runtimeObservation,
   type SelectedAsset,
   type SourceTreeProof,
   sameActivation,
   sameReadAdapters,
+  selectCurrentAsset,
 } from './client-asset-reads.js'
 import { clientAssetPaths, clientResourceFiles } from './client-asset-references.js'
 import { createClientGenerations } from './client-generations.js'
+import {
+  measureAssetAddition,
+  mergeAssetRecords,
+  publishedPackageState,
+  RETAINED_SNAPSHOT_LIMIT,
+  reportableRetained,
+  retainCurrentRevision,
+  retainForGrace,
+  selectRosterRows,
+  singleActiveRevision,
+  snapshotRevisions,
+} from './client-module-diff.js'
 import { createClientModuleQueue } from './client-module-queue.js'
 import {
   clientAssetRecords,
@@ -76,7 +89,6 @@ import {
   readState,
   removeSnapshot,
   type StoredDeclaration,
-  sameAsset,
   saveState,
   snapshotBytes,
   snapshotContentDigest,
@@ -93,7 +105,6 @@ import {
   contributionProjection,
   historicalContribution,
   migrateRowAliases,
-  modulesForContributionRows,
   reconcileContributionActivations,
   rosterRevision,
   stripUnpinnedSessionUiRows,
@@ -178,9 +189,6 @@ type ClientRegistryInput = {
 
 type NativeOrIsolated = Exclude<ClientAdmission, { kind: 'denied' }>
 
-/** Extra reconciliations a read may run when the runtime moved on while it was being prepared. */
-const RUNTIME_CHANGED_READ_ATTEMPTS = 2
-
 type Reconciled = {
   roster: ClientModuleListAdditiveResult
   assets: readonly RowAssets[]
@@ -188,6 +196,7 @@ type Reconciled = {
   resourcesChanged: boolean
   /** How the runtime looked when the assets were selected; `runtime-changed` withholds every asset. */
   freshness: ObservationStatus
+  documentReads: ReadonlyMap<string, PublishedDocumentRead>
   authorities: ReadonlySet<ReadAuthority>
   checkCurrent(
     authorities: ReadonlySet<ReadAuthority>,
@@ -330,23 +339,6 @@ function supportsClientSlots(client: ClientContribution): boolean {
 
 export function createClientModuleRegistry(options: ClientModuleRegistryOptions): ClientModuleRegistry {
   const releaseEvidence = options.releaseEvidence ?? clientReleaseEvidence
-  const filterRoster = (
-    roster: ClientModuleListAdditiveResult,
-    selection: Pick<CompositionPatch, 'packages' | 'uiModules' | 'shell' | 'surfaces'> | undefined,
-  ) => {
-    if (!selection || (!selection.surfaces && !selection.shell && !selection.uiModules?.length)) return roster
-    const rows = roster.rows.filter((row) =>
-      compositionModuleAllowed(selection, {
-        id: row.rowId,
-        aliases: [row.moduleName, row.packageId ?? ''],
-        slots: row.slots ?? [],
-      }),
-    )
-    const statuses = roster.statuses.filter((status) =>
-      rows.some((row) => row.packageId === status.packageId),
-    )
-    return withRosterRows({ ...roster, statuses }, rows)
-  }
   const generations = createClientGenerations(options, createClientModuleRegistry)
   const { prune: pruneGenerationAssets, input: generationInput } = generations
   const generationRoster = async (
@@ -381,6 +373,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   const additiveSuspended = new Set<string>()
   const queuedReads = new Map<string, ReadBatch>()
   const pendingReads = new Set<PendingRead>()
+  const readLifetime = new AbortController()
   let closed = false
   const { tails, serialize, list, clearLists } = createClientModuleQueue(() => closed)
   const inputs = new Map<string, Parameters<ClientModuleRegistry['list']>[0]>()
@@ -466,7 +459,10 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     timers.set(profile, timer)
   }
 
-  const reconcile = async (input: ClientRegistryInput): Promise<Reconciled> => {
+  const reconcile = async (
+    input: ClientRegistryInput,
+    documentPaths?: ReadonlySet<string>,
+  ): Promise<Reconciled> => {
     if (!input.archive) publishedReads.invalidate(input.profile)
     const root = options.snapshotDirectory(input.profile, input.profileDirectory)
     await mkdir(root, { recursive: true, mode: 0o700 })
@@ -484,6 +480,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     let resourcesChanged = await pruneUntracked(root, state)
     let resourceFailure = false
     const packages: Record<string, PackageState> = {}
+    const publishedRows = new Map<string, PublishedSnapshotRows>()
+    const documentReads = new Map<string, PublishedDocumentRead>()
     const artifacts = input.archive
       ? { desired: input.archive.artifact, lastGood: input.archive.artifact }
       : options.runtimeArtifacts?.(input.profile)
@@ -593,25 +591,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     // expires.
     for (const [packageId, item] of Object.entries(state.packages)) {
       const inventoryRow = installed.get(packageId)
-      const packageTrusted =
-        inventoryRow === undefined
-          ? (truth.referenced.get(packageId)?.size ?? 0) > 0
-          : inventoryRow.trusted && inventoryRow.blockers.length === 0
-      if ((inventoryRow && !packageTrusted) || (!inventoryRow && !truth.useArtifact)) {
-        for (const revision of new Set([
-          ...(item.current ? [item.current] : []),
-          ...item.retained.map((entry) => entry.revision),
-        ]))
-          await removeSnapshot(root, packageId, revision)
-        resourcesChanged = true
-        continue
-      }
-      if (inventoryRow && !inventoryRow.enabled && !truth.useArtifact) {
-        for (const revision of new Set([
-          ...(item.current ? [item.current] : []),
-          ...item.retained.map((entry) => entry.revision),
-        ]))
-          await removeSnapshot(root, packageId, revision)
+      const revoked = inventoryRow && (!inventoryRow.trusted || inventoryRow.blockers.length > 0)
+      if (revoked || (!truth.useArtifact && !inventoryRow?.enabled)) {
+        for (const revision of snapshotRevisions(item)) await removeSnapshot(root, packageId, revision)
         resourcesChanged = true
         continue
       }
@@ -624,42 +606,27 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           await removeSnapshot(root, packageId, itemRetained.revision)
           resourcesChanged = true
         } else if (itemRetained.protected) {
-          retained.push({
-            revision: itemRetained.revision,
-            expiresAt: new Date(nowMs + retentionMs).toISOString(),
-          })
+          retained.push(retainForGrace(itemRetained.revision, nowMs, retentionMs))
         } else if ((await verifySnapshot(root, packageId, itemRetained.revision)) !== null)
           retained.push(itemRetained)
         else resourcesChanged = true
       }
-      const current =
-        item.current && (await verifySnapshot(root, packageId, item.current)) !== null
-          ? item.current
-          : undefined
+      const snapshot = item.current ? await verifySnapshot(root, packageId, item.current) : null
+      const current = snapshot ? item.current : undefined
+      if (documentPaths?.size && snapshot) publishedRows.set(packageId, snapshot.manifest.rows)
       if (item.current && !current) resourcesChanged = true
-      const currentReferenced = current && (truth.referenced.get(packageId)?.has(current) ?? false)
-      const currentPackage = installed.get(packageId)
-      if (
-        current &&
-        !currentReferenced &&
-        (currentPackage === undefined ||
-          !currentPackage.enabled ||
-          currentPackage.entry.integrity !== current) &&
-        retained.length < 8
-      ) {
-        retained.push({ revision: current, expiresAt: new Date(nowMs + retentionMs).toISOString() })
-        packages[packageId] = {
-          retained,
-          ...(item.declarations ? { declarations: item.declarations } : {}),
-          ...(item.rowAliases ? { rowAliases: item.rowAliases } : {}),
-        }
-      } else {
-        packages[packageId] = {
-          ...(current ? { current } : {}),
-          retained,
-          ...(item.declarations ? { declarations: item.declarations } : {}),
-          ...(item.rowAliases ? { rowAliases: item.rowAliases } : {}),
-        }
+      const keptCurrent = retainCurrentRevision(
+        current,
+        retained.length,
+        truth.referenced.get(packageId),
+        installed.get(packageId),
+      )
+      if (current && !keptCurrent) retained.push(retainForGrace(current, nowMs, retentionMs))
+      packages[packageId] = {
+        ...(keptCurrent ? { current: keptCurrent } : {}),
+        retained,
+        ...(item.declarations ? { declarations: item.declarations } : {}),
+        ...(item.rowAliases ? { rowAliases: item.rowAliases } : {}),
       }
     }
     state = { ...state, packages }
@@ -673,17 +640,17 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const publications = createPublicationChecks(input.inventory)
     for (const row of [...eligible.values()].sort((left, right) => left.id.localeCompare(right.id))) {
       const installedRevision = row.entry.integrity
-      const activeRows = [...truth.active.values()].filter((entry) => entry.packageId === row.id)
-      const revisions = new Set(activeRows.map((entry) => entry.revision))
       const selectedRevision = truth.useArtifact
-        ? revisions.size === 1
-          ? [...revisions][0]
-          : undefined
+        ? singleActiveRevision(truth.active, row.id)
         : row.enabled
           ? installedRevision
           : undefined
       if (!selectedRevision) continue
       const current = state.packages[row.id] ?? { retained: [] }
+      const published =
+        row.enabled && current.current === selectedRevision && selectedRevision === installedRevision
+          ? publishedRows.get(row.id)
+          : undefined
       const liveRow = live.get(row.id)
       const tree = input.archive
         ? input.archive.trees.get(row.id)
@@ -730,9 +697,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       const requiresBackend = activeDeclarations.some((item) => item.requiresBackend)
       const backendRevision = requiresBackend ? (observation?.actualIntegrity ?? null) : null
       const retained = current.retained.filter((item) => item.revision !== selectedRevision)
-      const reportRetained = retained.filter(
-        (item): item is Readonly<{ revision: string; expiresAt: string }> => item.expiresAt !== undefined,
-      )
+      const reportRetained = reportableRetained(retained)
       const baseStatus = { packageId: row.id, installedRevision: selectedRevision, backendRevision }
       if (migration.ambiguous.length) {
         statuses.push({ ...baseStatus, state: 'blocked', reason: 'resources-invalid' })
@@ -766,8 +731,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       }[] = []
       const packageFiles = new Map<string, Buffer>()
       const manifestFiles = new Map<string, VerifiedAsset>()
-      let packageBytes = 0
-      let packageCodeBytes = 0
+      let usage = { bytes: 0, codeBytes: 0 }
       const admissionFor = (item: ClientDeclaration) =>
         admitClient({
           release,
@@ -810,6 +774,29 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           (admission.kind === 'native' &&
             admission.source === 'approved-presentation' &&
             admission.grants.some((grant) => grant.roles.length))
+        const missingBackend = item.client.requiresBackendRows?.some(
+          (id) => !truth.backend.has(id) && !truth.activeBackendRows?.has(id),
+        )
+        const documentState =
+          published &&
+          needsRunning &&
+          !missingBackend &&
+          admission.kind === 'native' &&
+          admission.source !== 'approved-additive'
+            ? publishedDocumentReadState(observation, selectedRevision, tree.version)
+            : undefined
+        if (documentState && published && documentPaths) {
+          const paths = requestedPublishedPaths(documentPaths, published, item, tree, rendererEntries)
+          const selection = paths.length ? options.composition?.(input.profile) : undefined
+          const document = {
+            state: documentState,
+            packageId: row.id,
+            revision: selectedRevision,
+            version: tree.version,
+          }
+          if (clientAssetRowVisible(selection, item.rowId, item.moduleName, row.id, item.client.slots))
+            for (const path of paths) documentReads.set(path, document)
+        }
         if (needsRunning && !observation?.actualIntegrity) {
           statuses.push({ ...baseStatus, state: 'blocked', reason: 'backend-revision-unavailable' })
           continue
@@ -818,12 +805,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           statuses.push({ ...baseStatus, state: 'pending-activation' })
           continue
         }
-        if (
-          (needsRunning && observation?.actual !== 'running') ||
-          item.client.requiresBackendRows?.some(
-            (id) => !truth.backend.has(id) && !truth.activeBackendRows?.has(id),
-          )
-        ) {
+        if ((needsRunning && observation?.actual !== 'running') || missingBackend) {
           statuses.push({ ...baseStatus, state: 'blocked', reason: 'backend-not-running' })
           continue
         }
@@ -860,33 +842,14 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           additivePublicationUnavailable = true
           continue
         }
-        let fileCount = manifestFiles.size
-        let nextBytes = packageBytes
-        let nextCodeBytes = packageCodeBytes
-        let inconsistent = false
-        for (const file of records) {
-          const prior = manifestFiles.get(file.path)
-          if (prior) {
-            if (!sameAsset(prior, file)) inconsistent = true
-            continue
-          }
-          fileCount++
-          nextBytes += file.bytes
-          if (/\.(?:js|mjs|css|map)$/.test(file.path)) nextCodeBytes += file.bytes
-        }
-        if (
-          inconsistent ||
-          fileCount > 4096 ||
-          nextBytes > CLIENT_RESOURCE_MAX_TOTAL_BYTES ||
-          nextCodeBytes > CLIENT_MAX_TOTAL_BYTES
-        ) {
+        const nextUsage = measureAssetAddition(records, manifestFiles, usage)
+        if (!nextUsage) {
           statuses.push({ ...baseStatus, state: 'blocked', reason: 'resources-invalid' })
           resourceFailure = true
           if (assetAuthority(admission) === 'approved-additive') additivePublicationUnavailable = true
           continue
         }
-        packageBytes = nextBytes
-        packageCodeBytes = nextCodeBytes
+        usage = nextUsage
         for (const [path, bytes] of files) packageFiles.set(path, bytes)
         for (const file of records) manifestFiles.set(file.path, file)
         candidateRows.push({ item, admission, purpose, files: records, contentDigest })
@@ -909,7 +872,11 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           additivePublicationUnavailable = true
         continue
       }
-      if (current.current && current.current !== selectedRevision && retained.length >= 8) {
+      if (
+        current.current &&
+        current.current !== selectedRevision &&
+        retained.length >= RETAINED_SNAPSHOT_LIMIT
+      ) {
         resourceFailure = true
         statuses.push({
           ...baseStatus,
@@ -950,8 +917,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         additivePublicationUnavailable = true
         candidateRows.splice(additiveIndex, 1)
         if (!candidateRows.length) continue
-        const legacyRecords = new Map<string, VerifiedAsset>()
-        for (const { files } of candidateRows) for (const file of files) legacyRecords.set(file.path, file)
+        const legacyRecords = mergeAssetRecords(candidateRows.map(({ files }) => files))
         const legacyFiles = new Map<string, Buffer>()
         for (const [path, bytes] of packageFiles) if (legacyRecords.has(path)) legacyFiles.set(path, bytes)
         publication = await publish(legacyFiles, [...legacyRecords.values()])
@@ -991,29 +957,25 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         })
       }
       if (current.current && current.current !== selectedRevision)
-        retained.push({ revision: current.current, expiresAt: new Date(nowMs + retentionMs).toISOString() })
+        retained.push(retainForGrace(current.current, nowMs, retentionMs))
       const declarationMap = Object.fromEntries(
         activeDeclarations.map((item) => [item.rowId, storedDeclaration(item)]),
       )
-      const nextDeclarations = { ...(current.declarations ?? {}), [selectedRevision]: declarationMap }
+      const next = publishedPackageState(
+        current,
+        selectedRevision,
+        retained,
+        declarationMap,
+        migration.aliases,
+      )
       state = {
         ...state,
-        packages: {
-          ...state.packages,
-          [row.id]: {
-            current: selectedRevision,
-            retained,
-            declarations: nextDeclarations,
-            ...(Object.keys(migration.aliases).length ? { rowAliases: migration.aliases } : {}),
-          },
-        },
+        packages: { ...state.packages, [row.id]: next },
       }
       for (const [oldRowId, canonicalRowId] of Object.entries(migration.aliases))
         rowAliases[oldRowId] = canonicalRowId
       if (publication === 'published') resourcesChanged = true
-      const visible = retained.filter(
-        (item): item is Readonly<{ revision: string; expiresAt: string }> => item.expiresAt !== undefined,
-      )
+      const visible = reportableRetained(retained)
       for (const { item, admission, purpose, files, contentDigest } of candidateRows) {
         const activationId = state.activations?.[row.id]?.id ?? selectedRevision
         const projection = await contributionProjection(
@@ -1148,16 +1110,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const freshness = assets.length || additive ? await checkCurrent(authorities) : {}
     const allowed = assets.filter(({ admission }) => observationAllows(freshness, assetAuthority(admission)))
     const allowedRows = new Set(allowed.map((asset) => asset.rowId))
-    const selectedRows = rows.filter((row) => allowedRows.has(row.rowId))
-    const aliasTargets = new Set(
-      selectedRows
-        .filter((row) => row.documentAdmission?.kind !== 'approved-additive')
-        .map((row) => row.rowId),
-    )
-    const selectedModules = modulesForContributionRows(modules, selectedRows)
-    const selectedAliases = Object.fromEntries(
-      Object.entries(rowAliases).filter(([, target]) => aliasTargets.has(target)),
-    )
+    const visibleRoster = selectRosterRows(rows, modules, rowAliases, allowedRows)
     resourceFailures.set(input.profile, resourceFailure)
     scheduleExpiry(input.profile, state)
     const presentationUnavailable =
@@ -1170,10 +1123,10 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const rosterContent = {
       ...(presentationUnavailable ? { presentationAuthority: 'unavailable' as const } : {}),
       ...(additiveUnavailable ? { additiveAuthority: 'unavailable' as const } : {}),
-      rows: selectedRows,
-      modules: selectedModules,
+      rows: visibleRoster.rows,
+      modules: visibleRoster.modules,
       statuses,
-      ...(Object.keys(selectedAliases).length ? { rowAliases: selectedAliases } : {}),
+      ...(Object.keys(visibleRoster.aliases).length ? { rowAliases: visibleRoster.aliases } : {}),
     }
     const result: ClientModuleListAdditiveResult = {
       ...rosterContent,
@@ -1206,7 +1159,16 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         publishedReads.invalidate(input.profile)
       }
     }
-    return { roster: result, assets: allowed, state, resourcesChanged, freshness, authorities, checkCurrent }
+    return {
+      roster: result,
+      assets: allowed,
+      state,
+      resourcesChanged,
+      freshness,
+      documentReads,
+      authorities,
+      checkCurrent,
+    }
   }
 
   const retainedAsset = async (
@@ -1237,12 +1199,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           if (
             item.client.intelligentComponents?.length ||
             !supportsClientSlots(item.client) ||
-            (visible &&
-              !compositionModuleAllowed(visible, {
-                id: item.rowId,
-                aliases: [item.moduleName, row.id],
-                slots: item.client.slots ?? [],
-              }))
+            !clientAssetRowVisible(visible, item.rowId, item.moduleName, row.id, item.client.slots)
           )
             continue
           const files = await clientResourceFiles(tree.directory, item, 'document')
@@ -1277,10 +1234,16 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   const readBatch = (
     reads: readonly PendingRead[],
     prepared: Reconciled,
+    startupPaths: ReadonlySet<string>,
   ): Promise<'runtime-changed' | undefined> =>
     readAssetBatch(
       reads,
       async (input) => {
+        const startupRetry = input.purpose === 'document' && startupPaths.has(input.path)
+        const documentState =
+          input.purpose === 'document' ? prepared.documentReads.get(input.path)?.state : undefined
+        // A startup retry requires a still-current publication as well as fresh admission below.
+        if (startupRetry && documentState !== 'ready') return
         const root = options.snapshotDirectory(input.profile, input.profileDirectory)
         const visible = options.composition?.(input.profile)
         const rows = new Set(
@@ -1288,20 +1251,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
             .rows.filter((row) => !input.archive || historicalContribution(row))
             .map(({ rowId }) => rowId),
         )
-        let approved: { root: string; asset: SelectedAsset; kind: ReadAuthority } | undefined
-        for (const grant of prepared.assets) {
-          if (grant.purpose !== input.purpose || !rows.has(grant.rowId)) continue
-          const { packageId, revision, additiveBindingDigest } = grant
-          const file = grant.files.find(
-            ({ path }) => route(packageId, revision, path, additiveBindingDigest) === input.path,
-          )
-          if (!file) continue
-          const asset = { file, packageId, revision }
-          const authority = assetAuthority(grant.admission)
-          if (!authority) return { root, asset, kind: 'current' }
-          approved = { root, asset, kind: authority }
-        }
-        if (approved) return approved
+        const current = selectCurrentAsset(input, root, prepared.assets, rows)
+        if (current || startupRetry || documentState === 'starting') return current
         if (input.purpose === 'document' && !isAdditiveAssetPath(input.path)) {
           const asset = await retainedAsset(input, prepared.state, visible)
           if (asset) return { root, asset, kind: 'retained' }
@@ -1334,71 +1285,53 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const reads = [read]
     void serialize(profile, async () => {
       if (queuedReads.get(profile)?.reads === reads) queuedReads.delete(profile)
-      try {
-        await pruneGenerationAssets(input)
+      await pruneGenerationAssets(input)
+      if (closed) return
+      inputs.set(profile, input)
+      const published = await publishedReads.batch(input, reads)
+      if (closed) return
+      let selected = input
+      let remaining = reads
+      if (published) {
+        await readAssetBatch(reads, published.select, published.checkCurrent, delivery)
         if (closed) return
-        inputs.set(profile, input)
-        const published = await publishedReads.batch(input, reads)
-        if (closed) return
-        let selected = input
-        let remaining = reads
-        if (published) {
-          await readAssetBatch(reads, published.select, published.checkCurrent, delivery)
-          if (closed) return
-          const failure = published.failure()
-          if (!failure) return
-          if (failure.kind === 'terminal') {
-            emitResourceFailure(input)
-            return
-          }
-          remaining = reads.filter(
-            (member) => pendingReads.has(member) && failure.paths.has(member.input.path),
-          )
-          if (!remaining.length) return
-          selected = { ...input, inventory: failure.inventory }
-          inputs.set(profile, selected)
+        const failure = published.failure()
+        if (!failure) return
+        if (failure.kind === 'terminal') {
+          emitResourceFailure(input)
+          return
         }
-        let prepared = await reconcile(selected)
-        // A read can overlap an unrelated change (an install, an adoption, startup's first activation)
-        // that moves the inventory or activations on, either before reconciliation or while the bytes
-        // are read. Either check withholds every asset, so a page would get a 404 for packages that
-        // did not change. Reconcile against the fresh inventory a bounded number of times and read the
-        // withheld paths again; each pass verifies everything again.
-        let attempts = 0
-        const moveOn = async () => {
-          attempts++
-          selected = { ...selected, inventory: await selected.refreshInventory('asset-delivery') }
-          inputs.set(profile, selected)
-          prepared = await reconcile(selected)
-        }
-        while (
-          prepared.freshness === 'runtime-changed' &&
-          attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
-          !closed
-        )
-          await moveOn()
-        if (closed) return
-        recordRoster(selected, prepared.roster, prepared.resourcesChanged)
-        while (
-          (await readBatch(remaining, prepared)) === 'runtime-changed' &&
-          attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
-          !closed
-        ) {
-          remaining = remaining.filter((member) => pendingReads.has(member))
-          if (!remaining.length) return
-          do await moveOn()
-          while (
-            prepared.freshness === 'runtime-changed' &&
-            attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
-            !closed
-          )
-          if (closed) return
-          recordRoster(selected, prepared.roster, prepared.resourcesChanged)
-        }
-      } finally {
-        for (const member of reads) settleRead(member)
+        remaining = reads.filter((member) => pendingReads.has(member) && failure.paths.has(member.input.path))
+        if (!remaining.length) return
+        selected = { ...input, inventory: failure.inventory }
+        inputs.set(profile, selected)
       }
-    }).catch(() => undefined)
+      return retryAssetReadBatch(remaining, pendingReads, settleRead, readLifetime.signal, {
+        actual: (id) => selected.actual(id),
+        prepare: async (batch, documentPaths, startupPaths, canRetryRuntime) => {
+          const prepared = await reconcile(selected, documentPaths)
+          if (closed) return
+          let moved = prepared.freshness === 'runtime-changed'
+          if (!moved || !canRetryRuntime) {
+            recordRoster(selected, prepared.roster, prepared.resourcesChanged)
+            moved = (await readBatch(batch, prepared, startupPaths)) === 'runtime-changed' || moved
+          }
+          return { documents: prepared.documentReads, moved }
+        },
+        refresh: async () => {
+          const inventory = await selected.refreshInventory('asset-delivery')
+          if (closed) return
+          selected = { ...selected, inventory }
+          inputs.set(profile, selected)
+        },
+        serialize: (task) => serialize(profile, task),
+      })
+    })
+      .then((resume) => resume?.())
+      .finally(() => {
+        for (const member of reads) settleRead(member)
+      })
+      .catch(() => undefined)
     // Only callers adjacent at the profile's queue tail may share this preparation.
     if (!input.archive) queuedReads.set(profile, { input, reads, tail: tails.get(profile) })
   }
@@ -1526,6 +1459,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     },
     close() {
       closed = true
+      readLifetime.abort()
       clearLists()
       for (const read of pendingReads) settleRead(read)
       generations.close()

@@ -58,4 +58,25 @@ describe('createMcpStatusFrameBuffer', () => {
     buffer.open()
     expect(sent).toHaveLength(1)
   })
+
+  it('flushes the first reports with their assigned identity and drops retired or unbound reports', () => {
+    const sent: unknown[] = []
+    const buffer = createMcpStatusFrameBuffer((frame) => sent.push(frame), true)
+    const revision = 'a'.repeat(64)
+    let incumbent = true
+    const original = { id: '1'.repeat(32), revision, sequence: 1 }
+    buffer.report('a', status('a'), { observation: original, isCurrent: () => incumbent })
+    incumbent = false
+    buffer.report('a', status('a', 'unavailable'))
+    const first = { ...original, id: '2'.repeat(32), sequence: 2 }
+    const ready = { ...first, sequence: 3 }
+    buffer.report('a', status('a'), { observation: first, isCurrent: () => true })
+    buffer.report('a', status('a', 'ready'), { observation: ready, isCurrent: () => true })
+    buffer.open()
+    buffer.report('a', status('a', 'unavailable'))
+    expect(sent).toEqual([
+      { kind: 'resourceStatus', serverId: 'a', status: status('a'), observation: first },
+      { kind: 'resourceStatus', serverId: 'a', status: status('a', 'ready'), observation: ready },
+    ])
+  })
 })

@@ -256,9 +256,15 @@ it('lists a discovery group as one line with its count instead of one line per t
   expect(text).not.toContain('mcp__github__tool_7')
 })
 
-it.each(['allowed-once', 'rejected'] as const)(
-  'loads an auto-deferred tool by describe and preserves %s approval',
-  async (verdict) => {
+it.each([
+  ['builtin closed', 'allowed-once', 'builtin', false, false],
+  ['builtin closed', 'rejected', 'builtin', false, false],
+  ['external closed', 'allowed-once', 'trusted', false, false],
+  ['builtin open world', 'allowed-once', 'builtin', true, false],
+  ['builtin open schema', 'allowed-once', 'builtin', false, true],
+] as const)(
+  'loads an auto-deferred %s tool and preserves %s approval',
+  async (_label, verdict, trust, isOpenWorld, openSchema) => {
     const registry = new ToolRegistry()
     const executed: unknown[] = []
     const approvals: string[] = []
@@ -266,14 +272,27 @@ it.each(['allowed-once', 'rejected'] as const)(
       executed.push(args)
       return { content: [{ type: 'text', text: 'executed' }] }
     }) as ToolDef
+    const published = Type.Optional(Type.String({ description: '界🙂'.repeat(800) }))
+    const modelParameters = Type.Object({ published }, { additionalProperties: openSchema })
+    const parameters = Type.Object(
+      { internal_validator_field: Type.Optional(Type.String()), published },
+      { additionalProperties: openSchema },
+    )
     for (let i = 0; i <= AUTO_DEFER_MAX_TOOLS; i++)
       registry.add(
         {
           ...base,
           name: `remote_${i}`,
-          meta: { ...base.meta, deferLoading: 'auto', requiresApproval: 'always', discoveryGroup: 'Remote' },
+          ...(i === 3 ? { parameters, modelParameters } : {}),
+          meta: {
+            ...base.meta,
+            isOpenWorld,
+            deferLoading: 'auto',
+            requiresApproval: 'always',
+            discoveryGroup: 'Remote',
+          },
         },
-        { source: 'test', trust: 'builtin' },
+        { source: 'test', trust },
       )
     registry.add(
       {
@@ -319,9 +338,25 @@ it.each(['allowed-once', 'rejected'] as const)(
         provider.requests.map((request) => request.tools),
       )
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
-      expect(results[0]?.data).toMatchObject({ code: 'TOOL_NOT_DISCLOSED', isError: true })
-      // The refused call loads the tool itself, with the parameters the model was missing.
-      expect(JSON.stringify(results[0]?.data)).toContain('now loaded for the next request')
+      expect(results[0]?.data).toMatchObject({
+        code: 'TOOL_NOT_DISCLOSED',
+        isError: true,
+        content: [{ text: expect.stringContaining('now loaded for the next request') }],
+      })
+      const payload = results[0]?.data as { content: [{ text: string }] } | undefined
+      const refusal = payload?.content[0].text ?? ''
+      expect(refusal).toContain('Loading grants no permission.')
+      expect(refusal).not.toContain('internal_validator_field')
+      if (trust === 'builtin' && !isOpenWorld && !openSchema) {
+        const preview = refusal.match(/parameters: (.*)\. Loading grants no permission\./)?.[1] ?? ''
+        expect(preview).toContain('"published"')
+        expect(preview).toContain('界🙂')
+        expect(preview).not.toContain('\ufffd')
+        expect(Buffer.byteLength(preview)).toBeLessThanOrEqual(2048)
+      } else {
+        expect(refusal).not.toContain('"published"')
+        expect(refusal).not.toContain('界🙂')
+      }
       expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('remote_3')
       expect(executed).toEqual(verdict === 'allowed-once' ? [{}] : [])
       expect(approvals).toEqual(['remote_3'])

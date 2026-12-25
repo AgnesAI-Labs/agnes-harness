@@ -1,8 +1,14 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { readTool } from '@agnes/core/testkit'
 import type { Host, HostSession } from '@agnes/host'
 import { buildCompleteRuntimeTarget } from '@agnes/host'
+import { createTestHost } from '@agnes/host/testkit'
+import { LocalGate } from '@agnes/plugin-runtime/host'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
+import { admitWorkerCommand } from '../src/commands.js'
+import { parseWorkspaceBinding } from '../src/frames.js'
 import {
   SESSION_SCOPED_WORKER_METHODS,
   sessionIdleCloseMs,
@@ -16,10 +22,18 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup()
 })
 
+function gate() {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { held, release }
+}
+
 async function setup() {
   let now = Date.UTC(2026, 0, 1)
   let creates = 0
-  let onCreate: (o: Parameters<Host['createSession']>[0]) => void = () => {}
+  let onCreate: (o: Parameters<Host['createSession']>[0]) => void | Promise<void> = () => {}
   const t = await realHosted({
     limits: { 'worker.generation_idle_close_ms': 0 },
     idleCloseMs: T,
@@ -29,7 +43,7 @@ async function setup() {
         ...host,
         createSession: async (o: Parameters<Host['createSession']>[0]) => {
           creates++
-          onCreate(o)
+          await onCreate(o)
           return host.createSession(o)
         },
       }) as Host,
@@ -133,6 +147,54 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     t.onCreate(() => {})
     await t.hosted.open({ ...waking, requestId: 'retry-wake' })
     expect(t.hibernated('idle')).toBe(false)
+  })
+
+  it('keeps a shared wake alive when one browse is cancelled', async () => {
+    const t = await setup()
+    await t.open('shared')
+    writeFileSync(join(t.root, 'browse-fixture.txt'), 'synthetic')
+    await t.idle()
+    expect(t.hibernated('shared')).toBe(true)
+
+    let reachedWake = () => {}
+    const wakeStarted = new Promise<void>((resolve) => {
+      reachedWake = resolve
+    })
+    let releaseWake = () => {}
+    const blocked = new Promise<void>((resolve) => {
+      releaseWake = resolve
+    })
+    t.onCreate((options) => {
+      expect(options.historySignal).toBeUndefined()
+      reachedWake()
+      return blocked
+    })
+    const browse = (requestId: string) => ({
+      ...t.command('shared', 'workspaceFiles', { operation: 'list', browse: true, path: '' }),
+      requestId,
+      cancellableRead: true as const,
+    })
+    const dispatch = (requestId: string) => {
+      const frame = browse(requestId)
+      const registration = t.hosted.readCancellation.register(frame)
+      if (!registration) throw new Error('fixture browse was not registered')
+      return t.hosted.dispatch(frame, registration.signal).finally(registration.release)
+    }
+    const interrupted = dispatch('first-read')
+    const rejected = expect(interrupted).rejects.toMatchObject({ data: { code: 'SESSION_READ_CANCELLED' } })
+    try {
+      await wakeStarted
+      const peer = dispatch('peer-read')
+      t.hosted.readCancellation.cancel('first-read', 'shared')
+      releaseWake()
+      await rejected
+      await expect(peer).resolves.toMatchObject({
+        entries: expect.arrayContaining([{ name: 'browse-fixture.txt', kind: 'file' }]),
+      })
+      expect(t.creates()).toBe(2)
+    } finally {
+      releaseWake()
+    }
   })
 
   it('retains a session with a live process and hibernates after its cleanup completes', async () => {
@@ -505,19 +567,209 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     expect(t.creates()).toBe(created + 1)
   })
 
+  it.each(['hibernating', 'waking'])('cancels only the pending run while %s', async (phase) => {
+    const t = await setup()
+    const session = await t.open('target')
+    await t.open('peer')
+    const blocked = gate()
+    const entered = gate()
+    const hold = () => {
+      entered.release()
+      return blocked.held
+    }
+    if (phase === 'hibernating') {
+      const close = session.close.bind(session)
+      vi.spyOn(session, 'close').mockImplementationOnce(async () => {
+        await hold()
+        await close()
+      })
+    } else {
+      await t.idle()
+      t.onCreate(({ key }) => (key === 'target' ? hold() : undefined))
+    }
+    const idle = phase === 'hibernating' ? t.idle() : Promise.resolve()
+    const command = (key: string, method: 'run' | 'abort', runId = 'shared') =>
+      t.hosted.dispatch(t.command(key, method, { runId }))
+    const run = command('target', 'run')
+    const duplicate = command('target', 'run').catch((error: unknown) => error)
+    const peer = command('peer', 'run')
+    try {
+      await entered.held
+      await command('target', 'abort', 'later')
+      await command('target', 'abort')
+    } finally {
+      blocked.release()
+      await idle
+    }
+    await expect(run).resolves.toMatchObject({ reason: 'aborted', lastSeq: session.lastSeq })
+    expect(await duplicate).toEqual(new Error('run shared is already active'))
+    await expect(peer).resolves.toMatchObject({ reason: 'completed' })
+    expect(await t.live('target').scan({ type: 'turn/end', limit: 1 })).toEqual([])
+
+    await t.prompt('target', 'future run')
+    await expect(command('target', 'run', 'later')).resolves.toMatchObject({ reason: 'completed' })
+    await t.hosted.close('target')
+    await t.open('target')
+    await t.prompt('target', 'fresh prompt')
+    await expect(command('target', 'run')).resolves.toMatchObject({ reason: 'completed' })
+  })
+
+  it.each(['abort', 'run', 'close', 'closeAll', 'enqueue-close', 'enqueue-closeAll'] as const)(
+    'preserves work recorded by another writer while a dormant run awaits wake before %s',
+    async (action) => {
+      const t = await setup()
+      const session = await t.open('foreign')
+      await t.idle()
+      const entered = gate()
+      const wake = gate()
+      t.onCreate(() => {
+        entered.release()
+        return wake.held
+      })
+      const enqueue = action.startsWith('enqueue')
+        ? t.hosted.dispatch(
+            t.command('foreign', 'enqueue', {
+              target: 'next-turn',
+              msg: { actor: session.d.actor, content: [{ type: 'text', text: 'stale input' }] },
+            }),
+          )
+        : undefined
+      const run = t.hosted.dispatch(t.command('foreign', 'run', { runId: 'old' }))
+      const settled = Promise.allSettled([run, enqueue])
+      let closing: Promise<void> | undefined
+      const startedTurn = action !== 'abort' && action !== 'run'
+      let foreignHead = 0
+      try {
+        await entered.held
+        const call = { toolUseId: '', name: 'read', args: {}, ordinal: 0 }
+        const { host } = await createTestHost({
+          dataDir: t.root,
+          disableSessionTitle: true,
+          script: [
+            [
+              { type: 'toolcall_end', via: 'native', call },
+              { type: 'done', reason: 'toolUse' },
+            ],
+          ],
+        })
+        try {
+          const envelope = parseWorkspaceBinding(t.binding('foreign'), 'foreign')
+          const other = await host.createSession({
+            key: 'foreign',
+            binding: host.acceptWorkspaceBinding(envelope, 'foreign'),
+          })
+          await other.enqueue('next-turn', {
+            actor: other.d.actor,
+            content: [{ type: 'text', text: 'input from a separate writer' }],
+          })
+          if (startedTurn) {
+            other.currentTools().add(readTool(), { source: 'test/synthetic-read', trust: 'builtin' })
+            expect(await other.acceptInput()).toBe(true)
+            await other.runInference()
+            expect(other.op()?.phase.kind).toBe('tools')
+          }
+          foreignHead = other.lastSeq
+          await other.close()
+        } finally {
+          await host.close()
+        }
+        if (action === 'abort') await t.hosted.dispatch(t.command('foreign', 'abort', { runId: 'old' }))
+        if (action.endsWith('close')) closing = t.hosted.close('foreign')
+        if (action.endsWith('closeAll')) closing = t.hosted.closeAll()
+      } finally {
+        wake.release()
+        await closing
+        await settled
+      }
+      const storage = session.d.log.storage
+      if (enqueue) {
+        const staleInput = await storage.scan('foreign', {
+          type: 'inbox',
+          fromSeq: foreignHead + 1,
+          limit: 1,
+        })
+        expect(staleInput).toEqual([])
+        await expect(enqueue).rejects.toThrow(/not open/)
+      }
+      expect(await storage.scan('foreign', { type: 'turn/end', limit: 1 })).toEqual([])
+      const starts = await storage.scan('foreign', { type: 'turn/start', limit: 2 })
+      expect(starts).toHaveLength(startedTurn ? 1 : 0)
+      if (startedTurn) {
+        expect(await storage.scan('foreign', { type: 'tool/result', limit: 1 })).toEqual([])
+        expect(await t.leaseFree(session)).toBe(true)
+        await expect(run).rejects.toThrow(/not open/)
+      } else {
+        if (action === 'abort') await expect(run).resolves.toMatchObject({ reason: 'aborted' })
+        else await expect(run).rejects.toThrow(/cannot identify pending work/)
+        expect(t.live('foreign').latest('inbox')).toMatchObject({ items: [{ target: 'next-turn' }] })
+        await expect(t.run('foreign')).resolves.toMatchObject({ reason: 'completed' })
+      }
+    },
+  )
+
+  it.each(['queued', 'executing'])('stops a %s prompt through Core', async (phase) => {
+    const t = await setup()
+    const session = await t.open('queued')
+    const release = t.hold()
+    await t.prompt('queued', 'cancel this input')
+    const run = t.hosted.dispatch(t.command('queued', 'run', { runId: 'ordinary' }))
+    try {
+      if (phase === 'executing') {
+        await vi.waitFor(() => expect(session.op()).not.toBeNull())
+        t.hosted.stopAcceptingCommands()
+      }
+      await t.hosted.dispatch(t.command('queued', 'abort', { runId: 'ordinary' }))
+    } finally {
+      release()
+    }
+    await expect(run).resolves.toMatchObject({ reason: 'aborted' })
+    expect(session.latest('inbox')).toMatchObject({ items: [] })
+    const ended = await session.scan({ type: 'turn/end', limit: 1 })
+    expect(ended).toMatchObject([{ data: { reason: 'aborted' } }])
+  })
+
+  it('rechecks the same session instance after the worker admission gate', async () => {
+    const t = await setup()
+    const session = await t.open('reopened')
+    const localGate = new LocalGate()
+    const replace = localGate.withClosed(async () => {
+      await t.hosted.close(session.key)
+      await t.open(session.key)
+    })
+    const check = t.hosted.captureCommand('enqueue', session.key)
+    const abort = t.hosted.captureCommand('abort', session.key)
+    const pending = admitWorkerCommand(localGate, () => {
+      check()
+      return t.prompt(session.key, 'stale input')
+    })
+    await expect(pending).rejects.toThrow(/not open/)
+    await replace
+    expect(abort).toThrow(/not open/)
+    expect(await t.live(session.key).scan({ type: 'inbox', limit: 1 })).toEqual([])
+    const current = t.hosted.captureCommand('enqueue', session.key)
+    await t.open(session.key)
+    expect(current).not.toThrow()
+  })
+
   it('lets close and closeAll wait for a hibernation or a wake in progress', async () => {
     const t = await setup()
     await t.open('a')
     await t.open('b')
-    t.hold()
     const hibernating = t.idle()
     const closing = t.hosted.close('a')
     await Promise.all([hibernating, closing])
     expect(t.hibernated('a')).toBe(true)
     await expect(t.ping('a')).rejects.toThrow(/not open/)
-    const waking = t.hosted.dispatch(t.command('b', 'latest', { register: 'op.state' }))
+    const serve = vi.fn()
+    const waking = t.hosted.withSession('b', 'callService', serve)
+    const refused = expect(waking).rejects.toThrow(/not open/)
+    const global = t.hosted.captureCommand('resource.stale')
+    t.hosted.stopAcceptingCommands()
+    expect(global).toThrow('shared worker is closing')
+    await expect(t.hosted.withSession('unknown', 'callService', serve)).rejects.toThrow(/not open/)
+    await refused
+    expect(serve).not.toHaveBeenCalled()
     await t.hosted.closeAll()
-    await waking.catch(() => undefined)
     expect(t.host.kernel.get('b')).toBeUndefined()
     await expect(t.ping('b')).rejects.toThrow()
   })
@@ -551,14 +803,11 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     const storage = session.d.log.storage
     await t.idle()
     await storage.open('contested', { writerRunId: 'someone-else', ttlMs: 60_000 })
-    await expect(
-      t.hosted.dispatch(t.command('contested', 'latest', { register: 'op.state' })),
-    ).rejects.toThrow()
+    const run = () => t.hosted.dispatch(t.command('contested', 'run', { runId: 'retry' }))
+    await expect(run()).rejects.toThrow()
     await expect(t.ping('contested')).resolves.toMatchObject({ ok: true })
     await storage.release('contested', 'someone-else')
-    await expect(
-      t.hosted.dispatch(t.command('contested', 'latest', { register: 'op.state' })),
-    ).resolves.toBeNull()
+    await expect(run()).resolves.toMatchObject({ reason: 'completed' })
     expect(t.hibernated('contested')).toBe(false)
   })
 })

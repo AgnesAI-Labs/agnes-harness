@@ -23,7 +23,7 @@ import { safe } from './paths.js'
 import type { HideRange, MemoryView } from './view.js'
 
 /** Changing how files are chunked changes every fingerprint, so an index built the old way is rebuilt. */
-const CHUNKING = 'heading-title-1'
+const CHUNKING = 'heading-title-2'
 
 export type ReadDocument = { file: MemoryFile; view: MemoryView; fingerprint: string }
 export function readDocuments(

@@ -36,20 +36,10 @@ import { bindSummaryRefSelections } from '@agnes/core-ledger'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
-import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
-import {
-  type ChildTrace,
-  type ChildTraceCache,
-  embedChildTraces,
-} from '@agnes/core-ledger/project/child-trace-cache'
+import type { ScanQuery } from '@agnes/core-ledger/log/storage'
 import type { RlafRange } from '@agnes/core-ledger/project/rlaf'
 import type { SurfaceCache, SurfaceNode } from '@agnes/core-ledger/project/surface'
-import {
-  attachChildTraces,
-  collectSubagentKeys,
-  subagentOwners,
-  type TraceOwners,
-} from '@agnes/core-ledger/project/trace'
+import { attachChildTraces, collectSubagentKeys } from '@agnes/core-ledger/project/trace'
 import { turnsForNodes } from '@agnes/core-ledger/project/turns'
 import {
   boundedTimelinePage,
@@ -62,8 +52,6 @@ import {
   type UIOptions,
   type UIProjectionCell,
 } from '@agnes/core-ledger/project/ui'
-import { fillInlineNodes, fillInlinePage } from '@agnes/core-ledger/project/ui-inline-slots'
-import { fillLiveSlots } from '@agnes/core-ledger/project/ui-live-slots'
 import { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
@@ -94,16 +82,11 @@ import type {
   RequestBody,
   RequestMediaHeader,
   SessionStart,
-  ThinkingLevel,
   UISpan,
   UITurn,
 } from '@agnes/protocol'
-import {
-  UI_HISTORY_DEFAULT_LIMIT,
-  UI_OPENING_DEFAULT_MAX_NODES,
-  UI_PROJECTION_DEFAULT_MAX_BYTES,
-} from '@agnes/protocol'
-import { bestEffort, quietly } from '../best-effort.js'
+import { UI_OPENING_DEFAULT_MAX_NODES, UI_PROJECTION_DEFAULT_MAX_BYTES } from '@agnes/protocol'
+import { quietly } from '../best-effort.js'
 import { forgetIdleChild, idleChildReady } from '../child/idle-retirement.js'
 import {
   childLifecycle,
@@ -130,7 +113,7 @@ import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
 import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
 import { scheduleReceiptReplay } from '../loop/late-receipt.js'
-import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
+import { drivenOutcome, publicOutcome } from '../loop/outcome.js'
 import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
@@ -184,7 +167,24 @@ import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
 import { compactionSettingsFor, contextWindowFor } from './gate.js'
-import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
+import {
+  createChildTraceProjection,
+  embedWebTimeline,
+  exportVerifiedRlaf,
+  probeWebChildren,
+  queueProjectionRead,
+  webTurns,
+} from './history.js'
+import {
+  HistoryCutCache,
+  type HistoryPageOptions,
+  type HistoryReadAccess,
+  historicalPage,
+  historyHeadPage,
+  historyPageBounds,
+  scanHistoryCut,
+  withHistoryFillChecks,
+} from './history-cut.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
 import {
@@ -199,18 +199,23 @@ import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
 import { operationDecisionPort } from './operation-decisions.js'
-import { continueParked } from './parked.js'
+import { assertParkedRecoveryCompatible, continueParked } from './parked.js'
 import { type PreviewDelta, PreviewHub, type PreviewSnapshot } from './preview.js'
-import { type CoreOpName, invokeTool, runCoreReplacement, setModel, setPreset } from './reentry.js'
+import {
+  type CoreOpName,
+  invokeTool,
+  type ModelSelection,
+  runCoreReplacement,
+  setModel,
+  setPreset,
+} from './reentry.js'
 import { type ResumeMode, type ResumeReport, resumeSession } from './resume.js'
 import { assertRetiredReviewSettled } from './retired-review.js'
 import {
-  abandonTurn,
   FailureReceipts,
   type InferenceFailureSettlement,
   type RunError,
   type RunFailureSink,
-  stepFailure,
 } from './run-failure.js'
 import { openCompactionTurn } from './session-compaction.js'
 import {
@@ -219,6 +224,7 @@ import {
   setSessionYolo,
 } from './session-permission-authority.js'
 import { invalidatePermissionProjection } from './session-permission-projection.js'
+import { driveSessionTurns, type RunOptions } from './session-run.js'
 import { applyTurnCaps, inboxTurnCaps, rehydrateTurnCaps, turnOverrideEvents } from './step-cap.js'
 import * as turnClock from './time-limit.js'
 import { sessionToolCatalog } from './tool-catalog.js'
@@ -235,6 +241,7 @@ import {
   rehydratedCallState,
   turnRefusesApproval,
 } from './turn-restore.js'
+import { checkedPatchRead, fillPatch, liveWebPatch, type ProjectionOptions } from './ui-patch.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -636,30 +643,6 @@ const DEFAULT_TIMERS: Timers = {
   clearTimeout: (h) => globalThis.clearTimeout(h as number),
 }
 
-const encoder = new TextEncoder()
-
-/**
- * Web turns with child trees embedded under the per-turn budget, each built at most once: paging
- * measures a turn by its embedded form, and the page returns that same copy.
- */
-function webTurns(owners: TraceOwners, traces: ReadonlyMap<string, ChildTrace | undefined>) {
-  const built = new Map<string, { turn: UITurn; bytes: number }>()
-  const build = (turn: UITurn) => {
-    let entry = built.get(turn.id)
-    if (!entry) {
-      const copy = structuredClone(turn)
-      embedChildTraces(copy, owners, traces)
-      entry = { turn: copy, bytes: encoder.encode(JSON.stringify(copy)).byteLength }
-      built.set(turn.id, entry)
-    }
-    return entry
-  }
-  return {
-    bytes: (turn: UITurn) => build(turn).bytes,
-    take: (turn: UITurn) => build(turn).turn,
-  }
-}
-
 export class SessionImpl {
   /** Identity comes from the Host binding; standalone Core uses its fixed session root. */
   readonly workspaceRoot: string
@@ -711,7 +694,8 @@ export class SessionImpl {
   private readonly executePermits = new ExecutePermitRegistry()
   private readonly executePermitOwner = Object.freeze({})
   private readonly nestedToolScheduler = new NestedToolScheduler()
-  private childTraceCache: ChildTraceCache | undefined
+  private childTraceProjection: ReturnType<typeof createChildTraceProjection>
+  private readonly historyCuts = new HistoryCutCache()
   private projectionTail: Promise<void> = Promise.resolve()
   /**
    * The grants an approver gave for the whole session rather than for one call. It lives on the
@@ -871,7 +855,10 @@ export class SessionImpl {
     }
     this.d = deps
     if (deps.log.contextIdentity) this.onClosed(observeInputAdmission(this))
-    const detach = deps.onHistoryAuthorizationChanged?.(() => invalidateContext(this.envelopeCache))
+    const detach = deps.onHistoryAuthorizationChanged?.(() => {
+      invalidateContext(this.envelopeCache)
+      this.historyCuts.authorizationChanged()
+    })
     if (detach) this.onClosed(detach)
     const session = this
     this.decisions = new DecisionCommands({
@@ -1180,6 +1167,7 @@ export class SessionImpl {
         throw new Error('Session loop does not match its persisted identity')
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
+      await assertParkedRecoveryCompatible(this)
       await recoverModelReservations(this)
       scheduleReceiptReplay(this)
       await recoverResultImages(this)
@@ -2080,10 +2068,7 @@ export class SessionImpl {
 
   private availableRoles: readonly import('@agnes/extension-api').ChildRole[] = []
 
-  private async runTurns(
-    opts: { until: 'turn-end' | 'idle'; signal: AbortSignal },
-    abortRevision: number,
-  ): Promise<TurnOutcome> {
+  private async runTurns(opts: RunOptions, abortRevision: number) {
     // Fresh work gets a fresh scope, unless the session is closed, in which case there is no work.
     if (!this.closing) {
       // A run already overtaken by Stop only drains its cancelled turn; it admits no fresh scope.
@@ -2093,114 +2078,13 @@ export class SessionImpl {
     }
     this.committedTurnReason = undefined
     this.turnEndError = undefined
-    const cancelled = () => opts.signal.aborted || this.abortRevision !== abortRevision
-    const onAbort = () => {
-      if (opts.signal.reason !== 'closed') void this.abort().catch(bestEffort(this.d.logger, 'session-abort'))
-    }
-    opts.signal.addEventListener('abort', onAbort, { once: true })
-    // A phase edge that reports where it went without writing where it went leaves step() reading
-    // the same phase forever. Bound consecutive edges without a committed program-counter change,
-    // independently of the optional step budget. Real tool dispatch and model steps advance the
-    // counter, so long tasks and large tool batches do not consume this livelock allowance.
-    const maxEdges = 64
-    let edges = 0
-    let cursor = this.lastSeq
-    try {
-      // A caller whose signal was already aborted never fires the listener. Claim a queued prompt
-      // before the first step: a fitted deferred queue throws on that signal before it can claim,
-      // and the turn would otherwise come back aborted with the prompt still queued.
-      if (cancelled() && !this.op() && (await this.acceptInput())) {
-        await this.abort()
-        const stopped = await finishAborted(this)
-        return this.turnOutcome(stopped.reason ?? 'aborted')
-      }
-      // Nothing was queued. Pull the signal so the cancelled run does not start work.
-      if (cancelled()) onAbort()
-      for (;;) {
-        const nextCursor = this.lastSeq
-        if (nextCursor !== cursor) edges = 0
-        cursor = nextCursor
-        if (++edges > maxEdges) {
-          // A bound that throws hands the caller an exception off the declared outcome contract and
-          // leaves the turn open with no `turn/end`, which is a state no resume can read. The turn
-          // ends on the ledger instead and the invariant row says why it was ended.
-          const phase = this.op()?.phase.kind ?? null
-          const error = { code: 'E_RELATION', message: `run loop made no progress at phase ${phase}` }
-          await this.diag('invariant', { kind: 'run-no-progress', edges, phase })
-          if (this.op()) await abandonTurn(this, 'run-no-progress', error)
-          return { reason: 'error', lastSeq: this.lastSeq, error }
-        }
-        // A cancel that arrived while no turn was open (a Stop sent right behind a Send) could only
-        // pull the signal: there was no row to mark. The turn exists now, so put the request on the
-        // ledger before anything runs under it; step() ends a marked turn without starting more work.
-        const open = this.op()
-        if (open && this.ac.signal.aborted && !this.closing && open.control.status !== 'cancel_requested')
-          await this.abort()
-        let out: LoopStepOutcome
-        const entered = await turnClock.quietAdmission(this, 'enter')
-        if (!entered)
-          return this.turnOutcome(this.op() ? ((await finishAborted(this)).reason ?? 'aborted') : 'aborted')
-        try {
-          out = await this.step()
-        } catch (err) {
-          if (err instanceof CoreError && err.code === 'E_BUDGET' && !this.op()) {
-            const reason = err.detail?.reason
-            if (isAdmissionEnding(reason)) return this.turnOutcome(reason)
-          }
-          if (!this.op() && (err as { code?: string })?.code === 'PARKED')
-            return { reason: 'parked', lastSeq: this.lastSeq }
-          // `run()` promises an outcome. An exception out of a phase — an extension hook that throws
-          // is the reachable case — would otherwise reject and leave the turn and its step open, a
-          // state only a resume can clear. The turn ends on the ledger with the failure that ended
-          // it, and the diagnostic row keeps the original findable. A direct `step()` call still
-          // throws, so a bug is not hidden from whoever is debugging one.
-          const phase = this.op()?.phase.kind ?? null
-          const error = stepFailure(err)
-          // A fail-closed hook or request stage that the cancel cut off throws like a failure, but
-          // the user asked for the stop. End the turn as the stop it was, with no invariant row for
-          // what the cancel itself caused; if even that cannot be written, the failure path below
-          // still records and closes the turn.
-          const expired = this.loopScope.takeExpired()
-          if (this.ac.signal.aborted && !expired) {
-            try {
-              await this.abort()
-              const stopped = await finishAborted(this)
-              if (stopped.phase === 'terminal') return this.turnOutcome(stopped.reason ?? 'aborted')
-            } catch {
-              /* fall through to the failure close */
-            }
-          }
-          await this.diag('invariant', { kind: 'step-threw', phase, message: error.message })
-          await abandonTurn(this, 'step-threw', error)
-          return { reason: 'error', lastSeq: this.lastSeq, error }
-        } finally {
-          this.d.quiet?.leave(this.d.quietGroup ?? this.key)
-        }
-        if (shouldStopLoop(out, opts.until) && out.outcome !== 'idle')
-          return this.turnOutcome(out.reason ?? 'completed')
-        // Idle means no open turn and nothing queued to open one. Looping on would only spin:
-        // acceptInput answers false every time, and new input arrives by enqueue then run().
-        if (out.outcome === 'idle') return { reason: 'completed', lastSeq: this.lastSeq }
-        const op = this.op()
-        // Reconciliation gets the boundary before a deferred poll or retry backoff can put this run
-        // to sleep. The Host decides whether this point means immediate, step, or turn policy.
-        await turnClock.quietAdmission(this, 'step')
-        if (out.outcome === 'running' && op?.phase.kind === 'deferred') {
-          // A queued/running external job is expected waiting, not an in-process phase livelock.
-          // Do not spend the edge guard while the configured delay is pacing real polls; the run's
-          // AbortSignal remains the bound for a job that never completes.
-          edges--
-          await turnClock.waitWithinTurnClock(this, this.preset.deferred.pollMs)
-        }
-        if (op?.phase.kind === 'inference' && op.phase.gen.status === 'retry_wait') {
-          const wait = Date.parse(op.phase.gen.notBefore) - this.d.clock()
-          if (wait > 0) await turnClock.waitWithinTurnClock(this, wait)
-        }
-      }
-    } finally {
-      opts.signal.removeEventListener('abort', onAbort)
-      await turnClock.quietAdmission(this, 'turn')
-    }
+    return driveSessionTurns(
+      this,
+      opts,
+      abortRevision,
+      () => this.step(),
+      (reason) => this.turnOutcome(reason),
+    )
   }
 
   /**
@@ -2256,13 +2140,7 @@ export class SessionImpl {
     return this.listeners.settings.after(setPreset(this, view))
   }
 
-  setModel(sel: {
-    slot: string
-    route: string
-    model: string
-    thinking?: ThinkingLevel | null
-    contextWindow?: number | null
-  }): Promise<Seq> {
+  setModel(sel: ModelSelection): Promise<Seq> {
     return this.listeners.settings.after(setModel(this, sel))
   }
 
@@ -2300,152 +2178,182 @@ export class SessionImpl {
   surface(): readonly SurfaceNode[] {
     return this.d.surface.nodes()
   }
-  private withSlots<T extends Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>>(opts: T): T {
-    return opts.fills || !this.d.slotFills
-      ? opts
-      : { ...opts, inlineFills: this.d.slotFills(), liveFills: this.d.slotFills() }
+  private withSlots<T extends ProjectionOptions>(opts: T, check?: () => void): T {
+    if (opts.fills || !this.d.slotFills) return opts
+    const inlineFills = this.d.slotFills()
+    check?.()
+    return { ...opts, inlineFills, liveFills: this.d.slotFills() }
   }
 
-  projectUI(upto?: Seq, opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> = {}): Promise<CoreUITimeline> {
-    opts = this.withSlots(opts)
+  projectUI(upto?: Seq, opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>): Promise<CoreUITimeline>
+  // The worker can pass a signal for a privately admitted patch fallback.
+  projectUI(upto?: Seq, opts: ProjectionOptions = {}, signal?: AbortSignal): Promise<CoreUITimeline> {
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
     if (upto !== undefined && (!Number.isSafeInteger(upto) || upto < 0))
       return Promise.reject(
         new CoreError('E_ENVELOPE', 'UI upper bound must be a nonnegative safe sequence number'),
       )
-    return this.exclusively(async () => ({ ...(await this.projectFull(upto, opts)), yolo: this.yolo }))
+    return this.readPatchProjection(opts, signal, async (readOpts, check) => ({
+      ...(await this.projectFull(upto, readOpts, check)),
+      yolo: this.yolo,
+    }))
   }
 
   private async projectFull(
     upto: Seq | undefined,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
+    opts: ProjectionOptions,
+    check?: () => void,
   ): Promise<CoreUITimeline> {
-    await this.guardProjection()
     const head = this.lastSeq
-    if (this.d.ui.complete && this.d.ui.upto === head && (upto === undefined || upto >= head)) {
-      const usage = this.headProjectionUsage()
-      return this.withChildTraces(await this.d.ui.view({ ...opts, usage }))
+    if (this.isProjectionHead(head) && (upto === undefined || upto >= head)) {
+      const timeline = await this.d.ui.view({ ...opts, usage: this.headProjectionUsage() })
+      check?.()
+      return this.withChildTraces(timeline, check)
     }
-    return this.projectHistoricalUI(Math.min(upto ?? head, head), opts)
+    return this.projectHistoricalUI(Math.min(upto ?? head, head), opts, true, undefined, check)
   }
 
   projectUIPatch(
     after: Seq,
     upto?: Seq,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
+  ): Promise<CoreUIProjectionUpdate>
+  // The worker supplies the signal only for a privately admitted patch.
+  projectUIPatch(
+    after: Seq,
+    upto?: Seq,
+    opts: ProjectionOptions = {},
+    signal?: AbortSignal,
   ): Promise<CoreUIProjectionUpdate> {
-    opts = this.withSlots(opts)
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
     if (
       !Number.isSafeInteger(after) ||
       after < 0 ||
       (upto !== undefined && (!Number.isSafeInteger(upto) || upto < after))
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI projection patch bounds'))
-    return this.exclusively<CoreUIProjectionUpdate>(async () => {
-      await this.guardProjection()
-      const filledPatch = async (
-        patch: import('@agnes/core-ledger/project/ui').CoreUITimelinePatch,
-      ): Promise<CoreUIProjectionUpdate> => {
-        await fillInlineNodes(
-          patch.changes.flatMap((change) => (change.op === 'upsert' ? [change.node] : [])),
-          opts,
-        )
-        const slots = await fillLiveSlots(opts)
-        return { kind: 'patch', patch: { ...patch, ...(slots ? { slots } : {}) } }
+    const read = async (readOpts: ProjectionOptions, check?: () => void): Promise<CoreUIProjectionUpdate> => {
+      const live = (head: Seq) => this.isProjectionHead(head) && (upto === undefined || upto >= head)
+      const replaceFull = async (): Promise<CoreUIProjectionUpdate> => {
+        check?.()
+        await this.guardProjection()
+        check?.()
+        return { kind: 'replace', timeline: await this.projectFull(upto, readOpts, check) }
       }
-      // Explicit dynamic fills may synthesize nodes. Registry inline cards decorate only the
-      // journal changes, so production calls retain the incremental path.
-      const live = () =>
-        this.d.ui.complete && this.d.ui.upto === this.lastSeq && (upto === undefined || upto >= this.lastSeq)
-      if (!live() || opts.fills) return { kind: 'replace', timeline: await this.projectFull(upto, opts) }
-      if (opts.surface !== 'web') {
+      // Explicit dynamic fills may synthesize nodes. Registry cards only decorate journal changes.
+      if (!live(this.lastSeq) || readOpts.fills) return replaceFull()
+      if (readOpts.surface !== 'web') {
         const usage = this.headProjectionUsage()
         const patch = this.d.ui.journalPatch(after, usage)
-        if (!patch) return { kind: 'replace', timeline: await this.d.ui.view({ ...opts, usage }) }
-        return filledPatch(patch)
-      }
-      const traces = await this.probeChildren(this.d.ui.turnList)
-      if (!live()) return { kind: 'replace', timeline: await this.projectFull(upto, opts) }
-      const turns = this.d.ui.turnList
-      const owners = subagentOwners(turns)
-      const usage = this.headProjectionUsage()
-      const patch = this.d.ui.journalPatch(after, usage)
-      const replace = async (): Promise<CoreUIProjectionUpdate> => {
-        const timeline = await this.d.ui.view({ ...opts, usage })
-        for (const turn of timeline.turns) embedChildTraces(turn, owners, traces)
+        if (patch) return fillPatch(patch, readOpts, check)
+        const timeline = await this.d.ui.view({ ...readOpts, usage })
+        check?.()
         return { kind: 'replace', timeline }
       }
-      if (!patch) return replace()
-      // A child's rows are not parent events, so its owner turn is sent again to every baseline
-      // that may predate the last change seen, in addition to the turns the journal changed.
-      const listed = new Set(
-        patch.turnChanges.map((change) => (change.op === 'remove' ? change.id : change.turn.id)),
+      const update = await liveWebPatch(
+        after,
+        readOpts,
+        {
+          ui: this.d.ui,
+          liveHead: () => (live(this.lastSeq) ? this.lastSeq : undefined),
+          usage: () => this.headProjectionUsage(),
+          probeChildren: (turns) => this.probeChildren(turns, check),
+          changedSince: (key, baseline) => this.childTraceProjection?.changedSince(key, baseline) ?? false,
+        },
+        check,
       )
-      const stale = new Set<string>()
-      for (const [key, trace] of traces) {
-        const owner = owners.get(key)
-        if (trace && owner && after <= trace.changedAtParentSeq && !listed.has(owner.turnId))
-          stale.add(owner.turnId)
+      if (update) return update
+      const head = this.lastSeq
+      if (!live(head)) return replaceFull()
+      const timeline = await this.projectHistoricalUI(head, readOpts, false, undefined, check)
+      return {
+        kind: 'replace',
+        timeline: embedWebTimeline(timeline, await this.probeChildren(timeline.turns, check)),
       }
-      const removals = patch.turnChanges.filter((change) => change.op === 'remove')
-      const upserts = patch.turnChanges.filter((change) => change.op === 'upsert')
-      for (const change of upserts) embedChildTraces(change.turn, owners, traces)
-      // Past one projection page of re-sent turns (e.g. right after an opening folded many children
-      // at its own head), a replacement lets the client reopen within a budget instead.
-      let resent = 0
-      for (const [index, turn] of turns.entries()) {
-        if (!stale.has(turn.id)) continue
-        const copy = structuredClone(turn)
-        embedChildTraces(copy, owners, traces)
-        resent += encoder.encode(JSON.stringify(copy)).byteLength
-        if (resent > UI_PROJECTION_DEFAULT_MAX_BYTES) return replace()
-        upserts.push({ op: 'upsert', index, turn: copy })
-      }
-      upserts.sort((a, b) => a.index - b.index)
-      return filledPatch({ ...patch, turnChanges: [...removals, ...upserts] })
-    }).then((update) =>
+    }
+    return this.readPatchProjection(opts, signal, read, (update) =>
       update.kind === 'patch'
         ? { ...update, patch: { ...update.patch, yolo: this.yolo } }
         : { ...update, timeline: { ...update.timeline, yolo: this.yolo } },
     )
   }
 
+  private readPatchProjection<T>(
+    opts: ProjectionOptions,
+    signal: AbortSignal | undefined,
+    run: (opts: ProjectionOptions, check?: () => void) => Promise<T>,
+    finish?: (result: T) => T,
+  ): Promise<T> {
+    const project = async (check?: () => void) => {
+      await this.guardProjection()
+      check?.()
+      const readOpts = check ? withHistoryFillChecks(this.withSlots(opts, check), check) : opts
+      check?.()
+      return run(readOpts, check)
+    }
+    if (!signal) {
+      const pending = this.exclusively(project)
+      return finish ? pending.then(finish) : pending
+    }
+    // The worker owns admission. Capture the session authorization generation once for this read.
+    const check = this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    return checkedPatchRead(
+      signal,
+      check,
+      (next) => this.exclusively(next),
+      () => project(check),
+      finish,
+    )
+  }
+
   projectUIOpening(
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & {
-      maxNodes?: number
-      maxBytes?: number
-    } = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { maxNodes?: number; maxBytes?: number },
+  ): Promise<CoreUIOpeningResult>
+  // The worker supplies the signal only for a privately admitted opening command.
+  projectUIOpening(
+    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { maxNodes?: number; maxBytes?: number } = {},
+    signal?: AbortSignal,
   ): Promise<CoreUIOpeningResult> {
-    opts = this.withSlots(opts)
+    if (!signal) opts = this.withSlots(opts)
     const maxNodes = opts.maxNodes ?? UI_OPENING_DEFAULT_MAX_NODES
     const maxBytes = opts.maxBytes ?? UI_PROJECTION_DEFAULT_MAX_BYTES
     if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI opening bounds'))
-    return this.exclusively(async () => {
+    const check = signal && this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    const run = async (): Promise<CoreUIOpeningResult> => {
       await this.guardProjection()
+      check?.()
+      if (check) opts = withHistoryFillChecks(this.withSlots(opts), check)
       const web = opts.surface === 'web'
-      if (this.d.ui.complete && this.d.ui.upto === this.lastSeq) {
+      const head = this.lastSeq
+      if (this.isProjectionHead(head)) {
         const usage = this.headProjectionUsage()
         if (!web) return this.d.ui.opening({ ...opts, maxNodes, maxBytes, usage })
-        const traces = await this.probeChildren(this.d.ui.turnList)
-        const embed = webTurns(subagentOwners(this.d.ui.turnList), traces)
-        const opening = await this.d.ui.opening({
-          ...opts,
-          maxNodes,
-          maxBytes,
-          usage,
-          turnBytes: embed.bytes,
-        })
-        return {
-          ...opening,
-          timeline: { ...opening.timeline, turns: opening.timeline.turns.map(embed.take) },
+        const children = await this.probeChildren(this.d.ui.turnList, check)
+        check?.()
+        if (this.isProjectionHead(head)) {
+          const embed = webTurns(children)
+          const opening = await this.d.ui.opening({
+            ...opts,
+            maxNodes,
+            maxBytes,
+            usage,
+            turnBytes: embed.bytes,
+          })
+          check?.()
+          if (this.isProjectionHead(head))
+            return {
+              ...opening,
+              timeline: { ...opening.timeline, turns: opening.timeline.turns.map(embed.take) },
+            }
         }
       }
 
-      const head = this.lastSeq
-      const full = await this.projectHistoricalUI(head, opts, !web)
-      const embed = web
-        ? webTurns(subagentOwners(full.turns), await this.probeChildren(full.turns))
-        : undefined
+      const full = await this.projectHistoricalUI(this.lastSeq, opts, !web, undefined, check)
+      const embed = web ? webTurns(await this.probeChildren(full.turns, check)) : undefined
+      check?.()
       const page = boundedTimelinePage(
         full.nodes,
         full.nodes.length,
@@ -2460,75 +2368,63 @@ export class SessionImpl {
         startIndex: page.startIndex,
         totalNodes: page.totalNodes,
       }
-    }).then((opening) => ({ ...opening, timeline: { ...opening.timeline, yolo: this.yolo } }))
+    }
+    const opening =
+      signal && check
+        ? queueProjectionRead(signal, check, (next) => this.exclusively(next), run)
+        : this.exclusively(run)
+    return opening.then((result) => {
+      check?.()
+      return { ...result, timeline: { ...result.timeline, yolo: this.yolo } }
+    })
   }
 
   projectUIHistory(
     cut: Seq,
     beforeIndex: number,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & {
-      limit?: number
-      maxBytes?: number
-    } = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { limit?: number; maxBytes?: number },
+  ): Promise<CoreUIHistoryPage>
+  // Only the server can supply the private reader binding or the admitted cancellation signal.
+  projectUIHistory(
+    cut: Seq,
+    beforeIndex: number,
+    opts: HistoryPageOptions = {},
+    access?: HistoryReadAccess,
   ): Promise<CoreUIHistoryPage> {
-    opts = this.withSlots(opts)
-    const limit = opts.limit ?? UI_HISTORY_DEFAULT_LIMIT
-    const maxBytes = opts.maxBytes ?? UI_PROJECTION_DEFAULT_MAX_BYTES
-    if (
-      !Number.isSafeInteger(cut) ||
-      cut < 0 ||
-      cut > this.lastSeq ||
-      !Number.isSafeInteger(beforeIndex) ||
-      beforeIndex < 0 ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      !Number.isSafeInteger(maxBytes) ||
-      maxBytes < 1
-    )
-      return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
-    return this.exclusively(async () => {
+    const { reader, signal } = access ?? {}
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
+    const bounds = historyPageBounds(cut, beforeIndex, this.lastSeq, opts)
+    if (!bounds) return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
+    const check = access && this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    const run = async (): Promise<CoreUIHistoryPage> => {
+      check?.()
       await this.guardProjection()
+      check?.()
+      if (signal) opts = this.withSlots(opts)
       const web = opts.surface === 'web'
-      const live = () => this.d.ui.complete && cut === this.lastSeq && this.d.ui.upto === cut
-      if (live()) {
-        const traces = web ? await this.probeChildren(this.d.ui.turnList) : undefined
-        if (live()) {
-          const embed = traces && webTurns(subagentOwners(this.d.ui.turnList), traces)
-          const page = await fillInlinePage(
-            this.d.ui.history(cut, beforeIndex, limit, maxBytes, embed?.bytes),
-            opts,
-            limit,
-            maxBytes,
-            embed && turnCharge(this.d.ui.turnList, embed.bytes),
-          )
-          if (beforeIndex > page.totalNodes)
-            throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
-          const turns = turnsForNodes(page.turns, page.nodes, false)
-          return { ...page, turns: embed ? turns.map(embed.take) : turns }
+      if (this.isProjectionHead(cut)) {
+        const children = web ? await this.probeChildren(this.d.ui.turnList, check) : undefined
+        check?.()
+        if (this.isProjectionHead(cut)) {
+          const readOpts = check ? withHistoryFillChecks(opts, check) : opts
+          return historyHeadPage(this.d.ui, cut, beforeIndex, bounds, readOpts, children, check)
         }
       }
 
-      const full = await this.projectHistoricalUI(cut, opts, !web)
-      if (beforeIndex > full.nodes.length)
-        throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
-      const embed = web
-        ? webTurns(subagentOwners(full.turns), await this.probeChildren(full.turns))
-        : undefined
-      const page = boundedTimelinePage(
-        full.nodes,
-        beforeIndex,
-        limit,
-        maxBytes,
-        embed && turnCharge(full.turns, embed.bytes),
-      )
-      const turns = turnsForNodes(full.turns, page.nodes, false)
-      return {
-        sessionId: this.key,
-        cut,
-        ...page,
-        turns: embed ? turns.map(embed.take) : turns,
+      const page = async (events?: Event[], beforeFill = check) => {
+        const readOpts = beforeFill ? withHistoryFillChecks(opts, beforeFill) : opts
+        const full = await this.projectHistoricalUI(cut, readOpts, !web, events, check)
+        const probe = web ? () => this.probeChildren(full.turns, check) : undefined
+        return historicalPage(full, cut, beforeIndex, bounds.limit, bounds.maxBytes, probe, check)
       }
-    })
+      return reader !== undefined && check
+        ? this.historyCuts.read(this.d.log, cut, reader, check, page, signal)
+        : page()
+    }
+    return signal && check
+      ? queueProjectionRead(signal, check, (next) => this.exclusively(next), run)
+      : this.exclusively(run)
   }
 
   /**
@@ -2543,16 +2439,20 @@ export class SessionImpl {
     return result
   }
 
-  /** Resolves every child the turns name through the cache; each call records the parent head. */
-  private async probeChildren(turns: readonly UITurn[]): Promise<Map<string, ChildTrace | undefined>> {
-    const cache = this.childTraces()
-    const keys = [...subagentOwners(turns).keys()]
-    const found = await Promise.all(keys.map((key) => cache?.resolve(key, this.lastSeq)))
-    return new Map(keys.map((key, index) => [key, found[index]]))
+  private isProjectionHead(cut: Seq): boolean {
+    return this.d.ui.complete && this.d.ui.upto === cut && this.lastSeq === cut
+  }
+
+  private probeChildren(turns: readonly UITurn[], check?: () => void) {
+    return probeWebChildren(turns, this.lastSeq, this.childTraces(), check)
   }
 
   private async guardProjection(): Promise<void> {
     await this.catchUpSummaryReceipts?.()
+    this.checkProjection()
+  }
+
+  private checkProjection(): void {
     // A history that failed verification is refused as such, so a client can say why.
     this.d.log.sealCheck()
     if (this.closingOrClosed || this.d.log.isClosed) throw new CoreError('E_CLOSED', 'session closed')
@@ -2596,27 +2496,11 @@ export class SessionImpl {
     cut: Seq,
     opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
     children = true,
+    events?: Event[],
+    check?: () => void,
   ): Promise<CoreUITimeline> {
-    const events: Event[] = []
-    let fromSeq = 1
-    while (fromSeq <= cut) {
-      const page = await this.d.log.scan({ fromSeq, toSeq: cut, limit: SCAN_PAGE_MAX })
-      if (page.length === 0)
-        throw new CoreError('E_STORAGE_FAULT', 'UI projection scan ended before its captured cut', {
-          fromSeq,
-          cut,
-        })
-      for (const event of page) {
-        if (event.seq !== fromSeq)
-          throw new CoreError('E_STORAGE_FAULT', 'UI projection scan returned a non-contiguous ledger', {
-            expectedSeq: fromSeq,
-            actualSeq: event.seq,
-            cut,
-          })
-        events.push(event)
-        fromSeq += 1
-      }
-    }
+    check?.()
+    events ??= await scanHistoryCut(this.d.log, cut, check)
     // The register holds only the head's program counter, so it speaks for the cut only while no
     // commit has moved the head past it; any earlier cut shows the running operation coarsely.
     const op = cut === this.d.log.lastSeq ? currentOp(this.d.log, this.lane) : undefined
@@ -2649,10 +2533,11 @@ export class SessionImpl {
       usage,
       ...(op === undefined ? {} : { op }),
     })
-    return children ? this.withChildTraces(timeline) : timeline
+    check?.()
+    return children ? this.withChildTraces(timeline, check) : timeline
   }
 
-  private async withChildTraces(timeline: CoreUITimeline): Promise<CoreUITimeline> {
+  private async withChildTraces(timeline: CoreUITimeline, check?: () => void): Promise<CoreUITimeline> {
     if (collectSubagentKeys(timeline.turns).length === 0) return timeline
     const totals = timeline.turns[0]?.usage.totals ?? {
       input: 0,
@@ -2664,16 +2549,17 @@ export class SessionImpl {
     const cache = this.childTraces()
     const head = this.lastSeq
     const load = async (childKey: string) => {
-      const found = await cache?.resolve(childKey, head)
+      const found = await cache?.resolve(childKey, head, check)
       return found ? structuredClone(found.spans as UISpan[]) : undefined
     }
     await attachChildTraces(timeline.turns, load, totals)
+    check?.()
     return timeline
   }
 
-  private childTraces(): ChildTraceCache | undefined {
-    this.childTraceCache ??= createChildTraceCache(this.key, this.d.log.storage)
-    return this.childTraceCache
+  private childTraces() {
+    this.childTraceProjection ??= createChildTraceProjection(this.key, this.d.log.storage)
+    return this.childTraceProjection
   }
   exportRlaf = (range: RlafRange = {}) => exportVerifiedRlaf(this.d.log, range)
   pendingEffects(): EffectTree {
@@ -2684,6 +2570,7 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
+    this.historyCuts.clear()
     invalidateContext(this.envelopeCache)
     this.revokeRunAuthority()
     revokeChildLifecycle(this, 'closed')

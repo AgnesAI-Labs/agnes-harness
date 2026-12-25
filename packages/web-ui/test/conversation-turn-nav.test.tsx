@@ -182,34 +182,78 @@ describe('turn navigator', () => {
   let reduced = false
   let scrollTo: ReturnType<typeof vi.fn>
 
-  /** Lay the transcript out: each turn 400px tall, the viewport 600px, scrolled by `scrollTop`. */
-  function layout() {
-    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600)
-    viewport.getClientRects = () => [new DOMRect(0, 0, 1000, 600)] as unknown as DOMRectList
-    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 })
-    shell.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600)
-    for (const section of viewport.querySelectorAll<HTMLElement>('[data-turn-id]')) {
-      const index = Number(section.dataset.index)
-      section.getBoundingClientRect = () => new DOMRect(0, index * 400 - viewport.scrollTop, 1000, 400)
-    }
+  function place(section: HTMLElement, top: number, height = 400) {
+    const pane = viewport
+    section.getBoundingClientRect = () => new DOMRect(0, top - pane.scrollTop, 1000, height)
+  }
+
+  function layout(height = 600) {
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 1000, height)
+    viewport.getClientRects = () => [viewport.getBoundingClientRect()] as unknown as DOMRectList
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: height })
+    shell.getBoundingClientRect = viewport.getBoundingClientRect
     const messages = viewport.querySelector<HTMLElement>('[data-agnes-conversation-messages]')
     if (messages) messages.getBoundingClientRect = () => new DOMRect(gutter, 0, 700, 400)
+  }
+
+  function observeLayout() {
+    const observers = new Map<Observer, ResizeObserverCallback>()
+    class Observer implements ResizeObserver {
+      targets = new Set<Element>()
+      constructor(callback: ResizeObserverCallback) {
+        observers.set(this, callback)
+      }
+      observe(element: Element) {
+        this.targets.add(element)
+      }
+      unobserve(element: Element) {
+        this.targets.delete(element)
+      }
+      disconnect() {
+        this.targets.clear()
+      }
+    }
+    vi.stubGlobal('ResizeObserver', Observer)
+    return (...changed: Element[]) =>
+      act(async () => {
+        for (const [observer, callback] of observers) {
+          const entries = changed
+            .filter((target) => observer.targets.has(target))
+            .map((target) => ({ target, contentRect: target.getBoundingClientRect() }) as ResizeObserverEntry)
+          if (entries.length) callback(entries, observer)
+        }
+        vi.advanceTimersToNextFrame()
+      })
   }
 
   async function render(n: number, props: Partial<TurnNavProps> = {}) {
     const { nodes, turns } = conversation(n)
     const messages = document.createElement('section')
     messages.setAttribute('data-agnes-conversation-messages', '')
-    turns.forEach((item, index) => {
+    const rows = turns.map((item, index) => {
       const section = document.createElement('section')
-      section.dataset.turnId = item.id
-      section.dataset.index = String(index)
+      if ('turns' in props && !props.turns) section.dataset.nodeId = `u${index + 1}`
+      else section.dataset.turnId = item.id
+      place(section, index * 400)
       messages.append(section)
+      return section
     })
     viewport.append(messages)
     layout()
     await act(async () => root.render(createElement(TurnNav, { t: zhT, nodes, turns, viewport, ...props })))
+    return (index: number) => {
+      const row = rows[index]
+      if (!row) throw new Error(`Missing row ${index}`)
+      return row
+    }
   }
+  const current = () => shell.querySelector<HTMLElement>('[aria-current="location"]')?.dataset.promptId
+  const scroll = (top: number) =>
+    act(async () => {
+      viewport.scrollTop = top
+      viewport.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersToNextFrame()
+    })
   const ticks = () => [...shell.querySelectorAll<HTMLElement>('[data-testid="turn-nav-tick"]')]
   const card = () => shell.querySelector<HTMLElement>('[data-testid="turn-nav-card"]')
   const press = async (key: string, init: KeyboardEventInit = {}, target: EventTarget = document) =>
@@ -259,35 +303,190 @@ describe('turn navigator', () => {
     expect(ticks().map((tick) => tick.tabIndex)).toEqual([0, -1, -1])
   })
 
-  it('moves the current tick as the reader scrolls', async () => {
-    await render(3)
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      callback(0)
-      return 1
-    })
-    viewport.scrollTop = 700
-    await act(async () => {
-      viewport.dispatchEvent(new Event('scroll'))
-    })
-    expect(ticks()[2]?.getAttribute('aria-current')).toBe('location')
+  it('moves the current tick on scroll and after layout changes without scrolling', async () => {
+    vi.useFakeTimers()
+    const resize = observeLayout()
+    const row = await render(4)
+    await scroll(700)
+    expect(current()).toBe('u3')
     expect(ticks()[0]?.hasAttribute('aria-current')).toBe(false)
-    expect(ticks().map((tick) => tick.style.width)).toEqual(['12px', '12px', '12px'])
+    expect(ticks().map((tick) => tick.style.width)).toEqual(Array(4).fill('12px'))
+    await scroll(530)
+    expect(current()).toBe('u2')
+    await scroll(531)
+    expect(current()).toBe('u3')
+
+    // The first answer grows, the third shrinks by the same amount.
+    place(row(0), 0, 600)
+    place(row(1), 600)
+    place(row(2), 1000, 200)
+    await resize(row(0), row(2))
+    expect(current()).toBe('u2')
+    await press('ArrowDown', { altKey: true })
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 984, behavior: 'smooth' })
+    layout(400)
+    await resize(viewport)
+    expect(current()).toBe('u3')
+    layout(600)
+    await resize(viewport)
+    expect(current()).toBe('u4')
+    place(row(3), NaN)
+    await resize(viewport)
+    expect(current()).toBe('u3')
+
+    viewport.dispatchEvent(new Event('scroll'))
+    await act(async () => root.render(null))
+    await resize(viewport, row(0))
+    await press('ArrowUp', { altKey: true })
+    expect(viewport.scrollTop).toBe(984)
+    expect(ticks()).toHaveLength(0)
   })
 
-  it('hides for one prompt, a narrow window and a gutter taken by the workbench', async () => {
+  it.each(['system turn', 'standalone answer', 'wrapped answer'])(
+    'tracks space before prompts including a %s',
+    async (kind) => {
+      vi.useFakeTimers()
+      const resize = observeLayout()
+      const earlier = document.createElement('aside')
+      viewport.append(earlier)
+      const row = await render(3, kind === 'standalone answer' ? { turns: undefined } : {})
+      const wrapped = kind === 'wrapped answer'
+      let extra = document.createElement('article')
+      let last = row(2)
+      await act(async () => {
+        if (wrapped) {
+          const list = document.createElement('div')
+          row(0).before(list)
+          for (const prompt of [row(0), row(1), row(2)]) {
+            const wrapper = document.createElement('article')
+            wrapper.append(prompt, document.createElement('p'))
+            list.append(wrapper)
+          }
+          extra = row(0).parentElement as HTMLElement
+          last = row(2).parentElement as HTMLElement
+        } else {
+          if (kind === 'system turn') extra.dataset.turnId = 'system'
+          else extra.dataset.nodeId = 'a1'
+          row(1).before(extra)
+        }
+        place(extra, wrapped ? 0 : 400, wrapped ? 500 : 100)
+        place(row(1), 500)
+        place(row(2), 900, wrapped ? 100 : 400)
+        place(last, 900, 400)
+      })
+      await act(async () => {
+        vi.advanceTimersToNextFrame()
+      })
+      await scroll(300)
+      expect(current()).toBe('u2')
+      place(extra, wrapped ? 0 : 400, wrapped ? 600 : 200)
+      place(row(1), 600)
+      place(row(2), 1000, wrapped ? 100 : 300)
+      place(last, 1000, 300)
+      await resize(extra, last)
+      expect(current()).toBe('u1')
+      await scroll(400)
+      expect(current()).toBe('u2')
+      place(earlier, 0, 100)
+      place(row(0), 100)
+      place(row(1), 700)
+      place(row(2), 1100, 200)
+      await resize(earlier, row(2))
+      expect(current()).toBe('u1')
+      await press('ArrowDown', { altKey: true })
+      expect(viewport.scrollTop).toBe(684)
+    },
+  )
+
+  it.each(['turnId', 'nodeId'] as const)(
+    'follows replaced, reordered and missing %s anchors',
+    async (attribute) => {
+      vi.useFakeTimers()
+      const row = await render(4, attribute === 'turnId' ? {} : { turns: undefined })
+      await scroll(650)
+      expect(current()).toBe('u3')
+      const replace = document.createElement('section')
+      replace.dataset[attribute] = row(2).dataset[attribute]
+      place(replace, 1000)
+      const mutate = async (change: () => void) => {
+        await act(async () => {
+          change()
+        })
+        await act(async () => {
+          vi.advanceTimersToNextFrame()
+        })
+      }
+      await mutate(() => row(2).replaceWith(replace))
+      expect(current()).toBe('u2')
+      await mutate(() => {
+        delete row(1).dataset[attribute]
+        replace.before(row(3))
+        place(row(3), 800)
+      })
+      expect(current()).toBe('u4')
+      await mutate(() => {
+        replace.dataset[attribute] = row(3).dataset[attribute]
+      })
+      expect(current()).toBe('u4')
+      await mutate(() => row(3).before(replace))
+      expect(current()).toBe('u1')
+    },
+  )
+
+  it('refreshes on keys, window resize and scroll without ResizeObserver', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('ResizeObserver', undefined)
+    const row = await render(3)
+    await scroll(600)
+    expect(current()).toBe('u3')
+    place(row(2), 1100)
+    await press('ArrowUp', { altKey: true })
+    expect(viewport.scrollTop).toBe(384)
+    place(row(1), 700)
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'))
+      vi.advanceTimersToNextFrame()
+    })
+    expect(current()).toBe('u1')
+    place(row(1), 500)
+    await scroll(385)
+    expect(current()).toBe('u2')
+  })
+
+  it('hides for one prompt, a narrow window and a small gutter but keeps keyboard navigation', async () => {
+    vi.useFakeTimers()
+    const resize = observeLayout()
     await render(1)
     expect(ticks()).toHaveLength(0)
     await act(async () => root.render(null))
     viewport.replaceChildren()
     vi.stubGlobal('innerWidth', 800)
-    await render(3)
+    const row = await render(3)
     expect(ticks()).toHaveLength(0)
-    await act(async () => root.render(null))
-    viewport.replaceChildren()
+    viewport.scrollTop = 500
+    await press('ArrowDown', { altKey: true })
+    expect(viewport.scrollTop).toBe(784)
     vi.stubGlobal('innerWidth', 1320)
+    await resize(viewport)
+    expect(current()).toBe('u3')
+    const messages = row(0).parentElement as HTMLElement
     gutter = 40
-    await render(3)
+    await resize(messages)
     expect(ticks()).toHaveLength(0)
+    place(row(2), 1400)
+    await press('ArrowUp', { altKey: true })
+    expect(viewport.scrollTop).toBe(384)
+    gutter = 120
+    await resize(messages)
+    expect(current()).toBe('u2')
+
+    const old = viewport
+    old.dispatchEvent(new Event('scroll'))
+    viewport = document.createElement('section')
+    shell.append(viewport)
+    await render(0)
+    await resize(old)
+    expect(shell.querySelector('nav')).toBeNull()
   })
 
   it('magnifies ticks near the pointer and previews the hovered prompt', async () => {

@@ -367,6 +367,7 @@ it.each(['raw-secret', 'secret://other/key'])(
 
 it('resolves only declared references and refuses SDK or platform revival after abort', async () => {
   const f = await fixture()
+  const reports: Array<NonNullable<import('../src/adapter.js').ConnectOptions['onStateChange']>> = []
   f.provider = {
     ...f.provider,
     manifest: {
@@ -378,6 +379,12 @@ it('resolves only declared references and refuses SDK or platform revival after 
     },
     create: () => {
       const a = new FakeChannel({ manifest: f.provider.manifest })
+      const connect = a.connect.bind(a)
+      a.connect = async (options) => {
+        await connect(options)
+        if (options.onStateChange) reports.push(options.onStateChange)
+        options.onStateChange?.({ status: 'reconnecting' })
+      }
       f.adapters.push(a)
       return a
     },
@@ -385,13 +392,24 @@ it('resolves only declared references and refuses SDK or platform revival after 
   Object.assign(f.init, {
     config: { instances: [{ ...f.instance, credentialRefs: { token: 'secret://channel/token' } }] } as never,
   })
-  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  const targets = observedTargets()
+  const runtime = await startChannelBridge(f.provider, f.init, { ...f.options, targets: targets.port })
   cleanups.push(f.stop)
   expect(f.options.resolveSecret).toHaveBeenCalledWith('secret://channel/token')
+  f.clients[0]?.emit('closed', { reason: 'eof' })
+  reports[0]?.({ status: 'connected' })
+  await vi.waitFor(() => expect(reports).toHaveLength(2))
+  expect(f.adapters[0]?.connected).toBe(false)
+  expect(f.adapters[1]?.connected).toBe(true)
+  reports[0]?.({ status: 'connected' })
   f.abort.abort()
+  reports[1]?.({ status: 'connected' })
   await f.stop()
+  expect(targets.readyAtAttach).toEqual([])
+  expect(targets.links.size).toBe(0)
   expect(() => runtime.status()).toThrow()
   expect(f.adapters[0]?.connected).toBe(false)
+  expect(f.adapters[1]?.connected).toBe(false)
 })
 
 it('does not confirm an uncertain platform shutdown', async () => {
@@ -2440,8 +2458,20 @@ it('validates unboundPolicy auto-create fail-closed and runs guide/auto-create p
   })
 })
 
+function observedTargets() {
+  const targets = memoryTargets()
+  const readyAtAttach: boolean[] = []
+  const attach = targets.port.attach
+  targets.port.attach = (id, link) => {
+    readyAtAttach.push(link.connected())
+    return attach(id, link)
+  }
+  return { ...targets, readyAtAttach }
+}
+
 it('persists bounded per-instance checkpoints across supervised restarts, enforces caps & retirement fences, and cleans up on credential rotation or deletion', async () => {
   const f = await fixture()
+  const targets = observedTargets()
   const checkpointsByAdapter: Array<import('../src/adapter.js').ChannelCheckpointPort | undefined> = []
   const manifestWithCred = {
     ...FAKE_MANIFEST,
@@ -2472,8 +2502,10 @@ it('persists bounded per-instance checkpoints across supervised restarts, enforc
     credentialRefs: { botToken: 'secret://chan/token-b' },
   }
   Object.assign(f.init, { config: { instances: [instA, instB] } })
-  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  const runtime = await startChannelBridge(f.provider, f.init, { ...f.options, targets: targets.port })
   cleanups.push(f.stop)
+  const firstLink = targets.links.get(instA.id)
+  expect(firstLink?.connected()).toBe(true)
 
   const cpA1 = checkpointsByAdapter[0]
   const cpB1 = checkpointsByAdapter[1]
@@ -2545,7 +2577,11 @@ it('persists bounded per-instance checkpoints across supervised restarts, enforc
 
   // Supervised restart of inst-a (SDK client terminal close) preserves checkpoint and fences old adapter handle.
   f.clients[0]!.emit('closed', { reason: 'eof' })
-  await vi.waitFor(() => expect(checkpointsByAdapter).toHaveLength(3))
+  await vi.waitFor(() => expect(targets.readyAtAttach).toHaveLength(3))
+  expect(targets.readyAtAttach).toEqual([true, true, true])
+  expect(firstLink?.connected()).toBe(false)
+  expect(targets.links.get(instA.id)?.connected()).toBe(true)
+  expect(checkpointsByAdapter).toHaveLength(3)
   const cpA2 = checkpointsByAdapter[2]!
   expect(await cpA2.get()).toEqual({ cursor: 'abc', seq: 42 })
   await expect(cpA1!.set({ stale: true })).rejects.toThrow()
@@ -2587,7 +2623,9 @@ it('persists bounded per-instance checkpoints across supervised restarts, enforc
 
 it('propagates live onStateChange to runner status, ChannelTargets, and BundledAppChannelLink and halts supervisor retries on auth-expired', async () => {
   const f = await fixture()
-  const targets = memoryTargets()
+  const targets = observedTargets()
+  const connecting = Promise.withResolvers<void>()
+  const finishConnect = Promise.withResolvers<void>()
   const subLinks = new Map<string, import('../src/builtin-subscriptions.js').ChannelSubscriptionLink>()
   const subscriptionsPort: import('../src/builtin-subscriptions.js').ChannelSubscriptionsPort = {
     attach(instanceId, link) {
@@ -2611,23 +2649,41 @@ it('propagates live onStateChange to runner status, ChannelTargets, and BundledA
         connectCount++
         if (options.onStateChange) stateHandlers.push(options.onStateChange)
         await origConnect(options)
+        if (connectCount === 1) {
+          options.onStateChange?.({ status: 'connected' })
+          connecting.resolve()
+          await finishConnect.promise
+          options.onStateChange?.({ status: 'reconnecting' })
+        } else {
+          f.clients.at(-1)?.emit('connectionStateChanged', 'reconnecting')
+        }
       }
       f.adapters.push(adapter)
       return adapter
     },
   }
   Object.assign(f.init, { config: { instances: [f.instance] } })
-  const runtime = await startChannelBridge(f.provider, f.init, {
+  const starting = startChannelBridge(f.provider, f.init, {
     ...f.options,
     targets: targets.port,
     subscriptions: subscriptionsPort,
   })
+  await connecting.promise
+  const publishedDuringStart = targets.links.has('first')
+  finishConnect.resolve()
+  const runtime = await starting
   cleanups.push(f.stop)
-
-  const targetLink = targets.links.get('first')!
+  expect(publishedDuringStart).toBe(false)
+  expect(runtime.status()).toMatchObject({ instances: [{ connection: { channel: 'reconnecting' } }] })
   const subLink = subLinks.get('first')!
   const report = stateHandlers[0]!
   expect(report).toBeDefined()
+  report({ status: 'disconnected' })
+  expect(targets.readyAtAttach).toEqual([])
+  report({ status: 'connected' })
+  expect(targets.readyAtAttach).toEqual([true])
+  const targetLink = targets.links.get('first')
+  if (!targetLink) throw new Error('Missing connected target')
   expect(targetLink.connected()).toBe(true)
   expect(subLink.connected()).toBe(true)
 
@@ -2641,6 +2697,8 @@ it('propagates live onStateChange to runner status, ChannelTargets, and BundledA
 
   // Recovering to connected restores connected() to true and clears reasonCode.
   report({ status: 'connected' })
+  expect(targets.links.get('first')).toBe(targetLink)
+  expect(targets.readyAtAttach).toEqual([true])
   expect(targetLink.connected()).toBe(true)
   expect(subLink.connected()).toBe(true)
 
@@ -2678,10 +2736,20 @@ it('propagates live onStateChange to runner status, ChannelTargets, and BundledA
   await runtime.reconfigure!({ instances: [f.instance] })
   expect(connectCount).toBe(2)
   expect(runtime.status()).toMatchObject({
-    instances: [{ id: 'first', connection: { channel: 'connected' } }],
+    instances: [{ id: 'first', connection: { channel: 'connected', daemon: 'reconnecting' } }],
   })
-  expect(targets.links.get('first')!.connected()).toBe(true)
+  expect(targets.links.has('first')).toBe(false)
+  f.clients[1]?.emit('connectionStateChanged', 'connected')
+  expect(targets.links.get('first')?.connected()).toBe(true)
   expect(subLinks.get('first')!.connected()).toBe(true)
+  const replacement = targets.links.get('first')
+  report({ status: 'connected' })
+  expect(targets.links.get('first')).toBe(replacement)
+  expect(targets.readyAtAttach).toEqual([true, true])
+  await f.stop()
+  stateHandlers[1]?.({ status: 'connected' })
+  expect(targets.links.size).toBe(0)
+  expect(targets.readyAtAttach).toEqual([true, true])
 })
 
 it('wires ChannelBridgeOptions.readArtifact into managed instance outbound delivery', async () => {

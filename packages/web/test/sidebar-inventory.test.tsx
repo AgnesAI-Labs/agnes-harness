@@ -1,9 +1,11 @@
 /** @vitest-environment happy-dom */
 
+import { Context } from '@agnes/cordis'
 import type { PageSessionMeta, WorkspaceEntry } from '@agnes/protocol'
+import { SlotRegistry } from '@agnes/web-client'
 import { mountRegion } from '@agnes/web-ui'
 import type { ReactElement } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   type ChannelCaller,
   registerChannelCaller,
@@ -17,13 +19,14 @@ import {
   SessionListTools,
   SessionSearchButton,
 } from '../src/regions/session-tools.js'
-import { sessionInventory } from '../src/session-inventory.js'
+import { mountSidebarRegion } from '../src/regions/sidebar.js'
+import { type SessionInventoryApi, sessionInventory } from '../src/session-inventory.js'
 import { resetCollapsedGroups, resetExpandedGroups } from '../src/sidebar-collapse.js'
 import { sidebarGrouping } from '../src/sidebar-grouping.js'
 import { groupInventoryRows, sortSessionsByActivity } from '../src/sidebar-groups.js'
 import { sidebarOrder } from '../src/sidebar-order.js'
 import { relativeTime } from '../src/sidebar-rendering.js'
-import { zhT } from './helpers/locale.js'
+import { zhLocaleService, zhT } from './helpers/locale.js'
 
 type Row = PageSessionMeta['items'][number]
 
@@ -86,8 +89,19 @@ function options(
   }
 }
 
-function bind(items: readonly Row[]) {
-  const list = vi.fn(async () => ({ items: [...items] }))
+function deferredPage() {
+  type Page = Awaited<ReturnType<SessionInventoryApi['list']>>
+  let resolve!: (page: Page) => void
+  const promise = new Promise<Page>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function bind(items: readonly Row[], next?: string) {
+  const list = vi
+    .fn<SessionInventoryApi['list']>()
+    .mockResolvedValueOnce({ items: [...items], ...(next ? { next } : {}) })
   const restore = vi.fn().mockResolvedValue(undefined)
   const changed = vi.fn().mockResolvedValue(undefined)
   sessionInventory.bind({ list, restore, changed, error: vi.fn() })
@@ -250,7 +264,70 @@ describe('session navigation', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('flattens the list, keeps the channel icon before its title, and reads the whole list once', async () => {
+  it('uses the legacy full read and reload retry when only one paging method exists', async () => {
+    const idle = { filter: 'archived' as const, rows: [] as Row[], status: 'idle' as const, restoring: [] }
+    const failed = { ...idle, status: 'error' as const, error: 'offline' }
+    const ensurePage = vi.fn()
+    const reload = vi.fn()
+    const listeners = new Set<() => void>()
+    let snapshot: typeof idle | typeof failed = idle
+    const publish = (next: typeof snapshot) => {
+      snapshot = next
+      for (const listener of listeners) listener()
+    }
+    let id = 's1'
+    cleanups.push(
+      bindNavigationHistory({
+        getSnapshot: () => snapshot,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        show: vi.fn(),
+        restore: vi.fn(),
+        ensurePage,
+        reload,
+        async ensureLoaded() {
+          if (!snapshot.rows.length && snapshot.status === 'idle')
+            publish({ ...idle, rows: [row(id, { archived: true })] })
+        },
+      }),
+    )
+    const host = mount(<SessionNavigation options={options([], [])} t={zhT} />)
+    await vi.waitFor(() => expect(host.querySelector('[data-session="s1"]')).not.toBeNull())
+    id = 's2'
+    publish({ ...idle })
+    await vi.waitFor(() => expect(host.querySelector('[data-session="s2"]')).not.toBeNull())
+    expect(ensurePage).not.toHaveBeenCalled()
+    publish(failed)
+    const retry = await vi.waitFor(() => labelled(host, '重试'))
+    retry.click()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('stops scanning active pages when the flat list returns to the host groups', async () => {
+    const pending = deferredPage()
+    const { list } = bind([row('one')], 'more')
+    list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [row('two')] })
+    sidebarGrouping.setGrouping('list')
+    const host = mount(
+      <SessionNavigation options={options([row('host')], [workspace('/workspace', '主工作区')])} t={zhT} />,
+    )
+    const more = await vi.waitFor(() => labelled(host, zhT('nav.loadMore')))
+    more.click()
+    await vi.waitFor(() => expect(sessionInventory.getSnapshot().status).toBe('loading'))
+    sidebarGrouping.setGrouping('workspace')
+    await vi.waitFor(() => expect(host.querySelector('[data-session="host"]')).not.toBeNull())
+    pending.resolve({ items: [row('hidden', { archived: true })], next: 'stale' })
+    await pending.promise
+    expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'more'])
+    sidebarGrouping.setGrouping('list')
+    await vi.waitFor(() => labelled(host, zhT('nav.loadMore')).click())
+    await vi.waitFor(() => expect(host.querySelector('[data-session="two"]')).not.toBeNull())
+    expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'more', 'more'])
+  })
+
+  it('flattens the list, keeps the channel icon before its title, and reads one batch', async () => {
     sidebarGrouping.setGrouping('list')
     const { list } = bind([row('one'), row('two')])
     const provider = { extension: 'fixture/feishu', manifest: { id: 'feishu', displayName: 'Feishu' } }
@@ -287,25 +364,34 @@ describe('session navigation', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the activity order inside a project in the full-list view', async () => {
+  it('keeps the first batch and keyboard focus while later activity reorders the project', async () => {
+    const pending = deferredPage()
+    const { list } = bind(
+      [
+        row('created-later', {
+          createdAt: '2026-10-05T00:00:00.000Z',
+          lastMessageAt: '2026-10-01T00:00:00.000Z',
+        }),
+      ],
+      'more',
+    )
+    list.mockReturnValueOnce(pending.promise)
     sessionInventory.setMode('all')
-    // Created later but last active earlier: creation order and activity order disagree.
-    bind([
-      row('created-later', {
-        cwd: '/workspace',
-        createdAt: '2026-10-05T00:00:00.000Z',
-        lastMessageAt: '2026-10-01T00:00:00.000Z',
-      }),
-      row('active-later', {
-        cwd: '/workspace',
-        createdAt: '2026-10-01T00:00:00.000Z',
-        lastMessageAt: '2026-10-09T00:00:00.000Z',
-      }),
-    ])
     const host = mount(
       <SessionNavigation options={options([], [workspace('/workspace', '主工作区')])} t={zhT} />,
     )
+    await vi.waitFor(() => expect(host.querySelector('[data-session="created-later"]')).not.toBeNull())
+    expect(list).toHaveBeenCalledOnce()
+    const more = labelled(host, zhT('nav.loadMore'))
+    more.focus()
+    more.click()
+    await vi.waitFor(() => expect(host.querySelector('[aria-busy="true"]')).not.toBeNull())
+    expect(host.querySelector('[data-session="created-later"]')).not.toBeNull()
+    expect(document.activeElement).toBe(more)
+    pending.resolve({ items: [row('active-later', { lastMessageAt: '2026-10-09T00:00:00.000Z' })] })
     await vi.waitFor(() => expect(host.querySelector('[data-session="active-later"]')).not.toBeNull())
+    expect(host.contains(document.activeElement)).toBe(true)
+    expect(host.textContent).not.toContain(zhT('nav.loadMore'))
     expect(
       [...host.querySelectorAll<HTMLElement>('.workspace-group [data-session]')].map(
         (node) => node.dataset.session,
@@ -385,18 +471,85 @@ describe('session navigation', () => {
     expect(main.querySelector('[data-session="archived"]')).not.toBeNull()
   })
 
-  it('keeps pinned and chats rows above the flat list in single-list mode', async () => {
+  it.each(['end', 'more', 'moved'])(
+    'loads one batch per scroll and preserves focus after retry: %s',
+    async (focus) => {
+      const pending = deferredPage()
+      const { list } = bind([row('one')], 'second')
+      list
+        .mockResolvedValueOnce({ items: [row('two')], next: 'third' })
+        .mockRejectedValueOnce(new Error(''))
+        .mockReturnValueOnce(pending.promise)
+      sessionInventory.setMode('all')
+      const host = mount(
+        <nav id="sessions">
+          <SessionNavigation options={options([], [workspace('/workspace', '主工作区')])} t={zhT} />
+        </nav>,
+      )
+      const nav = host.querySelector('nav') as HTMLElement
+      let height = 200
+      Object.defineProperties(nav, { clientHeight: { value: 200 }, scrollHeight: { get: () => height } })
+      const scroll = (top: number) => {
+        nav.scrollTop = top
+        nav.dispatchEvent(new Event('scroll'))
+      }
+      await vi.waitFor(() => labelled(host, zhT('nav.loadMore')))
+      scroll(0)
+      height = 1000
+      scroll(100)
+      expect(list).toHaveBeenCalledOnce()
+      scroll(760)
+      await vi.waitFor(() => expect(host.querySelector('[data-session="two"]')).not.toBeNull())
+      scroll(760)
+      scroll(750)
+      expect(list).toHaveBeenCalledTimes(2)
+      const more = labelled(host, zhT('nav.loadMore'))
+      more.focus()
+      more.click()
+      const retry = await vi.waitFor(() => labelled(host, '重试'))
+      expect(document.activeElement).toBe(retry)
+      expect(host.querySelector('[role="alert"]')).not.toBeNull()
+      const session = host.querySelector<HTMLButtonElement>('[data-session="two"]')
+      expect(session).not.toBeNull()
+      scroll(790)
+      scroll(800)
+      expect(list).toHaveBeenCalledTimes(3)
+      retry.click()
+      await vi.waitFor(() => expect(host.querySelector('[aria-busy="true"]')).not.toBeNull())
+      if (focus === 'moved') session?.focus()
+      pending.resolve({ items: [row('three')], ...(focus === 'end' ? {} : { next: 'fourth' }) })
+      await vi.waitFor(() => expect(host.querySelector('[data-session="three"]')).not.toBeNull())
+      if (focus === 'moved') expect(document.activeElement).toBe(session)
+      else if (focus === 'more') expect(document.activeElement).toBe(labelled(host, zhT('nav.loadMore')))
+      else expect(document.activeElement).toBe(host.querySelector('.sidebar-inventory'))
+      expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([
+        undefined,
+        'second',
+        'third',
+        'third',
+      ])
+    },
+  )
+
+  it('keeps pinned and chats rows above the flat list without a second reader', async () => {
     sidebarGrouping.setGrouping('list')
     const chats: WorkspaceEntry = { ...workspace('/chats', 'chats'), kind: 'chats' }
-    bind([
-      row('pinned', { cwd: '/workspace', pinnedAt: '2026-10-02T00:00:00.000Z' }),
-      row('chat', { cwd: '/chats' }),
-      row('one', { cwd: '/workspace' }),
-    ])
+    const { list } = bind(
+      [
+        row('pinned', { cwd: '/workspace', pinnedAt: '2026-10-02T00:00:00.000Z' }),
+        row('chat', { cwd: '/chats' }),
+        row('one', { cwd: '/workspace' }),
+      ],
+      'later',
+    )
     const input = options([], [workspace('/workspace', '主工作区'), chats])
     const leading = mount(<SessionNavigation leading options={input} t={zhT} />)
+    expect(list).not.toHaveBeenCalled()
     const main = mount(<SessionNavigation options={input} t={zhT} />)
     await vi.waitFor(() => expect(leading.querySelector('[data-session="chat"]')).not.toBeNull())
+    expect(list).toHaveBeenCalledOnce()
+    expect(leading.textContent).not.toContain(zhT('nav.loadMore'))
+    expect(main.textContent).toContain(zhT('nav.loadMore'))
     const ids = (host: HTMLElement) =>
       [...host.querySelectorAll<HTMLElement>('[data-session]')].map((node) => node.dataset.session)
     expect(ids(leading)).toEqual(['pinned', 'chat'])
@@ -457,30 +610,139 @@ describe('session navigation', () => {
     await vi.waitFor(() => expect(sessionInventory.getSnapshot().mode).toBe('active'))
   })
 
-  it('filters the archived view by title and workspace and keeps the switch out of the result', async () => {
-    bind([
-      row('alpha', { archived: true, title: '季度复盘' }),
-      row('beta', { archived: true, title: '预算' }),
-    ])
-    sessionInventory.setMode('archived')
-    const host = mount(
-      <SessionNavigation options={options([], [workspace('/workspace', '主工作区')])} t={zhT} />,
-    )
-    await vi.waitFor(() => expect(host.querySelector('[data-session="beta"]')).not.toBeNull())
-    const search = host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
-    if (!search) throw new Error('the archived search did not render')
-    type(search, '季度')
-    await vi.waitFor(() => expect(host.querySelector('[data-session="beta"]')).toBeNull())
-    expect(host.querySelector('[data-session="alpha"]')).not.toBeNull()
+  it.each(['clear', 'unmount', 'grouped active', 'all'])(
+    'stops an archived search on %s without dropping the prefix',
+    async (action) => {
+      const pending = deferredPage()
+      const { list } = bind([row('old', { archived: true })], 'more')
+      list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [] })
+      sessionInventory.setMode('archived')
+      const host = mount(<SessionNavigation options={options([], [])} t={zhT} />)
+      await vi.waitFor(() => labelled(host, zhT('nav.loadMore')))
+      const search = host.querySelector('input') as HTMLInputElement
+      type(search, 'late')
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+      if (action === 'clear') type(search, '')
+      else if (action === 'unmount') cleanups.pop()?.()
+      else sessionInventory.setMode(action === 'all' ? 'all' : 'active')
+      await vi.waitFor(() => expect(sessionInventory.getSnapshot().status).toBe('idle'))
+      pending.resolve({ items: [row('late', { archived: true })], next: 'stale' })
+      await pending.promise
+      expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'more'])
+      expect(sessionInventory.getSnapshot().hasMore).toBe(true)
+      if (action === 'clear') expect(host.querySelector('[data-session="old"]')).not.toBeNull()
+    },
+  )
 
-    type(search, '不存在')
-    await vi.waitFor(() =>
-      expect(host.querySelector('.agh-empty-state')?.textContent).toContain('没有匹配的已归档会话。'),
-    )
-    // 搜索无匹配时不提供「查看其他会话」：搜索框才是退路。
+  it('leaves an archive search while keeping the ordinary first page in flight', async () => {
+    const archivePage = deferredPage()
+    const ordinaryPage = deferredPage()
+    const listArchived = vi
+      .fn<SessionInventoryApi['list']>()
+      .mockResolvedValueOnce({ items: [row('old', { archived: true })], next: 'archive' })
+      .mockReturnValueOnce(archivePage.promise)
+    const list = vi.fn<SessionInventoryApi['list']>().mockReturnValue(ordinaryPage.promise)
+    sessionInventory.bind({ list, listArchived, restore: vi.fn(), changed: vi.fn() })
+    sessionInventory.setMode('archived')
+    const host = mount(<SessionNavigation options={options([], [])} t={zhT} />)
+    const search = await vi.waitFor(() => {
+      expect(host.querySelector('[data-session="old"]')).not.toBeNull()
+      const input = host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
+      if (!input) throw new Error('the archived search did not render')
+      return input
+    })
+    type(search, 'late')
+    await vi.waitFor(() => expect(listArchived).toHaveBeenLastCalledWith({ limit: 500, cursor: 'archive' }))
+    sessionInventory.setMode('all')
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="archived-search"]')).toBeNull())
+    archivePage.resolve({ items: [row('late', { archived: true })] })
+    ordinaryPage.resolve({ items: [row('ordinary')] })
+    await vi.waitFor(() => expect(host.querySelector('[data-session="ordinary"]')).not.toBeNull())
+    expect(host.querySelector('[data-session="late"]')).toBeNull()
+    expect(list.mock.calls).toEqual([[{ limit: 500 }]])
+  })
+
+  it('searches both sidebar slots and reads the remaining archive once before declaring no matches', async () => {
+    const pending = deferredPage()
+    const chat = (id: string) => row(id, { archived: true, cwd: '/chats' })
+    const { list } = bind([chat('OldChat'), row('Proj', { archived: true })], 'more')
+    list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [chat('NewChat')] })
+    sidebarGrouping.setGrouping('list')
+    sessionInventory.setMode('archived')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const slots = new SlotRegistry(ctx)
+    const locale = zhLocaleService(ctx)
+    const host = document.createElement('aside')
+    document.body.append(host)
+    const chats: WorkspaceEntry = { ...workspace('/chats', 'chats'), kind: 'chats' }
+    const state = {
+      sessions: [],
+      workspaces: [workspace('/workspace', '主工作区'), chats],
+      labels: new Map(),
+      sessionPending: false,
+      newDisabled: false,
+    }
+    const mountSidebar = () => mountSidebarRegion(slots, host, { state }, locale)
+    const sidebar = mountSidebar()
+    cleanups.push(sidebar.dispose)
+    const search = () => host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
+    const visible = (...ids: string[]) =>
+      vi.waitFor(() => {
+        const rows = host.querySelectorAll<HTMLElement>('[data-session]')
+        expect([...rows].map((node) => node.dataset.session).sort()).toEqual(ids.sort())
+      })
+    const filter = (query: string, ...ids: string[]) => {
+      const input = search()
+      if (!input) throw new Error('the archived search did not render')
+      type(input, query)
+      return visible(...ids)
+    }
+    await visible('OldChat', 'Proj')
+    await filter('Proj', 'Proj')
+    await vi.waitFor(() => expect(host.querySelector('[aria-busy="true"]')).not.toBeNull())
+    await filter('NewChat')
+    expect(host.querySelector('.agh-empty-state')).toBeNull()
+    pending.resolve({ items: [row('other', { archived: true })], next: 'last' })
+    await visible('NewChat')
+    expect(host.querySelector('.sidebar-leading [data-session="NewChat"]')).not.toBeNull()
+    expect(host.querySelector('.agh-empty-state')).toBeNull()
+    expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'more', 'last'])
+    sidebarGrouping.setGrouping('workspace')
+    await vi.waitFor(() => expect(host.querySelector('[data-section="chats"]')).not.toBeNull())
+    await visible('NewChat')
+    sidebarGrouping.setGrouping('list')
+    await vi.waitFor(() => expect(host.querySelector('.sidebar-leading')).not.toBeNull())
+    await visible('NewChat')
+    await filter('主工作区', 'Proj', 'other')
+    await filter('不存在')
+    expect(host.querySelector('.agh-empty-state')?.textContent).toContain('没有匹配的已归档会话。')
     expect([...host.querySelectorAll('button')].map((button) => button.textContent)).not.toContain(
       '查看其他会话',
     )
+    const all = ['OldChat', 'Proj', 'other', 'NewChat']
+    const expectUnfiltered = async () => {
+      await visible(...all)
+      expect(search()?.value).toBe('')
+    }
+    await filter('', ...all)
+    await filter('Proj', 'Proj')
+    sessionInventory.setMode('all')
+    await vi.waitFor(() => expect(search()).toBeNull())
+    sessionInventory.setMode('archived')
+    await expectUnfiltered()
+    await filter('Proj', 'Proj')
+    const unbind = bindNavigationHistory({ ...sessionInventory })
+    cleanups.push(unbind)
+    sidebar.update({ ...state, currentId: 'Proj' })
+    await expectUnfiltered()
+    unbind()
+    sidebar.update(state)
+    await expectUnfiltered()
+    await filter('Proj', 'Proj')
+    sidebar.dispose()
+    cleanups.push(mountSidebar().dispose)
+    await expectUnfiltered()
   })
 
   it('remembers the grouping and the filter across a remount', async () => {

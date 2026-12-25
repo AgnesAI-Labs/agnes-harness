@@ -47,14 +47,6 @@
         opacity: 0;
       }
     }
-    @media (max-width: 840px) {
-      .settings-shell .settings-rail {
-        background: var(--agnes-bg-app-sidebar);
-      }
-      .settings-shell .settings-rail::before {
-        display: none;
-      }
-    }
     @media (max-width: 767px) {
       #config[open] {
         transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
@@ -94,13 +86,6 @@
   .runtime-settings {
     --settings-header-end: 0px;
   }
-  /* The close button is centred on the header line. */
-  #config:has(.settings-shell) #config-close {
-    top: var(--agh-dialog-inset);
-    right: var(--agh-dialog-inset);
-    /* Stay above the opaque sticky page header for pointer access and visible keyboard focus. */
-    z-index: 3;
-  }
   /* Operation notices are injected above the page header, which is the only place that gives the
      absolutely positioned close button room. Reserve the same lines here, otherwise a notice
      slides under the button. Scoped to the dialog so the standalone settings page stays as is. */
@@ -135,9 +120,9 @@
 
   /* Single-row 52px translucent sticky macOS Sequoia toolbar header. */
   .settings-shell .settings-content > .agnes-settings-page-heading,
-  #settings-sections-pane > div > .agnes-settings-page .agnes-settings-page-top,
   .settings-shell .settings-content .agnes-settings-page-top,
-  .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top {
+  .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top,
+  #settings-sections-pane > div > .agnes-settings-page .agnes-settings-page-top {
     flex: 0 0 auto;
     display: flex;
     align-items: center;
@@ -156,8 +141,7 @@
     -webkit-backdrop-filter: blur(18px) saturate(140%);
     backdrop-filter: blur(18px) saturate(140%);
   }
-  /* The header line stays put: the body scrolls beneath it (also where a narrow pane scrolls as a
-   whole), 100% opaque so nothing shows through. */
+  /* The header line stays put while the body (or the whole narrow pane) scrolls beneath it. */
   .settings-shell .settings-content .agnes-settings-page-top,
   #settings-sections-pane .agnes-settings-page-top {
     position: sticky;
@@ -169,7 +153,6 @@
     position: sticky;
     top: 0;
     z-index: 2;
-    max-width: none;
     padding-inline: 0;
     margin-bottom: var(--s20);
   }
@@ -177,15 +160,6 @@
   .runtime-settings .agnes-settings-page-heading > div:first-child {
     flex: 1 1 auto;
     min-width: 0;
-  }
-  /* The dialog's generic heading rules are written against its id; the template outranks them. */
-  :is(#config-form, .runtime-settings) .agnes-settings-group-title {
-    margin: 0;
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-md);
-    font-weight: var(--font-weight-semibold);
-    line-height: var(--line-md);
-    letter-spacing: 0;
   }
   /* The header line's title: the breadcrumb's current level, at the line's size. */
   :is(#config-form, .runtime-settings) .agnes-settings-page-heading .agh-push-crumb-current h2 {
@@ -241,6 +215,15 @@
   }
   .agnes-settings-group-title[hidden] {
     display: none;
+  }
+  /* The template title takes precedence over the dialog's generic heading rules. */
+  :is(#config-form, .runtime-settings) .agnes-settings-group-title {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-md);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-md);
+    letter-spacing: 0;
   }
   .settings-shell .agnes-settings-section-tabs,
   .runtime-settings .agnes-settings-section-tabs {
@@ -550,8 +533,10 @@
   .settings-shell .settings-nav-item[aria-current="page"]:focus-visible {
     box-shadow: var(--focus-line);
   }
+  /* Centre the dialog's close button above the sticky page header. */
   .settings-shell #config-close {
-    z-index: 4;
+    top: calc((var(--settings-header-height) - var(--control-height-sm)) / 2);
+    z-index: 3;
     width: var(--control-height-sm);
     min-width: var(--control-height-sm);
     height: var(--control-height-sm);

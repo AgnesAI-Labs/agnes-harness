@@ -6,7 +6,7 @@ import { REQUEST_NOTE_CLOSE, REQUEST_NOTE_OPEN } from '../src/request/derive.js'
 import { NOTE_LANGUAGE, noteLanguageLine } from '../src/request/note-language.js'
 import { requestTimeout, turnTimeLimit } from '../src/step/time-limit.js'
 import { turnRefusesApproval } from '../src/step/turn-restore.js'
-import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeProvider, sent, sentFor, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const T0 = 1_757_203_200_000 // 2025-09-07 00:00:00 UTC
@@ -364,40 +364,77 @@ describe('turn limits the model is told about', () => {
     await session.close()
   })
 
-  it('enforces a hard deadline while the loop waits for a retry', async () => {
-    const preset = presetDefaults()
-    preset.model.retry.baseDelayMs = 2200
-    const provider = fakeProvider([
-      [{ type: 'error', reason: 'error', code: 'TRANSPORT', message: 'disconnected', retryable: true }],
-    ])
-    vi.useFakeTimers()
-    const { session } = await openSession({ provider, preset, clock: Date.now })
-    try {
-      let sleeping!: () => void
-      const waiting = new Promise<void>((resolve) => {
-        sleeping = resolve
+  it.each([
+    { code: 'TRANSPORT', hard: true, deadline: 1000, hint: undefined },
+    { code: 'RATE_LIMIT', hard: true, deadline: 2100, hint: 2501 },
+    { code: 'RATE_LIMIT', hard: false, deadline: 2500, hint: 2501 },
+    { code: 'RATE_LIMIT', hard: true, deadline: 2499, hint: 2499 },
+    { code: 'RATE_LIMIT', hard: false, deadline: 2500, hint: 2500 },
+    { code: 'RATE_LIMIT', hard: false, deadline: 2498, hint: 2499 },
+  ] as const)(
+    'keeps deadline cancellation for $code (hard=$hard, deadline=$deadline ms, hint=$hint ms)',
+    async ({ code, hard, deadline, hint }) => {
+      const preset = presetDefaults()
+      preset.model.timeoutMs = 2500
+      preset.model.retry.baseDelayMs = 2200
+      const provider = fakeProvider([
+        [
+          sent(),
+          usage(),
+          {
+            type: 'error',
+            reason: 'error',
+            code,
+            message: 'busy',
+            retryable: true,
+            ...(hint === undefined ? {} : { retryAfterMs: hint }),
+          },
+        ],
+        textTurn('must not run'),
+      ])
+      vi.useFakeTimers()
+      const { session, log } = await openSession({
+        provider,
+        preset,
+        clock: Date.now,
+        timers: { setTimeout, clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>) },
       })
-      const sleep = session.sleep.bind(session)
-      vi.spyOn(session, 'sleep').mockImplementation((ms) => {
-        sleeping()
-        return sleep(ms)
-      })
-      await session.enqueue('next-turn', {
-        actor,
-        content: [{ type: 'text', text: 'go' }],
-        timeLimitMs: 1000,
-        hardTimeLimit: true,
-      })
-      const running = session.run({ until: 'turn-end', signal })
-      await waiting
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
-      expect(provider.calls).toBe(1)
-    } finally {
-      vi.useRealTimers()
-      await session.close()
-    }
-  })
+      try {
+        let sleeping!: () => void
+        const waiting = new Promise<void>((resolve) => {
+          sleeping = resolve
+        })
+        const sleep = session.sleep.bind(session)
+        vi.spyOn(session, 'sleep').mockImplementation((ms) => {
+          sleeping()
+          return sleep(ms)
+        })
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'go' }],
+          timeLimitMs: deadline,
+          hardTimeLimit: hard,
+        })
+        const running = session.run({ until: 'turn-end', signal })
+        expect(await Promise.race([waiting.then(() => 'waiting'), running])).toBe('waiting')
+        await vi.advanceTimersByTimeAsync(deadline - 1)
+        expect(session.op()?.control.status).toBe('running')
+        expect(provider.calls).toBe(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+        expect(provider.calls).toBe(1)
+        expect((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+          reason: 'aborted',
+          error: { code: 'TIMEOUT' },
+        })
+        expect(session.pendingEffects()).toEqual([])
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+        await session.close()
+      }
+    },
+  )
 
   it('arms the deadline when an independent driver claims input during its first step', async () => {
     let claim!: () => void

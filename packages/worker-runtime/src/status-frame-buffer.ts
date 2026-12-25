@@ -1,6 +1,10 @@
 import type { McpStatus } from '@agnes/protocol'
+import type { McpObservation, ResourceStatusFrame } from './frames.js'
 
-export type McpStatusFrame = Readonly<{ kind: 'resourceStatus'; serverId: string; status: McpStatus }>
+export type McpStatusEvidence = Readonly<{
+  observation: McpObservation
+  isCurrent: () => boolean
+}>
 
 /**
  * Queues `resourceStatus` frames a row reports before `hello` has gone out, and releases them once it
@@ -11,23 +15,25 @@ export type McpStatusFrame = Readonly<{ kind: 'resourceStatus'; serverId: string
  * some later, unrelated event happened to report it again. Frames reported after `open()` runs go
  * straight through; nothing is buffered once this worker's identity is established.
  */
-export function createMcpStatusFrameBuffer(send: (frame: McpStatusFrame) => void): {
-  report(serverId: string, status: McpStatus): void
-  /** Sends every buffered frame, in the order reported, then stops buffering. Idempotent. */
-  open(): void
-} {
+export function createMcpStatusFrameBuffer(send: (frame: ResourceStatusFrame) => void, negotiated = false) {
   let opened = false
-  const pending: McpStatusFrame[] = []
+  const pending: { frame: ResourceStatusFrame; isCurrent?: () => boolean }[] = []
   return {
-    report(serverId, status) {
-      const frame: McpStatusFrame = { kind: 'resourceStatus', serverId, status }
+    report(serverId: string, status: McpStatus, evidence?: McpStatusEvidence) {
+      if (negotiated && !evidence?.isCurrent()) return
+      const frame: ResourceStatusFrame = {
+        kind: 'resourceStatus',
+        serverId,
+        status,
+        ...(negotiated && evidence ? { observation: evidence.observation } : {}),
+      }
       if (opened) send(frame)
-      else pending.push(frame)
+      else pending.push({ frame, ...(negotiated && evidence ? { isCurrent: evidence.isCurrent } : {}) })
     },
     open() {
       if (opened) return
       opened = true
-      for (const frame of pending.splice(0)) send(frame)
+      for (const { frame, isCurrent } of pending.splice(0)) if (!isCurrent || isCurrent()) send(frame)
     },
   }
 }

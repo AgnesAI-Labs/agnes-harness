@@ -140,10 +140,16 @@ describe('apis.list / auth.claim', () => {
     expect(r.result.families.find((f) => f.name === 'session')?.methods).toContain('_agnes/v1/session.attach')
     for (const method of [
       '_agnes/v1/session.workspace.browse',
+      '_agnes/v1/session.workspace.list',
+      '_agnes/v1/session.workspace.read',
       '_agnes/v1/session.references.searchCancelable',
       '_agnes/v1/session.references.cancel',
     ])
       expect(r.result.families.find((f) => f.name === 'session')?.methods).toContain(method)
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.read.cancel')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.readIfChanged')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.changeSummary')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.listBatch')
     expect(methodsOf(r.result.families)).toContain('_agnes/v1/jobs.enqueue') // local ⇒ protected submit
     await ep.close()
     await h.close()

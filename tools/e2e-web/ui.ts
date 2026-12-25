@@ -128,12 +128,16 @@ export async function expandActivityGroups(turn: import('@playwright/test').Loca
 }
 
 export async function sidebar(page: Page) {
-  // A session URL can render before the navigation presentation has attached.
-  const settings = page.locator('#settings')
   const toggle = page.locator('#sidebar-toggle')
-  await expect.poll(async () => (await settings.isVisible()) || (await toggle.isVisible())).toBe(true)
-  if (!(await settings.isVisible())) await toggle.click()
-  await expect(settings).toBeVisible()
+  const drawer = await page
+    .locator('#app-root > .sidebar')
+    .evaluate((node) => getComputedStyle(node).position === 'fixed')
+  // Wait for the shell to catch up after a resize. Closing navigation can still be visible.
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', drawer ? 'drawer' : 'docked')
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  if (drawer) await expect(page.locator('#sidebar-backdrop')).toBeVisible()
+  await expect(page.locator('#settings')).toBeVisible()
 }
 
 /** The view menu owns both the grouping and the archived filter; its items carry stable test ids. */
@@ -182,8 +186,15 @@ export async function homePage(page: Page, id: string, tab?: string) {
 }
 
 export async function installPluginFromSource(page: Page) {
+  // The toolbar confirms the active list has rendered. The menu item reflects install readiness
+  // even when cached rows remain visible during an inventory refresh.
+  await expect(page.getByTestId('plugin-toolbar').filter({ visible: true })).toBeVisible()
   await page.getByTestId('plugin-add-more').click()
-  await page.getByTestId('plugin-install-source').click()
+  const install = page.getByTestId('plugin-install-source')
+  await expect(install).toBeVisible()
+  await expect(install).toBeEnabled()
+  await install.click()
+  await expect(page.locator('#source-dialog[open]')).toBeVisible()
 }
 
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
@@ -338,9 +349,8 @@ export async function section(page: Page, id: string) {
       : id === 'credentials'
         ? 'security'
         : id
-  if (['models', 'diagnostics'].includes(canonical)) await advanced(page)
-  await page.getByTestId(`settings-nav-${canonical === 'models' ? 'model' : canonical}`).click()
-  if (canonical === 'models') await page.getByTestId('settings-nav-models-tab').click()
+  if (canonical === 'diagnostics') await advanced(page)
+  await page.getByTestId(`settings-nav-${canonical}`).click()
   if (id === 'background-jobs') await page.getByTestId('diagnostics-open-jobs').click()
   if (id === 'models') await expect(page.locator('#settings-subsection-models')).toBeVisible()
   else if (id === 'bundles') await expand(page.getByTestId('settings-drill-bundles'))
@@ -469,20 +479,48 @@ export async function closeSettings(page: Page, _locale = 'en') {
   }
 }
 
+// Both dialogs are called 选择工作区 in Chinese. The full dialog owns the path form.
+export function workspaceDialog(page: Page, locale = 'en') {
+  return page
+    .getByRole('dialog', { name: locale === 'en' ? 'Choose a workspace' : '选择工作区', exact: true })
+    .filter({ has: page.locator('#new-session-form') })
+}
+
+export function workspacePicker(page: Page, locale = 'en') {
+  return page
+    .getByRole('dialog', { name: locale === 'en' ? 'Select workspace' : '选择工作区', exact: true })
+    .filter({
+      has: page.getByRole('searchbox', {
+        name: locale === 'en' ? 'Search projects' : '搜索项目',
+        exact: true,
+      }),
+    })
+}
+
+export function newProject(page: Page, locale = 'en') {
+  return workspacePicker(page, locale).getByRole('button', {
+    name: locale === 'en' ? 'New project' : '新建项目',
+    exact: true,
+  })
+}
+
+export async function expectWorkspacePath(page: Page, path: string) {
+  const chip = page.locator('#composer-workspace')
+  await expect(chip).toBeEnabled()
+  await chip.hover()
+  const hint = page.getByRole('tooltip')
+  await expect(hint).toHaveText(path)
+  await page.mouse.move(0, 0)
+  await expect(hint).toBeHidden()
+}
+
 export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'workspace'>, locale = 'en') {
   const workspacePath = await realpath(runtime.workspace)
   const skip = page.getByTestId('first-run-skip')
-  const workspace = page.getByRole('dialog', {
-    name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
-    exact: true,
-  })
-  const picker = page.getByRole('dialog', {
-    name: locale === 'en' ? 'Select workspace' : '选择工作区',
-    exact: true,
-  })
+  const workspace = workspaceDialog(page, locale)
+  const picker = workspacePicker(page, locale)
   const chip = page.locator('#composer-workspace')
   const label = chip.locator('[data-workspace-label]')
-  const workspaceName = basename(workspacePath)
   let choosingFromPicker = false
   // Diagnostics can finish after the workspace chip is ready and open the first-run overlay.
   await page.addLocatorHandler(
@@ -496,43 +534,41 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
     },
     { times: 1 },
   )
-  await expect
-    .poll(async () => (await skip.isVisible()) || (await workspace.isVisible()) || (await chip.isVisible()))
-    .toBe(true)
-  // Skipping setup can select the workspace while the chip is becoming enabled.
-  if (!(await workspace.isVisible())) await expect(chip).toBeEnabled({ timeout: 30_000 })
-  if (!(await workspace.isVisible()) && (await label.textContent()) !== workspaceName) {
-    choosingFromPicker = true
-    await chip.click()
-    await expect(picker).toBeVisible()
-    const existing = picker.getByTitle(workspacePath, { exact: true })
-    if (await existing.count()) {
-      await existing.click()
+  try {
+    await expect
+      .poll(async () => (await skip.isVisible()) || (await workspace.isVisible()) || (await chip.isVisible()))
+      .toBe(true)
+    // Skipping setup can select the workspace while the chip is becoming enabled.
+    if (!(await workspace.isVisible())) await expect(chip).toBeEnabled({ timeout: 30_000 })
+    if (!(await workspace.isVisible())) {
+      choosingFromPicker = true
+      await chip.click()
+      await expect(picker).toBeVisible()
+      const existing = picker.getByTitle(workspacePath, { exact: true })
+      if (await existing.count()) {
+        if ((await existing.getAttribute('aria-current')) === 'true') {
+          await picker.getByRole('searchbox').press('Escape')
+          await expect(chip).toBeFocused()
+        } else await existing.click()
+      } else {
+        await newProject(page, locale).click()
+        await expect(workspace).toBeVisible()
+      }
       choosingFromPicker = false
       await expect(picker).toBeHidden()
-    } else {
-      await picker
-        .getByRole('button', { name: locale === 'en' ? 'New workspace…' : '新建工作区…', exact: true })
-        .click()
-      choosingFromPicker = false
-      await expect(workspace).toBeVisible()
     }
+    if (await workspace.isVisible()) {
+      await workspace.locator('#new-session-cwd').fill(workspacePath)
+      await workspace.getByRole('button', { name: locale === 'en' ? 'Use' : '使用', exact: true }).click()
+    }
+    await expect(workspace).toBeHidden()
+    await expect(label).toHaveText(basename(workspacePath))
+    const names = page.locator('.workspace-heading .workspace-name')
+    await expect(names.filter({ hasText: /^w$/ })).toHaveCount(1)
+    expect((await names.allTextContents()).every((name) => name.trim().length > 0)).toBe(true)
+  } finally {
+    await page.removeLocatorHandler(skip)
   }
-  if (await workspace.isVisible()) {
-    await workspace.locator('#new-session-cwd').fill(workspacePath)
-    await workspace
-      .getByRole('button', {
-        name: locale === 'en' ? 'Use' : '使用',
-        exact: true,
-      })
-      .click()
-  }
-  await expect(workspace).toBeHidden()
-  await expect(label).toHaveText(workspaceName)
-  const names = page.locator('.workspace-heading .workspace-name')
-  await expect(names.filter({ hasText: /^w$/ })).toHaveCount(1)
-  expect((await names.allTextContents()).every((name) => name.trim().length > 0)).toBe(true)
-  await page.removeLocatorHandler(skip)
 }
 
 export async function fresh(page: Page, locale = 'en') {

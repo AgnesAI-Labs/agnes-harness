@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, wri
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { fakeModel } from '@agnes/ai/testkit'
 import {
@@ -14,8 +15,8 @@ import {
   sha256hex,
 } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
-import { DEFAULT_VOICE_SETTINGS } from '@agnes/protocol'
-import { createClient, type LedgerEvent, memoryJournal, wsTransport } from '@agnes/sdk'
+import { type ApprovalDecideParams, DEFAULT_VOICE_SETTINGS, META_KEY } from '@agnes/protocol'
+import { createClient, type LedgerEvent, memoryJournal, type Session, wsTransport } from '@agnes/sdk'
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
@@ -877,6 +878,7 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
   // Short prefix deliberately: on macOS the Unix domain socket path (this dir + '/daemon/agnesd.sock')
   // must stay under sun_path's ~104-byte limit alongside an already-long `tmpdir()`.
   const dir = mkdtempSync(join(tmpdir(), 'agnes-local-web-'))
+  writeFileSync(join(dir, 'fixture-read.txt'), 'synthetic workspace')
   const profile = buildProfile(dir)
   const profileFile = join(dir, 'profile.json')
   writeFileSync(profileFile, JSON.stringify(profile))
@@ -913,11 +915,15 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
   })
   try {
     // No trusted source is configured, so locked-package mutation readiness stays unknown.
-    await rpc.call(1, 'initialize', {
+    const unixInitialize = await rpc.call(1, 'initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
       _meta: { 'ai.agnes.harness': { clientId: 'mutation-status-unknown' } },
     })
+    expect(unixInitialize).toHaveProperty(
+      ['result', 'agentCapabilities', '_meta', META_KEY, 'workspaceReadOnAttach'],
+      true,
+    )
     const status = await rpc.call(2, '_agnes/v1/computerUse.status', {})
     expect(status).toMatchObject({ result: { status: 'blocked' } })
     expect(status).not.toHaveProperty('result.lockedPackageMutations')
@@ -925,13 +931,51 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
     await unixClient.initialize()
     await expect(unixClient.surfaces.mounts()).resolves.toEqual({ mounts: [] })
 
-    await wsClient.initialize()
+    const initial = await wsClient.initialize()
+    const harness = ['capabilities', '_meta', META_KEY]
+    expect(initial).toHaveProperty([...harness, 'workspaceReadOnAttach'], true)
+    expect(initial).not.toHaveProperty([...harness, 'workspaceListBatch'])
     await expect(wsClient.surfaces.mounts()).rejects.toMatchObject({
       rpc: { message: 'METHOD_NOT_FOUND', data: { code: 'NOT_REGISTERED' } },
     })
 
     const session = await wsClient.session.new({ cwd: dir })
     expect(session.id).toBeTruthy()
+    const sessionIdForReads = session.id
+    await expect(
+      wsClient.request('_agnes/v1/session.attach', { sessionId: sessionIdForReads }),
+    ).resolves.not.toHaveProperty('workspaceReadOnAttach')
+    const attachment = await wsClient.request('_agnes/v1/session.attach', {
+      sessionId: sessionIdForReads,
+      workspaceReadOnAttach: true,
+    })
+    expect(attachment.workspaceReadOnAttach).toEqual({
+      workspaceListBatch: true,
+      workspaceReadIfChanged: true,
+      workspaceChangeSummary: true,
+    })
+    await expect(
+      rpc.call(13, '_agnes/v1/session.attach', { sessionId: sessionIdForReads, workspaceReadOnAttach: true }),
+    ).resolves.toHaveProperty('result.workspaceReadOnAttach', attachment.workspaceReadOnAttach)
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.listBatch', {
+        sessionId: sessionIdForReads,
+        items: [{ path: '', requestId: 'initial-directory' }],
+      }),
+    ).resolves.toHaveProperty('items.0.result.path', '')
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.readIfChanged', {
+        sessionId: sessionIdForReads,
+        path: 'fixture-read.txt',
+        revision: '0'.repeat(64),
+      }),
+    ).resolves.toMatchObject({ unchanged: false, file: { text: 'synthetic workspace' } })
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.changeSummary', {
+        sessionId: sessionIdForReads,
+        mode: 'count',
+      }),
+    ).resolves.toMatchObject({ mode: 'count', count: 0 })
     const result = await session.prompt('hello')
     expect(result).toMatchObject({ stopReason: 'end_turn', reason: 'completed' })
     expect((await wsClient.session.list({ limit: 10 })).items.map((x) => x.sessionId)).toContain(session.id)
@@ -1322,12 +1366,10 @@ it.each(['session', 'worker'])(
   30_000,
 )
 
-it('retains the original request across worker and daemon crashes, then consumes once', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-decision-cold-'))
-  const recoveryWait = { timeout: 50_000, interval: 500 }
+function approvalSupervisorFixture(dir: string, faults?: { pendingTtlMs: number | undefined }) {
   writeFileSync(join(dir, 'profile.json'), JSON.stringify(buildProfile(dir)))
   writeFileSync(join(dir, 'daemon-config.json'), JSON.stringify(buildConfigFor(dir)))
-  const open = async () => {
+  return async () => {
     const child = spawn(
       process.execPath,
       [
@@ -1340,9 +1382,15 @@ it('retains the original request across worker and daemon crashes, then consumes
         env: {
           PATH: process.env.PATH,
           TMPDIR: tmpdir(),
+          AGH_HOME: dir,
+          AGNES_PROFILE: 'local-dev',
           AGNES_FAKE_WORKER_PERMISSION: '1',
           AGNES_FAKE_WORKER_RECOVERY: '1',
           AGNES_FAKE_WORKER_TURNS: '4',
+          ...(faults ? { AGNES_FAKE_WORKER_PERMISSION_RUN_FAULTS: '1' } : {}),
+          ...(faults?.pendingTtlMs
+            ? { AGNES_FAKE_WORKER_PERMISSION_PENDING_TTL_MS: String(faults.pendingTtlMs) }
+            : {}),
         },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       },
@@ -1391,6 +1439,12 @@ it('retains the original request across worker and daemon crashes, then consumes
       },
     }
   }
+}
+
+it('retains the original request across worker and daemon crashes, then consumes once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-decision-cold-'))
+  const recoveryWait = { timeout: 50_000, interval: 500 }
+  const open = approvalSupervisorFixture(dir)
   let sup = await open()
   let sdk = createClient({ journal: memoryJournal(), transport: sup.transport })
   try {
@@ -1452,12 +1506,7 @@ it('retains the original request across worker and daemon crashes, then consumes
       data: { code: 'APPROVAL_REJECTED' },
     })
     const resumed = await sdk.session.load(session.id, { cwd: dir })
-    const timeline = await resumed.projectUI()
-    const rows: LedgerEvent[] = []
-    for await (const row of resumed.events({ cursor: { fromSeq: 0, generation: timeline.generation } })) {
-      rows.push(row)
-      if (row.seq >= timeline.upto) break
-    }
+    const rows = await approvalHistory(resumed)
     expect(rows.filter((row) => row.type === 'tool/call')).toHaveLength(1)
     const consumed = rows.find(
       (row) => row.type === 'decision/state' && (row.data as { consumption?: unknown }).consumption,
@@ -1470,6 +1519,315 @@ it('retains the original request across worker and daemon crashes, then consumes
     rmSync(dir, { recursive: true, force: true })
   }
 }, 160_000)
+
+const approvalRunWait = { timeout: 45_000, interval: 200 }
+const parkedApprovalRun = ['worker-run', 'core-entry', 'core-return:parked']
+const failedApprovalRun = ['worker-run', 'failed-before-core']
+const completedApprovalRun = ['worker-run', 'core-entry', 'core-return:completed']
+const approvalRejected = { data: { code: 'APPROVAL_REJECTED' } }
+
+async function observeApprovalWorkerExit(dir: string) {
+  const pid = Number(readFileSync(join(dir, 'fixture-worker-pid'), 'utf8'))
+  const original = await defaultProcessIdentity(pid)
+  expect(original.state).toBe('alive')
+  return () =>
+    vi.waitFor(async () => {
+      const current = await defaultProcessIdentity(pid)
+      expect(current.state).not.toBe('unknown')
+      expect(current).not.toEqual(original)
+    }, approvalRunWait)
+}
+
+async function approvalHistory(session: Session) {
+  const { generation, upto } = await session.projectUI()
+  const rows: LedgerEvent[] = []
+  for await (const row of session.events({ cursor: { fromSeq: 0, generation } })) {
+    rows.push(row)
+    if (row.seq >= upto) break
+  }
+  return rows
+}
+
+async function approvalRunFaultFixture(dir: string, pendingTtlMs?: number) {
+  const open = approvalSupervisorFixture(dir, { pendingTtlMs })
+  let supervisor = await open()
+  const connectApprovalClient = () =>
+    createClient({ journal: memoryJournal(), transport: supervisor.transport })
+  let sdk = connectApprovalClient()
+  const lines = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n') : [])
+  return {
+    dir,
+    get sdk() {
+      return sdk
+    },
+    fault(
+      sessionId: string,
+      mode: 'crash-before-core' | 'fail-once' | 'fail-always' | 'hold-before-core' | 'lose-reply' | null,
+    ) {
+      const file = join(dir, `permission-run-fault-${encodeURIComponent(sessionId)}`)
+      if (mode === null) rmSync(file, { force: true })
+      else writeFileSync(file, mode)
+    },
+    runs(sessionId: string) {
+      return lines(join(dir, `permission-runs-${encodeURIComponent(sessionId)}`))
+    },
+    effects() {
+      return lines(join(dir, 'permission-dispatched'))
+    },
+    async waitForFailedRuns(count: number) {
+      await vi.waitFor(
+        () => expect(supervisor.diagnostics().match(/'run-outcome-unknown'/g) ?? []).toHaveLength(count),
+        approvalRunWait,
+      )
+    },
+    async restart() {
+      await sdk.close()
+      await supervisor.close()
+      supervisor = await open()
+      sdk = connectApprovalClient()
+    },
+    async close() {
+      try {
+        await sdk.close()
+      } finally {
+        await supervisor.close()
+      }
+    },
+  }
+}
+
+async function withApprovalRunFaults(
+  test: (fixture: Awaited<ReturnType<typeof approvalRunFaultFixture>>) => Promise<void>,
+  pendingTtlMs?: number,
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-decision-run-'))
+  try {
+    const fixture = await approvalRunFaultFixture(dir, pendingTtlMs)
+    try {
+      await test(fixture)
+    } finally {
+      await fixture.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+async function parkApproval(
+  fixture: Awaited<ReturnType<typeof approvalRunFaultFixture>>,
+  option: 'allowed-once' | 'rejected' = 'allowed-once',
+) {
+  const session = await fixture.sdk.session.new({ cwd: fixture.dir })
+  expect(await session.prompt('review the probe call')).toMatchObject({ reason: 'parked' })
+  const { decisions } = await fixture.sdk.approval.list(session.id)
+  expect(decisions).toMatchObject([
+    {
+      revision: 1,
+      result: null,
+      consumption: null,
+      request: { spec: { subject: { call: { name: 'permission_probe' } } } },
+    },
+  ])
+  expect(fixture.runs(session.id)).toEqual(parkedApprovalRun)
+  const [decision] = decisions
+  if (!decision) throw new Error('permission probe did not create a decision')
+  const command: ApprovalDecideParams = {
+    id: decision.handle.id,
+    sessionId: session.id,
+    revision: decision.revision,
+    commandId: 'fixture-human-answer',
+    response: { option, value: null },
+  }
+  return { session, command }
+}
+
+async function expectConsumedApproval(
+  fixture: Awaited<ReturnType<typeof approvalRunFaultFixture>>,
+  sessionId: string,
+  option: 'allowed-once' | 'rejected',
+) {
+  await vi.waitFor(
+    async () => expect(await fixture.sdk.approval.list(sessionId)).toEqual({ decisions: [] }),
+    approvalRunWait,
+  )
+  const session = await fixture.sdk.session.load(sessionId, { cwd: fixture.dir })
+  const rows = await approvalHistory(session)
+  expect(rows.filter((row) => row.type === 'decision/state').at(-1)?.data).toMatchObject({
+    result: { reason: 'answered', response: { option } },
+    consumption: expect.any(Object),
+    invalidation: null,
+  })
+  if (option === 'allowed-once') expect(rows.filter((row) => row.type === 'tool/call')).toHaveLength(1)
+}
+
+it('retries a saved approval only on explicit concurrent resubmission after a worker crashes before Core', async () => {
+  await withApprovalRunFaults(async (fixture) => {
+    const { session, command } = await parkApproval(fixture)
+    const { sdk } = fixture
+    const waitForWorkerExit = await observeApprovalWorkerExit(fixture.dir)
+    fixture.fault(session.id, 'crash-before-core')
+    const receipt = await sdk.approval.decide(command)
+    await waitForWorkerExit()
+    const failedRuns = [...parkedApprovalRun, ...failedApprovalRun]
+    await vi.waitFor(async () => {
+      const { decisions } = await sdk.approval.list(session.id)
+      expect(decisions).toMatchObject([
+        {
+          revision: receipt.revision,
+          answerCommand: receipt,
+          result: { reason: 'answered', response: command.response },
+          consumption: null,
+          invalidation: null,
+        },
+      ])
+    }, approvalRunWait)
+    const other = await sdk.session.new({ cwd: fixture.dir, sessionKey: 'agnes:test:other-approval-session' })
+    expect(other.id).not.toBe(session.id)
+    await expect(sdk.approval.decide({ ...command, sessionId: other.id })).rejects.toMatchObject(
+      approvalRejected,
+    )
+    await expect(sdk.approval.decide({ ...command, commandId: 'different-answer' })).rejects.toMatchObject(
+      approvalRejected,
+    )
+    await expect(
+      sdk.approval.decide({ ...command, response: { option: 'rejected', value: null } }),
+    ).rejects.toMatchObject(approvalRejected)
+    // Allow a delayed automatic continuation to expose itself while the one-shot fault is disarmed.
+    await delay(500)
+    expect(fixture.runs(session.id)).toEqual(failedRuns)
+    expect(fixture.runs(other.id)).toEqual([])
+    expect(fixture.effects()).toEqual([])
+
+    fixture.fault(session.id, 'hold-before-core')
+    try {
+      const concurrent = Promise.all([sdk.approval.decide(command), sdk.approval.decide(command)])
+      await expect(concurrent).resolves.toEqual([receipt, receipt])
+      await vi.waitFor(
+        () => expect(fixture.runs(session.id)).toEqual([...failedRuns, 'worker-run']),
+        approvalRunWait,
+      )
+      // The resumed worker stays blocked before Core while another exact duplicate arrives.
+      await expect(sdk.approval.decide(command)).resolves.toEqual(receipt)
+      expect(fixture.effects()).toEqual([])
+    } finally {
+      fixture.fault(session.id, null)
+    }
+    await vi.waitFor(
+      () => expect(fixture.runs(session.id)).toEqual([...failedRuns, ...completedApprovalRun]),
+      approvalRunWait,
+    )
+    await expectConsumedApproval(fixture, session.id, 'allowed-once')
+    await expect(sdk.approval.decide(command)).resolves.toEqual(receipt)
+    await delay(500)
+    expect(fixture.runs(session.id)).toEqual([...failedRuns, ...completedApprovalRun])
+    expect(fixture.effects()).toEqual(['yes'])
+  })
+}, 120_000)
+
+it('keeps a persistently failing saved approval available for explicit resubmission after restart', async () => {
+  await withApprovalRunFaults(async (fixture) => {
+    const { session, command } = await parkApproval(fixture)
+    fixture.fault(session.id, 'fail-always')
+    const receipt = await fixture.sdk.approval.decide(command)
+    await fixture.waitForFailedRuns(1)
+    await delay(500)
+    expect(fixture.runs(session.id)).toEqual([...parkedApprovalRun, ...failedApprovalRun])
+    await expect(fixture.sdk.approval.decide(command)).resolves.toEqual(receipt)
+    await fixture.waitForFailedRuns(2)
+    const failedRuns = [...parkedApprovalRun, ...failedApprovalRun, ...failedApprovalRun]
+    expect(fixture.runs(session.id)).toEqual(failedRuns)
+    await fixture.restart()
+    const { decisions } = await fixture.sdk.approval.list(session.id)
+    expect(decisions).toEqual([
+      expect.objectContaining({ answerCommand: receipt, consumption: null, invalidation: null }),
+    ])
+    await delay(500)
+    expect(fixture.runs(session.id)).toEqual(failedRuns)
+    expect(fixture.effects()).toEqual([])
+    fixture.fault(session.id, null)
+    await expect(fixture.sdk.approval.decide(command)).resolves.toEqual(receipt)
+    await vi.waitFor(
+      () => expect(fixture.runs(session.id)).toEqual([...failedRuns, ...completedApprovalRun]),
+      approvalRunWait,
+    )
+    await expectConsumedApproval(fixture, session.id, 'allowed-once')
+    expect(fixture.effects()).toEqual(['yes'])
+  })
+}, 120_000)
+
+it('preserves the consumed approval after Core completes and the worker loses the run reply', async () => {
+  await withApprovalRunFaults(async (fixture) => {
+    const { session, command } = await parkApproval(fixture)
+    const waitForWorkerExit = await observeApprovalWorkerExit(fixture.dir)
+    fixture.fault(session.id, 'lose-reply')
+    const receipt = await fixture.sdk.approval.decide(command)
+    const runs = [...parkedApprovalRun, ...completedApprovalRun, 'reply-dropped']
+    await waitForWorkerExit()
+    expect(fixture.runs(session.id)).toEqual(runs)
+    expect(fixture.effects()).toEqual(['yes'])
+    await fixture.restart()
+    await expectConsumedApproval(fixture, session.id, 'allowed-once')
+    await expect(fixture.sdk.approval.decide(command)).resolves.toEqual(receipt)
+    await expect(
+      fixture.sdk.approval.decide({ ...command, commandId: 'different-answer' }),
+    ).rejects.toMatchObject(approvalRejected)
+    await delay(500)
+    expect(fixture.runs(session.id)).toEqual(runs)
+    expect(fixture.effects()).toEqual(['yes'])
+  })
+}, 120_000)
+
+it.each(['refused', 'withdrawn', 'expired'] as const)(
+  'does not dispatch an approval that is %s when the worker run failed',
+  async (state) => {
+    const pendingTtlMs = state === 'expired' ? 8_000 : undefined
+    await withApprovalRunFaults(async (fixture) => {
+      const { session, command } = await parkApproval(
+        fixture,
+        state === 'refused' ? 'rejected' : 'allowed-once',
+      )
+      fixture.fault(session.id, 'fail-once')
+      const receipt = await fixture.sdk.approval.decide(command)
+      await fixture.waitForFailedRuns(1)
+      const failedRuns = [...parkedApprovalRun, ...failedApprovalRun]
+      expect(fixture.runs(session.id)).toEqual(failedRuns)
+      if (state === 'refused') {
+        await expect(fixture.sdk.approval.decide(command)).resolves.toEqual(receipt)
+        await vi.waitFor(
+          () => expect(fixture.runs(session.id)).toEqual([...failedRuns, ...completedApprovalRun]),
+          approvalRunWait,
+        )
+        await expectConsumedApproval(fixture, session.id, 'rejected')
+      } else {
+        if (state === 'withdrawn') await session.cancel()
+        await vi.waitFor(
+          async () => expect(await fixture.sdk.approval.list(session.id)).toEqual({ decisions: [] }),
+          approvalRunWait,
+        )
+        const rows = await approvalHistory(session)
+        expect(rows.filter((row) => row.type === 'decision/state').at(-1)?.data).toMatchObject({
+          answerCommand: receipt,
+          consumption: null,
+          invalidation: { code: state === 'withdrawn' ? 'stopped' : 'deadline' },
+        })
+      }
+      await expect(fixture.sdk.approval.decide(command)).resolves.toEqual(receipt)
+      await expect(
+        fixture.sdk.approval.decide({
+          ...command,
+          commandId: 'replace-answer',
+          response: { option: 'allowed-once', value: null },
+        }),
+      ).rejects.toMatchObject(approvalRejected)
+      await delay(500)
+      expect(fixture.runs(session.id)).toEqual(
+        state === 'refused' ? [...failedRuns, ...completedApprovalRun] : failedRuns,
+      )
+      expect(fixture.effects()).toEqual([])
+    }, pendingTtlMs)
+  },
+  120_000,
+)
 
 it('revokes a session grant through the worker and keeps it revoked after a cold reopen', async () => {
   vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION', '1')

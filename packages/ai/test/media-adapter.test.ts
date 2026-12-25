@@ -1,6 +1,6 @@
 import { InferenceEvent as InferenceEventSchema } from '@agnes/protocol/gen/model'
 import { Value } from '@sinclair/typebox/value'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   callChatModalitiesImage,
   callOpenAiImages,
@@ -257,8 +257,20 @@ describe('MediaAdapter video', () => {
   // a caller that treats the first terminal status it sees as final (a reasonable thing to do,
   // since `succeeded` is a real terminal VideoStatus) would act on the url-less one and never see
   // the real one. Exactly one `succeeded` event, carrying `url`, is correct.
-  it('submits, ticks running once, then yields exactly one succeeded event carrying the url', async () => {
+  it.each([
+    { scenario: 'yields exactly one succeeded event carrying the url with injected sleep', code: undefined },
+    { scenario: 'cancels during the default poll wait', code: 'ABORTED' },
+    { scenario: 'reclaims the job when the default poll wait reaches the deadline', code: 'TIMEOUT' },
+  ])('$scenario', async ({ code }) => {
+    const ac = new AbortController()
+    const cancelled: string[] = []
     let polls = 0
+    if (code) {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+    }
     const client: VideoClient = {
       submit: async () => ({ jobId: 'job-1' }),
       poll: async () => {
@@ -266,16 +278,17 @@ describe('MediaAdapter video', () => {
         if (polls === 1) return { status: 'running' }
         return { status: 'succeeded', url: 'https://media.invalid/job-1.mp4' }
       },
-      cancel: async () => {},
+      cancel: async (id) => {
+        cancelled.push(id)
+      },
     }
     const a = new MediaAdapter({
       imageRoute: { baseUrl: 'https://media.invalid', models: [] },
       videoRoute: { baseUrl: 'https://media.invalid', models: [videoModel] },
       videoClient: client,
-      sleep: async () => {},
-      clock: () => 0,
+      ...(code ? { videoTimeoutMs: 1000 } : { sleep: async () => {}, clock: () => 0 }),
     })
-    const events = await collect(
+    const result = collect(
       a.stream(
         'agnes-media-video',
         fakeRequest({
@@ -284,9 +297,21 @@ describe('MediaAdapter video', () => {
           model: 'vid-1',
           messages: [{ role: 'user', content: [{ type: 'text', text: 'a cat running' }] }],
         }),
-        opts(),
+        { ...opts(), signal: ac.signal },
       ),
     )
+    if (code) {
+      await vi.advanceTimersByTimeAsync(500)
+      expect(polls).toBe(1)
+      expect(cancelled).toEqual([])
+      if (code === 'ABORTED') ac.abort()
+      else await vi.advanceTimersByTimeAsync(500)
+
+      expect((await result).at(-1)).toMatchObject({ type: 'error', code })
+      expect(cancelled).toEqual(['job-1'])
+      return
+    }
+    const events = await result
     const jobEvents = events.filter((e) => e.type === 'media' && e.kind === 'video_job')
     expect(jobEvents).toEqual([
       { type: 'media', kind: 'video_job', jobId: 'job-1', status: 'submitted' },
@@ -768,7 +793,7 @@ describe('wire-image adapters', () => {
 })
 
 describe('wire-video OpenAI /v1/videos', () => {
-  it('exposes built-in sora models and runs submit -> poll -> download with progress', async () => {
+  it.each(['injected', 'default'])('runs Sora submit, poll and download with %s sleep', async (sleep) => {
     expect(KNOWN_VIDEO_MODELS.has('sora-2')).toBe(true)
     const calls: string[] = []
     let polls = 0
@@ -805,7 +830,13 @@ describe('wire-video OpenAI /v1/videos', () => {
     }) as typeof globalThis.fetch
 
     const updates: Array<{ status: string; progress?: number }> = []
-    const res = await generateOpenAiVideo({
+    if (sleep === 'default') {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+    }
+    const result = generateOpenAiVideo({
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test-video',
       model: 'sora-2',
@@ -814,10 +845,17 @@ describe('wire-video OpenAI /v1/videos', () => {
       durationSec: 4,
       signal: new AbortController().signal,
       fetchImpl,
-      sleep: async () => undefined,
+      ...(sleep === 'injected' ? { sleep: async () => undefined } : {}),
       onProgress: (u) => updates.push(u),
     })
 
+    if (sleep === 'default') {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(updates.map((u) => u.status)).toEqual(['submitted', 'running'])
+      await vi.advanceTimersByTimeAsync(3000)
+    }
+
+    const res = await result
     expect(res.jobId).toBe('vid_123')
     expect(res.mimeType).toBe('video/mp4')
     expect(res.bytes).toEqual(mp4Bytes)

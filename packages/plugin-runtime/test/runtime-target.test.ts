@@ -284,10 +284,34 @@ describe('Task 8 canonical artifact codec', () => {
   })
 
   it('decodes the exact canonical target bytes without an artifact envelope', () => {
-    const artifact = encodeRuntimeTargetArtifact(build())
+    const target = buildRuntimeTarget({
+      rows: [],
+      resourceRevision: '1'.repeat(64),
+      compositeRevision: 'a'.repeat(64),
+      resources: {
+        mcp: [],
+        skills: {
+          '\u{10000}x': 'prefix extension',
+          '\u{10000}': 'non-BMP',
+          '\uffff': 'BMP',
+          a: 'lowercase',
+          Z: 'uppercase',
+        },
+      },
+    })
+    const artifact = encodeRuntimeTargetArtifact(target)
     const bytes = Buffer.from(artifact.canonicalBase64, 'base64')
 
-    expect(decodeCanonicalRuntimeTargetBytes(bytes)).toEqual(build())
+    const decoded = decodeCanonicalRuntimeTargetBytes(bytes)
+    expect(decoded).toEqual(target)
+    expect(Object.keys(decoded.resource.resources.skills)).toEqual([
+      'Z',
+      'a',
+      '\uffff',
+      '\u{10000}',
+      '\u{10000}x',
+    ])
+    expect(artifact.digest).toBe('sha256-3bb4db5be94a44ddbd762fd1ec81cebaffe353465f9c656d1d2c2080c5b723de')
     const pretty = Buffer.from(JSON.stringify(JSON.parse(bytes.toString('utf8')), null, 2), 'utf8')
     expect(() => decodeCanonicalRuntimeTargetBytes(pretty)).toThrow(/E_RUNTIME_TARGET_CANONICAL/)
   })

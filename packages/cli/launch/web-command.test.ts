@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as daemon from '@agnes/daemon'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startupFailure } from '../src/commands/first-run-locales.js'
 import { BootError } from '../src/errors.js'
@@ -134,7 +135,9 @@ describe('Web command launch contract', () => {
       createServer,
       onWebServerReady,
     })
-    expect(ensureBackend).toHaveBeenCalledWith(expect.objectContaining({ signal: parent.signal }))
+    expect(ensureBackend).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: parent.signal, desktopMcpBoot: true }),
+    )
     expect(createServer).not.toHaveBeenCalled()
     expect(onWebServerReady).not.toHaveBeenCalled()
   })
@@ -150,6 +153,62 @@ describe('Web command launch contract', () => {
       }),
     ).rejects.toMatchObject({ code: 'E_DESKTOP_WEB_DISABLED' })
     expect(ensureBackend).not.toHaveBeenCalled()
+  })
+
+  it('reattaches Desktop to the same scope and runtime without repeating the startup hint', async () => {
+    const shutdown = new AbortController()
+    const origin = 'http://127.0.0.1:4181'
+    const scope = {
+      daemonDir,
+      home: daemonDir,
+      profile: 'local-dev',
+      scopeID: 'scope',
+    } as LocalBackend['scope']
+    const discovery = {
+      owner: { generation: 'first' },
+      profile: 'local-dev',
+      dataDir: daemonDir,
+    } as LocalBackend['discovery']
+    const replacement = { ...discovery, owner: { ...discovery.owner, generation: 'second' } }
+    const read = vi.spyOn(daemon, 'readDaemonDiscovery').mockResolvedValue(replacement)
+    const ensureBackend = vi.fn(
+      async (options: EnsureLocalBackendOptions): Promise<LocalBackend> => ({
+        scope,
+        discovery: options.attach ? replacement : discovery,
+        socketPath: unreachableSocket,
+        web: {
+          url: options.attach ? 'ws://127.0.0.1:52001' : 'ws://127.0.0.1:52000',
+          origin,
+          token: 'test-token-with-enough-entropy',
+        },
+        closeClient: async () => undefined,
+        close: async () => undefined,
+      }),
+    )
+    try {
+      await runWebCommand(['--port', '4181'], {
+        resources,
+        desktopShutdown: shutdown.signal,
+        desktopRuntimeKey: 'fixture-runtime',
+        ensureBackend,
+        createServer: async ({ refreshWsUrl }) => {
+          expect(await refreshWsUrl?.()).toBe('ws://127.0.0.1:52001')
+          return { url: origin, close: async () => undefined }
+        },
+        onWebServerReady: () => shutdown.abort(),
+      })
+      expect(ensureBackend).toHaveBeenCalledTimes(2)
+      expect(ensureBackend.mock.calls[0]?.[0]).toHaveProperty('desktopMcpBoot', true)
+      const attach = ensureBackend.mock.calls[1]?.[0]
+      expect(attach).toMatchObject({
+        attach: { scope },
+        desktopRuntimeKey: 'fixture-runtime',
+        webOrigin: origin,
+      })
+      expect(attach).not.toHaveProperty('desktopMcpBoot')
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('preserves the desktop port remediation across the Web startup boundary', async () => {
@@ -251,7 +310,11 @@ describe('Web command launch contract', () => {
     }
 
     await runWebCommand(['--port', '4181', '--data-dir', '/tmp/agnes-data'], {
-      env: { AGH_HOME: join(daemonDir, 'home'), AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' },
+      env: {
+        AGH_HOME: join(daemonDir, 'home'),
+        AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180',
+        AGH_DESKTOP_CHILD: '1',
+      },
       cwd: '/tmp/foreign-workspace',
       resources,
       signals,
@@ -268,7 +331,7 @@ describe('Web command launch contract', () => {
       },
     })
     expect(received).toMatchObject({
-      env: { AGH_HOME: join(daemonDir, 'home'), AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' },
+      env: expect.objectContaining({ AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' }),
       cwd: '/tmp/foreign-workspace',
       dataDir: '/tmp/agnes-data',
       workspace: '/tmp/foreign-workspace',
@@ -278,6 +341,8 @@ describe('Web command launch contract', () => {
     })
     // The home rides in env; the backend resolves it, so no separate `home` is lifted out of it.
     expect(received).not.toHaveProperty('home')
+    if (launch === 'desktop') expect(received).toHaveProperty('desktopMcpBoot', true)
+    else expect(received).not.toHaveProperty('desktopMcpBoot')
     expect(readyUrl).toBe('http://127.0.0.1:4181')
     expect(output).toBe(
       launch === 'desktop'

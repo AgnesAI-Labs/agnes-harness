@@ -6,9 +6,7 @@ import { createSkillCordisService } from '@agnes/resource-control-runtime'
 import {
   bootstrapWorkerResources,
   createWorkerMcpServerOpener,
-  deploymentMcpPolicy,
   SkillScanCache,
-  syncManagedMcpExecutableAllowlist,
   type WorkerResourceBootstrapInput,
 } from '@agnes/resource-control-worker'
 import { workerArtifactReader } from './artifact-media-response.js'
@@ -66,9 +64,9 @@ import {
 } from '@agnes/protocol'
 import { trimNativeHeap } from '@agnes/system-node'
 import { autoTitlePolicy } from './auto-title-policy.js'
+import { captureWorkerCommand, commandReply } from './command-admission.js'
 import {
   admitWorkerCommand,
-  applyMcpRowChange,
   handleServiceCommand,
   prepareIdleResources,
   removeWorkspaceSkill,
@@ -77,7 +75,6 @@ import {
 import type {
   SessionCommandFrame,
   SessionOpenFrame,
-  SessionReplyFrame,
   SupervisorToWorker,
   WorkerHello,
   WorkerReplyFrame,
@@ -94,8 +91,14 @@ import {
   sessionIdleCloseMs,
   sessionScopedKey,
 } from './hosted-sessions.js'
-import { createMcpRowRuntime } from './mcp-row-runtime.js'
-import { signOutMcpRow } from './mcp-sign-out.js'
+import { isMcpChange, mcpObservationInvitation, workerMcpChange } from './mcp-observation-wire.js'
+import { createMcpRowRuntime, type McpRowApplyResult } from './mcp-row-runtime.js'
+import {
+  createMcpGenerationForwarder,
+  dispatchMcpWorkerBootConfirm,
+  encodeMcpWorkerHello,
+  mcpBootAllowlist,
+} from './mcp-worker-startup.js'
 import { frameFailure, installWorkerProcessGuards, sessionFailure } from './process-guards.js'
 import {
   createRuntimeTargetSlot,
@@ -104,6 +107,11 @@ import {
   runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
+import {
+  consumeSessionReadControl,
+  registerSessionRead,
+  sessionReadCapabilities,
+} from './session-read-cancellation.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
 import { createMcpStatusFrameBuffer } from './status-frame-buffer.js'
 
@@ -149,6 +157,7 @@ export async function runWorker(
   io: {
     connect(path: string): Promise<Duplex>
     gate: NodeJS.ReadableStream | null
+    mcpObservation?: string
     /** The worker executable owns its process; embedders and tests keep their own handlers. */
     guardProcess?: boolean
   },
@@ -165,6 +174,7 @@ export async function runWorker(
   if (workerKind !== 'session' && workerKind !== 'service') throw new Error('invalid AGNES_WORKER_KIND')
   if (workerKind === 'session' && workerKey !== '@shared')
     throw new Error('session worker requires AGNES_WORKER_KEY=@shared')
+  const mcpObservation = workerKind === 'session' ? io.mcpObservation : undefined
   if (workerKind === 'service' && env.AGNES_RESOURCE_CONTROL !== '1')
     throw new Error('service workers are reserved for resource-control helpers')
   const resourceLifecycleWorker = workerKind === 'service' && env.AGNES_RESOURCE_CONTROL === '1'
@@ -297,8 +307,8 @@ export async function runWorker(
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
-
-    await idleResourcePreparation
+    hostedSessions?.stopAcceptingCommands()
+    await Promise.all([idleResourcePreparation, hostedSessions?.readCancellation.stop()])
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
     sharedChannel.closeAll()
 
@@ -468,32 +478,31 @@ export async function runWorker(
           })
         })()
   host = await assemble(hostCandidate)
-  const statusFrames = createMcpStatusFrameBuffer(send)
+  const linkLive = () => !resourcesClosed && !link.destroyed && link.writable
+  const statusFrames = createMcpStatusFrameBuffer((frame) => {
+    if (linkLive()) send(frame)
+  }, !!mcpObservation)
+  let mountedMcp: McpRowApplyResult | undefined
+  let sentMcpProof: ReturnType<typeof encodeMcpWorkerHello>['proof']
   // Mount the snapshot's MCP servers as rows before anything can open a session. A failed first apply
   // leaves Host without them and is owed exactly like a missed `resource.stale`: the next turn's
   // reload re-derives the rows and applies them again.
   if (workerKind === 'session' && host && bootResources) {
-    const deploymentAllowed = deploymentMcpPolicy(env).allowedExecutables
-    const restoreUnsetAllowlist = env.AGNES_MCP_STDIO_ALLOWLIST === undefined
     const mcpRows = createMcpRowRuntime({
       host,
       opener: sharedMcpOpener,
       initialCatalogs: initialMcpCatalogs,
-      beforeApply: (entries) =>
-        syncManagedMcpExecutableAllowlist(
-          entries,
-          deploymentAllowed,
-          managedAllowed,
-          env,
-          restoreUnsetAllowlist,
-        ),
+      beforeApply: mcpBootAllowlist(env, managedAllowed),
       // Rows are this worker's only MCP connections (design §3.2): their live status is what the
       // daemon's journal and admin page now show, in place of a resident management-plane worker's.
       onStatus: statusFrames.report,
     })
     resourceSlot.mcpRows = mcpRows
     try {
-      await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })
+      mountedMcp = await mcpRows.apply(bootResources.mcpEntries, {
+        settleCatalogs: false,
+        ...(mcpObservation ? { bootObservation: mcpObservation } : {}),
+      })
     } catch (error) {
       console.error('agnes worker: MCP rows failed to mount, will retry on the next run:', error)
       resourceSlot.staleMarks++
@@ -567,24 +576,16 @@ export async function runWorker(
     })
   const frameFailed = frameFailure({ failSession, fatal: () => void shutdown(1) })
 
-  // Live MCP health forwarding is per-generation (bootstrapWorkerResources()'s reportMcpStatus closes
-  // over the one manager that particular call created), so a stale reload that swaps in a new
-  // generation needs this re-armed against the new manager, not just called once at startup.
-  const forwardMcpStatus = (generation: WorkerResourceSlot['generation']): void => {
-    generation?.reportMcpStatus((status) =>
-      send({ kind: 'resourceStatus', serverId: status.serverId, status }),
-    )
-  }
-  // What forwardMcpStatus is currently armed against, so a generation swap is re-armed exactly once
-  // no matter how many concurrent dispatch() calls observe it. Compared against the slot's LIVE value
-  // rather than any per-command copy - that is the difference between noticing a swap and undoing it.
-  let forwardedGeneration = resourceSlot.generation
+  const forwardMcpStatus = createMcpGenerationForwarder(resourceSlot, statusFrames)
 
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
+    if (consumeSessionReadControl(frame, hostedSessions?.readCancellation)) return
     if ('type' in frame) {
+      if (resourcesClosed || 'kind' in frame) return
       if (!runtimeTargetSlot) throw new Error('runtime.stale is unavailable in this worker')
       if (host) invalidateProfileStreamAuthority(host)
       const outcome = await runtimeTargetSlot.offer(frame)
+      if (resourcesClosed) return
       if (outcome.status === 'applied') {
         if (bootSource && !hostedSessions) {
           send({
@@ -636,26 +637,51 @@ export async function runWorker(
       hostedSessions?.cancelOpen(frame.requestId, frame.sessionKey)
       return
     }
+    const sessions = hostedSessions
+    const readCancellation = sessions?.readCancellation
+    let releaseClose = frame.kind === 'session.close' ? sessions?.reserveClose(frame.sessionKey) : undefined
+    let read: ReturnType<typeof registerSessionRead>
     try {
-      if (dispatchStreamInvalidation(host, frame, send)) return
-      const result = await admitWorkerCommand(localGate, async () => {
+      if (frame.kind === 'command' && frame.method === 'resourceMcpConfirmBoot')
+        return await dispatchMcpWorkerBootConfirm(
+          frame,
+          localGate,
+          { live: linkLive, send },
+          resourceSlot,
+          sentMcpProof,
+          mountedMcp,
+        )
+      read = registerSessionRead(frame, readCancellation)
+      if ((read && shuttingDown) || dispatchStreamInvalidation(host, frame, send)) return
+      const scopedKey =
+        frame.kind === 'command' &&
+        !('sessionKey' in frame) &&
+        SESSION_SCOPED_WORKER_METHODS.includes(frame.method)
+          ? sessionScopedKey(frame.params)
+          : undefined
+      const checkAdmission = captureWorkerCommand(frame, sessions, () => resourcesClosed, scopedKey)
+      const execute = async () => {
+        checkAdmission()
         if (frame.kind === 'session.open') {
-          if (!hostedSessions) throw new Error('runtime boot is not ready')
-          return hostedSessions.open(frame as SessionOpenFrame)
+          if (!sessions) throw new Error('runtime boot is not ready')
+          return sessions.open(frame as SessionOpenFrame)
         }
         if (frame.kind === 'session.tail') {
-          if (!hostedSessions) throw new Error('session.tail is unavailable in this worker')
-          await hostedSessions.tail(frame.sessionKey, frame.fromSeq)
+          if (!sessions) throw new Error('session.tail is unavailable in this worker')
+          await sessions.tail(frame.sessionKey, frame.fromSeq)
           return {}
         }
         if (frame.kind === 'session.close') {
-          if (!hostedSessions) throw new Error('session.close is unavailable in this worker')
-          await hostedSessions.close(frame.sessionKey)
+          if (!sessions) throw new Error('session.close is unavailable in this worker')
+          const closing = sessions.close(frame.sessionKey)
+          releaseClose?.()
+          releaseClose = undefined
+          await closing
           return {}
         }
         if ('sessionKey' in frame) {
-          if (!hostedSessions) throw new Error('session command is unavailable in this worker')
-          return hostedSessions.dispatch(frame as SessionCommandFrame)
+          if (!sessions) throw new Error('session command is unavailable in this worker')
+          return sessions.dispatch(frame as SessionCommandFrame, read?.signal)
         }
         const resources = resourceSlot.generation
         const command = frame
@@ -671,10 +697,7 @@ export async function runWorker(
             .then(async () => {
               if (resourcesClosed || !host) return
               await prepareIdleResources({ host, resources: resourceSlot, workerResourcesInput })
-              if (resourceSlot.generation !== forwardedGeneration) {
-                forwardedGeneration = resourceSlot.generation
-                forwardMcpStatus(forwardedGeneration)
-              }
+              forwardMcpStatus.update()
             })
             .catch((error) => console.error('agnes worker: idle resource preparation failed:', error))
           return { ok: true }
@@ -696,21 +719,14 @@ export async function runWorker(
             resourceIds?: unknown
             descriptor?: unknown
             validateOnly?: unknown
+            mcpObservation?: unknown
           }
-          if (command.method === 'resourceMcpApply' || command.method === 'resourceMcpReconnect') {
-            if (typeof p.serverId !== 'string') throw new TypeError('invalid MCP apply/reconnect request')
-            const status = await applyMcpRowChange(
+          if (isMcpChange(command.method))
+            return workerMcpChange(
               { host: requireHost(), resources: resourceSlot, workerResourcesInput },
-              p.serverId,
-              command.method === 'resourceMcpReconnect',
-            )
-            if (!status) throw new Error(`MCP server ${p.serverId} is not part of the current snapshot`)
-            return status
-          }
-          if (command.method === 'resourceMcpSignOut')
-            return signOutMcpRow(
-              { host: requireHost(), resources: resourceSlot, workerResourcesInput },
-              p.serverId,
+              command.method,
+              p,
+              !!mcpObservation,
             )
           if (command.method === 'resourceMcpTools') {
             if (typeof p.serverId !== 'string' || typeof p.expectedRevision !== 'string')
@@ -755,28 +771,19 @@ export async function runWorker(
             workerGeneration,
             () => resourceSlot.recoveryRequired === true,
           )
-        const scopedKey = sessionScopedKey(command.params)
         // A command that names a session needs that session open; a hibernated one is woken first.
-        if (
-          hostedSessions &&
-          SESSION_SCOPED_WORKER_METHODS.includes(command.method) &&
-          scopedKey !== undefined
-        )
-          return hostedSessions.withSession(scopedKey, command.method, serve)
+        if (sessions && scopedKey !== undefined) return sessions.withSession(scopedKey, command.method, serve)
         return serve()
-      })
-      if (resourceSlot.generation !== forwardedGeneration) {
-        forwardedGeneration = resourceSlot.generation
-        forwardMcpStatus(forwardedGeneration)
       }
-      const reply = {
-        kind: 'reply' as const,
-        requestId: frame.requestId,
-        ...('sessionKey' in frame ? { sessionKey: frame.sessionKey } : {}),
-        result,
-      }
-      send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
+      const result = await (read && readCancellation
+        ? readCancellation.admit(localGate, read.signal, execute)
+        : admitWorkerCommand(localGate, execute))
+      forwardMcpStatus.update()
+      read?.signal.throwIfAborted()
+      if (read?.finish) checkAdmission()
+      send(commandReply(frame, { result: read?.finish ? read.finish() : result }))
     } catch (e) {
+      if (read && shuttingDown) return
       const err = e as { code?: unknown; message?: string }
       const servicePreDispatch =
         frame.kind === 'command' &&
@@ -796,36 +803,13 @@ export async function runWorker(
                 _servicePhase: 'pre-dispatch',
               })
             : workerDomainFailure(e)
-      const reply = {
-        kind: 'reply' as const,
-        requestId: frame.requestId,
-        ...('sessionKey' in frame ? { sessionKey: frame.sessionKey } : {}),
-        error,
-      }
-      send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
+      send(commandReply(frame, { error }))
+    } finally {
+      releaseClose?.()
+      read?.release()
     }
   }
 
-  // A `resource.stale` frame ahead of any other frame in the same batch must take effect before the
-  // next frame in that batch is dispatched. dec.feed() can return more than one frame from a single
-  // chunk (framing.ts; the daemon's own WorkerLink relies on the same multi-frame-per-read possibility
-  // - worker-link.ts), and the daemon can legitimately write a `resource.stale` notification and a
-  // `run` command for the same worker close enough together in time (an unrelated resource-control
-  // mutation racing a client's in-flight turn) that the OS coalesces both writes into one 'data'
-  // event - reproduced directly in worker-runtime/test/resource-reload-dispatch.test.ts's "arrive in
-  // the SAME decoded chunk" case. Since the mark now lands directly on the shared resource slot, the
-  // handler reaches it before its first await and ordering no longer depends on any post-await
-  // sync-back; awaiting the notification here keeps that ordering explicit and independent of whether
-  // the handler ever grows an await of its own. Every other frame kind keeps the original
-  // fire-and-forget dispatch: `abort` in particular must run concurrently with an in-flight `run` in
-  // the same batch to actually interrupt it, so this must not become a blanket "await every frame in
-  // order" loop.
-  const dispatchFrames = async (frames: SupervisorToWorker[]): Promise<void> => {
-    for (const raw of frames) {
-      if (!('type' in raw) && raw.kind === 'command' && raw.method === 'resource.stale') await dispatch(raw)
-      else void dispatch(raw).catch((error: unknown) => frameFailed(raw, error))
-    }
-  }
   link.on('data', (chunk: Buffer) => {
     let frames: unknown[]
     try {
@@ -838,18 +822,30 @@ export async function runWorker(
       void shutdown(1)
       return
     }
-    void dispatchFrames(frames as SupervisorToWorker[]).catch(() => shutdown(1))
+    // Queue each frame at LocalGate as it arrives. The synchronous resource.stale handoff still
+    // marks the slot before the next gated run, and an abort from the next chunk cannot overtake it.
+    for (const raw of frames) {
+      if (!raw || typeof raw !== 'object') {
+        void shutdown(1)
+        return
+      }
+      const frame = raw as SupervisorToWorker
+      void dispatch(frame).catch((error: unknown) => frameFailed(frame, error))
+    }
   })
   observeSupervisorClosure(link, () => sharedChannel.closeAll(), shutdown)
 
   const hello: WorkerHello = {
     kind: 'hello',
-    ...(workerKind === 'session' ? { artifactMedia: 1 as const } : {}),
+    ...(workerKind === 'session'
+      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const, ...sessionReadCapabilities }
+      : {}),
     token,
     workerKey,
     workerGeneration,
     profileHash: profile.hash,
     workerKind,
+    ...(mcpObservation ? { mcpObservation } : {}),
     ...(bootResources
       ? {
           resources: {
@@ -861,7 +857,9 @@ export async function runWorker(
       : {}),
   }
   try {
-    send(hello)
+    const { frame, proof } = encodeMcpWorkerHello(hello, mountedMcp)
+    link.write(frame)
+    sentMcpProof = proof
   } catch (error) {
     // Destroying the link emits close; mark shutdown first so that callback cannot close twice or
     // convert the startup failure into a successful process exit.
@@ -872,7 +870,7 @@ export async function runWorker(
   // Only now can the daemon attribute a resourceStatus frame to this worker's key; anything a row
   // reported while assembling Host, above, waited right here for it.
   statusFrames.open()
-  forwardMcpStatus(bootResources)
+  forwardMcpStatus.open(bootResources)
 
   // The plugin revision is already active. The gate keeps the worker from accepting requests until
   // the supervisor has authenticated and adopted this exact generation.
@@ -889,11 +887,13 @@ export function runWorkerExecutable(deps: WorkerHostDeps = {}): Promise<void> {
   const env = { ...process.env }
   const gateFd = Number(process.env.AGNES_GATE_FD ?? 3)
   const gate = Number.isInteger(gateFd) && gateFd >= 0 ? createReadStream('', { fd: gateFd }) : null
+  const mcpObservation = mcpObservationInvitation(process.argv.slice(2))
   return runWorker(
     env,
     {
       connect: (path) => connectSupervisor(path, env),
       gate,
+      ...(mcpObservation ? { mcpObservation } : {}),
       guardProcess: true,
     },
     deps,

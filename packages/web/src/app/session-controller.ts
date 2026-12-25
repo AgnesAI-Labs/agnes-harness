@@ -9,14 +9,16 @@ import { localLocationUrl } from '../backends/local-workbench-bus.js'
 import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
+import { lookupSession } from '../session-lookup.js'
 import { sessionPermissionLevel } from '../session-permission.js'
-import { receiptFromTurns, recordRunEvent, webView } from '../view.js'
+import { receiptFromTurns, recordRunEvent } from '../view.js'
 import { broadcast } from './global-events.js'
 import { sessionIsolationOf } from './isolation-note.js'
 import type { SessionBindingOwner } from './session-owner.js'
 
 export type OpenSessionOptions = {
   created?: Session
+  prefetchedRow?: PageSessionMeta['items'][number]
   preserveSending?: boolean
   /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
   carryDraft?: boolean
@@ -123,6 +125,8 @@ export function createSessionController(
     // Clearing the previous session's references can immediately render the workspace controls.
     context.sessionPending = true
     const { binding: epoch, previous } = bindingOwner.begin(id)
+    if (context.streamFrame !== undefined) cancelAnimationFrame(context.streamFrame)
+    context.streamFrame = undefined
     context.approvalRuntime.render(undefined)
     // The old projection may stay visible, but its preview/refusal no longer describes this selection.
     context.readOnlyController.clear()
@@ -190,8 +194,25 @@ export function createSessionController(
           context.render()
         })
       context.clientModules.session.setReadiness('connecting', id)
-      if (!options.created) void context.readOnlyController.preview(id, epoch).catch(() => undefined)
-      const workspaceHint = context.sessionRows.find((row) => row.sessionId === id)?.cwd
+      const currentRow = () => context.sessionRows.find((row) => row.sessionId === id)
+      const listed = currentRow()
+      const workspaceHint = listed?.cwd
+      const signal = bindingOwner.loadingSignal(epoch)
+      let openingRow: ReturnType<typeof lookupSession> | undefined
+      let previewTitle: string | undefined
+      if (!options.created) {
+        const known = listed ?? (options.prefetchedRow?.sessionId === id ? options.prefetchedRow : undefined)
+        const current = () => context.sessionBinding.isCurrent(epoch) && !signal.aborted
+        openingRow = known ? Promise.resolve(known) : lookupSession(context.client, id, current)
+        void context.readOnlyController
+          .preview(id, epoch, {
+            row: openingRow,
+            onTitle: (title) => {
+              previewTitle = title
+            },
+          })
+          .catch(() => undefined)
+      }
       const binding = await measurePreparation('session_open', async () =>
         options.created
           ? bindWebSession(options.created, permission)
@@ -204,7 +225,7 @@ export function createSessionController(
               id,
               permission,
               {
-                signal: bindingOwner.loadingSignal(epoch),
+                signal,
                 onPermissionRequestRegistered: (off) => bindingOwner.loadingPermission(epoch, off),
               },
             ),
@@ -224,28 +245,31 @@ export function createSessionController(
       // renderer buffers it until mount; neither read grants execution to an unadmitted module.
       const rosterReady = context.clientModules.reconciler.reconcileNow()
       rosterReady.catch(() => undefined)
-      if (!context.sessionBinding.isCurrent(epoch)) {
+      const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
+      if (!selected()) {
         binding.offPermission?.()
         return
       }
-      if (!options.created && !context.sessionRows.some((row) => row.sessionId === id)) {
-        const page = await context.client.session.list({ q: { prefix: id }, limit: 100 })
-        if (!context.sessionBinding.isCurrent(epoch)) return
-        const row = page.items.find((item) => item.sessionId === id)
-        if (row) context.sessionRows = [...context.sessionRows.filter((item) => item.sessionId !== id), row]
+      let metadata = currentRow()
+      if (!metadata && openingRow) {
+        const row = await openingRow
+        if (!selected()) return
+        metadata = currentRow()
+        if (!metadata && row?.sessionId === id) {
+          context.sessionRows = [...context.sessionRows, row]
+          metadata = row
+        }
       }
       if (!options.created) {
+        // A fresh sidebar row can replace the preview's title. An independent rename keeps priority.
+        const cachedTitle = context.sessionTitles.get(id)
+        if (metadata?.title && (cachedTitle === undefined || cachedTitle === previewTitle))
+          context.sessionTitles.set(id, metadata.title)
         // The session's own level, before the yolo switch is known.
-        const level = sessionPermissionLevel(
-          context.sessionRows.find((row) => row.sessionId === id),
-          context.runtimeCatalog,
-        )
+        const level = sessionPermissionLevel(metadata, context.runtimeCatalog)
         context.permissionMode =
           level === 'read-only' ? 'view' : level === 'full-access' ? 'full' : 'workspace'
       }
-      const metadata = context.sessionRows.find((row) => row.sessionId === id) as
-        | (PageSessionMeta['items'][number] & { cwd?: string })
-        | undefined
       const workspacePath = metadata?.cwd ?? options.workspace?.path
       if (workspacePath) loaded.rememberWorkspace(workspacePath)
       if (workspacePath)
@@ -254,7 +278,6 @@ export function createSessionController(
           (options.workspace?.path === workspacePath ? options.workspace : undefined)
       updateSessionLocation(id)
       let opened = false
-      const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
       const liveProjection = createLiveProjection(loaded, context.client, {
         timeline(value, window) {
           if (!selected()) return
@@ -303,13 +326,11 @@ export function createSessionController(
           // Streamed text only changes the transcript; everything else waits for the next patch.
           if (context.streamFrame !== undefined) return
           context.streamFrame = requestAnimationFrame(() => {
+            if (!selected()) return
             context.streamFrame = undefined
-            if (context.projection && selected())
-              context.renderer.render(
-                webView(context.projection, undefined, context.t).nodes,
-                context.projection.turns,
-                context.transcriptMeta(),
-              )
+            const projection = context.projection
+            if (projection)
+              context.renderer.render(projection.nodes, projection.turns, context.transcriptMeta())
           })
         },
         event(event) {

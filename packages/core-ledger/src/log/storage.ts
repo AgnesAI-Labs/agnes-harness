@@ -119,6 +119,9 @@ export interface StorageAdapter {
   scan(key: SessionKey, q: ScanQuery): Promise<Event[]>
   /** Unverified presentation only; never used for execution replay or integrity verification. */
   scanLean?(key: SessionKey, q: ScanQuery): Promise<Event[]>
+  /** @internal Compare defined stamps for the same session with `===`. A mismatch or missing
+   * stamp invalidates reuse. Equality is only a storage hint and grants no integrity or authority. */
+  historyReadStamp?(key: SessionKey): Promise<symbol | undefined>
   scanIntegrity(key: SessionKey, q: IntegrityScanQuery): Promise<IntegrityRow[]>
   registers(key: SessionKey): Promise<RegisterRow[]>
   /** Stored size of a session's rows, for the open record; adapters that cannot say leave it out. */

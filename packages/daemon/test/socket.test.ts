@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -129,14 +138,17 @@ it('refuses a live endpoint while the original listener remains usable', async (
 })
 it.skipIf(windows)('refuses a broad existing parent directory without changing its mode', async () => {
   const { root, path } = fixture()
-  mkdirSync(join(root, 'daemon'), { mode: 0o755 })
+  const parent = join(root, 'daemon')
+  mkdirSync(parent, { mode: 0o700 })
+  chmodSync(parent, 0o755)
   await expect(
     listenUnix(path, () => {}).then((listener) => {
       listeners.push(listener)
       return listener
     }),
   ).rejects.toThrow(SocketListenError)
-  expect(statSync(join(root, 'daemon')).mode & 0o777).toBe(0o755)
+  expect(statSync(parent).mode & 0o777).toBe(0o755)
+  expect(() => statSync(path)).toThrow(/ENOENT/)
 })
 
 it('reopens an endpoint after its test child crashes and serves a new connection', async () => {

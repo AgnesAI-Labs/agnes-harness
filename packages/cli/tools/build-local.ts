@@ -249,7 +249,15 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'web-client': join(repoPackages, 'web', 'tools', 'vendor', 'web-client-entry.js'),
       'web-ui': join(repoPackages, 'web', 'tools', 'vendor', 'web-ui-entry.js'),
       protocol: join(repoPackages, 'web', 'tools', 'vendor', 'protocol-entry.js'),
+      'workspace-change-summary': join(
+        repoPackages,
+        'web',
+        'tools',
+        'vendor',
+        'workspace-change-summary-entry.js',
+      ),
       'sdk-browser': join(repoPackages, 'web', 'tools', 'vendor', 'sdk-browser-entry.js'),
+      'workspace-read-scope': join(repoPackages, 'web', 'tools', 'vendor', 'workspace-read-scope-entry.js'),
       'web-units-shell': join(repoPackages, 'web', 'tools', 'vendor', 'web-units-shell-entry.js'),
       'web-locale-catalog': join(repoPackages, 'web', 'tools', 'vendor', 'web-locale-catalog-entry.js'),
       'goal-renderers': join(repoPackages, 'web', 'tools', 'vendor', 'goal-renderers-entry.js'),
@@ -371,8 +379,27 @@ async function buildLocal(
   // This is the normal package executable. SEA keeps its own build path and embedded-manifest
   // defines; sharing the source entry here keeps command routing and trusted loader behavior equal.
   const backendBuilds = [await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), defines)]
+  const historyWorker = await build({
+    absWorkingDir: cliRoot,
+    entryPoints: [join(repoPackages, 'daemon-admin', 'src', 'history-worker.ts')],
+    write: false,
+    metafile: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'esm',
+    bundle: true,
+    packages: 'bundle',
+    legalComments: 'eof',
+  })
+  const [script] = historyWorker.outputFiles
+  if (!script || historyWorker.outputFiles.length !== 1) throw new Error('Expected one history worker bundle')
+  const historyWorkerUrl = `data:text/javascript;base64,${Buffer.from(script.contents).toString('base64')}`
   backendBuilds.push(
-    await bundle(join(cliRoot, 'launch', 'daemon-entry.ts'), join(out, 'daemon-main.mjs'), defines),
+    historyWorker,
+    await bundle(join(cliRoot, 'launch', 'daemon-entry.ts'), join(out, 'daemon-main.mjs'), {
+      ...defines,
+      'import.meta.AGNES_HISTORY_WORKER_URL': JSON.stringify(historyWorkerUrl),
+    }),
   )
   const workerSource = existsSync(join(cliRoot, 'launch', 'worker-entry.ts'))
     ? join(cliRoot, 'launch', 'worker-entry.ts')

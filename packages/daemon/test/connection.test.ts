@@ -13,6 +13,8 @@ import { encodeFrame, JsonlDecoder } from '../src/supervisor/framing.js'
 import { listenUnix } from '../src/supervisor/socket.js'
 import { localSocketPath } from './local-socket-path.js'
 
+type Message = Parameters<RpcEndpoint['handle']>[0]
+
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close()
@@ -100,13 +102,16 @@ it('checks a prepared share response at the Unix socket write after a concurrent
     const delivery = new Promise<void>((resolve) => {
       allowWrite = resolve
     })
-    const handle = ep.handle.bind(ep)
-    ep.handle = async (frame) => {
-      const response = await handle(frame)
+    const hold = async (response: Promise<Message | undefined>) => {
+      const preparedResponse = await response
       markPrepared()
       await delivery
-      return response
+      return preparedResponse
     }
+    const handle = ep.handle.bind(ep)
+    const handleForSend = ep.handleForSend.bind(ep)
+    ep.handle = (frame) => hold(handle(frame))
+    ep.handleForSend = (frame) => hold(handleForSend(frame))
     const w = await wire(ep)
     w.client.write(
       encodeFrame({
@@ -219,12 +224,29 @@ it('holds notifications behind a reader that is not reading instead of closing o
 
 it('fails only the request whose response is over the frame ceiling and keeps the connection', async () => {
   // A bare endpoint: what is under test is the socket binding, not any method's result schema.
-  const ep: RpcEndpoint = {
-    handle: async (msg) => {
+  const replies: Message[] = []
+  const finished: Array<{ message: Message; sent: boolean }> = []
+  const checks: Message[] = []
+  const ep = {
+    async handle(msg: Message): Promise<Message> {
       const id = (msg as { id: number }).id
       return { jsonrpc: '2.0', id, result: { text: id === 1 ? 'x'.repeat(MAX_FRAME_BYTES) : 'ok' } }
     },
-    notifications: { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) },
+    async handleForSend(msg: Message) {
+      const reply = await this.handle(msg)
+      replies.push(reply)
+      return reply
+    },
+    beforeSend(message: Message) {
+      checks.push(message)
+      return message
+    },
+    finishSend(message: Message, sent: boolean) {
+      finished.push({ message, sent })
+    },
+    notifications: {
+      [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<Message, void>>(() => {}) }),
+    },
     close: async () => undefined,
   }
   const w = await wire(ep)
@@ -234,6 +256,13 @@ it('fails only the request whose response is over the frame ceiling and keeps th
   })
   w.client.write(encodeFrame({ jsonrpc: '2.0', id: 2, method: 'test/small', params: {} }))
   expect(await w.response(2)).toMatchObject({ result: { text: 'ok' } })
+  expect(finished.map(({ message, sent }) => [(message as { id: number }).id, sent])).toEqual([
+    [1, false],
+    [2, true],
+  ])
+  expect(finished[0]?.message).toBe(replies[0])
+  expect(finished[1]?.message).toBe(replies[1])
+  expect(checks).not.toContain(replies[0])
   expect(w.closeCount()).toBe(0)
 })
 

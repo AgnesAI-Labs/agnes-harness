@@ -93,6 +93,13 @@ describe('HostedSessions', () => {
       'agentDigest',
     )
     expect(createSession).toHaveBeenCalledTimes(2)
+    const unregistered = {
+      ...command('a', 'workspaceReadIfChanged', { path: 'note.txt', revision: 'a'.repeat(64) }),
+      cancellableRead: true as const,
+    }
+    await expect(hosted.dispatch(unregistered, new AbortController().signal)).rejects.toThrow(
+      'conditional workspace read is not registered',
+    )
     const runA = hosted.dispatch(command('a', 'run', { runId: 'same', until: 'idle' }))
     const runB = hosted.dispatch(command('b', 'run', { runId: 'same', until: 'idle' }))
     await vi.waitFor(() => expect(runResolvers.size).toBe(2))

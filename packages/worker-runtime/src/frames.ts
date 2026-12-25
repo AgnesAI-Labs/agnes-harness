@@ -5,10 +5,12 @@ import type {
   McpStatus,
   RpcError,
   RuntimeStaleFrame,
+  SessionWorkspaceListBatchParams,
   SkillDescriptor,
   WorkerGeneration,
 } from '@agnes/protocol'
 import { workerGeneration } from '@agnes/protocol'
+import { isMcpBootRegistration, type McpBootRegistration } from './mcp-boot-registration.js'
 
 export type SessionMethod =
   | 'permissionContext'
@@ -52,14 +54,18 @@ export type SessionMethod =
   | 'ui.refresh'
   | 'references'
   | 'workspaceFiles'
+  | 'workspaceListBatch'
+  | 'workspaceReadIfChanged'
   | 'fileUpload'
   | 'workspaceChanges'
+  | 'workspaceChangeSummary'
   | 'undoPreview'
   | 'undo'
   | 'append'
   | 'setPreset'
   | 'setToolFilter'
   | 'setModel'
+  | 'setModelIfCurrent'
   | 'setYolo'
   | 'manualCompact'
   | 'decideApproval'
@@ -137,6 +143,7 @@ export type WorkerMethod =
   | 'resourceMcpTest'
   | 'resourceMcpTools'
   | 'resourceMcpApply'
+  | 'resourceMcpConfirmBoot'
   | 'resourceMcpReconnect'
   | 'resourceMcpSignOut'
   | 'resource.stale'
@@ -144,6 +151,22 @@ export type WorkerMethod =
 export type WorkerHello = {
   kind: 'hello'
   artifactMedia?: 1
+  sessionReferenceFolders?: true
+  historyCutReader?: true
+  sessionReadCancellation?: readonly ['session.workspace.browse']
+  sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
+  workspaceListBatch?: true
+  workspaceReadIfChanged?: true
+  sessionWorkspaceChangesCancellation?: true
+  workspaceChangeSummary?: true
+  mcpObservation?: string
+  /** Historical startup evidence. A consumer must recheck the link, snapshot and installations. */
+  mcpBootRegistration?: McpBootRegistration
+  /** This link accepts a private read-only confirmation of its advertised registration. */
+  mcpBootConfirm?: true
+  sessionUIOpeningCancellation?: true
+  sessionUIHistoryCancellation?: true
+  sessionUIPatchCancellation?: true
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -167,7 +190,96 @@ export function parseWorkerHello(value: unknown): WorkerHello {
     throw new Error('invalid worker hello')
   if (hello.workerKind === 'session' && hello.workerKey !== '@shared')
     throw new Error('invalid shared worker key')
+  if (
+    Object.hasOwn(hello, 'mcpObservation') &&
+    (hello.workerKind !== 'session' || !isMcpObservationId(hello.mcpObservation))
+  )
+    throw new Error('invalid MCP observation hello')
+  if (
+    Object.hasOwn(hello, 'mcpBootRegistration') &&
+    (!hello.mcpObservation ||
+      !isMcpBootRegistration(hello.mcpBootRegistration) ||
+      hello.resources?.snapshotRevision !== hello.mcpBootRegistration.snapshotRevision ||
+      !Array.isArray(hello.resources.mcp) ||
+      hello.resources.mcp.length !== 0)
+  )
+    throw new Error('invalid MCP boot registration hello')
+  if (
+    Object.hasOwn(hello, 'mcpBootConfirm') &&
+    (hello.mcpBootConfirm !== true || !Object.hasOwn(hello, 'mcpBootRegistration'))
+  )
+    throw new Error('invalid MCP boot confirmation capability')
+  if (
+    Object.hasOwn(hello, 'sessionReferenceFolders') &&
+    (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)
+  )
+    throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'historyCutReader') &&
+    (hello.workerKind !== 'session' || hello.historyCutReader !== true)
+  )
+    throw new Error('invalid worker hello')
+  const reads = hello.sessionReadCancellation
+  if (
+    Object.hasOwn(hello, 'sessionReadCancellation') &&
+    (hello.workerKind !== 'session' ||
+      !Array.isArray(reads) ||
+      reads.length !== 1 ||
+      reads[0] !== 'session.workspace.browse')
+  )
+    throw new Error('invalid worker hello')
+  if (Object.hasOwn(hello, 'sessionReadCancellationAdditional')) {
+    const methods = hello.sessionReadCancellationAdditional
+    if (
+      !Object.hasOwn(hello, 'sessionReadCancellation') ||
+      !Array.isArray(methods) ||
+      methods.length === 0 ||
+      methods.length > 2 ||
+      new Set(methods).size !== methods.length
+    )
+      throw new Error('invalid worker hello')
+    for (const method of methods)
+      if (method !== 'session.workspace.list' && method !== 'session.workspace.read')
+        throw new Error('invalid worker hello')
+  }
+  if (
+    Object.hasOwn(hello, 'workspaceListBatch') &&
+    (hello.workspaceListBatch !== true ||
+      !Object.hasOwn(hello, 'sessionReadCancellationAdditional') ||
+      !hello.sessionReadCancellationAdditional?.includes('session.workspace.list'))
+  )
+    throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'workspaceReadIfChanged') &&
+    (hello.workspaceReadIfChanged !== true ||
+      hello.workerKind !== 'session' ||
+      !Object.hasOwn(hello, 'sessionReadCancellationAdditional') ||
+      !hello.sessionReadCancellationAdditional?.includes('session.workspace.read'))
+  )
+    throw new Error('invalid worker hello')
+  for (const flag of [
+    'sessionWorkspaceChangesCancellation',
+    'sessionUIOpeningCancellation',
+    'sessionUIHistoryCancellation',
+    'sessionUIPatchCancellation',
+  ] as const)
+    if (
+      Object.hasOwn(hello, flag) &&
+      (hello[flag] !== true || !Object.hasOwn(hello, 'sessionReadCancellation'))
+    )
+      throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'workspaceChangeSummary') &&
+    (hello.workspaceChangeSummary !== true ||
+      !Object.hasOwn(hello, 'sessionWorkspaceChangesCancellation') ||
+      hello.sessionWorkspaceChangesCancellation !== true)
+  )
+    throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello
+}
+
+export function requireFirstMcpHello(hello: WorkerHello, first: boolean): void {
+  if (hello.mcpObservation !== undefined && !first) throw new Error('duplicate MCP observation hello')
 }
 
 export type SessionOpenResult = {
@@ -238,7 +350,40 @@ export type LogFrame = {
   level: 'debug' | 'info' | 'warn' | 'error'
   message: string
 }
-export type ResourceStatusFrame = { kind: 'resourceStatus'; serverId: string; status: McpStatus }
+export type McpObservationTicket = Readonly<{ id: string; revision: string }>
+export type McpObservation = McpObservationTicket & Readonly<{ sequence: number }>
+export const MCP_OBSERVATION_ARG = '--mcp-observation-v1='
+
+export function isMcpObservationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+}
+
+export function isMcpObservationTicket(value: unknown): value is McpObservationTicket {
+  const ticket = value as Partial<McpObservationTicket> | undefined
+  return (
+    !!ticket &&
+    isMcpObservationId(ticket.id) &&
+    typeof ticket.revision === 'string' &&
+    /^[a-f0-9]{64}$/.test(ticket.revision)
+  )
+}
+
+export function isMcpObservation(value: unknown): value is McpObservation {
+  const sequence = (value as Partial<McpObservation> | undefined)?.sequence
+  return (
+    isMcpObservationTicket(value) &&
+    typeof sequence === 'number' &&
+    Number.isSafeInteger(sequence) &&
+    sequence > 0
+  )
+}
+
+export type ResourceStatusFrame = {
+  kind: 'resourceStatus'
+  serverId: string
+  status: McpStatus
+  observation?: McpObservation
+}
 export type WorkerReplyFrame = {
   kind: 'reply'
   permissionEvidence?: import('@agnes/protocol').JsonValue[]
@@ -312,7 +457,27 @@ export type SessionCommandFrame = {
   requestId: string
   sessionKey: string
   method: SessionMethod
+  /** Opt-in on a supervisor-generated requestId for a negotiated read. */
+  cancellableRead?: true
+  /** Private to authenticated projectUIHistory frames from the supervisor. */
+  historyCutReader?: string
+  /** Private to a cancellable projectUI fallback issued for an admitted patch read. */
+  patchFallback?: true
   params: Record<string, unknown>
+}
+
+/** Indices in the command's compacted item array and corresponding reply. */
+export type WorkspaceListBatchIndex = 0 | 1 | 2 | 3
+export type WorkspaceListBatchCommandFrame = SessionCommandFrame & {
+  method: 'workspaceListBatch'
+  cancellableRead: true
+  params: SessionWorkspaceListBatchParams
+}
+export type SessionReadCancelItemFrame = {
+  kind: 'session.read.cancelItem'
+  requestId: string
+  sessionKey: string
+  index: WorkspaceListBatchIndex
 }
 export type SessionTailFrame = {
   kind: 'session.tail'
@@ -344,6 +509,8 @@ export type WorkerToSupervisor =
   | SessionReplyFrame
   | RequestFrame
 export type SupervisorToWorker =
+  | { kind: 'session.read.cancel'; requestId: string; sessionKey: string }
+  | SessionReadCancelItemFrame
   | { kind: 'session.open.cancel'; requestId: string; sessionKey: string }
   | RuntimeStaleFrame
   | WorkerCommandFrame

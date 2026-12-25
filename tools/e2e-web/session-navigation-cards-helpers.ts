@@ -261,7 +261,8 @@ export async function clickCenter(page: Page, locator: Locator) {
 export async function switchTheme(page: Page, theme: 'light' | 'dark') {
   await section(page, 'general')
   const radio = page.locator(`#appearance-settings-pane input[name="agnes-theme"][value="${theme}"]`)
-  await radio.check({ force: true })
+  await radio.check()
+  await expect(radio).toBeChecked()
   await expect
     .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
     .toBe(theme === 'dark')

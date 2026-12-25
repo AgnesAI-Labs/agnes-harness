@@ -10,9 +10,10 @@ import {
 } from '@agnes/host'
 import { createWebServer, DEFAULT_WEB_PORT, type WebServer } from '@agnes/web/server'
 import { parseArgs } from '../src/args.js'
+import { ensureDesktopLocalBackend } from '../src/boot/backend.js'
 import { resolveDoctorProfile } from '../src/commands/doctor-profile.js'
 import { firstRunText, startupFailure } from '../src/commands/first-run-locales.js'
-import { ensureLocalBackend, type LocalBackend } from './backend.js'
+import { type EnsureLocalBackendOptions, ensureLocalBackend, type LocalBackend } from './backend.js'
 import { createDaemonLink, type DaemonLink } from './daemon-link.js'
 import { startFrontendPublication } from './frontend-publication.js'
 import { localOAuthAdmin } from './oauth-admin.js'
@@ -32,7 +33,7 @@ export type WebCommandIO = {
   desktopShutdown?: AbortSignal
   desktopRuntimeKey?: string
   createServer?: typeof createWebServer
-  ensureBackend?: typeof ensureLocalBackend
+  ensureBackend?: (options: EnsureLocalBackendOptions & { desktopMcpBoot?: true }) => Promise<LocalBackend>
   signals?: NodeJS.EventEmitter
   /** Embedding/test seam; production resolves the same profile as daemon boot. */
   composition?: CompositionPatch
@@ -151,7 +152,16 @@ export async function runWebCommand(
   const port = parsed.port ?? DEFAULT_WEB_PORT
   const origin = exactOrigin(port)
   const resources = io.resources ?? resolveLaunchResources()
-  const ensure = io.ensureBackend ?? ensureLocalBackend
+  const ensure: NonNullable<WebCommandIO['ensureBackend']> =
+    io.ensureBackend ??
+    (({ desktopMcpBoot, ...options }) =>
+      desktopMcpBoot
+        ? ensureDesktopLocalBackend({
+            ...options,
+            allowPackageRecovery: true,
+            readinessTimeoutMs: options.readinessTimeoutMs ?? 120_000,
+          })
+        : ensureLocalBackend(options))
   const makeServer = io.createServer ?? createWebServer
   const env = io.env ?? process.env
   let publication: Awaited<ReturnType<typeof startFrontendPublication>> | undefined
@@ -222,7 +232,7 @@ export async function runWebCommand(
       webPort: port,
       resources,
       ...(exposeWeb ? {} : { exposeWeb: false }),
-      ...(desktopShutdown ? { signal: desktopShutdown } : {}),
+      ...(desktopShutdown ? { signal: desktopShutdown, desktopMcpBoot: true as const } : {}),
       ...desktopRuntime,
     })
     if (desktopShutdown?.aborted) return

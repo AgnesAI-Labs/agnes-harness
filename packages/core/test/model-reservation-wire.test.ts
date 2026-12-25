@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProvider, getApiKeyProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
+import {
+  createProvider,
+  getApiKeyProvider,
+  memoryRetryLedger,
+  NullContractStore,
+  PARSER_VERSION,
+  PiAdapter,
+} from '@agnes/ai'
 import { fakeModel } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
@@ -18,7 +25,82 @@ import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-p
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { CompactionRunner } from '../src/step/compaction-runner.js'
 import { fixture as structuredSession } from './helpers/context-pipeline.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
+
+it('settles a primary rate-limit wait beyond the model timeout while preserving the Pi cooldown', async () => {
+  const requests: string[] = []
+  const server = createServer((req, res) => {
+    req.resume()
+    requests.push(req.url ?? '')
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '20' })
+    res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', type: 'rate_limit_exceeded' } }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no loopback listener')
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`
+    const ledger = memoryRetryLedger()
+    const physical = createProvider({
+      adapters: [
+        new PiAdapter({
+          manualRoutes: [
+            {
+              route: 'default',
+              api: 'openai-completions',
+              baseUrl,
+              credentialRef: 'secret://fixture/model',
+              models: [fakeModel({ id: 'm', route: 'default', baseUrl })],
+            },
+          ],
+          ledger,
+          // Leave the retry decision to Core while keeping the HTTP adapter's cooldown.
+          maxRetries: 0,
+        }),
+      ],
+      routes: { primary: { route: 'default', model: 'm' } },
+      contract: new NullContractStore(),
+      secrets: () => 'fixture',
+      clock: Date.now,
+    })
+    const preset = presetDefaults()
+    preset.model.timeoutMs = 5000
+    const billed = vi.fn(async () => undefined)
+    const { session, log } = await openSession({
+      provider: physical,
+      preset,
+      contract: { contract_id: null, parser_version: PARSER_VERSION },
+      seams: fakeSeams({ billing: { record: billed } }),
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      await session.acceptInput()
+      const started = Date.now()
+      expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
+      const signal = new AbortController().signal
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+        reason: 'error',
+        error: { code: 'RATE_LIMIT', message: expect.stringContaining('exceeds model timeout 5000 ms') },
+      })
+      expect(requests).toEqual(['/v1/chat/completions'])
+      expect(ledger.read(`${session.key}\0default\0m`)?.resumeAt).toBeGreaterThanOrEqual(started + 20_000)
+      expect(billed).toHaveBeenCalledTimes(1)
+      const costs = await log.scan({ type: 'cost/ledger', limit: 5 })
+      expect(costs).toHaveLength(1)
+      expect(costs[0]?.data).toMatchObject({
+        interrupted: true,
+        response: { status: 429, headers: { 'retry-after': '20' } },
+      })
+      expect(await log.scan({ type: 'effect/settled', limit: 5 })).toHaveLength(1)
+      expect(session.pendingEffects()).toEqual([])
+    } finally {
+      await session.close()
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
 
 const png = {
   type: 'image' as const,
@@ -76,6 +158,8 @@ const cases = [
   'unlisted window overflow',
   'unlisted window fits',
   'unlisted window implicit output',
+  'unlisted serialized ASCII fits',
+  'unlisted serialized UTF-8 overflows',
 ] as const
 
 it.each(cases)('funds the physical request across %s', async (mode) => {
@@ -150,6 +234,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     const baseUrl = 'http://127.0.0.1:' + address.port + '/v1'
     const contractId = mode.includes('contract') ? 'model:contract' : null
     const unlisted = mode.startsWith('unlisted')
+    const serializedBound = mode.startsWith('unlisted serialized ')
     const rates = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }
     const model = fakeModel({
       id: 'm',
@@ -232,6 +317,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       : physical
     if (
       !image &&
+      !serializedBound &&
       !mode.startsWith('priced text') &&
       mode !== 'side contract prefix' &&
       mode !== 'unlisted remint headroom'
@@ -262,7 +348,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     }
     if (unlisted) {
       preset.model.contextWindow = { primary: mode === 'unlisted remint headroom' ? 8192 : 4096 }
-      if (mode === 'unlisted window implicit output' || mode === 'unlisted remint headroom')
+      if (
+        mode === 'unlisted window implicit output' ||
+        mode === 'unlisted remint headroom' ||
+        serializedBound
+      )
         delete preset.model.maxTokens
       else preset.model.maxTokens = mode === 'unlisted window fits' ? 100 : 4096
     }
@@ -284,7 +374,8 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       return session
     }
     let session = await open('first')
-    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text: 'Hello' }] })
+    const text = serializedBound ? (mode.endsWith('overflows') ? '界' : 'a').repeat(1400) : 'Hello'
+    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text }] })
     await session.acceptInput()
     const held: ReserveRequest[] = []
     const reserve = storage.reserve.bind(storage)
@@ -495,10 +586,12 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       mode.endsWith('responses unbounded') ||
       mode === 'side contract prefix' ||
       mode === 'priced image with contract' ||
-      mode === 'unlisted window overflow'
+      mode === 'unlisted window overflow' ||
+      mode === 'unlisted serialized UTF-8 overflows'
     ) {
       expect(bodies).toHaveLength(0)
       expect(held).toHaveLength(0)
+      if (serializedBound) expect(outcome).toMatchObject({ phase: 'terminal', reason: 'budget' })
     } else {
       expect(bodies).toHaveLength(1)
       if (mode === 'priced text byte limit')
@@ -533,6 +626,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       }
       if (mode === 'unlisted window implicit output')
         expect(bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens).toBe(1096)
+      if (serializedBound) {
+        const cap = bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens
+        expect(cap).toBeGreaterThan(0)
+        expect(cap).toBeLessThan(4096 - text.length)
+      }
       if (mode === 'primary dropped response') expect(held).toHaveLength(1)
       if (mode.startsWith('priced image')) expect(JSON.stringify(bodies[0])).toContain(png.data)
     }

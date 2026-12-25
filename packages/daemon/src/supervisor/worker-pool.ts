@@ -1,6 +1,6 @@
-import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
+import type { ChildProcess, spawn as nodeSpawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import type { Duplex, Writable } from 'node:stream'
+import type { Duplex } from 'node:stream'
 import { bundledAppKeyMessage } from '@agnes/daemon-foundation/local/bundled-app'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
 import {
@@ -11,19 +11,14 @@ import type { ResolvedProfile } from '@agnes/host'
 import {
   type DaemonNotice,
   type EventEnvelope,
-  type McpStatus,
   rpcError,
   type WorkerGeneration,
   workerGeneration,
 } from '@agnes/protocol'
-import {
-  type ResourceWorkerAcquireOptions,
-  type ResourceWorkerBootstrapConfiguration,
-  type ResourceWorkerReport,
-  resourceWorkerEnvironment,
-  resourceWorkerObservation,
+import type {
+  ResourceWorkerAcquireOptions,
+  ResourceWorkerBootstrapConfiguration,
 } from '@agnes/resource-control-daemon'
-import { windowsProcessStartTimeSync, withNodeMemoryFlags } from '@agnes/system-node'
 import { bestEffort } from './best-effort.js'
 import type { DaemonConfig } from './config.js'
 import type {
@@ -44,8 +39,17 @@ import {
   fenceWorker,
   isWorkerChildAlive,
   waitForWorkerExit,
-  workerSpawnOptions,
 } from './worker-process-exit.js'
+import {
+  admitMcpWorker,
+  inviteMcpWorker,
+  type McpWorkerSlot,
+  observeWorkerBootstrap,
+  type WorkerBootstrapObserver,
+  type WorkerResourceStatusObserver,
+  workerResourceStatus,
+} from './worker-resource-status.js'
+import { releaseWorkerStartGate, spawnWorkerProcess } from './worker-start-process.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -81,7 +85,7 @@ type WorkerAcquireOptions =
 // `| undefined` spelled out on the optional fields, not just `?:`: with `exactOptionalPropertyTypes`
 // a bare `?:` field forbids ever assigning `undefined` to it (only omitting it), and `link`/`starting`
 // are explicitly set back to `undefined` below once a worker exits or finishes starting.
-type Slot = {
+type Slot = McpWorkerSlot & {
   link?: WorkerLink | undefined
   /** Adopted socket currently passing the private initializer, before it becomes publicly live. */
   initializingLink?: WorkerLink | undefined
@@ -127,6 +131,7 @@ export class WorkerPool {
   private readonly bootFailures = new WorkerBootFailures()
   private runtimeTargetDigest: string | undefined
   private stopping = false
+  private sharedAcquired = false
   private nextGeneration = 1
   private activationOperation: string | undefined
   private initializeLink:
@@ -155,8 +160,8 @@ export class WorkerPool {
       onDecisionsChanged?: (
         detail: Extract<import('@agnes/protocol').DaemonNotice, { kind: 'decisions_changed' }>['detail'],
       ) => void
-      /** Safe live resource observations are fenced by the resource adapter's active worker key. */
-      onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
+      onResourceStatus?: WorkerResourceStatusObserver
+      mcpObservationBoot?: () => (serverId: string) => boolean
       /** `shared`: the frame came over the claimed, live shared session worker link. */
       onRequest: WorkerRequestHandler
       onLog?: (input: {
@@ -172,11 +177,7 @@ export class WorkerPool {
       runtimeDelivery?: CompositeRuntimeDelivery
       notices: NoticeEmitter
       /** Called synchronously before a worker is accepted. A rejected observer rejects the candidate. */
-      onResources?: (input: {
-        sessionKey: string
-        workerKind: 'session' | 'service'
-        report: ResourceWorkerReport
-      }) => Promise<void> | void
+      onResources?: WorkerBootstrapObserver
     },
   ) {}
 
@@ -189,6 +190,7 @@ export class WorkerPool {
     let workerKey = ''
     let generation = 0
     let claimed = false
+    const resourceStatus = workerResourceStatus(this.slots, () => this.stopping, this.o.onResourceStatus)
     const sharedLink = () => claimed && link.alive && workerKey === '@shared'
     const link = new WorkerLink(socket, {
       onEvent: (k, e) => this.o.onEvent(k, e),
@@ -196,8 +198,7 @@ export class WorkerPool {
         if (this.hosts(link, k)) this.o.onPreview?.(k, update)
       },
       onDecisionsChanged: (detail) => sharedLink() && this.o.onDecisionsChanged?.(detail),
-      onResourceStatus: (serverId, status) =>
-        this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
+      onResourceStatus: resourceStatus.receive,
       // A worker can send before its hello is claimed (a service starting with the Host); wait for it.
       onRequest: (f, signal) => admitted.then(() => dispatch(f, signal, sharedLink())),
       onLog: (sessionKey, level, message, correlation) =>
@@ -221,22 +222,12 @@ export class WorkerPool {
         return
       }
       this.pendingByToken.delete(h.token)
-      if (h.resources) {
-        const observation = resourceWorkerObservation(h)
-        if (!observation) {
-          link.close('invalid resource bootstrap report')
-          return
-        }
-        try {
-          await this.o.onResources?.({
-            sessionKey: h.workerKey,
-            ...observation,
-          })
-        } catch {
-          link.close('resource bootstrap observation rejected')
-          return
-        }
-      }
+      if (
+        resourceStatus.identify(h, link) &&
+        h.resources &&
+        !(await observeWorkerBootstrap(h, link, this.o.onResources))
+      )
+        return
       claimed = true
       claim(link)
     })
@@ -293,6 +284,7 @@ export class WorkerPool {
   }
 
   private acquireWorker(workerKey: string, opts: WorkerAcquireOptions): Promise<WorkerLink> {
+    if (workerKey === '@shared') this.sharedAcquired = true
     const existing = this.acquisitions.get(workerKey)
     if (existing) {
       if (existing.resourceControl !== (opts.resourceControl === true))
@@ -376,8 +368,20 @@ export class WorkerPool {
       generation,
       resourceControl: opts.resourceControl === true,
       lastUsed: this.o.clock(),
+      ...inviteMcpWorker(workerKey === '@shared' && !opts.resourceControl, this.o),
     }
-    slot.starting = new Promise<WorkerLink>((resolve, reject) => {
+    slot.starting = this.launchWorker(slot, selected, opts).finally(() => {
+      slot.starting = undefined
+      slot.failStarting = undefined
+      slot.startupTimer = undefined
+    })
+    this.slots.set(workerKey, slot)
+    return slot.starting
+  }
+
+  private launchWorker(slot: Slot, selected: WorkerProfile, opts: WorkerAcquireOptions): Promise<WorkerLink> {
+    const { sessionKey: workerKey, token, generation } = slot
+    return new Promise<WorkerLink>((resolve, reject) => {
       let child: ChildProcess | undefined
       let startupFinished = false
       let helloReceived = false
@@ -448,6 +452,11 @@ export class WorkerPool {
             failStarting(new Error('worker kind mismatch'))
             return
           }
+          if (h.mcpObservation !== undefined && h.mcpObservation !== slot.mcpInvitation?.invitation) {
+            link.close('MCP observation handshake mismatch')
+            failStarting(new Error('MCP observation handshake mismatch'))
+            return
+          }
           // A verified hello ends the pre-hello failure streak, even if admission later fails.
           this.bootFailures.succeeded(workerKey)
           // The bundled-app key goes over IPC to the verified shared session worker, never into an environment.
@@ -464,6 +473,7 @@ export class WorkerPool {
             )
             return
           }
+          if (startupFinished) return
           const boot =
             workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
               ? this.o.runtimeDelivery?.bootFor(slot.generation)
@@ -495,18 +505,9 @@ export class WorkerPool {
             const desired = this.o.runtimeDelivery.desiredAfterBoot(boot)
             if (desired) link.offerRuntimeTarget(desired)
           }
-          // `.end()` right after the write, not left open: worker/main.ts's gate is an
-          // `fs.createReadStream` on this pipe's other end, and a raw-fd read stream keeps a read
-          // pending until it sees EOF - as long as this side stays open, that pending read outlives
-          // `.once('data', ...)`'s listener removal and blocks the worker's own `process.exit()` from
-          // ever completing (reverse-verified with a standalone probe: an unclosed gate pipe hangs a
-          // real child process's exit indefinitely; closing this end after the write lets it exit
-          // immediately). One write is this gate's whole contract, so there is nothing else to send.
-          const gate = spawnedChild.stdio[3] as Writable | null | undefined
-          // A worker that exits before reading the gate resets the pipe on Linux (ECONNRESET). Its
-          // exit is handled on its own; unheard, the stream error would crash the daemon.
-          gate?.on('error', () => undefined).end('start\n')
-          slot.link = link
+          if (startupFinished) return
+          releaseWorkerStartGate(spawnedChild)
+          slot.link = admitMcpWorker(slot, h, link)
           link.onExit(() => {
             this.o.runtimeDelivery?.workerExited(slot.generation)
             if (slot.link === link) slot.link = undefined
@@ -524,37 +525,7 @@ export class WorkerPool {
         })
       })
       try {
-        const supervisorStartId = this.o.config.workersSocketPath.startsWith('\\\\.\\pipe\\')
-          ? windowsProcessStartTimeSync(process.pid)
-          : undefined
-        if (supervisorStartId === null) throw new Error('Supervisor process identity unavailable')
-        child = (this.o.spawn ?? nodeSpawn)(
-          this.o.execPath ?? process.execPath,
-          [...withNodeMemoryFlags(this.o.execArgv), this.o.workerEntry],
-          workerSpawnOptions(this.o, {
-            ...process.env,
-            ...(this.o.config.home !== undefined ? { AGH_HOME: this.o.config.home } : {}),
-            AGNES_WORKER_TOKEN: token,
-            AGNES_SUPERVISOR_SOCKET: this.o.config.workersSocketPath,
-            AGNES_SUPERVISOR_PID: supervisorStartId ? String(process.pid) : undefined,
-            AGNES_SUPERVISOR_START_ID: supervisorStartId,
-            AGNES_WORKER_KEY: workerKey,
-            AGNES_WORKER_KIND: opts.kind ?? 'session',
-            ...(workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
-              ? (() => {
-                  const boot = this.o.runtimeDelivery?.bootFor(generation)
-                  return boot ? { AGNES_RUNTIME_BOOT_SOURCE: boot.source } : {}
-                })()
-              : {}),
-            ...resourceWorkerEnvironment(opts, this.o.resourceBootstrap),
-            AGNES_WORKER_GENERATION: String(generation),
-            AGNES_GATE_FD: '3',
-            AGNES_PROFILE_FILE: selected.profileFile,
-            // The shared business worker multiplexes unrelated workspaces. Explicitly clear an
-            // inherited value so its process-wide Host cannot be pinned to the first session cwd.
-            AGNES_WORKER_ROOT: opts.kind === 'service' && opts.cwd ? opts.cwd : undefined,
-          }),
-        )
+        child = spawnWorkerProcess(this.o, { slot, opts, profileFile: selected.profileFile })
       } catch (error) {
         failStarting(
           new Error(
@@ -621,17 +592,22 @@ export class WorkerPool {
           ),
         )
       })
-    }).finally(() => {
-      slot.starting = undefined
-      slot.failStarting = undefined
-      slot.startupTimer = undefined
     })
-    this.slots.set(workerKey, slot)
-    return slot.starting
   }
 
   acquireSharedWorker(): Promise<WorkerLink> {
     return this.acquireWorker('@shared', { kind: 'session' })
+  }
+
+  /** Reserve the first shared acquisition before any asynchronous admission or keeper retry. */
+  async acquireFreshSharedWorker(): Promise<WorkerLink | undefined> {
+    if (this.sharedAcquired) return
+    return this.acquireSharedWorker()
+  }
+
+  /** The slot publishes its link only after admitting that specific Worker generation. */
+  isCurrentSharedWorker(link: WorkerLink): boolean {
+    return !this.stopping && this.businessWorker()?.link === link
   }
 
   /** Explicit retry, also used after configuration or package inputs change. */
@@ -779,11 +755,7 @@ export class WorkerPool {
    *  forces a live '@shared' link closed so a caller can verify a session recovers against the
    *  replacement the shared-worker keeper spins up. Returns whether a live link was closed. */
   retireSharedWorkerNow(): boolean {
-    const slot = this.slots.get('@shared')
-    if (!slot?.link?.alive) return false
-    slot.intentionalExit = true
-    slot.link.close('test-retire')
-    return true
+    return this.retireWorker('test-retire')
   }
 
   /** 5-minute rolling window, 3 strikes: the third qualifying crash quarantines the session (no more
@@ -841,11 +813,12 @@ export class WorkerPool {
     return { workerKey: '@shared', generation: slot.generation, link: slot.link }
   }
 
-  retireWorker(reason: string): void {
+  retireWorker(reason: string): boolean {
     const slot = this.slots.get('@shared')
-    if (!slot?.link?.alive) return
+    if (!slot?.link?.alive) return false
     slot.intentionalExit = true
     slot.link.close(reason)
+    return true
   }
 
   /** Live workers that own a Host and can participate in package extension activation. */
@@ -889,15 +862,19 @@ export class WorkerPool {
     }
   }
 
-  async closeAll(graceMs: number): Promise<void> {
+  /** Cancel admission and end in-flight commands when assembly is interrupted. */
+  stopWorkers(): void {
     this.stopping = true
     this.cancelStarting()
-    const live = this.links()
-    for (const { sessionKey, link } of live) {
+    for (const { sessionKey, link } of this.links()) {
       const slot = this.slots.get(sessionKey)
       if (slot) slot.intentionalExit = true
       link.close('shutdown')
     }
+  }
+
+  async closeAll(graceMs: number): Promise<void> {
+    this.stopWorkers()
     const deadline = Date.now() + graceMs
     while (this.hasLiveChildren() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
     if (this.hasLiveChildren()) throw new Error(`workers did not close within ${graceMs} ms`)

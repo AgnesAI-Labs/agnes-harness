@@ -8,8 +8,9 @@ import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { RuntimeState } from './assembly-runtime.js'
 import type { WorkerRequestServices } from './assembly-session-services.js'
-import type { StoresState } from './assembly-stores.js'
+import { readOwnerStamp, type StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { ChildArtifactHistory } from './child-artifact-history.js'
 import { createMcpManageRequests } from './mcp-manage-requests.js'
 import { permissionRequest } from './permission-requests.js'
 import { createPluginManageRequests } from './plugin-manage-requests.js'
@@ -27,7 +28,7 @@ const PACKAGE_INSTALL_REQUESTS: ReadonlySet<string> = new Set([
   'mcp-manage',
 ])
 
-function handleArtifactMediaRead(
+async function handleArtifactMediaRead(
   state: Pick<
     AssemblyBase & StoresState & WorkersState,
     'o' | 'sessionOwnership' | 'projectedArtifactRead' | 'registry'
@@ -36,11 +37,11 @@ function handleArtifactMediaRead(
   params: unknown,
   workerSignal: AbortSignal,
   permits: WorkerMediaPermits,
+  childHistory: ChildArtifactHistory,
+  canReuseChildHistory: () => boolean,
   worker?: MediaWorker,
 ) {
-  const { o, sessionOwnership, projectedArtifactRead, registry } = state
   if (
-    !projectedArtifactRead?.workerRead ||
     !params ||
     typeof params !== 'object' ||
     Array.isArray(params) ||
@@ -56,7 +57,14 @@ function handleArtifactMediaRead(
     permits.release({ ...worker, sessionKey }, fields.release.value)
     return true
   }
+  const { o, sessionOwnership, projectedArtifactRead, registry } = state
+  const { sessionFactRead, artifactAuthorityProjection } = o
+  const { persistence } = o.profile
+  const { dataDir } = o.config
+  const workerRead = projectedArtifactRead?.workerRead
+  if (!workerRead) return undefined
   // An independently owned session cannot borrow its prefix's channel or authority.
+  const ownerStamp = sessionKey.includes('/') ? readOwnerStamp(sessionOwnership) : undefined
   const direct = sessionOwnership.resolve(sessionKey)
   const rootKey = direct?.active ? sessionKey : sessionKey.split('/')[0]
   if (workerSignal.aborted || !rootKey || (worker && (!worker.hosts(rootKey) || worker.exited.aborted)))
@@ -94,35 +102,82 @@ function handleArtifactMediaRead(
 
   const owner = direct?.active ? direct : sessionOwnership.resolve(rootKey)
   if (!owner?.active) return undefined
+  const ownerId = owner.principalId
+  const channel = worker?.channel?.(rootKey)
+  const generation = worker?.generation
+  // Take the native proof before admission. A queued read must still belong to this cut.
+  const history =
+    sessionKey !== rootKey &&
+    sessionFactRead &&
+    worker &&
+    channel &&
+    ownerStamp !== undefined &&
+    persistence === undefined &&
+    artifactAuthorityProjection === undefined &&
+    canReuseChildHistory()
+      ? childHistory.begin({
+          read: sessionFactRead,
+          ownership: sessionOwnership,
+          worker,
+          generation: worker.generation,
+          channel,
+          rootKey,
+          childKey: sessionKey,
+          lane,
+          ownerStamp,
+        })
+      : undefined
+  let activeSignal = workerSignal
+  const stillAuthorized = () => {
+    if (
+      workerSignal.aborted ||
+      activeSignal.aborted ||
+      state.o !== o ||
+      state.sessionOwnership !== sessionOwnership ||
+      state.projectedArtifactRead !== projectedArtifactRead ||
+      projectedArtifactRead?.workerRead !== workerRead ||
+      o.sessionFactRead !== sessionFactRead ||
+      o.profile.persistence !== persistence ||
+      o.artifactAuthorityProjection !== artifactAuthorityProjection ||
+      o.config.dataDir !== dataDir
+    )
+      return false
+    const current = sessionOwnership.resolve(rootKey)
+    return (
+      !!current?.active &&
+      current.principalId === ownerId &&
+      (sessionKey === rootKey ||
+        (!sessionOwnership.resolve(sessionKey)?.active &&
+          (ownerStamp === undefined || ownerStamp === readOwnerStamp(sessionOwnership)))) &&
+      (!worker ||
+        (!worker.exited.aborted &&
+          worker.generation === generation &&
+          worker.hosts(rootKey) &&
+          worker.channel?.(rootKey) === channel)) &&
+      (history?.isCurrent() ?? true)
+    )
+  }
   const read = async (signal: AbortSignal) => {
-    const stillAuthorized = () => {
-      const current = sessionOwnership.resolve(rootKey)
-      return (
-        !!current?.active &&
-        current.principalId === owner.principalId &&
-        (sessionKey === rootKey || !sessionOwnership.resolve(sessionKey)?.active) &&
-        !signal.aborted &&
-        (!worker || worker.hosts(rootKey))
-      )
-    }
+    activeSignal = signal
     if (!stillAuthorized()) return undefined
     if (sessionKey === rootKey) {
       await registry.ensureArtifactAuthority(sessionKey, nodeSeq)
       if (!stillAuthorized()) return undefined
-      if (original && o.sessionFactRead && o.profile.persistence === undefined) {
-        const link = await mediaEventLink(o.sessionFactRead(sessionKey), lane, nodeSeq, sha256, false)
+      if (original && sessionFactRead && persistence === undefined) {
+        const link = await mediaEventLink(sessionFactRead(sessionKey), lane, nodeSeq, sha256, false)
         if (!link || !stillAuthorized()) return undefined
       }
-      const result = await projectedArtifactRead.workerRead(
-        { sessionId: sessionKey, laneId: lane, ownerId: owner.principalId, sha256 },
+      const result = await workerRead.call(
+        projectedArtifactRead,
+        { sessionId: sessionKey, laneId: lane, ownerId, sha256 },
         signal,
         original ? maxBytes : undefined,
       )
       return stillAuthorized() ? artifactMediaReadReply(result, sha256) : undefined
     }
-    if (!o.sessionFactRead) return undefined
+    if (!sessionFactRead) return undefined
     return readChildSessionArtifactMedia({
-      dataDir: o.config.dataDir,
+      dataDir,
       maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
       ...(original ? { maxBytes } : {}),
       sessionKey,
@@ -131,13 +186,27 @@ function handleArtifactMediaRead(
       nodeSeq,
       sha256,
       signal,
-      sessionFactRead: o.sessionFactRead,
+      sessionFactRead,
       stillAuthorized,
+      ...(history ? { history } : {}),
     })
   }
-  return original && worker
-    ? permits.run({ ...worker, sessionKey }, permit, workerSignal, read)
-    : read(workerSignal)
+  const permitOwner = original && worker ? { ...worker, sessionKey } : undefined
+  const reply = await (permitOwner
+    ? permits.run(permitOwner, permit, workerSignal, read)
+    : read(workerSignal))
+  if (!reply) return undefined
+  const hasMedia = typeof reply.data === 'string'
+  let deliver = false
+  try {
+    if (!stillAuthorized()) return undefined
+    if (hasMedia) history?.publish()
+    deliver = true
+    return reply
+  } finally {
+    // A permit with bytes remains held for rendering. A withheld reply has no renderer to release it.
+    if (!deliver && hasMedia && permitOwner) permits.release(permitOwner, permit)
+  }
 }
 
 export function createWorkerRequests(
@@ -213,12 +282,23 @@ export function createWorkerRequests(
       | undefined
   }
   const mediaPermits = new WorkerMediaPermits()
+  const childArtifactHistory = new ChildArtifactHistory()
+  const nativeFactRead = o.sessionFactRead
+  const nativeProjection = state.projectedArtifactRead
+  const nativeWorkerRead = nativeProjection?.workerRead
+  // Only the original assembly sources are eligible, even if a replacement offers its own stamp.
+  const canReuseChildHistory = () =>
+    state.o === o &&
+    o.sessionFactRead === nativeFactRead &&
+    state.sessionOwnership === sessionOwnership &&
+    state.projectedArtifactRead === nativeProjection &&
+    nativeProjection?.workerRead === nativeWorkerRead
   const permissionRequests = new Map<string, AbortController>()
   lifetime.own({
     stop: () => {
       for (const controller of permissionRequests.values()) controller.abort('stopped')
     },
-    dispose: () => undefined,
+    dispose: () => childArtifactHistory.dispose(),
   })
   const dispatchWorkerRequest: NonNullable<ConstructorParameters<typeof WorkerPool>[0]['onRequest']> = async (
     sessionKey,
@@ -309,7 +389,16 @@ export function createWorkerRequests(
     }
     if (f.method === 'artifact-media-read')
       return sharedWorker && f.sessionKey === sessionKey
-        ? handleArtifactMediaRead(state, sessionKey, f.params, workerSignal, mediaPermits, mediaWorker)
+        ? handleArtifactMediaRead(
+            state,
+            sessionKey,
+            f.params,
+            workerSignal,
+            mediaPermits,
+            childArtifactHistory,
+            canReuseChildHistory,
+            mediaWorker,
+          )
         : undefined
     // 'notice': declared on the wire (frames.ts) for a worker to relay a daemon notice, but nothing
     // in worker/main.ts constructs one yet (no `method: 'notice'` request-frame send site exists in

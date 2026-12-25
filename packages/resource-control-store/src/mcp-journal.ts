@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { type McpServerDefinitionInput, rpcError, validateResourceControlData } from '@agnes/protocol'
 import { renameWriteThrough, renameWriteThroughSync } from '@agnes/system-node'
+import { loadJournal, serializeJournal } from './journal-io.js'
 import type { McpOperation, McpRow } from './mcp.js'
 import type { ResourceEffectAdmission } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: Windows journal replacement and read handle lifetime.
-type Journal = Readonly<{
+export type McpJournal = Readonly<{
   version: 1
   servers: Record<string, McpRow>
   operations: readonly McpOperation[]
   legacyPresetImported: boolean
 }>
-const initial = (): Journal => ({
+// In-memory effects run after the durable write, before the next transaction on the profile.
+type JournalUpdate<T> = {
+  next?: McpJournal
+  result: T
+  canCommit?: () => boolean
+  onCommit?: () => void
+}
+const initial = (): McpJournal => ({
   version: 1,
   servers: Object.create(null),
   operations: [],
@@ -25,7 +33,7 @@ const bad = (): never => {
 }
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
-function decode(value: unknown): Journal {
+function decode(value: unknown): McpJournal {
   if (
     !plain(value) ||
     value.version !== 1 ||
@@ -83,7 +91,7 @@ function decode(value: unknown): Journal {
     )
       bad()
   return {
-    ...(journal as Omit<Journal, 'legacyPresetImported'>),
+    ...(journal as Omit<McpJournal, 'legacyPresetImported'>),
     legacyPresetImported: journal.legacyPresetImported === true,
   }
 }
@@ -100,19 +108,20 @@ export class McpJournalStore {
     assertResourceProfile(this.scope, profile)
     return join(this.root, `${profile}.mcp.json`)
   }
-  private async load(profile: string): Promise<Journal> {
-    const path = this.path(profile)
-    try {
-      return decode(JSON.parse(await readFile(path, 'utf8')))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return initial()
-      if ((error as { code?: unknown }).code === 'INTERNAL_ERROR') throw error
-      return bad()
-    }
+  private load(profile: string): Promise<McpJournal> {
+    return loadJournal(
+      () => this.path(profile),
+      decode,
+      (error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return initial()
+        if ((error as { code?: unknown }).code === 'INTERNAL_ERROR') throw error
+        return bad()
+      },
+    )
   }
   async txn<T>(
     profile: string,
-    fn: (value: Journal) => Promise<{ next: Journal; result: T }> | { next: Journal; result: T },
+    fn: (value: McpJournal) => Promise<JournalUpdate<T>> | JournalUpdate<T>,
     admission?: ResourceEffectAdmission,
   ): Promise<T> {
     return this.serialize(profile, async () => {
@@ -122,6 +131,7 @@ export class McpJournalStore {
         admission.assertActive()
       }
       const result = await fn(journal)
+      if (!result.next) return result.result
       const next = decode(result.next)
       await mkdir(this.root, { recursive: true, mode: 0o700 })
       const target = this.path(profile)
@@ -135,7 +145,12 @@ export class McpJournalStore {
           await admission.verify()
           admission.assertActive()
         }
-        if (admission) renameWriteThroughSync(tmp, target)
+        if (result.canCommit && !result.canCommit()) {
+          await rm(tmp, { force: true })
+          return result.result
+        }
+        // A guarded write must replace the file before yielding back to a retiring worker link.
+        if (admission || result.canCommit) renameWriteThroughSync(tmp, target)
         else if (windows) await renameWriteThrough(tmp, target)
         else await rename(tmp, target)
       } catch (error) {
@@ -143,24 +158,22 @@ export class McpJournalStore {
         await rm(tmp, { force: true }).catch(() => undefined)
         throw error
       }
+      result.onCommit?.()
       return result.result
     })
   }
-  private async serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
-    const prior = this.tails.get(profile) ?? Promise.resolve()
-    const run = prior.catch(() => undefined).then(action)
-    this.tails.set(profile, run)
-    try {
-      return await run
-    } finally {
-      if (this.tails.get(profile) === run) this.tails.delete(profile)
-    }
+  private serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
+    return serializeJournal(this.tails, profile, action)
   }
-  async read<T>(profile: string, fn: (value: Journal) => T | Promise<T>): Promise<T> {
+  async read<T>(profile: string, fn: (value: McpJournal) => T | Promise<T>): Promise<T> {
     const journal = windows
       ? await this.serialize(profile, () => this.load(profile))
       : await this.load(profile)
     return fn(journal)
+  }
+  /** Make a decision from the current journal in the same order as committed writes. */
+  async inspect<T>(profile: string, fn: (value: McpJournal) => T): Promise<T> {
+    return this.serialize(profile, async () => fn(await this.load(profile)))
   }
   async profiles(): Promise<string[]> {
     try {

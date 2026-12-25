@@ -2,7 +2,7 @@ import type { ToolDef } from '@agnes/extension-api'
 import type { ToolResult as LedgerToolResult } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
-import { ToolRegistry } from '../src/registry/tools.js'
+import { ToolRegistry, type TrustTier } from '../src/registry/tools.js'
 import { noopHooks } from '../src/step/session.js'
 import { toolArgumentError } from '../src/step/tool-args.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -19,6 +19,14 @@ const parameters = Type.Object(
   { additionalProperties: false },
 )
 const good = { path: 'file', count: 1, mode: 'read' }
+const wrapped = { checked: { path: 'synthetic-nested-value' } }
+const wrapperHint = 'Remove the outer key that repeats the tool name.'
+const retryPattern = 'synthetic Retry with complete arguments matching the tool schema. marker'
+const schemaWithRetryPattern = Type.Object(
+  { path: Type.String({ pattern: retryPattern }) },
+  { additionalProperties: false },
+)
+const exhaustedPatternFeedback = `required format: ${retryPattern}.\nDisabled for the rest of this turn`
 async function check(
   args: unknown,
   schema: ToolDef['parameters'] = parameters,
@@ -26,6 +34,7 @@ async function check(
   limit?: number,
   pauseAfterFailures?: number,
   isReadOnly = false,
+  trust: TrustTier = 'builtin',
 ) {
   const reached: string[] = []
   const registry = new ToolRegistry()
@@ -50,7 +59,7 @@ async function check(
       return { content: [{ type: 'text', text: JSON.stringify(value) }] }
     },
   }
-  registry.add(def, { source: 'test', trust: 'builtin' })
+  registry.add(def, { source: 'test', trust })
   registry.add({ ...def, name: 'other_checked' }, { source: 'test', trust: 'builtin' })
   const seams = fakeSeams({
     principals: {
@@ -212,45 +221,89 @@ describe('tool argument boundary', () => {
     expect(out.provider.calls).toBe(2)
     expect(JSON.stringify(out.provider.requests[1]?.messages)).toContain('tool arguments do not match')
   })
-  it('runs valid arguments through every existing guard, with omitted optional tags preserved', async () => {
-    const out = await check(good)
+  it.each([
+    { args: good, schema: parameters },
+    {
+      args: wrapped,
+      schema: Type.Object({ checked: Type.Object({ path: Type.String() }) }, { additionalProperties: false }),
+    },
+    { args: wrapped, schema: Type.Object({}, { additionalProperties: true }) },
+  ])('runs valid arguments through every existing guard (%#)', async ({ args, schema }) => {
+    const out = await check(args, schema)
     expect(out.reached).toEqual(['authorize', 'hook', 'approval', 'execute'])
     expect(out.toolEffects).toHaveLength(1)
     expect(out.result).toMatchObject({
       isError: false,
-      content: [{ type: 'text', text: JSON.stringify(good) }],
+      content: [{ type: 'text', text: JSON.stringify(args) }],
     })
+    await out.session.close()
   })
   it('fails closed if a registered schema cannot be interpreted', async () => {
-    const malformed = { type: 'object' } as unknown as typeof parameters
-    const out = await check(good, malformed)
+    const malformed = { type: 'object', properties: {}, additionalProperties: false } as typeof parameters
+    const out = await check(wrapped, malformed)
     expect(out.reached).toEqual([])
     expect(out.toolEffects).toEqual([])
     expect(out.result).toMatchObject({ isError: true, code: 'TOOL_ARGS_INVALID' })
+    expect(JSON.stringify(out.result)).toContain('schema could not be interpreted')
+    expect(JSON.stringify(out.result)).not.toContain(wrapperHint)
+    expect(JSON.stringify(out.result)).not.toContain('Retry with complete arguments')
+    await out.session.close()
   })
-  it('names a missing content parameter so the next call can repair it before execution', async () => {
-    const schema = Type.Object(
-      { path: Type.String(), content: Type.String() },
-      { additionalProperties: false },
-    )
-    const missing = { path: 'synthetic.html' }
-    const complete = { ...missing, content: '<html>complete</html>' }
-    const out = await check(missing, schema, [
-      toolTurn('checked', missing),
-      toolTurn('checked', complete),
-      textTurn('handled'),
-    ])
-    expect(out.results).toMatchObject([{ isError: true, code: 'TOOL_ARGS_INVALID' }, { isError: false }])
-    const feedback = JSON.stringify(out.provider.requests[1]?.messages)
-    expect(feedback).toContain('/content: missing required parameter')
-    expect(feedback).toContain('Retry with complete arguments')
-    expect(out.reached).toEqual(['authorize', 'hook', 'approval', 'execute'])
-    expect(out.toolEffects).toHaveLength(1)
+  const contentFields = { path: Type.Optional(Type.String()), content: Type.String() }
+  const closedContent = Type.Object(contentFields, {
+    additionalProperties: false,
+    description: 'synthetic-schema-body',
   })
+  it.each([
+    ['missing content', { path: 'synthetic.html' }, 'builtin', closedContent, false],
+    ['wrapped builtin', wrapped, 'builtin', closedContent, true],
+    ['wrapped external', wrapped, 'trusted', closedContent, true],
+    ['wrapped open schema', wrapped, 'builtin', Type.Object(contentFields), false],
+    [
+      'declared same-name parameter',
+      wrapped,
+      'builtin',
+      Type.Object(
+        { ...contentFields, checked: Type.Optional(Type.Object({ path: Type.String() })) },
+        {
+          additionalProperties: false,
+        },
+      ),
+      false,
+    ],
+  ] as const)(
+    'names missing content and guides the next call for %s',
+    async (_label, args, trust, schema, targeted) => {
+      const complete = { path: 'synthetic.html', content: '<html>complete</html>' }
+      const out = await check(
+        args,
+        schema,
+        [toolTurn('checked', args), toolTurn('checked', complete), textTurn('handled')],
+        undefined,
+        undefined,
+        false,
+        trust,
+      )
+      expect(out.results).toMatchObject([
+        { isError: true, code: 'TOOL_ARGS_INVALID' },
+        { isError: false, content: [{ text: JSON.stringify(complete) }] },
+      ])
+      const feedback = JSON.stringify(out.provider.requests[1]?.messages)
+      expect(feedback).toContain('/content: missing required parameter')
+      expect(feedback).toContain('Retry with complete arguments')
+      expect(feedback.includes(wrapperHint)).toBe(targeted)
+      expect(JSON.stringify(out.result)).not.toMatch(/synthetic-nested-value|synthetic-schema-body/)
+      const [call] = await out.log.scan({ type: 'tool/call', limit: 1 })
+      expect(call?.data).toMatchObject({ args })
+      expect(out.reached).toEqual(['authorize', 'hook', 'approval', 'execute'])
+      expect(out.toolEffects).toHaveLength(1)
+      await out.session.close()
+    },
+  )
   it('disables only the failing tool after two invalid arguments and tells the model to use text', async () => {
-    const out = await check({}, parameters, [
-      toolTurn('checked', {}),
-      toolTurn('checked', {}),
+    const out = await check(wrapped, parameters, [
+      toolTurn('checked', wrapped),
+      toolTurn('checked', wrapped),
       toolTurn('checked', good),
       textTurn('文字调查结果'),
     ])
@@ -260,6 +313,12 @@ describe('tool argument boundary', () => {
       'TOOL_ARGS_EXHAUSTED',
     ])
     expect(out.reached).toEqual([])
+    const [first, lastInvalid, exhausted] = out.results.map((result) => JSON.stringify(result))
+    expect(first).toContain(wrapperHint)
+    for (const feedback of [lastInvalid, exhausted]) {
+      expect(feedback).not.toContain(wrapperHint)
+      expect(feedback).not.toContain('Retry with complete arguments')
+    }
     expect(out.provider.requests[1]?.tools.map((t) => t.name)).toContain('checked')
     expect(out.provider.requests[0]?.tools.find((t) => t.name === 'checked')?.parameters).toEqual({
       type: 'object',
@@ -281,14 +340,36 @@ describe('tool argument boundary', () => {
     expect(await out.session.decisions.list()).toEqual([])
     await out.session.close()
   })
+  it('keeps the full schema pattern in feedback when a mismatch exhausts the tool', async () => {
+    const args = { path: 'synthetic mismatch' }
+    const out = await check(args, schemaWithRetryPattern, [toolTurn('checked', args), textTurn('done')], 1)
+    try {
+      expect(out.result).toMatchObject({
+        code: 'TOOL_ARGS_INVALID',
+        content: expect.arrayContaining([
+          {
+            type: 'text',
+            text: expect.stringContaining(exhaustedPatternFeedback),
+          },
+        ]),
+      })
+      const [audit] = await out.log.scan({ type: 'x/core/tool-argument-recovery', limit: 1 })
+      expect(audit?.data).toMatchObject({
+        disabled: true,
+        hint: toolArgumentError(schemaWithRetryPattern, args),
+      })
+    } finally {
+      await out.session.close()
+    }
+  })
   it('never disables a read-only tool: each invalid call gets its error and a valid one still runs', async () => {
     const out = await check(
-      {},
+      wrapped,
       parameters,
       [
-        toolTurn('checked', {}),
-        toolTurn('checked', {}),
-        toolTurn('checked', {}),
+        toolTurn('checked', wrapped),
+        toolTurn('checked', wrapped),
+        toolTurn('checked', wrapped),
         toolTurn('checked', good),
         textTurn('done'),
       ],
@@ -304,6 +385,7 @@ describe('tool argument boundary', () => {
     ])
     for (const request of out.provider.requests) expect(request.tools.map((t) => t.name)).toContain('checked')
     const wire = JSON.stringify(out.provider.requests[3]?.messages)
+    expect(JSON.stringify(out.results[2])).toContain(wrapperHint)
     expect(wire).not.toContain('Disabled for the rest of this turn')
     expect(wire).not.toContain('corrective attempt')
     expect(out.reached).toContain('execute')
@@ -340,15 +422,18 @@ describe('tool argument boundary', () => {
     await out.session.close()
   })
   it('retains exhaustion across reopening and refuses nested dispatch before effects', async () => {
-    const out = await check(
-      {},
-      parameters,
-      [toolTurn('checked', {}), toolTurn('checked', {}), textTurn('done')],
-      undefined,
-      2,
-    )
-    await out.session.close()
-    const provider = fakeProvider([toolTurn('checked', good), textTurn('文字结果')])
+    const invalid = { path: 'synthetic mismatch' }
+    const valid = { path: retryPattern }
+    const out = await check(invalid, schemaWithRetryPattern, [toolTurn('checked', invalid)], undefined, 1)
+    try {
+      await expect(out.session.invokeTool('checked', invalid, { depth: 1 })).rejects.toMatchObject({
+        code: 'TOOL_ARGS_INVALID',
+        message: expect.stringContaining(exhaustedPatternFeedback),
+      })
+    } finally {
+      await out.session.close()
+    }
+    const provider = fakeProvider([toolTurn('checked', valid), textTurn('文字结果')])
     const fresh = await openSession({
       storage: out.storage,
       registry: out.registry,
@@ -358,18 +443,34 @@ describe('tool argument boundary', () => {
     try {
       await fresh.session.resume()
       // A nested caller cannot bypass a turn-local prohibition even with valid arguments.
-      await expect(fresh.session.invokeTool('checked', good, { depth: 1 })).rejects.toMatchObject({
+      await expect(fresh.session.invokeTool('checked', valid, { depth: 1 })).rejects.toMatchObject({
         code: 'TOOL_ARGS_INVALID',
         message: expect.stringContaining('Disabled for the rest of this turn'),
       })
+      const hint = toolArgumentError(schemaWithRetryPattern, invalid)
+      const audit = await fresh.log.scan({ type: 'x/core/tool-argument-recovery', limit: 10 })
+      const trusted = { origin: 'system', trust: 'trusted' }
+      const exhausted = { name: 'checked', failures: 2, limit: 2, disabled: true }
+      expect(audit).toMatchObject([
+        { ...trusted, data: { name: 'checked', failures: 1, limit: 2, disabled: false, hint } },
+        { ...trusted, data: { ...exhausted, hint } },
+        { ...trusted, data: { ...exhausted, hint: expect.stringContaining('Disabled') } },
+      ])
       expect(
         (await fresh.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
       ).toBe('completed')
       expect(provider.requests[0]?.tools.map((t) => t.name)).not.toContain('checked')
       expect(out.reached).toEqual([])
-      expect((await fresh.session.projectUI()).turns[0]?.argumentRecovery).toMatchObject([
-        { name: 'checked', disabled: true, hint: expect.stringContaining('Disabled') },
-      ])
+      expect(await fresh.log.scan({ type: 'effect/intent', limit: 10 })).not.toContainEqual(
+        expect.objectContaining({ data: expect.objectContaining({ kind: 'tool' }) }),
+      )
+      expect((await fresh.session.projectUI()).turns[0]?.argumentRecovery).toContainEqual(
+        expect.objectContaining({
+          name: 'checked',
+          disabled: true,
+          hint: expect.stringContaining('Disabled'),
+        }),
+      )
     } finally {
       await fresh.session.close()
     }

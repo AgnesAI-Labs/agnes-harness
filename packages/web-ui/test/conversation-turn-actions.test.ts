@@ -66,6 +66,10 @@ function required<T extends Element>(selector: string): T {
   if (!element) throw new Error(`missing ${selector}`)
   return element
 }
+async function click(target: string | HTMLElement) {
+  const button = typeof target === 'string' ? required<HTMLElement>(target) : target
+  await act(async () => button.click())
+}
 function rows() {
   return Array.from(host.querySelectorAll('.turn-usage-tokens dt')).map((term) => [
     term.textContent,
@@ -114,11 +118,14 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   await render({ turn: current, finalText: 'answer', settled: true })
   const details = required<HTMLElement>('.agh-disclosure.turn-usage')
   const summary = required<HTMLElement>('.turn-meta')
-  const list = required<HTMLElement>('[data-testid="turn-usage-panel"]')
   expect(summary.textContent).toContain(model)
   expect(text('.turn-meta-text > span')).toBe('继承历史')
-  // Model opens the disclosure. Duration, cost and token totals stay inside it.
+  // The model opens the disclosure. Duration, cost and token totals stay inside it.
   expect(summary.textContent).not.toMatch(/输入|输出|\$|用时/)
+  expect(text('.turn-meta-text')).not.toMatch(/输入|输出|\$|用时/)
+  expect(host.querySelector('[data-testid="turn-usage-panel"]')).toBeNull()
+  await click(summary)
+  const list = required<HTMLElement>('[data-testid="turn-usage-panel"]')
   // Header: this reply · model · time; the cost large with its source tag, credits beside it.
   expect(text('.turn-usage-head')).toBe(`本次回复${model}用时 3.0 秒`)
   expect(text('.turn-usage-amount')).toBe('$0.000125')
@@ -133,9 +140,15 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   expect(host.querySelector('img, strong')).toBeNull()
   // One call: no call table, its details one click away.
   expect(host.querySelector('[data-testid="turn-usage-calls"]')).toBeNull()
-  expect(text('[data-testid="turn-usage-call-details"]')).toBe('调用细节')
-  expect(text('.call-usage .usage-grid')).toContain('输入 Token（不含缓存）1')
-  await act(async () => summary.click())
+  const single = required<HTMLElement>('[data-testid="turn-usage-call-details"]')
+  expect(single.textContent).toBe('调用细节')
+  expect(host.querySelector('.usage-grid')).toBeNull()
+  await click(single)
+  const grid = required('.call-usage .usage-grid')
+  expect(grid.textContent).toContain('输入 Token（不含缓存）1')
+  await click(single)
+  await click(single)
+  expect(required('.call-usage .usage-grid')).toBe(grid)
   let left = 380
   summary.getBoundingClientRect = () => new DOMRect(left, 100, 120, 20)
   await act(async () => document.dispatchEvent(new Event('scroll')))
@@ -161,6 +174,10 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   left = 580
   await act(async () => document.dispatchEvent(new Event('scroll')))
   expect(list.style.left).toBe(closedPosition)
+  await click(summary)
+  expect(required('[data-testid="turn-usage-panel"]')).toBe(list)
+  expect(required('.call-usage .usage-grid')).toBe(grid)
+  expect(single.getAttribute('aria-expanded')).toBe('true')
   await render({ turn: turn('one'), finalText: 'answer', settled: true })
   // No cache: two cells.
   expect(rows()).toEqual([
@@ -171,23 +188,38 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   expect(host.textContent).not.toContain('$')
 })
 
-it('shows the model and a separate timestamp on the same metadata bar', async () => {
+it('shows the localized time beside the model button and treats it as outside the usage panel', async () => {
+  const endedAt = '2026-10-14T08:23:00.000Z'
+  const localeTag = 'en-GB'
   await render({
     turn: turn('one', {
-      endedAt: '2026-10-14T08:23:00.000Z',
+      endedAt,
       durationMs: 13_000,
       finalModel: 'deepseek-flash',
     }),
     finalText: 'answer',
     settled: true,
+    localeTag,
   })
-  const facts = required('.turn-meta-facts').textContent ?? ''
+  const summary = required<HTMLButtonElement>('.turn-meta')
+  const facts = required('.turn-meta-facts').textContent
   expect(facts).toBe('deepseek-flash')
+  expect(summary.textContent).toBe(facts)
   const time = required<HTMLTimeElement>('.turn-meta-text > time')
-  expect(time.dateTime).toBe('2026-10-14T08:23:00.000Z')
-  expect(time.textContent).toMatch(/^\d{1,2}:\d{2}( [AP]M)?$/)
-  expect(required('.turn-meta').textContent).toBe(facts)
+  expect(time.getAttribute('datetime')).toBe(endedAt)
+  expect(time.textContent).toBe(
+    new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(new Date(endedAt)),
+  )
+  await click(time)
+  expect(summary.getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.turn-usage-panel')).toBeNull()
+  await click(summary)
+  const panel = required('.turn-usage-panel')
   expect(text('.turn-usage-took')).toBe('用时 13 秒')
+  await click(time)
+  expect(summary.getAttribute('aria-expanded')).toBe('false')
+  await click(summary)
+  expect(required('.turn-usage-panel')).toBe(panel)
 })
 
 it('dismisses only its own usage on an outside click, retaining inside clicks and process disclosure', async () => {
@@ -308,6 +340,7 @@ it('uses the latest non-adjustment inference model and omits absent costs withou
   })
   await render({ turn: base, finalText: 'answer', settled: true })
   expect(required('.turn-meta').textContent).toBe('second')
+  await click('.turn-meta')
   expect(rows()).toEqual([
     ['输入', '0'],
     ['输出', '0'],
@@ -331,27 +364,36 @@ it('lists several model calls in a table with right-aligned numbers, a cost shar
     credits: usdMicros / 1e6,
     timing: { ttftMs: 420, durationMs: 1800 },
   })
-  await render({
-    turn: turn('one', {
-      durationMs: 16_000,
-      finalModel: 'deepseek-flash',
-      usage: {
-        totals: { input: 2032, output: 994, cacheRead: 44288, cacheWrite: 0, reasoning: 0 },
-        reasoningComplete: true,
-        billingComplete: true,
-        calls: [
-          call('a', 1, 1400, 330, 888),
-          { ...call('b', 2, 182, 304, 509), purpose: 'title' },
-          call('c', 3, 247, 346, 581),
-          call('d', 4, 232, 14, 90),
-        ],
-        cost: { usdMicros: 2068, source: 'estimated', subscription: false },
-        credits: { amount: 0.002068, source: 'estimated', complete: true },
-      },
-    }),
-    finalText: 'answer',
-    settled: true,
+  const current = turn('one', {
+    durationMs: 16_000,
+    finalModel: 'deepseek-flash',
+    usage: {
+      totals: { input: 2032, output: 994, cacheRead: 44288, cacheWrite: 0, reasoning: 0 },
+      reasoningComplete: true,
+      billingComplete: true,
+      calls: [
+        call('a', 1, 1400, 330, 888),
+        { ...call('b', 2, 182, 304, 509), purpose: 'title' },
+        { ...call('c', 3, 247, 346, 581), purpose: 'side-call', caller: 'ext:agnes.judgment/main' },
+        call('d', 4, 232, 14, 90),
+      ],
+      cost: { usdMicros: 2068, source: 'estimated', subscription: false },
+      credits: { amount: 0.002068, source: 'estimated', complete: true },
+    },
   })
+  const show = (calls: UITurn['usage']['calls'], id = current.id) =>
+    render({
+      turn: { ...current, id, usage: { ...current.usage, calls } },
+      finalText: 'answer',
+      settled: true,
+    })
+  await show(Array.from({ length: 1000 }, (_, i) => call(`call:${i}`, i + 1, 1, 1, 1)))
+  const meta = required<HTMLElement>('.turn-meta')
+  expect(host.querySelectorAll('.turn-usage-panel').length).toBe(0)
+  await click(meta)
+  expect(text('[data-testid="turn-usage-calls"]')).toContain('1000 次模型调用')
+  expect(host.querySelectorAll('.turn-call-row, .usage-grid').length).toBe(0)
+  await show(current.usage.calls)
   expect(text('.turn-usage-head')).toBe('本次回复deepseek-flash用时 16 秒')
   expect(text('.turn-usage-amount')).toBe('$0.002068')
   expect(text('.turn-usage-tag')).toBe('估算')
@@ -359,14 +401,23 @@ it('lists several model calls in a table with right-aligned numbers, a cost shar
   expect(text('.turn-usage-credits')).toBe('0.002068 credits')
   const calls = required<HTMLElement>('[data-testid="turn-usage-calls"]')
   expect(calls.textContent).toBe('4 次模型调用（含 1 次后台标题）点击展开收起')
+  expect(host.querySelector('.turn-usage-calls-body')).toBeNull()
+  await click(calls)
+  expect(host.querySelector('.usage-grid')).toBeNull()
+  const summary = (n: number) =>
+    required<HTMLElement>(`[data-testid="turn-call-${n}"] > .agh-disclosure-summary`)
   const row = (n: number) =>
-    Array.from(
-      host.querySelectorAll(`[data-testid="turn-call-${n}"] > .agh-disclosure-summary .turn-call-row > span`),
-    ).map((cell) => cell.textContent)
+    Array.from(summary(n).querySelectorAll('.turn-call-row > span'), (cell) => cell.textContent)
   expect(row(1)).toEqual(['1', '1.4K', '330', '$0.000888', ''])
+  expect([1, 2, 3, 4].map((n) => summary(n).getAttribute('aria-label'))).toEqual([
+    '第 1 次模型调用：查看细节',
+    '后台标题调用',
+    '判断',
+    '第 3 次模型调用：查看细节',
+  ])
   // Every cost has the total's six decimals.
   expect(row(2)[0]).toBe('标题')
-  expect(row(3)[0]).toBe('2')
+  expect(row(3)[0]).toBe('判断')
   expect(row(4)).toEqual(['3', '232', '14', '$0.000090', ''])
   expect(row(1)[3]).toBe('$0.000888')
   // The chevron sits in the same summary as the text, never on a line of its own.
@@ -384,14 +435,53 @@ it('lists several model calls in a table with right-aligned numbers, a cost shar
     host.querySelector('[data-testid="turn-call-1"] .agh-disclosure-summary')?.textContent,
   ).not.toContain('估算')
   // A row opens the call's own details, as before.
-  const callSummary = host.querySelector<HTMLElement>('[data-testid="turn-call-1"] > .agh-disclosure-summary')
-  if (!callSummary) throw new Error('expected call disclosure')
-  await act(async () => callSummary.click())
-  const details = text('[data-testid="turn-call-1"] .usage-grid') ?? ''
-  expect(details).toContain('初始采集后的首次输出等待420 ms')
-  expect(details).toContain('1,400')
-  // The call's own details print its cost with the panel's precision too.
-  expect(details).toContain('$0.000888 · 估算')
+  const callSummary = summary(1)
+  await click(callSummary)
+  const grid = required('[data-testid="turn-call-1"] .usage-grid')
+  expect(host.querySelectorAll('.usage-grid')).toHaveLength(1)
+  expect(grid.textContent).toContain('初始采集后的首次输出等待420 ms')
+  expect(grid.textContent).toContain('1,400')
+  expect(grid.textContent).toContain('$0.000888 · 估算')
+  await click(callSummary)
+  await click(callSummary)
+  await click(calls)
+  await click(calls)
+  expect(summary(1)).toBe(callSummary)
+  expect(required('.usage-grid')).toBe(grid)
+  callSummary.focus()
+  const updated = current.usage.calls.map((entry) => {
+    if (entry.id === 'a') return call('a', 1, 1500, 330, 444)
+    if (entry.id === 'c') return call('c', 3, 247, 346, 581)
+    return entry
+  })
+  await show(updated)
+  expect(document.activeElement).toBe(callSummary)
+  expect(callSummary.getAttribute('aria-expanded')).toBe('true')
+  expect(row(3)[0]).toBe('2')
+  expect(row(1)[3]).toBe('$0.000444')
+  expect(width(1)).toBe('76%')
+  expect(required('.usage-grid')).toBe(grid)
+  expect(grid.textContent).toContain('1,500')
+  expect(grid.textContent).toContain('$0.000444 · 估算')
+  await act(async () => {
+    callSummary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  expect(meta.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(meta)
+  await click(meta)
+  expect(required('[data-testid="turn-usage-calls"]')).toBe(calls)
+  expect(calls.getAttribute('aria-expanded')).toBe('true')
+  expect(required('.usage-grid')).toBe(grid)
+  await show([call('new', 1, 1, 2, 3), ...updated.slice(1)])
+  expect(summary(1).getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.usage-grid')).toBeNull()
+  await click(summary(1))
+  await show(current.usage.calls, 'two')
+  expect(required('.turn-meta').getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.turn-usage-panel')).toBeNull()
+  await click('.turn-meta')
+  expect(required('[data-testid="turn-usage-calls"]').getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.turn-call-row')).toBeNull()
 })
 
 it('does not publish an old fork failure or unlock a new turn while its fork is pending', async () => {
@@ -502,9 +592,7 @@ it('opens and closes usage without a footer; the bar keeps copy and fork only', 
     button.getAttribute('aria-label'),
   )
   expect(barButtons).toEqual(['复制回答', '分支到新聊天'])
-  expect(
-    required<HTMLButtonElement>('[aria-label="分支到新聊天"] svg[data-agnes-region="icon"]'),
-  ).toBeTruthy()
+  expect(host.querySelector('[aria-label="分支到新聊天"] svg[data-agnes-region="icon"]')).not.toBeNull()
   expect(host.querySelector('[aria-label="分支到新聊天"] img')).toBeNull()
   await act(async () => required<HTMLElement>('.turn-meta').click())
   const usage = required<HTMLElement>('.agh-disclosure.turn-usage')
@@ -549,7 +637,40 @@ it('labels judgment calls in the turn usage disclosure without changing amounts'
       credits: 2,
     },
   ]
-  await render({ turn: value, finalText: 'answer', settled: true })
-  expect(text('[data-testid="turn-usage-call-details"]')).toBe('判断')
-  expect(host.textContent).toContain('2 credits')
+  const show = (calls: UITurn['usage']['calls']) =>
+    render({
+      turn: { ...value, usage: { ...value.usage, calls } },
+      finalText: 'answer',
+      settled: true,
+    })
+  await show(value.usage.calls)
+  await click('.turn-meta')
+  const selector = '[data-testid="turn-usage-call-details"]'
+  const single = required<HTMLElement>(selector)
+  expect(single.textContent).toBe('判断')
+  expect(host.querySelector('.usage-grid')).toBeNull()
+  await click(single)
+  const grid = required('.usage-grid')
+  expect(grid.textContent).toContain('2 credits')
+  expect(grid.textContent).toContain('Token 明细未提供')
+  single.focus()
+  await show(value.usage.calls.map((entry) => ({ ...entry, credits: 3 })))
+  expect(document.activeElement).toBe(single)
+  expect(single.getAttribute('aria-expanded')).toBe('true')
+  expect(required('.usage-grid')).toBe(grid)
+  expect(grid.textContent).toContain('3 credits')
+  const empty = {
+    id: 'empty',
+    seq: 2,
+    purpose: 'inference' as const,
+    model: 'm',
+    creditSource: 'estimated' as const,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+  }
+  await show([empty, { ...empty, id: 'title', seq: 3, purpose: 'title', interrupted: true }])
+  expect(text(selector)).toBe('后台标题调用')
+  expect(required(selector).getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.usage-grid')).toBeNull()
+  await click(selector)
+  expect(text('.usage-grid')).toContain('已中断；用量可能不完整或包含估算')
 })

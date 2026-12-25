@@ -121,4 +121,6 @@ For preferences such as `- test_runner: jest`, `tab_width = 4`, or `Preference: 
 
 Use `memory_recall` to search learned preferences by text. Queries longer than 4,096 characters are refused before the search runs. Each match names the memory layer, file, and original line range. The session ledger and model request identify recalled text as untrusted. If the provider cannot search, use `read` on `MEMORY.md`.
 
+You can find paragraphs by their Markdown headings. Inside a fenced code block, `# sample` stays searchable under the surrounding heading. Close the block with the same character repeated at least as many times as in the opening fence, followed only by spaces or tabs. Only visible source text affects heading paths and fences.
+
 With user memory enabled, set `includeUser` to search the user index and supported topic files in the same directory. Files with unsupported names or content above the topic size limit are excluded from the results.

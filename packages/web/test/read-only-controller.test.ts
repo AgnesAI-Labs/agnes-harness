@@ -1,5 +1,5 @@
 import { Context } from '@agnes/cordis'
-import { SESSION_VERSION_CODES } from '@agnes/protocol'
+import { META_KEY, SESSION_VERSION_CODES } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
 import { SessionService } from '@agnes/web-client'
 import { expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { createReadOnlyController } from '../src/app/read-only-controller.js'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { appReadOnly } from '../src/app-notices.js'
 import { createReconciler } from '../src/client-modules/reconcile.js'
+import { lookupSession } from '../src/session-lookup.js'
 
 vi.mock('../src/app-notices.js', () => ({ appReadOnly: { show: vi.fn(), clear: vi.fn() } }))
 
@@ -23,7 +24,18 @@ const view = (id: string, hasEarlier = true, scan?: { fromSeq: number; throughSe
   history: { hasEarlier, ...(scan ? { scan: { reason: 'events', ...scan } } : {}) },
 })
 
-function setup() {
+const titleRow = {
+  sessionId: 'A',
+  title: 'Renamed investigation 017',
+  createdAt: '2026-10-01T00:00:00Z',
+  lastSeq: 1,
+  generation: 1,
+  preset: null,
+}
+const similar = { ...titleRow, sessionId: 'AA', title: 'A different session sharing the prefix' }
+type TitlePage = { items: (typeof titleRow)[]; next?: string }
+
+function setup(sessionExactLookup: unknown = true) {
   const pending = new Map<string, (value: ReturnType<typeof view>) => void>()
   const context = {
     clientModules: {
@@ -31,22 +43,21 @@ function setup() {
       reconciler: { reconcileNow: async () => {} },
     },
     client: {
+      initialize: vi.fn(async () => ({ capabilities: { _meta: { [META_KEY]: { sessionExactLookup } } } })),
       session: {
         integrity: vi.fn(async () => ({ state: 'verified' })),
-        list: vi.fn(async (query: { q: { prefix: string }; limit: number }) => ({
-          items: [
-            { sessionId: 'AA', title: 'A different session sharing the prefix' },
-            { sessionId: 'A', title: 'Renamed investigation 017' },
-          ]
-            .filter((row) => row.sessionId.startsWith(query.q.prefix))
-            .slice(0, query.limit),
-        })),
+        list: vi.fn(
+          async ({ q }: { q: { exactSessionId?: string; prefix?: string } }): Promise<TitlePage> => ({
+            items: q.exactSessionId === 'A' || q.prefix === 'A' ? [titleRow] : [],
+          }),
+        ),
         view: (id: string, options: { maxNodes: number }) =>
           new Promise<ReturnType<typeof view>>((resolve) =>
             pending.set(`${id}:${options.maxNodes}`, resolve),
           ),
       },
     },
+    sessionRows: [] as (typeof titleRow)[],
     sessionTitles: new Map<string, string>(),
     projection: undefined as unknown,
     readOnly: undefined as { id: string; maxNodes: number; hasEarlier: boolean } | undefined,
@@ -69,11 +80,30 @@ function setup() {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 it('keeps the newest selection when a late loadEarlier response of the previous record arrives', async () => {
-  const { context, controller, pending } = setup()
+  const { context, controller, pending } = setup('true')
+  const { list } = context.client.session
+  list
+    .mockResolvedValueOnce({ items: [similar], next: 'opaque+/=' })
+    .mockResolvedValueOnce({ items: [], next: 'last' })
+    .mockResolvedValueOnce({ items: [titleRow], next: 'unused' })
   const a = controller.show('A', refusal, context.sessionBinding.capture())
   await tick()
   pending.get('A:200')?.(view('A'))
   await a
+  const query = { q: { prefix: 'A' }, limit: 100 }
+  expect(list.mock.calls).toEqual([
+    [query],
+    [{ ...query, cursor: 'opaque+/=' }],
+    [{ ...query, cursor: 'last' }],
+  ])
+  expect(context.sessionTitles.get('A')).toBe(titleRow.title)
+  let finish: ((page: TitlePage) => void) | undefined
+  list.mockImplementationOnce(
+    () =>
+      new Promise<TitlePage>((resolve) => {
+        finish = resolve
+      }),
+  )
   const earlier = controller.loadEarlier()
   await tick()
   context.sessionBinding.begin()
@@ -81,9 +111,11 @@ it('keeps the newest selection when a late loadEarlier response of the previous 
   await tick()
   pending.get('B:200')?.(view('B'))
   await b
+  finish?.({ items: [], next: 'obsolete' })
   pending.get('A:400')?.(view('A'))
   await earlier
-  expect(context.sessionTitles.get('A')).toBe('Renamed investigation 017')
+  expect(list).not.toHaveBeenCalledWith({ ...query, cursor: 'obsolete' })
+  expect(context.sessionTitles.get('A')).toBe(titleRow.title)
   expect(context.readOnly?.id).toBe('B')
   expect(context.projection).toEqual({ sessionId: 'B' })
   expect(context.clientModules.session.getSnapshot()).toBe('B')
@@ -92,6 +124,36 @@ it('keeps the newest selection when a late loadEarlier response of the previous 
     sessionId: 'B',
   })
 })
+
+it.each([
+  ['one', 'one'],
+  ['one', 'two', 'one'],
+])('rejects a repeated session cursor (%s → %s)', async (...cursors) => {
+  const {
+    context: { client },
+  } = setup(false)
+  for (const next of cursors) client.session.list.mockResolvedValueOnce({ items: [], next })
+  await expect(lookupSession(client as never, 'A')).rejects.toThrow(/cursor/i)
+})
+
+it.each(['current', 'changed'])(
+  'discards a denied exact read only after a switch (%s)',
+  async (selection) => {
+    const {
+      context: { client, sessionBinding },
+    } = setup()
+    const epoch = sessionBinding.capture()
+    const denied = new Error('Forbidden')
+    client.session.list.mockImplementationOnce(async () => {
+      if (selection === 'changed') sessionBinding.begin('B')
+      throw denied
+    })
+    const read = lookupSession(client as never, 'A', () => sessionBinding.isCurrent(epoch))
+    if (selection === 'changed') await expect(read).resolves.toBeUndefined()
+    else await expect(read).rejects.toBe(denied)
+    expect(client.session.list.mock.calls).toEqual([[{ q: { exactSessionId: 'A' }, limit: 1 }]])
+  },
+)
 
 it.each([refusal, isolationRefusal])(
   'does not let a late response resurrect read-only state after the selection was cleared (%j)',
@@ -108,14 +170,19 @@ it.each([refusal, isolationRefusal])(
   },
 )
 
-it.each([false, true])(
-  'shows isolation-refused history even when title lookup fails (%s)',
-  async (metadataMissing) => {
-    const { context, controller, pending } = setup()
-    if (metadataMissing) {
-      context.sessionTitles.set('A', 'Cached renamed title')
-      context.client.session.list.mockRejectedValue(new Error('Metadata unavailable'))
-    }
+it.each(['found', 'near match', 'legacy miss', 'handshake denied', 'read denied'])(
+  'shows isolation-refused history independently of title lookup (%s)',
+  async (result) => {
+    const legacy = result === 'legacy miss'
+    const { context, controller, pending } = setup(!legacy)
+    const {
+      initialize,
+      session: { list },
+    } = context.client
+    context.sessionTitles.set('A', 'Cached renamed title')
+    if (result === 'handshake denied') initialize.mockRejectedValue(new Error('Forbidden'))
+    if (result === 'read denied') list.mockRejectedValue(new Error('Metadata unavailable'))
+    if (result === 'near match' || legacy) list.mockResolvedValue({ items: [similar] })
     const shown = controller.show(
       'A',
       {
@@ -132,9 +199,9 @@ it.each([false, true])(
     expect(await shown).toBe(true)
     expect(context.readOnly).toEqual({ id: 'A', maxNodes: 200, hasEarlier: true })
     expect(context.projection).toEqual({ sessionId: 'A' })
-    expect(context.sessionTitles.get('A')).toBe(
-      metadataMissing ? 'Cached renamed title' : 'Renamed investigation 017',
-    )
+    const query = legacy ? { q: { prefix: 'A' }, limit: 100 } : { q: { exactSessionId: 'A' }, limit: 1 }
+    expect(list.mock.calls).toEqual(result === 'handshake denied' ? [] : [[query]])
+    expect(context.sessionTitles.get('A')).toBe(result === 'found' ? titleRow.title : 'Cached renamed title')
     const notice = vi.mocked(appReadOnly.show).mock.lastCall?.[0]
     expect(notice?.actions.map((action) => action.id)).toEqual(['new'])
     expect(notice?.message.en).toMatch(/read/i)
@@ -188,6 +255,34 @@ it('states which rows a truncated record shows', async () => {
   )
 })
 
+it.each(['shared', 'different id', 'renamed', 'refreshed', 'missing'])(
+  'uses only current metadata for the preview and reads refused history afresh (%s)',
+  async (result) => {
+    const { context, controller, pending } = setup()
+    const epoch = context.sessionBinding.capture()
+    const row = result === 'different id' ? similar : result === 'missing' ? undefined : titleRow
+    const preview = controller.preview('A', epoch, { row: Promise.resolve(row) })
+    if (result === 'renamed') context.sessionTitles.set('A', 'Renamed while opening')
+    if (result === 'refreshed') context.sessionRows = [{ ...titleRow, title: 'Updated listing' }]
+    pending.get('A:50')?.(view('A'))
+    await preview
+    expect(context.readOnly?.id).toBe('A')
+    expect(context.client.session.list.mock.calls).toEqual([])
+    const titles: Record<string, string> = {
+      shared: titleRow.title,
+      renamed: 'Renamed while opening',
+      refreshed: 'Updated listing',
+    }
+    expect(context.sessionTitles.get('A')).toBe(titles[result])
+    controller.clear()
+    const shown = controller.show('A', refusal, epoch)
+    pending.get('A:200')?.(view('A'))
+    expect(await shown).toBe(true)
+    expect(context.client.session.list.mock.calls).toEqual([[{ q: { exactSessionId: 'A' }, limit: 1 }]])
+    expect(context.sessionTitles.get('A')).toBe(titleRow.title)
+  },
+)
+
 it('shows an unverified preview without a notice and ignores one that finishes after the formal projection', async () => {
   const { context, controller, pending } = setup()
   vi.mocked(appReadOnly.show).mockClear()
@@ -235,13 +330,17 @@ it('shows an unverified preview without a notice and ignores one that finishes a
     sessionId: 'B',
     status: 'connecting',
   })
-  const lateAfterOpening = controller.preview('B', context.sessionBinding.capture())
+  const lateAfterOpening = controller.preview('B', context.sessionBinding.capture(), {
+    row: Promise.resolve({ ...titleRow, sessionId: 'B' }),
+  })
   await tick()
-  controller.clear()
+  controller.clearPreview()
   context.projection = { sessionId: 'live' }
+  context.sessionTitles.set('B', 'Live title')
   context.clientModules.session.setReadiness('ready', 'B')
   pending.get('B:50')?.(view('B'))
   await lateAfterOpening
+  expect(context.sessionTitles.get('B')).toBe('Live title')
   expect(context.projection).toEqual({ sessionId: 'live' })
   expect(context.readOnly).toBeUndefined()
   expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')

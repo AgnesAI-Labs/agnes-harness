@@ -1,34 +1,224 @@
-import { META_KEY, rpcError } from '@agnes/protocol'
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { META_KEY, type ReferenceSearchResult, rpcError } from '@agnes/protocol'
+import { subscribeWorkspaceReadScope, workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
+import { ProtocolViolation, TransportClosed } from '../src/errors.js'
 import { memoryJournal } from '../src/journal.js'
 import { promptWithPolicy } from '../src/prompt-policy.js'
-import { type SessionNotificationListener, toContentBlocks } from '../src/session.js'
+import { Session, type SessionNotificationListener, toContentBlocks } from '../src/session.js'
+import { encodeFrame, FrameDecoder } from '../src/transport/jsonl.js'
+import type { JsonRpcRequest } from '../src/transport/types.js'
+import { unixTransport } from '../src/transport/unix.node.js'
 import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
+const workspaceChangesResult = {
+  scope: 'session',
+  revision: 'a'.repeat(64),
+  observedAt: '2026-10-17T00:00:00Z',
+  fromSeq: 0,
+  toSeq: 0,
+  turn: null,
+  truncated: false,
+  unrecorded: false,
+  files: [],
+}
 
-it('sends one scoped reference cancellation and a browse-only workspace listing', async () => {
-  let completeSearch: ((value: unknown) => void) | undefined
-  const f = fakeEndpoint({
-    initialize: init,
-    'session/new': () => ({ sessionId: 'refs' }),
-    '_agnes/v1/session.references.search': () => ({ items: [], truncated: false }),
-    '_agnes/v1/session.references.searchCancelable': () =>
-      new Promise((resolve) => {
-        completeSearch = resolve
+const fileReadMethod = '_agnes/v1/session.workspace.read'
+const conditionalReadMethod = '_agnes/v1/session.workspace.readIfChanged'
+const changeSummaryMethod = '_agnes/v1/session.workspace.changeSummary'
+const readCancelMethod = '_agnes/v1/session.read.cancel'
+const fileRevision = 'a'.repeat(64)
+const fileResult = {
+  path: 'report.md',
+  revision: fileRevision,
+  observedAt: workspaceChangesResult.observedAt,
+  size: 0,
+  binary: false,
+  truncated: false,
+  text: '',
+}
+const { text: _text, ...fileWithoutText } = fileResult
+const unchangedFile = { unchanged: true, path: fileResult.path, revision: fileRevision }
+const changedFile = { unchanged: false, file: { ...fileResult, revision: 'b'.repeat(64) } }
+const conditionalReadOffer = {
+  protocolVersion: 1,
+  agentCapabilities: { _meta: { [META_KEY]: { workspaceReadIfChanged: true } } },
+}
+
+function fileReadClient(handlers: Record<string, Handler>) {
+  const f = fakeEndpoint({ initialize: () => conditionalReadOffer, ...handlers })
+  const client = createClient({
+    transport: { kind: 'inproc', endpoint: f.endpoint },
+    journal: memoryJournal(),
+    authProviders: providers,
+  })
+  return { client, calls: f.calls }
+}
+
+it('observes SDK attach and detach without starting I/O and releases duplicate subscriptions independently', async () => {
+  const { client, calls } = fileReadClient({
+    '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    '_agnes/v1/session.detach': () => ({}),
+  })
+  try {
+    const s = new Session(client, 's', '/workspace')
+    const snapshots: (symbol | undefined)[] = []
+    const listen = () => snapshots.push(workspaceReadScope(s))
+    const offFirst = subscribeWorkspaceReadScope(s, listen)
+    const offSecond = subscribeWorkspaceReadScope(s, listen)
+    const lookalike: Session = Object.create(Session.prototype)
+    const offUnknown = subscribeWorkspaceReadScope(lookalike, listen)
+    expect(workspaceReadScope(lookalike)).toBeUndefined()
+    expect(workspaceReadScope(s)).toBeUndefined()
+    expect(calls).toEqual([])
+    await client.initialize()
+    expect(workspaceReadScope(s)).toBeUndefined()
+    await s.attach()
+    const first = workspaceReadScope(s)
+    expect(first).toBeTypeOf('symbol')
+    expect(snapshots).toEqual([first, first])
+    offFirst()
+    offFirst()
+    const detached = s.detach()
+    expect(workspaceReadScope(s)).toBeUndefined()
+    expect(snapshots).toEqual([first, first, undefined])
+    await detached
+    offSecond()
+    offUnknown()
+    await s.attach()
+    const second = workspaceReadScope(s)
+    expect(second).toBeTypeOf('symbol')
+    expect(second).not.toBe(first)
+    expect(snapshots).toHaveLength(3)
+    subscribeWorkspaceReadScope(s, listen)
+    await s.onClosed()
+    expect(workspaceReadScope(s)).toBeUndefined()
+    expect(snapshots).toEqual([first, first, undefined, undefined])
+    await expect(s.attach()).rejects.toBeInstanceOf(TransportClosed)
+    expect(workspaceReadScope(s)).toBeUndefined()
+  } finally {
+    await client.close()
+  }
+})
+
+it.each([{}, { includeFolders: true } as const])(
+  'sends one scoped reference cancellation and a browse-only workspace listing (%j)',
+  async (options) => {
+    type LegacySearch = (query: string, options?: { signal?: AbortSignal }) => Promise<ReferenceSearchResult>
+    expectTypeOf<Session['searchReferences']>().toExtend<LegacySearch>()
+    expectTypeOf<LegacySearch>().toExtend<Session['searchReferences']>()
+
+    let completeSearch: ((value: unknown) => void) | undefined
+    const ordinary = { items: [{ source: 'session', id: 's', label: 'A session' }], truncated: true }
+    const combined = { ...ordinary, folders: { paths: ['src/components'], truncated: false } }
+    const f = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
       }),
-    '_agnes/v1/session.references.cancel': () => ({}),
-    '_agnes/v1/session.workspace.browse': () => ({
-      path: '',
-      observedAt: new Date().toISOString(),
-      revision: 'test',
-      gitStatus: 'unavailable',
-      truncated: false,
-      entries: [],
+      'session/new': () => ({ sessionId: 'refs' }),
+      '_agnes/v1/session.references.search': (params) =>
+        (params as { includeFolders?: true }).includeFolders ? combined : ordinary,
+      '_agnes/v1/session.references.searchCancelable': () =>
+        new Promise((resolve) => {
+          completeSearch = resolve
+        }),
+      '_agnes/v1/session.references.cancel': () => ({}),
+      '_agnes/v1/session.workspace.browse': () => ({
+        path: '',
+        observedAt: new Date().toISOString(),
+        revision: 'test',
+        gitStatus: 'unavailable',
+        truncated: false,
+        entries: [],
+      }),
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = await client.session.new({ cwd: '/w' })
+      await session.workspaceBrowse('')
+      expect(f.calls.find((call) => call.method === '_agnes/v1/session.workspace.browse')?.params).toEqual({
+        sessionId: 'refs',
+      })
+      await expect(session.searchReferences('legacy')).resolves.toEqual(ordinary)
+      if ('includeFolders' in options) {
+        await expect(session.searchReferences('file "src/"', options)).resolves.toEqual(combined)
+      }
+      expect(
+        f.calls
+          .filter((call) => call.method === '_agnes/v1/session.references.search')
+          .map((call) => call.params),
+      ).toEqual([
+        { sessionId: 'refs', query: 'legacy' },
+        ...('includeFolders' in options ? [{ sessionId: 'refs', query: 'file "src/"', ...options }] : []),
+      ])
+      const controller = new AbortController()
+      const pending = session.searchReferences('src/', { ...options, signal: controller.signal })
+      const reason = new Error('new search')
+      const rejected = expect(pending).rejects.toBe(reason)
+      await vi.waitFor(() =>
+        expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.searchCancelable')).toBe(
+          true,
+        ),
+      )
+      controller.abort(reason)
+      await rejected
+      await vi.waitFor(() =>
+        expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.cancel')).toBe(true),
+      )
+      const searches = f.calls.filter(
+        (call) => call.method === '_agnes/v1/session.references.searchCancelable',
+      )
+      expect(searches).toEqual([
+        {
+          method: '_agnes/v1/session.references.searchCancelable',
+          params: { sessionId: 'refs', query: 'src/', requestId: expect.any(String), ...options },
+        },
+      ])
+      const requestId = (searches[0]?.params as { requestId: string } | undefined)?.requestId
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.references.cancel')).toEqual([
+        {
+          method: '_agnes/v1/session.references.cancel',
+          params: { sessionId: 'refs', requestId },
+        },
+      ])
+    } finally {
+      completeSearch?.(combined)
+      await client.close()
+    }
+  },
+)
+
+it.each([
+  { name: 'missing folders', folders: undefined, kind: 'protocol-violation' },
+  { name: 'invalid shape', folders: { paths: ['src/components'] }, kind: 'protocol-violation' },
+  {
+    name: 'invalid path',
+    folders: { paths: ['src/../other'], truncated: false },
+    kind: 'protocol-violation',
+  },
+  { name: 'refusal', folders: undefined, kind: 'json-rpc' },
+])('rejects $name without downgrading a negotiated reference browse', async ({ folders, kind }) => {
+  const f = fakeEndpoint({
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
     }),
+    '_agnes/v1/session.references.search': () => {
+      if (kind === 'json-rpc') throw rpcError('CAPABILITY_DENIED')
+      return { items: [], truncated: false, ...(folders ? { folders } : {}) }
+    },
   })
   const client = createClient({
     transport: { kind: 'inproc', endpoint: f.endpoint },
@@ -36,36 +226,88 @@ it('sends one scoped reference cancellation and a browse-only workspace listing'
     authProviders: providers,
   })
   try {
-    const session = await client.session.new({ cwd: '/w' })
-    await session.workspaceBrowse('')
-    expect(f.calls.find((call) => call.method === '_agnes/v1/session.workspace.browse')?.params).toEqual({
-      sessionId: 'refs',
+    await expect(
+      new Session(client, 'refs').searchReferences('src/', { includeFolders: true }),
+    ).rejects.toMatchObject({ kind, ...(kind === 'json-rpc' ? { code: -32006 } : {}) })
+    expect(f.calls.slice(1)).toEqual([
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 'refs', query: 'src/', includeFolders: true },
+      },
+    ])
+  } finally {
+    await client.close()
+  }
+})
+
+it.each(['notes', 'session src/', 'file ../'])(
+  'rejects folder opt-in for %j before querying',
+  async (query) => {
+    const f = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+      }),
+      '_agnes/v1/session.references.search': () => ({ items: [], truncated: false }),
     })
-    await session.searchReferences('legacy')
-    expect(f.calls.find((call) => call.method === '_agnes/v1/session.references.search')?.params).toEqual({
-      sessionId: 'refs',
-      query: 'legacy',
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
     })
-    const controller = new AbortController()
-    const pending = session.searchReferences('src/', { signal: controller.signal })
-    const rejected = expect(pending).rejects.toThrow()
-    await vi.waitFor(() =>
-      expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.searchCancelable')).toBe(
-        true,
-      ),
-    )
-    controller.abort()
-    await rejected
-    await vi.waitFor(() =>
-      expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.cancel')).toBe(true),
-    )
-    const search = f.calls.find((call) => call.method === '_agnes/v1/session.references.searchCancelable')
-      ?.params as {
-      requestId: string
+    try {
+      await expect(
+        new Session(client, 'refs').searchReferences(query, { includeFolders: true }),
+      ).rejects.toMatchObject({ kind: 'protocol-violation' })
+      expect(f.calls).toEqual([])
+    } finally {
+      await client.close()
     }
-    const cancel = f.calls.find((call) => call.method === '_agnes/v1/session.references.cancel')?.params
-    expect(cancel).toEqual({ sessionId: 'refs', requestId: search.requestId })
-    completeSearch?.({ items: [], truncated: false })
+  },
+)
+
+it('cancels an opt-in reference browse during handshake and preserves the next request', async () => {
+  let finish!: (value: unknown) => void
+  const combined = { items: [], truncated: false, folders: { paths: [], truncated: false } }
+  const f = fakeEndpoint({
+    initialize: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    '_agnes/v1/session.references.search': () => combined,
+  })
+  const client = createClient({
+    transport: { kind: 'inproc', endpoint: f.endpoint },
+    journal: memoryJournal(),
+    authProviders: providers,
+  })
+  try {
+    const session = new Session(client, 'refs')
+    const reason = new Error('selection changed during initialize')
+    await expect(
+      session.searchReferences('', { includeFolders: true, signal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason)
+    expect(f.calls).toEqual([])
+
+    const controller = new AbortController()
+    const pending = session.searchReferences('', { includeFolders: true, signal: controller.signal })
+    const outcome = pending.catch((error: unknown) => error)
+    await flush()
+    expect(f.calls.map((call) => call.method)).toEqual(['initialize'])
+    controller.abort(reason)
+    const aborted = await Promise.race([outcome, flush().then(() => 'still waiting for initialization')])
+    finish({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+    })
+    await expect(session.searchReferences('', { includeFolders: true })).resolves.toEqual(combined)
+    expect(aborted).toBe(reason)
+    expect(f.calls.slice(1)).toEqual([
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 'refs', query: '', includeFolders: true },
+      },
+    ])
   } finally {
     await client.close()
   }
@@ -282,6 +524,472 @@ it('ends the stream of a handle without a workspace that the daemon no longer ho
   }
 })
 
+it.each([
+  ['workspaceBrowse', 'browse'],
+  ['workspaceList', 'list'],
+  ['workspaceRead', 'read'],
+  ['workspaceReadIfChanged', 'readIfChanged'],
+  ['workspaceChanges', 'changes'],
+] as const)(
+  'cancels %s during initialization and keeps the handshake for the next selection',
+  async (invoke, name) => {
+    let finish!: (value: unknown) => void
+    let started!: () => void
+    const handshake = new Promise((resolve) => {
+      finish = resolve
+    })
+    const initializing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const listing = {
+      path: 'next',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      revision: 'test',
+      gitStatus: 'unavailable',
+      truncated: false,
+      entries: [],
+    }
+    const method = `_agnes/v1/session.workspace.${name}`
+    const result =
+      name === 'changes'
+        ? workspaceChangesResult
+        : name === 'read'
+          ? {
+              path: 'next',
+              revision: listing.revision,
+              observedAt: listing.observedAt,
+              size: 0,
+              binary: false,
+              truncated: false,
+              text: '',
+            }
+          : name === 'readIfChanged'
+            ? unchangedFile
+            : listing
+    const f = fakeEndpoint({
+      initialize: () => {
+        started()
+        return handshake
+      },
+      [method]: () => result,
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = new Session(client, 'workspace')
+      const read = (path: string, signal: AbortSignal) =>
+        invoke === 'workspaceReadIfChanged'
+          ? session.workspaceReadIfChanged(path, fileRevision, { signal })
+          : invoke === 'workspaceChanges'
+            ? session.workspaceChanges({}, { signal })
+            : session[invoke](path, { signal })
+      const reason = new Error('selection switched')
+      await expect(read('early', AbortSignal.abort(reason))).rejects.toBe(reason)
+      expect(f.calls).toEqual([])
+      const controller = new AbortController()
+      const interrupted = expect(read('old', controller.signal)).rejects.toBe(reason)
+      await initializing
+      const nextPath = name === 'readIfChanged' ? fileResult.path : 'next'
+      const next = read(nextPath, new AbortController().signal)
+      controller.abort(reason)
+      await interrupted
+      expect(f.calls.map(({ method }) => method)).toEqual(['initialize'])
+      finish({
+        protocolVersion: 1,
+        agentCapabilities: {
+          _meta: {
+            [META_KEY]: {
+              workspaceReadIfChanged: name === 'readIfChanged',
+              sessionReadCancellation: [`session.workspace.${name}`],
+            },
+          },
+        },
+      })
+      await expect(next).resolves.toEqual(result)
+      expect(f.calls.slice(1)).toEqual([
+        {
+          method,
+          params: {
+            sessionId: 'workspace',
+            ...(name === 'changes' ? {} : { path: nextPath }),
+            ...(name === 'readIfChanged' ? { revision: fileRevision } : {}),
+          },
+        },
+      ])
+    } finally {
+      await client.close()
+    }
+  },
+)
+
+it.each([
+  { offer: undefined, cancellation: ['session.workspace.read'], conditional: false, tagged: true },
+  { offer: 'true', cancellation: ['session.workspace.read'], conditional: false, tagged: true },
+  { offer: true, cancellation: ['session.workspace.readIfChanged'], conditional: true, tagged: false },
+  { offer: true, cancellation: ['session.workspace.read'], conditional: true, tagged: true },
+])(
+  'uses the initialize snapshot for workspace file reads with offer $offer and cancellation $cancellation',
+  async ({ offer, cancellation, conditional, tagged }) => {
+    const advertised = { workspaceReadIfChanged: offer, sessionReadCancellation: [...cancellation] }
+    const f = fakeEndpoint({
+      initialize: () => ({ protocolVersion: 1, agentCapabilities: { _meta: { [META_KEY]: advertised } } }),
+      [fileReadMethod]: () => fileResult,
+      [conditionalReadMethod]: () => changedFile,
+    })
+    const frames: JsonRpcRequest[] = []
+    const client = createClient({
+      transport: {
+        kind: 'inproc',
+        endpoint: {
+          ...f.endpoint,
+          handle(message) {
+            if ('method' in message && 'id' in message && message.method !== 'initialize')
+              frames.push(message)
+            return f.endpoint.handle(message)
+          },
+        },
+      },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const info = await client.initialize()
+      const meta = (info.capabilities._meta as Record<typeof META_KEY, typeof advertised>)[META_KEY]
+      meta.workspaceReadIfChanged = !conditional
+      meta.sessionReadCancellation.splice(0, Infinity, ...(tagged ? [] : ['session.workspace.read']))
+      const session = new Session(client, 's')
+      await expect(
+        session.workspaceReadIfChanged(fileResult.path, fileRevision, {
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toEqual(conditional ? changedFile : { unchanged: false, file: fileResult })
+      const alias = './.\\report.md'
+      await expect(session.workspaceRead(alias)).resolves.toEqual(fileResult)
+      expect(frames).toEqual([
+        {
+          jsonrpc: '2.0',
+          id: expect.any(Number),
+          method: conditional ? conditionalReadMethod : fileReadMethod,
+          params: {
+            sessionId: 's',
+            path: fileResult.path,
+            ...(conditional ? { revision: fileRevision } : {}),
+          },
+          ...(tagged ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } } : {}),
+        },
+        {
+          jsonrpc: '2.0',
+          id: expect.any(Number),
+          method: fileReadMethod,
+          params: { sessionId: 's', path: alias },
+        },
+      ])
+    } finally {
+      await client.close()
+    }
+  },
+)
+
+it.each([
+  { label: 'unchanged path', result: { ...unchangedFile, path: 'other.md' } },
+  { label: 'unchanged revision', result: { ...unchangedFile, revision: 'b'.repeat(64) } },
+  { label: 'malformed revision', result: { ...unchangedFile, revision: 'weak:1:0' } },
+  { label: 'mixed variants', result: { ...unchangedFile, file: fileResult } },
+  { label: 'bare ordinary file', result: fileResult },
+  { label: 'changed path alias', result: { unchanged: false, file: { ...fileResult, path: './report.md' } } },
+  { label: 'malformed changed text', result: { unchanged: false, file: { ...fileResult, text: null } } },
+  { label: 'missing changed text', result: { unchanged: false, file: fileWithoutText } },
+])('rejects an invalid $label without falling back to an ordinary file read', async ({ result }) => {
+  const { client, calls } = fileReadClient({
+    [conditionalReadMethod]: () => result,
+    [fileReadMethod]: () => fileResult,
+  })
+  try {
+    const session = new Session(client, 's')
+    await expect(session.workspaceReadIfChanged(fileResult.path, fileRevision)).rejects.toBeInstanceOf(
+      ProtocolViolation,
+    )
+    expect(calls.map(({ method }) => method)).toEqual(['initialize', conditionalReadMethod])
+  } finally {
+    await client.close()
+  }
+})
+
+it.each([
+  { label: 'unchanged wrapper', result: unchangedFile },
+  { label: 'changed wrapper', result: changedFile },
+  { label: 'null text', result: { ...fileResult, text: null } },
+  { label: 'missing text', result: fileWithoutText },
+])('rejects $label in an ordinary reply for either SDK file read', async ({ result }) => {
+  const { client, calls } = fileReadClient({ initialize: init, [fileReadMethod]: () => result })
+  try {
+    const session = new Session(client, 's')
+    await expect.soft(session.workspaceRead(fileResult.path)).rejects.toBeInstanceOf(ProtocolViolation)
+    await expect
+      .soft(session.workspaceReadIfChanged(fileResult.path, fileRevision))
+      .rejects.toBeInstanceOf(ProtocolViolation)
+    await expect
+      .soft(client.request(fileReadMethod, { sessionId: 's', path: fileResult.path }))
+      .rejects.toBeInstanceOf(ProtocolViolation)
+    expect(calls.map(({ method }) => method)).toEqual([
+      'initialize',
+      fileReadMethod,
+      fileReadMethod,
+      fileReadMethod,
+    ])
+  } finally {
+    await client.close()
+  }
+})
+
+it.each(['other.md', './report.md'])(
+  'rejects the ordinary fallback path %s without a resend',
+  async (path) => {
+    const { client, calls } = fileReadClient({
+      initialize: init,
+      [fileReadMethod]: () => ({ ...fileResult, path }),
+    })
+    try {
+      const session = new Session(client, 's')
+      await expect(session.workspaceReadIfChanged(fileResult.path, fileRevision)).rejects.toBeInstanceOf(
+        ProtocolViolation,
+      )
+      expect(calls.map(({ method }) => method)).toEqual(['initialize', fileReadMethod])
+    } finally {
+      await client.close()
+    }
+  },
+)
+
+it.each([
+  { ...fileWithoutText, size: 1, binary: true },
+  { ...fileWithoutText, size: 1048577, truncated: true, revision: 'weak:1:1048577' },
+])('preserves a bodyless binary or truncated file (%j)', async (file) => {
+  const result = { unchanged: false, file }
+  for (const initialize of [init, () => conditionalReadOffer]) {
+    const { client } = fileReadClient({
+      initialize,
+      [fileReadMethod]: () => file,
+      [conditionalReadMethod]: () => result,
+    })
+    try {
+      const session = new Session(client, 's')
+      await expect(session.workspaceRead(file.path)).resolves.toEqual(file)
+      await expect(session.workspaceReadIfChanged(file.path, fileRevision)).resolves.toEqual(result)
+    } finally {
+      await client.close()
+    }
+  }
+})
+
+it.each([
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' }),
+  rpcError('CAPABILITY_DENIED'),
+  rpcError('METHOD_NOT_FOUND'),
+])('surfaces a negotiated read refusal or stale offer ($data.code)', async (error) => {
+  const { client, calls } = fileReadClient({
+    [conditionalReadMethod]: () => {
+      throw error
+    },
+    [fileReadMethod]: () => fileResult,
+  })
+  try {
+    const session = new Session(client, 's')
+    await expect(session.workspaceReadIfChanged(fileResult.path, fileRevision)).rejects.toMatchObject({
+      code: error.code,
+      data: error.data,
+    })
+    expect(calls.map(({ method }) => method)).toEqual(['initialize', conditionalReadMethod])
+  } finally {
+    await client.close()
+  }
+})
+
+it.each(['current', 'detached'] as const)(
+  'cancels only the original conditional read during dispatch (%s)',
+  async (binding) => {
+    const controller = new AbortController()
+    const reason = new Error('selection switched')
+    let finish!: (result: unknown) => void
+    const held = new Promise((resolve) => {
+      finish = resolve
+    })
+    const frames: JsonRpcRequest[] = []
+    let onFirstRead = () => {}
+    const f = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          _meta: {
+            [META_KEY]: {
+              workspaceReadIfChanged: true,
+              sessionReadCancellation: ['session.workspace.read'],
+            },
+          },
+        },
+      }),
+      [conditionalReadMethod]: () =>
+        frames.filter(({ method }) => method === conditionalReadMethod).length === 1 ? held : unchangedFile,
+      [readCancelMethod]: () => ({}),
+      '_agnes/v1/session.detach': () => ({}),
+    })
+    const client = createClient({
+      transport: {
+        kind: 'inproc',
+        endpoint: {
+          ...f.endpoint,
+          handle(message) {
+            if ('method' in message && 'id' in message) {
+              frames.push(message)
+              if (message.method === conditionalReadMethod) onFirstRead()
+            }
+            return f.endpoint.handle(message)
+          },
+        },
+      },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = new Session(client, 's')
+      let detach: Promise<void> | undefined
+      onFirstRead = () => {
+        onFirstRead = () => {}
+        controller.abort(reason)
+        if (binding === 'detached') detach = session.detach()
+      }
+      await expect(
+        session.workspaceReadIfChanged(fileResult.path, fileRevision, { signal: controller.signal }),
+      ).rejects.toBe(reason)
+      await detach
+      const request = frames.find(({ method }) => method === conditionalReadMethod)
+      const readRequestId = (request?._meta?.[META_KEY] as { readRequestId?: string } | undefined)
+        ?.readRequestId
+      expect(readRequestId).toEqual(expect.any(String))
+      expect(frames.filter(({ method }) => method === readCancelMethod).map(({ params }) => params)).toEqual(
+        binding === 'current' ? [{ sessionId: 's', requestId: readRequestId }] : [],
+      )
+      finish(changedFile)
+      await expect(session.workspaceReadIfChanged(fileResult.path, fileRevision)).resolves.toEqual(
+        unchangedFile,
+      )
+      expect(frames.filter(({ method }) => method === fileReadMethod)).toEqual([])
+    } finally {
+      finish(unchangedFile)
+      await client.close()
+    }
+  },
+)
+
+it.each(['before dispatch', 'after dispatch', 'generation changed'] as const)(
+  'rejects a stale workspace file read when its session changes (%s)',
+  async (when) => {
+    let finishHandshake!: (value: unknown) => void
+    const handshake = new Promise((resolve) => {
+      finishHandshake = resolve
+    })
+    let finishRead!: (value: unknown) => void
+    let readStarted!: () => void
+    const held = new Promise((resolve) => {
+      finishRead = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      readStarted = resolve
+    })
+    let generation = 0
+    const { client, calls } = fileReadClient({
+      initialize: () => (when === 'before dispatch' ? handshake : conditionalReadOffer),
+      '_agnes/v1/session.attach': () => ({ generation: ++generation, lastSeq: 0, resolvedProfileHash: null }),
+      '_agnes/v1/session.detach': () => ({}),
+      [conditionalReadMethod]: () => {
+        readStarted()
+        return held
+      },
+    })
+    try {
+      const session = new Session(client, 's')
+      if (when === 'generation changed') await session.attach()
+      const rejected = expect(
+        session.workspaceReadIfChanged(fileResult.path, fileRevision),
+      ).rejects.toBeInstanceOf(TransportClosed)
+      if (when !== 'before dispatch') await started
+      const change = when === 'generation changed' ? session.attach() : session.detach()
+      finishHandshake(conditionalReadOffer)
+      await change
+      finishRead(unchangedFile)
+      await rejected
+      expect(
+        calls
+          .filter(({ method }) => method === fileReadMethod || method === conditionalReadMethod)
+          .map(({ method }) => method),
+      ).toEqual(when === 'before dispatch' ? [] : [conditionalReadMethod])
+    } finally {
+      finishHandshake(conditionalReadOffer)
+      finishRead(unchangedFile)
+      await client.close()
+    }
+  },
+)
+
+it.each(['browse', 'changes'] as const)(
+  'handles a failed handshake after %s is aborted in the same turn',
+  async (name) => {
+    const listing = {
+      path: 'next',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      revision: 'test',
+      gitStatus: 'unavailable',
+      truncated: false,
+      entries: [],
+    }
+    const method = `_agnes/v1/session.workspace.${name}`
+    const reply = name === 'changes' ? workspaceChangesResult : listing
+    const f = fakeEndpoint({ initialize: init, [method]: () => reply })
+    let handshakes = 0
+    const client = createClient({
+      transport: {
+        kind: 'inproc',
+        endpoint: {
+          ...f.endpoint,
+          async handle(message) {
+            if ('method' in message && message.method === 'initialize' && ++handshakes === 1)
+              throw new Error('synthetic handshake failed')
+            return f.endpoint.handle(message)
+          },
+        },
+      },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = new Session(client, 'workspace')
+      const read = (path: string, signal: AbortSignal) =>
+        name === 'changes'
+          ? session.workspaceChanges({ path }, { signal })
+          : session.workspaceBrowse(path, { signal })
+      const controller = new AbortController()
+      const reason = new Error('selection switched')
+      const result = read('old', controller.signal)
+      controller.abort(reason)
+      await expect(result).rejects.toBe(reason)
+      // Let Node report any unhandled rejection before a second caller starts a handshake.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(handshakes).toBe(1)
+      expect(client.connectionState).toBe('idle')
+      expect(f.calls).toEqual([])
+
+      await expect(read('next', new AbortController().signal)).resolves.toEqual(reply)
+      expect(handshakes).toBe(2)
+      expect(f.calls.slice(1)).toEqual([{ method, params: { sessionId: 'workspace', path: 'next' } }])
+    } finally {
+      await client.close()
+    }
+  },
+)
+
 it('cancels an opening during a shared handshake without cancelling initialization for the next selection', async () => {
   let finish!: (value: unknown) => void
   const f = fakeEndpoint({
@@ -383,21 +1091,7 @@ describe('Session', () => {
       { sessionId: 's', generation: 1, upto: 0, opState: null, nodes: [], turns: [] },
     ],
     ['uiRead', '_agnes/v1/ui.read', { sessionId: 's', lastSeq: 0, surfaces: [], actions: [] }],
-    [
-      'workspaceChanges',
-      '_agnes/v1/session.workspace.changes',
-      {
-        scope: 'session',
-        revision: 'a'.repeat(64),
-        observedAt: '2026-10-17T00:00:00Z',
-        fromSeq: 0,
-        toSeq: 0,
-        turn: null,
-        truncated: false,
-        unrecorded: false,
-        files: [],
-      },
-    ],
+    ['workspaceChanges', '_agnes/v1/session.workspace.changes', workspaceChangesResult],
   ] as const)(
     'coalesces concurrent %s reads with a fresh follow-up after events',
     async (read, method, result) => {
@@ -419,6 +1113,7 @@ describe('Session', () => {
       for (const resolve of finish.splice(0)) resolve(result)
       await Promise.all(detached)
       await s.attach()
+      const scope = workspaceReadScope(s)
       const a = s[read](),
         b = s[read]()
       await flush()
@@ -457,6 +1152,7 @@ describe('Session', () => {
       expect(finish).toHaveLength(3)
       finish[2]?.(result)
       await again
+      expect(workspaceReadScope(s)).toBe(scope)
       await c.close()
     },
   )
@@ -628,24 +1324,211 @@ describe('Session', () => {
     expect(got).toStrictEqual({ cwd: '/w', mcpServers: [], _meta: { [META_KEY]: { permission: 'default' } } })
   })
 
-  it('hands back the same handle for a session id it already knows', async () => {
+  it.each(['load', 'open'] as const)('renews the confirmed scope after %s', async (method) => {
+    let finish!: () => void
+    const loading = new Promise<void>((resolve) => {
+      finish = resolve
+    })
     const f = fakeEndpoint({
-      initialize: init,
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionOpen: true } } },
+      }),
       'session/new': () => ({ sessionId: 's1' }),
-      'session/load': () => ({}),
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+      [method === 'load' ? 'session/load' : '_agnes/v1/session.open']: async () => {
+        await loading
+        return {}
+      },
     })
     const c = createClient({
       transport: { kind: 'inproc', endpoint: f.endpoint },
       journal: memoryJournal(),
       authProviders: providers,
     })
-    const created = await c.session.new({ cwd: '/w' })
-    expect(await c.session.load('s1')).toBe(created)
+    try {
+      const created = await c.session.new({ cwd: '/w' })
+      await created.attach()
+      const previous = workspaceReadScope(created)
+      expect(previous).toBeTypeOf('symbol')
+      const pending = c.session[method]('s1')
+      expect(workspaceReadScope(created)).toBeUndefined()
+      finish()
+      expect(await pending).toBe(created)
+      expect(created).toMatchObject({ attached: true, generation: 1, cwd: '/w' })
+      const fresh = workspaceReadScope(created)
+      expect(fresh).toBeTypeOf('symbol')
+      expect(fresh).not.toBe(previous)
+    } finally {
+      finish()
+      await c.close()
+    }
   })
 
+  it.skipIf(process.platform === 'win32').each(['success', 'error'])(
+    'keeps a reopened scope retired across a late detach %s',
+    async (settlement) => {
+      let finishDetach!: () => void
+      const detachReply = new Promise<void>((resolve) => {
+        finishDetach = resolve
+      })
+      let finishRead!: () => void
+      const readReply = new Promise<void>((resolve) => {
+        finishRead = resolve
+      })
+      let finishAttach!: () => void
+      const attachReply = new Promise<void>((resolve) => {
+        finishAttach = resolve
+      })
+      let attached = false
+      let attaches = 0
+      const attach = '_agnes/v1/session.attach'
+      const detach = '_agnes/v1/session.detach'
+      const open = '_agnes/v1/session.open'
+      const f = fakeEndpoint({
+        initialize: () => ({
+          ...conditionalReadOffer,
+          agentCapabilities: { _meta: { [META_KEY]: { workspaceReadIfChanged: true, sessionOpen: true } } },
+        }),
+        'session/new': () => ({ sessionId: 'detaching' }),
+        [open]: () => ({}),
+        [attach]: async () => {
+          attached = true
+          if (++attaches > 1) await attachReply
+          return { generation: 1, lastSeq: 0, resolvedProfileHash: null }
+        },
+        [detach]: async () => {
+          attached = false
+          await detachReply
+          if (settlement === 'error') throw rpcError('CAPABILITY_DENIED')
+          return {}
+        },
+        [conditionalReadMethod]: async () => {
+          if (!attached) throw rpcError('CAPABILITY_DENIED')
+          await readReply
+          if (settlement === 'error') throw rpcError('CAPABILITY_DENIED')
+          return unchangedFile
+        },
+      })
+      const directory = mkdtempSync(join(tmpdir(), 'sdk-scope-'))
+      const path = join(directory, 's.sock')
+      const server = createServer((socket) => {
+        const decoder = new FrameDecoder()
+        socket.on('error', () => socket.destroy())
+        socket.on('data', (chunk: Buffer) => {
+          for (const message of decoder.push(chunk)) {
+            void Promise.resolve(f.endpoint.handle(message)).then((response) => {
+              if (response && !socket.destroyed) socket.write(encodeFrame(response))
+            })
+          }
+        })
+      })
+      const c = createClient({
+        transport: { kind: 'unix', path },
+        transportFactories: { unix: () => unixTransport({ path }) },
+        journal: memoryJournal(),
+        authProviders: providers,
+      })
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject)
+          server.listen(path, resolve)
+        })
+        const s = await c.session.new({ cwd: '/workspace' })
+        await s.attach()
+        const previous = workspaceReadScope(s)
+        expect(previous).toBeTypeOf('symbol')
+        const snapshots: (symbol | undefined)[] = []
+        const off = subscribeWorkspaceReadScope(s, () => snapshots.push(workspaceReadScope(s)))
+        const oneShot = vi.fn(() => unsubscribe())
+        const unsubscribe = subscribeWorkspaceReadScope(s, oneShot)
+        const retired = s
+          .workspaceReadIfChanged(fileResult.path, fileRevision)
+          .catch((error: unknown) => error)
+        await vi.waitFor(() => expect(f.calls.at(-1)?.method).toBe(conditionalReadMethod))
+
+        const detaching = s.detach().catch((error: unknown) => error)
+        const atDetach = workspaceReadScope(s)
+        await vi.waitFor(() => expect(attached).toBe(false))
+        expect(await c.session.open(s.id, { cwd: '/workspace' })).toBe(s)
+        const atOpen = workspaceReadScope(s)
+        finishDetach()
+        if (settlement === 'success') expect(await detaching).toBeUndefined()
+        else expect(await detaching).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+        const afterDetach = workspaceReadScope(s)
+        const detachSnapshots = [...snapshots]
+        expect(await c.session.open(s.id, { cwd: '/workspace' })).toBe(s)
+        const afterReopen = workspaceReadScope(s)
+        expect({ atDetach, atOpen, afterDetach, afterReopen, detachSnapshots, snapshots }).toEqual({
+          atDetach: undefined,
+          atOpen: undefined,
+          afterDetach: undefined,
+          afterReopen: undefined,
+          detachSnapshots: [undefined],
+          snapshots: [undefined],
+        })
+
+        const repeated = Promise.allSettled([s.detach(), s.detach()])
+        const outcome =
+          settlement === 'success'
+            ? { status: 'fulfilled', value: undefined }
+            : { status: 'rejected', reason: expect.objectContaining({ data: { code: 'CAPABILITY_DENIED' } }) }
+        await expect(repeated).resolves.toEqual([outcome, outcome])
+        const recovering = settlement === 'success' ? s.recover() : s.attach()
+        await vi.waitFor(() => expect(attaches).toBe(2))
+        expect(workspaceReadScope(s)).toBeUndefined()
+        finishAttach()
+        await expect(recovering).resolves.toBeUndefined()
+        const fresh = workspaceReadScope(s)
+        expect(fresh).toBeTypeOf('symbol')
+        expect(fresh).not.toBe(previous)
+        expect(snapshots).toEqual([undefined, fresh])
+        expect(oneShot).toHaveBeenCalledOnce()
+        unsubscribe()
+        off()
+        finishRead()
+        expect(await retired).toBeInstanceOf(TransportClosed)
+        expect(workspaceReadScope(s)).toBe(fresh)
+        expect(f.calls.map(({ method }) => method)).toEqual([
+          'initialize',
+          'session/new',
+          attach,
+          conditionalReadMethod,
+          detach,
+          open,
+          open,
+          detach,
+          detach,
+          attach,
+        ])
+      } finally {
+        finishDetach()
+        finishRead()
+        finishAttach()
+        await c.close()
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('keeps an unused permission-bound handle denied after an ordinary load', async () => {
+    const finishSummary: Array<(value: unknown) => void> = []
+    let finishList!: (value: unknown) => void
+    const summary = { mode: 'count', count: 0, truncated: false, unrecorded: false }
     const f = fakeEndpoint({
-      initialize: init,
+      initialize: () => ({
+        ...conditionalReadOffer,
+        agentCapabilities: {
+          _meta: { [META_KEY]: { workspaceReadIfChanged: true, workspaceChangeSummary: true } },
+        },
+      }),
+      [conditionalReadMethod]: () => unchangedFile,
+      [changeSummaryMethod]: () => new Promise((resolve) => finishSummary.push(resolve)),
+      '_agnes/v1/session.workspace.changes': () =>
+        new Promise((resolve) => {
+          finishList = resolve
+        }),
       '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
       '_agnes/v1/session.attach': () => ({ lastSeq: 0, generation: 1, resolvedProfileHash: null }),
       '_agnes/v1/session.detach': () => ({}),
@@ -659,12 +1542,46 @@ describe('Session', () => {
     })
     try {
       const scoped = await c.session.load('s1', { permission: 'read-only' })
+      const joined = scoped.joinEventStream()
       const attached = await c.session.attach('s1')
+      await joined
       expect(attached).not.toBe(scoped)
+      expect(scoped.attached).toBe(true)
+      expect(scoped.cursor()).toEqual(attached.cursor())
+      const previousScope = workspaceReadScope(attached)
+      expect(previousScope).toBeTypeOf('symbol')
+      expect(workspaceReadScope(scoped)).toBeUndefined()
+      const facadeScopeChanged = vi.fn()
+      const offFacade = subscribeWorkspaceReadScope(scoped, facadeScopeChanged)
+      attached.rememberWorkspace('/workspace')
+      expect(workspaceReadScope(attached)).not.toBe(previousScope)
+      offFacade()
+      expect(facadeScopeChanged).not.toHaveBeenCalled()
+      await expect(scoped.workspaceReadIfChanged(fileResult.path, fileRevision)).resolves.toEqual(
+        unchangedFile,
+      )
+      const scopedList = scoped.workspaceChanges()
+      await vi.waitFor(() => expect(finishList).toBeTypeOf('function'))
+      const ownerSummary = attached.workspaceChangeSummary('count')
+      const facadeSummary = scoped.workspaceChangeSummary('count')
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(2))
+      for (const finish of finishSummary.splice(0)) finish(summary)
+      finishList(workspaceChangesResult)
+      await expect(scopedList).resolves.toEqual(workspaceChangesResult)
+      await expect(Promise.all([ownerSummary, facadeSummary])).resolves.toEqual([summary, summary])
+      const retired = expect(attached.workspaceChangeSummary('count')).rejects.toBeInstanceOf(TransportClosed)
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(1))
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(1)
       expect(Object.getOwnPropertyDescriptor(scoped, 'client')).toBeUndefined()
       expect(Reflect.set(scoped, 'id', 'other-session')).toBe(false)
       const ordinary = await c.session.load('s1')
       expect(ordinary).toBe(attached)
+      const freshSummary = ordinary.workspaceChangeSummary('count')
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(2))
+      finishSummary[1]?.({ ...summary, unrecorded: true })
+      await expect(freshSummary).resolves.toEqual({ ...summary, unrecorded: true })
+      finishSummary[0]?.(summary)
+      await retired
       await expect(scoped.followUp('stale')).rejects.toMatchObject({ code: -32006 })
       await expect(scoped.jobsRun('pwd')).rejects.toMatchObject({ code: -32006 })
       expect(await c.journal.pending('s1')).toEqual([])
@@ -897,18 +1814,55 @@ describe('Session', () => {
     },
   )
 
-  it('restores a reclaimed attached session and retries the rejected prompt exactly once', async () => {
+  it.each(['success', 'error'])('retires a late read %s across reclaim', async (settlement) => {
     let prompts = 0
     let attaches = 0
+    let finishRead!: (value: unknown) => void
+    let failRead!: (reason: unknown) => void
+    let readStarted!: () => void
+    const held = new Promise((resolve, reject) => {
+      finishRead = resolve
+      failRead = reject
+    })
+    const started = new Promise<void>((resolve) => {
+      readStarted = resolve
+    })
+    let startLoad!: () => void
+    let finishLoad!: () => void
+    const loadStarted = new Promise<void>((resolve) => {
+      startLoad = resolve
+    })
+    const load = new Promise<void>((resolve) => {
+      finishLoad = resolve
+    })
+    let startAttach!: () => void
+    let finishAttach!: () => void
+    const attachStarted = new Promise<void>((resolve) => {
+      startAttach = resolve
+    })
+    const attach = new Promise<void>((resolve) => {
+      finishAttach = resolve
+    })
     const f = fakeEndpoint({
-      initialize: init,
+      initialize: () => conditionalReadOffer,
+      [fileReadMethod]: () => fileResult,
+      [conditionalReadMethod]: () => {
+        readStarted()
+        return held
+      },
       'session/new': () => ({ sessionId: 'reclaimed' }),
-      'session/load': () => ({}),
-      '_agnes/v1/session.attach': () => ({
-        generation: 1,
-        lastSeq: attaches++ === 0 ? 7 : 8,
-        resolvedProfileHash: null,
-      }),
+      'session/load': async () => {
+        startLoad()
+        await load
+        return {}
+      },
+      '_agnes/v1/session.attach': async () => {
+        if (++attaches === 2) {
+          startAttach()
+          await attach
+        }
+        return { generation: 1, lastSeq: attaches === 1 ? 7 : 8, resolvedProfileHash: null }
+      },
       'session/prompt': async (_p, { push }) => {
         prompts++
         if (prompts === 1) throw rpcError('SESSION_NOT_FOUND', { sessionId: 'reclaimed' })
@@ -921,31 +1875,69 @@ describe('Session', () => {
       journal: memoryJournal(),
       authProviders: providers,
     })
-    const s = await c.session.new({ cwd: '/workspace' })
-    await s.attach()
+    try {
+      const s = await c.session.new({ cwd: '/workspace' })
+      await s.attach()
+      const previous = workspaceReadScope(s)
+      const position = { generation: s.generation, attached: s.attached, cwd: s.cwd }
+      expect(previous).toBeTypeOf('symbol')
+      const changed = vi.fn(() => [workspaceReadScope(s), f.calls.at(-1)?.method])
+      const off = subscribeWorkspaceReadScope(s, changed)
+      const retiredRead = s
+        .workspaceReadIfChanged(fileResult.path, fileRevision)
+        .catch((error: unknown) => error)
+      await started
 
-    await expect(s.prompt('after idle')).resolves.toMatchObject({
-      stopReason: 'end_turn',
-      reason: 'completed',
-      lastSeq: 9,
-    })
+      const prompted = s.prompt('after idle')
+      await loadStarted
+      expect(changed.mock.results.map(({ value }) => value)).toEqual([[undefined, 'session/prompt']])
+      expect(workspaceReadScope(s)).toBeUndefined()
+      finishLoad()
+      await attachStarted
+      expect(workspaceReadScope(s)).toBeUndefined()
+      finishAttach()
+      await expect(prompted).resolves.toMatchObject({
+        stopReason: 'end_turn',
+        reason: 'completed',
+        lastSeq: 9,
+      })
+      const fresh = workspaceReadScope(s)
+      expect(fresh).toBeTypeOf('symbol')
+      expect(fresh).not.toBe(previous)
+      expect(s).toMatchObject(position)
+      expect(changed.mock.results.map(({ value }) => value)).toEqual([
+        [undefined, 'session/prompt'],
+        [fresh, '_agnes/v1/session.attach'],
+      ])
+      off()
+      await expect(s.workspaceRead(fileResult.path)).resolves.toEqual(fileResult)
+      if (settlement === 'success') finishRead(unchangedFile)
+      else failRead(rpcError('CAPABILITY_DENIED'))
+      expect(await retiredRead).toBeInstanceOf(TransportClosed)
+      expect(workspaceReadScope(s)).toBe(fresh)
 
-    expect(prompts).toBe(2)
-    expect(attaches).toBe(2)
-    expect(f.calls.map((call) => call.method)).toEqual([
-      'initialize',
-      'session/new',
-      '_agnes/v1/session.attach',
-      'session/prompt',
-      'session/load',
-      '_agnes/v1/session.attach',
-      'session/prompt',
-    ])
-    expect(f.calls.find((call) => call.method === 'session/load')?.params).toEqual({
-      sessionId: 'reclaimed',
-      cwd: '/workspace',
-      mcpServers: [],
-    })
+      expect(f.calls.map((call) => call.method)).toEqual([
+        'initialize',
+        'session/new',
+        '_agnes/v1/session.attach',
+        conditionalReadMethod,
+        'session/prompt',
+        'session/load',
+        '_agnes/v1/session.attach',
+        'session/prompt',
+        fileReadMethod,
+      ])
+      expect(f.calls.find((call) => call.method === 'session/load')?.params).toEqual({
+        sessionId: 'reclaimed',
+        cwd: '/workspace',
+        mcpServers: [],
+      })
+    } finally {
+      finishLoad()
+      finishAttach()
+      finishRead(unchangedFile)
+      await c.close()
+    }
   })
 
   it('does not guess a workspace or loop when a reclaimed session cannot be restored', async () => {
@@ -957,6 +1949,7 @@ describe('Session', () => {
         loads++
         return {}
       },
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
       'session/prompt': () => {
         prompts++
         throw rpcError('SESSION_NOT_FOUND', { sessionId: 'unknown-workspace' })
@@ -970,12 +1963,96 @@ describe('Session', () => {
     // The explicit load itself uses the legacy empty cwd, but that is not enough evidence for an
     // automatic second load after reclamation.
     const s = await c.session.load('unknown-workspace')
+    await s.attach()
+    expect(workspaceReadScope(s)).toBeTypeOf('symbol')
 
     await expect(s.prompt('no guessed cwd')).rejects.toMatchObject({
       data: { code: 'SESSION_NOT_FOUND' },
     })
     expect(loads).toBe(1)
     expect(prompts).toBe(1)
+    expect(workspaceReadScope(s)).toBeUndefined()
+    await c.close()
+  })
+
+  it.each(['load', 'reattach'])('keeps the scope empty after a refused reclaim %s', async (failure) => {
+    let phase: 'opened' | 'reclaimed' | 'restoring' = 'opened'
+    let refuse = true
+    const { client } = fileReadClient({
+      'session/new': () => ({ sessionId: 's' }),
+      'session/load': () => {
+        if (refuse && failure === 'load') throw rpcError('CAPABILITY_DENIED')
+        phase = 'restoring'
+        return {}
+      },
+      '_agnes/v1/session.attach': () => {
+        if (phase === 'reclaimed') throw rpcError('SESSION_NOT_FOUND', { sessionId: 's' })
+        if (phase === 'restoring' && refuse) throw rpcError('CAPABILITY_DENIED')
+        phase = 'opened'
+        return { generation: 1, lastSeq: 0, resolvedProfileHash: null }
+      },
+    })
+    try {
+      const s = await client.session.new({ cwd: '/workspace' })
+      await s.attach()
+      const first = workspaceReadScope(s)
+      phase = 'reclaimed'
+      await expect(s.recover()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(s.attached).toBe(true)
+      expect(workspaceReadScope(s)).toBeUndefined()
+      refuse = false
+      expect(await client.session.open(s.id, { cwd: '/workspace' })).toBe(s)
+      expect(workspaceReadScope(s)).toBeUndefined()
+      phase = 'reclaimed'
+      await s.recover()
+      expect(workspaceReadScope(s)).toBeTypeOf('symbol')
+      expect(workspaceReadScope(s)).not.toBe(first)
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('allows a throwing observer and a reentrant detach to retire a reclaim attempt before loading', async () => {
+    let reclaimed = false
+    const { client, calls } = fileReadClient({
+      'session/new': () => ({ sessionId: 's' }),
+      'session/load': () => ({}),
+      '_agnes/v1/session.attach': () => {
+        if (reclaimed) throw rpcError('SESSION_NOT_FOUND', { sessionId: 's' })
+        return { generation: 1, lastSeq: 0, resolvedProfileHash: null }
+      },
+      '_agnes/v1/session.detach': () => ({}),
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const s = await client.session.new({ cwd: '/workspace' })
+      await s.attach()
+      const previous = workspaceReadScope(s)
+      const boom = new Error('observer failed')
+      const stopThrowing = subscribeWorkspaceReadScope(s, () => {
+        stopThrowing()
+        throw boom
+      })
+      let detached: Promise<void> | undefined
+      const off = subscribeWorkspaceReadScope(s, () => {
+        off()
+        detached = s.detach()
+      })
+      reclaimed = true
+      await expect(s.recover()).rejects.toBeInstanceOf(TransportClosed)
+      await detached
+      expect(log).toHaveBeenCalledWith('workspace read scope listener failed:', boom)
+      expect(calls.some(({ method }) => method === 'session/load')).toBe(false)
+      expect(s.attached).toBe(false)
+      expect(workspaceReadScope(s)).toBeUndefined()
+      reclaimed = false
+      await s.attach()
+      expect(workspaceReadScope(s)).toBeTypeOf('symbol')
+      expect(workspaceReadScope(s)).not.toBe(previous)
+    } finally {
+      log.mockRestore()
+      await client.close()
+    }
   })
 
   it('bounds idle-worker prompt recovery to one load and one retry', async () => {
@@ -1007,8 +2084,8 @@ describe('Session', () => {
     expect(prompts).toBe(2)
   })
 
-  it('coalesces concurrent recovery after one worker reclamation', async () => {
-    let attaches = 0
+  it.each(['attached', 'closed'])('coalesces concurrent recovery while the session is %s', async (state) => {
+    let reclaimed = false
     let loads = 0
     let releaseLoad!: () => void
     const loadReleased = new Promise<void>((resolve) => {
@@ -1020,11 +2097,11 @@ describe('Session', () => {
       'session/load': async () => {
         loads++
         await loadReleased
+        reclaimed = false
         return {}
       },
       '_agnes/v1/session.attach': () => {
-        attaches++
-        if (attaches === 2 || attaches === 3) throw rpcError('SESSION_NOT_FOUND', { sessionId: 'coalesced' })
+        if (reclaimed) throw rpcError('SESSION_NOT_FOUND', { sessionId: 'coalesced' })
         return { generation: 1, lastSeq: 4, resolvedProfileHash: null }
       },
     })
@@ -1035,15 +2112,30 @@ describe('Session', () => {
     })
     const s = await c.session.new({ cwd: '/workspace' })
     await s.attach()
+    const previous = workspaceReadScope(s)
+    expect(previous).toBeTypeOf('symbol')
 
+    reclaimed = true
     const first = s.recover()
     const second = s.recover()
     await flush()
     expect(loads).toBe(1)
+    expect(workspaceReadScope(s)).toBeUndefined()
+    if (state === 'closed') await s.onClosed()
     releaseLoad()
     await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined])
     expect(loads).toBe(1)
-    expect(attaches).toBe(4)
+    expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(
+      state === 'closed' ? 2 : 3,
+    )
+    expect(s.attached).toBe(state === 'attached')
+    const scope = workspaceReadScope(s)
+    if (state === 'closed') expect(scope).toBeUndefined()
+    else {
+      expect(scope).toBeTypeOf('symbol')
+      expect(scope).not.toBe(previous)
+    }
+    await c.close()
   })
 
   it.each([false, true])(
@@ -1433,13 +2525,26 @@ describe('Session', () => {
       authProviders: providers,
     })
     const s = await c.session.attach('s8')
+    const scope = workspaceReadScope(s)
+    expect(scope).toBeTypeOf('symbol')
+    const changed = vi.fn()
+    const off = subscribeWorkspaceReadScope(s, changed)
 
     f.push(update('s8', meta(7, 'event')))
     await flush()
     f.push(update('s8', meta(5, 'event')))
+    f.push({
+      jsonrpc: '2.0',
+      method: '_agnes/v1/session.preview',
+      params: { sessionId: 's8', lane: 'main', effectId: 'e', stream: 'text', offset: 0, delta: 'preview' },
+    })
     await flush()
 
     expect(s.cursor()).toEqual({ fromSeq: 7, generation: 1 })
+    expect(workspaceReadScope(s)).toBe(scope)
+    expect(changed).not.toHaveBeenCalled()
+    off()
+    await c.close()
   })
 
   // A generation that walked backwards would be persisted as the cursor's own, and the
@@ -1455,15 +2560,21 @@ describe('Session', () => {
       authProviders: providers,
     })
     const s = await c.session.attach('sg')
+    const scope = workspaceReadScope(s)
 
     f.push(update('sg', meta(3, 'event', { generation: 2 })))
     await flush()
     expect(s.generation).toBe(2)
+    const fresh = workspaceReadScope(s)
+    expect(fresh).toBeTypeOf('symbol')
+    expect(fresh).not.toBe(scope)
 
     f.push(update('sg', meta(4, 'event', { generation: 1 })))
     await flush()
 
     expect(s.cursor()).toEqual({ fromSeq: 4, generation: 2 })
+    expect(workspaceReadScope(s)).toBe(fresh)
+    await c.close()
   })
 
   it('records what the server said its own last row was at attach time', async () => {
@@ -1523,6 +2634,47 @@ describe('Session', () => {
     expect(seen).toEqual([notice])
   })
 })
+
+it.each(['overload', 'timeout'])(
+  'shares an attach %s without retrying or writing a command',
+  async (failure) => {
+    vi.useFakeTimers()
+    const f = fakeEndpoint({
+      initialize: init,
+      'session/new': () => ({ sessionId: 's' }),
+      '_agnes/v1/session.attach': () => {
+        if (failure === 'overload') throw rpcError('OVERLOADED', { retryAfterMs: 5 })
+        return new Promise(() => {})
+      },
+    })
+    const c = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+      timeouts: { request: 10 },
+    })
+    try {
+      const s = await c.session.new({ cwd: '/w' })
+      const stream = s.events({ preview: true })[Symbol.asyncIterator]()
+      const result = Promise.allSettled([stream.next(), s.joinEventStream()])
+      await vi.advanceTimersByTimeAsync(1000)
+      const reason =
+        failure === 'overload'
+          ? { data: expect.objectContaining({ code: 'OVERLOADED' }) }
+          : { kind: 'request-timeout' }
+      expect(await result).toEqual([
+        { status: 'rejected', reason: expect.objectContaining(reason) },
+        { status: 'rejected', reason: expect.objectContaining(reason) },
+      ])
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(1)
+      expect(s.attached).toBe(false)
+      expect(await s.pendingCommands()).toEqual([])
+    } finally {
+      await c.close()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('recovers only the overloaded subscription and respects explicit detach', async () => {
   const f = fakeEndpoint({

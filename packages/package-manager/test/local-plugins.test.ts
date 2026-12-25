@@ -6,6 +6,7 @@ import { localPluginRoots } from '../src/local-source.js'
 import { localWorkspaceTrustHash } from '../src/local-workspace-trust.js'
 import { emptyLock, readLock, withLock, writeLock } from '../src/lockfile.js'
 import { createPackageManager } from '../src/manager.js'
+import * as sources from '../src/sources.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -77,11 +78,38 @@ it('discovers both roots, freezes edits, keeps disabled choices and reports brok
   expect(next.enabled).toBe(false)
   expect(next.entry.integrity).not.toBe(first.entry.integrity)
   expect(readFileSync(join(pin.snapshot.directory, 'plugin.ts'), 'utf8')).not.toContain('new')
-  writeFileSync(join(pkg, 'package.json'), '{bad json')
-  await f.manager.refreshLocalPlugins(f.profileDir)
-  expect(
-    (await f.manager.inventory(f.profileDir)).packages.find((p) => p.id === 'package-tool')?.localFailure,
-  ).toContain('Check package.json')
+  let hashed = () => {}
+  let resume = () => {}
+  const entered = new Promise<void>((done) => {
+    hashed = done
+  })
+  const release = new Promise<void>((done) => {
+    resume = done
+  })
+  const hash = sources.hashDirectoryAsync
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (path, options) => {
+    const digest = await hash(path, options)
+    if (path === next.directory) {
+      hashed()
+      await release
+    }
+    return digest
+  })
+  const reading = f.manager.inventory(f.profileDir)
+  const settled = Promise.allSettled([reading])
+  try {
+    await entered
+    writeFileSync(join(pkg, 'package.json'), '{bad json')
+    await f.manager.refreshLocalPlugins(f.profileDir)
+    resume()
+    expect((await reading).packages.find((p) => p.id === 'package-tool')?.localFailure).toContain(
+      'Check package.json',
+    )
+  } finally {
+    resume()
+    await settled
+    spy.mockRestore()
+  }
   rmSync(pkg, { recursive: true })
   await f.manager.refreshLocalPlugins(f.profileDir)
   expect(

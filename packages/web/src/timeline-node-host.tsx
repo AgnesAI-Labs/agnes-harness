@@ -183,7 +183,8 @@ export const TimelineNodeHost = forwardRef<TranscriptHandle, TimelineNodeHostPro
           state.firstShown !== undefined &&
           firstShown !== state.firstShown &&
           nodes.some((node) => node.id === state.firstShown)
-        const fromBottom = element ? element.scrollHeight - element.scrollTop : 0
+        const fromBottom =
+          element && prepended && !state.follow ? element.scrollHeight - element.scrollTop : 0
         state.firstShown = firstShown
         metaRef.current = meta
         flushSync(() =>

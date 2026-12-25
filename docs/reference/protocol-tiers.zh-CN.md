@@ -109,6 +109,12 @@
 
 ### 会话内容、工作区与界面
 
+`_agnes/v1/session.workspace.readIfChanged` 预留给通过 `initialize` 单独协商条件文件读取的客户端。
+
+`_agnes/v1/session.workspace.changeSummary` 预留独立的 `initialize` 能力。当前运行时拒绝此方法。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
+
+`_agnes/v1/session.workspace.listBatch` 在 `initialize` 中预留 `workspaceListBatch` 能力。当前守护进程拒绝此方法。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -116,11 +122,16 @@
 - `_agnes/v1/session.deliverables`
 - `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
@@ -184,6 +195,8 @@
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`
@@ -196,8 +209,11 @@
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+`managedInput.*` 方法仅供通过认证的所有者本地 Web 页面使用。计数请求需要当前连接声明该能力。参见[所有者 Web 输入计数](api.zh-CN.md#所有者-web-输入计数)。
 
 ### 插件树、配置与候选
 

@@ -17,7 +17,7 @@ import { setDisclosureOpen, webUiLocaleCatalog } from '@agnes/web-ui'
 import { createConversationProjectionStore, useConversationProjection } from '@agnes/web-ui/conversation'
 import { act, createElement, useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   answeredQuestions,
   renderedSurfaceIds,
@@ -25,6 +25,7 @@ import {
 import { mountIntelligentUi } from '../../web-conversation/src/intelligent-ui/mount.js'
 import { WebConversationMessages } from '../src/conversation-message-adapter.js'
 import { zhLocaleService, zhT } from './helpers/locale.js'
+import { withReactActEnvironment } from './helpers/react-act.js'
 
 let host: HTMLDivElement
 let root: Root
@@ -32,26 +33,33 @@ let ctx: Context
 let registry: SlotRegistry
 let stopInteraction: (() => void) | undefined
 
-beforeEach(async () => {
-  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true })
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  ctx = new Context()
-  await ctx.plugin(SlotRegistry)
-  registry = (ctx as unknown as { slots: SlotRegistry }).slots
-  registry.setSession('session')
-  registry.declare('conversation.chat.node', { kind: 'keyed', scope: 'session' })
-  registry.declare('tool.call.toolview', { kind: 'keyed', scope: 'session' })
-})
+aroundEach(withReactActEnvironment)
+beforeEach(() =>
+  act(async () => {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    ctx = new Context()
+    await ctx.plugin(SlotRegistry)
+    registry = (ctx as unknown as { slots: SlotRegistry }).slots
+    registry.setSession('session')
+    registry.declare('conversation.chat.node', { kind: 'keyed', scope: 'session' })
+    registry.declare('tool.call.toolview', { kind: 'keyed', scope: 'session' })
+  }),
+)
 
 afterEach(async () => {
-  await act(async () => root.unmount())
-  stopInteraction?.()
-  stopInteraction = undefined
-  await ctx.fiber.dispose()
-  host.remove()
-  vi.unstubAllGlobals()
+  try {
+    await act(async () => {
+      root.unmount()
+      stopInteraction?.()
+      stopInteraction = undefined
+      await ctx.fiber.dispose()
+    })
+  } finally {
+    host.remove()
+    vi.unstubAllGlobals()
+  }
 })
 
 const user: UINode = { kind: 'user', id: 'user', seq: 1, content: [{ type: 'text', text: 'earlier' }] }
@@ -102,10 +110,9 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
       }, [])
       return createElement('button', { type: 'button', onClick: () => setCount(count + 1) }, String(count))
     }
-    const off = registry.register('tool.card.inline', Card as never, {
-      owner: 'plugin-a',
-      id: 'session-card',
-    })
+    const off = await act(async () =>
+      registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'session-card' }),
+    )
     const store = createConversationProjectionStore({ sessionId: 'session', nodes: [slot(1)] })
     await mount(store)
     const original = item('slot')?.querySelector('[data-agnes-region="slot-card"]')
@@ -120,7 +127,7 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     expect(next).not.toBe(original)
     expect(next?.querySelector('button')?.textContent).toBe('0')
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount'])
-    off()
+    await act(async () => off())
   })
 
   it('keeps the ID-keyed slot host and plugin state through updates and history prepend, then cleans up', async () => {
@@ -143,10 +150,9 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     await mount(store)
     const container = item('slot')?.querySelector<HTMLElement>('[data-agnes-region="slot-card"]')
     expect(container?.textContent).toContain('此卡片的插件未就绪')
-    const off = registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' })
-    await act(async () => {
-      await Promise.resolve()
-    })
+    const off = await act(async () =>
+      registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' }),
+    )
     const button = container?.querySelector<HTMLButtonElement>('button')
     expect(button?.textContent).toContain('"current":1')
     await act(async () => button?.click())
@@ -162,24 +168,20 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     expect(item('slot')?.querySelector('[data-agnes-region="slot-card"]')).toBe(container)
     expect(container?.querySelector('button')).toBe(button)
     expect(button?.textContent).toContain('· 1')
-    await act(async () => {
-      off()
-      await Promise.resolve()
-    })
+    await act(async () => off())
     expect(container?.textContent).toContain('此卡片的插件未就绪')
     expect(lifecycle).toEqual(['mount', 'unmount'])
     await update(store, [user])
     expect(item('slot')).toBeNull()
     expect(container?.isConnected).toBe(false)
-    const offAgain = registry.register('tool.card.inline', Card as never, {
-      owner: 'plugin-a',
-      id: 'card-again',
-    })
+    const offAgain = await act(async () =>
+      registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card-again' }),
+    )
     await update(store, [user, slot(4)])
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount'])
     await act(async () => root.render(null))
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount', 'unmount'])
-    offAgain()
+    await act(async () => offAgain())
   })
 
   it('uses the shared tool card, shared React cost detail and Markdown leaves, with DSH toolview claim and fallback', async () => {
@@ -206,14 +208,13 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     expect(toolElement?.querySelector('svg.icon.tool-icon')?.getAttribute('aria-hidden')).toBe('true')
     const details = item('cost')?.querySelector<HTMLElement>('.agh-disclosure.call-usage')
     expect(details?.textContent).toContain('费用未提供')
-    if (details) setDisclosureOpen(details, true)
-    const off = registry.register(
-      { name: 'tool.call.toolview', key: 'read_file', id: 'toolview' },
-      ({ owner }: { owner?: { block: { status: string } } }) =>
-        createElement('div', { id: 'custom-toolview' }, owner?.block.status),
-    )
-    await act(async () => {
-      await Promise.resolve()
+    const off = await act(async () => {
+      if (details) setDisclosureOpen(details, true)
+      return registry.register(
+        { name: 'tool.call.toolview', key: 'read_file', id: 'toolview' },
+        ({ owner }: { owner?: { block: { status: string } } }) =>
+          createElement('div', { id: 'custom-toolview' }, owner?.block.status),
+      )
     })
     expect(item('tool')?.querySelector('#custom-toolview')?.textContent).toBe('running')
     expect(item('tool')?.querySelector<HTMLElement>('[data-agnes-timeline-native]')?.hidden).toBe(true)
@@ -227,10 +228,7 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     expect(item('tool')?.querySelector('#custom-toolview')?.textContent).toBe('failed')
     expect(details?.dataset.open).toBe('true')
     expect(details?.textContent).toContain('1.25 credits（网关记录）')
-    await act(async () => {
-      off()
-      await Promise.resolve()
-    })
+    await act(async () => off())
     expect(item('tool')?.querySelector('#custom-toolview')).toBeNull()
     expect(item('tool')?.querySelector<HTMLElement>('[data-agnes-timeline-native]')?.hidden).toBe(false)
     expect(item('tool')?.textContent).toContain('Permission denied')
@@ -256,7 +254,7 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     expect(card?.querySelector('.tool-detail-body')?.getAttribute('aria-hidden')).toBe('true')
     await act(async () => button?.click())
     expect(card?.querySelector('.tool-detail-body')?.getAttribute('aria-hidden')).toBe('false')
-    button?.focus()
+    await act(async () => button?.focus())
     await update(store, [{ ...initial, name: 'web_search', status: 'completed' }])
     expect(item('tool')?.querySelector('[data-agnes-tool-card]')).toBe(card)
     expect(card?.querySelector('svg.icon.tool-icon path')?.getAttribute('d')).toContain('m21 21-4.34-4.34')
@@ -274,8 +272,10 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
     const selection = document.getSelection()
     const range = document.createRange()
     range.selectNodeContents(detail.firstChild)
-    selection?.removeAllRanges()
-    selection?.addRange(range)
+    await act(async () => {
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    })
     try {
       await update(store, [{ ...initial, argsPreview: 'first argument plus more' }])
       expect(selection?.toString()).toContain('first argument')
@@ -283,11 +283,10 @@ describe('W3b Web-owned leaves and real web-client slots', () => {
       await act(async () => {
         selection?.removeAllRanges()
         document.dispatchEvent(new Event('selectionchange'))
-        await Promise.resolve()
       })
       expect(detail.textContent).toContain('first argument plus more')
     } finally {
-      selection?.removeAllRanges()
+      await act(async () => selection?.removeAllRanges())
     }
   })
 })
@@ -311,8 +310,10 @@ it('uses the complete shared cost contract through the real adapter without an i
   const details = article?.querySelector<HTMLElement>('.agh-disclosure')
   const summary = article?.querySelector<HTMLElement>('.agh-disclosure-summary')
   if (!details || !summary) throw new Error('missing cost disclosure')
-  setDisclosureOpen(details, true)
-  summary.focus()
+  await act(async () => {
+    setDisclosureOpen(details, true)
+    summary.focus()
+  })
   const gateway = {
     ...cost,
     source: 'gateway' as const,
@@ -515,8 +516,10 @@ it('keeps each React action footer through replay and history prepend, then reti
   expect(secondFooter).not.toBeNull()
   expect(secondDetails).not.toBeNull()
   if (!secondDetails || !secondSummary) throw new Error('missing second turn disclosure')
-  setDisclosureOpen(secondDetails, true)
-  secondSummary.focus()
+  await act(async () => {
+    setDisclosureOpen(secondDetails, true)
+    secondSummary.focus()
+  })
 
   const prepended: UINode[] = [
     { kind: 'user', id: 'u0', seq: -1, content: [{ type: 'text', text: 'earlier' }] },
@@ -552,7 +555,7 @@ it('keeps each React action footer through replay and history prepend, then reti
   expect(host.querySelector('[data-turn-id="turn:1"] footer.turn-footer')).not.toBe(firstFooter)
 })
 
-it('keeps installed cards, jobs and children visible when settled process history collapses', async () => {
+it('keeps installed cards and jobs visible but collapses raw child receipts by default', async () => {
   const cardNodes: UINode[] = [
     user,
     tool('completed'),
@@ -648,26 +651,103 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
     summary: protocol,
     resultPreview: protocol,
   }
-  const echo: UINode = {
-    kind: 'assistant',
-    id: 'echo',
-    seq: 3,
-    text: `[Demo model — local, deterministic, no API key] Tool result: ${protocol.replace('\n', ' ')}`,
-  }
+  const demo = '[Demo model — local, deterministic, no API key] Tool result: '
+  const singleLine = protocol.replace('\n', ' ')
+  const echo: UINode = { kind: 'assistant', id: 'echo', seq: 3, text: demo + singleLine }
   const prose: UINode = { kind: 'assistant', id: 'prose', seq: 4, text: `My own explanation: ${protocol}` }
   const store = createConversationProjectionStore({ sessionId: 'session', nodes: [question, echo, prose] })
+  const details = (id: string) => item(id)?.querySelector('[data-testid=tool-detail-text]')?.textContent
+  const body = (id: string) => item(id)?.querySelector('.conversation-markdown p')
   await mount(store)
   expect(item('tool')?.querySelector('.tool-name')?.textContent).toBe('提问')
   expect(item('tool')?.querySelector('.activity-target')?.textContent).toBe('向你提了问题')
   expect(item('echo')?.querySelector('[data-testid=interaction-result-details]')).toBeNull()
   expect(item('tool')?.querySelectorAll('[data-testid=tool-detail-toggle]')).toHaveLength(1)
-  expect(item('tool')?.querySelector('[data-testid=tool-detail-text]')?.textContent).toContain(
-    protocol.replace('\n', ' '),
-  )
+  expect(details('tool')).toContain(echo.text)
   expect(item('prose')?.querySelector('[data-testid=interaction-result-summary]')).toBeNull()
-  const paragraph = item('prose')?.querySelector('.conversation-markdown p')
+  const paragraph = body('prose')
   expect(paragraph?.textContent).toBe(`My own explanation: ${protocol.replace('\n', '')}`)
   expect(paragraph?.querySelectorAll('br')).toHaveLength(1)
+
+  const exact = { ...echo, id: 'exact', text: `  ${protocol}\t` }
+  const repeat = { ...echo, id: 'repeat', text: protocol }
+  const ordinary = { ...echo, id: 'ordinary', text: singleLine }
+  const plain = { ...tool('completed'), id: 'plain', resultPreview: singleLine }
+  const copy = { ...question, id: 'copy', resultPreview: `\n${protocol} ` }
+  await update(store, [exact, repeat, ordinary, plain, question, copy])
+  expect(body('exact')).toBeNull()
+  expect(body('repeat')).toBeNull()
+  expect(body('ordinary')?.textContent).toBe(singleLine)
+  expect(details('tool')).toContain(`${exact.text}\n\n${repeat.text}`)
+  expect(details('copy')).not.toContain(exact.text)
+  await update(store, [copy, exact, repeat, ordinary, plain, question])
+  expect(details('copy')).toContain(`${exact.text}\n\n${repeat.text}`)
+  expect(details('tool')).not.toContain(exact.text)
+
+  const history = { ...exact }
+  const current = { ...question }
+  const tail = { ...ordinary, streaming: true }
+  await update(store, [history, current])
+  await update(store, [history, current, tail])
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+  tail.text = `\t${protocol}  `
+  await update(store, [history, current, tail])
+  expect(body(tail.id)).toBeNull()
+  expect(details('tool')).toContain(`${history.text}\n\n${tail.text}`)
+  tail.text = singleLine
+  tail.streaming = false
+  await update(store, [history, current, tail])
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+  expect(details('tool')).toContain(history.text)
+  expect(details('tool')).not.toContain(singleLine)
+
+  current.resultPreview = singleLine
+  await update(store, [history, current, tail])
+  expect(body(history.id)?.textContent).toContain('Question remains open.')
+  expect(body(tail.id)).toBeNull()
+  history.text = `  ${singleLine}\t`
+  await update(store, [history, current, tail])
+  expect(details('tool')).toContain(`${history.text}\n\n${tail.text}`)
+  current.name = 'read_file'
+  await update(store, [history, current, tail])
+  expect(body(history.id)?.textContent).toBe(history.text)
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+
+  current.name = question.name
+  current.resultPreview = protocol
+  history.text = exact.text
+  tail.text = repeat.text
+  await update(store, [copy, history, current, tail])
+  expect(details('copy')).toContain(`${history.text}\n\n${tail.text}`)
+  tail.text = echo.text
+  await update(store, [copy, history, current, tail])
+  expect(details('copy')).toContain(history.text)
+  expect(details('copy')).not.toContain(tail.text)
+  expect(details('tool')).toContain(tail.text)
+  const nextEcho = { ...echo, text: `${demo}next` }
+  await update(store, [copy, history, current, tail, nextEcho])
+  expect(details('tool')).toContain(`${tail.text}\n\n${nextEcho.text}`)
+  await update(store, [history, current])
+  expect(details('tool')).toContain(history.text)
+  expect(details('tool')).not.toContain(tail.text)
+
+  const nested = { ...echo, text: `${demo}outer Tool\tresult:  ${singleLine}` }
+  const outer = { ...question, id: 'outer', resultPreview: `outer Tool result: ${protocol}` }
+  const whole = { ...question, id: 'whole', resultPreview: nested.text }
+  await update(store, [nested, question, outer, whole])
+  expect(body('echo')).toBeNull()
+  expect(details('tool')).toContain(nested.text)
+  await update(store, [nested, outer, question, whole])
+  expect(details('outer')).toContain(nested.text)
+  expect(details('tool')).not.toContain(nested.text)
+  await update(store, [question, plain, nested, outer, whole])
+  expect(details('plain')).toContain(nested.text)
+  expect(details('outer')).not.toContain(nested.text)
+  await update(store, [nested, plain, repeat])
+  expect(body('echo')?.textContent).toContain('outer')
+  expect(body('repeat')?.textContent).toContain('Question remains open.')
+  expect(details('plain')).not.toContain(nested.text)
+
   const business: UINode = {
     ...tool('completed'),
     id: 'business',
@@ -715,7 +795,7 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
   const trace = item('receipt')?.querySelector<HTMLElement>('.agh-disclosure')
   expect(trace?.dataset.open).toBe('false')
   expect(trace?.querySelector('pre')?.textContent).toContain('machine-only')
-  if (trace) setDisclosureOpen(trace, true)
+  if (trace) await act(async () => setDisclosureOpen(trace, true))
   expect(trace?.dataset.open).toBe('true')
   const present: UINode = {
     ...tool('completed'),
@@ -738,14 +818,16 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
 })
 
 it('shows a submitted question as «你的回答» and folds the queued line that announced it', async () => {
-  stopInteraction = mountIntelligentUi({
-    contributions: { conversationCards: testCards, workbenchPanels: testPanels },
-    registry,
-    client: { sessions: { get: () => undefined } } as never,
-    session: new SessionService(ctx),
-    locale: new LocaleService(ctx, 'zh-CN'),
-    approval() {},
-  })
+  stopInteraction = await act(async () =>
+    mountIntelligentUi({
+      contributions: { conversationCards: testCards, workbenchPanels: testPanels },
+      registry,
+      client: { sessions: { get: () => undefined } } as never,
+      session: new SessionService(ctx),
+      locale: new LocaleService(ctx, 'zh-CN'),
+      approval() {},
+    }),
+  )
   const queued: UINode = {
     kind: 'user',
     id: 'queued',
@@ -808,14 +890,16 @@ it('names the views a turn rendered from its persisted ui_render results', () =>
 })
 
 it('marks the asking answer «answered» before copy and drops the answer node and ui_submit row', async () => {
-  stopInteraction = mountIntelligentUi({
-    contributions: { conversationCards: testCards, workbenchPanels: testPanels },
-    registry,
-    client: { sessions: { get: () => undefined } } as never,
-    session: new SessionService(ctx),
-    locale: new LocaleService(ctx, 'zh-CN'),
-    approval() {},
-  })
+  stopInteraction = await act(async () =>
+    mountIntelligentUi({
+      contributions: { conversationCards: testCards, workbenchPanels: testPanels },
+      registry,
+      client: { sessions: { get: () => undefined } } as never,
+      session: new SessionService(ctx),
+      locale: new LocaleService(ctx, 'zh-CN'),
+      approval() {},
+    }),
+  )
   const usage = {
     totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
     reasoningComplete: true,
@@ -973,13 +1057,15 @@ it('keeps completed workflow stage text and tool receipts readable without a fin
 
 it('updates memoized history for streaming, decisions, locale catalogs and theme subscribers', async () => {
   const locale = new LocaleService(ctx, 'en')
-  locale.register('web-ui', webUiLocaleCatalog)
   const theme = new ThemeService(ctx, 'light')
   function ThemeCard() {
     const value = useSyncExternalStore(theme.subscribe, theme.getSnapshot)
     return createElement('button', { type: 'button', 'data-testid': 'theme-card' }, value)
   }
-  const off = registry.register('tool.card.inline', ThemeCard, { owner: 'plugin-a', id: 'theme' })
+  const off = await act(async () => {
+    locale.register('web-ui', webUiLocaleCatalog)
+    return registry.register('tool.card.inline', ThemeCard, { owner: 'plugin-a', id: 'theme' })
+  })
   const approval: UINode = {
     kind: 'approval',
     id: 'decision',
@@ -1034,7 +1120,7 @@ it('updates memoized history for streaming, decisions, locale catalogs and theme
   const decision = item('decision')
   const toolArticle = item('tool')
   const themeButton = host.querySelector<HTMLButtonElement>('[data-testid="theme-card"]')
-  themeButton?.focus()
+  await act(async () => themeButton?.focus())
   nodes = nodes.map((node) =>
     node.id === 'answer' && node.kind === 'assistant'
       ? { ...node, text: 'First appended', streaming: true }
@@ -1070,7 +1156,7 @@ it('updates memoized history for streaming, decisions, locale catalogs and theme
   expect(themeButton?.textContent).toBe('dark')
   expect(document.activeElement).toBe(themeButton)
   expect(item('answer')).toBe(answer)
-  off()
+  await act(async () => off())
 })
 
 it('shows the read button only on a settled final reply when reading is visible', async () => {

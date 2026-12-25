@@ -69,6 +69,10 @@ node agnes.mjs
 
 The input box's top edge shows the model, the directory with its Git worktree and branch, and how full the context is; `┊` marks where automatic compaction starts.
 
+When the terminal asks for a form answer, pressing Enter submits the answer and clears it from the editor. If you type a new draft while the answer is sending, pressing Enter again leaves that draft in the editor for later.
+
+If the terminal cannot confirm that the daemon received the answer, retry by entering the exact same answer when the same form is available. A different draft stays in the editor while the terminal is waiting for confirmation. If access to the form is lost, ordinary chat remains available, and attempting to retry leaves the answer in the editor. If the daemon records a rejection and the form is still open, you can submit a fresh answer. If the daemon records receipt but the execution outcome is unknown, the terminal blocks another answer to that form and leaves your draft in the editor.
+
 Type `/` to see the current menu. Common actions:
 
 | Action | Usage |

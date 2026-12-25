@@ -2,6 +2,7 @@ import { settingsSections } from '@agnes/web-client'
 import {
   Banner,
   Button,
+  canUseVisibleAnimationFrame,
   createDocumentLocaleSource,
   hasPermission,
   Loadable,
@@ -59,17 +60,6 @@ export function SettingsPrimaryModel() {
   )
 }
 
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 function PrimaryModelHost() {
   const host = useRef<HTMLDivElement>(null)
   const [mounted, setMounted] = useState(false)
@@ -90,7 +80,7 @@ function PrimaryModelHost() {
       if (host.current) host.current.hidden = !visible
       if (visible) {
         observer.disconnect()
-        if (hasNativeRaf()) {
+        if (canUseVisibleAnimationFrame()) {
           if (frame === undefined)
             frame = requestAnimationFrame(() => {
               frame = undefined
@@ -176,7 +166,7 @@ function SettingsPageHost({
     const listener = (event: Event) => {
       const id = ownedSection(String((event as CustomEvent<unknown>).detail))?.id
       if (!id) return
-      if (hasNativeRaf()) {
+      if (canUseVisibleAnimationFrame()) {
         if (frame !== undefined) cancelAnimationFrame(frame)
         frame = requestAnimationFrame(() => {
           frame = undefined

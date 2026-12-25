@@ -1,17 +1,9 @@
 import { CLOUD_AUTHORIZATION_TIMEOUT_MS, remoteFrontendOrigin } from '@agnes/protocol'
 import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { safeThemeStorage } from '@agnes/web-foundation/theme'
-import {
-  Button,
-  cancelDialogHost,
-  Icon,
-  mountApplication,
-  releaseDialogModal,
-  useDocumentLanguage,
-} from '@agnes/web-ui'
+import { Button, cancelDialogHost, Icon, releaseDialogModal, useDocumentLanguage } from '@agnes/web-ui'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { discoverCloudOrigin, forgetAllRemoteAccess, forgetRemoteAccess } from '../remote-authorization.js'
-import { syncWorkbenchAppearance } from './cloud-frame-appearance.js'
 import { installCloudFrameAuthorization } from './cloud-frame-authorization.js'
 import {
   bindCloudCredential,
@@ -48,6 +40,7 @@ import {
   setCurrentLocalRoute,
   setLocalWorkbenchHost,
 } from './local-workbench-bus.js'
+import { mountStandaloneWorkbench } from './standalone-workbench.js'
 import { workbenchCatalog } from './workbench-locale.js'
 import {
   CLOUD_ORIGIN_KEY,
@@ -826,8 +819,5 @@ export function CloudWorkbenchStage({ children }: { children?: ReactNode } = {})
 }
 
 export function mountBackendWorkbench(): void {
-  syncWorkbenchAppearance()
-  const root = document.getElementById('app-root')
-  if (!root) throw new Error('missing #app-root')
-  mountApplication(root, <CloudWorkbenchStage />)
+  mountStandaloneWorkbench(CloudWorkbenchStage)
 }

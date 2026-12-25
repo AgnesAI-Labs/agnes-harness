@@ -9,6 +9,7 @@ import type {
 } from '@agnes/protocol'
 import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/admin/plugins/admin'
 import { ADMIN_FEATURES, type AdminContext } from '@agnes/web-admin/admin/plugins/types'
+import * as webUI from '@agnes/web-ui'
 import {
   ComputerUseCapability,
   PushStack,
@@ -882,7 +883,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       id: `author/repo-${id}`,
       name: `author/repo-${id}`,
       fullName: `author/repo-${id}`,
-      description: '<script>not markup</script>',
+      description: id === 5 ? '极光' : '<script>not markup</script>',
       author: 'Example Author',
       versions: [
         {
@@ -907,6 +908,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     })),
   }
   const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No external fetch expected'))
+  const visibleFrames = vi.spyOn(webUI, 'canUseVisibleAnimationFrame')
   const catalog = vi.fn(async () => ({ items: [], nextCursor: null, community }))
   const inspect = vi.fn()
   let installAllowed = true
@@ -1168,8 +1170,47 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(catalog).toHaveBeenCalled()
     expect(fetcher).not.toHaveBeenCalled()
+
+    view.state.community = community
+    view.kind = 'mcp'
+    view.query = ''
+    flushSync(renderMarket)
+
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 0
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = ++nextFrameId
+      frames.set(id, callback)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id)
+    })
+    const runFrame = (timestamp: number) => {
+      for (const [id, callback] of [...frames]) {
+        if (frames.delete(id)) callback(timestamp)
+      }
+    }
+    visibleFrames.mockReturnValue(true)
+    view.kind = ''
+    flushSync(renderMarket)
+    expect(host.querySelector('[data-testid="market-list"]')).not.toBeNull()
+    expect(communityCards()).toHaveLength(0)
+
+    await act(async () => {
+      // Keep the old filter's frame update pending when the search commits.
+      runFrame(16)
+      view.queryRaw = '极光'
+      view.query = '极光'
+      flushSync(renderMarket)
+      runFrame(32)
+    })
+    expect(communityCards()).toHaveLength(1)
+    expect(communityCards()[0]?.textContent).toContain('author/repo-5')
+    expect(communityCards()[0]?.textContent).toContain('极光')
   } finally {
     flushSync(() => root.unmount())
+    visibleFrames.mockRestore()
     fetcher.mockRestore()
     vi.unstubAllGlobals()
   }
@@ -3023,6 +3064,19 @@ describe('community plugin install and update hints', () => {
         blockers: [],
       },
     ]
+    const catalog = ['2.0.0', '1.0.0'].map(
+      (version): PackageCatalogDescriptor => ({
+        id: 'acme/catalog-plugin',
+        version,
+        source: gitSource('acme/catalog-plugin', version === '2.0.0' ? '4' : '5'),
+        integrity: `sha256-${'b'.repeat(64)}`,
+        license: 'MIT',
+        contributions: [],
+        compatibility: 'supported',
+        sourceId: 'fixture',
+        retrievedAt: '2026-12-23T00:00:00.000Z',
+      }),
+    )
     const initialSnapshot: NonNullable<PackageCatalogPage['communityIndex']> = {
       state: 'ready',
       error: null,
@@ -3194,7 +3248,7 @@ describe('community plugin install and update hints', () => {
         if (url.endsWith('/surface-links')) return Response.json({ surfaces: [] })
         if (url.endsWith('/tree/list')) return Response.json({ nodes: [] })
         if (url.endsWith('/catalog/list'))
-          return Response.json({ items: [], nextCursor: null, communityIndex: initialSnapshot })
+          return Response.json({ items: catalog, nextCursor: null, communityIndex: initialSnapshot })
         if (url.endsWith('/catalog/refresh')) {
           refreshCalls.push(url)
           refreshAttempt++
@@ -3242,6 +3296,12 @@ describe('community plugin install and update hints', () => {
           expect(host.querySelector('[data-testid="market-refresh"]')).not.toBeNull()
         })
 
+        const selectedVersion = () =>
+          host.querySelector('[data-testid="market-card"]')?.getAttribute('data-plugin-version')
+        expect(selectedVersion()).toBe('2.0.0')
+        await choosePluginOption(host.querySelector('[data-testid="plugin-version-picker"]'), 'Version 1.0.0')
+        expect(selectedVersion()).toBe('1.0.0')
+
         const refreshBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')!
         expect(refreshBtn().classList.contains('plugin-market-refresh')).toBe(true)
         const refreshSvg = refreshBtn().querySelector('svg')
@@ -3256,6 +3316,7 @@ describe('community plugin install and update hints', () => {
         expect(refreshCalls).toEqual(['/admin/plugins/api/catalog/refresh'])
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
         expect(host.textContent).toContain('acme/existing')
+        expect(selectedVersion()).toBe('1.0.0')
 
         await act(async () => {
           resolveRefresh?.(Response.json({ items: [], nextCursor: null, communityIndex: updatedSnapshot }))
@@ -3267,6 +3328,7 @@ describe('community plugin install and update hints', () => {
         expect(host.textContent).toContain('acme/brand-new')
         expect(host.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
         expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull()
+        expect(selectedVersion()).toBe('1.0.0')
 
         await act(async () => {
           refreshBtn().click()
@@ -3278,6 +3340,7 @@ describe('community plugin install and update hints', () => {
           'community.loadFailed',
         )
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+        expect(selectedVersion()).toBe('1.0.0')
 
         const retryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh-retry"]')!
         await act(async () => {
@@ -3296,6 +3359,7 @@ describe('community plugin install and update hints', () => {
         await vi.waitFor(() => expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull())
         expect(refreshCalls).toHaveLength(4)
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+        expect(selectedVersion()).toBe('1.0.0')
       } finally {
         controller.dispose()
         surfaceHost.remove()

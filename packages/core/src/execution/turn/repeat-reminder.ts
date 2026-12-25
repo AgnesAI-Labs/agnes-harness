@@ -1,6 +1,8 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type RetentionAttempt, retentionCost } from '@agnes/core-effects/effects/tool-result'
 import type { DecisionSnapshot, ToolResult } from '@agnes/extension-api'
+import type { SessionImpl } from '../../step/session.js'
+import { isToolLookup, observeLookupResult, offeredLookupReminder } from './lookup-repeat.js'
 
 /**
  * A note on a tool result when the model runs the same call again and again: the same tool, the same
@@ -63,6 +65,22 @@ function withoutTiming(content: ToolResult['content']): ToolResult['content'] {
 /** Per session (the owner is the session object): the key of the last call and how many times in a row. */
 const runs = new WeakMap<object, { key: string; count: number }>()
 
+export function withToolResultReminder(
+  s: SessionImpl,
+  call: { name: string; args: unknown; toolUseId: string },
+  result: ToolResult,
+  successful: boolean,
+  retention?: RetentionAttempt,
+): ToolResult {
+  const byteLimit = s.preset.tools.outputMaxBytes
+  const lookup = observeLookupResult(s, call, successful)
+  if (lookup === 'ordinary') return withRepeatReminder(s, call.name, call.args, result, retention, byteLimit)
+  runs.delete(s)
+  return lookup === 'remind'
+    ? appendRepeatReminder(result, offeredLookupReminder, retention, byteLimit)
+    : result
+}
+
 export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   owner: object,
   name: string,
@@ -85,9 +103,18 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   runs.set(owner, { key, count })
   if (!REPEAT_REMINDER_AT.includes(count)) return result
   const text =
-    count === REPEAT_REMINDER_AT[0]
+    count === REPEAT_REMINDER_AT[0] || isToolLookup(name)
       ? (guidance ?? GENTLE)
       : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
+  return appendRepeatReminder(result, text, retention, byteLimit)
+}
+
+function appendRepeatReminder<T extends Pick<ToolResult, 'content'>>(
+  result: T,
+  text: string,
+  retention?: RetentionAttempt,
+  byteLimit = Infinity,
+): T {
   const note = `\n[Repeat reminder] ${text}`
   if (result.content.length >= BLOCK_LIMIT) return result
   const content = [...result.content, { type: 'text' as const, text: note }]

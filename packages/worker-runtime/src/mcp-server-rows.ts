@@ -21,19 +21,23 @@ import {
 } from '@agnes/protocol'
 
 import { leaseMcpConnection } from './mcp-connection-pool.js'
+import { mcpRowObservers, type ObserveMcpRowMount } from './mcp-row-installations.js'
 
 /** One snapshot entry -- structurally `@agnes/resource-control-runtime`'s `McpManagedInput`
  * (`worker-runtime.ts`'s `mcp: readonly McpManagedInput[]`), so the snapshot's own entries are
  * assignable here without this package taking on that (layer-6) dependency itself. */
 export type McpServerSnapshotEntry = Readonly<{
   definition: McpServerDefinitionInput
-  /** Changes whenever anything about this definition changes (daemon-assigned). It becomes the row's
-   * `spec.revision`, hence its `entryRevision`, hence its mount identity -- which is exactly what lets
-   * an edited server replace only its own row (see the doc comment on mcpServerRowsFromDefinitions). */
+  /** Daemon-assigned definition revision. Host uses it to replace only the edited server's row. */
   revision: string
   desired: DesiredState
   trust: TrustState
 }>
+
+type ObservationSource = Readonly<{ revision: string; observe: ObserveMcpRowMount }>
+// Host recreates live MCP factories for retained code from the very same generation data object.
+// Carry the local observer through that handoff without serializing it or matching a stale revision.
+const observationSources = new WeakMap<McpServerSnapshotEntry, ObservationSource>()
 
 export type McpServerRowsResult = Readonly<{
   rows: readonly Readonly<DynamicExtension>[]
@@ -92,13 +96,8 @@ function withLiveReview(
 }
 
 /**
- * Derives one Host-owned `ext:` row per MCP server in a snapshot. Pure: the same `entries`
- * (by value) always derives the same `rows`/`skipped` -- every
- * field of the returned `DynamicExtension`s is computed from `entries` and `opener` alone, and
- * `opener` is definition-agnostic (one instance serves every row, see `McpServerOpener`'s own doc
- * comment), so it never makes two calls with the same input diverge. A row's `factory` closure is a
- * fresh function value each call (functions cannot be identity-compared for "did this derive the
- * same row"), but its own behavior is fully determined by the same inputs.
+ * Derives one Host-owned `ext:` row per MCP server. Equivalent definitions derive the same
+ * Host row specifications. The factory values are fresh and run only when Host installs a row.
  *
  * Which servers become rows is exactly which servers the resource manager would connect
  * (`resource-control-runtime/src/mcp.ts` `connectManaged`): `desired === 'enabled'` and
@@ -112,13 +111,13 @@ function withLiveReview(
  *
  * **Update one row, never the whole tree.** A row never carries a `config`: the definition lives only
  * in the factory's closure, and an edit surfaces as a new `revision` -> `spec.revision` ->
- * `entryRevision` -> mount identity (plugin-runtime's `buildMountIdentity`). `canReuseRowImporter`
- * (host/src/runtime-target-publisher.ts) lets an identity change through the live-tree transaction,
- * so only that server's row is swapped. A row that instead changed its `config` under an unchanged
- * identity would hit the `builtin:` config-equality check there and fall back to a full rebuild --
- * which is why the caller must `prepare()` these rows without a `config` (host/test/assemble/
- * ext-rows-dynamic.test.ts pins both shapes). The extension id itself stays stable per server
- * (`hash8(serverId)`), so an edit is a replace of the same row id, not a remove plus an add.
+ * `entryRevision` -> mount identity (plugin-runtime's `buildMountIdentity`). In
+ * `host-providers/src/runtime-target-publisher.ts`, `canReuseRowImporter` lets an identity change
+ * through the live-tree transaction, so only that server's row is swapped. Changing `config`
+ * under an unchanged identity triggers the `builtin:` config-equality check and a full rebuild.
+ * The caller must `prepare()` these rows without a `config`. Both cases are covered in
+ * `host/test/assemble/ext-rows-dynamic.test.ts`. The extension id stays stable per server
+ * (`hash8(serverId)`), so an edit replaces the existing row.
  */
 export function mcpServerRowsFromDefinitions(
   entries: readonly McpServerSnapshotEntry[],
@@ -127,17 +126,17 @@ export function mcpServerRowsFromDefinitions(
     /** Called when a row's extension starts, with its first connection attempt's outcome. Only a row
      *  Host actually (re)mounts starts; an unchanged row keeps its running instance. */
     onFirstAttempt?(serverId: string, ready: Promise<unknown>): void
-    /** This row's live connection status as it changes over its whole lifetime, not just the first
-     *  attempt (design §3.2). Same "only a (re)mounted row starts" caveat as `onFirstAttempt`. */
+    /** This row's live connection status as it changes over its whole lifetime. */
     onStatus?(serverId: string, event: ConnectionStatusEvent): void
     /** When set, tool discovery can join this row's already-started catalog attempt. */
     startupCatalogWaitMs?: number
   }> = {},
 ): McpServerRowsResult {
+  const observe = mcpRowObservers.get(options)
   const rows: DynamicExtension[] = []
   const skipped: { serverId: string; reason: string }[] = []
   for (const entry of entries) {
-    const { definition, revision } = entry
+    const { definition } = entry
     const serverId = typeof definition?.serverId === 'string' ? definition.serverId : '(unknown)'
     if (!validateResourceControlData('McpServerDefinitionInput', definition).ok) {
       skipped.push({ serverId, reason: 'definition failed protocol schema re-validation' })
@@ -151,13 +150,30 @@ export function mcpServerRowsFromDefinitions(
       skipped.push({ serverId, reason: `trust is ${entry.trust}` })
       continue
     }
-    const extensionId = mcpServerExtensionId(definition.serverId)
+    const observer = observe?.(entry)
+    const generationEntry = observer
+      ? Object.freeze({
+          ...entry,
+          revision: observer.epoch === undefined ? entry.revision : `${entry.revision}#${observer.epoch}`,
+        })
+      : entry
+    const source = observer
+      ? { revision: entry.revision, observe: observer.mount }
+      : observationSources.get(entry)
+    if (source) observationSources.set(generationEntry, source)
+    const revision = generationEntry.revision
+    const displayName = definition.displayName
+    const bindingKind = definition.transport.kind === 'stdio' ? undefined : definition.secretBinding.kind
+    const extensionId = mcpServerExtensionId(serverId)
     const config = mcpServerConfigFromDefinition(definition)
     const snapshotPath = process.env.AGNES_RESOURCE_SNAPSHOT
     const cfg = snapshotPath ? withLiveReview(config, snapshotPath) : config
     rows.push(
       Object.freeze({
-        generation: { kind: 'mcp-server', data: entry as unknown as import('@agnes/protocol').JsonValue },
+        generation: {
+          kind: 'mcp-server',
+          data: generationEntry as unknown as import('@agnes/protocol').JsonValue,
+        },
         spec: Object.freeze({
           id: extensionId,
           package: RELEASE_DEFAULTS.extensionOwner,
@@ -181,29 +197,56 @@ export function mcpServerRowsFromDefinitions(
             artifacts: true as const,
           }),
         }),
-        factory: (ctx: Parameters<typeof mcpCatalogHubFor>[0]) =>
-          extensionFactoryOf(
-            mcpServerExtension(cfg, {
-              catalogHub: mcpCatalogHubFor({ signal: ctx.signal, adapters: ctx.adapters }),
-              displayName: definition.displayName,
-              connect: (_cfg: McpServerConfig, signal: AbortSignal) =>
-                leaseMcpConnection(opener, `${serverId}\0${revision}`, definition, signal),
-              ...(options.startupCatalogWaitMs === undefined
-                ? {}
-                : {
-                    discovery: {
-                      label: definition.displayName.replace(/\s+/gu, ' ').trim().slice(0, 120),
-                      startupWaitMs: options.startupCatalogWaitMs,
-                    },
-                  }),
-              ...(options.onFirstAttempt
-                ? { onFirstAttempt: (ready) => options.onFirstAttempt?.(definition.serverId, ready) }
-                : {}),
-              ...(options.onStatus
-                ? { onStatus: (event) => options.onStatus?.(definition.serverId, event) }
-                : {}),
-            }),
-          ),
+        factory:
+          (ctx: Parameters<typeof mcpCatalogHubFor>[0]): ReturnType<typeof extensionFactoryOf> =>
+          (api) => {
+            // The Host's API signal belongs to this installation. The outer context's signal
+            // belongs to the whole Host. Capture the owner before the supervisor reports connecting.
+            const reporter = source?.observe(
+              Object.freeze({
+                serverId,
+                revision: source.revision,
+                displayName,
+                bindingKind,
+                signal: api.ctx.signal,
+              }),
+            )
+            const firstAttempt = options.onFirstAttempt
+              ? (ready: Promise<unknown>) => options.onFirstAttempt?.(serverId, ready)
+              : undefined
+            return extensionFactoryOf(
+              mcpServerExtension(cfg, {
+                catalogHub: mcpCatalogHubFor({ signal: ctx.signal, adapters: ctx.adapters }),
+                displayName,
+                connect: (_cfg: McpServerConfig, signal: AbortSignal) =>
+                  leaseMcpConnection(opener, `${serverId}\0${revision}`, definition, signal),
+                ...(options.startupCatalogWaitMs === undefined
+                  ? {}
+                  : {
+                      discovery: {
+                        label: displayName.replace(/\s+/gu, ' ').trim().slice(0, 120),
+                        startupWaitMs: options.startupCatalogWaitMs,
+                      },
+                    }),
+                ...(reporter || firstAttempt
+                  ? {
+                      onFirstAttempt(ready: Promise<unknown>) {
+                        if (reporter) reporter.onFirstAttempt(ready, firstAttempt)
+                        else firstAttempt?.(ready)
+                      },
+                    }
+                  : {}),
+                ...(reporter || options.onStatus
+                  ? {
+                      onStatus(event: ConnectionStatusEvent) {
+                        reporter?.onStatus(event)
+                        options.onStatus?.(serverId, event)
+                      },
+                    }
+                  : {}),
+              }),
+            )(api)
+          },
       }),
     )
   }

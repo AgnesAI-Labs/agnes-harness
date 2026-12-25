@@ -2,7 +2,14 @@ import type { Event } from '@agnes/core-common/types'
 import { UI_PROJECTION_DEFAULT_MAX_BYTES, validateAgainst } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { expect, it } from 'vitest'
-import { projectUI } from '../src/project/ui.js'
+import { turnsForNodes } from '../src/project/turns.js'
+import {
+  boundedTimelinePage,
+  projectUI,
+  type SlotFillRunner,
+  turnCharge,
+  UIProjectionCell,
+} from '../src/project/ui.js'
 import { pendingDecision } from '../testkit/decision.js'
 
 const EMOJI = '\u{1F600}'
@@ -62,6 +69,91 @@ function toolTurn(args: Record<string, string>, result: string, name = 'shell', 
     event('turn/end', { reason: 'completed', lastAssistantSeq: null }),
   ]
 }
+
+it('uses the original candidate membership for inline re-cut and current membership for returned turns', async () => {
+  const event = builder()
+  const cell = new UIProjectionCell('bounds')
+  cell.apply([
+    event('user/message', { content: [{ type: 'text', text: `go ${EMOJI}` }] }),
+    event('turn/start', { turn: 1, trigger: 'prompt' }),
+    event('tool/call', { toolUseId: 'call', name: 'shell', args: {}, ordinal: 0 }),
+    event('effect/intent', { effectId: 'run', kind: 'tool', tool: { toolUseId: 'call', name: 'shell' } }),
+    event('turn/end', { reason: 'parked' }),
+    event('turn/start', { turn: 2, trigger: 'prompt' }),
+  ])
+  const inlineFills: SlotFillRunner = async () => [
+    { slot: 'tool.card.inline', extId: 'test/ext', payload: { title: EMOJI.repeat(50) } },
+  ]
+  const opts = { surface: 'tui', inlineFills, maxNodes: 10 } as const
+  const before = await cell.view(opts)
+  const [owner] = before.turns
+  if (!owner) throw new Error('Expected a tool turn')
+  const turnBytes = (turn: (typeof before.turns)[number]) => Buffer.byteLength(JSON.stringify(turn))
+  const maxBytes = Buffer.byteLength(JSON.stringify(before.nodes)) + turnBytes(owner) + 2
+  expect((await cell.opening({ ...opts, maxBytes: maxBytes - 1, turnBytes })).startIndex).toBe(1)
+  expect((await cell.opening({ ...opts, maxBytes, turnBytes })).timeline.nodes).toEqual(before.nodes)
+  expect((await cell.opening({ maxNodes: 0, maxBytes })).timeline.turns).toEqual(before.turns)
+
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const opening = cell.opening({
+    ...opts,
+    maxBytes,
+    turnBytes,
+    inlineFills: async (...args) => {
+      enter()
+      await held
+      return inlineFills(...args)
+    },
+  })
+  expect(await Promise.race([entered.then(() => true), opening.then(() => false)])).toBe(true)
+  cell.apply([
+    event('tool/result', { toolUseId: 'call', content: [{ type: 'text', text: 'late' }], isError: false }),
+    event('turn/end', { reason: 'aborted' }),
+  ])
+  release()
+  const full = await cell.view()
+  expect(await opening).toMatchObject({
+    hasEarlier: false,
+    startIndex: 0,
+    timeline: { upto: full.upto, nodes: before.nodes, turns: full.turns },
+  })
+  expect(full.turns.map(({ status }) => status)).toEqual(['waiting', 'cancelled'])
+  expect(turnsForNodes(full.turns, full.nodes.slice(-1), false)).toHaveLength(2)
+  for (const budget of [maxBytes - 1, maxBytes, maxBytes * 2, maxBytes]) {
+    const page = boundedTimelinePage(
+      full.nodes,
+      full.nodes.length,
+      10,
+      budget,
+      turnCharge(full.turns, turnBytes),
+    )
+    expect(cell.history(full.upto, full.nodes.length, 10, budget, turnBytes)).toEqual({
+      sessionId: 'bounds',
+      cut: full.upto,
+      ...page,
+      turns: turnsForNodes(full.turns, page.nodes, false),
+    })
+  }
+
+  cell.apply([
+    event('session/start', {
+      key: 'bounds',
+      parent: { key: 'parent', boundarySeq: full.upto },
+      preset: 'standard',
+      resolvedProfileHash: null,
+      agnesVersion: '0.0.1',
+    }),
+  ])
+  const inherited = full.turns.map((turn) => ({ ...turn, inherited: true }))
+  expect(cell.history(cell.upto, full.nodes.length, 1, maxBytes, turnBytes).turns).toEqual(inherited)
+})
 
 it('fits repeated model failures in a default page without dropping attempts or changing the ledger', async () => {
   const event = builder()

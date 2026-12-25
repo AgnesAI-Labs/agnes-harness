@@ -9,7 +9,6 @@ import type {
   DeferredInvocationReceipt,
   DeferredInvocationState,
   DeferredJson,
-  DeferredToolInvocation,
   DeferredToolInvocationQueue,
 } from '@agnes/plugin-runtime/deferred-contract'
 import type { RowOriginLookup } from '@agnes/plugin-runtime/host'

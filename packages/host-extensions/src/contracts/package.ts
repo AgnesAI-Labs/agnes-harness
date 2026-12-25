@@ -12,7 +12,6 @@ import type {
   SandboxExecBackend,
   SandboxSeam,
   SandboxWorkspaceBackend,
-  SeamName,
   WorkspaceHookSandbox,
 } from '@agnes/core'
 import type {
@@ -29,11 +28,9 @@ import type {
 import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
 import type { PrivacyTrajectoryCapability } from '@agnes/host-artifacts/trajectory-contract'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
-import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { ComputerUseBackendProvider } from '@agnes/host-computer-use/computer-use/windows-driver-backend'
 import type { AgnesPluginManifestEntry, RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PackageSnapshotCandidateRef, VerifiedRowEntry } from '@agnes/plugin-runtime/host'
-import type { JsonValue } from '@agnes/protocol'
 import type { SkillRuntimeInput } from '@agnes/resource-control-runtime'
 import type { SeamAdapters } from './adapters.js'
 

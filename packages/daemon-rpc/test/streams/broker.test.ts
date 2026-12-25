@@ -70,17 +70,19 @@ function fixture(d = declaration) {
       }
     },
   })
-  const unregister = broker.register({
-    owner: 'sample/plugin',
-    profileId: 'one',
-    activationId: 'active',
-    declaration: d,
-    signal: registrationAbort.signal,
-    validateInput: (input) => JSON.stringify(input) === '{}',
-    handler(_input, ctx) {
-      context = ctx
-    },
-  })
+  const register = (profileId: string, declaration = d) =>
+    broker.register({
+      owner: 'sample/plugin',
+      profileId,
+      activationId: 'active',
+      declaration,
+      signal: registrationAbort.signal,
+      validateInput: (input) => JSON.stringify(input) === '{}',
+      handler(_input, ctx) {
+        context = ctx
+      },
+    })
+  const unregister = register('one')
   const actor = principal()
   const request = {
     owner: 'sample/plugin',
@@ -91,13 +93,15 @@ function fixture(d = declaration) {
   const hello = (grant: PluginStreamGrant, p = actor) => {
     const remote = peer()
     const connection = broker.connect(p, remote.socket)
+    context = undefined
     connection.receive(json({ ticket: grant.ticket }), false)
+    const admitted: StreamContext | undefined = context
     return {
       ...remote,
       connection,
-      get context() {
-        if (!context) throw new Error('handler was not admitted')
-        return context
+      get context(): StreamContext {
+        if (!admitted) throw new Error('handler was not admitted')
+        return admitted
       },
     }
   }
@@ -106,6 +110,7 @@ function fixture(d = declaration) {
     actor,
     request,
     hello,
+    register,
     registrationAbort,
     admissionAbort,
     unregister,
@@ -225,47 +230,57 @@ describe('authenticated stream broker', () => {
   })
   it('keeps media bounded and independent of control; reliable events request reopen', async () => {
     const f = fixture()
-    const media = f.hello(await f.broker.open(f.actor, f.request))
+    const grant = await f.broker.open(f.actor, f.request)
+    const media = f.hello(grant)
+    const frame = new Uint8Array(32)
     let drops = 0
     media.context.stream.onDrop(({ count }) => {
       drops += count
     })
-    media.socket.bufferedAmount = 2097152
-    for (let i = 0; i < 100; i++) expect(media.context.stream.send(new Uint8Array(32))).toBe('dropped')
+    media.socket.bufferedAmount = declaration.maxBufferedBytes
+    for (let i = 0; i < 100; i++) expect(media.context.stream.send(frame)).toBe('dropped')
     expect(drops).toBe(100)
     expect(media.sent).toHaveLength(1)
-    let controlContext: StreamContext | undefined
-    f.broker.register({
-      owner: 'sample/plugin',
-      profileId: 'one',
-      activationId: 'active',
-      signal: f.registrationAbort.signal,
-      declaration: {
-        ...declaration,
-        name: 'sample.control',
-        lane: 'control',
-        directions: ['inbound', 'outbound'],
-        controlService: 'sample.effect',
-        maxFrameBytes: 4096,
-        maxBufferedBytes: 32768,
-        maxBytesPerSecond: 122880,
-      },
-      validateInput: () => true,
-      handler(_input, ctx) {
-        controlContext = ctx
-      },
+    f.register('one', {
+      ...declaration,
+      name: 'sample.control',
+      lane: 'control',
+      directions: ['inbound', 'outbound'],
+      controlService: 'sample.effect',
+      maxFrameBytes: 4096,
+      maxBufferedBytes: 32768,
+      maxBytesPerSecond: 122880,
     })
-    const grant = await f.broker.open(f.actor, { ...f.request, name: 'sample.control' })
-    const control = peer(),
-      connection = f.broker.connect(f.actor, control.socket)
-    connection.receive(json({ ticket: grant.ticket }), false)
-    if (!controlContext) throw new Error('control was not admitted')
-    expect(controlContext.stream.send({ stop: true })).toBe('accepted')
+    const control = f.hello(await f.broker.open(f.actor, { ...f.request, name: 'sample.control' }))
+    expect(control.context.stream.send({ stop: true })).toBe('accepted')
+
+    f.register('two')
+    const other = principal('two')
+    const foreignRequest = { ...f.request, scope: { kind: 'profile', profileId: other.profileId } }
+    const foreign = f.hello(await f.broker.open(other, foreignRequest), other)
+    expect(foreign.context.signal.aborted).toBe(false)
+    foreign.socket.bufferedAmount = declaration.maxBufferedBytes
+    const pending = peer()
+    f.broker.connect(f.actor, pending.socket)
+    pending.socket.bufferedAmount = declaration.maxBufferedBytes
+    const sibling = principal('one', 'sibling')
+    for (let i = 0; i < 7; i++) {
+      const remote = f.hello(await f.broker.open(sibling, f.request), sibling)
+      remote.socket.bufferedAmount = declaration.maxBufferedBytes
+    }
+    const bytes = encodePluginStreamBinary(grant.streamId, 0, frame).byteLength
+    media.socket.bufferedAmount = 16 * 1024 * 1024 - 7 * declaration.maxBufferedBytes - bytes - 32768
     control.socket.bufferedAmount = 32768
-    expect(controlContext.stream.send({ stop: true })).toBe('closed')
+    expect(media.context.stream.send(frame)).toBe('accepted')
+    control.socket.bufferedAmount++
+    expect(media.context.stream.send(frame)).toBe('dropped')
+    control.socket.bufferedAmount--
+    expect(media.context.stream.send(frame)).toBe('accepted')
+    media.socket.bufferedAmount++
+    expect(media.context.stream.send(frame)).toBe('dropped')
+    expect(control.context.stream.send({ stop: true })).toBe('closed')
     expect(control.closed[0]).toEqual({ code: 1013, reason: 'overloaded' })
-    media.socket.bufferedAmount = 0
-    expect(media.context.stream.send(new Uint8Array(32))).toBe('accepted')
+    expect(media.context.stream.send(frame)).toBe('accepted')
     const e = fixture({ ...declaration, lane: 'events' })
     const events = e.hello(await e.broker.open(e.actor, e.request))
     events.socket.bufferedAmount = 2097152
@@ -332,10 +347,28 @@ describe('authenticated stream broker', () => {
       f.broker.connect(f.actor, p.socket)
       peers.push(p)
     }
-    const extra = peer()
-    expect(() => f.broker.connect(f.actor, extra.socket)).toThrow('OVERLOADED')
+    const expectOverloaded = (actor: StreamPrincipal) => {
+      const extra = peer()
+      expect(() => f.broker.connect(actor, extra.socket)).toThrow('OVERLOADED')
+      expect(extra.closed).toEqual([{ code: 1013, reason: 'overloaded' }])
+    }
+    expectOverloaded({ ...f.actor, connectionId: 'another-login' })
+    for (let i = 0; i < 24; i++) f.broker.connect(principal('one', `other-${i}`), peer().socket)
+    expectOverloaded(principal('one', 'extra'))
     await vi.advanceTimersByTimeAsync(5000)
     expect(peers.every((p) => p.closed[0]?.reason === 'expired')).toBe(true)
+
+    const replacement = f.broker.connect(f.actor, peer().socket)
+    for (let i = 1; i < 1024; i++) {
+      const profile = i < 32 ? 'one' : `profile-${Math.floor(i / 32)}`
+      f.broker.connect(principal(profile, `user-${i % 4}`), peer().socket)
+    }
+    const extra = principal('extra')
+    expectOverloaded(extra)
+    replacement.disconnect()
+    replacement.disconnect()
+    f.broker.connect(f.actor, peer().socket)
+    expectOverloaded(extra)
     f.broker.close()
   })
 })

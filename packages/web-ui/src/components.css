@@ -138,8 +138,8 @@
   }
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button):disabled,
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button)[aria-disabled="true"] {
-    color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-subtle);
+    color: var(--agnes-button-disabled-content);
+    background: var(--agnes-button-disabled-bg);
     border-color: transparent;
     box-shadow: none;
     opacity: 1;
@@ -1012,7 +1012,7 @@
     align-items: center;
     gap: var(--s12);
     min-height: 56px;
-    padding-block: var(--s10);
+    padding-block: var(--s10) calc(var(--s10) - 1px);
     border-bottom: 1px solid var(--agnes-line-primary);
     color: var(--agnes-text-primary);
   }
@@ -1991,12 +1991,12 @@
     opacity: 0;
     pointer-events: none;
   }
-  .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
-    content-visibility: hidden;
-  }
   .agh-expand-clip {
     overflow: clip;
     min-block-size: 0;
+  }
+  .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
+    content-visibility: hidden;
   }
   .agh-disclosure-chevron,
   .agnes-settings-expand > .agnes-settings-drill > .agnes-settings-chevron {
@@ -3990,17 +3990,12 @@
   #settings-operation-notices:not(:empty) {
     padding: var(--s12) var(--s32);
   }
-  #settings-operation-notices > * + * {
-    margin-top: var(--s8);
-  }
-}
-
-@layer base {
   .agh-feedback-notices {
     width: min(50rem, calc(100% - var(--s32)));
     margin-inline: auto;
   }
-  .agh-feedback-notices > * + * {
+  .agh-feedback-notices > * + *,
+  #settings-operation-notices > * + * {
     margin-top: var(--s8);
   }
   #settings-operation-notices .agh-feedback-notices {
@@ -4242,15 +4237,15 @@
     border-color: var(--agnes-line-emphasis);
     box-shadow: none;
   }
-  .agh-stepped-slider-track:has(.agh-stepped-slider-input:hover:not(:disabled)) .agh-stepped-slider-thumb {
-    transform: translate(-50%, -50%) scale(1.12);
-  }
   .agh-stepped-slider-track:has(.agh-stepped-slider-input:focus-visible) .agh-stepped-slider-thumb {
     outline: var(--focus-outline);
     outline-offset: 1px;
     box-shadow:
       0 0 0 3px var(--agnes-focus-ring-soft),
       var(--shadow-knob);
+  }
+  .agh-stepped-slider-track:has(.agh-stepped-slider-input:hover:not(:disabled)) .agh-stepped-slider-thumb {
+    transform: translate(-50%, -50%) scale(1.12);
   }
   .agh-stepped-slider-input {
     position: absolute;
@@ -4326,21 +4321,23 @@
 }
 
 @layer ui {
-  /* Medium filled buttons share geometry and interaction states. */
-  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
+  /* Normal filled buttons use the same geometry for React and native callers. */
+  :is(
+    .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary),
+    .primary-button,
+    .secondary-button
+  ):not(.agh-btn--icon, .agh-btn--sm, .compact) {
+    box-sizing: border-box;
     height: 36px;
     min-height: 36px;
+    min-width: 40px;
     padding: var(--s8) var(--s16);
+    gap: var(--s8);
+    border-width: 0;
     border-radius: var(--radius-control);
     font-size: 13px;
-    line-height: 20px;
-  }
-  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
-    box-sizing: border-box;
-    min-width: 40px;
-    gap: var(--s8);
-    border: 0;
     font-weight: 400;
+    line-height: 20px;
     box-shadow: none;
   }
   .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)
@@ -4350,32 +4347,30 @@
     color: currentColor;
     flex-shrink: 0;
   }
-  .agh-btn.agh-btn--md.agh-btn--secondary:not(.agh-btn--icon):not(:disabled):not([aria-disabled="true"]) {
-    color: var(--agnes-action-soft-text);
-    background: var(--agnes-brand-emphasis-soft);
-    box-shadow: none;
-  }
-  .agh-btn.agh-btn--md.agh-btn--secondary:not(.agh-btn--icon):hover:not(:disabled):not(
-    [aria-disabled="true"]
-  ) {
-    background: var(--agnes-bg-hover);
-  }
-  .agh-btn.agh-btn--md.agh-btn--primary:not(.agh-btn--icon):not(:disabled):not([aria-disabled="true"]) {
-    color: var(--agnes-text-inverse);
-    background: var(--agnes-brand-primary);
-    box-shadow: none;
-  }
-  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon):is(
+  :is(.agh-btn.agh-btn--md.agh-btn--secondary, .secondary-button):not(
+    .agh-btn--icon,
+    .agh-btn--sm,
+    .compact,
     :disabled,
     [aria-disabled="true"]
   ) {
-    color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-subtle);
-    opacity: 1;
-    box-shadow: none;
+    color: var(--agnes-button-outline-content);
+    background: var(--agnes-bg-control);
   }
-  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon):focus-visible {
-    outline: var(--focus-outline);
+  :is(.agh-btn.agh-btn--md.agh-btn--secondary, .secondary-button):hover:not(
+    .agh-btn--icon,
+    .agh-btn--sm,
+    .compact,
+    :disabled,
+    [aria-disabled="true"]
+  ) {
+    background: color-mix(in srgb, var(--agnes-bg-control) 84%, var(--agnes-bg-control-hover));
+  }
+  :is(
+    .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary),
+    .primary-button,
+    .secondary-button
+  ):not(.agh-btn--icon, .agh-btn--sm, .compact):focus-visible {
     outline-offset: var(--s2);
     box-shadow: none;
   }

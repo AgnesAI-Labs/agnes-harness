@@ -7,10 +7,15 @@ import {
 import { appServerErrorMessage } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import { appReadOnly } from '../app-notices.js'
+import { lookupSession } from '../session-lookup.js'
 import type { SessionBinding } from './session-owner.js'
 
 type ViewScan = { fromSeq: number; throughSeq: number } | undefined
 type ReadOnlyNotice = Pick<SessionViewNotice, 'actions' | 'localized'>
+type OpeningPreview = {
+  row: ReturnType<typeof lookupSession>
+  onTitle?: (title: string) => void
+}
 
 const PAGE = 200
 /** The opening preview shows about what the formal opening will (its `WEB_OPENING` window). */
@@ -59,6 +64,7 @@ export function createReadOnlyController(
     | 'renderControls'
     | 'run'
     | 'sessionBinding'
+    | 'sessionRows'
     | 'sessionTitles'
     | 't'
     | 'windowAtStart'
@@ -75,19 +81,34 @@ export function createReadOnlyController(
   let scan: ViewScan
 
   /** Fetches a view and commits it in one step; false when a newer request or selection superseded it. */
-  async function load(id: string, maxNodes: number, epoch: SessionBinding): Promise<boolean> {
-    const ticket = ++latest
+  async function load(
+    id: string,
+    maxNodes: number,
+    epoch: SessionBinding,
+    opening?: OpeningPreview,
+  ): Promise<boolean> {
+    latest++
     reading?.abort()
     const request = new AbortController()
     reading = request
+    const current = () => reading === request && context.sessionBinding.isCurrent(epoch)
     try {
+      const previousTitle = context.sessionTitles.get(id)
+      const titleRead = (opening?.row ?? lookupSession(context.client, id, current)).catch(() => undefined)
       const [view, metadata] = await Promise.all([
         context.client.session.view(id, { maxNodes }, { signal: request.signal }),
-        context.client.session.list({ q: { prefix: id }, limit: 100 }).catch(() => undefined),
+        titleRead,
       ])
-      if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return false
-      const title = metadata?.items.find((row) => row.sessionId === id)?.title
-      if (title) context.sessionTitles.set(id, title)
+      if (!current()) return false
+      const listed = opening && context.sessionRows.find((row) => row.sessionId === id)
+      const row = listed ?? metadata
+      const canSetTitle = opening
+        ? !context.sessionTitles.has(id)
+        : context.sessionTitles.get(id) === previousTitle
+      if (row?.sessionId === id && row.title && canSetTitle) {
+        context.sessionTitles.set(id, row.title)
+        opening?.onTitle?.(row.title)
+      }
       scan = view.history.scan
       context.readOnly = { id, maxNodes, hasEarlier: view.history.hasEarlier }
       // Before admission, recorded views bind only the presentation identity. Admission may
@@ -98,7 +119,7 @@ export function createReadOnlyController(
       return true
     } catch (error) {
       // An obsolete failure must not replace the current selection with recovery UI either.
-      if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return false
+      if (!current()) return false
       throw error
     } finally {
       if (reading === request) reading = undefined
@@ -213,8 +234,8 @@ export function createReadOnlyController(
     void read()
   }
 
-  async function preview(id: string, epoch: SessionBinding): Promise<void> {
-    if (!(await load(id, PREVIEW_PAGE, epoch))) return
+  async function preview(id: string, epoch: SessionBinding, opening?: OpeningPreview): Promise<void> {
+    if (!(await load(id, PREVIEW_PAGE, epoch, opening))) return
     const ticket = latest
     // A cold page still needs its profile-level conversation/composer presenters to display the
     // preview. If admission raced this read, reconcile its current generation instead; load()

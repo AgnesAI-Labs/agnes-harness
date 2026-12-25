@@ -513,7 +513,6 @@ it('untrusts a package through the admin plane and refreshes its roster authorit
     },
   })
   const run = async (method: Parameters<typeof admin.call>[0], params: Record<string, unknown>) => {
-    console.log('DEBUG_RUN_UNTRUST', method, params)
     const receipt = (await admin.call(method, params, authority)) as { operationId: string }
     expect(await operation(admin, profile, receipt.operationId)).toMatchObject({ state: 'completed' })
   }

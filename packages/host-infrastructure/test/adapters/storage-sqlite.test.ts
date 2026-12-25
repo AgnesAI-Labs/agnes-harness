@@ -1,13 +1,19 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { defaultIds, openTracked, projectUI, SessionLogImpl } from '@agnes/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pendingDecision } from '../../../core-ledger/testkit/decision.js'
 import { ev } from '../../../host/test/adapters/events.js'
 import { assertCaptureComplete, retireConnection } from '../../src/adapters/sqlite-guard.js'
-import { createSqliteStorage, DDL, ownerFile, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
+import {
+  createSqliteStorage,
+  DDL,
+  daemonArtifactHistoryStamp,
+  ownerFile,
+  type SqliteStorage,
+} from '../../src/adapters/storage-sqlite.js'
 
 describe('storage-sqlite', () => {
   // `now` is reset per test on purpose: as a module-scope `let` mutated by the lease test it made
@@ -29,9 +35,27 @@ describe('storage-sqlite', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  function ledgerConnection(): DatabaseSync {
+    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+    try {
+      s.journalMode()
+      const db = prepare.mock.contexts[0]
+      if (!(db instanceof DatabaseSync)) throw new Error('Expected the ledger connection')
+      return db
+    } finally {
+      prepare.mockRestore()
+    }
+  }
+
   it('recovers the connection after commit and rollback both fail', async () => {
     const claim = { writerRunId: 'owner', ttlMs: 30_000 }
     await s.open('healthy', claim)
+    await s.createChild('healthy', 0, 'child')
+    const originalScan = s.scan
+    const artifactBefore = daemonArtifactHistoryStamp(s, 'child')
+    expect(typeof artifactBefore).toBe('symbol')
+    const before = await s.historyReadStamp?.('healthy')
+    expect(typeof before).toBe('symbol')
     const table = s.tables('@test/owner').table('local_items')
     table.exec('CREATE TABLE local_items (v INTEGER)')
     const exec = DatabaseSync.prototype.exec
@@ -48,6 +72,19 @@ describe('storage-sqlite', () => {
     } finally {
       fault.mockRestore()
     }
+    await expect(s.historyReadStamp?.('healthy')).resolves.toBeUndefined()
+    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+    try {
+      expect(daemonArtifactHistoryStamp(s, 'child')).toBeUndefined()
+      expect(prepare).not.toHaveBeenCalled()
+    } finally {
+      prepare.mockRestore()
+    }
+    await expect(originalScan('child', { limit: 1 })).resolves.toEqual([])
+    expect(s.scan).toBe(originalScan)
+    const artifactAfter = daemonArtifactHistoryStamp(s, 'child')
+    expect(typeof artifactAfter).toBe('symbol')
+    expect(artifactAfter).not.toBe(artifactBefore)
     expect(() => table.transaction(() => table.exec('INSERT INTO local_items VALUES (2)'))).toThrowError(
       expect.objectContaining({ code: 'STORAGE_OUTCOME_UNKNOWN' }),
     )
@@ -55,6 +92,9 @@ describe('storage-sqlite', () => {
     reopened.transaction(() => reopened.exec('INSERT INTO local_items VALUES (2)'))
     expect(reopened.all('SELECT v FROM local_items')).toEqual([{ v: 2 }])
     await s.open('healthy', claim)
+    const after = await s.historyReadStamp?.('healthy')
+    expect(typeof after).toBe('symbol')
+    expect(after).not.toBe(before)
     await s.open('failed', { ...claim, writerRunId: 'replacement' })
   })
 
@@ -336,6 +376,134 @@ describe('storage-sqlite', () => {
     expect(r).toEqual({ firstSeq: 1, seqs: [1, 2] })
     expect(await s.registers('k')).toEqual([{ register: 'op.state', key: 'main', seq: 2, data: { step: 1 } }])
   })
+
+  it.each(['ledger', 'peer'] as const)(
+    'invalidates a history read stamp after %s edits below the tail',
+    async (writer) => {
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      await s.commit('k', {
+        events: [1, 2, 3].map((n) => ev('user/message', { n })),
+        expectedWriterRunId: 'r1',
+      })
+      const db = writer === 'ledger' ? ledgerConnection() : new DatabaseSync(s.file)
+      try {
+        const original = await s.historyReadStamp?.('k')
+        expect(typeof original).toBe('symbol')
+        expect(await s.historyReadStamp?.('k')).toBe(original)
+        const update = db.prepare('UPDATE events SET data = ? WHERE session_key = ? AND seq = 2')
+        const erase = db.prepare('DELETE FROM events WHERE session_key = ? AND seq = 2')
+        const restore = db.prepare(
+          `INSERT INTO events (session_key, seq, ts, id, type, actor, origin, trust, data)
+         SELECT session_key, 2, ts, 'restored', type, actor, origin, trust, ?
+         FROM events WHERE session_key = ? AND seq = 3`,
+        )
+        let previous = original
+        for (const { write, values } of [
+          { write: () => update.run('{"n":20}', 'k'), values: [1, 20, 3] },
+          { write: () => erase.run('k'), values: [1, 3] },
+          { write: () => restore.run('{"n":2}', 'k'), values: [1, 2, 3] },
+        ]) {
+          expect(write().changes).toBe(1)
+          const stamp = await s.historyReadStamp?.('k')
+          expect(typeof stamp).toBe('symbol')
+          expect(stamp).not.toBe(previous)
+          expect(await s.historyReadStamp?.('k')).toBe(stamp)
+          const events = await s.scan('k', { limit: 10 })
+          expect(events.at(-1)?.seq).toBe(3)
+          expect(events.map((event) => (event.data as { n: number }).n)).toEqual(values)
+          previous = stamp
+        }
+      } finally {
+        if (writer === 'peer') db.close()
+      }
+    },
+  )
+
+  it.each(['history', 'artifact'] as const)(
+    'discards a %s stamp on transactional or failed samples',
+    async (kind) => {
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
+      const db = ledgerConnection()
+      const readStamp = () =>
+        kind === 'history' ? s.historyReadStamp?.('k') : daemonArtifactHistoryStamp(s, 'k')
+      const original = await readStamp()
+      expect(typeof original).toBe('symbol')
+      db.exec('BEGIN')
+      try {
+        expect(await readStamp()).toBeUndefined()
+      } finally {
+        db.exec('ROLLBACK')
+      }
+      const afterTransaction = await readStamp()
+      expect(typeof afterTransaction).toBe('symbol')
+      expect(afterTransaction).not.toBe(original)
+
+      db.exec('BEGIN')
+      try {
+        db.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
+      } finally {
+        db.exec('ROLLBACK')
+      }
+      expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 1 })
+      const afterRollback = await readStamp()
+      expect(typeof afterRollback).toBe('symbol')
+      expect(afterRollback).not.toBe(afterTransaction)
+
+      const sample = db.prepare('PRAGMA main.data_version')
+      const fault = vi.spyOn(Object.getPrototypeOf(sample), 'get').mockImplementationOnce(() => {
+        throw new Error('injected marker read failure')
+      })
+      try {
+        expect(await readStamp()).toBeUndefined()
+      } finally {
+        fault.mockRestore()
+      }
+      const afterFailure = await readStamp()
+      expect(typeof afterFailure).toBe('symbol')
+      expect(afterFailure).not.toBe(afterRollback)
+      expect(await readStamp()).toBe(afterFailure)
+    },
+  )
+
+  it.each(['history', 'artifact'] as const)(
+    'rejects a %s stamp sampled across a peer commit',
+    async (kind) => {
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
+      const stamp = () =>
+        kind === 'history' ? s.historyReadStamp?.('k') : daemonArtifactHistoryStamp(s, 'k')
+      const original = await stamp()
+      expect(typeof original).toBe('symbol')
+      const peer = new DatabaseSync(s.file)
+      try {
+        peer.exec('BEGIN IMMEDIATE')
+        peer.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
+        expect(await stamp()).toBe(original)
+        const statement = peer.prepare('PRAGMA main.data_version')
+        const get = statement.get
+        const intervene = vi.spyOn(Object.getPrototypeOf(statement), 'get').mockImplementation(function (
+          this: StatementSync,
+          ...args: unknown[]
+        ) {
+          const row: unknown = Reflect.apply(get, this, args)
+          if (this.sourceSQL === 'PRAGMA main.data_version' && peer.isTransaction) peer.exec('COMMIT')
+          return row
+        })
+        try {
+          expect(await stamp()).toBeUndefined()
+        } finally {
+          intervene.mockRestore()
+        }
+        expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 2 })
+        const after = await stamp()
+        expect(typeof after).toBe('symbol')
+        expect(after).not.toBe(original)
+      } finally {
+        peer.close()
+      }
+    },
+  )
   it('reads bounded presentation rows without changing originals or admitting a removed tail', async () => {
     const opts = {
       storage: s,
@@ -455,6 +623,10 @@ describe('storage-sqlite', () => {
     expect(reopened.ui.diagnostics().applied).toBe(1_001)
     // Rows are folded while the open verifies them; nothing reads them a second time.
     expect(scannedFrom).toEqual([])
+    await s.createChild('cached', 1_001, 'history-child')
+    await expect(s.scan('history-child', { fromSeq: 1, toSeq: 1_001 })).rejects.toMatchObject({
+      code: 'E_SCAN_TRUNCATED',
+    })
     await reopened.log.close()
   })
   it('reports an op cell written as a cell to crash reclaim', async () => {
@@ -567,6 +739,8 @@ describe('storage-sqlite', () => {
   // distinguishes a rolled-back batch from a partially applied one.
   it('a failure part-way through a batch rolls the whole batch back', async () => {
     await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+    const before = await s.historyReadStamp?.('k')
+    expect(typeof before).toBe('symbol')
     const circular: Record<string, unknown> = {}
     circular.self = circular
     await expect(
@@ -576,6 +750,9 @@ describe('storage-sqlite', () => {
       }),
     ).rejects.toThrow()
     expect((await s.scan('k', { limit: 10 })).length).toBe(0)
+    const after = await s.historyReadStamp?.('k')
+    expect(typeof after).toBe('symbol')
+    expect(after).not.toBe(before)
     expect((await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })).lastSeq).toBe(0)
   })
   it('rolls back the register rows of a failed batch too, not only the events', async () => {
@@ -739,6 +916,8 @@ describe('storage-sqlite', () => {
       expectedWriterRunId: 'r1',
     })
     await s.createChild('p', 2, 'c')
+    await expect(s.historyReadStamp?.('missing')).resolves.toBeUndefined()
+    await expect(s.historyReadStamp?.('c')).resolves.toBeUndefined()
     expect(await s.open('c', { writerRunId: 'r9', ttlMs: 1000 })).toMatchObject({
       lastSeq: 2,
       parent: { key: 'p', boundarySeq: 2 },
@@ -747,6 +926,89 @@ describe('storage-sqlite', () => {
       (await s.commit('c', { events: [ev('session/start', {})], expectedWriterRunId: 'r9' })).seqs,
     ).toEqual([3])
     expect((await s.scan('c', { fromSeq: 1, limit: 10 })).map((e) => e.seq)).toEqual([1, 2, 3])
+    expect((await s.scan('c', { fromSeq: 2, order: 'desc', limit: 2 })).map((e) => e.seq)).toEqual([3, 2])
+    expect((await s.scan('c', { fromSeq: 3, limit: 10 })).map((e) => e.seq)).toEqual([3])
+    expect((await s.scanLean('c', { fromSeq: 3, limit: 1 })).map((e) => e.seq)).toEqual([3])
+    await expect(s.scan('c', { fromSeq: 3, limit: 0 })).rejects.toMatchObject({ code: 'E_SCAN_UNBOUNDED' })
+    await expect(s.historyReadStamp?.('c')).resolves.toBeUndefined()
+    expect(typeof (await s.historyReadStamp?.('p'))).toBe('symbol')
+  })
+
+  it('invalidates an artifact history stamp on a same-head edit to a grandparent prefix', async () => {
+    const claim = { writerRunId: 'writer', ttlMs: 1000 }
+    await s.open('root', claim)
+    await s.commit('root', {
+      events: [1, 2, 3].map((n) => ev('user/message', { n })),
+      expectedWriterRunId: claim.writerRunId,
+    })
+    await s.createChild('root', 2, 'middle')
+    await s.open('middle', claim)
+    await s.commit('middle', {
+      events: [ev('user/message', { n: 30 })],
+      expectedWriterRunId: claim.writerRunId,
+    })
+    await s.createChild('middle', 3, 'leaf')
+    await s.open('leaf', claim)
+    await s.commit('leaf', {
+      events: [ev('user/message', { n: 40 })],
+      expectedWriterRunId: claim.writerRunId,
+    })
+    const stamp = () => daemonArtifactHistoryStamp(s, 'leaf')
+    const read = () => s.scan('leaf', { limit: 10 })
+    const original = stamp()
+    expect(typeof original).toBe('symbol')
+    expect(stamp()).toBe(original)
+    await expect(s.historyReadStamp?.('leaf')).resolves.toBeUndefined()
+    expect(stamp()).toBe(original)
+    const before = await read()
+    expect(before.map((event) => event.data)).toEqual([{ n: 1 }, { n: 2 }, { n: 30 }, { n: 40 }])
+    const peer = new DatabaseSync(s.file)
+    try {
+      peer.prepare('UPDATE events SET data = ? WHERE session_key = ? AND seq = 1').run('{"n":10}', 'root')
+      const after = await read()
+      expect(after[0]?.data).toEqual({ n: 10 })
+      expect(after.at(-1)).toEqual(before.at(-1))
+      const edited = stamp()
+      expect(typeof edited).toBe('symbol')
+      expect(edited).not.toBe(original)
+
+      peer.prepare('UPDATE sessions SET boundary_seq = 1 WHERE session_key = ?').run('middle')
+      peer.exec(`INSERT INTO events (session_key, seq, ts, id, type, actor, origin, trust, data)
+        SELECT 'middle', 2, ts, 'middle-at-2', type, actor, origin, trust, '{"n":20}'
+        FROM events WHERE session_key = 'root' AND seq = 2`)
+      expect((await read()).map((event) => event.data)).toEqual([{ n: 10 }, { n: 20 }, { n: 30 }, { n: 40 }])
+      const cut = stamp()
+      expect(typeof cut).toBe('symbol')
+      expect(cut).not.toBe(edited)
+
+      // A fork may cut inside the parent's inherited prefix. The walk must still validate
+      // every edge, including the root header that supplies the first row.
+      await s.createChild('leaf', 1, 'early')
+      expect((await s.scan('early', { limit: 10 })).map((event) => event.data)).toEqual([{ n: 10 }])
+      expect(typeof daemonArtifactHistoryStamp(s, 'early')).toBe('symbol')
+      const root = peer.prepare('UPDATE sessions SET parent_key = ?, boundary_seq = ? WHERE session_key = ?')
+      for (const [parent, boundary] of [
+        ['missing', 1],
+        ['middle', 1],
+        ['', 1],
+        [null, 1],
+      ] as const) {
+        root.run(parent, boundary, 'root')
+        expect(daemonArtifactHistoryStamp(s, 'early')).toBeUndefined()
+      }
+      root.run('middle', 1, 'root')
+      await expect(read()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+      await expect(s.scan('leaf', { fromSeq: 4, limit: 1 })).rejects.toMatchObject({
+        code: 'E_LEDGER_INTEGRITY',
+      })
+      root.run(null, null, 'root')
+      root.run('root', 4, 'middle')
+      expect(daemonArtifactHistoryStamp(s, 'early')).toBeUndefined()
+      root.run('root', 1, 'middle')
+      expect(typeof daemonArtifactHistoryStamp(s, 'early')).toBe('symbol')
+    } finally {
+      peer.close()
+    }
   })
   it('compares inherited plan revisions at the fork boundary and honors local tombstones after reopening', async () => {
     const claim = { writerRunId: 'writer', ttlMs: 1000 }
@@ -957,10 +1219,28 @@ describe('storage-sqlite', () => {
   it('close is idempotent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-sqlite-close-'))
     const s = createSqliteStorage({ file: join(dir, 'x.db'), tablesDir: join(dir, 'tables') })
-    s.tables('@agnes/base').table('t')
-    await s.close()
-    await expect(s.close()).resolves.toBeUndefined()
-    rmSync(dir, { recursive: true, force: true })
+    try {
+      s.tables('@agnes/base').table('t')
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      const before = await s.historyReadStamp?.('k')
+      expect(typeof before).toBe('symbol')
+      const closing = s.close()
+      await expect(s.historyReadStamp?.('k')).resolves.toBeUndefined()
+      await closing
+      await expect(s.close()).resolves.toBeUndefined()
+      await expect(s.historyReadStamp?.('k')).resolves.toBeUndefined()
+      const reopened = createSqliteStorage({ file: s.file, tablesDir: join(dir, 'tables') })
+      try {
+        const after = await reopened.historyReadStamp?.('k')
+        expect(typeof after).toBe('symbol')
+        expect(after).not.toBe(before)
+      } finally {
+        await reopened.close()
+      }
+    } finally {
+      await s.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('refuses an owner DB that still contains a session_profiles table', async () => {

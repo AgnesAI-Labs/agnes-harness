@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isTestFile, listSourceFiles, repoRoot } from './repo.js'
+import { listSourceFiles, productSourceFiles, repoRoot } from './repo.js'
 
 const root = repoRoot()
 const writer = join(root, 'packages/package-manager/src')
+const writerPrefix = `${writer}${sep}`
 const hosts = [
   'host',
   'host-common',
@@ -64,9 +65,8 @@ describe('Package lifecycle ownership', () => {
     }
   })
   it('no other production package writes the lock or package store', () => {
-    for (const file of listSourceFiles(join(root, 'packages'))) {
-      if (!file.includes(`${sep}src${sep}`) || isTestFile(file) || file.startsWith(`${writer}${sep}`))
-        continue
+    for (const file of productSourceFiles(root)) {
+      if (file.startsWith(writerPrefix)) continue
       expect(storageViolation(readFileSync(file, 'utf8')), relative(root, file)).toBe(false)
     }
   })

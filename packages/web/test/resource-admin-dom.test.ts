@@ -649,13 +649,21 @@ it('uses shared pickers for transport, permitted credentials and headers, then r
   expect(byId('mcp-url-row').hidden).toBe(false)
   expect(byId('mcp-oauth-row').hidden).toBe(false)
   expect(byId('mcp-secret-kind-trigger').textContent).toBe('No credentials')
-  byId('mcp-secret-kind-trigger').click()
-  expect(
-    [...document.querySelectorAll('#mcp-secret-kind-listbox [role="option"]')].map(
-      (option) => option.textContent,
-    ),
-  ).toEqual(['No credentials', 'HTTP Bearer', 'HTTP API Key', 'OAuth'])
-  byId('mcp-secret-kind-listbox-2').click()
+  const credentialPicker = byId('mcp-secret-kind-trigger')
+  credentialPicker.click()
+  const listbox = byId('mcp-secret-kind-listbox')
+  expect(credentialPicker.getAttribute('aria-controls')).toBe(listbox.id)
+  expect(listbox.getAttribute('role')).toBe('listbox')
+  const options = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')]
+  expect(options.map((option) => option.textContent)).toEqual([
+    'No credentials',
+    'HTTP Bearer',
+    'HTTP API Key',
+    'OAuth',
+  ])
+  const apiKey = options.find((option) => option.textContent === 'HTTP API Key')
+  if (!apiKey) throw new Error('Missing HTTP API Key credential option')
+  apiKey.click()
   expect(byId('mcp-header-row').hidden).toBe(false)
   byId('mcp-header-name-trigger').click()
   byId('mcp-header-name-listbox-1').click()

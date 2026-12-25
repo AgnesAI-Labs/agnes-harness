@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, realpathSync, statSync, watch as watchFs } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readContextConfig } from '@agnes/base'
@@ -122,44 +123,34 @@ function syncSkillLinks(
   for (const link of wanted.values()) {
     if (linked.has(link.path)) continue
     try {
+      let linkHandle: WatchHandle | undefined
+      const isCurrent = () => linkHandle !== undefined && linked.get(link.path) === linkHandle
       const onEvent = (file: string | null) => {
-        if (!link.dir || isSkillChange(file === null ? null : `linked/${file}`)) onChange()
+        if (isCurrent() && (!link.dir || isSkillChange(file === null ? null : `linked/${file}`))) onChange()
       }
       const drop = () => {
+        if (!isCurrent()) return
         linked.get(link.path)?.close()
         linked.delete(link.path)
       }
-      linked.set(link.path, watch(link.path, link.dir, onEvent, drop))
+      linkHandle = watch(link.path, link.dir, onEvent, drop)
+      linked.set(link.path, linkHandle)
     } catch {
       // Watch setup races with removal; the next scan retries.
     }
   }
 }
 
-/**
- * Watches Skill roots and refreshes the matching resource-control source after a change. Refreshes
- * are debounced per target and never overlap: changes seen while one runs trigger one follow-up.
- */
-export function createSkillWatcher(o: {
+type SkillRefreshOptions = {
   refresh(target: SkillRefreshTarget, signal: AbortSignal): Promise<void>
   debounceMs?: number
-  retryMs?: number
-  maxWorkspaces?: number
-  watch?: WatchFn
-  exists?: (path: string) => boolean
-  links?: (root: string) => readonly SkillLink[]
   log?: Pick<Console, 'warn'>
-}): SkillWatcher {
+}
+
+function createSkillRefreshQueue(o: SkillRefreshOptions, signal: AbortSignal) {
   // Matches dsh's write-stability threshold: a file counts as changed once quiet for 200 ms.
   const debounceMs = o.debounceMs ?? 200
-  const retryMs = o.retryMs ?? 5000
-  const maxWorkspaces = o.maxWorkspaces ?? 128
-  const watch = o.watch ?? nodeWatch
-  const avoidAncestorHold = !o.watch && process.platform === 'win32' // guards-allow-platform: Windows ReadDirectoryChangesW locks watched ancestor folders.
-  const exists = o.exists ?? existsSync
-  const lifetime = new AbortController()
-  const roots = new Map<string, () => void>()
-  const workspaces = new Map<string, () => void>()
+  const targetKey = (target: SkillRefreshTarget) => `${target.rootKey ?? '*'}\0${target.workspaceId ?? ''}`
   type Pending = {
     timer: ReturnType<typeof setTimeout> | undefined
     running: Promise<void> | undefined
@@ -167,9 +158,16 @@ export function createSkillWatcher(o: {
   }
   const pending = new Map<string, Pending>()
 
+  const discardPending = (key: string, state: Pending) => {
+    clearTimeout(state.timer)
+    state.timer = undefined
+    state.dirty = false
+    if (!state.running) pending.delete(key)
+  }
+
   const schedule = (target: SkillRefreshTarget) => {
-    if (lifetime.signal.aborted) return
-    const key = `${target.rootKey ?? '*'}\0${target.workspaceId ?? ''}`
+    if (signal.aborted) return
+    const key = targetKey(target)
     const current: Pending = pending.get(key) ?? { timer: undefined, running: undefined, dirty: false }
     pending.set(key, current)
     if (current.running) {
@@ -180,7 +178,7 @@ export function createSkillWatcher(o: {
     current.timer = setTimeout(() => {
       current.timer = undefined
       current.running = o
-        .refresh(target, lifetime.signal)
+        .refresh(target, signal)
         .catch((error) =>
           o.log?.warn(`skill watcher: refresh of ${target.rootKey ?? 'every root'} failed: ${String(error)}`),
         )
@@ -195,40 +193,112 @@ export function createSkillWatcher(o: {
     current.timer.unref?.()
   }
 
+  return {
+    schedule,
+    discardRoot(rootKey: string) {
+      const key = targetKey({ rootKey })
+      const state = pending.get(key)
+      if (state) discardPending(key, state)
+    },
+    discardWorkspace(workspaceId: string) {
+      const suffix = `\0${workspaceId}`
+      for (const [key, state] of pending) {
+        if (key.endsWith(suffix)) discardPending(key, state)
+      }
+    },
+    async close() {
+      const running = [...pending.values()].map((state) => {
+        clearTimeout(state.timer)
+        return state.running
+      })
+      await Promise.allSettled(running)
+    },
+  }
+}
+
+/**
+ * Watches Skill roots and refreshes the matching resource-control source after a change. Refreshes
+ * are debounced per target and never overlap: changes seen while one runs trigger one follow-up.
+ */
+export function createSkillWatcher(
+  o: SkillRefreshOptions & {
+    retryMs?: number
+    maxWorkspaces?: number
+    watch?: WatchFn
+    exists?: (path: string) => boolean
+    links?: (root: string) => readonly SkillLink[]
+  },
+): SkillWatcher {
+  const retryMs = o.retryMs ?? 5000
+  const maxWorkspaces = o.maxWorkspaces ?? 128
+  const watch = o.watch ?? nodeWatch
+  const avoidAncestorHold = !o.watch && process.platform === 'win32' // guards-allow-platform: Windows ReadDirectoryChangesW locks watched ancestor folders.
+  const exists = o.exists ?? existsSync
+  const lifetime = new AbortController()
+  const roots = new Map<string, () => void>()
+  const workspaces = new Map<string, () => void>()
+  const refreshQueue = createSkillRefreshQueue(o, lifetime.signal)
+  const { schedule } = refreshQueue
   const listLinks = o.links ?? nodeLinks
   // Watches `path` recursively when it exists, otherwise its nearest existing ancestor until it appears.
   // With `followLinks`, the target of each linked entry is watched too: a recursive watch stops at links.
-  const arm = (target: SkillRefreshTarget, path: string, followLinks = false): (() => void) => {
+  const arm = (
+    target: SkillRefreshTarget,
+    path: string,
+    followLinks = false,
+    pollMissing = false,
+  ): (() => void) => {
     let handle: WatchHandle | undefined
     let retry: ReturnType<typeof setTimeout> | undefined
+    let generation = 0
+    let missing = false
     let stopped = false
     const linked = new Map<string, WatchHandle>()
     const syncLinks = () =>
       syncSkillLinks(path, followLinks, listLinks, linked, watch, () => schedule(target))
-    const reset = () => {
+    const cancelRetry = () => {
       clearTimeout(retry)
       retry = undefined
+    }
+    const retryAfter = (run: () => void, delay = retryMs) => {
+      retry = setTimeout(() => {
+        retry = undefined
+        if (!stopped && !lifetime.signal.aborted) run()
+      }, delay)
+      retry.unref?.()
+    }
+    const resetWatches = () => {
+      generation++
       handle?.close()
       handle = undefined
       for (const linkHandle of linked.values()) linkHandle.close()
       linked.clear()
     }
-    const fail = (error: unknown) => {
-      reset()
-      if (stopped || lifetime.signal.aborted) return
-      o.log?.warn(`skill watcher: watching ${target.rootKey} failed: ${String(error)}`)
-      retry = setTimeout(start, retryMs)
-      retry.unref?.()
+    const probeMissing = () => {
+      if (exists(path)) start()
+      else retryAfter(probeMissing)
     }
-    function start(): boolean {
-      if (stopped || lifetime.signal.aborted) return false
-      reset()
+    function start(): void {
+      if (stopped || lifetime.signal.aborted) return
+      resetWatches()
+      const current = generation
+      const fail = (error: unknown) => {
+        if (current !== generation) return
+        cancelRetry()
+        resetWatches()
+        o.log?.warn(`skill watcher: watching ${target.rootKey} failed: ${String(error)}`)
+        retryAfter(start)
+      }
       try {
         if (exists(path)) {
+          cancelRetry()
+          if (missing) schedule(target)
+          missing = false
           handle = watch(
             path,
             true,
             (file) => {
+              if (current !== generation) return
               if (!exists(path)) {
                 start()
                 schedule(target)
@@ -240,44 +310,38 @@ export function createSkillWatcher(o: {
             fail,
           )
           syncLinks()
-          return true
+          return
         }
+        missing = true
         if (avoidAncestorHold) {
-          retry = setTimeout(() => {
-            if (stopped || lifetime.signal.aborted) return
-            if (start()) schedule(target)
-          }, 1000)
-          retry.unref?.()
-          return false
+          retryAfter(start, 1000)
+          return
         }
         const ancestor = nearestExisting(path, exists)
         handle = watch(
           ancestor,
           false,
           () => {
-            const appeared = exists(path)
-            start()
-            if (appeared) schedule(target)
+            if (current === generation) start()
           },
           fail,
         )
         // Directories created between the probe and the watch raised no event.
-        if (exists(path)) {
+        if (exists(path) || nearestExisting(path, exists) !== ancestor) {
           start()
-          schedule(target)
-          return true
+          return
         }
-        if (nearestExisting(path, exists) !== ancestor) return start()
+        // Keep the deadline across ancestor re-arms so unrelated events cannot defer the probe.
+        if (pollMissing && retry === undefined) retryAfter(probeMissing)
       } catch (error) {
         fail(error)
       }
-      return false
     }
     start()
     return () => {
       stopped = true
-      clearTimeout(retry)
-      reset()
+      cancelRetry()
+      resetWatches()
     }
   }
 
@@ -288,9 +352,14 @@ export function createSkillWatcher(o: {
       options?: { followLinks?: boolean },
     ) {
       if (lifetime.signal.aborted) return
-      roots.get(target.rootKey)?.()
-      const stops = (typeof path === 'string' ? [path] : path).map((dir) =>
-        arm(target, dir, options?.followLinks === true),
+      const stop = roots.get(target.rootKey)
+      if (stop) {
+        stop()
+        refreshQueue.discardRoot(target.rootKey)
+      }
+      // skillRoots puts the built-in home directory first, before any custom directories.
+      const stops = (typeof path === 'string' ? [path] : path).map((dir, index) =>
+        arm(target, dir, options?.followLinks === true, target.rootKey === 'user-agnes' && index === 0),
       )
       roots.set(target.rootKey, () => {
         for (const stop of stops) stop()
@@ -322,24 +391,14 @@ export function createSkillWatcher(o: {
     unwatchWorkspace(workspaceId: string) {
       workspaces.get(workspaceId)?.()
       workspaces.delete(workspaceId)
-      const suffix = `\0${workspaceId}`
-      for (const [key, state] of pending) {
-        if (!key.endsWith(suffix)) continue
-        clearTimeout(state.timer)
-        state.dirty = false
-        if (!state.running) pending.delete(key)
-      }
+      refreshQueue.discardWorkspace(workspaceId)
     },
     async close() {
       lifetime.abort(new Error('skill watcher closed'))
       for (const stop of [...roots.values(), ...workspaces.values()]) stop()
       roots.clear()
       workspaces.clear()
-      const running = [...pending.values()].map((state) => {
-        clearTimeout(state.timer)
-        return state.running
-      })
-      await Promise.allSettled(running)
+      await refreshQueue.close()
     },
   })
 }
@@ -351,6 +410,81 @@ type PackageOperationFeed = Readonly<{
 }>
 // `cancelled` is only reported for an abort proven to precede the package manager's commit.
 const PACKAGE_SETTLED = new Set(['completed', 'failed', 'rolled-back'])
+
+async function contextFileIdentity(file: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(file, { bigint: true })
+    if (!stat.isFile() || stat.dev === 0n || stat.ino === 0n || stat.ctimeNs === 0n) return undefined
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}:${stat.mode}`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw error
+  }
+}
+
+function pollCustomSkillRoots(
+  home: string,
+  onRoots: (roots: string[]) => void,
+  log?: Pick<Console, 'warn'>,
+): () => void {
+  const file = join(home, 'context.json')
+  // Start without a fingerprint: startup's synchronous read may have raced with a replacement.
+  let validated: string | undefined
+  let pollsSinceRead = 0
+  let lastWarning: string | undefined
+  let running = false
+  let followUp = false
+  let stopped = false
+
+  const observe = () => contextFileIdentity(file).catch((error: unknown) => ({ error }))
+  const check = async () => {
+    try {
+      const before = await observe()
+      if (stopped) return
+      pollsSinceRead++
+      // Metadata is a read shortcut only. Revalidate every 30 polls even on an apparent match.
+      if (typeof before === 'string' && before === validated && pollsSinceRead < 30) return
+      validated = undefined
+      pollsSinceRead = 0
+      const next = readContextConfig(home).customSkillRoots
+      const after = await observe()
+      if (stopped) return
+      // existsSync in the reader can also return false on denial; only ENOENT establishes absence.
+      if (typeof before === 'object') throw before.error
+      if (typeof after === 'object') throw after.error
+      if (before !== after || (before === 'missing' && next.length > 0)) return
+      onRoots(next)
+      validated = before
+      lastWarning = undefined
+    } catch (error) {
+      if (stopped) return
+      const warning = String(error)
+      if (warning === lastWarning) return
+      lastWarning = warning
+      log?.warn(`skill watcher: invalid context configuration: ${warning}`)
+    }
+  }
+  const timer = setInterval(async () => {
+    if (running) {
+      followUp = true
+      return
+    }
+    running = true
+    try {
+      do {
+        followUp = false
+        await check()
+      } while (followUp && !stopped)
+    } finally {
+      running = false
+    }
+  }, 1000)
+  timer.unref()
+  return () => {
+    stopped = true
+    clearInterval(timer)
+  }
+}
 
 /**
  * Starts the daemon's Skill watcher: the user roots immediately, the daemon's own workspace when it
@@ -367,11 +501,12 @@ export async function startSkillWatcher(o: {
   log?: Pick<Console, 'warn'>
 }): Promise<SkillWatcher> {
   const env = o.env ?? process.env
+  const agnesHomeDir = agnesHome(env)
   const homes = {
     importUserSkills: env.AGNES_SKILLS_IMPORT_USER === '1',
     osHomeDir: env.HOME ?? env.USERPROFILE ?? homedir(),
-    agnesHomeDir: agnesHome(env),
-    customRoots: readContextConfig(agnesHome(env)).customSkillRoots,
+    agnesHomeDir,
+    customRoots: readContextConfig(agnesHomeDir).customSkillRoots,
   }
   const workspaceSkills = (workspaceRoot: string) =>
     (skillRoots({ workspaceRoot, ...homes })[0]?.dirs ?? []).map((dir) => dir.path)
@@ -388,9 +523,9 @@ export async function startSkillWatcher(o: {
       )
   }
   let customIdentity = JSON.stringify(homes.customRoots)
-  const configPoll = setInterval(() => {
-    try {
-      const next = readContextConfig(homes.agnesHomeDir).customSkillRoots
+  const stopConfigPoll = pollCustomSkillRoots(
+    agnesHomeDir,
+    (next) => {
       const identity = JSON.stringify(next)
       if (identity === customIdentity) return
       customIdentity = identity
@@ -405,11 +540,9 @@ export async function startSkillWatcher(o: {
           { followLinks: true },
         )
       watcher.changed({ rootKey: 'user-agnes' })
-    } catch (error) {
-      o.log?.warn(`skill watcher: invalid context configuration: ${String(error)}`)
-    }
-  }, 1000)
-  configPoll.unref()
+    },
+    o.log,
+  )
   const stopRegistered = o.catalog.onRegistered((workspaceId, root) =>
     watcher.watchWorkspace(workspaceId, workspaceSkills(root)),
   )
@@ -441,7 +574,7 @@ export async function startSkillWatcher(o: {
   return Object.freeze({
     ...watcher,
     close: () => {
-      clearInterval(configPoll)
+      stopConfigPoll()
       stopBound()
       stopRemoved?.()
       stopRegistered()

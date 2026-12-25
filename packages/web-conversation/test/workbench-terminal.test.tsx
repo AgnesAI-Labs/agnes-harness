@@ -4,7 +4,6 @@ import type { SessionJob } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { fireEvent, within } from '@testing-library/dom'
-import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { WorkbenchContext } from '../src/workbench/context.js'
@@ -17,6 +16,7 @@ import {
   terminalShellScope,
 } from '../src/workbench/terminal-preferences.js'
 import { TerminalView } from '../src/workbench/terminal-view.js'
+import { act } from './workbench-act.js'
 
 const job = (patch: Partial<SessionJob> = {}): SessionJob => ({
   id: 'job',
@@ -34,11 +34,13 @@ const job = (patch: Partial<SessionJob> = {}): SessionJob => ({
 })
 const hosts: HTMLElement[] = []
 function mount(jobs = [job()], selection?: unknown, terminalBackend?: WorkbenchContext['terminalBackend']) {
+  let nextHumanId = 1
   const jobsControl = vi.fn(
     async (input: { operation: string; shell?: 'zsh' | 'bash' | 'pwsh'; jobId?: string }) => {
       if (input.operation === 'open') {
+        while (jobs.some((row) => row.id === `human-${nextHumanId}`)) nextHumanId++
         const row = job({
-          id: `human-${jobs.length}`,
+          id: `human-${nextHumanId++}`,
           owner: 'human',
           shell: input.shell ?? 'bash',
           command: input.shell ?? 'bash',
@@ -67,13 +69,14 @@ function mount(jobs = [job()], selection?: unknown, terminalBackend?: WorkbenchC
   const host = document.createElement('div')
   document.body.append(host)
   hosts.push(host)
-  const render = (next: unknown, environment = terminalBackend) =>
+  const t = createCatalogTranslator(workbenchLocaleCatalog, 'zh-CN')
+  const render = (next: unknown, environment = terminalBackend, panelVisible?: boolean) =>
     renderRegion(
       host,
       <TerminalPanel
         context={{
-          t: createCatalogTranslator(workbenchLocaleCatalog, 'zh-CN'),
-          data: { session, disabled: false, terminalBackend: environment },
+          t,
+          data: { session, disabled: false, terminalBackend: environment, panelVisible },
           selection: next,
         }}
       />,
@@ -92,6 +95,18 @@ afterEach(() => {
 const click = (node: Element | null) => {
   if (!node) throw new Error('Missing control')
   flushSync(() => fireEvent.click(node))
+}
+const attachmentKey = 'agnes.workbench.terminals.s'
+function trackAttachmentWrites() {
+  // happy-dom binds Storage methods lazily to the instance.
+  void localStorage.setItem
+  const storage = vi.spyOn(localStorage, 'setItem')
+  return () => storage.mock.calls.filter(([key]) => key === attachmentKey).map(([, value]) => value)
+}
+async function refreshTerminal(times = 1) {
+  for (let i = 0; i < times; i++) {
+    await act(async () => window.dispatchEvent(new Event('focus')))
+  }
 }
 
 it.each([
@@ -235,6 +250,34 @@ it('opens no terminal until asked, lists Agent jobs read-only, retains completed
   expect(localStorage.getItem('agnes.workbench.terminal.shell')).toBe('bash')
   click(host.querySelector('[data-testid=terminal-new]'))
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(3))
+  const tabs = [...host.querySelectorAll('[data-testid=terminal-tab]')]
+  expect(new Set(tabs.map((tab) => tab.id)).size).toBe(3)
+  expect(new Set(listed.map((row) => row.id)).size).toBe(3)
+  for (const { id } of listed) {
+    const tab = host.querySelector(`#terminal-tab-${id}`)
+    click(tab)
+    expect(host.querySelectorAll('[data-testid=terminal-tab][aria-pressed=true]')).toHaveLength(1)
+    expect(tab?.getAttribute('aria-pressed')).toBe('true')
+    const resize = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>(
+        `#terminal-job-content[aria-labelledby="terminal-tab-${id}"] [data-testid=terminal-fixture-resize]`,
+      )
+      expect(button?.disabled).toBe(false)
+      return button
+    })
+    click(resize)
+    expect(jobsControl).toHaveBeenLastCalledWith({ operation: 'resize', jobId: id, columns: 80, rows: 24 })
+  }
+
+  const selected = host.querySelector('[data-testid=terminal-tab][aria-pressed=true]')?.id
+  listed.unshift(job({ id: 'newer' }), job({ id: 'older' }))
+  await refreshTerminal()
+  expect([...host.querySelectorAll('[data-testid=terminal-tab]')].map((tab) => tab.id)).toEqual([
+    ...tabs.map((tab) => tab.id),
+    'terminal-tab-newer',
+    'terminal-tab-older',
+  ])
+  expect(host.querySelector('[data-testid=terminal-tab][aria-pressed=true]')?.id).toBe(selected)
 })
 
 it('names a built-in child agent as a subagent and keeps a provider name that means something', async () => {
@@ -282,7 +325,10 @@ it('reads a child agent job as the messages it reported, not as a fixed-width sc
 
 it('closes a finished child report with the state it ended in', async () => {
   const child = job({ id: 'child:agent:7f21', kind: 'child', command: 'in-process', stdout: 'done' })
-  const { host } = mount([child])
+  const writes = trackAttachmentWrites()
+  const listed = [child]
+  const { host, session, render } = mount(listed)
+  const reads = vi.spyOn(session, 'jobsRead')
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(1))
   child.status = 'failed'
   child.code = -1
@@ -291,12 +337,61 @@ it('closes a finished child report with the state it ended in', async () => {
   window.dispatchEvent(new Event('focus'))
   await vi.waitFor(() => expect(host.querySelector('.workbench-child-report-foot')?.textContent).toBe('失败'))
   expect(host.querySelector('.workbench-child-report-foot')?.getAttribute('data-tone')).toBe('danger')
+
+  const before = writes().length
+  reads.mockClear()
+  await refreshTerminal(60)
+  expect(reads).toHaveBeenCalledTimes(60)
+  expect.soft(writes().slice(before)).toHaveLength(0)
+
+  listed.pop()
+  reads.mockResolvedValueOnce({ jobs: [], completions: [], job: { ...child, stdout: 'final output' } })
+  await refreshTerminal()
+  expect(host.querySelector('.workbench-child-report')?.textContent).toContain('final output')
+  reads.mockRejectedValueOnce(new Error('JOB_NOT_FOUND'))
+  await refreshTerminal()
+  expect(host.querySelector('.workbench-child-report')?.textContent).toContain('final output')
+  expect(host.querySelector('[data-testid=terminal-tab]')?.getAttribute('aria-pressed')).toBe('true')
+
+  click(host.querySelector('[data-testid=terminal-tab-close]'))
+  reads.mockClear()
+  await refreshTerminal()
+  expect(reads).toHaveBeenCalled()
+  expect(localStorage.getItem(attachmentKey)).toBe('[]')
+
+  reads.mockRejectedValueOnce(new Error('JOB_NOT_FOUND'))
+  await act(async () => render({ childId: 'agent:7f21' }))
+  expect(host.querySelector('[data-testid=terminal-child-unavailable]')).not.toBeNull()
+  expect(host.querySelector('.workbench-child-report')).toBeNull()
+  expect(host.querySelector('[data-testid=terminal-tab]')).toBeNull()
+
+  const diagnosticId = '00000000-0000-4000-8000-000000000002'
+  reads.mockRejectedValueOnce({ data: { code: 'CAPABILITY_DENIED', diagnosticId } })
+  await refreshTerminal()
+  expect(host.textContent).toContain(diagnosticId)
+  expect(host.querySelector('.workbench-child-report')).toBeNull()
+
+  const { stdout, stderr, ...metadata } = child
+  reads.mockResolvedValueOnce({ jobs: [metadata], completions: [] })
+  await refreshTerminal()
+  expect(host.querySelector('[data-testid=terminal-tab]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(host.querySelector('.workbench-child-report')).not.toBeNull()
+  expect(host.textContent).not.toContain('final output')
+  expect(host.textContent).not.toContain(diagnosticId)
 })
 
 it('opens no terminal on mount or remount, and starts one from the minimal new button', async () => {
+  const writes = trackAttachmentWrites()
   const { host, jobsControl, session } = mount([])
+  const reads = vi.spyOn(session, 'jobsRead')
   await vi.waitFor(() => expect(host.querySelector('[data-testid=terminal-empty]')).not.toBeNull())
   expect(jobsControl.mock.calls.filter(([input]) => input.operation === 'open')).toHaveLength(0)
+  await vi.waitFor(() => expect(localStorage.getItem(attachmentKey)).toBe('[]'))
+  const before = writes().length
+  reads.mockClear()
+  await refreshTerminal(60)
+  expect(reads).toHaveBeenCalledTimes(60)
+  expect(writes().slice(before)).toHaveLength(0)
   click(within(host).getByRole('button', { name: '+ 新建终端' }))
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(1))
   click(host.querySelector('[data-testid=terminal-tab-close]'))
@@ -342,20 +437,26 @@ it('long-presses plus without also creating a terminal, and tolerates unavailabl
   await vi.waitFor(() => expect(id ? document.getElementById(id) : null).not.toBeNull())
   const popup = id ? document.getElementById(id) : null
   if (!popup) throw new Error('Missing held menu')
-  const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  const storage = localStorage
+  const shellKey = 'agnes.workbench.terminal.shell'
+  const get = vi.fn((key: string) => {
+    if (key !== shellKey) return storage.getItem(key)
     throw new Error('Storage unavailable')
   })
-  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const set = vi.fn((key: string, value: string) => {
+    if (key !== shellKey) return storage.setItem(key, value)
     throw new Error('Storage unavailable')
   })
+  vi.stubGlobal('localStorage', Object.create(storage, { getItem: { value: get }, setItem: { value: set } }))
   try {
     click(within(popup).getByRole('menuitem', { name: /新建终端 · pwsh/ }))
-    await vi.waitFor(() =>
-      expect(jobsControl).toHaveBeenCalledWith({ operation: 'open', shell: 'pwsh', columns: 100, rows: 30 }),
-    )
+    await vi.waitFor(() => {
+      expect(jobsControl).toHaveBeenCalledWith({ operation: 'open', shell: 'pwsh', columns: 100, rows: 30 })
+      expect(get).toHaveBeenCalledWith(shellKey)
+      expect(set).toHaveBeenCalledWith(shellKey, 'pwsh')
+    })
   } finally {
-    get.mockRestore()
-    set.mockRestore()
+    vi.unstubAllGlobals()
   }
 })
 
@@ -370,10 +471,15 @@ it('offers human controls and details, renames with Enter, Escape, blur and IME,
   )
   let tab = host.querySelector('[data-testid=terminal-tab]') as HTMLElement
   let actions = await menu(tab, true)
-  click(actions.getByRole('menuitem', { name: /中断/ }))
+  const { stdout, stderr, ...metadata } = human
+  const reads = vi.spyOn(session, 'jobsRead').mockResolvedValueOnce({ jobs: [metadata], completions: [] })
+  jobsControl.mockResolvedValueOnce({ output: { ...human, stdout: 'output from the control receipt' } })
+  await act(async () => click(actions.getByRole('menuitem', { name: /中断/ })))
   await vi.waitFor(() =>
     expect(jobsControl).toHaveBeenCalledWith({ operation: 'signal', jobId: 'mine', signal: 'SIGINT' }),
   )
+  expect(reads).toHaveBeenCalledWith('mine')
+  expect(host.textContent).toContain('output from the control receipt')
   actions = await menu(tab)
   click(actions.getByText('详情'))
   await vi.waitFor(() =>
@@ -565,16 +671,25 @@ it('keeps a terminal refusal and its diagnostic ID when the job list refreshes',
 })
 
 it('pauses terminal reads while hidden and catches up output once on return', async () => {
+  const writes = trackAttachmentWrites()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   let hidden = false
   const visibility = vi
     .spyOn(document, 'visibilityState', 'get')
     .mockImplementation(() => (hidden ? 'hidden' : 'visible'))
   const terminal = job({ owner: 'human', stdout: 'before hidden' })
-  const { session, host, jobsControl } = mount([terminal])
+  const { session, host, jobsControl, render } = mount([terminal])
   const reads = vi.spyOn(session, 'jobsRead')
+  const show = (visible: boolean) => act(async () => render(undefined, undefined, visible))
   try {
     await act(async () => vi.advanceTimersByTimeAsync(0))
+    const stored = writes().length
+    const initialReads = reads.mock.calls.length
+    for (let i = 0; i < 60; i++) {
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+    }
+    expect(reads.mock.calls.length - initialReads).toBe(60)
+    expect(writes().slice(stored)).toHaveLength(0)
     const before = reads.mock.calls.length
     hidden = true
     document.dispatchEvent(new Event('visibilitychange'))
@@ -587,13 +702,67 @@ it('pauses terminal reads while hidden and catches up output once on return', as
     await act(async () => vi.advanceTimersByTimeAsync(0))
     expect(reads.mock.calls.length - before).toBe(1)
     expect(host.textContent).toContain('output while hidden')
-    expect(jobsControl).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'kill' }))
     await act(async () => vi.advanceTimersByTimeAsync(1000))
     expect(reads.mock.calls.length - before).toBe(2)
+
+    const tab = host.querySelector('#terminal-tab-job')
+    const stale = { ...terminal, stdout: 'obsolete output' }
+    let finish!: () => void
+    reads.mockClear().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ jobs: [stale], completions: [], job: stale })
+        }),
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledWith(terminal.id)
+    await show(false)
+    await act(async () => finish())
+    expect(host.textContent).toContain('output while hidden')
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads).toHaveBeenCalledOnce()
+    terminal.stdout = 'latest output'
+    await show(true)
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toContain('latest output')
+
+    reads
+      .mockClear()
+      .mockRejectedValueOnce(new Error('missing detail'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ jobs: [], completions: [] })
+          }),
+      )
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(reads).toHaveBeenLastCalledWith()
+    await show(false)
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    await show(true)
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reads).toHaveBeenCalledTimes(2)
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(reads).toHaveBeenCalledTimes(3)
+    expect(reads).toHaveBeenLastCalledWith(terminal.id)
+    await act(async () => finish())
+    expect(host.querySelector('#terminal-tab-job')).toBe(tab)
+    expect(tab?.getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('latest output')
+    expect(jobsControl).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'kill' }))
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledTimes(4)
     unmountRegion(host)
     window.dispatchEvent(new Event('focus'))
     await vi.advanceTimersByTimeAsync(3000)
-    expect(reads.mock.calls.length - before).toBe(2)
+    expect(reads).toHaveBeenCalledTimes(4)
   } finally {
     unmountRegion(host)
     visibility.mockRestore()

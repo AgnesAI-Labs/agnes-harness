@@ -52,6 +52,7 @@ it('recovers every open session together after the shared worker crashes', async
   registry = new WorkerRegistry(pool, undefined, { outwardCommandRules: (key) => key === a })
   const server = await listenUnix(config.workersSocketPath, (socket) => pool.adopt(socket))
   try {
+    expect(pool.businessWorker()).toBeUndefined()
     const bindingA = await workspaceBinding(a, dir)
     const bindingB = await workspaceBinding(b, dir)
     const [firstA, firstB] = await Promise.all([
@@ -59,6 +60,9 @@ it('recovers every open session together after the shared worker crashes', async
       registry.open({ key: b, cwd: dir, binding: bindingB }),
     ])
     const firstWorkerGeneration = pool.businessWorker()?.generation
+    // The external fixture speaks the pre-folders hello, but still serves ordinary sessions.
+    expect(pool.businessWorker()?.link.referenceFoldersBinding).toBeUndefined()
+    expect(firstA.session.referenceFoldersBinding).toBeUndefined()
     expect(await firstA.session.outwardCheckpoint()).toBe(true)
     expect(await firstB.session.outwardCheckpoint()).toBe(false)
     // An open channel without the rules is not handed to a caller that needs them.
@@ -108,6 +112,7 @@ it('recovers every open session together after the shared worker crashes', async
     const recoveredA = registry.require(a)
     const recoveredB = registry.require(b)
     expect(recoveredA).not.toBe(firstA)
+    expect(recoveredA.session.referenceFoldersBinding).toBeUndefined()
     expect(recoveredB).not.toBe(firstB)
     expect(await recoveredA.session.status()).toMatchObject({ lastSeq: 3 })
     expect(await recoveredB.session.status()).toMatchObject({ lastSeq: 5 })

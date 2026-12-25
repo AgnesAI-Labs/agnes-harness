@@ -4,7 +4,13 @@ import { lstatSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
-import type { SqliteStorage } from './storage-sqlite.js'
+import { captureOwnerOpening, observeOwnerConnection } from './daemon-ownership-stamp.js'
+import { sqliteArtifactHistoryMarker } from './sqlite-artifact-history-stamp.js'
+import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
+import type { SqliteStorage, TableStore } from './storage-sqlite.js'
+
+const MAX_ARTIFACT_STAMP_KEYS = 256
+const MAX_ARTIFACT_STAMP_KEY_BYTES = 64 * 1024
 
 function corrupt(error: unknown) {
   const code = (error as { errcode?: number } | null)?.errcode
@@ -185,10 +191,13 @@ export function ownerConnections() {
   const handles = new Map<string, DatabaseSync>()
   const canonicals = new Map<string, string>()
   const retiring = new Set<Promise<void>>()
+  const observations = new Map<DatabaseSync, NonNullable<ReturnType<typeof observeOwnerConnection>>>()
   function retire(file: string, db: DatabaseSync, error: unknown) {
     if (handles.get(file) !== db) return
     handles.delete(file)
     canonicals.delete(file)
+    observations.get(db)?.close()
+    observations.delete(db)
     const pending = retireConnection(db, file, error)
     if (pending) {
       retiring.add(pending)
@@ -200,21 +209,30 @@ export function ownerConnections() {
   }
   let closed = false
   return {
-    open(file: string, initialize: (db: DatabaseSync) => void) {
+    open(file: string, initialize: (db: DatabaseSync) => void, owner?: string) {
       if (closed) throw new Error('SQLite storage is closed')
       assertCaptureComplete(file)
       const existing = handles.get(file)
       if (existing) return existing
+      // Reusing this handle also reuses its first-open proof. A later request cannot reconstruct it.
+      const opening = owner === undefined ? undefined : captureOwnerOpening(file, owner)
       const db = new DatabaseSync(file)
+      const observation = opening
+        ? observeOwnerConnection(file, db, opening, () => assertCaptureComplete(file))
+        : undefined
       handles.set(file, db)
       canonicals.set(file, file === ':memory:' ? file : canonicalFile(file))
       try {
         initialize(db)
+        if (observation?.bindJournal()) observations.set(db, observation)
         return db
       } catch (error) {
         retire(file, db, error)
         throw error
       }
+    },
+    bindStore(db: DatabaseSync, store: TableStore) {
+      observations.get(db)?.bindStore(store)
     },
     use<T>(file: string, db: DatabaseSync, run: (db: DatabaseSync) => T): T {
       if (handles.get(file) !== db) throw unknownOutcome()
@@ -229,6 +247,8 @@ export function ownerConnections() {
     retire,
     async close() {
       closed = true
+      for (const observation of observations.values()) observation.close()
+      observations.clear()
       for (const db of handles.values()) db.close()
       handles.clear()
       canonicals.clear()
@@ -241,11 +261,18 @@ export function ownerConnections() {
  * poisoned connection and its prepared statements retire. Owner table handles are independent. */
 export function recoverableLedger(
   file: string,
-  assemble: (db: DatabaseSync, retire: (e: unknown) => void) => SqliteStorage,
+  assemble: (
+    db: DatabaseSync,
+    retire: (e: unknown) => void,
+  ) => { storage: SqliteStorage; readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> },
   closeOwned: () => Promise<void>,
-): SqliteStorage {
+): { storage: SqliteStorage; artifactHistoryStamp(childKey: string): symbol | undefined } {
   let retireCurrent: ((error: unknown) => void) | undefined
   let current: SqliteStorage | undefined
+  let readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> | undefined
+  let historyStamp: { marker: string; stamp: symbol } | undefined
+  let readArtifactMarker: ReturnType<typeof sqliteArtifactHistoryMarker> | undefined
+  let artifactStamps: { marker: string; keys: Map<string, symbol>; keyBytes: number } | undefined
   const path = file === ':memory:' ? file : canonicalFile(file)
   let generation = 0
   let tail = Promise.resolve()
@@ -264,13 +291,22 @@ export function recoverableLedger(
       if (retireCurrent !== retire) return
       retireCurrent = undefined
       current = undefined
+      readHistoryMarker = undefined
+      historyStamp = undefined
+      readArtifactMarker = undefined
+      artifactStamps = undefined
       generation++
       memoryLost = file === ':memory:'
       retirement = retireConnection(db, file, error)
     }
     retireCurrent = retire
     try {
-      current = assemble(db, retire)
+      const ledger = assemble(db, retire)
+      current = ledger.storage
+      if (!closing) {
+        readHistoryMarker = ledger.readHistoryMarker
+        if (file !== ':memory:') readArtifactMarker = sqliteArtifactHistoryMarker(db)
+      }
       return current
     } catch (error) {
       retire(error)
@@ -310,7 +346,7 @@ export function recoverableLedger(
       throw error
     }
   }
-  return {
+  const storage: SqliteStorage = {
     ...methods(first, open, (call) => {
       if (closing) return Promise.reject(new Error('SQLite ledger is closed'))
       const admitted = generation
@@ -342,6 +378,24 @@ export function recoverableLedger(
     claimReservationSend: (...args) => read((storage) => storage.claimReservationSend?.(...args) ?? false),
     coreTableNames: () => read((storage) => storage.coreTableNames()),
     journalMode: () => read((storage) => storage.journalMode()),
+    async historyReadStamp(key) {
+      let marker: string | undefined
+      if (!closing && readHistoryMarker) {
+        try {
+          // Sampling must neither reopen a retired ledger nor wait on forensic capture.
+          assertCaptureComplete(path)
+          marker = readHistoryMarker(key)
+        } catch {
+          // Normal reads own error reporting, recovery and quarantine.
+        }
+      }
+      if (marker === undefined) {
+        historyStamp = undefined
+        return
+      }
+      if (historyStamp?.marker !== marker) historyStamp = { marker, stamp: Symbol() }
+      return historyStamp.stamp
+    },
     crashReclaim: methods(
       first.crashReclaim,
       () => open().crashReclaim,
@@ -349,6 +403,10 @@ export function recoverableLedger(
     ),
     close() {
       closing = true
+      readHistoryMarker = undefined
+      historyStamp = undefined
+      readArtifactMarker = undefined
+      artifactStamps = undefined
       if (closePromise) return closePromise
       closePromise = Promise.allSettled([
         closeOwned(),
@@ -363,4 +421,39 @@ export function recoverableLedger(
       return closePromise
     },
   }
+  const originalScan = storage.scan
+  function artifactHistoryStamp(childKey: string): symbol | undefined {
+    const readMarker = readArtifactMarker
+    try {
+      if (readMarker && Object.getOwnPropertyDescriptor(storage, 'scan')?.value === originalScan) {
+        assertCaptureComplete(path)
+        const sample = readMarker(childKey)
+        if (sample && readMarker === readArtifactMarker) {
+          const { marker, ancestryValid } = sample
+          if (artifactStamps?.marker !== marker) artifactStamps = undefined
+          if (!ancestryValid) {
+            if (artifactStamps?.keys.delete(childKey)) artifactStamps.keyBytes -= Buffer.byteLength(childKey)
+            return
+          }
+          artifactStamps ??= { marker, keys: new Map(), keyBytes: 0 }
+          const { keys, keyBytes } = artifactStamps
+          const existing = keys.get(childKey)
+          if (existing !== undefined) return existing
+
+          // Leave admitted stamps valid for in-flight reads when the cache fills.
+          if (keys.size >= MAX_ARTIFACT_STAMP_KEYS) return
+          const bytes = Buffer.byteLength(childKey)
+          if (bytes > MAX_ARTIFACT_STAMP_KEY_BYTES - keyBytes) return
+          const stamp = Symbol()
+          keys.set(childKey, stamp)
+          artifactStamps.keyBytes += bytes
+          return stamp
+        }
+      }
+    } catch {
+      // Normal operations own errors, recovery and forensic capture.
+    }
+    artifactStamps = undefined
+  }
+  return { storage, artifactHistoryStamp }
 }

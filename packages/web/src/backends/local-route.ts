@@ -1,3 +1,5 @@
+export const HOME_PUSH_KEY = 'agnesHomePush'
+
 const MAX_ROUTE_LENGTH = 8192
 const pageId = /^[a-z][a-z0-9.-]{0,127}$/u
 const routeId = /^[a-z][a-z0-9._-]{0,127}$/u

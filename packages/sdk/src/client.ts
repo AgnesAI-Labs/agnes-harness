@@ -62,7 +62,7 @@ import type {
 } from './client-types.js'
 import { JsonRpcError, ProtocolViolation, RequestTimeout, TransportClosed, Unsupported } from './errors.js'
 import { type Disposer, Emitter } from './events.js'
-import { transportOptions, untilAborted } from './initialize-wait.js'
+import { untilAborted } from './initialize-wait.js'
 import { type JournalStore, memoryJournal } from './journal.js'
 import { MAX_TIMER_DELAY_MS, validateLoadTimeouts } from './load-history.js'
 import { type PermissionRequest, unansweredPermission } from './permission.js'
@@ -71,12 +71,17 @@ import { RpcConnection } from './rpc.js'
 import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
-import { loadSessionHistory } from './session-history-request.js'
+import { loadRequestedSession, loadSessionHistory } from './session-history-request.js'
+import { captureJobsReadCapability, requireJobsReadCapability } from './session-jobs-capability.js'
+import { captureSessionListCapabilities, listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
+import * as reads from './session-read-cancellation.js'
 import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
 import type { CloseInfo, TransportFactory } from './transport/types.js'
+import { beginWorkspaceAttach } from './workspace-read-attach.js'
+import { beginWorkspaceReadConnection, beginWorkspaceReadOpen } from './workspace-read-scope-state.js'
 
 export type {
   CallOptions,
@@ -520,31 +525,26 @@ export class Client {
           throw error
         }
       }
+      const finishOpen = beginWorkspaceReadOpen(subscription)
+      let opened = false
       try {
         if (o.permission) {
           await scoped.resumePermission(this, session, id, o, this.timeouts.loadHard)
         } else {
-          await loadSessionHistory(
-            this,
-            this.conn,
-            id,
-            o.cwd ?? '',
-            o.onProgress,
-            o.history === 'none',
-            o.signal,
-            o.environment,
-          )
+          await loadRequestedSession(this, this.conn, id, o)
         }
         if (previous && previous !== session) scoped.invalidatePromptReceipt(previous)
         if (o.permission) this.scopedHandles.set(id, session)
         else this.scopedHandles.delete(id)
         this.sessionHistory.set(id, o.history ?? 'full')
         if (o.cwd) session.rememberWorkspace(o.cwd)
-        return o.permission
+        const result = o.permission
           ? scoped.scopedSession(session, subscription, () => {
               if (this.scopedHandles.get(id) === session) this.scopedHandles.delete(id)
             })
           : session
+        opened = true
+        return result
       } catch (error) {
         // A failed load did not establish a usable caller-owned session. Do not leave its handler
         // installed to answer a later request for the same cached handle by accident.
@@ -552,6 +552,8 @@ export class Client {
         if (o.permission && error instanceof JsonRpcError && error.code === -32601)
           throw new Unsupported('One-turn session permission override')
         throw error
+      } finally {
+        finishOpen(opened)
       }
     },
     /** Verifies and restores execution without an ACP transcript replay. */
@@ -562,8 +564,7 @@ export class Client {
       await s.attach(o)
       return s
     },
-    list: (o: SessionListParams = {}): Promise<PageSessionMeta> =>
-      this.call<PageSessionMeta>('_agnes/v1/session.list', o),
+    list: (o: SessionListParams = {}): Promise<PageSessionMeta> => listSessions(this, o),
     groups: (): Promise<import('@agnes/protocol').SessionGroupsResult> =>
       this.call('_agnes/v1/session.groups', {}),
     /** Running and waiting sessions this client owns; `session_activity` notices report changes. */
@@ -765,6 +766,8 @@ export class Client {
       if (this.state === 'idle') this.setConnectionState('connecting')
       this.initPromise = this.doInitialize().then(
         (info) => {
+          captureSessionListCapabilities(info)
+          beginWorkspaceReadConnection(this, info)
           if (this.state === 'connecting') this.setConnectionState('connected')
           return info
         },
@@ -774,6 +777,8 @@ export class Client {
           throw error
         },
       )
+      // A cancellable read can stop waiting before it observes the shared handshake.
+      void this.initPromise.catch(() => undefined)
     }
     return this.initPromise
   }
@@ -793,7 +798,7 @@ export class Client {
         protocolVersion: 1,
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
-          _meta: { [META_KEY]: { capabilities: { permission: true } } },
+          _meta: { [META_KEY]: { capabilities: { permission: true }, jobsReadIfChanged: true } },
         },
       }
       const metadata: Record<string, unknown> = { clientId }
@@ -813,15 +818,7 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
-      const features = r._meta?.agnes?.features
-      return {
-        agnesVersion: r._meta?.agnes?.agnesVersion ?? 'unknown',
-        ...(Array.isArray(features) && features.every((value) => typeof value === 'string')
-          ? { features }
-          : {}),
-        ...(typeof r._meta?.agnes?.platform === 'string' ? { platform: r._meta.agnes.platform } : {}),
-        capabilities: r.agentCapabilities ?? {},
-      }
+      return captureJobsReadCapability(reads.captureInitializeInfo(r, auth?.kind === 'local'))
     } finally {
       clearTimeout(timer)
       if (this.initAbort === abort) this.initAbort = undefined
@@ -842,20 +839,28 @@ export class Client {
     // initialize() -> connect() -> a brand new transport, and the client the caller (or
     // the daemon) shut down is quietly alive again on a connection nobody is watching.
     if (this.isClosed) throw new TransportClosed({ reason: 'closed' })
+    const readSignal = reads.readSignalFor(o)
+    let info: InitializeInfo | undefined
+    let generation: Promise<InitializeInfo> | undefined
     if (!o.skipInit) {
-      let generation = this.initialize()
-      let info = await generation
-      while (generation !== this.initPromise) {
-        generation = this.initialize()
-        info = await generation
-      }
+      do {
+        readSignal?.throwIfAborted()
+        const initializing = reads.initializeForReadCall(o, this.initPromise, () => this.initialize())
+        generation = initializing
+        info = await (readSignal ? untilAborted(() => initializing, readSignal) : initializing)
+      } while (generation !== this.initPromise)
       o.checkCapabilities?.(info)
     }
+    requireJobsReadCapability(method, info)
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }
-    const result = await this.conn.request<T>(method, params, transportOptions(o))
+    const current = () => generation === this.initPromise && !this.isClosed
+    const attach = beginWorkspaceAttach(this, method, params, o, info, current)
+    const rpc = this.conn.request<T>(method, attach?.params ?? params, reads.readRpcOptions(info, o, current))
+    const result = await (attach ? rpc.finally(attach.finish) : rpc)
     this.checkResult(method, result)
+    attach?.complete(result)
     return result
   }
 
@@ -881,13 +886,10 @@ export class Client {
   private checkResult(method: string, result: unknown): void {
     const fallback = UNLISTED[method]?.result
     const v = knownMethod(method)
-      ? (METHODS[method] as MethodSpec).result
-        ? validateMethod(method, 'result', result)
-        : null
-      : fallback
-        ? validateAgainst(fallback, result)
-        : null
+      ? (METHODS[method] as MethodSpec).result && validateMethod(method, 'result', result)
+      : fallback && validateAgainst(fallback, result)
     if (v && !v.ok) throw new ProtocolViolation(`${method} result: ${describeValidationErrors(v.errors)}`)
+    reads.checkWorkspaceReadResult(method, result)
   }
 
   async resendPending(sessionId: string): Promise<void> {

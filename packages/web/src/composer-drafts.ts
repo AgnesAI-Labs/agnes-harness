@@ -1,7 +1,7 @@
 import { parseSideQuestion } from './app/side-question.js'
 
 export type ComposerDraftReferences = Readonly<{
-  files: readonly Readonly<{ path: string; name: string; directory: boolean }>[]
+  files: readonly Readonly<{ path: string; name: string; directory: boolean; label?: string }>[]
   skills: readonly Readonly<{
     name: string
     description?: string
@@ -21,13 +21,24 @@ function readReferences(value: string | null): ComposerDraftReferences {
   try {
     const parsed = JSON.parse(value) as Partial<ComposerDraftReferences>
     const files = Array.isArray(parsed.files)
-      ? parsed.files.filter(
-          (file): file is ComposerDraftReferences['files'][number] =>
-            Boolean(file) &&
-            typeof file.path === 'string' &&
-            typeof file.name === 'string' &&
-            typeof file.directory === 'boolean',
-        )
+      ? parsed.files.flatMap((file) => {
+          if (
+            !file ||
+            typeof file.path !== 'string' ||
+            typeof file.name !== 'string' ||
+            typeof file.directory !== 'boolean'
+          )
+            return []
+          const { path, name, directory, label } = file
+          return [
+            {
+              path,
+              name,
+              directory,
+              ...(typeof label === 'string' && label && label !== name ? { label } : {}),
+            },
+          ]
+        })
       : []
     const skills = Array.isArray(parsed.skills)
       ? parsed.skills.filter(
@@ -73,9 +84,25 @@ export class ComposerDrafts {
   readReferences(): ComposerDraftReferences {
     return readReferences(this.readStored(referencesKey(this.selected)))
   }
+  readWithReferences() {
+    return this.withReferences(this.read())
+  }
+  private withReferences(text: string, preserved?: ComposerDraftReferences) {
+    return { text, references: text.trim() ? (preserved ?? this.readReferences()) : EMPTY_REFERENCES }
+  }
+  private lastSavedReferences?: { key: string; value: string }
   /** Stores reference locators separately so ordinary drafts remain plain text. */
-  setReferences(references: ComposerDraftReferences): void {
-    this.persist(referencesKey(this.selected), JSON.stringify(references))
+  setReferences(references: ComposerDraftReferences, text?: string): void {
+    const key = referencesKey(this.selected)
+    const value = JSON.stringify(
+      text && parseSideQuestion(text) !== undefined ? EMPTY_REFERENCES : references,
+    )
+    if (this.lastSavedReferences?.key === key && this.lastSavedReferences.value === value) {
+      // A failed edit may have left a different value in memory.
+      this.memory.set(key, value)
+      return
+    }
+    if (this.persist(key, value)) this.lastSavedReferences = { key, value }
   }
   /**
    * `preserve` keeps the typed text after a send creates its session. `carry` moves the same text
@@ -122,18 +149,20 @@ export class ComposerDrafts {
       this.clear()
       this.setReferences(EMPTY_REFERENCES)
     }
-    return { text: text === '@' ? '' : text, references: this.readReferences() }
+    const preserved = options.preserve && !options.carry && !aside ? current.references : undefined
+    return this.withReferences(text === '@' ? '' : text, preserved)
   }
   /** Replace the currently selected draft without changing which session it belongs to. */
   clear(): void {
     this.persist(this.selected, '')
   }
-  private persist(key: string, text: string): void {
+  private persist(key: string, text: string): boolean {
     this.memory.set(key, text)
     try {
       this.storage.setItem(key, text)
+      return true
     } catch {
-      /* Private storage may be unavailable. */
+      return false
     }
   }
 }

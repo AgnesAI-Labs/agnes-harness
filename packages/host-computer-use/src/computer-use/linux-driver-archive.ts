@@ -24,6 +24,7 @@ import {
   type LinuxDriverVerifierDependencies,
   verifyLinuxComputerUseDriver,
 } from './linux-driver-verifier.js'
+import { inspectPosixDriverArchive } from './posix-driver-archive-private.js'
 
 const execute = promisify(execFile)
 const MAX_EXPANDED_BYTES = 160 * 1024 * 1024
@@ -79,18 +80,6 @@ function selectedArtifact(lock: ComputerUseDriverLock) {
   return lock.artifacts.find(
     (artifact) => artifact.platform === 'linux' && artifact.architectures.includes(architecture),
   )
-}
-
-async function inspect(archive: string) {
-  const options = { timeout: 20_000, maxBuffer: 128 * 1024, env: { PATH: '/usr/bin:/bin' } }
-  const [names, verbose] = await Promise.all([
-    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tzf', archive], options)),
-    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tvzf', archive], options)),
-  ])
-  return {
-    names: names.stdout.trimEnd().split(/\r?\n/u),
-    verbose: verbose.stdout.trimEnd().split(/\r?\n/u),
-  }
 }
 
 async function extract(archive: string, destination: string): Promise<void> {
@@ -193,7 +182,7 @@ export async function extractLockedLinuxComputerUseDriver(input: {
     }
     const prefix = `cua-driver-rs-${version}-linux-${architecture}`
     const dependencies = input.dependencies ?? {}
-    verifyListing(await (dependencies.inspect ?? inspect)(archive), prefix)
+    verifyListing(await (dependencies.inspect ?? inspectPosixDriverArchive)(archive), prefix)
     input.signal?.throwIfAborted()
     await (dependencies.extract ?? extract)(archive, container)
     input.signal?.throwIfAborted()

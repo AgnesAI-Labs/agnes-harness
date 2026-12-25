@@ -12,6 +12,8 @@ import { CREDENTIALS_CHANGED, cloudCredentialUsage } from '@agnes/resource-contr
 import type { Client } from '@agnes/sdk/browser'
 import type { SettingsController } from '@agnes/web-admin/settings'
 import { SlotRegistry, settingsSections } from '@agnes/web-client'
+import { LOCALE_STORAGE_KEY } from '@agnes/web-foundation/locale-preference'
+import { FONT_SCALE_STORAGE_KEY, THEME_STORAGE_KEY } from '@agnes/web-foundation/theme'
 import {
   createConfirmController,
   createRegionRenderer,
@@ -25,7 +27,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { RemoteFrontendFailure } from '../src/backend-selector.js'
 import { CloudConnectionSettings } from '../src/backends/cloud-connection-settings.js'
 import { cloudFailureText } from '../src/backends/cloud-errors.js'
-import { applyCloudFrameAppearance } from '../src/backends/cloud-frame-appearance.js'
+import { applyCloudFrameAppearance, syncWorkbenchAppearance } from '../src/backends/cloud-frame-appearance.js'
 import { installCloudFrameAuthorization } from '../src/backends/cloud-frame-authorization.js'
 import {
   bindCloudCredential,
@@ -123,8 +125,30 @@ it('delegates clipboard access only to the configured cloud frame while retainin
   vi.stubGlobal('matchMedia', (query: string) =>
     query === '(max-width: 900px)' ? media : originalMatchMedia(query),
   )
+  const root = document.documentElement
+  const attributes = ['lang', 'class', 'style', 'data-agnes-palette'].map(
+    (name) => [name, root.getAttribute(name)] as const,
+  )
+  const preferences = [LOCALE_STORAGE_KEY, THEME_STORAGE_KEY].map(
+    (key) => [key, localStorage.getItem(key)] as const,
+  )
+  const changeAppearance = (locale: string, theme: string) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    window.dispatchEvent(new StorageEvent('storage', { key: LOCALE_STORAGE_KEY, newValue: locale }))
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
+    window.dispatchEvent(new StorageEvent('storage', { key: THEME_STORAGE_KEY, newValue: theme }))
+  }
   try {
-    await act(async () => mountBackendWorkbench())
+    root.lang = 'en'
+    root.classList.remove('dark')
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+    localStorage.setItem(THEME_STORAGE_KEY, 'dark')
+    await act(async () => {
+      mountBackendWorkbench()
+      expect(root.lang).toBe('zh-CN')
+      expect(root.classList.contains('dark')).toBe(true)
+      expect(host.querySelector('iframe')?.title).toBe(workbenchCatalog['zh-CN'].cloud)
+    })
     const cloud = host.querySelector<HTMLIFrameElement>('[data-testid="backend-frame-cloud"]')
     const local = host.querySelector<HTMLIFrameElement>('[data-testid="backend-frame-local"]')
     expect(cloud?.getAttribute('allow')).toBe('clipboard-write')
@@ -133,6 +157,10 @@ it('delegates clipboard access only to the configured cloud frame while retainin
     )
     expect(new URL(cloud?.src ?? '').origin).toBe(meta.dataset.cloudOrigin)
     expect(local).toBeNull()
+    await act(async () => changeAppearance('en', 'light'))
+    expect(root.lang).toBe('en')
+    expect(root.classList.contains('dark')).toBe(false)
+    expect(cloud?.title).toBe(workbenchCatalog.en.cloud)
     await act(async () => {
       document.body.classList.add('sidebar-open')
     })
@@ -144,10 +172,22 @@ it('delegates clipboard access only to the configured cloud frame while retainin
     })
     expect(cloud?.hidden).toBe(false)
     expect(cloud?.hasAttribute('inert')).toBe(false)
+    await act(async () => unmountApplication(document))
+    changeAppearance('zh-CN', 'dark')
+    expect(root.lang).toBe('en')
+    expect(root.classList.contains('dark')).toBe(false)
   } finally {
     document.body.classList.remove('sidebar-open')
     vi.stubGlobal('matchMedia', originalMatchMedia)
     await act(async () => unmountApplication(document))
+    for (const [key, value] of preferences) {
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+    }
+    for (const [name, value] of attributes) {
+      if (value === null) root.removeAttribute(name)
+      else root.setAttribute(name, value)
+    }
     meta.remove()
     settings.disableIframePageLoading = previousIframeLoading
     vi.stubGlobal('location', new URL(previousLocation))
@@ -841,6 +881,26 @@ it('authorizes only the configured cloud from its exact frame, ignoring sender-s
   }
 })
 
+function blockStorageWrites(keys: string[], error: Error) {
+  const storage = localStorage
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const setItem = vi.fn((key: string, value: string) => {
+    if (!keys.includes(key)) return storage.setItem(key, value)
+    throw error
+  })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: Object.create(storage, { setItem: { value: setItem } }),
+  })
+  return {
+    setItem,
+    restore() {
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+      else Reflect.deleteProperty(globalThis, 'localStorage')
+    },
+  }
+}
+
 it('localizes cloud refusal codes without exposing backend details or obsolete manual-key guidance', () => {
   expect(cloudFailureText('CLOUD_CREDENTIAL_REQUIRED', 'en')).toContain('Select a local credential')
   expect(cloudFailureText('CLOUD_CREDENTIAL_REQUIRED', 'zh-CN')).toContain('选择本地凭证')
@@ -853,21 +913,32 @@ it('localizes cloud refusal codes without exposing backend details or obsolete m
     lang: root.lang,
     dark: root.classList.contains('dark'),
     style: root.getAttribute('style'),
+    palette: root.getAttribute('data-agnes-palette'),
   }
-  const unavailable = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-    throw Error('storage disabled')
-  })
+  const unavailable = blockStorageWrites(
+    [LOCALE_STORAGE_KEY, THEME_STORAGE_KEY, FONT_SCALE_STORAGE_KEY],
+    new Error('storage disabled'),
+  )
+  const stop = syncWorkbenchAppearance()
   try {
     expect(() =>
       applyCloudFrameAppearance({ locale: 'zh-CN', theme: 'dark', fontScale: 'large' }),
     ).not.toThrow()
     expect(root.lang).toBe('zh-CN')
     expect(root.classList.contains('dark')).toBe(true)
+    expect(root.style.fontSize).toBe('112.5%')
+    expect(unavailable.setItem).toHaveBeenCalledWith(LOCALE_STORAGE_KEY, 'zh-CN')
+    expect(unavailable.setItem).toHaveBeenCalledWith(THEME_STORAGE_KEY, 'dark')
+    expect(unavailable.setItem).toHaveBeenCalledWith(FONT_SCALE_STORAGE_KEY, 'large')
   } finally {
-    unavailable.mockRestore()
+    unavailable.restore()
+    window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }))
+    stop()
     root.lang = previous.lang
     root.classList.toggle('dark', previous.dark)
-    if (previous.style) root.setAttribute('style', previous.style)
+    if (previous.palette === null) root.removeAttribute('data-agnes-palette')
+    else root.setAttribute('data-agnes-palette', previous.palette)
+    if (previous.style !== null) root.setAttribute('style', previous.style)
     else root.removeAttribute('style')
   }
 })
@@ -2483,19 +2554,22 @@ it('binds cached capabilities to the active credential across tabs, keeps saved 
     expect(await authorizeRemoteFrontend(nextMigrated, new AbortController().signal, authFetch)).toContain(
       tokenB,
     )
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('QuotaExceededError', 'QuotaExceededError')
-    })
+    const generationKey = CLOUD_CREDENTIAL_GENERATION_PREFIX + activeRef
+    const quota = blockStorageWrites(
+      [generationKey],
+      new DOMException('QuotaExceededError', 'QuotaExceededError'),
+    )
     try {
       const callsBeforeQuota = calls
       window.dispatchEvent(
         new CustomEvent(CREDENTIALS_CHANGED, { detail: { mode: 'replace', id: activeRef } }),
       )
-      bumpCloudCredentialGeneration(activeRef)
+      const generation = bumpCloudCredentialGeneration(activeRef)
       await authorizeRemoteFrontend(nextMigrated, new AbortController().signal, authFetch)
       expect(calls).toBe(callsBeforeQuota + 1)
+      expect(quota.setItem).toHaveBeenCalledWith(generationKey, generation)
     } finally {
-      setItemSpy.mockRestore()
+      quota.restore()
     }
 
     // Replacing BOTH active A and candidate B while B's credential list is pending still recovers A on B's generation mismatch.

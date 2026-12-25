@@ -1,7 +1,6 @@
 import type { AdminFeedbackResult, FeedbackItem } from '@agnes/protocol/gen/app-server'
 import {
   Badge,
-  Button,
   EmptyState,
   Icon,
   IconButton,

@@ -16,9 +16,9 @@ import {
   resolveTheme,
   safeThemeStorage,
   systemPrefersDark,
-  THEME_STORAGE_KEY,
   watchSystemTheme,
 } from '@agnes/web-foundation/theme'
+import { appearanceStorage, rememberLocale, syncAppearanceStorage } from './appearance-storage.js'
 import { restoreNavigationWidth } from './navigation-resize.js'
 
 /**
@@ -47,7 +47,7 @@ try {
 } catch {
   // Storage may be read-only. Do not block the rest of the appearance setup.
 }
-let currentLocale = readLocalePreference(storage)
+let currentLocale = readLocalePreference(appearanceStorage)
 const recovery = new URLSearchParams(window.location.search).has('admin')
 
 const paintLocale = (): void => {
@@ -56,11 +56,14 @@ const paintLocale = (): void => {
 
 /** Reread preferences each time so system theme changes follow the preference in effect at that moment. */
 const paint = (): void => {
-  const mode = resolveTheme(recovery ? 'system' : readThemePreference(storage), systemPrefersDark(window))
+  const mode = resolveTheme(
+    recovery ? 'system' : readThemePreference(appearanceStorage),
+    systemPrefersDark(window),
+  )
   applyTheme(document.documentElement, mode)
   applyThemePalette(document.documentElement, DEFAULT_PALETTE)
   // Set font size before the first frame too, avoiding a layout at 100% followed by a jump.
-  applyFontScale(document.documentElement, readFontScale(storage))
+  applyFontScale(document.documentElement, readFontScale(appearanceStorage))
   paintLocale()
 }
 
@@ -89,12 +92,11 @@ watchSystemTheme(window, paintAppearance)
 
 // Storage events sync host preferences between documents. They never carry skin authority.
 window.addEventListener('storage', (event) => {
-  if (event.key === LOCALE_STORAGE_KEY) {
-    currentLocale = readLocalePreference(storage)
-    paintLocale()
-    return
-  }
-  if (event.key === THEME_STORAGE_KEY || event.key === PALETTE_STORAGE_KEY) paintAppearance()
+  if (!syncAppearanceStorage(event)) return
+  if (event.key === null || event.key === LOCALE_STORAGE_KEY)
+    currentLocale = readLocalePreference(appearanceStorage)
+  if (event.key === LOCALE_STORAGE_KEY) paintLocale()
+  else paintAppearance()
 })
 
 window.addEventListener('agnes:theme-changed', paintAppearance)
@@ -102,6 +104,7 @@ window.addEventListener('agnes:skin-painted', paintThemeColor)
 window.addEventListener('agnes:locale-changed', (event) => {
   const next = (event as CustomEvent<unknown>).detail
   if (!isUiLocale(next)) return
+  rememberLocale(next)
   currentLocale = next
   paintLocale()
 })

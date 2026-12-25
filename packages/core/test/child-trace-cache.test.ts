@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { ChildExecutionState } from '@agnes/core-child-control/child/types'
 import type { Event, Seq } from '@agnes/core-common/types'
 import type { ScanQuery } from '@agnes/core-ledger/log/storage'
@@ -105,7 +106,242 @@ async function childTurn(k: Kernel, childKey: string, turn: number, calls = 3) {
   ])
 }
 
+const readPatch = (session: import('../src/step/session.js').SessionImpl) =>
+  session.projectUIPatch.bind(session) as (
+    ...args: [...Parameters<typeof session.projectUIPatch>, signal: AbortSignal]
+  ) => ReturnType<typeof session.projectUIPatch>
+
 describe('web projection holds one session-level lock across probe and compute', () => {
+  it.each([
+    ['history', 'head'],
+    ['history', 'older cut'],
+    ['patch', 'head'],
+    ['patch', 'older cut'],
+    ['patch fallback', 'head'],
+  ] as const)(
+    'cancels child scan pages for %s at the %s and drains active reads before the next patch',
+    async (projection, path) => {
+      const { storage, k, parent } = await setup(scripted(['unused']))
+      const first = await spawnChild(parent, 'first')
+      const sibling = await spawnChild(parent, 'sibling')
+      await childTurn(k, first.key, 1, 510)
+      await childTurn(k, sibling.key, 1)
+      await parent.d.log.append(spawnTurn(1, [first.key, sibling.key]))
+      const cut = parent.lastSeq
+      if (path === 'older cut') await parent.d.log.append(spawnTurn(2, []))
+      const control = new AbortController()
+      const reason = new Error('child probe cancelled')
+      let releaseFirst = () => {}
+      let releaseSibling = () => {}
+      const firstPage = new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+      const siblingPage = new Promise<void>((resolve) => {
+        releaseSibling = resolve
+      })
+      const scan = storage.scan.bind(storage)
+      const pages: string[] = []
+      vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+        if (key === first.key || key === sibling.key) {
+          pages.push(key)
+          await (key === first.key ? firstPage : siblingPage)
+        }
+        return scan(key, query)
+      })
+      const opts = { surface: 'web' } as const
+      const history = parent.projectUIHistory.bind(parent) as (
+        ...args: [...Parameters<typeof parent.projectUIHistory>, { signal: AbortSignal }]
+      ) => ReturnType<typeof parent.projectUIHistory>
+      const full = parent.projectUI.bind(parent) as (
+        ...args: [...Parameters<typeof parent.projectUI>, signal: AbortSignal]
+      ) => ReturnType<typeof parent.projectUI>
+      const project = (signal: AbortSignal) => {
+        if (projection === 'history') return history(cut, 1, opts, { signal })
+        if (projection === 'patch fallback') return full(cut, opts, signal)
+        return readPatch(parent)(cut, cut, opts, signal)
+      }
+      const expectedPages =
+        projection === 'history' || (projection === 'patch' && path === 'head')
+          ? [first.key, sibling.key]
+          : [first.key]
+      let settled = false
+      const pending = project(control.signal).then(
+        () => {
+          settled = true
+        },
+        (error: unknown) => {
+          settled = true
+          return error
+        },
+      )
+      let patch: ReturnType<typeof parent.projectUIPatch> | undefined
+      let patchReturned = false
+      try {
+        await vi.waitFor(() => expect(pages.slice().sort()).toEqual(expectedPages.slice().sort()))
+        control.abort(reason)
+        if (expectedPages.length === 2) releaseFirst()
+        patch = parent.projectUIPatch(cut).then((result) => {
+          patchReturned = true
+          return result
+        })
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(settled).toBe(false)
+        expect(patchReturned).toBe(false)
+      } finally {
+        releaseFirst()
+        releaseSibling()
+        await Promise.allSettled([pending, patch])
+      }
+      await expect(pending).resolves.toBe(reason)
+      expect(pages.slice().sort()).toEqual(expectedPages.slice().sort())
+      await expect(patch).resolves.toMatchObject({
+        kind: 'patch',
+        patch: { from: cut, upto: parent.lastSeq },
+      })
+      const resumed = await project(new AbortController().signal)
+      const ordinary =
+        projection === 'history'
+          ? await parent.projectUIHistory(cut, 1, opts)
+          : projection === 'patch fallback'
+            ? await parent.projectUI(cut, opts)
+            : await parent.projectUIPatch(cut, cut, opts)
+      expect(resumed).toEqual(ordinary)
+      const turns =
+        'turns' in resumed
+          ? resumed.turns
+          : resumed.kind === 'replace'
+            ? resumed.timeline.turns
+            : resumed.patch.turnChanges.flatMap((change) => (change.op === 'upsert' ? [change.turn] : []))
+      expect(subagentSpan(turns, first.key)?.children).toHaveLength(1)
+      expect(subagentSpan(turns, sibling.key)?.children).toHaveLength(1)
+    },
+  )
+
+  it.each([
+    'opening',
+    'opening slots',
+    'history',
+    'patch',
+    'patch replacement',
+    'cancellable patch',
+    'cancellable replacement',
+    'cancelled retry',
+  ] as const)(
+    '%s preserves the parent cut and child ownership when a new turn commits while the projection waits',
+    async (surface) => {
+      const { storage, k, parent } = await setup(scripted(['unused']))
+      const first = await spawnChild(parent, 'first')
+      const next = await spawnChild(parent, 'next')
+      await childTurn(k, first.key, 1)
+      await childTurn(k, next.key, 1)
+      await parent.d.log.append(spawnTurn(1, [first.key]))
+      const cut = parent.lastSeq
+      const web = { surface: 'web' } as const
+      const cancellable =
+        surface === 'cancellable patch' ||
+        surface === 'cancellable replacement' ||
+        surface === 'cancelled retry'
+      const retried =
+        surface === 'patch replacement' ||
+        surface === 'cancellable replacement' ||
+        surface === 'cancelled retry'
+      const control = new AbortController()
+      const reason = new Error('patch retry superseded')
+      const resumes = Array.from({ length: retried ? 2 : 1 }, () => {
+        let resolve: () => void = () => undefined
+        const promise = new Promise<void>((done) => {
+          resolve = done
+        })
+        return { promise, resolve }
+      })
+      let paused = 0
+      const pause = async () => {
+        const resume = resumes[paused]
+        if (resume) {
+          paused += 1
+          await resume.promise
+        }
+      }
+      const lookup = storage.lookupByKey.bind(storage)
+      vi.spyOn(storage, 'lookupByKey').mockImplementation(async (key) => {
+        if (surface !== 'opening slots' && key === first.key) await pause()
+        return lookup(key)
+      })
+      const project = async () => {
+        if (surface === 'history') {
+          const page = await parent.projectUIHistory(cut, 1, web)
+          return { upto: page.cut, turns: page.turns }
+        }
+        if (cancellable || surface === 'patch' || surface === 'patch replacement') {
+          const update = cancellable
+            ? await readPatch(parent)(cut, undefined, web, control.signal)
+            : await parent.projectUIPatch(cut, undefined, web)
+          if (retried) {
+            if (update.kind !== 'replace') throw new Error('expected a captured replacement')
+            return update.timeline
+          }
+          if (update.kind !== 'patch') throw new Error('expected a live patch')
+          return {
+            upto: update.patch.upto,
+            turns: update.patch.turnChanges.flatMap((change) =>
+              change.op === 'upsert' ? [change.turn] : [],
+            ),
+          }
+        }
+        const { timeline } = await parent.projectUIOpening({
+          ...web,
+          maxNodes: 20,
+          ...(surface === 'opening slots'
+            ? {
+                fills: async (_surface, trigger) => {
+                  if (trigger.kind === 'tick') await pause()
+                  return []
+                },
+              }
+            : {}),
+        })
+        return timeline
+      }
+      const pending = project().then(
+        (timeline) => ({ timeline }),
+        (error: unknown) => ({ error }),
+      )
+      try {
+        expect(await until(() => paused === 1)).toBe(true)
+        await parent.d.log.append(spawnTurn(2, [next.key]))
+        if (retried) {
+          resumes[0]?.resolve()
+          expect(await until(() => paused === 2)).toBe(true)
+          await parent.d.log.append(spawnTurn(3, [next.key]))
+          if (surface === 'cancelled retry') control.abort(reason)
+        }
+      } finally {
+        for (const resume of resumes) resume.resolve()
+      }
+      const outcome = await pending
+      if (surface === 'cancelled retry') {
+        expect(outcome).toEqual({ error: reason })
+        await expect(
+          readPatch(parent)(cut, undefined, web, new AbortController().signal),
+        ).resolves.toMatchObject({
+          kind: 'patch',
+          patch: { from: cut, upto: parent.lastSeq },
+        })
+        return
+      }
+      if ('error' in outcome) throw outcome.error
+      const result = outcome.timeline
+      expect(subagentSpan(result.turns, first.key)?.children).toHaveLength(1)
+      if (surface === 'history') {
+        expect(result.upto).toBe(cut)
+        expect(subagentSpan(result.turns, next.key)).toBeUndefined()
+      } else {
+        expect(result.upto).toBe(parent.lastSeq)
+        expect(subagentSpan(result.turns, next.key)?.children).toHaveLength(1)
+      }
+    },
+  )
+
   it('a client whose patch probed a child before it changed still gets the change on its next patch', async () => {
     const { storage, k, parent } = await setup(scripted(['unused']))
     const c1 = await spawnChild(parent, 'one')
@@ -543,6 +779,106 @@ describe('ChildTraceCache', () => {
 
 describe('SessionImpl.projectUI through the child trace cache', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['patch', 'missing'],
+    ['opening', 'missing'],
+    ['older page', 'different parent'],
+    ['full', 'missing'],
+    ['full', 'scan fault'],
+  ] as const)('clears child spans for every subscriber after %s observes %s', async (observer, cause) => {
+    const { storage, k, parent } = await setup(scripted(['unused']))
+    const child = await spawnChild(parent, 'child work')
+    await childTurn(k, child.key, 1)
+    await parent.d.log.append(spawnTurn(1, [child.key]))
+    await parent.d.log.append(spawnTurn(2, [child.key]))
+    const web = { surface: 'web' } as const
+    const opening = await parent.projectUIOpening({ ...web, maxNodes: 20 })
+    expect(subagentSpan(opening.timeline.turns, child.key)?.children).toHaveLength(1)
+    const oldCut = opening.timeline.upto
+    const readHistory = parent.projectUIHistory.bind(parent) as (
+      ...args: [...Parameters<typeof parent.projectUIHistory>, { reader: string }?]
+    ) => ReturnType<typeof parent.projectUIHistory>
+    const reader = randomUUID()
+    if (observer === 'older page') {
+      const stamp = Symbol()
+      parent.d.log.storage.historyReadStamp = async () => stamp
+    }
+    const readOlder = () => {
+      const before = opening.startIndex + opening.timeline.nodes.length
+      const opts = { ...web, limit: 200 }
+      return observer === 'older page'
+        ? readHistory(oldCut, before, opts, { reader })
+        : readHistory(oldCut, before, opts)
+    }
+    await parent.d.log.append(
+      Array.from({ length: 100 }, (_, i) =>
+        row('user/message', { content: [{ type: 'text', text: `note ${i}` }] }),
+      ),
+    )
+    await childTurn(k, child.key, 2)
+    let head = parent.lastSeq
+    const readPatch = async (after = head) => {
+      const update = await parent.projectUIPatch(after, undefined, web)
+      if (update.kind !== 'patch') throw new Error('expected a live patch')
+      return update.patch
+    }
+    const upserts = (patch: Awaited<ReturnType<typeof readPatch>>) =>
+      patch.turnChanges.flatMap((change) => (change.op === 'upsert' ? [change.turn] : []))
+    const retained = upserts(await readPatch(oldCut))
+    expect(subagentSpan(retained, child.key)?.children).toHaveLength(2)
+    expect(subagentSpan((await readOlder()).turns, child.key)?.children).toHaveLength(2)
+    if (cause === 'scan fault') {
+      // A successful rebuild after the fault can reuse the original child's change stamp.
+      await parent.d.log.append([row('user/message', { content: [{ type: 'text', text: 'before fault' }] })])
+      const advance = await readPatch()
+      expect(upserts(advance)).toEqual(retained.filter((turn) => turn.id === 'turn:1'))
+      head = advance.upto
+    }
+
+    const lookup = storage.lookupByKey.bind(storage)
+    const scan = storage.scan.bind(storage)
+    let unavailable = true
+    vi.spyOn(storage, 'lookupByKey').mockImplementation(async (key) => {
+      const record = await lookup(key)
+      if (!unavailable || key !== child.key || cause === 'scan fault') return record
+      return cause === 'missing' || !record ? null : { ...record, parentKey: 'other-parent' }
+    })
+    const childScan = vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+      if (unavailable && key === child.key && cause === 'scan fault') throw new Error('synthetic scan fault')
+      return scan(key, query)
+    })
+
+    const read = {
+      patch: async () => upserts(await readPatch()),
+      opening: async () => (await parent.projectUIOpening({ ...web, maxNodes: 200 })).timeline.turns,
+      'older page': async () => (await readOlder()).turns,
+      full: async () => (await parent.projectUI(undefined, web)).turns,
+    }
+    const first = await read[observer]()
+    for (const patch of [await readPatch(), await readPatch()]) {
+      expect(patch).toMatchObject({ from: head, upto: head, changes: [] })
+      const turns = upserts(patch)
+      const clientTurn = turns.find((turn) => turn.id === 'turn:1') ?? retained[0]
+      expect(subagentSpan(clientTurn ? [clientTurn] : [], child.key)?.children).toHaveLength(0)
+      expect(turns.map((turn) => turn.id)).toEqual(['turn:1'])
+      expect(clientTurn?.usage).toEqual(retained[0]?.usage)
+    }
+    expect(subagentSpan(first, child.key)?.children).toEqual([])
+    expect(subagentSpan((await readOlder()).turns, child.key)?.children).toEqual([])
+    if (cause !== 'scan fault') expect(childScan.mock.calls.filter(([key]) => key === child.key)).toEqual([])
+    if (observer === 'older page')
+      expect(childScan.mock.calls.filter(([key]) => key === parent.key)).toEqual([])
+
+    unavailable = false
+    expect(subagentSpan(await read[observer](), child.key)?.children).toHaveLength(2)
+    for (const patch of [await readPatch(), await readPatch()]) {
+      expect(upserts(patch)).toEqual(retained.filter((turn) => turn.id === 'turn:1'))
+    }
+    await parent.d.log.append([row('user/message', { content: [{ type: 'text', text: 'advance' }] })])
+    await readPatch(head)
+    expect(upserts(await readPatch(parent.lastSeq))).toEqual([])
+  })
 
   it('keeps full projections byte-identical for every surface while a child grows and ends', async () => {
     const { storage, parent } = await setup(answerThenHang())

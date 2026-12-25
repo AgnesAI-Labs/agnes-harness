@@ -30,10 +30,14 @@ function specificUnionError(error: ValueError): ValueError {
       const errors: ValueError[] = []
       for (const nested of member) {
         if (remaining-- <= 0) return value
+        // TypeBox appends an intersection summary after its individual failures.
+        if (nested.type === ValueErrorType.Intersect && nested.path === value.path) continue
         errors.push(nested)
       }
       // A literal mismatch is a different tagged shape, not a correction hint for this one.
       if (errors.some((item) => item.type === ValueErrorType.Literal)) continue
+      // A forbidden combination can match this shape, so another member's field may be misleading.
+      if (errors.some((item) => item.type === ValueErrorType.Not && item.path === value.path)) return value
       if (errors.length && errors.every((item) => item.path.length > value.path.length))
         candidates.push(errors)
     }

@@ -267,6 +267,7 @@ export {
 } from './session-admission.js'
 export type { SessionEntry } from './sessions.js'
 export { RegistryLister, SessionRegistry } from './sessions.js'
+export { WorkspaceReadAttachEndpoint } from './workspace-read-attach.js'
 
 export type LocalEndpointOptions = {
   configuration?: ConfigurationService

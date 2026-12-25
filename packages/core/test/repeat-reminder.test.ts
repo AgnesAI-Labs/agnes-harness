@@ -1,8 +1,11 @@
-import type { ToolResult } from '@agnes/extension-api'
+import { presetDefaults } from '@agnes/core-common/step/preset'
+import type { ToolDef, ToolResult } from '@agnes/extension-api'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { withRepeatReminder } from '../src/execution/turn/repeat-reminder.js'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fixture } from './helpers/context-pipeline.js'
+import { fakeProvider, type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const result = (text: string): ToolResult => ({ content: [{ type: 'text', text }] })
@@ -201,4 +204,389 @@ describe('repeat reminder', () => {
     expect(texts[1]).not.toContain('[Repeat')
     expect(texts[2]).toContain('[Repeat')
   })
+})
+
+const LOOKUP_SOURCE = {
+  source: 'agnes/mcp-search',
+  trust: 'builtin',
+  packageIdentity: '@agnes/base',
+} as const
+const TARGET = 'lookup_parcel'
+const OTHER_TARGET = 'other_lookup'
+const search = (query = TARGET) => toolTurn('tool_search', { query, limit: 5 })
+const describeTool = (name = TARGET) => toolTurn('tool_describe', { name })
+const alternating = () => [search(), describeTool(), search(), describeTool(), search()]
+const streamed = (script: Script): Script =>
+  script.flatMap<Script[number]>((event) =>
+    event.type === 'toolcall_end' ? [{ type: 'toolcall_delta', delta: '{' }, event] : [event],
+  )
+
+function lookupRegistry(
+  options: {
+    deferred?: boolean
+    loadOnDescribe?: boolean
+    failDescribe?: boolean
+    otherTarget?: boolean
+    searchOutput?: () => string
+  } = {},
+) {
+  const registry = new ToolRegistry()
+  const base = readTool() as ToolDef
+  const target = { ...base, name: TARGET, meta: { ...base.meta, deferLoading: options.deferred === true } }
+  const addTarget = () => registry.add(target, { source: 'test', trust: 'builtin' })
+  const removeTarget = addTarget()
+  if (options.otherTarget) registry.add({ ...base, name: OTHER_TARGET }, { source: 'test', trust: 'builtin' })
+  registry.add(
+    {
+      ...base,
+      name: 'tool_search',
+      parameters: Type.Object({ query: Type.String(), limit: Type.Integer() }),
+      execute: async () => result(options.searchOutput?.() ?? 'tool search output'),
+    },
+    LOOKUP_SOURCE,
+  )
+  registry.add(
+    {
+      ...base,
+      name: 'tool_describe',
+      parameters: Type.Object({ name: Type.String() }),
+      execute: async (args, ctx) => {
+        if (options.loadOnDescribe) await ctx.tools.disclose?.((args as { name: string }).name)
+        return { ...result('tool description output'), isError: options.failDescribe === true }
+      },
+    },
+    LOOKUP_SOURCE,
+  )
+  return { registry, addTarget, removeTarget }
+}
+
+function parallel(...scripts: Script[]): Script {
+  const calls = scripts.flatMap((script) => script.filter((event) => event.type === 'toolcall_end'))
+  return [
+    sent(),
+    ...calls.map((event, ordinal) => ({ ...event, call: { ...event.call, ordinal } })),
+    usage(),
+    { type: 'done', reason: 'toolUse' },
+  ]
+}
+
+const retry = (partial: 'none' | 'delta' | 'call'): Script => [
+  sent(),
+  ...(partial === 'delta' ? [{ type: 'toolcall_delta' as const, delta: '{' }] : []),
+  ...(partial === 'call' ? search().filter((event) => event.type === 'toolcall_end') : []),
+  { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'fixture retry', retryable: true },
+]
+
+async function lookupRun({ session, log }: Pick<Awaited<ReturnType<typeof openSession>>, 'session' | 'log'>) {
+  await session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+    'completed',
+  )
+  return log.scan({ type: 'tool/result', limit: 30 })
+}
+
+const retainedNotes = (rows: Awaited<ReturnType<typeof lookupRun>>) =>
+  rows.flatMap((row, index) => {
+    const note = noteOf(row.data as ToolResult)
+    return note ? [{ index, note }] : []
+  })
+const offeredNote = expect.stringContaining('schema is already offered')
+
+describe('repeated discovery in accepted reasoning steps', () => {
+  it('advises once on the third of five alternating lookups for the same offered tool', async () => {
+    const provider = fakeProvider([...alternating().map(streamed), textTurn('done')])
+    const opened = await openSession({ provider, registry: lookupRegistry().registry })
+    try {
+      const rows = await lookupRun(opened)
+      expect(
+        provider.requests.slice(0, 5).map((wire) => wire.tools.some((tool) => tool.name === TARGET)),
+      ).toEqual([true, true, true, true, true])
+      expect(rows.map((row) => row.origin)).toEqual([
+        'tool:tool_search',
+        'tool:tool_describe',
+        'tool:tool_search',
+        'tool:tool_describe',
+        'tool:tool_search',
+      ])
+      const notes = retainedNotes(rows)
+      expect(notes).toEqual([{ index: 2, note: offeredNote }])
+      expect(notes[0]?.note).not.toMatch(/lookup_parcel|tool_search|tool_describe|limit/u)
+      expect(
+        provider.requests[3]?.messages.findLast((message) => message.role === 'tool_result')?.content,
+      ).toEqual(expect.arrayContaining([{ type: 'text', text: offeredNote }]))
+    } finally {
+      await opened.session.close()
+    }
+  })
+
+  it.each([
+    {
+      label: 'three identical searches before describing',
+      scripts: [search(), search(), search(), describeTool(), search()],
+      reminders: '00G00',
+    },
+    {
+      label: 'three identical descriptions before searching',
+      scripts: [describeTool(), describeTool(), describeTool(), search(), describeTool()],
+      reminders: '00G00',
+    },
+    {
+      label: 'three parallel search steps before describing',
+      scripts: [
+        parallel(search(), search()),
+        parallel(search(), search()),
+        parallel(search(), search()),
+        describeTool(),
+        search(),
+      ],
+      reminders: '00000',
+    },
+    {
+      label: 'three searches with changing results before describing',
+      scripts: [search(), search(), search(), describeTool(), search()],
+      changingResults: true,
+      reminders: '00000',
+    },
+    {
+      label: 'repeated searches without a description',
+      scripts: Array.from({ length: 8 }, () => search()),
+      reminders: '00G0G00G',
+    },
+    {
+      label: 'returning to the original target after a different target',
+      scripts: [
+        search(),
+        search(),
+        search(),
+        describeTool(),
+        search(OTHER_TARGET),
+        describeTool(),
+        search(),
+        describeTool(),
+      ],
+      otherTarget: true,
+      reminders: '00G0000O',
+    },
+  ])(
+    'sends the expected reminders after $label',
+    async ({ scripts, changingResults, otherTarget, reminders }) => {
+      let revision = 0
+      const { registry } = lookupRegistry({
+        otherTarget: otherTarget === true,
+        ...(changingResults ? { searchOutput: () => `catalog revision ${++revision}` } : {}),
+      })
+      const provider = fakeProvider([...scripts, textTurn('done')])
+      const opened = await openSession({ provider, registry })
+      try {
+        await lookupRun(opened)
+        const actual = provider.requests.slice(1).map(({ messages }, index) => {
+          const assistant = messages.findLastIndex((message) => message.role === 'assistant')
+          const results = messages.slice(assistant + 1).filter((message) => message.role === 'tool_result')
+          expect(results).toHaveLength(
+            scripts[index]?.filter((event) => event.type === 'toolcall_end').length ?? 0,
+          )
+          const notes = results.flatMap(({ content }) =>
+            content.flatMap((block) =>
+              block.type === 'text' && block.text.includes('[Repeat reminder]') ? [block.text] : [],
+            ),
+          )
+          return (
+            notes
+              .map((note) => {
+                expect(note).not.toMatch(/lookup_parcel|other_lookup|tool_search|tool_describe|limit/u)
+                if (note.includes('schema is already offered')) return 'O'
+                expect(note).toContain('identical arguments')
+                return 'G'
+              })
+              .join('') || '0'
+          )
+        })
+        expect(actual).toEqual(reminders.split(''))
+      } finally {
+        await opened.session.close()
+      }
+    },
+  )
+
+  it.each([
+    {
+      label: 'parallel lookups',
+      scripts: [parallel(search(), describeTool(), search()), search(), parallel(describeTool(), search())],
+      count: 6,
+      note: 5,
+    },
+    {
+      label: 'a retry before output',
+      scripts: [search(), describeTool(), retry('none'), search()],
+      count: 3,
+      note: 2,
+    },
+    {
+      label: 'an interrupted response retried with fresh output',
+      scripts: [search(), describeTool(), retry('call'), search(), describeTool(), search()],
+      count: 5,
+      note: 4,
+    },
+    {
+      label: 'an interrupted argument stream',
+      scripts: [search(), describeTool(), retry('delta'), search(), describeTool(), search()],
+      count: 5,
+      note: 4,
+    },
+    {
+      label: 'a business call',
+      scripts: [search(), describeTool(), toolTurn(TARGET, {}), search(), describeTool(), search()],
+      count: 6,
+      note: 5,
+    },
+    {
+      label: 'an ambiguous keyword query',
+      scripts: [search(), describeTool(), search('lookup'), search(), describeTool(), search()],
+      count: 6,
+      note: 5,
+    },
+    {
+      label: 'a different offered target',
+      scripts: [search(), describeTool(), search(OTHER_TARGET), search(), describeTool(), search()],
+      otherTarget: true,
+      count: 6,
+      note: 5,
+    },
+    {
+      label: 'a mixed-target parallel step',
+      scripts: [
+        search(),
+        describeTool(),
+        parallel(search(), search(OTHER_TARGET)),
+        search(),
+        describeTool(),
+        search(),
+      ],
+      otherTarget: true,
+      count: 7,
+      note: 6,
+    },
+    {
+      label: 'a missing target',
+      scripts: [search('missing_lookup'), describeTool('missing_lookup'), search('missing_lookup')],
+      count: 3,
+    },
+    { label: 'a deferred target', scripts: alternating(), deferred: true, count: 5 },
+    {
+      label: 'an unsuccessful parallel member',
+      scripts: [search(), search(), parallel(search(), describeTool())],
+      failDescribe: true,
+      count: 4,
+    },
+    {
+      label: 'a longer mixed run',
+      scripts: [search(), describeTool(), ...Array.from({ length: 8 }, () => search())],
+      count: 10,
+      note: 2,
+    },
+  ])(
+    'counts correctly through $label',
+    async ({ scripts, deferred, failDescribe, otherTarget, count, note }) => {
+      const preset = presetDefaults()
+      preset.model.retry.baseDelayMs = 0
+      const provider = fakeProvider([...scripts, textTurn('done')])
+      const opened = await openSession({
+        preset,
+        provider,
+        registry: lookupRegistry({
+          deferred: deferred === true,
+          failDescribe: failDescribe === true,
+          otherTarget: otherTarget === true,
+        }).registry,
+      })
+      try {
+        const rows = await lookupRun(opened)
+        expect(rows).toHaveLength(count)
+        expect(retainedNotes(rows)).toEqual(note === undefined ? [] : [{ index: note, note: offeredNote }])
+        if (deferred)
+          expect(provider.requests.every((wire) => !wire.tools.some((tool) => tool.name === TARGET))).toBe(
+            true,
+          )
+        if (failDescribe)
+          expect(rows.find((row) => row.origin === 'tool:tool_describe')?.data).toMatchObject({
+            isError: true,
+          })
+      } finally {
+        await opened.session.close()
+      }
+    },
+  )
+
+  it('starts the count only after a deferred definition is offered', async () => {
+    const { registry } = lookupRegistry({ deferred: true, loadOnDescribe: true })
+    const provider = fakeProvider([describeTool(), search(), describeTool(), search(), textTurn('done')])
+    const opened = await openSession({ provider, registry })
+    try {
+      const rows = await lookupRun(opened)
+      expect(
+        provider.requests.slice(0, 4).map((wire) => wire.tools.some((tool) => tool.name === TARGET)),
+      ).toEqual([false, true, true, true])
+      expect(retainedNotes(rows)).toEqual([{ index: 3, note: offeredNote }])
+    } finally {
+      await opened.session.close()
+    }
+  })
+
+  it.each(['withdrawn', 're-registered'] as const)(
+    'drops a target %s after the request was sent',
+    async (change) => {
+      const { registry, addTarget, removeTarget } = lookupRegistry()
+      const provider = fakeProvider([...alternating(), textTurn('done')])
+      const infer = provider.infer.bind(provider)
+      provider.infer = async function* (wire, options) {
+        if (provider.calls === 2) {
+          removeTarget()
+          if (change === 're-registered') addTarget()
+        }
+        yield* infer(wire, options)
+      }
+      const opened = await openSession({ provider, registry })
+      try {
+        const rows = await lookupRun(opened)
+        expect(provider.requests[2]?.tools.map((tool) => tool.name)).toContain(TARGET)
+        expect(rows).toHaveLength(5)
+        expect(retainedNotes(rows)).toEqual([])
+      } finally {
+        await opened.session.close()
+      }
+    },
+  )
+
+  it.each([220, 1024])('uses the typed result cap of %d bytes for lookup reminders', async (byteLimit) => {
+    const preset = presetDefaults()
+    preset.tools.outputMaxBytes = byteLimit
+    const registry = lookupRegistry().registry
+    const opened = await fixture([...alternating(), textTurn('done')], { deps: { registry, preset } })
+    const rows = await lookupRun(opened)
+    const third = rows[2]?.data as ToolResult | undefined
+    expect(third?.content[0]).toEqual({ type: 'text', text: 'tool search output' })
+    for (const row of rows)
+      expect((row.data as { deliveredBytes: number }).deliveredBytes).toBeLessThanOrEqual(byteLimit)
+    expect(retainedNotes(rows)).toEqual(byteLimit === 220 ? [] : [{ index: 2, note: offeredNote }])
+  })
+
+  it.each(['tool_search', 'tool_describe'] as const)(
+    'keeps the generic 3/5/8 cadence for %s without echoing input',
+    async (name) => {
+      const query = 'private_lookup_marker'
+      const call = name === 'tool_search' ? search(query) : describeTool(query)
+      const provider = fakeProvider([...Array.from({ length: 8 }, () => call), textTurn('done')])
+      const opened = await openSession({ provider, registry: lookupRegistry().registry })
+      try {
+        const seen = retainedNotes(await lookupRun(opened))
+        expect(seen.map(({ index }) => index)).toEqual([2, 4, 7])
+        for (const { note } of seen) {
+          expect(note).toContain('identical arguments')
+          expect(note).not.toContain(query)
+        }
+      } finally {
+        await opened.session.close()
+      }
+    },
+  )
 })

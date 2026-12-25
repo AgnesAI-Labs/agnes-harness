@@ -1,4 +1,3 @@
-// 根级 vitest 配置与十三份包级 vitest.config.ts 用同一份 include/exclude(定义于
-// vitest.shared.ts),不在这里另写一份等价 glob——'**/*.test.ts' 从仓库根出发本身就会
-// 递归匹配任意包、任意深度的测试文件,不需要 packages/*/... 的显式清单(I2)。
+// 从仓库根运行时，`vitest.shared.ts` 的递归匹配规则覆盖各包，包、示例和工具也可复用这份配置。
+// `web-units` 从包内独立运行时使用自己的 `vitest.config.ts`，匹配 `test/**/*.test.ts`。
 export { default } from './vitest.shared.js'

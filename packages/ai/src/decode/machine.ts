@@ -1,6 +1,7 @@
 import type { InferenceEvent } from '@agnes/protocol'
 import { sha256Hex } from './hash-sha256.js'
 import { RULES } from './rules/index.js'
+import { type Balance, balancedClose, scanBalanced } from './rules/inline-json.js'
 import {
   CAPTURE_MAX,
   type DecodeContext,
@@ -11,6 +12,12 @@ import {
 } from './types.js'
 
 const FENCE = '```'
+
+// A copied or edited state can rebuild this scan from its public strings.
+const inlineScan = Symbol('inlineScan')
+type ScannedState = DecodeState & {
+  [inlineScan]?: { rule: Rule; opened: string; pending: string; balance: Balance }
+}
 
 export function createState(): DecodeState {
   return { mode: 'IDLE', pending: '', source: 'text' }
@@ -134,20 +141,34 @@ export function step(
   let s: DecodeState = { ...state, source: input.kind, pending: state.pending + input.delta }
   for (;;) {
     if (s.mode === 'CAPTURE' && s.capture) {
-      const captured = s.capture.opened + s.pending
-      const closeAt = s.capture.rule.closeAt?.(captured)
-      const m = closeAt === undefined ? s.capture.rule.close.exec(s.pending) : undefined
+      const { rule, opened } = s.capture
+      let closeAt: number | undefined
+      if (rule.closeAt === balancedClose) {
+        const saved = s.capture === state.capture ? (state as ScannedState)[inlineScan] : undefined
+        const result =
+          saved?.rule === rule && saved.opened === opened && saved.pending === state.pending
+            ? scanBalanced(input.delta, saved.balance)
+            : scanBalanced(opened + s.pending)
+        if (typeof result === 'number') closeAt = result
+        else {
+          Object.defineProperty(s, inlineScan, {
+            value: { rule, opened, pending: s.pending, balance: result },
+          })
+          closeAt = -1
+        }
+      } else closeAt = rule.closeAt?.(opened + s.pending)
+      const m = closeAt === undefined ? rule.close.exec(s.pending) : undefined
       if ((closeAt === undefined && !m) || closeAt === -1) {
         if (s.pending.length > CAPTURE_MAX) {
-          events.push(...deltaEvent(s.source, s.capture.opened + s.pending))
+          events.push(...deltaEvent(s.source, opened + s.pending))
           s = { mode: 'IDLE', pending: '', source: s.source }
           continue
         }
         return { state: s, events }
       }
-      const bodyEnd = closeAt === undefined ? (m?.index ?? 0) : closeAt - s.capture.opened.length
+      const bodyEnd = closeAt === undefined ? (m?.index ?? 0) : closeAt - opened.length
       const closed = closeAt === undefined ? (m?.[0] ?? '') : s.pending.slice(bodyEnd, bodyEnd + 1)
-      events.push(...promote(s, ctx, s.capture.rule, s.capture.opened, s.pending.slice(0, bodyEnd), closed))
+      events.push(...promote(s, ctx, rule, opened, s.pending.slice(0, bodyEnd), closed))
       s = {
         mode: 'IDLE',
         pending: s.pending.slice(bodyEnd + closed.length),

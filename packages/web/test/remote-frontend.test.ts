@@ -38,9 +38,13 @@ import {
   selectedRemoteOrigin,
 } from '../src/remote-frontend.js'
 
-it.each([false, true])(
-  'keeps the local handshake bound while allowing a delayed cloud upgrade (remote=%s)',
-  async (remote) => {
+it.each([
+  { remote: false, denied: false },
+  { remote: true, denied: false },
+  { remote: false, denied: true },
+])(
+  'scopes client identity to the tab and bounds the handshake (remote=$remote, storage denied=$denied)',
+  async ({ remote, denied }) => {
     vi.useFakeTimers()
     const sockets: Socket[] = []
     class Socket {
@@ -75,9 +79,44 @@ it.each([false, true])(
       remote ? 'https://cloud.fixture' : undefined,
     )
     vi.spyOn(remoteFrontend, 'frontendBackendIdentity').mockReturnValue('cloud-fixture')
-    const { client } = createBackendConnection('ws://127.0.0.1:4321/')
-    const pending = client.initialize().catch(() => undefined)
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage')
+    const before = JSON.stringify(localStorage)
+    const url = 'ws://127.0.0.1:4321/'
+    const clients: ReturnType<typeof createBackendConnection>['client'][] = []
+    const open = (wsUrl: string) => {
+      const { client } = createBackendConnection(wsUrl)
+      clients.push(client)
+      return client
+    }
+    let pending: Promise<unknown> | undefined
     try {
+      if (denied) {
+        Object.defineProperty(window, 'sessionStorage', {
+          configurable: true,
+          get() {
+            throw new DOMException('Storage denied', 'SecurityError')
+          },
+        })
+      } else {
+        Object.defineProperty(window, 'sessionStorage', { configurable: true, value: new Storage() })
+      }
+      const client = open(url)
+      const id = await client.clientId()
+      expect(await client.clientId()).toBe(id)
+      const other = open(url)
+      const otherId = await other.clientId()
+      if (denied) {
+        expect(otherId).not.toBe(id)
+        expect(await other.clientId()).toBe(otherId)
+      } else {
+        expect(otherId).toBe(id)
+        expect(sessionStorage.getItem(`agnes-web-commands:${remote ? 'cloud-fixture' : url}`)).toContain(id)
+        const changedUrlId = await open('ws://127.0.0.1:4322/').clientId()
+        if (remote) expect(changedUrlId).toBe(id)
+        else expect(changedUrlId).not.toBe(id)
+      }
+      expect(JSON.stringify(localStorage)).toBe(before)
+      pending = client.initialize().catch(() => undefined)
       await vi.advanceTimersByTimeAsync(4000)
       expect(sockets).toHaveLength(1)
       const socket = sockets[0]
@@ -93,7 +132,9 @@ it.each([false, true])(
         expect(socket.sent).toEqual([])
       }
     } finally {
-      await client.close()
+      if (descriptor) Object.defineProperty(window, 'sessionStorage', descriptor)
+      else Reflect.deleteProperty(window, 'sessionStorage')
+      await Promise.all(clients.map((client) => client.close()))
       await pending
       vi.unstubAllGlobals()
       vi.restoreAllMocks()

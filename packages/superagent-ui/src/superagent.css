@@ -998,6 +998,15 @@
     gap: var(--s12);
     margin-inline-start: auto;
   }
+  .dt-savebar-actions,
+  .dt-source-settings .dt-fieldset > [role="alert"] > .agh-banner-action {
+    --shadow-control: none;
+    --shadow-control-primary: none;
+
+    & > button:focus-visible {
+      box-shadow: var(--focus-line);
+    }
+  }
   .dt-card > .dt-savebar,
   .dt-block > .dt-savebar {
     margin: 0 calc(-1 * var(--s16)) calc(-1 * var(--s16));

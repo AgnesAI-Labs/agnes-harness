@@ -1,14 +1,25 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import fixed from '../../src/computer-use/computer-use-driver-lock.json' with { type: 'json' }
+import { withDriverPreparation } from '../../src/computer-use/dispatch-authorization.js'
 import type { ComputerUseDriverLock } from '../../src/computer-use/driver-lock.js'
 import { extractLockedMacOSComputerUseDriver } from '../../src/computer-use/macos-driver-archive.js'
 
+const execute = vi.hoisted(() => vi.fn())
+vi.mock('node:child_process', async (importOriginal) => {
+  const { promisify } = await import('node:util')
+  return {
+    ...(await importOriginal<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: execute }),
+  }
+})
+
 const roots: string[] = []
 afterEach(() => {
+  execute.mockReset()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -69,6 +80,13 @@ it('accepts only the exact locked member set and returns a verified private stag
   roots.push(root)
   const bytes = new TextEncoder().encode('locked archive')
   const prefix = 'cua-driver-rs-0.28.1-darwin-universal'
+  const { names, verbose } = listing(prefix)
+  const output = { '-tzf': names, '-tvzf': verbose }
+  execute.mockImplementation(async (_file: string, [flag]: [keyof typeof output]) => ({
+    stdout: `${output[flag].join('\r\n')}\r\n`,
+    stderr: 'synthetic tar diagnostic',
+  }))
+  const extract = vi.fn(async (_archive: string, destination: string) => writeTree(destination, prefix))
   const verify = vi.fn(async (directory: string) => ({
     executablePath: join(directory, 'cua-driver'),
     version: '0.28.1',
@@ -81,12 +99,12 @@ it('accepts only the exact locked member set and returns a verified private stag
     archiveBytes: bytes,
     stagingParent: root,
     lock: lock(bytes),
-    dependencies: {
-      inspect: async () => listing(prefix),
-      extract: async (_archive, destination) => writeTree(destination, prefix),
-      verify,
-    },
+    dependencies: { extract, verify },
   })
+  const archive = extract.mock.calls[0]?.[0]
+  const options = { timeout: 20_000, maxBuffer: 128 * 1024, env: { PATH: '/usr/bin:/bin' } }
+  expect(execute).toHaveBeenCalledWith('/usr/bin/tar', ['-tzf', archive], options)
+  expect(execute).toHaveBeenCalledWith('/usr/bin/tar', ['-tvzf', archive], options)
   expect(result.verified).toMatchObject({ version: '0.28.1', teamId: 'YCK386LBJ7' })
   expect(verify).toHaveBeenCalledOnce()
   await result.release()
@@ -117,6 +135,31 @@ it.each([
   ).rejects.toThrow('archive')
   expect(extract).not.toHaveBeenCalled()
 })
+
+it.each(['listing failed', 'preparation canceled'] as const)(
+  'cleans staging and propagates the original error when %s',
+  async (failure) => {
+    const root = mkdtempSync(join(tmpdir(), 'agnes-mac-archive-'))
+    roots.push(root)
+    const bytes = new TextEncoder().encode('locked archive')
+    const error = new Error(failure)
+    const extract = vi.fn()
+    execute.mockRejectedValue(error)
+    const run = () =>
+      extractLockedMacOSComputerUseDriver({
+        archiveBytes: bytes,
+        stagingParent: root,
+        lock: lock(bytes),
+        dependencies: { extract },
+      })
+    const result =
+      failure === 'preparation canceled' ? withDriverPreparation(AbortSignal.abort(error), run) : run()
+    await expect(result).rejects.toBe(error)
+    if (failure === 'preparation canceled') expect(execute).not.toHaveBeenCalled()
+    expect(extract).not.toHaveBeenCalled()
+    expect(readdirSync(root)).toEqual([])
+  },
+)
 
 it('rejects bytes that differ from the locked digest before inspecting tar metadata', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agnes-mac-archive-'))

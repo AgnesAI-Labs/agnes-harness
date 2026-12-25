@@ -4,6 +4,7 @@ import { type ImageLayer, type ImageMark, takeMark } from './inline-image.js'
 import { KeyChunker } from './key-chunks.js'
 import { type MouseEvent, parseMouse } from './keys.js'
 import { PasteAssembler } from './paste.js'
+import { createRenderScheduler } from './render-scheduler.js'
 import { displayWidth, type Terminal } from './terminal.js'
 import { restoreTitle } from './terminal-signals.js'
 
@@ -98,9 +99,8 @@ type Cell = { row: number; col: number }
  */
 export class Renderer {
   lastFrame: string[] = []
-  private scheduled = false
   private active = false
-  private generation = 0
+  private readonly renderScheduler = createRenderScheduler(() => this.renderNow())
   private offInput?: () => void
   private offResize?: () => void
   // process.exit (the signal ladder, a crash) runs no finally; this still hands the terminal back.
@@ -138,7 +138,6 @@ export class Renderer {
   start(): void {
     if (this.active) return
     this.active = true
-    this.generation++
     this.lastFrame = []
     this.lastCursorKey = ''
     this.paste = new PasteAssembler(this.term.pasteBursts === true)
@@ -245,17 +244,8 @@ export class Renderer {
     if (this.root.handleInput?.(d)) this.requestRender()
   }
 
-  // Many events can land in one turn of the event loop; coalescing them means one repaint per turn
-  // rather than one per event.
   requestRender(): void {
-    if (!this.active || this.scheduled) return
-    this.scheduled = true
-    const generation = this.generation
-    queueMicrotask(() => {
-      if (!this.active || generation !== this.generation) return
-      this.scheduled = false
-      this.renderNow()
-    })
+    if (this.active) this.renderScheduler.request()
   }
 
   redraw(): void {
@@ -384,8 +374,7 @@ export class Renderer {
     if (!this.active) return
     process.off('exit', this.onExit)
     this.active = false
-    this.generation++
-    this.scheduled = false
+    this.renderScheduler.cancel()
     this.offInput?.()
     this.offResize?.()
     this.term.leaveRaw()
@@ -398,8 +387,7 @@ export class Renderer {
     if (!this.active && !this.screenEntered) return
     const wasActive = this.active
     this.active = false
-    this.generation++
-    this.scheduled = false
+    this.renderScheduler.cancel()
     this.offInput?.()
     this.offResize?.()
     restoreTitle(this.term)

@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { types as utilTypes } from 'node:util'
 import {
+  AGNES_ERRORS,
   attachmentErrorCode,
+  JSONRPC_ERRORS,
   METHODS,
   type MethodName,
   publicRejectionRpc,
   type RpcError,
   rpcError,
   toRpcError,
+  UI_PROJECTION_RESYNC_REQUIRED,
   validateMethod,
 } from '@agnes/protocol'
 import { failureFacts } from '@agnes/worker-runtime'
@@ -18,6 +22,7 @@ import {
   type JsonRpcMessage,
   type JsonRpcNotification,
   type JsonRpcRequest,
+  type JsonRpcResponse,
   ok,
 } from '../rpc.js'
 import { checkPermissionTurn, withRpcCaller } from './permission-turn.js'
@@ -32,6 +37,10 @@ export const PREVIEW_BUDGET = { events: 256, bytes: 2 * 1024 * 1024 }
 
 export interface RpcEndpoint {
   beforeSend?(message: JsonRpcMessage): JsonRpcMessage
+  /** Use with finishSend. Call beforeSend immediately before the synchronous transport handoff. */
+  handleForSend?(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined>
+  /** Settle the original response, including when it was discarded or replaced. */
+  finishSend?(message: JsonRpcMessage, sent: boolean): void
   handle(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined>
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
@@ -104,11 +113,29 @@ export function connActor(conn: ConnectionState): LedgerActor {
   return { id: conn.principalId, org: 'local', role: 'owner', deptPath: [], attrs: {} }
 }
 
+type OpeningResponseLifecycle = {
+  verify: () => void
+  commit: () => void
+  release: () => void
+  refreshWorkspaceListBatch?: (result: unknown) => unknown
+}
+
+type OpeningResponse = {
+  method: MethodName
+  /** Undefined until registered. Null once settled, including a call that never registered. */
+  lifecycle?: OpeningResponseLifecycle | null
+  beforeRespond?: () => void
+  verifiedForSend?: boolean
+  refusal?: JsonRpcResponse
+}
+
 export type CallContext = {
   conn: ConnectionState
   clock: () => number
   signal: AbortSignal
   beforeRespond?: (verify: () => void) => void
+  /** Available to the UI projection and workspace batch handlers. The endpoint owns release after registration. */
+  openingResponse?: (lifecycle: OpeningResponseLifecycle) => void
   metadata?: Record<string, unknown>
 }
 export type Handler = (params: unknown, cx: CallContext) => Promise<unknown>
@@ -254,10 +281,37 @@ const isRpcError = (e: unknown): e is RpcError =>
   typeof (e as RpcError).message === 'string' &&
   'data' in e
 
+const managedInputCountMethod = '_agnes/v1/managedInput.count'
+const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+const workspaceListBatchMethod = '_agnes/v1/session.workspace.listBatch'
+
+function isPatchResyncError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || utilTypes.isProxy(error)) return false
+  if (Object.getPrototypeOf(error) !== Object.prototype) return false
+  const fields = Object.getOwnPropertyDescriptors(error)
+  const data: unknown = fields.data?.value
+  if (!data || typeof data !== 'object' || utilTypes.isProxy(data)) return false
+  const code = Object.getOwnPropertyDescriptor(data, 'code')
+  return (
+    Reflect.ownKeys(fields).length === 3 &&
+    fields.code?.enumerable === true &&
+    fields.code.value === JSONRPC_ERRORS.INTERNAL_ERROR &&
+    fields.message?.enumerable === true &&
+    fields.message.value === 'INTERNAL_ERROR' &&
+    fields.data?.enumerable === true &&
+    Object.getPrototypeOf(data) === Object.prototype &&
+    Reflect.ownKeys(data).length === 1 &&
+    code?.enumerable === true &&
+    code.value === UI_PROJECTION_RESYNC_REQUIRED
+  )
+}
+
 export class LocalEndpoint implements RpcEndpoint {
   readonly conn: ConnectionState
   private readonly handlers = new Map<string, Handler>()
   private readonly responseChecks = new WeakMap<JsonRpcMessage, () => void>()
+  private readonly pendingOpenings = new Set<OpeningResponse>()
+  private readonly openingReplies = new WeakMap<JsonRpcMessage, OpeningResponse>()
   private readonly out = new Queue<JsonRpcMessage>()
   private readonly lowWater = new Set<() => void>()
   private readonly inflight = new Map<
@@ -313,15 +367,82 @@ export class LocalEndpoint implements RpcEndpoint {
   readonly establishPrincipal: (principalId: string) => void
 
   beforeSend(message: JsonRpcMessage): JsonRpcMessage {
-    const verify = this.responseChecks.get(message)
-    if (verify && isResponse(message)) {
-      try {
-        verify()
-      } catch {
+    if (!isResponse(message)) return message
+    const opening = this.openingReplies.get(message)
+    if (!opening) return this.checkResponse(message, this.responseChecks.get(message))
+    const checked = this.checkOpeningResponse(message, opening)
+    if (checked === message) {
+      opening.verifiedForSend = true
+    } else if (opening.method === workspaceListBatchMethod && !checked.error) {
+      // Both socket transports may already have encoded the original response.
+      this.openingReplies.set(checked, opening)
+    } else {
+      opening.refusal = checked
+      this.settleOpening(opening, false)
+    }
+    return checked
+  }
+
+  finishSend(message: JsonRpcMessage, sent: boolean): void {
+    const opening = this.openingReplies.get(message)
+    if (!opening?.lifecycle) return
+    const commit = sent && opening.verifiedForSend === true
+    this.settleOpening(opening, commit)
+    if (commit && opening.method !== workspaceListBatchMethod) this.openingReplies.delete(message)
+  }
+
+  private checkResponse(message: JsonRpcResponse, verify?: () => void): JsonRpcResponse {
+    try {
+      verify?.()
+      return message
+    } catch {
+      return fail(message.id, rpcError('CAPABILITY_DENIED'))
+    }
+  }
+
+  private checkOpeningResponse(message: JsonRpcResponse, opening: OpeningResponse): JsonRpcResponse {
+    if (opening.refusal) return opening.refusal
+    if (!opening.lifecycle) return fail(message.id, rpcError('CAPABILITY_DENIED'))
+    const checked = this.checkResponse(message, opening.beforeRespond)
+    if (checked !== message) return checked
+    try {
+      if (opening.method === workspaceListBatchMethod && !this.accepting)
         return fail(message.id, rpcError('CAPABILITY_DENIED'))
+      opening.lifecycle.verify()
+      if (opening.method === workspaceListBatchMethod && opening.lifecycle.refreshWorkspaceListBatch) {
+        const result = opening.lifecycle.refreshWorkspaceListBatch(message.result)
+        if (result !== message.result) return ok(message.id, result)
+      }
+      return message
+    } catch (e) {
+      if (
+        isRpcError(e) &&
+        e.code === AGNES_ERRORS.SEMANTIC_REJECTED &&
+        e.message === 'SEMANTIC_REJECTED' &&
+        e.data?.code === 'SESSION_READ_CANCELLED'
+      )
+        return fail(message.id, e)
+      if (opening.method === uiPatchMethod && isPatchResyncError(e))
+        return fail(message.id, rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED }))
+      return fail(message.id, rpcError('CAPABILITY_DENIED'))
+    }
+  }
+
+  private settleOpening(opening: OpeningResponse, commit: boolean): void {
+    const { lifecycle } = opening
+    opening.lifecycle = null
+    delete opening.beforeRespond
+    if (!lifecycle) return
+    this.pendingOpenings.delete(opening)
+    try {
+      if (commit) lifecycle.commit()
+    } finally {
+      try {
+        lifecycle.release()
+      } catch {
+        // Cleanup must not mask the response or interrupt the release of other requests.
       }
     }
-    return message
   }
 
   register(method: MethodName, h: Handler): void {
@@ -329,6 +450,10 @@ export class LocalEndpoint implements RpcEndpoint {
     // and leave the earlier feature answering nothing, so a collision is refused instead.
     if (this.handlers.has(method)) throw new Error(`duplicate handler for ${method}`)
     this.handlers.set(method, h)
+  }
+
+  hasManagedInputCount(): boolean {
+    return this.handlers.has(managedInputCountMethod)
   }
 
   push(n: JsonRpcNotification): void {
@@ -451,7 +576,15 @@ export class LocalEndpoint implements RpcEndpoint {
     })
   }
 
-  async handle(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
+  handle(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
+    return this.handleMessage(msg, false)
+  }
+
+  handleForSend(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
+    return this.handleMessage(msg, true)
+  }
+
+  private async handleMessage(msg: JsonRpcMessage, forSend: boolean): Promise<JsonRpcMessage | undefined> {
     if (isResponse(msg)) {
       const r = this.inflight.get(msg.id)
       if (r) r.settle(() => (msg.error ? r.reject(msg.error) : r.resolve(msg.result)))
@@ -482,7 +615,12 @@ export class LocalEndpoint implements RpcEndpoint {
           ? rpcError('CAPABILITY_DENIED')
           : rpcError('INVALID_REQUEST', { code: 'NOT_INITIALIZED' }),
       )
-    const v = validateMethod(call.method as MethodName, 'params', call.params ?? {})
+    // Forward explicit null on count requests so the schema can reject it.
+    const params =
+      call.params === null && id !== undefined && call.method === managedInputCountMethod
+        ? null
+        : (call.params ?? {})
+    const v = validateMethod(call.method as MethodName, 'params', params)
     if (!v.ok)
       return no(
         call.method.startsWith('_agnes/v1/session.share.')
@@ -491,6 +629,14 @@ export class LocalEndpoint implements RpcEndpoint {
       )
     const h = this.handlers.get(call.method)
     if (!h) return no(rpcError('METHOD_NOT_FOUND', { method: call.method, code: 'NOT_REGISTERED' }))
+    const opening: OpeningResponse | undefined =
+      call.method === '_agnes/v1/session.projectUIOpening' ||
+      call.method === '_agnes/v1/session.projectUIHistory' ||
+      call.method === uiPatchMethod ||
+      (call.method === workspaceListBatchMethod && id !== undefined)
+        ? { method: call.method }
+        : undefined
+    let awaitingHandoff = false
     try {
       let verify: (() => void) | undefined
       const result = await withRpcCaller(this.conn, call.method, () => {
@@ -503,6 +649,15 @@ export class LocalEndpoint implements RpcEndpoint {
           beforeRespond: (check) => {
             verify = check
           },
+          ...(opening && {
+            openingResponse: (lifecycle: OpeningResponseLifecycle) => {
+              if (opening.lifecycle !== undefined) throw new Error('opening response registration is closed')
+              opening.lifecycle = lifecycle
+              this.pendingOpenings.add(opening)
+              if (this.closed || (!this.accepting && opening.method === workspaceListBatchMethod))
+                this.settleOpening(opening, false)
+            },
+          }),
           ...(isRequest(call) && call._meta ? { metadata: call._meta } : {}),
         })
       })
@@ -520,8 +675,21 @@ export class LocalEndpoint implements RpcEndpoint {
           )
       }
       const response = ok(id, result)
+      if (opening?.lifecycle !== undefined) {
+        if (verify) opening.beforeRespond = verify
+        const prepared = this.checkOpeningResponse(response, opening)
+        if (prepared.error) return prepared
+        if (forSend) {
+          // The original response object identifies this handoff even if a request ID is reused.
+          this.openingReplies.set(prepared, opening)
+          awaitingHandoff = true
+        } else {
+          this.settleOpening(opening, true)
+        }
+        return prepared
+      }
       if (verify) this.responseChecks.set(response, verify)
-      return this.beforeSend(response)
+      return this.checkResponse(response, verify)
     } catch (e) {
       if (id === undefined) return undefined
       const attachmentCode = attachmentErrorCode(e)
@@ -582,12 +750,17 @@ export class LocalEndpoint implements RpcEndpoint {
           ...(persisted ? { diagnosticId } : this.o.audit ? { diagnosticUnavailable: true } : {}),
         }),
       )
+    } finally {
+      if (opening && !awaitingHandoff) this.settleOpening(opening, false)
     }
   }
 
   /** Refuse new client calls while leaving the outbound queue open for the shutdown notice. */
   stopIntake(): void {
     this.accepting = false
+    for (const opening of this.pendingOpenings) {
+      if (opening.method === workspaceListBatchMethod) this.settleOpening(opening, false)
+    }
   }
 
   async close(): Promise<void> {
@@ -595,6 +768,7 @@ export class LocalEndpoint implements RpcEndpoint {
     this.accepting = false
     this.closed = true
     this.lifecycle.abort(new DOMException('The endpoint was closed', 'AbortError'))
+    for (const opening of this.pendingOpenings) this.settleOpening(opening, false)
     for (const r of [...this.inflight.values()])
       r.settle(() => r.reject(rpcError('INTERNAL_ERROR', { code: 'CLOSED' })))
     this.out.close()

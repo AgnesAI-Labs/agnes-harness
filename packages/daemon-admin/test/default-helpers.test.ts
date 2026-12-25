@@ -302,7 +302,30 @@ it.each([
   'provisions profiles under their ceiling and rejects damaged records (restricted=%s, other blocker=%s)',
   async (restricted, otherBlocker) => {
     const s = setup(restricted)
-    if (!restricted) await s.initializePolicy()
+    if (!restricted) {
+      await s.initializePolicy()
+      const helper = backfillDefaults[0]
+      if (!helper) throw new Error('Missing backfill default')
+      const preview = await s.manager.inspect(s.profileDir, parseSource(helper.ref))
+      const inspect = vi.spyOn(s.manager, 'inspect')
+      const invalid = { integrity: 'sha256-private-preview', capabilityHash: '' }
+      for (const [reason, patch] of [
+        ['identity', { ...invalid, id: '@fixture/private-id', version: '0.0.0' }],
+        ['version', { ...invalid, version: '0.0.0' }],
+        ['integrity', invalid],
+        ['capabilityHash', { capabilityHash: '' }],
+      ] as const) {
+        inspect.mockResolvedValueOnce({ ...preview, ...patch })
+        await expect(initializeDefaultHelpers(s)).rejects.toMatchObject({
+          message: `Bundled helper verification failed: stage=inspect helper=${helper.id} reason=${reason}`,
+        })
+        expect((await s.manager.inventory(s.profileDir)).packages).toEqual([])
+        const pending = JSON.parse(readFileSync(join(s.profileDir, 'default-helpers', 'state.json'), 'utf8'))
+        expect(pending.phase).toBe('pending')
+        expect(pending.integrity[helper.id]).toBe(preview.integrity)
+      }
+      inspect.mockRestore()
+    }
     if (otherBlocker) {
       const inspect = s.manager.inspect.bind(s.manager)
       vi.spyOn(s.manager, 'inspect').mockImplementation(async (...args) => {
@@ -312,12 +335,14 @@ it.each([
               ...preview,
               blockers: [
                 ...preview.blockers,
-                { code: 'policy', message: 'Other refusal', references: ['other-policy'] },
+                { code: 'policy', message: 'Private refusal /fixture/path', references: ['private-policy'] },
               ],
             }
           : preview
       })
-      await expect(initializeDefaultHelpers(s)).rejects.toThrow('verification failed')
+      await expect(initializeDefaultHelpers(s)).rejects.toMatchObject({
+        message: `Bundled helper verification failed: stage=inspect helper=${otherBlocker} reason=blocker`,
+      })
       expect((await s.manager.inventory(s.profileDir)).packages.some((p) => p.id === otherBlocker)).toBe(
         false,
       )
@@ -488,7 +513,9 @@ it.each(['integrity', 'source'])(
       )
     }
     await expect(initializeDefaultHelpers(s)).rejects.toThrow(
-      mismatch === 'integrity' ? 'verification failed' : 'differs from initialization intent',
+      mismatch === 'integrity'
+        ? 'Bundled helper verification failed: stage=inspect helper=@agnes/skill-helper reason=integrity'
+        : 'differs from initialization intent',
     )
     expect((await s.manager.inventory(s.profileDir)).packages.every((p) => !p.entry.state.trusted)).toBe(true)
   },

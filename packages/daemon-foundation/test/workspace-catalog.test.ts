@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MemorySessionWorkspaces } from '../src/storage/lister.js'
+import { ManagedChatAuthority } from '../src/storage/managed-chat-authority.js'
 import {
   assertWorkspaceBindingEnvelope,
   MemoryWorkspaceBindings,
@@ -58,6 +59,7 @@ describe('WorkspaceCatalog', () => {
     )
 
     await expect(catalog.list()).resolves.toEqual({ items: [] })
+    await expect(catalog.historyPaths()).resolves.toEqual([])
     await expect(catalog.restoreBinding('s1')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_NOT_FOUND' },
     })
@@ -282,61 +284,102 @@ describe('WorkspaceCatalog', () => {
     const catalog = new WorkspaceCatalog(new MemoryWorkspaceStore(), new MemorySessionWorkspaces(), resolve)
     await catalog.add('/alias')
     await catalog.authorizeAndBind('session', '/alias')
+    await expect(catalog.historyPaths()).resolves.toEqual(['/real/a'])
     target = '/real/b'
 
+    await expect(catalog.historyPaths()).resolves.toEqual([])
     await expect(catalog.restoreBinding('session')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_STALE' },
     })
   })
 
-  it('rejects a binding after its registry revision changes', async () => {
+  it('rejects a binding and excludes pending history after a registry revision change', async () => {
     const base = new MemoryWorkspaceStore()
     let stale = false
+    let failure: Error | undefined
     const store: WorkspaceStore = {
       put: (directory, registeredAt) => base.put(directory, registeredAt),
       touch: (path, usedAt) => base.touch(path, usedAt),
       remove: (id, archive) => base.remove(id, archive),
-      rows: () => base.rows().map((row) => (stale ? { ...row, revision: row.revision + 1 } : row)),
+      rows: () => {
+        if (failure) throw failure
+        return base.rows().map((row) => (stale ? { ...row, revision: row.revision + 1 } : row))
+      },
     }
     const catalog = new WorkspaceCatalog(store, new MemorySessionWorkspaces(), resolver(new Set(['/repo'])))
     await catalog.add('/repo')
     await catalog.authorizeAndBind('session', '/repo')
+    const pending = catalog.historyPaths()
     stale = true
 
+    await expect(pending).resolves.toEqual([])
     await expect(catalog.restoreBinding('session')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_STALE' },
     })
+    const retry = catalog.historyPaths()
+    failure = new Error('registry unavailable')
+    await expect(retry).rejects.toBe(failure)
+  })
+
+  it('stops dispatching history checks on cancellation and allows a fresh retry', async () => {
+    const paths = Array.from({ length: 64 }, (_, index) => `/repo/${index}`)
+    const store = new MemoryWorkspaceStore()
+    for (const path of paths) store.put({ path, name: path }, new Date(0).toISOString())
+    const controller = new AbortController()
+    const reason = new Error('disconnected')
+    const checked = new Set<string>()
+    const catalog = new WorkspaceCatalog(store, new MemorySessionWorkspaces(), async (path) => {
+      checked.add(path)
+      if (path === paths[0]) {
+        await Promise.resolve()
+        controller.abort(reason)
+      }
+      return { path, name: path }
+    })
+
+    await expect(catalog.historyPaths(AbortSignal.abort(reason))).rejects.toBe(reason)
+    expect(checked.size).toBe(0)
+    await expect(catalog.historyPaths(controller.signal)).rejects.toBe(reason)
+    expect(checked.size).toBeLessThan(paths.length)
+    await expect(catalog.historyPaths()).resolves.toEqual(paths)
   })
 })
 
-it.each(['admit', 'reveal'])(
-  'refuses a pending %s when the project is removed during directory validation',
+it.each(['admit', 'reveal', 'history'])(
+  'excludes a project from a pending %s when removed during directory validation',
   async (operation) => {
     const sessions = new MemorySessionWorkspaces()
     let release: (() => void) | undefined
-    let validations = 0
     let block = false
     const catalog = new WorkspaceCatalog(new MemoryWorkspaceStore(), sessions, async (path) => {
-      validations++
-      if (block && (operation === 'reveal' || validations === 3))
+      if (block && path === '/repo')
         await new Promise<void>((resolve) => {
           release = resolve
         })
-      return { path, name: 'project' }
+      return { path: path === '/alias' ? '/repo' : path, name: 'project' }
     })
     const workspace = await catalog.add('/repo')
+    await catalog.add('/kept')
     block = true
     const pending =
       operation === 'admit'
-        ? catalog.authorizeAndBind('new', '/repo')
-        : catalog.bind(workspace.workspaceId, '')
+        ? catalog.authorizeAndBind('new', '/alias')
+        : operation === 'reveal'
+          ? catalog.bind(workspace.workspaceId, '')
+          : catalog.historyPaths()
     // Reach the freshness check after the listed row was read.
     for (let step = 0; step < 5 && !release; step++) await Promise.resolve()
     expect(release).toBeTypeOf('function')
     catalog.remove(workspace.workspaceId ?? '', undefined, { running: () => false, archive: () => {} })
+    await catalog.add('/later')
     block = false
     release?.()
-    await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_NOT_FOUND' } })
+    if (operation === 'history') {
+      await expect(pending).resolves.toEqual(['/kept'])
+      await expect(catalog.historyPaths()).resolves.toEqual(['/kept', '/later'])
+    } else {
+      await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_NOT_FOUND' } })
+    }
     expect(sessions.keys()).toEqual([])
   },
 )
@@ -455,6 +498,186 @@ describe('WorkspaceCatalog extra directories', () => {
     await expect(catalog.restoreBinding('s')).rejects.toMatchObject({ data: { code: 'WORKSPACE_STALE' } })
   })
 
+  it.each([
+    ['SQLite', { withoutListener: 18, withListener: 27, archived: 18 }],
+    ['custom store', { withoutListener: 2000, withListener: 3000, archived: 3998 }],
+  ] as const)('limits registry rows returned by %s on restore', async (kind, budgets) => {
+    const tables = sqliteTables()
+    try {
+      const rawTable = tables.table('workspace_registry')
+      let returnedRows = 0
+      const index = new WorkspaceIndex({
+        ...rawTable,
+        get<T>(sql: string, params?: unknown[]) {
+          const row = rawTable.get<T>(sql, params)
+          if (row !== undefined) returnedRows++
+          return row
+        },
+        all<T>(sql: string, params?: unknown[]) {
+          const rows = rawTable.all<T>(sql, params)
+          returnedRows += rows.length
+          return rows
+        },
+      })
+      const store: WorkspaceStore =
+        kind === 'SQLite'
+          ? index
+          : {
+              put: (directory, time) => index.put(directory, time),
+              touch: (path, time) => index.touch(path, time),
+              remove: (id, archive) => index.remove(id, archive),
+              rows: (includeRemoved) => index.rows(includeRemoved),
+            }
+      const root = '/projects/0000'
+      const paths = [
+        root,
+        ...Array.from({ length: 999 }, (_, i) => `/projects/${String(i + 1).padStart(4, '0')}`),
+      ]
+      const extras = paths.slice(1, 9)
+      for (const path of paths) store.put({ path, name: path }, new Date(0).toISOString())
+      const beforeFullRead = returnedRows
+      expect(store.rows()).toHaveLength(paths.length)
+      expect(returnedRows - beforeFullRead).toBe(paths.length)
+      const bindings = new WorkspaceBindingIndex(rawTable)
+      bindings.putIfAbsent({
+        sessionKey: 'session',
+        canonicalRoot: root,
+        workspaceId: workspaceId(root),
+        revision: 1,
+        extraRoots: extras,
+      })
+      const catalog = new WorkspaceCatalog(
+        store,
+        new MemorySessionWorkspaces(),
+        resolver(new Set(paths)),
+        () => 0,
+        bindings,
+      )
+
+      const expected = { canonicalRoot: root, extraRoots: extras }
+      const restoreWithinBudget = async (phase: keyof typeof budgets) => {
+        const beforeRestore = returnedRows
+        await expect(catalog.restoreBinding('session')).resolves.toMatchObject(expected)
+        expect(returnedRows - beforeRestore, phase).toBeLessThanOrEqual(budgets[phase])
+      }
+      await restoreWithinBudget('withoutListener')
+
+      const listener = vi.fn()
+      catalog.onBound(listener)
+      await restoreWithinBudget('withListener')
+      expect(listener).toHaveBeenCalledExactlyOnceWith(workspaceId(root), root)
+
+      store.remove(workspaceId(root), () => {})
+      await restoreWithinBudget('archived')
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it.each([
+    ['last directory', 'extra removal'],
+    ['last directory', 'main revision'],
+    ['last directory', 'main removal'],
+    ['legacy authorization', 'extra removal'],
+    ['legacy authorization', 'main revision'],
+    ['legacy authorization', 'extra revision'],
+    ['legacy authorization', 'binding extras'],
+    ['bound listener', 'extra removal'],
+  ] as const)('refuses restore during %s after %s', async (stage, change) => {
+    const base = new MemoryWorkspaceStore()
+    const root = '/repo'
+    const firstExtra = '/shared/a'
+    const lastExtra = '/shared/b'
+    const extras = [firstExtra, lastExtra]
+    const put = (path: string) => base.put({ path, name: path }, new Date(0).toISOString())
+    const mainRow = put(root)
+    const extraRow = put(firstExtra)
+    const records = new Map([mainRow, extraRow, put(lastExtra)].map((row) => [row.path, row]))
+    const store: WorkspaceStore = {
+      put: (directory, time) => base.put(directory, time),
+      touch: (path, time) => base.touch(path, time),
+      remove: (id, archive) => base.remove(id, archive),
+      // A custom store can return the same objects across calls.
+      rows: (includeRemoved) => base.rows(includeRemoved).map((row) => records.get(row.path) ?? row),
+    }
+    const bindings = new MemoryWorkspaceBindings()
+    const binding = bindings.putIfAbsent({
+      sessionKey: 'session',
+      canonicalRoot: root,
+      workspaceId: workspaceId(root),
+      revision: 1,
+      extraRoots: extras,
+    })
+    const legacy = stage === 'legacy authorization' ? root : undefined
+    const authority = new ManagedChatAuthority(undefined, bindings, legacy)
+    await authority.initialize({ bindings: [binding], schedules: [] })
+    const archive = { running: () => false, archive: () => undefined }
+    let reachedLastDirectory = false
+    let enter = () => {}
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const pause = () => {
+      enter()
+      return released
+    }
+    const catalog = new WorkspaceCatalog(
+      store,
+      new MemorySessionWorkspaces(),
+      async (path) => {
+        if (path === lastExtra) {
+          reachedLastDirectory = true
+          if (stage === 'last directory') await pause()
+        }
+        return { path, name: path }
+      },
+      () => 0,
+      bindings,
+      legacy ? { legacy } : undefined,
+      undefined,
+      authority,
+    )
+    const authorize = authority.authorizeExisting.bind(authority)
+    vi.spyOn(authority, 'authorizeExisting').mockImplementation(async (key) => {
+      const grant = await authorize(key)
+      if (stage === 'legacy authorization' && reachedLastDirectory) await pause()
+      return grant
+    })
+    const mutate = () => {
+      if (change === 'binding extras') extras[0] = '/shared/c'
+      else if (change === 'main revision') mainRow.revision++
+      else if (change === 'extra revision') extraRow.revision++
+      else catalog.remove(workspaceId(change === 'main removal' ? root : firstExtra), undefined, archive)
+    }
+    const seen = vi.fn(() => {
+      if (stage === 'bound listener') mutate()
+    })
+    catalog.onBound(seen)
+
+    const pending = catalog.restoreBinding('session')
+    if (stage !== 'bound listener') {
+      await Promise.race([entered, pending])
+      mutate()
+      release()
+    }
+    await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_STALE' } })
+    expect(seen).toHaveBeenCalledTimes(stage === 'bound listener' ? 1 : 0)
+
+    if (change === 'main removal') {
+      await expect(catalog.restoreBinding('session')).resolves.toMatchObject({ canonicalRoot: root })
+      expect(seen).not.toHaveBeenCalled()
+      catalog.remove(workspaceId(firstExtra), undefined, archive)
+      await expect(catalog.restoreBinding('session')).rejects.toMatchObject({
+        data: { code: 'WORKSPACE_STALE' },
+      })
+    }
+  })
+
   it('stores extras next to an old-shaped binding row without touching it, and never adds them later', async () => {
     const tables = sqliteTables()
     tables
@@ -484,16 +707,23 @@ describe('WorkspaceCatalog extra directories', () => {
 })
 
 it('classifies current and legacy separately and refuses ordinary legacy creation', async () => {
+  const available = new Set(['/new', '/old', '/deleted'])
   const catalog = new WorkspaceCatalog(
     new MemoryWorkspaceStore(),
     new MemorySessionWorkspaces(),
-    resolver(new Set(['/new', '/old'])),
+    resolver(available),
     () => 0,
     new MemoryWorkspaceBindings(),
     { current: '/new', legacy: '/old' },
   )
   const current = await catalog.add('/new')
   const legacy = await catalog.add('/old')
+  await catalog.add('/deleted')
+  available.delete('/deleted')
+  const { items } = await catalog.list()
+  expect(new Set(await catalog.historyPaths())).toEqual(
+    new Set(items.filter((item) => item.available).map((item) => item.path)),
+  )
   expect(current).toMatchObject({ kind: 'chats', managedRole: 'current' })
   expect(legacy).toMatchObject({ kind: 'chats', managedRole: 'legacy' })
   await expect(catalog.authorizeAndBind('new-old', '/old')).rejects.toThrow()

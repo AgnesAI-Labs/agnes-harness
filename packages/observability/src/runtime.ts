@@ -1,3 +1,5 @@
+import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   type ObservabilityConfig,
   observabilityConfig,
@@ -21,6 +23,26 @@ type Runtime = {
 const globals = globalThis as typeof globalThis & { [key]?: Map<string, Runtime> }
 const runtimes = globals[key] ?? new Map<string, Runtime>()
 globals[key] = runtimes
+
+const maxSkippedOffPolls = 14
+type OffSnapshot = {
+  revision: number
+  sdkOverride: string | undefined
+  stamp: string | undefined
+  skipped: number
+}
+
+async function configStamp(file: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(file, { bigint: true })
+    if (!stat.isFile() || stat.ino === 0n || stat.mtimeNs <= 0n || stat.ctimeNs <= 0n) return undefined
+    return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    return undefined
+  }
+}
+
 /** Generation leases share session watermarks and in-flight delivery until the final lease closes. */
 export function acquireObservability(
   home = observabilityHome(),
@@ -28,10 +50,13 @@ export function acquireObservability(
 ): ObservabilityProvider {
   let runtime = runtimes.get(home)
   if (!runtime) {
-    const read = () => observabilityConfig(explicit, { ...process.env, AGH_HOME: home })
-    const config = read()
+    const config = observabilityConfig(explicit, { ...process.env, AGH_HOME: home })
+    const file = join(home, 'observability.json')
     const provider = createObservability(config)
     let reading = false
+    let off: OffSnapshot | undefined = config.enabled
+      ? undefined
+      : { revision: 0, sdkOverride: process.env.OTEL_SDK_DISABLED, stamp: undefined, skipped: 0 }
     runtime = {
       provider,
       refs: 0,
@@ -39,21 +64,53 @@ export function acquireObservability(
       explicit,
       revision: 0,
       timer: setInterval(async () => {
-        if (reading) return
+        const owner = runtime
+        if (!owner || reading) return
         reading = true
-        const revision = runtime!.revision
+        const revision = owner.revision
+        const current = () => runtimes.get(home) === owner && owner.revision === revision
+        const sdkOverride = process.env.OTEL_SDK_DISABLED
+        // A disabled SDK can mask a file that has explicitly enabled capture.
+        const canCacheOff = () =>
+          sdkOverride !== 'true' &&
+          sdkOverride !== '1' &&
+          process.env.OTEL_SDK_DISABLED === sdkOverride &&
+          Object.keys(owner.explicit).length === 0
         try {
-          const next = await readObservabilityConfig(home, runtime!.explicit),
+          const previous = off?.revision === revision ? off : undefined
+          const stamp = previous && canCacheOff() ? await configStamp(file) : undefined
+          if (!current()) return
+          if (
+            previous &&
+            stamp !== undefined &&
+            previous.stamp === stamp &&
+            previous.sdkOverride === sdkOverride &&
+            previous.skipped < maxSkippedOffPolls &&
+            canCacheOff()
+          ) {
+            previous.skipped++
+            return
+          }
+
+          off = undefined
+          const next = await readObservabilityConfig(home, owner.explicit),
             identity = JSON.stringify(next)
-          if (runtimes.get(home) !== runtime || runtime!.revision !== revision) return
-          if (runtime!.config !== identity) {
+          if (!current()) return
+          if (owner.config !== identity) {
             provider.configure(next)
-            runtime!.config = identity
+            owner.config = identity
+          }
+          if (!next.enabled && canCacheOff()) {
+            // Only remember an off read bracketed by matching path metadata. Replacements
+            // during the read force the next poll to reopen, as does the periodic fallback.
+            const stable = stamp !== undefined && (await configStamp(file)) === stamp
+            if (current() && canCacheOff())
+              off = { revision, sdkOverride, stamp: stable ? stamp : undefined, skipped: 0 }
           }
         } catch {
-          if (runtimes.get(home) !== runtime || runtime!.revision !== revision) return
+          if (!current()) return
           provider.configure({ enabled: false })
-          runtime!.config = ''
+          owner.config = ''
           /* Invalid live configuration stops capture until a valid snapshot is available. */
         } finally {
           reading = false

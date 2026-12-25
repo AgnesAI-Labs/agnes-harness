@@ -11,7 +11,7 @@ import {
 } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChannelAdapter, MessageRef } from '../src/adapter.js'
+import type { ChannelAdapter, ChannelMessage, MessageRef } from '../src/adapter.js'
 import type { ReadChannelArtifact } from '../src/artifact-delivery.js'
 import { contentHash } from '../src/runner/draw.js'
 import { Outbound } from '../src/runner/outbound.js'
@@ -95,6 +95,7 @@ async function setup(
     debounceMs?: number
     stopSettleMs?: number
     sessionPerSec?: number
+    perAccountPerSec?: number
     maxDetachedWork?: number
     reconcileMs?: number
     noticeRetry?: { attempts?: number; baseMs?: number; maxMs?: number; jitter?: () => number }
@@ -104,7 +105,13 @@ async function setup(
   const client = createFakeClient()
   const manifest = {
     ...FAKE_MANIFEST,
-    limits: { ...FAKE_MANIFEST.limits, textChars: options.textChars ?? FAKE_MANIFEST.limits.textChars },
+    limits: {
+      ...FAKE_MANIFEST.limits,
+      textChars: options.textChars ?? FAKE_MANIFEST.limits.textChars,
+      ...(options.perAccountPerSec === undefined
+        ? {}
+        : { rate: { perAccountPerSec: options.perAccountPerSec } }),
+    },
   }
   const adapter = new FakeChannel({
     manifest,
@@ -765,7 +772,7 @@ describe('Outbound', () => {
     expect(adapter.send).toHaveBeenCalledTimes(3)
   })
 
-  it('sends one direct message per call, degrades a card on a text-only channel and cancels a queued one on stop', async () => {
+  it('degrades direct cards and clears chat and account waits on stop', async ({ onTestFinished }) => {
     const card = {
       kind: 'card' as const,
       title: 'Pick',
@@ -782,7 +789,11 @@ describe('Outbound', () => {
     ])
     await plain.outbound.stop()
 
-    const { adapter, outbound } = await setup({ sessionPerSec: 1 })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const { adapter, outbound } = await setup({ sessionPerSec: 1, perAccountPerSec: 2 })
     await outbound.sendDirect({ chatId: 'card-chat' }, card, 'card-2')
     expect(adapter.sent.at(-1)?.msg.blocks, 'a card-capable channel keeps the card').toEqual([card])
     const ref = await outbound.sendDirect(
@@ -795,18 +806,21 @@ describe('Outbound', () => {
       msg: { blocks: [{ kind: 'text', markdown: 'reminder' }] },
       ref,
     })
-    // One message per second per chat, as on a session lane: the second waits and stop cancels it.
-    const queued = outbound.sendDirect(
-      { chatId: 'owner-chat' },
-      { kind: 'text', markdown: 'second' },
-      'direct-2',
+    const queued = ['owner-chat', 'owner-chat', 'other-chat', 'third-chat'].map((chatId, index) =>
+      outbound.sendDirect({ chatId }, { kind: 'text', markdown: 'queued' }, `direct-${index + 2}`),
     )
+    const results = Promise.allSettled(queued)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(2)
     await outbound.stop()
-    await expect(queued).rejects.toMatchObject({ name: 'AbortError' })
+    for (const result of await results) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    }
+    expect(vi.getTimerCount()).toBe(0)
     await expect(
       outbound.sendDirect({ chatId: 'owner-chat' }, { kind: 'text', markdown: 'late' }, 'direct-3'),
     ).rejects.toThrow('stopped')
-    expect(adapter.sent.map((row) => row.target.deliveryKey)).not.toContain('direct-2')
+    expect(adapter.sent.map((row) => row.target.deliveryKey)).toEqual(['card-2', 'direct-1'])
   })
 
   it('cancels a notice retry backoff on stop', async () => {
@@ -901,28 +915,86 @@ describe('Outbound', () => {
     expect(degraded).toEqual(['k:edit'])
   })
 
-  it('preserves every character across chunks and records only the first reference', async () => {
-    const { adapter, client, outbound, refs } = await setup({ textChars: 8 })
-    const text = `alpha\n\nbeta\nline-two\n\n${'x'.repeat(17)}`
-    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'assistant-1', seq: 2, text }], 2))
-    await outbound.flush('k')
+  it.each([4, 8, 256, 4000])(
+    'preserves every character and the first reference at limit %i',
+    async (limit) => {
+      const { adapter, client, outbound, refs } = await setup({ textChars: limit })
+      const text =
+        limit === 8 ? `alpha\n\nbeta\nline-two\n\n${'x'.repeat(17)}` : `${'中'.repeat(limit - 1)}😀结束`
+      client.setTimeline('k', timeline([assistantNode(1, text)]))
+      try {
+        await outbound.flush('k')
+        const pieces = adapter.sent.map(({ msg }) => {
+          const piece = msg.blocks
+            .map((block) => {
+              if (block.kind !== 'text') throw new Error('expected text chunk')
+              expect(block.markdown).not.toMatch(/[\uD800-\uDFFF]/u)
+              expect(Buffer.from(block.markdown).toString('utf8')).toBe(block.markdown)
+              return block.markdown
+            })
+            .join('')
+          expect(piece.length).toBeLessThanOrEqual(limit)
+          return piece
+        })
+        expect(pieces.join('')).toBe(text)
+        expect(refs.get('k', 'a1')?.ref).toEqual(adapter.sent[0]?.ref)
+      } finally {
+        await outbound.stop()
+        refs.close()
+      }
+    },
+  )
 
-    const chunks = adapter.sent.flatMap((sent) =>
-      sent.msg.blocks.map((block) => {
-        if (block.kind !== 'text') throw new Error('expected text chunk')
-        return block.markdown
-      }),
-    )
-    expect(chunks.join('')).toBe(text)
-    expect(
-      adapter.sent.every(
-        ({ msg }) =>
-          msg.blocks.reduce((sum, block) => sum + (block.kind === 'text' ? block.markdown.length : 0), 0) <=
-          8,
-      ),
-    ).toBe(true)
-    expect(refs.get('k', 'assistant-1')?.ref).toEqual(adapter.sent[0]?.ref)
-  })
+  it.each(['text', 'approval'] as const)(
+    'rejects an impossible %s limit before sending and retries intact',
+    async (kind) => {
+      const { adapter, outbound, refs } = await setup({ textChars: kind === 'text' ? 1 : 4 })
+      const limits = adapter.manifest.limits
+      const first: ChannelMessage['blocks'] = [
+        { kind: 'text', markdown: '中' },
+        { kind: 'text', markdown: '' },
+        { kind: 'file', name: 'a.txt', mime: 'text/plain', bytes: new Uint8Array([65]) },
+        { kind: 'text', markdown: '文A' },
+      ]
+      const groups: ChannelMessage['blocks'][] = [first, [{ kind: 'text', markdown: '😀结束' }]]
+      if (kind === 'approval') {
+        limits.cardBytes = 1036
+        groups.push([
+          { kind: 'approval', title: 'Review', summary: 'Plan', risk: 'always', options: ['allow_once'] },
+        ])
+      }
+      groups.push(
+        [
+          {
+            kind: 'surface',
+            sessionId: 'k',
+            surfaceId: 'q',
+            revision: 1,
+            title: 'Form',
+            fallbackUrl: '/q',
+            form: { state: 'closed', summary: 'Done' },
+          },
+        ],
+        [{ kind: 'text', markdown: '尾' }],
+      )
+      const message = { blocks: structuredClone(groups.flat()), ephemeral: true }
+      const send = () => outbound.sendMessage({ chatId: 'chat-1' }, message, 'post')
+      try {
+        await expect(send()).rejects.toThrow(/UTF-16/)
+        expect(adapter.sent).toEqual([])
+        expect(message.blocks).toEqual(groups.flat())
+        limits.textChars = 4
+        limits.cardBytes = FAKE_MANIFEST.limits.cardBytes
+        await send()
+        expect(adapter.sent.map(({ msg, target }) => [msg, target.deliveryKey])).toEqual(
+          groups.map((blocks, i) => [{ blocks, ephemeral: true }, i === 0 ? 'post' : `post:${i}`]),
+        )
+      } finally {
+        await outbound.stop()
+        refs.close()
+      }
+    },
+  )
 
   it('limits cumulative text per payload across text, table, and card degradation on update retry', async () => {
     const { adapter, client, outbound } = await setup({
@@ -1195,25 +1267,25 @@ describe('Outbound', () => {
 
   it('persists each multipart send and resumes after an intermediate failure', async () => {
     const { adapter, client, outbound, refs } = await setup({ textChars: 4, caps: { edit: false } })
-    const realSend = adapter.send.bind(adapter)
-    let calls = 0
-    adapter.send = vi.fn(async (target, message) => {
-      calls++
-      if (calls === 2) throw new Error('transient')
-      return realSend(target, message)
-    })
-    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a', seq: 2, text: 'abcdefghijkl' }], 2))
+    const send = adapter.send.bind(adapter)
+    const attempts = vi
+      .spyOn(adapter, 'send')
+      .mockImplementationOnce(send)
+      .mockRejectedValueOnce(new Error('transient'))
+    client.setTimeline('k', timeline([assistantNode(1, 'abc😀结束!')]))
 
     await expect(outbound.flush('k')).rejects.toThrow('transient')
-    expect(refs.getState('k', 'a')).toMatchObject({
+    expect(refs.getState('k', 'a1')).toMatchObject({
       complete: false,
       parts: [{ contentHash: expect.any(String) }],
     })
     await outbound.flush('k')
 
-    expect(adapter.sent).toHaveLength(3)
-    expect(adapter.sent.map((item) => item.msg.blocks[0])).toContainEqual({ kind: 'text', markdown: 'abcd' })
-    expect(refs.getState('k', 'a')).toMatchObject({ complete: true })
+    expect(attempts.mock.calls[2]).toEqual(attempts.mock.calls[1])
+    expect(adapter.sent.map(({ msg }) => msg.blocks)).toEqual(
+      ['abc', '😀结束', '!'].map((markdown) => [{ kind: 'text', markdown }]),
+    )
+    expect(refs.getState('k', 'a1')).toMatchObject({ complete: true })
   })
 
   it('keeps a non-edit update revision stable while resuming a failed multipart send', async () => {

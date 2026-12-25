@@ -139,7 +139,7 @@ describe('card focus', () => {
   })
 
   it('keeps the focus on its card when a new card arrives', () => {
-    const { focus, feed, marked } = rig()
+    const { focus, feed, marked, timeline } = rig('en', 40)
     feed(many(2))
     focus.enter()
     focus.handleInput(UP)
@@ -150,6 +150,62 @@ describe('card focus', () => {
     focus.handleInput(DOWN)
     focus.handleInput(DOWN)
     expect(marked()[0]).toContain('fresh')
+    focus.handleInput('\r')
+    timeline.refreshViews()
+    expect(marked().join('\n')).toContain('Arguments:')
+  })
+
+  it('keeps an unchanged group open across in-place edits and isolates mutable views', () => {
+    const timeline = new Timeline({
+      rows: () => 40,
+      nodeView(node) {
+        if (node.kind !== 'user') throw new Error('Expected a message')
+        const lines = node.content.splice(0).map((part) => (part.type === 'text' ? part.text : ''))
+        return new Text(lines.join('\n'))
+      },
+      groupView(nodes) {
+        const labels = nodes.map((node) => {
+          if (node.kind !== 'tool') throw new Error('Expected a tool')
+          const label = node.summary
+          node.summary = 'view only'
+          return label
+        })
+        let open = false
+        return {
+          clickHead() {
+            open = !open
+          },
+          render: () => (open ? labels : ['folded']),
+          invalidate() {},
+        }
+      },
+    })
+    const last = { type: 'text' as const, text: 'before' }
+    const message: UINode = {
+      kind: 'user',
+      id: 'u',
+      seq: 1,
+      content: [{ type: 'text', text: 'first' }, last],
+    }
+    const secondRead = tool('b', 3, 'read')
+    const value = tl([message, tool('a', 2, 'read'), secondRead])
+    timeline.apply(value)
+    timeline.toggleCard('a')
+    last.text = 'after'
+    expect(timeline.transcript(60)).toEqual(['first', 'before', 'a', 'b'])
+    expect(timeline.blocks(60).map((block) => block.text)).toEqual([
+      'first\nbefore',
+      'read: completed\na\nread: completed\nb',
+    ])
+    Object.assign(secondRead, { resultPreview: undefined })
+    timeline.apply(value)
+    expect(timeline.transcript(60)).toEqual(['first', 'after', 'a', 'b'])
+    expect(message.content).toHaveLength(2)
+    expect(secondRead).toMatchObject({ summary: 'b' })
+    last.text = 'not applied'
+    timeline.refreshViews()
+    timeline.toggleCard('a')
+    expect(timeline.transcript(60)).toEqual(['first', 'after', 'a', 'b'])
   })
 
   it('scrolls the focused card into view, and leaving puts the viewport back', () => {

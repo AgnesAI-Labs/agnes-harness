@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { SEAM_KINDS } from '@agnes/extension-api/seams'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
+import { renameWriteThrough } from '@agnes/system-node'
+import * as ownerLock from '@agnes/system-node/owner-lock'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadPackagePlugins } from '../src/package-plugin-loader.js'
 import {
@@ -38,13 +40,21 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return { ...actual, copyFileSync: vi.fn(actual.copyFileSync) }
 })
+vi.mock('@agnes/system-node', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agnes/system-node')>()
+  return { ...actual, renameWriteThrough: vi.fn(actual.renameWriteThrough) }
+})
 
 const { copyFileSync: realCopyFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
+const { renameWriteThrough: realRenameWriteThrough } =
+  await vi.importActual<typeof import('@agnes/system-node')>('@agnes/system-node')
 
 const homes: string[] = []
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.mocked(copyFileSync).mockImplementation(realCopyFileSync)
+  vi.mocked(renameWriteThrough).mockReset()
   invalidatePackageVerification()
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
@@ -286,6 +296,18 @@ describe('generation record shape gate', () => {
 })
 
 describe('pin read-modify-write', () => {
+  it('checks the expected generation under the pin lock before filling a missing loop', async () => {
+    const { store, generation, pinFile } = fixture()
+    const expected = generation().id
+    const winner = store.pin('s', generation().id, PINS)
+    const loop = { id: 'loop', version: '1.0.0' }
+    const before = readFileSync(pinFile('s'), 'utf8')
+    await expect(store.recordLoop('s', loop, expected)).rejects.toThrow('E_GENERATION_BINDING_CONFLICT')
+    expect(readFileSync(pinFile('s'), 'utf8')).toBe(before)
+    await store.recordLoop('s', loop, winner.generationId)
+    expect(store.session('s')).toEqual({ ...winner, loop })
+  })
+
   it('keeps the loop and resources digest across successive writers', async () => {
     const { store, generation, pinFile } = fixture()
     const snapshot = generation()
@@ -308,18 +330,95 @@ describe('pin read-modify-write', () => {
     expect(readdirSync(join(store.root, 'sessions')).filter((name) => name.endsWith('.lock'))).toEqual([])
   })
 
+  it.each(['1.0.0', '2.0.0'])('rereads the pin when a second store records version %s', async (version) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const { home, store, generation, pinFile } = fixture()
+    const other = new RuntimeGenerationSnapshotStore(home, { lockWaitMs: 125 })
+    const loop = { id: 'loop', version: '1.0.0' }
+    store.pin('s', generation().id, PINS)
+    let allowPublish!: () => void
+    const publish = new Promise<void>((resolve) => {
+      allowPublish = resolve
+    })
+    vi.mocked(renameWriteThrough).mockImplementationOnce(async (from, to) => {
+      await publish
+      await realRenameWriteThrough(from, to)
+    })
+
+    const first = store.recordLoop('s', loop)
+    const filesWhileWriting = readdirSync(join(store.root, 'sessions'))
+    const second = other.recordLoop('s', { ...loop, version })
+    const settled = Promise.allSettled([first, second])
+    queueMicrotask(allowPublish)
+    await first
+    await vi.runAllTimersAsync()
+
+    // The uncontended writer already staged the pin before yielding to its async publication.
+    expect(filesWhileWriting).toEqual(
+      expect.arrayContaining([basename(pinFile('s')), `${basename(pinFile('s'))}.lock`]),
+    )
+    expect(filesWhileWriting.filter((file) => file.endsWith('.tmp'))).toHaveLength(1)
+    const [, result] = await settled
+    if (version === loop.version) expect(result.status).toBe('fulfilled')
+    else
+      expect(result).toMatchObject({
+        status: 'rejected',
+        reason: expect.objectContaining({
+          message: expect.stringContaining('E_GENERATION_LOOP_INCOMPATIBLE'),
+        }),
+      })
+    expect(other.session('s')?.loop).toEqual(loop)
+    expect(readdirSync(join(store.root, 'sessions'))).toEqual([basename(pinFile('s'))])
+  })
+
+  it('lets a waiting writer publish after the first writer fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const { home, store, generation, pinFile } = fixture()
+    const other = new RuntimeGenerationSnapshotStore(home, { lockWaitMs: 125 })
+    const loop = { id: 'loop', version: '2.0.0' }
+    store.pin('s', generation().id, PINS)
+    const failure = new Error('pin publication failed')
+    vi.mocked(renameWriteThrough).mockRejectedValueOnce(failure)
+
+    const first = store.recordLoop('s', { ...loop, version: '1.0.0' })
+    const second = other.recordLoop('s', loop)
+    const settled = Promise.allSettled([first, second])
+    await expect(first).rejects.toBe(failure)
+    await vi.runAllTimersAsync()
+
+    expect(await settled).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: undefined },
+    ])
+    expect(store.session('s')?.loop).toEqual(loop)
+    expect(readdirSync(join(store.root, 'sessions'))).toEqual([basename(pinFile('s'))])
+  })
+
   const lockOwner = (pid: number, token = 'foreign') => JSON.stringify({ pid, token })
   const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid as number
 
-  it('takes over the lock of a writer whose process is gone', async () => {
-    const { store, generation, pinFile } = fixture()
-    store.pin('s', generation().id, PINS)
-    const lock = `${pinFile('s')}.lock`
-    writeFileSync(lock, lockOwner(deadPid()))
-    await store.recordLoop('s', { id: 'loop', version: '1.0.0' })
-    expect(existsSync(lock)).toBe(false)
-    expect(store.session('s')?.loop?.id).toBe('loop')
-  })
+  it.each([
+    ['default', {}],
+    ['0 ms', { lockWaitMs: 0 }],
+    ['3 ms', { lockWaitMs: 3 }],
+    ['5 ms', { lockWaitMs: 5 }],
+  ])(
+    'takes over the lock of a writer whose process is gone with a %s wait budget',
+    async (_budget, options) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      const { home, store, generation, pinFile } = fixture()
+      const waiting = new RuntimeGenerationSnapshotStore(home, options)
+      const loop = { id: 'loop', version: '1.0.0' }
+      const pin = store.pin('s', generation().id, PINS)
+      const lock = `${pinFile('s')}.lock`
+      writeFileSync(lock, lockOwner(deadPid()))
+      const recorded = expect(waiting.recordLoop('s', loop)).resolves.toBeUndefined()
+      await Promise.all([recorded, vi.runAllTimersAsync()])
+      expect(existsSync(lock)).toBe(false)
+      expect(store.session('s')).toEqual({ ...pin, loop })
+      expect(JSON.parse(readFileSync(pinFile('s'), 'utf8'))).toEqual({ ...pin, loop })
+    },
+  )
 
   it('never takes over a live holder by age and leaves its lock untouched', async () => {
     const fresh = fixture()
@@ -340,6 +439,61 @@ describe('pin read-modify-write', () => {
     expect((caught as DurableStateError).code).toBe('E_GENERATION_PIN_BUSY')
     expect(readFileSync(lock, 'utf8')).toBe(lockOwner(process.pid, 'paused-holder'))
     expect(store.session('s')?.loop).toBeUndefined()
+  })
+
+  it('keeps one wait budget when a different live owner takes the lock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const { home, store, generation, pinFile } = fixture()
+    const waiting = new RuntimeGenerationSnapshotStore(home, { lockWaitMs: 12 })
+    store.pin('s', generation().id, PINS)
+    const lock = `${pinFile('s')}.lock`
+    writeFileSync(lock, lockOwner(process.pid, 'first-holder'))
+    let caught: unknown
+    const result = waiting.recordLoop('s', { id: 'loop', version: '1.0.0' }).catch((error) => {
+      caught = error
+    })
+    await vi.advanceTimersByTimeAsync(6)
+    expect(caught).toBeUndefined()
+    writeFileSync(lock, lockOwner(process.pid, 'next-holder'))
+    await vi.advanceTimersByTimeAsync(6)
+    expect(caught).toMatchObject({ code: 'E_GENERATION_PIN_BUSY', file: lock })
+    await result
+    expect(readFileSync(lock, 'utf8')).toBe(lockOwner(process.pid, 'next-holder'))
+    expect(store.session('s')?.loop).toBeUndefined()
+  })
+
+  it('yields and keeps one wait budget when dead owners repeatedly replace the lock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const { home, store, generation, pinFile } = fixture()
+    const waiting = new RuntimeGenerationSnapshotStore(home, { lockWaitMs: 12 })
+    const pin = store.pin('s', generation().id, PINS)
+    const lock = `${pinFile('s')}.lock`
+    const pid = deadPid()
+    const takeOver = ownerLock.takeOverOwnerFileLock
+    let replacement = 0
+    writeFileSync(lock, lockOwner(pid, 'original-holder'))
+    vi.spyOn(ownerLock, 'takeOverOwnerFileLock').mockImplementation((file, token) => {
+      takeOver(file, token)
+      // Model another process winning the just-freed lock and exiting before the next attempt.
+      if (++replacement <= 4) writeFileSync(file, lockOwner(pid, `replacement-${replacement}`))
+    })
+
+    let caught: unknown
+    const result = waiting.recordLoop('s', { id: 'loop', version: '1.0.0' }).catch((error) => {
+      caught = error
+    })
+    await vi.advanceTimersByTimeAsync(6)
+    expect(caught).toBeUndefined()
+    expect(store.session('s')).toEqual(pin)
+    await vi.advanceTimersByTimeAsync(6)
+    expect(caught).toMatchObject({ code: 'E_GENERATION_PIN_BUSY', file: lock })
+    await result
+    expect(JSON.parse(readFileSync(lock, 'utf8'))).toMatchObject({
+      pid,
+      token: expect.stringMatching(/^replacement-/),
+    })
+    expect(store.session('s')).toEqual(pin)
+    expect(readdirSync(join(store.root, 'sessions')).sort()).toEqual([basename(pinFile('s')), basename(lock)])
   })
 
   it('does not report a filesystem error as a busy lock', async () => {

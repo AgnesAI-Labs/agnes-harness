@@ -11,7 +11,7 @@ const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
 const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 
-const ev = (seq: number, type = 'assistant/message') =>
+const ev = (seq: number, type = 'assistant/message', generation = 1) =>
   ({
     jsonrpc: '2.0' as const,
     method: '_agnes/v1/session.event',
@@ -32,7 +32,7 @@ const ev = (seq: number, type = 'assistant/message') =>
         [META_KEY]: {
           promptTurnId: '1',
           eventSequence: seq,
-          generation: 1,
+          generation,
           lane: 'main',
           phase: 'event',
         },
@@ -45,6 +45,7 @@ type Setup = {
   failAttachOn?: number
   journal?: JournalStore
   eventTypes?: Record<number, string>
+  attachReply?: Promise<void>
 }
 
 function setup(bufferLimit = 1000, o: Setup = {}) {
@@ -68,7 +69,8 @@ function setup(bufferLimit = 1000, o: Setup = {}) {
           })
           ctx.push(notification)
         }
-      return { generation: 1, lastSeq: highest, resolvedProfileHash: null }
+      const result = { generation: 1, lastSeq: highest, resolvedProfileHash: null }
+      return o.attachReply ? o.attachReply.then(() => result) : result
     },
     '_agnes/v1/session.detach': () => ({}),
     'session/new': () => ({ sessionId: 's' }),
@@ -108,24 +110,284 @@ afterEach(() => {
 })
 
 describe('Session.events()', () => {
-  it('uses an explicit opening cursor instead of replaying the older journal position', async () => {
+  it('rejects an opening waiting on the initial event subscription when replay overflows', async () => {
+    let releaseAttach!: () => void
+    const attachReply = new Promise<void>((resolve) => {
+      releaseAttach = resolve
+    })
+    const { c, f, push } = setup(1, { attachReply })
+    const s = await c.session.new({ cwd: '/w' })
+    const events = s.events({ cursor: { fromSeq: 0, generation: 1 }, preview: true })[Symbol.asyncIterator]()
+    const opening = s.projectUIOpening({ surface: 'tui' })
+    const rejected = expect(opening).rejects.toMatchObject({ kind: 'transport-closed' })
+    try {
+      await flush()
+      push(1)
+      push(2)
+      await rejected
+      expect(f.calls.some(({ method }) => method === '_agnes/v1/session.projectUIOpening')).toBe(false)
+    } finally {
+      releaseAttach()
+      await events.return?.()
+      await c.close()
+    }
+  })
+
+  it.each(['events first', 'join first'])('shares the explicit opening cursor (%s)', async (order) => {
     const journal = memoryJournal('cid')
     await journal.setCursor('s', { fromSeq: 2, generation: 1 })
+    let readJournal!: () => void
+    const journalReady = new Promise<void>((resolve) => {
+      readJournal = resolve
+    })
+    const readCursor = journal.cursor.bind(journal)
+    vi.spyOn(journal, 'cursor').mockImplementation(async (id) => {
+      await journalReady
+      return readCursor(id)
+    })
+    let release!: () => void
+    const attachReply = new Promise<void>((resolve) => {
+      release = resolve
+    })
     const { f, c, persist } = setup(1000, {
       journal,
       replayOnAttach: true,
-      eventTypes: { 8: 'x/acme/budget', 9: 'x/acme/planner' },
+      attachReply,
+      eventTypes: { 9: 'x/acme/budget', 10: 'x/acme/planner' },
     })
     const s = await c.session.new({ cwd: '/w' })
-    persist(9)
+    persist(12)
 
-    const it = s.events({ cursor: { fromSeq: 7, generation: 1 } })[Symbol.asyncIterator]()
-    expect((await it.next()).value).toMatchObject({ seq: 8, type: 'x/acme/budget', data: { value: 8 } })
-    expect((await it.next()).value).toMatchObject({ seq: 9, type: 'x/acme/planner', data: { value: 9 } })
+    const early = order === 'join first' ? s.joinEventStream() : undefined
+    if (early) {
+      await flush()
+      expect(journal.cursor).toHaveBeenCalledWith('s')
+    }
+    const it = s.events({ cursor: { fromSeq: 8, generation: 1 }, preview: true })[Symbol.asyncIterator]()
+    const joined = early ?? s.joinEventStream()
+    readJournal()
+    await flush()
+    const replayed = s.cursor()
+    const attachedBeforeReply = s.attached
+    release()
+    await joined
+    expect(replayed).toEqual({ fromSeq: 12, generation: 1 })
+    expect(attachedBeforeReply).toBe(false)
+    expect((await it.next()).value).toMatchObject({ seq: 9, type: 'x/acme/budget', data: { value: 9 } })
+    expect((await it.next()).value).toMatchObject({ seq: 10, type: 'x/acme/planner', data: { value: 10 } })
+    expect((await it.next()).value?.seq).toBe(11)
+    expect((await it.next()).value?.seq).toBe(12)
     expect(attachCalls(f)).toHaveLength(1)
-    expect(attachCalls(f)[0]?.params).toMatchObject({ cursor: { fromSeq: 7, generation: 1 } })
+    expect(attachCalls(f)[0]?.params).toMatchObject({
+      cursor: { fromSeq: 8, generation: 1 },
+      filter: { preview: true },
+    })
+    await s.joinEventStream()
+    expect(attachCalls(f)).toHaveLength(1)
     await it.return?.()
+    await c.close()
   })
+
+  it('shares a standalone join after the saved cursor has been sent', async () => {
+    const journal = memoryJournal('cid')
+    const cursor = { fromSeq: 8, generation: 1 }
+    await journal.setCursor('s', cursor)
+    let release!: () => void
+    const attachReply = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { f, c, push } = setup(1000, { journal, attachReply })
+    const s = await c.session.new({ cwd: '/w' })
+    const joining = s.joinEventStream()
+    await flush()
+    expect(attachCalls(f).map(({ params }) => params)).toMatchObject([{ cursor }])
+    const events = s.events({ cursor })[Symbol.asyncIterator]()
+    release()
+    const next = events.next()
+    push(9)
+    await joining
+    expect((await next).value?.seq).toBe(9)
+    expect(attachCalls(f)).toHaveLength(1)
+    await events.return?.()
+    await c.close()
+  })
+
+  it.each(['events first', 'join first'])(
+    'shares the first refusal without another attach (%s)',
+    async (order) => {
+      const { f, c } = setup(1000, { failAttachOn: 1 })
+      const s = await c.session.new({ cwd: '/w' })
+      const early = order === 'join first' ? s.joinEventStream() : undefined
+      const it = s.events({ preview: true, cursor: { fromSeq: 8, generation: 1 } })[Symbol.asyncIterator]()
+      const result = await Promise.allSettled([it.next(), early ?? s.joinEventStream()])
+      expect(result).toEqual([
+        { status: 'rejected', reason: expect.objectContaining({ message: 'attach refused (-32603)' }) },
+        { status: 'rejected', reason: expect.objectContaining({ message: 'attach refused (-32603)' }) },
+      ])
+      expect(attachCalls(f)).toHaveLength(1)
+      expect(s.attached).toBe(false)
+      expect(s.filter).toEqual({ acpUpdates: false })
+      await c.close()
+    },
+  )
+
+  it('shares an explicit attach refusal with matching event readers', async () => {
+    const { f, c, push } = setup(1000, { failAttachOn: 1 })
+    const s = await c.session.new({ cwd: '/w' })
+    const attach = s.attach()
+    const it = s.events()[Symbol.asyncIterator]()
+    const result = Promise.allSettled([attach, it.next()])
+    await flush()
+    push(1)
+    expect((await result).map(({ status }) => status)).toEqual(['rejected', 'rejected'])
+    expect(attachCalls(f)).toHaveLength(1)
+    await it.return?.()
+    await c.close()
+  })
+
+  it.each([
+    { cursor: { fromSeq: 4, generation: 1 }, filter: { preview: true } },
+    { cursor: { fromSeq: 8, generation: 1 }, filter: { preview: false } },
+  ])('keeps an explicit subscription with a different cursor or filter (%j)', async (changed) => {
+    const { f, c } = setup()
+    const s = await c.session.new({ cwd: '/w' })
+    const initial = { cursor: { fromSeq: 8, generation: 1 }, filter: { preview: true } }
+    await Promise.all([s.attach(initial), s.attach(changed), s.attach(changed), s.joinEventStream()])
+    expect(attachCalls(f).map(({ params }) => params)).toMatchObject([initial, changed])
+    expect(s.filter).toMatchObject(changed.filter)
+    await c.close()
+  })
+
+  it.each(['detach', 'close'] as const)('sends no pending journal-based attach after %s', async (action) => {
+    let release!: (cursor: Cursor) => void
+    const journal = memoryJournal('cid')
+    const saved = new Promise<Cursor>((resolve) => {
+      release = resolve
+    })
+    const readCursor = vi.spyOn(journal, 'cursor').mockReturnValue(saved)
+    const { f, c } = setup(1000, { journal })
+    const s = await c.session.new({ cwd: '/w' })
+    const result = Promise.allSettled([s.joinEventStream()])
+    await flush()
+    expect(readCursor).toHaveBeenCalledWith('s')
+    await (action === 'detach' ? s.detach() : c.close())
+    release({ fromSeq: 8, generation: 1 })
+    expect(await result).toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ kind: 'transport-closed' }) },
+    ])
+    expect(attachCalls(f)).toHaveLength(0)
+    expect(s.cursor()).toEqual({ fromSeq: 0, generation: 0 })
+    await c.close()
+  })
+
+  it.each(['detach', 'close'] as const)('ignores an attach reply that arrives after %s', async (action) => {
+    const { f, c } = setup()
+    const s = await c.session.new({ cwd: '/w' })
+    // Hold the resolved response at the SDK boundary, even if closing the transport
+    // already rejected the other requests on the wire.
+    let release!: () => void
+    const reply = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const call = c.call.bind(c)
+    const spy = vi.spyOn(c, 'call').mockImplementation(async (method, params, options) => {
+      const result = await call(method, params, options)
+      if (
+        method === '_agnes/v1/session.attach' &&
+        (params as { filter?: { preview?: boolean } }).filter?.preview
+      )
+        await reply
+      return result
+    })
+    const attached = s.attach({ cursor: { fromSeq: 8, generation: 1 }, filter: { preview: true } })
+    const result = Promise.allSettled([attached])
+    await flush()
+    expect(attachCalls(f)).toHaveLength(1)
+    if (action === 'detach') {
+      await s.detach()
+      await s.attach({ cursor: { fromSeq: 3, generation: 1 }, filter: { lanes: ['main'] } })
+    } else {
+      await c.close()
+    }
+    release()
+    expect(await result).toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ kind: 'transport-closed' }) },
+    ])
+    expect(s.attached).toBe(action === 'detach')
+    expect(s.filter).toEqual(
+      action === 'detach' ? { acpUpdates: false, lanes: ['main'] } : { acpUpdates: false },
+    )
+    expect(s.cursor()).toEqual(
+      action === 'detach' ? { fromSeq: 3, generation: 1 } : { fromSeq: 0, generation: 0 },
+    )
+    spy.mockRestore()
+    await c.close()
+  })
+
+  it.each(['journal read', 'RPC reply'] as const)(
+    'rejects an attach superseded during the %s',
+    async (stage) => {
+      let release!: () => void
+      const ready = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const journal = memoryJournal('cid')
+      await journal.setCursor('s', { fromSeq: 41, generation: 1 })
+      const readCursor = journal.cursor.bind(journal)
+      const read = vi.spyOn(journal, 'cursor').mockImplementation(async (id) => {
+        const saved = await readCursor(id)
+        if (stage === 'journal read') await ready
+        return saved
+      })
+      const { f, c, persist } = setup(1000, {
+        journal,
+        ...(stage === 'RPC reply' ? { attachReply: ready } : {}),
+      })
+      const s = await c.session.new({ cwd: '/w' })
+      persist(48)
+      const joining = s.joinEventStream()
+      const it = s.events({ preview: true })[Symbol.asyncIterator]()
+      const settled = Promise.allSettled([joining, it.next()])
+      const opening = {
+        sessionId: 's',
+        cursor: { fromSeq: 41, generation: 1 },
+        filter: { acpUpdates: false, preview: true },
+      }
+      const sent = stage === 'RPC reply' ? [opening] : []
+      try {
+        await flush()
+        expect(read).toHaveBeenCalledWith('s')
+        expect(attachCalls(f).map(({ params }) => params)).toEqual(sent)
+        const notification = ev(40, 'assistant/message', 2)
+        expect(validateMethod(notification.method, 'params', notification.params)).toMatchObject({ ok: true })
+        s.onNotification(notification.method, notification.params)
+        expect(s.cursor()).toEqual({ fromSeq: 40, generation: 2 })
+        release()
+
+        const results = await settled
+        const reason =
+          stage === 'journal read'
+            ? { kind: 'json-rpc', data: { code: 'GENERATION_STALE', generation: 2 } }
+            : { kind: 'protocol-violation' }
+        expect.soft(results).toMatchObject([
+          { status: 'rejected', reason },
+          { status: 'rejected', reason },
+        ])
+        if (results[0]?.status === 'rejected' && results[1]?.status === 'rejected')
+          expect(results[0].reason).toBe(results[1].reason)
+        expect.soft(attachCalls(f).map(({ params }) => params)).toEqual(sent)
+        expect.soft(s.attached).toBe(false)
+        expect.soft(s.filter).toEqual({ acpUpdates: false })
+        expect.soft(s.lastServerSeq).toBe(0)
+        expect.soft(s.cursor()).toEqual({ fromSeq: 40, generation: 2 })
+        await s.flushCursor()
+        expect(await journal.cursor('s')).toEqual({ fromSeq: 0, generation: 2 })
+      } finally {
+        release()
+        await c.close()
+      }
+    },
+  )
 
   it('attaches lazily, yields events in order, dedups by seq, persists cursor', async () => {
     const { f, j, c, push } = setup()

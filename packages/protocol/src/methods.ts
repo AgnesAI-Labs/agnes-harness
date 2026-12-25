@@ -117,6 +117,7 @@ export type MethodName =
   | '_agnes/v1/session.treeUsage'
   | '_agnes/v1/session.factChain'
   | '_agnes/v1/managedInput.list'
+  | '_agnes/v1/managedInput.count'
   | '_agnes/v1/managedInput.get'
   | '_agnes/v1/managedInput.decide'
   | '_agnes/v1/trace.request'
@@ -161,15 +162,20 @@ export type MethodName =
   | '_agnes/v1/session.integrity'
   | '_agnes/v1/session.tools'
   | '_agnes/v1/session.jobs.read'
+  | '_agnes/v1/session.jobs.readIfChanged'
   | '_agnes/v1/session.jobs.control'
   | '_agnes/v1/session.workspace.list'
+  | '_agnes/v1/session.workspace.listBatch'
   | '_agnes/v1/session.workspace.browse'
+  | '_agnes/v1/session.read.cancel'
   | '_agnes/v1/session.fileUpload'
   | '_agnes/v1/session.references.search'
   | '_agnes/v1/session.references.searchCancelable'
   | '_agnes/v1/session.references.cancel'
   | '_agnes/v1/session.workspace.read'
+  | '_agnes/v1/session.workspace.readIfChanged'
   | '_agnes/v1/session.workspace.changes'
+  | '_agnes/v1/session.workspace.changeSummary'
   | '_agnes/v1/session.undo.preview'
   | '_agnes/v1/session.undo'
   | '_agnes/v1/session.readToolDetail'
@@ -298,6 +304,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.treeUsage': clientRequest(A.SessionIdParams, A.TreeUsageResult),
   '_agnes/v1/session.factChain': clientRequest(A.FactChainParams, A.FactChainResult),
   '_agnes/v1/managedInput.list': clientRequest(A.ManagedInputListParams, A.ManagedInputListResult),
+  '_agnes/v1/managedInput.count': clientRequest(A.ManagedInputCountParams, A.ManagedInputCountResult),
   '_agnes/v1/managedInput.get': clientRequest(A.ManagedInputGetParams, A.ManagedInputGetResult),
   '_agnes/v1/managedInput.decide': clientRequest(A.ManagedInputDecideParams, A.ManagedInputDecideResult),
   '_agnes/v1/trace.request': clientRequest(A.ModelRequestParams, A.ModelRequestResult),
@@ -427,15 +434,24 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.integrity': clientRequest(SessionIntegrityParams, SessionIntegrityStatus),
   '_agnes/v1/session.tools': clientRequest(SessionToolsParams, SessionToolsResult),
   '_agnes/v1/session.jobs.read': clientRequest(A.SessionJobsReadParams, A.SessionJobsReadResult),
+  '_agnes/v1/session.jobs.readIfChanged': clientRequest(
+    A.SessionJobsReadIfChangedParams,
+    A.SessionJobsReadIfChangedResult,
+  ),
   '_agnes/v1/session.jobs.control': clientRequest(A.SessionJobsControlParams, A.SessionJobsControlResult),
   '_agnes/v1/session.workspace.list': clientRequest(
     A.SessionWorkspaceListParams,
     A.SessionWorkspaceListResult,
   ),
+  '_agnes/v1/session.workspace.listBatch': clientRequest(
+    A.SessionWorkspaceListBatchParams,
+    A.SessionWorkspaceListBatchResult,
+  ),
   '_agnes/v1/session.workspace.browse': clientRequest(
     A.SessionWorkspaceListParams,
     A.SessionWorkspaceListResult,
   ),
+  '_agnes/v1/session.read.cancel': clientRequest(A.SessionReadCancelParams, A.Empty),
   '_agnes/v1/session.fileUpload': clientRequest(A.FileUploadParams, A.FileUploadResultSchema),
   '_agnes/v1/session.references.search': clientRequest(
     A.SessionReferenceSearchParams,
@@ -450,9 +466,17 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     A.SessionWorkspaceReadParams,
     A.SessionWorkspaceReadResult,
   ),
+  '_agnes/v1/session.workspace.readIfChanged': clientRequest(
+    A.SessionWorkspaceReadIfChangedParams,
+    A.SessionWorkspaceReadIfChangedResult,
+  ),
   '_agnes/v1/session.workspace.changes': clientRequest(
     A.SessionWorkspaceChangesParams,
     A.SessionWorkspaceChangesResult,
+  ),
+  '_agnes/v1/session.workspace.changeSummary': clientRequest(
+    A.SessionWorkspaceChangeSummaryParams,
+    A.SessionWorkspaceChangeSummaryResult,
   ),
   '_agnes/v1/session.undo.preview': clientRequest(A.SessionUndoPreviewParams, A.SessionUndoPreviewResult),
   '_agnes/v1/session.undo': clientRequest(A.SessionUndoParams, A.SessionUndoResult),
@@ -521,7 +545,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     kind: 'request',
     direction: 'c2s',
     params: A.SessionSetModelParams,
-    result: A.EffectiveFromResult,
+    result: A.SessionSetModelResult,
   },
   '_agnes/v1/session.setYolo': clientRequest(A.SessionSetYoloParams, A.EffectiveFromResult),
   '_agnes/v1/session.setToolFilter': clientRequest(

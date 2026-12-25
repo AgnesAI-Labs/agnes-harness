@@ -10,8 +10,10 @@ import {
   chooseWorkspace,
   closeSettings,
   expandActivityGroups,
+  installPluginFromSource,
   section,
   sectionSurface,
+  workspaceDialog,
 } from './ui.js'
 
 const root = process.env.AGH_UI_REPORT
@@ -87,34 +89,18 @@ for (const locale of ['zh-CN', 'en'])
           await chooseWorkspace(page, uiServer, locale)
           await expect(page.locator('#settings')).toBeVisible()
         } else {
+          const dialog = workspaceDialog(page, locale)
           await expect(page.locator('#settings')).toBeVisible()
           await page.waitForTimeout(1000)
-          if (
-            await page
-              .getByRole('dialog', {
-                name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
-                exact: true,
-              })
-              .isVisible()
-          ) {
-            if (!workspace) throw new Error('Set AGH_UI_WORKSPACE to an isolated workspace for a fresh home')
-            await page.locator('#new-session-cwd').fill(workspace)
-            await page.locator('#new-session-create').click()
-          } else {
+          if (!(await dialog.isVisible())) {
             await page.locator('#new').click()
             await page.waitForTimeout(350)
-            if (
-              await page
-                .getByRole('dialog', {
-                  name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
-                  exact: true,
-                })
-                .isVisible()
-            ) {
-              if (!workspace) throw new Error('Set AGH_UI_WORKSPACE for workspace selection')
-              await page.locator('#new-session-cwd').fill(workspace)
-              await page.locator('#new-session-create').click()
-            }
+          }
+          if (await dialog.isVisible()) {
+            if (!workspace) throw new Error('Set AGH_UI_WORKSPACE to an isolated workspace for selection')
+            await dialog.locator('#new-session-cwd').fill(workspace)
+            await dialog.locator('#new-session-create').click()
+            await expect(dialog).toBeHidden()
           }
         }
         await screen('home-empty')
@@ -284,8 +270,7 @@ for (const locale of ['zh-CN', 'en'])
           page.getByRole('tab').filter({ hasText: locale === 'en' ? 'Triggers' : '触发器' }),
         ).toHaveCount(0)
         await section(page, 'plugins')
-        await page.getByTestId('plugin-add-more').click()
-        await page.getByTestId('plugin-install-source').click()
+        await installPluginFromSource(page)
         await screen('plugin-install')
         await page.locator('#source-cancel').click()
         await closeSettings(page, locale)

@@ -321,16 +321,17 @@ export class JobsRepo {
   }
 
   promoteDelayed(now: number): number {
-    const due = this.table.all<{ idempotency_key: string }>(
-      "SELECT idempotency_key FROM jobs WHERE status = 'delayed' AND delay_until <= ?",
-      [now],
-    )
-    if (due.length === 0) return 0
+    const due =
+      this.table.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM jobs WHERE status = 'delayed' AND delay_until <= ?",
+        [now],
+      )?.count ?? 0
+    if (due === 0) return 0
     this.table.exec(
       "UPDATE jobs SET status = 'waiting', updated_at = ? WHERE status = 'delayed' AND delay_until <= ?",
       [now, now],
     )
-    return due.length
+    return due
   }
 
   /**

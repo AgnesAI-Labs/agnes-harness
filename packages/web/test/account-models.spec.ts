@@ -316,18 +316,48 @@ test('edits account models inline and confirms discovery inside the settings dia
     node.scrollTop = node.scrollHeight
   })
   const bottom = await scrollTop()
-  await manager.evaluate(async (node) => {
-    const open = (id: string) =>
-      node.querySelector<HTMLButtonElement>(`[data-model-id="${id}"] .account-model-toggle`)?.click()
-    open('beta')
+  // Pause the lower row at the start so the later pointer click happens during its transition.
+  const betaTrack = manager.locator('[data-model-id="beta"] > .agh-expand-track')
+  await betaTrack.evaluate(async (track) => {
+    const button = track.parentElement?.querySelector<HTMLButtonElement>('.account-model-toggle')
+    if (!button) throw new Error('Missing beta toggle')
+    button.click()
     await Promise.resolve()
-    open('demo-3')
+    const transition = track
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-rows',
+      )
+    if (!transition) throw new Error('Missing beta expansion transition')
+    transition.pause()
+    transition.currentTime = 0
+  })
+  // The narrower settings dialog makes an earlier row unreachable at this scroll offset.
+  const later = toggle('demo-5')
+  const clickLater = async () => {
+    await expect(later).toBeInViewport({ ratio: 1 })
+    const box = await later.boundingBox()
+    if (!box) throw new Error('Missing later model toggle')
+    // Locator.click scrolls to the page's scroll-padding even when the whole toggle is visible.
+    // Use the pointer at the visible button so the test measures the app's scrolling.
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(later).toBeFocused()
+  }
+  expect(await scrollTop()).toBe(bottom)
+  await clickLater()
+  expect(await scrollTop()).toBe(bottom)
+  await betaTrack.evaluate((track) => {
+    const transition = track.getAnimations().find((animation) => animation.playState === 'paused')
+    if (!transition) throw new Error('Missing paused beta expansion transition')
+    transition.play()
   })
   await settle()
   await expect(manager.locator('[data-open=true]')).toHaveCount(3)
   expect(await scrollTop()).toBe(bottom)
-  await toggle('demo-3').click()
+  await clickLater()
   await settle()
+  await expect(later).toHaveAttribute('aria-expanded', 'false')
   expect(await scrollTop()).toBe(bottom)
   await editor.getByRole('checkbox', { name: '图片', exact: true }).check()
   await editor.getByRole('button', { name: '使用目录输入类型' }).click()

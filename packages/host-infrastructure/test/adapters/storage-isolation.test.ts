@@ -1,16 +1,52 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { confineToOwnFile } from '../../src/adapters/sql-guard.js'
-import { createSqliteStorage, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
+import { assertCaptureComplete } from '../../src/adapters/sqlite-guard.js'
+import { openConfiguredPersistence } from '../../src/adapters/storage-provider.js'
+import {
+  createSqliteStorage,
+  ownerFile,
+  daemonOwnershipStamp as queryOwnershipStamp,
+  type SqliteStorage,
+} from '../../src/adapters/storage-sqlite.js'
 
 // The attack this file pins is the one the isolation comment claims is impossible: a package that
 // knows its own path knows the ledger's and every other package's, because the file name is the
 // owner id with the unsafe characters replaced. If SQL reaching a table handle can name a second
 // file, the separate-file story buys nothing.
 const REFUSED = /E_SQL_REFUSED|not authorized|authorization denied/
+const DAEMON = '@agnes/daemon'
+const OWNERSHIP = 'session_principal_ownership'
+
+function daemonOwnershipStamp(store: object, table: object) {
+  return queryOwnershipStamp(store, table, DAEMON, OWNERSHIP)
+}
+
+function seedOwnership(root: string, owner = DAEMON) {
+  const tables = join(root, 'tables')
+  mkdirSync(tables, { recursive: true })
+  const file = join(tables, `${ownerFile(owner)}.db`)
+  const db = new DatabaseSync(file)
+  try {
+    db.exec(`CREATE TABLE session_principal_ownership (active INTEGER); INSERT INTO session_principal_ownership VALUES (1);
+      CREATE TABLE unrelated (value INTEGER)`)
+  } finally {
+    db.close()
+  }
+  return file
+}
 
 describe('table store containment', () => {
   let dir: string
@@ -158,5 +194,374 @@ describe('table store containment', () => {
     h.run('INSERT INTO t VALUES (?, ?)', ['attach', 'pragma vacuum'])
     expect(h.get('SELECT v FROM t WHERE k = ?', ['attach'])).toEqual({ v: 'pragma vacuum' })
     expect(h.all("SELECT name FROM sqlite_master WHERE type='table'")).toEqual([{ name: 't' }])
+  })
+
+  it('skips an owner database created on this connection and untrusted store objects', () => {
+    const created = s.tables(DAEMON)
+    created.table(OWNERSHIP).exec('CREATE TABLE session_principal_ownership (active INTEGER)')
+    const reopened = s.tables(DAEMON)
+    expect(daemonOwnershipStamp(reopened, reopened.table(OWNERSHIP))).toBeUndefined()
+    expect(daemonOwnershipStamp({ ...created }, created.table(OWNERSHIP))).toBeUndefined()
+    expect(daemonOwnershipStamp(created, {})).toBeUndefined()
+    const other = s.tables('@agnes/daemon/artifact-read-authority')
+    expect(daemonOwnershipStamp(other, other.table(OWNERSHIP))).toBeUndefined()
+  })
+
+  describe.skipIf(process.platform !== 'darwin')('daemon ownership stamps', () => {
+    it('opens an observer only for the matched owner and table on their original connection', ({
+      onTestFinished,
+    }) => {
+      const otherOwner = '@fixture/another-owner'
+      const otherFile = realpathSync.native(seedOwnership(dir, otherOwner))
+      const file = realpathSync.native(seedOwnership(dir))
+      const location = DatabaseSync.prototype.location
+      const connections = new Map<DatabaseSync, string | null>()
+      const track = vi.spyOn(DatabaseSync.prototype, 'location').mockImplementation(function (
+        this: DatabaseSync,
+        ...args: Parameters<DatabaseSync['location']>
+      ) {
+        const path = location.call(this, ...args)
+        connections.set(this, path)
+        return path
+      })
+      onTestFinished(() => {
+        track.mockRestore()
+      })
+      const other = s.tables(otherOwner)
+      const sameName = other.table(OWNERSHIP)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      expect(daemonOwnershipStamp(other, sameName)).toBeUndefined()
+      const wrongTable = store.table('unrelated')
+      expect(daemonOwnershipStamp(store, wrongTable)).toBeUndefined()
+      Object.defineProperty(wrongTable, 'name', { value: OWNERSHIP })
+      expect(daemonOwnershipStamp(store, wrongTable)).toBeUndefined()
+      expect(queryOwnershipStamp(store, table, DAEMON, 'unrelated')).toBeUndefined()
+      expect(queryOwnershipStamp(store, table, otherOwner, OWNERSHIP)).toBeUndefined()
+      expect(daemonOwnershipStamp(store, sameName)).toBeUndefined()
+      expect([...connections.values()].sort()).toEqual([file, otherFile].sort())
+
+      const initial = daemonOwnershipStamp(store, table)
+      expect(typeof initial).toBe('symbol')
+      expect(daemonOwnershipStamp(store, table)).toBe(initial)
+      expect(daemonOwnershipStamp(other, sameName)).toBeUndefined()
+      expect([...connections.values()].sort()).toEqual([file, file, otherFile].sort())
+    })
+
+    it('binds every trusted store to the original connection and refuses a first sample after replacement', () => {
+      const file = seedOwnership(dir)
+      const original = s.tables(DAEMON)
+      const replacement = join(dir, 'replacement')
+      const replacementFile = seedOwnership(replacement)
+      renameSync(file, `${file}.old`)
+      renameSync(replacementFile, file)
+      const reused = s.tables(DAEMON)
+      expect(daemonOwnershipStamp(reused, reused.table(OWNERSHIP))).toBeUndefined()
+      expect(daemonOwnershipStamp(original, original.table(OWNERSHIP))).toBeUndefined()
+      renameSync(file, replacementFile)
+      renameSync(`${file}.old`, file)
+      expect(daemonOwnershipStamp(reused, reused.table(OWNERSHIP))).toBeUndefined()
+      expect(original.table(OWNERSHIP).get('SELECT active FROM session_principal_ownership')).toEqual({
+        active: 1,
+      })
+    })
+
+    it('detects withdrawal and reactivation across connections, including commits during sampling', () => {
+      const file = seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      const initial = daemonOwnershipStamp(store, table)
+      expect(typeof initial).toBe('symbol')
+      const sibling = s.tables(DAEMON)
+      expect(daemonOwnershipStamp(sibling, sibling.table(OWNERSHIP))).toBe(initial)
+      expect(daemonOwnershipStamp(sibling, table)).toBeUndefined()
+      expect(daemonOwnershipStamp(store, store.table('unrelated'))).toBeUndefined()
+      expect(daemonOwnershipStamp({ ...store }, table)).toBeUndefined()
+      expect(daemonOwnershipStamp(new Proxy(store, {}), table)).toBeUndefined()
+      expect(() => table.get('PRAGMA main.data_version')).toThrow(REFUSED)
+
+      const peer = new DatabaseSync(file)
+      try {
+        peer.exec('BEGIN IMMEDIATE; UPDATE session_principal_ownership SET active = 0')
+        expect(daemonOwnershipStamp(store, table)).toBe(initial)
+        const marker = peer.prepare('PRAGMA main.data_version')
+        const get = marker.get
+        const intervene = vi.spyOn(Object.getPrototypeOf(marker), 'get').mockImplementation(function (
+          this: StatementSync,
+          ...args: unknown[]
+        ) {
+          const row: unknown = Reflect.apply(get, this, args)
+          if (this.sourceSQL === marker.sourceSQL && peer.isTransaction) peer.exec('COMMIT')
+          return row
+        })
+        try {
+          expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        } finally {
+          intervene.mockRestore()
+        }
+        expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 0 })
+        const withdrawn = daemonOwnershipStamp(store, table)
+        expect(typeof withdrawn).toBe('symbol')
+        expect(withdrawn).not.toBe(initial)
+
+        table.run('UPDATE session_principal_ownership SET active = 1')
+        const reactivated = daemonOwnershipStamp(store, table)
+        expect(typeof reactivated).toBe('symbol')
+        expect(reactivated).not.toBe(withdrawn)
+        peer.exec('INSERT INTO unrelated VALUES (7)')
+        const afterUnrelated = daemonOwnershipStamp(store, table)
+        expect(typeof afterUnrelated).toBe('symbol')
+        expect(afterUnrelated).not.toBe(reactivated)
+        expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+        expect(daemonOwnershipStamp(store, table)).toBe(afterUnrelated)
+      } finally {
+        peer.close()
+      }
+    })
+
+    it('discards the observation if the original WAL is replaced while the main file stays in place', () => {
+      const file = seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      expect(typeof daemonOwnershipStamp(store, table)).toBe('symbol')
+      renameSync(`${file}-wal`, `${file}-wal.old`)
+      try {
+        expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+      } finally {
+        renameSync(`${file}-wal.old`, `${file}-wal`)
+      }
+      expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+      expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+    })
+
+    it('does not observe another owner file reached by a filename symlink', () => {
+      const file = seedOwnership(dir)
+      const otherFile = seedOwnership(dir, '@fixture/another-owner')
+      rmSync(file)
+      symlinkSync(otherFile, file)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+      expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+    })
+
+    it('forgets samples during transactions and counts local writes even when rolled back', () => {
+      seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      const initial = daemonOwnershipStamp(store, table)
+      expect(typeof initial).toBe('symbol')
+      expect(() =>
+        table.transaction(() => {
+          expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+          throw new Error('rollback')
+        }),
+      ).toThrow('rollback')
+      const afterTransaction = daemonOwnershipStamp(store, table)
+      expect(typeof afterTransaction).toBe('symbol')
+      expect(afterTransaction).not.toBe(initial)
+
+      expect(() =>
+        table.transaction(() => {
+          table.run('UPDATE session_principal_ownership SET active = 0')
+          throw new Error('rollback')
+        }),
+      ).toThrow('rollback')
+      expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+      const afterRollback = daemonOwnershipStamp(store, table)
+      expect(typeof afterRollback).toBe('symbol')
+      expect(afterRollback).not.toBe(afterTransaction)
+    })
+
+    it('releases each observer and uses new stamps when either connection reopens with the same version', async () => {
+      seedOwnership(dir)
+      const observers = new Set<DatabaseSync>()
+      const originals = new Set<DatabaseSync>()
+      const prepare = DatabaseSync.prototype.prepare
+      const track = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (
+        this: DatabaseSync,
+        sql,
+      ) {
+        if (sql === 'PRAGMA main.data_version') observers.add(this)
+        if (sql === 'SELECT total_changes() AS count') originals.add(this)
+        return prepare.call(this, sql)
+      })
+      try {
+        const store = s.tables(DAEMON)
+        const table = store.table(OWNERSHIP)
+        expect(observers.size).toBe(0)
+        const initial = daemonOwnershipStamp(store, table)
+        expect(typeof initial).toBe('symbol')
+        const [first] = observers
+        if (!first) throw new Error('Missing observation connection')
+        const version = prepare.call(first, 'PRAGMA main.data_version').get()?.data_version
+        first.close()
+        const afterObserverReopen = daemonOwnershipStamp(store, table)
+        expect(typeof afterObserverReopen).toBe('symbol')
+        expect(afterObserverReopen).not.toBe(initial)
+        const [, second] = observers
+        if (!second) throw new Error('Missing replacement observation connection')
+        expect(prepare.call(second, 'PRAGMA main.data_version').get()?.data_version).toBe(version)
+
+        await s.close()
+        expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        expect([...originals, ...observers].some((db) => db.isOpen)).toBe(false)
+        s = createSqliteStorage({ file: join(dir, 'sessions.db') })
+        const reopenedStore = s.tables(DAEMON)
+        const reopenedTable = reopenedStore.table(OWNERSHIP)
+        const reopened = daemonOwnershipStamp(reopenedStore, reopenedTable)
+        expect(typeof reopened).toBe('symbol')
+        expect(reopened).not.toBe(afterObserverReopen)
+        const [, , third] = observers
+        if (!third) throw new Error('Missing observer for the reopened store')
+        expect(prepare.call(third, 'PRAGMA main.data_version').get()?.data_version).toBe(version)
+        expect(daemonOwnershipStamp(store, reopenedTable)).toBeUndefined()
+        await s.close()
+        expect([...originals, ...observers].some((db) => db.isOpen)).toBe(false)
+      } finally {
+        track.mockRestore()
+      }
+    })
+
+    it('discards a busy observation while ordinary ownership reads continue', () => {
+      const file = seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      const before = daemonOwnershipStamp(store, table)
+      expect(typeof before).toBe('symbol')
+      const peer = new DatabaseSync(file)
+      const contender = new DatabaseSync(file)
+      try {
+        peer.exec('BEGIN IMMEDIATE')
+        expect(daemonOwnershipStamp(store, table)).toBe(before)
+        let busy: unknown
+        try {
+          contender.exec('BEGIN IMMEDIATE')
+        } catch (error) {
+          busy = error
+        }
+        expect(busy).toMatchObject({ errcode: 5 })
+        // WAL normally admits this reader. Deliver a real lock failure at the observation boundary.
+        const version = peer.prepare('PRAGMA main.data_version')
+        const fault = vi.spyOn(Object.getPrototypeOf(version), 'get').mockImplementationOnce(() => {
+          throw busy
+        })
+        try {
+          expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        } finally {
+          fault.mockRestore()
+        }
+        expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+        peer.exec('ROLLBACK')
+        const recovered = daemonOwnershipStamp(store, table)
+        expect(typeof recovered).toBe('symbol')
+        expect(recovered).not.toBe(before)
+      } finally {
+        contender.close()
+        peer.close()
+      }
+    })
+
+    it('rejects substituted store methods, table methods and handles from a second database', async () => {
+      seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      const otherDir = join(dir, 'other')
+      mkdirSync(otherDir)
+      const other = createSqliteStorage({ file: join(otherDir, 'sessions.db') })
+      try {
+        seedOwnership(otherDir)
+        const otherStore = other.tables(DAEMON)
+        const otherTable = otherStore.table(OWNERSHIP)
+        const original = daemonOwnershipStamp(store, table)
+        expect(typeof original).toBe('symbol')
+        expect(typeof daemonOwnershipStamp(otherStore, otherTable)).toBe('symbol')
+        expect(daemonOwnershipStamp(store, otherTable)).toBeUndefined()
+        const tableFactory = store.table
+        store.table = () => otherTable
+        expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        store.table = tableFactory
+        expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        otherTable.get = table.get
+        expect(daemonOwnershipStamp(otherStore, otherTable)).toBeUndefined()
+      } finally {
+        await other.close()
+      }
+    })
+
+    it('releases the observer on original corruption and keeps forensic capture and recovery in charge', async () => {
+      const file = seedOwnership(dir)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      const prepare = DatabaseSync.prototype.prepare
+      let observer: DatabaseSync | undefined
+      let original: DatabaseSync | undefined
+      const track = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (
+        this: DatabaseSync,
+        sql,
+      ) {
+        if (sql === 'PRAGMA main.data_version') observer = this
+        if (sql === 'SELECT total_changes() AS count') original = this
+        return prepare.call(this, sql)
+      })
+      let before: symbol | undefined
+      try {
+        before = daemonOwnershipStamp(store, table)
+        expect(typeof before).toBe('symbol')
+      } finally {
+        track.mockRestore()
+      }
+      if (!observer || !original) throw new Error('Missing ownership connections')
+      const error = Object.assign(new Error('corrupt ownership page'), { errcode: 11 })
+      const read = 'SELECT active FROM session_principal_ownership'
+      const statement = original.prepare(read)
+      const fault = vi.spyOn(Object.getPrototypeOf(statement), 'get').mockImplementationOnce(() => {
+        throw error
+      })
+      try {
+        expect(() => table.get(read)).toThrow(error)
+      } finally {
+        fault.mockRestore()
+      }
+      expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+      expect(observer.isOpen).toBe(false)
+      expect(() => s.tables(DAEMON)).toThrow(/being preserved/)
+      await vi.waitFor(() => expect(() => assertCaptureComplete(file)).not.toThrow())
+      expect(original.isOpen).toBe(false)
+      expect(readdirSync(join(dir, 'tables')).some((name) => name.includes('.fault-'))).toBe(true)
+      const recoveredStore = s.tables(DAEMON)
+      const recoveredTable = recoveredStore.table(OWNERSHIP)
+      expect(recoveredTable.get(read)).toEqual({ active: 1 })
+      const recovered = daemonOwnershipStamp(recoveredStore, recoveredTable)
+      expect(typeof recovered).toBe('symbol')
+      expect(recovered).not.toBe(before)
+      expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+    })
+
+    it('preserves the binding on live storage wrappers until their own handles close', async () => {
+      const root = join(dir, 'live')
+      const first = await openConfiguredPersistence({ dataDir: root })
+      seedOwnership(root)
+      const second = await openConfiguredPersistence({ dataDir: root })
+      const firstTables = first.tables(DAEMON)
+      const secondTables = second.tables(DAEMON)
+      const firstTable = firstTables.table(OWNERSHIP)
+      const secondTable = secondTables.table(OWNERSHIP)
+      try {
+        const initial = daemonOwnershipStamp(firstTables, firstTable)
+        expect(typeof initial).toBe('symbol')
+        expect(daemonOwnershipStamp(secondTables, secondTable)).toBe(initial)
+        const sqliteTables = first.sqlite?.tables(DAEMON)
+        expect(daemonOwnershipStamp(sqliteTables ?? {}, sqliteTables?.table(OWNERSHIP) ?? {})).toBeUndefined()
+        await first.close()
+        expect(daemonOwnershipStamp(firstTables, firstTable)).toBeUndefined()
+        expect(() => firstTables.table(OWNERSHIP)).toThrow(/closed/)
+        expect(daemonOwnershipStamp(secondTables, secondTable)).toBe(initial)
+      } finally {
+        await first.close()
+        await second.close()
+      }
+      expect(daemonOwnershipStamp(secondTables, secondTable)).toBeUndefined()
+    })
   })
 })

@@ -4,10 +4,10 @@ import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { CompactionRunner } from '../src/step/compaction.js'
-import type { Operation, SlotOperation } from '../src/step/session.js'
+import type { Operation, SessionImpl, SlotOperation } from '../src/step/session.js'
 import { answerToolDecision } from './helpers/decision.js'
 import { fakeProvider, type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -1112,6 +1112,13 @@ const modelRecord = (route: string, id: string): ModelRecord => ({
 })
 
 describe('setModel', () => {
+  const conflict = { code: 'E_CAS', detail: { reason: 'model-switch-conflict' } }
+  async function switchRef(session: SessionImpl, seq: number) {
+    const [row] = await session.scan({ fromSeq: seq, toSeq: seq, type: 'x/core/model-switch', limit: 1 })
+    assert.isDefined(row)
+    return { seq: row.seq, id: row.id }
+  }
+
   it('keeps a fresh automatic session unpinned before any model switch', async () => {
     let capacity = 128000
     const provider = fakeProvider([textTurn('unused')])
@@ -1142,14 +1149,76 @@ describe('setModel', () => {
     const provider = fakeProvider([textTurn('a')])
     Object.assign(provider, { models: () => [modelRecord('r', 'm')] })
     const { session, log } = await openSession({ provider })
-    await session.setModel({ slot: 'primary', route: 'r', model: 'm' })
+    const selection = { slot: 'primary', route: 'r', model: 'm' }
+    const seq = await session.setModel(selection)
     const rows = await log.scan({ type: 'x/core/model-switch', limit: 5 })
     expect(rows).toHaveLength(1)
+    expect(rows[0]?.seq).toBe(seq)
     expect(rows[0]?.data).toEqual({
       slot: 'primary',
       from: { route: 'default', model: null },
       to: { route: 'r', model: 'm' },
     })
+    const second = await session.setModel(selection)
+    const first = await switchRef(session, seq)
+    expect(first.id).toBe(rows[0]?.id)
+    for (const ifModelSwitch of [first, null]) {
+      await expect(
+        session.setModel({ ...selection, contextWindow: 4096, ifModelSwitch }),
+      ).rejects.toMatchObject(conflict)
+    }
+    expect(session.preset.model.contextWindow?.primary).toBeUndefined()
+    expect(log.lastSeq).toBe(second)
+  })
+
+  it('only accepts a switch from this incarnation and slot, not just a matching sequence or event ID', async () => {
+    const provider = fakeProvider([])
+    Object.assign(provider, { models: () => [modelRecord('r', 'm')] })
+    const selection = { slot: 'primary', route: 'r', model: 'm' }
+    const original = await openSession({ provider })
+    const seq = await original.session.setModel(selection)
+    const old = await switchRef(original.session, seq)
+    await original.session.close()
+    const { session, log } = await openSession({ provider })
+    const current = await switchRef(session, await session.setModel({ ...selection, ifModelSwitch: null }))
+    expect(session.key).toBe(original.session.key)
+    expect(current.seq).toBe(old.seq)
+    expect(current.id).not.toBe(old.id)
+    await expect(session.setModel({ ...selection, ifModelSwitch: old })).rejects.toMatchObject(conflict)
+    const other = { ...selection, slot: 'escalation' }
+    const { firstSeq } = await log.append([
+      session.ev('x/test/other', { slot: other.slot }, { ignorable: true }),
+    ])
+    const [unrelated] = await log.scan({ fromSeq: firstSeq, toSeq: firstSeq, limit: 1 })
+    assert.isDefined(unrelated)
+    for (const ifModelSwitch of [current, unrelated, { seq: firstSeq + 1, id: current.id }]) {
+      await expect(session.setModel({ ...other, ifModelSwitch })).rejects.toMatchObject(conflict)
+    }
+    expect(log.lastSeq).toBe(firstSeq)
+    expect(session.preset.model.id.escalation).toBeUndefined()
+  })
+
+  it('checks the whole switch interval across pages of unrelated slots', async () => {
+    const provider = fakeProvider([])
+    Object.assign(provider, { models: () => [modelRecord('r', 'm')] })
+    const { session, log } = await openSession({ provider })
+    const selection = { slot: 'primary', route: 'r', model: 'm' }
+    const other = { ...selection, slot: 'escalation' }
+    const page = async () => {
+      for (let i = 0; i < 35; i++) await session.setModel(other)
+    }
+    await page()
+    const seq = await session.setModel({ ...selection, ifModelSwitch: null })
+    await page()
+    const first = await switchRef(session, seq)
+    await session.setModel({ ...selection, ifModelSwitch: first, contextWindow: 4096 })
+    await page()
+    const before = log.lastSeq
+    await expect(
+      session.setModel({ ...selection, ifModelSwitch: first, contextWindow: null }),
+    ).rejects.toMatchObject(conflict)
+    expect(log.lastSeq).toBe(before)
+    expect(session.preset.model.contextWindow?.primary).toBe(4096)
   })
 
   it('refuses a route/model pair the provider does not publish, and changes nothing', async () => {
@@ -1378,22 +1447,31 @@ describe('setModel', () => {
     const provider = fakeProvider([textTurn('a'), textTurn('b')])
     Object.assign(provider, { models: () => [modelRecord('r', 'm1'), modelRecord('r', 'm2')] })
     const { session, log } = await openSession({ provider })
-    await Promise.all([
+    const [seq] = await Promise.all([
       session.setModel({ slot: 'primary', route: 'r', model: 'm1' }),
       session.setModel({ slot: 'escalation', route: 'r', model: 'm2' }),
     ])
     expect(session.preset.model.id.primary).toBe('m1')
     expect(session.preset.model.id.escalation).toBe('m2')
     expect(await log.scan({ type: 'x/core/model-switch', limit: 5 })).toHaveLength(2)
+    const ifModelSwitch = await switchRef(session, seq)
+    const results = await Promise.allSettled(
+      ['m1', 'm2'].map((model) => session.setModel({ slot: 'primary', route: 'r', model, ifModelSwitch })),
+    )
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject(conflict)
+    expect(session.preset.model.id.primary).toBe(results[0]?.status === 'fulfilled' ? 'm1' : 'm2')
+    expect(await log.scan({ type: 'x/core/model-switch', limit: 5 })).toHaveLength(3)
   })
 
   it('a setPreset racing a setModel still lands both, in whichever order they actually committed', async () => {
     const provider = fakeProvider([textTurn('a'), textTurn('b')])
     Object.assign(provider, { models: () => [modelRecord('r', 'm')] })
     const { session, log } = await openSession({ provider })
-    await Promise.all([
+    const selection = { slot: 'primary', route: 'r', model: 'm' }
+    const [, seq] = await Promise.all([
       session.setPreset({ ...presetDefaults(), name: 'code' }),
-      session.setModel({ slot: 'primary', route: 'r', model: 'm' }),
+      session.setModel(selection),
     ])
     // setPreset replaces the whole view, so if it had landed after setModel without reading setModel's
     // already-committed change, it would silently revert the model override to presetDefaults()'s own
@@ -1403,6 +1481,16 @@ describe('setModel', () => {
     expect(session.preset.model.id.primary).toBe('m')
     expect(await log.scan({ type: 'x/core/preset-switch', limit: 5 })).toHaveLength(1)
     expect(await log.scan({ type: 'x/core/model-switch', limit: 5 })).toHaveLength(1)
+    const ifModelSwitch = await switchRef(session, seq)
+    const [presetSeq] = await Promise.all([
+      session.setPreset(presetDefaults()),
+      expect(session.setModel({ ...selection, ifModelSwitch })).rejects.toMatchObject(conflict),
+    ])
+    await expect(
+      session.setModel({ ...selection, slot: 'escalation', ifModelSwitch: null }),
+    ).rejects.toMatchObject(conflict)
+    expect(log.lastSeq).toBe(presetSeq)
+    expect(session.preset.model).toEqual(presetDefaults().model)
   })
 })
 

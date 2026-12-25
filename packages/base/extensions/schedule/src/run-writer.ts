@@ -25,8 +25,7 @@ export function createRunWriter(
         if (existing) {
           if (existing.schedule_id !== id || existing.session_key !== (run.sessionKey ?? null))
             throw new Error('scheduled receipt identity conflict')
-          if (run.reason === 'interrupted' && ['ran', 'delivered', 'failed'].includes(existing.outcome))
-            return
+          if (run.reason === 'interrupted' && existing.outcome !== 'running') return
           db.exec(
             'UPDATE schedule_runs SET outcome = ?, ended_at = ?, reason = ?, detail = ? WHERE rowid = ?',
             [run.outcome, run.endedAt ?? null, run.reason ?? null, run.detail ?? null, existing.rid],

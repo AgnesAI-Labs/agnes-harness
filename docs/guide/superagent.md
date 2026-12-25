@@ -259,6 +259,19 @@ it waits in the session's queue, exactly as before. Limitation: only sessions Su
 marked, so a main session created earlier keeps showing its deliveries as messages, also after it is deleted and created
 again; the same text typed or pasted by a person always stays an ordinary message.
 
+The **Eval** model applies to the main session and the **Executor** model to ticket workers. If you save different
+models in quick succession, each session follows the latest selection, even while it is opening. A slow or failed
+switch does not block the other role.
+
+Clearing a role model restores the current AGH default only in sessions where Superagent can confirm that role made
+the last switch. Those sessions follow changes to the default account, model, thinking level and context window on
+sync, on reopening and before the next delivery. A manual selection (even the same model) or a change of preset takes
+precedence. Clearing leaves sessions without a recorded role switch alone. AGH’s new-session defaults are unchanged.
+
+If the default is unavailable, permission is denied or the server cannot confirm a conditional switch, check the log,
+correct the configuration or update the server, then save the role settings again to retry. New messages wait for a
+successful refresh.
+
 ## Disable
 
 Disable the plugin under **Plugins**, or use **Pause processing** in the panel to stop new work while it keeps running.

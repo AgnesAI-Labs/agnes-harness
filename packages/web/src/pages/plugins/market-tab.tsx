@@ -6,6 +6,7 @@ import {
   adminListLocaleCatalog,
   Banner,
   Button,
+  canUseVisibleAnimationFrame,
   EmptyState,
   Icon,
   IconButton,
@@ -20,7 +21,7 @@ import {
   TextSelect,
   useUiText,
 } from '@agnes/web-ui'
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ChannelSuiteCard } from './channel-suite-card.js'
 import { resolveChannelSuites } from './channel-suite-model.js'
@@ -40,17 +41,6 @@ type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => s
 const BATCH_SIZE = 6
 const SCROLL_BATCH_SIZE = 6
 const INITIAL_RAMP_STEP = 1
-
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
 
 function MarketCard({
   group,
@@ -205,11 +195,16 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
   const { query, kind } = filters.current
   const listKey = JSON.stringify([source, query, kind, unknown])
-  const initialCount = hasNativeRaf() ? 0 : BATCH_SIZE
+  const initialCount = canUseVisibleAnimationFrame() ? 0 : BATCH_SIZE
   const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const count = display.key === listKey ? display.count : initialCount
   const target = display.key === listKey ? display.target : BATCH_SIZE
-  if (display.key !== listKey) setDisplay({ key: listKey, count: initialCount, target: BATCH_SIZE })
+  useLayoutEffect(() => {
+    // Queue the reset between updates from the old list and the new list's first frame.
+    setDisplay((current) =>
+      current.key === listKey ? current : { key: listKey, count: initialCount, target: BATCH_SIZE },
+    )
+  }, [initialCount, listKey])
   const { catalog, installed } = view.state
   const installedById = useMemo(() => new Map(installed.map((item) => [item.id, item])), [installed])
   const communityCompatibilityKnown =
@@ -288,8 +283,8 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const rampPending = count < Math.min(target, entries.length)
   useEffect(() => {
     if (!rampPending) return
-    const nextCount = hasNativeRaf() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
-    if (!hasNativeRaf()) {
+    const nextCount = canUseVisibleAnimationFrame() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
+    if (!canUseVisibleAnimationFrame()) {
       setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
       return
     }
@@ -319,8 +314,14 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       }
       active = false
       const nextTarget = target + SCROLL_BATCH_SIZE
-      const nextCount = hasNativeRaf() ? Math.min(nextTarget, count + INITIAL_RAMP_STEP) : nextTarget
-      startTransition(() => setDisplay({ key: listKey, count: nextCount, target: nextTarget }))
+      const nextCount = canUseVisibleAnimationFrame()
+        ? Math.min(nextTarget, count + INITIAL_RAMP_STEP)
+        : nextTarget
+      startTransition(() => {
+        setDisplay((current) =>
+          current.key === listKey ? { ...current, count: nextCount, target: nextTarget } : current,
+        )
+      })
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
     }
     const observer = new IntersectionObserver(onApproach, {

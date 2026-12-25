@@ -565,6 +565,10 @@
         },
         "filter": {
           "$ref": "#/$defs/AttachFilter"
+        },
+        "workspaceReadOnAttach": {
+          "const": true,
+          "description": "Request workspace read negotiation for this attachment only when initialize advertised ai.agnes.harness.workspaceReadOnAttach."
         }
       }
     },
@@ -583,6 +587,41 @@
         },
         "resolvedProfileHash": {
           "type": ["string", "null"]
+        },
+        "workspaceReadOnAttach": {
+          "description": "Workspace read capabilities granted for this attachment. Omitted unless requested and at least one capability is granted. Each flag implies only its corresponding cancellation method (session.workspace.list, session.workspace.read or session.workspace.changes).",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceListBatch"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceReadIfChanged"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceChangeSummary"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            }
+          ]
         }
       }
     },
@@ -1508,6 +1547,45 @@
         }
       }
     },
+    "SessionJobsReadVersion": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SessionJobsReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "ifVersion": { "$ref": "#/$defs/SessionJobsReadVersion" }
+      }
+    },
+    "SessionJobsReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version", "snapshot"],
+          "properties": {
+            "changed": { "const": true },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" },
+            "snapshot": { "$ref": "#/$defs/SessionJobsReadResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version"],
+          "properties": {
+            "changed": { "const": false },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" }
+          }
+        }
+      ]
+    },
     "SessionJobsControlParams": {
       "oneOf": [
         {
@@ -1828,6 +1906,77 @@
         }
       }
     },
+    "SessionWorkspaceListBatchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "items"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "description": "The runtime must also require paths and request IDs to be separately unique within the batch.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "requestId"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!(?:[^/]+/)*\\.{1,2}(?:/|$))(?:[^/\\\\\\u0000]+(?:/[^/\\\\\\u0000]+)*)?$",
+                "description": "Canonical slash-separated path relative to the workspace, or the empty string for its root."
+              },
+              "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    "SessionWorkspaceListBatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "The runtime must match the request length and order, check each index and successful result path, and limit the serialized UTF-8 response to 4 MiB.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "result"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "result": { "$ref": "#/$defs/SessionWorkspaceListResult" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "error"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "error": {
+                    "enum": [
+                      "WORKSPACE_PATH_DENIED",
+                      "WORKSPACE_PATH_INVALID",
+                      "WORKSPACE_PATH_NOT_FOUND",
+                      "SESSION_READ_CANCELLED"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "SessionWorkspaceReadParams": {
       "type": "object",
       "additionalProperties": false,
@@ -1850,6 +1999,39 @@
         "truncated": { "type": "boolean" },
         "text": { "type": "string", "maxLength": 1048576 }
       }
+    },
+    "SessionWorkspaceReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "path", "revision"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "SessionWorkspaceReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "path", "revision"],
+          "properties": {
+            "unchanged": { "const": true },
+            "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "file"],
+          "properties": {
+            "unchanged": { "const": false },
+            "file": { "$ref": "#/$defs/SessionWorkspaceReadResult" }
+          }
+        }
+      ]
     },
     "SessionWorkspaceChangesParams": {
       "type": "object",
@@ -2110,6 +2292,56 @@
           "$ref": "#/$defs/SessionWorkspaceChangesSelected"
         }
       }
+    },
+    "SessionWorkspaceChangeSummaryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "mode"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "mode": { "enum": ["count", "marks"] }
+      }
+    },
+    "SessionWorkspaceChangeSummaryResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded"],
+          "properties": {
+            "mode": { "const": "count" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded", "files"],
+          "properties": {
+            "mode": { "const": "marks" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" },
+            "files": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "kind"],
+                "properties": {
+                  "path": { "type": "string", "maxLength": 4096 },
+                  "kind": { "enum": ["added", "modified"] },
+                  "added": { "type": "integer", "minimum": 0 },
+                  "removed": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "ApprovalGrantListParams": {
       "type": "object",
@@ -7104,6 +7336,11 @@
     "SessionLegacyListParams": {
       "type": "object",
       "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["q", "cursor"],
+        "properties": { "q": { "type": "object", "required": ["exactSessionId"] } }
+      },
       "properties": {
         "includePromptTitles": {
           "type": "boolean",
@@ -7112,7 +7349,25 @@
         "q": {
           "type": "object",
           "additionalProperties": false,
+          "not": {
+            "anyOf": [
+              { "type": "object", "required": ["exactSessionId", "cwd"] },
+              { "type": "object", "required": ["exactSessionId", "prefix"] },
+              { "type": "object", "required": ["exactSessionId", "text"] },
+              { "type": "object", "required": ["exactSessionId", "archivedOnly"] }
+            ]
+          },
           "properties": {
+            "exactSessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Look up one known session ID without a cursor or other filters. Send only when initialize reports ai.agnes.harness.sessionExactLookup === true."
+            },
+            "archivedOnly": {
+              "const": true,
+              "description": "Request archived sessions in a non-sidebar list. Send only when initialize reports ai.agnes.harness.sessionArchivedList === true. May be combined with ordinary filters and a cursor."
+            },
             "cwd": {
               "type": "string"
             },
@@ -7128,7 +7383,7 @@
         },
         "cursor": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 4096
         },
         "limit": {
           "type": "integer",
@@ -7170,6 +7425,15 @@
         }
       }
     },
+    "ModelSwitchRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "id"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
     "SessionSetModelParams": {
       "type": "object",
       "additionalProperties": false,
@@ -7195,7 +7459,19 @@
           "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "ifModelSwitch": {
+          "anyOf": [{ "$ref": "#/$defs/ModelSwitchRef" }, { "type": "null" }]
         }
+      }
+    },
+    "SessionSetModelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effectiveFromSeq"],
+      "properties": {
+        "effectiveFromSeq": { "type": "integer", "minimum": 1 },
+        "modelSwitch": { "$ref": "#/$defs/ModelSwitchRef" }
       }
     },
     "SessionSetYoloParams": {
@@ -10587,6 +10863,19 @@
         }
       }
     },
+    "ManagedInputCountParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "ManagedInputCountResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0, "maximum": 512 }
+      }
+    },
     "ManagedInputDecideParams": {
       "type": "object",
       "additionalProperties": false,
@@ -10654,6 +10943,10 @@
         "query": {
           "type": "string",
           "maxLength": 256
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
       }
     },
@@ -10675,7 +10968,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
+      }
+    },
+    "SessionReadCancelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "requestId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
     },
     "SessionReferenceCancelParams": {
@@ -10723,6 +11029,26 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "folders": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Workspace folders for a supported browse request with includeFolders: true.",
+          "required": ["paths", "truncated"],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "maxItems": 40,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+)*$",
+                "description": "A nonempty slash-separated path relative to the current workspace."
+              }
+            },
+            "truncated": { "type": "boolean", "description": "Whether the directory results were clipped." }
+          }
         }
       }
     },

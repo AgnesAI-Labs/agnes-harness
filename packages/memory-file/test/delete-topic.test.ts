@@ -566,38 +566,51 @@ it('allows turning memory off while committed-deletion audit metadata is blocked
   expect(existsSync(path)).toBe(false)
 })
 
-it('reconciles a verified post-unlink intent even when the topic name is recreated before recovery', async () => {
-  const { session, path } = await setup()
-  const saved = await session.editFile('prefs.md', 'old topic', hash(''))
-  await rm(path)
-  await writeFile(path, 'recreated independently')
-  const journal = join(session.root, 'delete-intent.json')
-  await writeFile(
-    journal,
-    JSON.stringify({
-      leaf: 'prefs.md',
-      tombstone: 'prefs.md.12345678-1234-1234-1234-123456789abc.del.tmp',
-      baseHash: saved.hash,
-      origin: 'human',
-      actor: 'human',
-      source: { sessionKey: 'work', turn: 0 },
-      phase: 'verified',
-    }),
-  )
-  expect((await session.readFile('prefs.md')).content).toBe('recreated independently')
-  expect(existsSync(journal)).toBe(false)
-  const ack = JSON.parse(await readFile(join(session.root, 'acknowledged.json'), 'utf8')) as {
-    files: Record<string, string>
-  }
-  expect(ack.files['prefs.md']).toBeUndefined()
-  const audit = (await readFile(join(session.root, 'meta', 'audit.jsonl'), 'utf8'))
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line))
-  expect(audit.filter((entry) => entry.action === 'delete' && entry.beforeHash === saved.hash)).toHaveLength(
-    1,
-  )
-})
+it.each(['readFile', 'inspect'] as const)(
+  'reconciles a verified post-unlink intent even when the topic name is recreated before recovery via %s',
+  async (firstRead) => {
+    const { session, path } = await setup()
+    const saved = await session.editFile('prefs.md', 'old topic', hash(''))
+    const recreated = 'recreated independently'
+    await rm(path)
+    await writeFile(path, recreated)
+    const journal = join(session.root, 'delete-intent.json')
+    await writeFile(
+      journal,
+      JSON.stringify({
+        leaf: 'prefs.md',
+        tombstone: 'prefs.md.12345678-1234-1234-1234-123456789abc.del.tmp',
+        baseHash: saved.hash,
+        origin: 'human',
+        actor: 'human',
+        source: { sessionKey: 'work', turn: 0 },
+        phase: 'verified',
+      }),
+    )
+    const firstFile = firstRead === 'readFile' ? await session.readFile('prefs.md') : undefined
+    if (firstRead === 'inspect') {
+      expect(await session.inspect()).toMatchObject({
+        files: [{ path: 'prefs.md', hash: hash(recreated), bytes: 23, lines: 1 }],
+        bytes: 23,
+        lastWriter: { sessionKey: 'work', turn: 0 },
+      })
+    }
+    expect(existsSync(journal)).toBe(false)
+    const ack = JSON.parse(await readFile(join(session.root, 'acknowledged.json'), 'utf8')) as {
+      files: Record<string, string>
+    }
+    expect(ack.files['prefs.md']).toBeUndefined()
+    const audit = (await readFile(join(session.root, 'meta', 'audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(
+      audit.filter((entry) => entry.action === 'delete' && entry.beforeHash === saved.hash),
+    ).toHaveLength(1)
+    const file = firstFile ?? (await session.readFile('prefs.md'))
+    expect(file.content).toBe(recreated)
+  },
+)
 
 it.each(['[label](prefs.md "line one\nline two")', '>\t[ref]: prefs.md\n\n[label][ref]'])(
   'blocks deletion for multiline title and tab-blockquote links: %s',

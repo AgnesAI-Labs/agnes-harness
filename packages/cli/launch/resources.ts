@@ -56,7 +56,9 @@ const requiredWebAssets = [
   'vendor/web-client.js',
   'vendor/web-ui.js',
   'vendor/protocol.js',
+  'vendor/workspace-change-summary.js',
   'vendor/sdk-browser.js',
+  'vendor/workspace-read-scope.js',
   'vendor/web-units-shell.js',
   'vendor/web-locale-catalog.js',
   'vendor/goal-renderers.js',
@@ -65,8 +67,11 @@ const requiredWebAssets = [
   // 侧栏品牌位与过程行头像用的位图：缺了它页面不会报错，只会静默地没有 logo 和头像
   // （CSS mask 取不到图），所以它属于"必备"而不是"可选"。
   'brand-mark.png',
-  'welcome-brand-mark.svg',
   'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
 ] as const
 
 function webRoot(root: string): string | undefined {

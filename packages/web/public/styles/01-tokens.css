@@ -364,6 +364,8 @@
     /* 深色的高亮行是品牌蓝，其上的内容是近黑。 */
     --agnes-menu-active-bg: var(--agnes-color-brand-blue-400);
     --agnes-menu-active-text: var(--agnes-color-indigo-950);
+    --agnes-switch-track: var(--agnes-icon-muted);
+    --agnes-switch-knob: var(--agnes-color-gray-0);
     --agnes-segment-track: var(--agnes-color-white-a06);
     --agnes-bg-control: var(--agnes-color-gray-650);
     --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 12%), 0 0.5px 1.5px rgb(0 0 0 / 40%);
@@ -512,7 +514,11 @@
     /* The settings header line: title (breadcrumb), page actions, then the dialog's close button. */
     --settings-header-height: 3.375rem;
     --settings-header-end: calc(var(--s16) + var(--control-height-sm) + var(--s12));
+    --control-height: 1.75rem;
+    --control-height-sm: 28px;
+    --control-height-xs: 1.5rem;
     --control-height-form: 2rem;
+    --menu-item-height: 1.625rem;
     --home-entry-height: 1.875rem;
     --home-group-spacing: 0px;
     --home-visible-rows: 8;
@@ -560,7 +566,8 @@
     --transition: var(--motion-base) var(--motion-ease);
     --transition-model: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
-  :root {
+  /* Docked macOS navigation keeps desktop control sizes when tablet tokens change on the root. */
+  :where(html[data-agh-desktop-chrome="mac"] body:not([data-sidebar-layout="drawer"])) .sidebar {
     --control-height: 1.75rem;
     --control-height-sm: 28px;
     --control-height-xs: 1.5rem;

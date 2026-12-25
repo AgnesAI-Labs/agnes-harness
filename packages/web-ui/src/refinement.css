@@ -133,7 +133,7 @@
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-button-outline-content);
-    background: var(--agnes-bg-control-hover);
+    background: color-mix(in srgb, var(--agnes-bg-control) 84%, var(--agnes-bg-control-hover));
     border-color: var(--agnes-control-border-hover);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
@@ -246,11 +246,17 @@
     align-items: stretch;
     gap: var(--s2);
     padding: var(--s2);
+    inline-size: fit-content;
+    max-width: 100%;
+    min-width: 0;
+    margin: 0;
+    border: 0;
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
   }
-  .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
-    visibility: hidden;
+  .agh-segmented[data-block="true"] {
+    display: flex;
+    inline-size: 100%;
   }
   .agh-segmented-thumb {
     position: absolute;
@@ -259,14 +265,23 @@
     width: var(--agh-segment-thumb-width);
     border-radius: var(--radius-segmented);
     background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-raised);
     transition:
       left var(--motion-base) var(--ease-fluid-spring),
       width var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
+  .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
+    visibility: hidden;
+  }
   .agh-segmented > .agh-segmented-option {
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
     gap: var(--s4);
+    min-width: 0;
     min-height: var(--control-height-xs);
     height: auto;
     padding: 0 var(--s12);
@@ -276,7 +291,11 @@
     background: transparent;
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
+    line-height: var(--line-sm);
     white-space: nowrap;
+  }
+  .agh-segmented[data-block="true"] > .agh-segmented-option {
+    flex: 1 1 0;
   }
   .agh-segmented > .agh-segmented-option:hover {
     color: var(--agnes-text-primary);
@@ -290,28 +309,6 @@
     font-weight: var(--font-weight-medium);
     background: transparent;
     box-shadow: none;
-  }
-  .agh-segmented {
-    inline-size: fit-content;
-    max-width: 100%;
-    min-width: 0;
-    margin: 0;
-    border: 0;
-  }
-  .agh-segmented[data-block="true"] {
-    display: flex;
-    inline-size: 100%;
-  }
-  .agh-segmented[data-block="true"] > .agh-segmented-option {
-    flex: 1 1 0;
-  }
-  .agh-segmented > .agh-segmented-option {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    min-width: 0;
-    line-height: var(--line-sm);
   }
   .agh-segmented-option > span {
     display: inline-flex;
@@ -613,7 +610,7 @@
     cursor: pointer;
   }
   .select-picker-option[aria-disabled="true"] {
-    color: var(--agnes-text-disabled);
+    color: var(--agnes-text-tertiary);
     cursor: default;
   }
   :is(
@@ -621,13 +618,13 @@
     .select-picker-panel.agnes-ui-text-menu,
     .agnes-ui-text-menu .agh-menu
   ) {
-    --agnes-text-select-min-width: min(10.625rem, calc(100dvw - var(--s16)));
     width: max-content;
     min-width: var(--agnes-text-select-min-width);
     max-width: min(20rem, calc(100dvw - var(--s16)));
     padding: var(--s8);
     border-radius: var(--s16);
     background: var(--agnes-bg-popover);
+    -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: var(--shadow-text-menu);
     font-family: "PingFang SC", var(--font-sans);
@@ -985,9 +982,9 @@
   }
   .agnes-settings-input:not(select, [type="checkbox"], [type="radio"]):focus-visible {
     outline: none;
-    border-color: var(--agnes-brand-primary);
+    border-color: var(--agnes-input-border-focus);
     background-color: var(--agnes-input-surface-focus);
-    box-shadow: none;
+    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger) {
     --agnes-input-border-focus: var(--agnes-brand-primary);
@@ -1009,6 +1006,13 @@
     outline: none;
     border-color: var(--agnes-input-border-focus);
     box-shadow: none;
+  }
+  :is(
+    .agnes-ui-select.ant-select:has(input:focus-visible),
+    select.agnes-settings-input:focus-visible,
+    .select-picker-trigger:focus-visible
+  ):where(:not(:disabled, .ant-select-disabled, [aria-disabled="true"])) {
+    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],
   .agnes-ui-select.ant-select-status-error {

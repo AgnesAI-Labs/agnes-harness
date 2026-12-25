@@ -47,6 +47,12 @@ async function listSessions(options: CreateClientOptions) {
 
 新会话为 `client.session.new({ cwd, preset?, sessionKey? })`，恢复用 `client.session.load(id, { cwd? })`；执行是 `session.prompt(text)`，取消是 `session.cancel()`。`session.prompt(input, { creditLimit?, maxSteps?, timeLimitMs? })` 可调低这一轮的额度上限和模型步数上限，并告诉模型墙钟时间上限（到期仍由调用方取消）；每一项都需要服务端声明对应能力，否则被拒绝（见[应用服务器](app-server.zh-CN.md)）。业务使用前按当前服务端要求登记工作区、处理权限请求。关闭 client 是连接清理，不等价于取消后台任务。
 
+同一 SDK `Session` 上的其他视图需要使用事件订阅时，可调用 `await session.joinEventStream()`。该方法无参数，返回 `Promise<void>`。它复用已生效的订阅，或与待完成的附加调用共享成功或失败结果。如果两者都没有，它使用默认过滤器及 journal 中保存的游标（如有）发起附加。如果 `events(options)` 在 SDK 确定起始位置时开始迭代，可以由它指定首订的游标和过滤器。需要选择游标或过滤器的调用方仍使用 `attach(options)` 或 `events(options)`。
+
+加入订阅沿用常规附加 RPC 和授权检查，不会创建事件迭代器或提交写命令。结束迭代器或移除通知监听器后，其他视图仍可使用共享订阅。兼容旧 SDK 时，先检查 `joinEventStream` 方法是否存在。如果方法存在但调用被拒绝，应处理该错误，避免回退到 `attach()`。等待同一次附加的调用方共享该请求的拒绝、超时或过载错误。
+
+如果 SDK 已观察到更新的会话代次，发送前会以 `GENERATION_STALE` 拒绝携带较早代次游标的附加请求。较早代次的附加回复会在更新订阅状态前以 SDK 错误类型 `protocol-violation` 拒绝。与回复属于同一代次的回放可以先于回复到达，附加仍可完成。
+
 从 UI 投影的 `pendingInputs` 读取待执行消息；投递时带了 `commandId` 的消息会附带该值。`session.removeQueued(itemId, { commandId? })` 通过 `_agnes/v1/submit` 的 `removeQueued` 类型删除一条待执行消息，返回已提交的事件序号；`session.sendNow(itemId, { commandId? })` 停止当前轮并优先执行该条排队消息。两者都校验会话所有权；消息已开始执行或已不存在时返回 `QUEUED_INPUT_GONE`。删除保留其他消息，不会启动或停止执行。结果未知时，重试应复用同一个 command ID。
 
 传输支持 Node 的 unix/stdio/ws 等入口，生产连接的认证、命名管道进程身份、TLS/Origin 由部署合同决定。建议用户先从 CLI/Web 入口走自动发现；嵌入者不能跳过握手和服务端身份校验。可运行的连接与包管理示例见[文档 smoke](../../tools/public-docs/smoke.mjs)，其凭据与模型由本地夹具产生。另有[共享本地验收](../../tools/acceptance/shared-local-delivery.e2e.test.ts)覆盖分发迁移等流程。复现步骤与检查范围见[验证记录](../maintainers/verification.zh-CN.md)。
@@ -100,6 +106,12 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 写操作通常通过 clientId/commandId、expected revision/integrity 返回持久化 operation receipt，再查询最终状态。不要收到 receipt 就记录效果成功；不要未知结果后换 commandId 重做外部效果。
 
+## 所有者 Web 输入计数
+
+`_agnes/v1/managedInput.count` 是所有者本地 Web 页面专用的私有管理请求。daemon 仅在已验证所有者身份且注册了计数处理器的本地 Web 连接上，通过 `initialize` 声明 `agentCapabilities._meta['ai.agnes.harness'].managedInputCount === true`。调用方使用当前连接的能力，由页面的私有调用入口发起请求。如果该连接初始化时没有声明能力，兼容路径每次读取计数时只调用一次普通的 `_agnes/v1/managedInput.list`。计数请求被拒绝、超时或结果不合法时，读取失败。明细页使用 `managedInput.list`。
+
+请求接受 `{}`，响应固定为 `{ count }`，值为 0 到 512 的整数。daemon 先取前 256 条待处理输入，再逐项检查会话归属。停放回执按原顺序保留前 256 条，也包括列表中 `sessionId` 映射为 `null` 的回执。两种读取使用相同的授权、列表构造和完整列表校验。计数为该列表的 `inputs.length + parkedReceipts.length`。daemon 到 Web 的计数响应只传总数。daemon 通过现有请求从 Worker 读取停放回执。
+
 ## Skills 写接口
 
 Node SDK 与服务端提供以下管理接口；调用者必须持有对应控制面权限。
@@ -149,6 +161,150 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 ```
 
 `session` 是仍然有效的「本会话允许」；`always` 属于该会话的操作者及其策略，对这个操作者的其他会话同样生效。`client.approval.revokeSessionGrant(sessionId, grantId)`（`_agnes/v1/approvalGrants.revokeForSession`）按列表里的 id 撤销任一种授权，返回带 `revokedAt` 的授权；不在列表里的 id 以 `APPROVAL_REJECTED` 拒绝。撤销是持久的，会话授权在会话重新打开后也不会恢复；它对之后的调用生效，工具会再次询问。已经掌握工具、范围和策略版本的调用方仍可使用完整绑定的 `approvalGrants.list` 与 `approvalGrants.revoke`。
+
+## 会话列表分页
+
+当 `session.list` 返回 `next` 时，将其原样作为 `cursor` 传入即可获取下一页。无论是否指定 `sidebar`，这两个字段的长度上限都是 4096 个字符。
+
+只有当 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionExactLookup === true` 时，才可用 `q.exactSessionId` 查询已知的会话 ID。若当前连接未协商此能力，SDK 的 `client.session.list()` 会在本地拒绝精确查询并抛出 `Unsupported`。守护进程按 UTF-16 码元校验 ID 字符串的长度，允许 1 到 512 个码元。请省略 `sidebar`、`cursor`、`q.cwd`、`q.prefix` 和 `q.text`，即使值为空也不能传入。仍可指定 `limit`（1 到 500）和 `includePromptTitles`。服务器最多返回一条与该 ID 匹配且当前登录账号可见的会话，不返回 `next` 游标。查到会话不代表有权执行该会话。
+
+使用 `q.archivedOnly: true` 只分页查询已归档会话。只有当前连接的 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionArchivedList === true` 时才可发送。此字段可与 `q.cwd`、`q.prefix`、`q.text`、`cursor`、`limit` 和 `includePromptTitles` 一起使用。与 `sidebar` 或 `q.exactSessionId` 同时传入，或该字段取值有别于 `true`，均返回 `INVALID_PARAMS`。
+
+默认 SQLite 守护进程在列表、归属和偏好共用同一个数据库时宣告此能力。守护进程先按归属和归档偏好筛选，再分页。读取期间如果归属或归档状态变化，服务器会复核本页并查找替补会话。只有查到下一条符合条件的会话时，服务器才会按本页最后一条返回的会话生成后续游标。发送时如果本页会话或后续游标已失效，服务器返回 `CAPABILITY_DENIED`。调用方可以重新请求同一页以读取当前列表。
+
+当前连接省略该能力时，请在发出请求前选择普通分页。识别该字段但不支持归档分页的守护进程会返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_ARCHIVED_LIST_UNAVAILABLE`。收到拒绝后直接向调用方报告。
+
+对于普通平铺分页，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，两种平铺分页即使对空页也会拒绝请求。
+
+## 引用搜索中的工作区目录
+
+`_agnes/v1/session.references.search` 接收 `{ sessionId, query }`，`_agnes/v1/session.references.searchCancelable` 还要求 `requestId`。只有在当前连接的 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReferenceFolders === true` 时，才可在文件浏览查询中发送 `includeFolders: true`。普通搜索请省略此字段。两个方法对该字段的其他值，或启用目录结果时使用的非文件浏览查询，均返回 `INVALID_PARAMS`。
+
+两个方法仍返回引用候选的 `items` 和 `truncated`。服务器支持该能力且请求显式启用时，文件浏览响应还会带上 `folders: { paths, truncated }`。没有匹配目录时，`paths` 为空数组。`paths` 最多包含 40 条相对于当前工作区的非空路径，使用 `/` 分隔路径段。守护进程按 UTF-16 码元计量，每条路径最多 4096 个码元。`folders.truncated` 单独标记目录结果是否被截断。`folders` 中两个字段都必填，且只接受这两个字段。
+
+共享会话 Worker 就绪并声明支持时，守护进程才会在初始化响应中声明此能力。连接初始化时如果 Worker 尚未就绪，或当前 Worker 版本较旧，响应可能省略此能力。只有在发送搜索前已知当前连接缺少该能力时，才分别调用搜索和 `_agnes/v1/session.workspace.browse`。
+
+处理合并请求时，守护进程分别核验搜索和工作区浏览的会话归属，并在返回前再次核验。响应绑定到该请求获准使用的会话和 Worker。缺少对应协商的请求可能以 `SEMANTIC_REJECTED` 被拒绝，`data.code` 为 `SESSION_REFERENCE_FOLDERS_UNAVAILABLE`。Worker 换代后，请建立新连接并初始化，重新协商此能力。响应缺少 `folders` 应视为协议错误。所选调用发生拒绝、取消或连接失败时，直接向调用方报告。
+
+要取消 `session.references.searchCancelable` 请求，向 `_agnes/v1/session.references.cancel` 发送 `{ sessionId, requestId }`。守护进程核验取消请求的会话归属，并在同一连接和会话中匹配搜索。每次搜索使用新的 `requestId`。显式取消先于搜索结果时，搜索立即返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`，无需等待 Worker 结束。普通搜索与设置 `includeFolders: true` 的搜索均适用。取消调用本身返回 `{}`，没有匹配的进行中搜索时也一样。迟到的取消保留先前的结果、拒绝或故障。
+
+## 附加会话时协商工作区读取能力
+
+如果连接初始化时尚未准入共享业务 Worker，默认守护进程与 SDK 可在首次符合条件的事件附加中补协商工作区读取能力。SDK 在普通 `_agnes/v1/session.attach` 请求中明确选择补协商。请求沿用原有的授权、游标和重放规则，无需等待 Worker 准入。整个过程使用原连接，无需第二次握手。
+
+守护进程仅在连接使用本地凭据认证、连接不属于捆绑应用、运行环境采用默认持久化和执行身份解析，且初始化时尚未准入共享业务 Worker 的情况下，在 `initialize` 中声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceReadOnAttach === true`。SDK 仅在使用本地认证且记录了同一连接实际 `initialize` 响应中的该标记时，才会在 `SessionAttachParams` 中发送 `workspaceReadOnAttach: true`。缺少标记、初始化时已协商工作区读取或读取取消能力，或使用自定义会话对象或受限权限会话时，SDK 均省略该字段。旧版 SDK 省略该字段，照常发起普通附加。
+
+每个连接可以在符合条件的附加中选择一次补协商。成功的 `SessionAttachResult` 照常返回 `generation`、`lastSeq` 和 `resolvedProfileHash`。若请求未选择补协商、连接不符合条件或已有协商后的读取绑定、会话处于受限权限回合，或没有可授予的能力，守护进程会省略 `workspaceReadOnAttach`。未获授权但附加成功时，普通订阅仍可用，客户端可使用普通读取。符合条件的尝试即使未获授权，也可能用掉本次机会。
+
+| 字段 | 工作区读取 | 取消方法 |
+| --- | --- | --- |
+| `workspaceListBatch` | `_agnes/v1/session.workspace.listBatch` | `session.workspace.list` |
+| `workspaceReadIfChanged` | `_agnes/v1/session.workspace.readIfChanged` | `session.workspace.read` |
+| `workspaceChangeSummary` | `_agnes/v1/session.workspace.changeSummary` | `session.workspace.changes` |
+
+响应中的 `workspaceReadOnAttach` 为非空封闭对象，只包含表中已准入的 Worker 与当前会话绑定均支持的条目，每个条目必须同时支持相应的取消方法。所有返回的字段值均为 `true`。该对象拒绝 `null`、`{}`、额外字段和单独的取消方法列表。在该次附加中，每个获授的取消方法均使用 `_agnes/v1/session.read.cancel`，也适用于对应的普通目录列表、文件或变更读取。工作区浏览、UI 投影和其他取消方法均不在授权范围内。
+
+守护进程在发送响应前立即同步复核会话归属、当前会话及其代次、事件流与订阅选项、已准入的 Worker 及其读取绑定，以及原连接。响应成功交给传输层后，授权才生效。授权仅适用于该会话的该次附加。替换或解除订阅、事件流溢出导致订阅丢失、会话换代或 Worker 更换都会使绑定失效。切换会话时，授权不会转移。若要与替代的 Worker 协商，需建立新连接。
+
+SDK 拒绝未经请求或非法的授权，且仅在选择补协商的 Session 对象及其附加仍有效时使用授权。SDK 保留原 `InitializeInfo`，附加授权也不会改变守护进程的 `apis.list` 输出。授权前已发出的读取沿用原请求和取消行为。重连后，SDK 使用新连接的 `initialize` 结果，符合条件时可在普通重新附加中选择补协商。进行中的读取和迟到的响应都不能把授权或结果带到替代附加中，SDK 也不会重发这些读取。
+
+## 工作区目录批量列表契约
+
+`_agnes/v1/session.workspace.listBatch` 一次列出同一会话中的多个目录。普通 `initialize` 协商时，如果已准入的共享会话 Worker 支持目录批次和 `session.workspace.list` 取消方法，守护进程会声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceListBatch === true`。该绑定仍有效时，守护进程在此连接的 `apis.list` 中列出批量方法。守护进程沿用普通列表的会话归属检查，然后以 `SEMANTIC_REJECTED` 拒绝缺少对应协商的合法批量请求，`data.code` 为 `SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE`。发送前已知缺少该能力时，使用普通 `_agnes/v1/session.workspace.list`。当前附加获得 `workspaceListBatch` 授权时，也可在该次附加中使用批量列表。任一路径协商成功后，Web 工作台都可在当前有效的 SDK 附加中合并目录请求。
+
+`SessionWorkspaceListBatchParams` 只接受 `{ sessionId, items }`，会话 ID 长度为 1–512 个字符，`items` 包含一至四项。每项只接受且必须提供 `{ path, requestId }`。`path` 是相对于工作区的规范路径，使用 `/` 分隔，最长 4096 个字符。根目录使用 `''`。绝对路径、盘符前缀、反斜杠、NUL，以及空路径段、`.` 或 `..` 路径段均无效。`requestId` 沿用 `SessionReadCancelParams` 的规则，长度为 1–128 个字符。路径和请求 ID 在批次内分别唯一。JSON-RPC 请求信封带有 `_meta['ai.agnes.harness'].readRequestId` 时，请求无效。向 `_agnes/v1/session.read.cancel` 发送该项的 `sessionId` 和 `requestId`，可单独取消该项。取消在响应发出前生效时，该项返回 `SESSION_READ_CANCELLED`。需要 Git 状态时，Worker 在整个批次中共用一次 Git 状态读取。
+
+`SessionWorkspaceListBatchResult` 只接受 `{ items }`，包含一至四项。每项为 `{ index, result }` 或 `{ index, error }`。`result` 沿用 `SessionWorkspaceListResult`，`error` 为 `WORKSPACE_PATH_DENIED`、`WORKSPACE_PATH_INVALID`、`WORKSPACE_PATH_NOT_FOUND` 或 `SESSION_READ_CANCELLED`。两种结构互斥，均拒绝额外字段。`index` 为 0 至 3 的整数。
+
+运行时分别核验路径和请求 ID 的唯一性，并沿用普通列表的会话和工作区访问规则。响应按请求顺序逐项返回，条数与请求相同，每项 `index` 等于从零开始的位置，每个成功结果的 `path` 与请求路径一致。运行时最多同时执行四个目录列表操作，每批响应序列化后的 UTF-8 大小上限为 4 MiB（4,194,304 字节）。会话绑定、Worker 绑定或批次的整体授权发生变化时，运行时拒绝整批。批次一旦发出，遇到拒绝、取消或连接失败时，直接向调用方报告，禁止将批次项作为普通读取重发。
+
+## 按版本读取工作区文件
+
+`_agnes/v1/session.workspace.readIfChanged` 只接受 `{ sessionId, path, revision }`。会话 ID 和文件路径沿用 `_agnes/v1/session.workspace.read` 的限制。版本必须是恰好 64 个小写十六进制字符编码的 SHA-256 摘要。
+
+成功响应有两种形式。文件匹配该强版本时，返回 `{ unchanged: true, path, revision }`，其中版本使用同一摘要格式。否则返回 `{ unchanged: false, file }`，其中 `file` 沿用现有的 `SessionWorkspaceReadResult` 结构和版本规则。两种形式均要求各自的全部字段，且拒绝额外字段。
+
+条件读取与普通读取要求相同的会话归属和工作区访问权限。客户端需要在 `initialize` 中获得 `agentCapabilities._meta['ai.agnes.harness'].workspaceReadIfChanged === true`，或在当前附加授权中获得 `workspaceReadIfChanged: true`。通过初始化协商时，若 `sessionReadCancellation` 包含 `session.workspace.read`，即可取消。该方法的附加授权直接包含对应的取消能力。两种路径都使用下文所述的请求标识元数据和取消 RPC。
+
+`Session.workspaceReadIfChanged(path, revision, { signal })` 返回 `SessionWorkspaceReadIfChangedResult`。若初始化与当前附加均未授予条件读取能力，SDK 将普通文件读取结果封装为 `{ unchanged: false, file }`。SDK 一旦选定条件读取请求，就会直接报告拒绝、协商失效、超时、连接断开或非法结果，不会重发读取。该调用始终绑定原连接和原会话。
+
+只有在同一权限对象下，仍持有上次读取返回的同一工作区相对路径、完整文本和强版本时，才使用条件读取。空字符串也是完整文本。对于二进制文件、截断结果、弱版本或缺少本地完整副本的情况，请使用 `Session.workspaceRead(path)`。版本命中时，守护进程向客户端返回的响应省略文件正文。支持紧凑读取的 Worker 也会在发给守护进程的响应中省略正文，并跳过 UTF-8 解码。新旧 Worker 都会从磁盘完整读取文件并复核访问权限。
+
+## 按版本读取会话作业
+
+客户端在 `initialize` 中通过 `clientCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged: true` 选择启用条件读取。如果连接已认证，且守护进程提供会话归属解析和作业服务，守护进程会返回 `agentCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged: true`。连接上的协商和凭据仍有效时，守护进程会在 `apis.list` 中列出 `_agnes/v1/session.jobs.readIfChanged`。直接调用同样需要协商。读取仍要求会话归属和作业服务准入。守护进程还会检查受限权限回合，并在发出任一种成功响应前复核凭据、归属和受限权限回合。
+
+请求只接受 `{ sessionId, jobId?, ifVersion? }`。两个 ID 沿用普通读取的 1–512 字符限制。`ifVersion` 和响应中的 `version` 都是由恰好 64 个小写十六进制字符组成的不透明值。版本覆盖会话、可选作业筛选条件和完整公开快照，包括顺序变化和长度不变的内容变化。省略版本或版本不匹配时，返回 `{ changed: true, version, snapshot }`，其中 `snapshot` 为完整的 `SessionJobsReadResult`。版本匹配时返回 `{ changed: false, version }`，原样返回请求的版本。两种响应均要求各自列出的全部字段，且拒绝额外字段。
+
+每个获准的条件读取都会调用扩展的普通读取并校验完整快照，版本匹配时也是如此。`ifVersion` 留在守护进程内，只有版本匹配时发给客户端的响应才省略快照。此方法不增加服务端缓存、轮询频率承诺或作业控制能力。普通 `_agnes/v1/session.jobs.read` 和 `Session.jobsRead(jobId?)` 照常返回 `jobs`、`completions` 和可选的 `job`，响应不含版本字段。旧客户端继续使用普通读取。旧守护进程未声明能力时，新客户端可在发请求前选择普通读取。
+
+只有在响应版本与请求版本相等，且仍持有同一连接、授权绑定、会话和作业筛选条件下的完整基线时，才使用 `changed: false`。遇到断连、撤权、绑定失效或读取失败时丢弃基线。下次已协商的读取若没有有效基线，则省略 `ifVersion`。条件请求发出后，遇到拒绝、超时、断连或无效响应时直接报告，不重发普通读取。
+
+SDK 的 Node 和浏览器入口均提供可选的 `createSessionJobsPoller(session)`，用于反复读取。每个轮询器绑定一个会话句柄。`read(jobId?)` 返回 `{ changed, snapshot }`，在有效的版本命中时复用只读的条件读取快照。轮询器采用实际握手获得的能力，仅保留当前目标的基线。重连、连接关闭、会话代次变化或读取失败都会清除基线。新读取会取代尚未完成的读取。调用方负责调度读取，停止使用时调用 `dispose()` 结束等待并丢弃迟到的响应。
+
+对于使用原有 `jobsRead` 方法的原生 `Session`，若未协商该能力，轮询器通过受当前握手约束的 `client.request` 发送普通的 `_agnes/v1/session.jobs.read`。对于自定义会话句柄、覆写了 `jobsRead` 的句柄或单回合权限视图，轮询器调用该句柄自身的 `jobsRead`。两种普通读取路径都返回 `changed: true` 和快照。
+
+Web 工作台内置终端通过私有工厂使用 SDK 轮询器。该工厂仅可通过 Host 为该面板会话视图建立的绑定使用。提供给插件的受限会话视图沿用现有权限，且不暴露该工厂。条件请求仍需通过 SDK 的能力协商和守护进程的授权检查。版本有效命中时，终端跳过更新。访问遭拒时，终端直接报告错误，不重试列表读取。
+
+若终端在可见时收到条件详情读取的 `JOB_NOT_FOUND`，可单独读取列表。内置作业服务在找不到详情时可能在内部抛出 `JOB_NOT_FOUND`。若响应中的 `data.code` 为 `INTERNAL`，终端会先显示错误，并在有有效诊断 ID 时一并显示。下一次终端可见且作业和读取绑定均未改变时，终端会单独检查列表。若列表包含该作业或达到 128 条的上限，终端保留原错误。恢复成功时，返回的快照仅用于更新列表数据。
+
+## 工作区变更摘要契约
+
+`_agnes/v1/session.workspace.changeSummary` 读取整个会话的变更摘要。客户端可在 `initialize` 获得 `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true`，或在当前附加授权中获得 `workspaceChangeSummary: true` 后使用该方法。通过初始化协商时，若 `sessionReadCancellation` 包含 `session.workspace.changes`，即可取消。该方法的附加授权直接包含对应的取消能力。两种路径都使用 `_agnes/v1/session.read.cancel`。
+
+`SessionWorkspaceChangeSummaryParams` 只接受 `{ sessionId, mode }`。`sessionId` 为长度 1–512 个字符的字符串，`mode` 为 `count` 或 `marks`。请求覆盖整个会话，拒绝 `scope`、`path` 和 `expectedRevision`。
+
+`SessionWorkspaceChangeSummaryResult` 有两种封闭结构。`count` 模式返回 `{ mode: 'count', count, truncated, unrecorded }`。`marks` 模式返回相同字段，使用 `mode: 'marks'`，并要求提供最多包含 50 个条目的 `files` 数组。每个条目包含 `SessionWorkspaceChange` 的 `path` 和 `kind`，可选的 `added` 和 `removed` 行数均为非负整数。行数不可得时省略字段，行数为零时保留零值。两种模式均返回 0 到 50 之间的整数 `count` 和布尔值 `truncated`、`unrecorded`。`count` 为零时，`unrecorded` 仍可为 `true`。SDK 还会复核响应模式与请求一致，且 `marks` 模式下 `count === files.length`。
+
+摘要以无筛选的 `session` 范围 `_agnes/v1/session.workspace.changes` 读取结果为基准，先按原规则授权、排序和截断，再生成摘要，并保留原有的不可读条目处理和两个覆盖标记。详情请求可将选中路径置顶，选中 diff 也可能使结果截去更多条目。请使用无筛选读取取得会话范围的计数。
+
+摘要可缩减守护进程发给客户端的响应。守护进程在连接初始化或符合条件的附加中，根据当时的 Worker 绑定协商读取通路。支持紧凑摘要的 Worker 只向守护进程发送请求所需的摘要。旧版 Worker 必须支持原有的可取消工作区变更读取。走这条通路时，守护进程接收完整结果并生成摘要。绑定失效或读取失败时，请求直接结束，不回退或重发。两条通路上的 Worker 都仍需在原有读取预算内扫描并计算完整的无筛选结果。
+
+仅显示计数时调用 `Session.workspaceChangeSummary('count', { signal })`。同时需要文件标记时调用 `Session.workspaceChangeSummary('marks', { signal })`。SDK 检查初始化时记录的能力和当前附加授权。若两者均未提供摘要能力，SDK 发送普通的 `{ sessionId, scope: 'session' }` 请求，校验完整响应后再生成摘要。协商后的摘要请求一旦发出，遇到拒绝、取消、超时、协商失效、Worker 换代、连接断开或结果不合法时，SDK 会直接报告失败。
+
+在同一个已附加的 Session 对象、连接、权限绑定、代次和事件水位下，计数可共用正在执行的标记请求，两种摘要也都可共用正在执行的无筛选全量请求。中止共享读取中的一个调用只会结束该调用的等待。最后一个调用方离开时，SDK 才会请求取消带标识的 RPC。无标识的共享 RPC 会持续到结算。无标识的独立 RPC 一旦发出，会继续等待实际响应、超时或连接故障。
+
+## 取消会话读取
+
+`initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes`、`session.projectUIOpening`、`session.projectUIHistory` 和 `session.projectUIPatch` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
+
+当前连接的数组包含所调用的方法，或当前会话附加授予对应的取消方法时，客户端可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`。各方法沿用原有 `params` 和结果结构。每次读取都应使用新的请求标识。这些方法在同一连接和会话内共用活动标识，重复使用时返回 `INVALID_PARAMS`。该方法不可取消或无需取消时，省略此元数据。普通 RPC 请求即使参数相同，仍各自独立执行。每条带标识的 RPC 可以单独取消。
+
+取消时，向 `_agnes/v1/session.read.cancel` 发送且只发送 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。守护进程独立核验两次请求的会话归属，读取工作区时也会核验工作区访问权限。取消只针对同一连接、会话实例和 Worker 上匹配的读取。守护进程发送读取结果前会再次核验会话归属、会话实例和 Worker 绑定。成功的取消请求返回 `Empty`（`{}`），重复或迟到的取消也返回该结果。被显式取消的读取返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`。引用搜索使用 `_agnes/v1/session.references.cancel`。
+
+带 `readRequestId` 的读取要求当前连接的协商结果、已准入的 Worker 代次以及绑定到该 Worker 的会话都支持所调用的方法。守护进程受理带标识的读取或取消请求时，若所需协商缺失或失效，将返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLATION_UNAVAILABLE`。发送结果前复核失败时返回 `CAPABILITY_DENIED`。Worker 更换后，可在新连接上初始化并重新协商。连接关闭时，守护进程取消该连接上仍在处理的带标识读取。遇到拒绝、Worker 换代或连接断开时，直接报告结果，禁止自动重发读取。
+
+### 在 SDK 中取消工作区读取
+
+`Session.workspaceList(path, { signal })`、`Session.workspaceRead(path, { signal })` 和 `Session.workspaceReadIfChanged(path, revision, { signal })` 都可在最后一个参数中传入 `AbortController` 提供的 `{ signal }`。`workspaceList` 列出单个目录，并在可用时返回 Git 状态。省略 `path` 或传入 `''` 可列出工作区根目录。`workspaceRead` 接收文件路径。`Session.workspaceBrowse(path, { signal })` 列出单个目录，采用更严格的忽略规则检查，并跳过 Git 状态查询。
+
+使用 `Session.workspaceChanges({}, { signal })` 读取已记录的工作区变更并启用取消。第一个参数可省略，也可传入 `scope`、`path` 和 `expectedRevision`。信号通过第二个参数传入。
+
+这些方法遵循同一发出前规则。如果信号已中止，或在等待初始化时中止，调用会以 `signal.reason` 拒绝，工作区请求不会发出。若当前连接已为所调用的方法协商取消能力，SDK 可以标记请求，以便在同一连接上取消读取。独立的带标识读取发出后，若中止先于调用完成，SDK 会以 `signal.reason` 拒绝调用并请求取消，无需等待取消确认。
+
+并发的 SDK `workspaceChanges` 调用在连接、已附加会话、代次、事件水位和合法参数均相同时可共享一次读取。每个调用方收到各自的结果副本。中止一个调用只结束该调用方的等待。最后一个调用方离开时，SDK 才会请求取消带标识的 RPC。仍有调用方未传信号时，共享读取继续处理。若读取发出时使用普通 RPC，之后带信号的调用加入时仍沿用该普通请求。
+
+如果当前连接未为对应方法协商取消能力，例如连接了旧版服务端或 Worker，SDK 会发出选定的 RPC，省略取消元数据。`workspaceList`、`workspaceRead`、`workspaceReadIfChanged` 和 `workspaceChanges` 的独立调用发出后，即使信号中止，也会继续等待实际应答、请求超时或连接故障。共享的 `workspaceChanges` 读取也会持续到 RPC 结算，即使已有调用方结束自己的等待。`workspaceBrowse` 在信号中止时仍会以 `signal.reason` 结束本地等待，服务端可以继续处理请求。未传信号的独立调用与无标识的 RPC 采用相同的完成行为。
+
+Web 工作台的文件面板最多并行列出四个目录。未协商取消的目录列表请求一旦发出，会占用一个并发槽位，直到该 RPC 结束。
+
+### 在 SDK 中取消 UI 首屏读取
+
+向 `Session.projectUIOpening(opts, { signal })` 传入 `AbortSignal`，可以结束对有界 UI 首屏的等待。第一个参数传 `{}` 时使用默认边界。发出前中止会以 `signal.reason` 拒绝，且不会发出首屏请求。发出后中止也会以 `signal.reason` 拒绝。如果当前连接已协商 `session.projectUIOpening`，SDK 还会请求服务端取消。每次首屏调用各发一条请求。省略信号时沿用普通请求帧。
+
+缺少此方法的取消能力时，SDK 同样使用普通请求帧，并保留该连接上同一会话的首屏槽位，直到原请求应答、超时或连接断开。调用方停止等待后，服务端可能继续处理普通请求。应使用成功返回的首屏 cut 作为实时补丁的基线。服务端支持取消此方法时，已取消、已过期或失去授权的首屏不能建立或覆盖基线。
+
+### 在 SDK 中取消 UI 历史页读取
+
+向 `Session.projectUIHistory(cursor, opts, { signal })` 传入 `AbortSignal`，可以结束对更早一页历史的等待。游标取自成功返回的首屏或历史页。`opts` 传 `{}` 时使用默认分页限额。发出前中止会以 `signal.reason` 拒绝，且不会发出历史页请求。发出后中止也会以 `signal.reason` 拒绝。如果当前连接已协商 `session.projectUIHistory`，SDK 还会请求取消该次读取。
+
+省略信号或当前连接缺少此方法的取消能力时，SDK 使用普通请求帧。调用方停止等待后，旧版服务端可能继续处理普通请求。原 RPC 在收到应答、请求超时或连接断开时结算。每次显式调用各发一条请求。取消后，调用方可以用同一游标重新读取。SDK 会直接报告拒绝、超时和游标错误，不会自动重试。
+
+### 在 SDK 中取消 UI 补丁读取
+
+调用 `Session.projectUIPatch(after, upto, opts, { signal })` 时，可以传入可选的第四个参数。将 `upto` 设为 `undefined` 可读取到当前最新位置，将 `opts` 设为 `{}` 可使用默认投影选项。发出前中止会以 `signal.reason` 拒绝，且不会发出补丁请求。发出后中止也会以 `signal.reason` 拒绝。只有当前连接已协商 `session.projectUIPatch` 的取消能力时，SDK 才会请求服务端取消本次读取。
+
+省略信号或当前连接缺少此方法的取消能力时，SDK 会发出普通请求。调用方停止等待后，旧版服务端可能继续处理请求。原 RPC 在收到应答、请求超时或连接断开时结算。每次显式调用各发一条请求。SDK 会向调用方报告拒绝、超时、断线或 `UI_PROJECTION_RESYNC_REQUIRED`，不会自动重试或发起替代投影请求。
 
 ## 会话书签
 

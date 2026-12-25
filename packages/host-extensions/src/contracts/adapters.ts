@@ -1,9 +1,8 @@
 import type { ApprovalAnswer, ApprovalRequest, Verdict } from '@agnes/core'
 import type { PersistenceMetadataNamespace } from '@agnes/extension-api'
-import type { ExecAdapter, ExecGateState } from '@agnes/host-infrastructure/adapters/exec'
+import type { ExecAdapter } from '@agnes/host-infrastructure/adapters/exec'
 import type { HostFs } from '@agnes/host-infrastructure/adapters/fs'
-import type { PlatformBackend, SandboxBackendReport } from '@agnes/host-infrastructure/adapters/platform'
-import type { RemoteTransport } from '@agnes/host-infrastructure/adapters/remote-transport'
+import type { PlatformBackend } from '@agnes/host-infrastructure/adapters/platform'
 import type { TableStore } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 
 // The deadline is carried by the signal rather than by a field grafted onto the request, so one

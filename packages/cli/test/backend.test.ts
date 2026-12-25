@@ -15,7 +15,12 @@ import * as sources from '../../package-manager/src/sources.js'
 import { ensureLocalBackend as ensureWebBackend } from '../launch/backend.js'
 import type { LaunchResources } from '../launch/resources.js'
 import { parseArgs } from '../src/args.js'
-import { ensureLocalBackend, resolveLocalControlScope, type SpawnDaemonInput } from '../src/boot/backend.js'
+import {
+  ensureDesktopLocalBackend,
+  ensureLocalBackend,
+  resolveLocalControlScope,
+  type SpawnDaemonInput,
+} from '../src/boot/backend.js'
 import * as connection from '../src/boot/connection-scope.js'
 import { bootDefault } from '../src/boot/default.js'
 import { STARTUP_DIAGNOSTIC_ENV } from '../src/boot/startup-diagnostic.js'
@@ -262,7 +267,7 @@ describe('ensureLocalBackend', () => {
     const initialize = vi.fn(async () => ({ agnesVersion: '0.0.0-test' }))
     const client = fakeClient({ initialize })
     const createClientImpl = vi.fn((_options: CreateClientOptions) => client)
-    const spawnDaemon = vi.fn(() => {
+    const spawnDaemon = vi.fn((_input: SpawnDaemonInput) => {
       vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(descriptor())
       return fakeChild()
     })
@@ -281,6 +286,7 @@ describe('ensureLocalBackend', () => {
     expect(connection.connectionScope).toHaveBeenCalledOnce()
     expect(daemon.resolveDaemonScope).not.toHaveBeenCalled()
     expect(spawnDaemon).toHaveBeenCalledOnce()
+    expect(spawnDaemon.mock.calls[0]?.[0].argv).not.toContain('--desktop-mcp-boot')
     expect(createClientImpl).toHaveBeenCalledOnce()
     // The discovered address reaches the SDK unchanged, with session (not readiness) options.
     const options = createClientImpl.mock.calls[0]?.[0]
@@ -299,12 +305,12 @@ describe('ensureLocalBackend', () => {
     const discovery = descriptor({ web: { url: 'ws://127.0.0.1:49100', origin: 'http://127.0.0.1:4180' } })
     const client = fakeClient()
     vi.mocked(sdk.createClient).mockReturnValueOnce(client)
-    vi.spyOn(host, 'spawnDetachedProcess').mockImplementation(() => {
+    const spawn = vi.spyOn(host, 'spawnDetachedProcess').mockImplementation(() => {
       vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(discovery)
       return fakeChild() as unknown as host.DetachedChild
     })
     const backend = await ensureWebBackend({
-      env: {},
+      env: { AGH_DESKTOP_CHILD: '1', AGH_DESKTOP_MCP_BOOT: '1' },
       workspace: '/tmp/agnes-test-cwd',
       webOrigin: 'http://127.0.0.1:4180',
       webPort: 4180,
@@ -313,6 +319,7 @@ describe('ensureLocalBackend', () => {
     // Web keeps no SDK client: the readiness client is closed, not retained.
     expect(backend.client).toBeUndefined()
     expect(client.close).toHaveBeenCalledOnce()
+    expect(spawn.mock.calls[0]?.[1]).not.toContain('--desktop-mcp-boot')
   })
 
   it('refuses unsafe sockets before initializing or sending configuration requests', async () => {
@@ -408,14 +415,79 @@ describe('ensureLocalBackend', () => {
       vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(discovery)
       return fakeChild()
     })
-    await ensureLocalBackend({
+    await ensureDesktopLocalBackend({
       resources: TEST_RESOURCES,
       startupWeb: { addr: '127.0.0.1:0', origin: 'http://127.0.0.1:4177' },
       spawnDaemon: spawned,
       createClientImpl: () => fakeClient(),
     })
     expect(spawned.mock.calls[0]?.[0].argv).toContain('http://127.0.0.1:4177')
+    expect(spawned.mock.calls[0]?.[0].argv).not.toContain('--desktop-mcp-boot')
     expect(daemon.readDaemonWebCredential).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['source', '/tmp/local-runtime/daemon-entry.ts'],
+    ['package', '/tmp/local-runtime/daemon.mjs'],
+  ] as const)('sends MCP boot only to its own new %s Web child', async (mode, daemonEntry) => {
+    const origin = 'http://127.0.0.1:4181'
+    const ready = descriptor({ web: { url: 'ws://127.0.0.1:49100', origin } })
+    const spawnDaemon = vi.fn((_input: SpawnDaemonInput) => {
+      vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(ready)
+      return fakeChild()
+    })
+    const options = {
+      resources: { ...TEST_RESOURCES, mode, daemonEntry },
+      webOrigin: origin,
+      createClientImpl: () => fakeClient(),
+      spawnDaemon,
+    }
+    await expect(ensureDesktopLocalBackend(options)).resolves.toMatchObject({ discovery: ready })
+    await expect(ensureDesktopLocalBackend(options)).resolves.toMatchObject({ discovery: ready })
+    await expect(ensureDesktopLocalBackend({ ...options, attach: { scope } })).resolves.toMatchObject({
+      discovery: ready,
+    })
+    expect(spawnDaemon).toHaveBeenCalledOnce()
+    const launch = spawnDaemon.mock.calls[0]?.[0]
+    expect(launch?.entry).toBe(daemonEntry)
+    expect(launch?.argv.slice(0, launch.argv.indexOf(daemonEntry))).toEqual(
+      mode === 'source' ? [...NODE_MEMORY_FLAGS, '--import', expect.any(String)] : NODE_MEMORY_FLAGS,
+    )
+    expect(launch?.argv.slice(launch.argv.indexOf(daemonEntry))).toEqual([
+      daemonEntry,
+      '--profile',
+      scope.profile,
+      '--workspace',
+      scope.workspace,
+      '--data-dir',
+      scope.dataDir,
+      '--local-web-addr',
+      '127.0.0.1:0',
+      '--local-web-origin',
+      origin,
+      '--desktop-mcp-boot',
+    ])
+    expect(launch?.env).not.toHaveProperty('AGH_DESKTOP_MCP_BOOT')
+  })
+
+  it('uses the competing launcher discovery without spawning a marked child', async () => {
+    const origin = 'http://127.0.0.1:4181'
+    const ready = descriptor({ web: { url: 'ws://127.0.0.1:49100', origin } })
+    vi.mocked(daemon.acquireDaemonStartup).mockImplementationOnce(() => {
+      vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(ready)
+      throw new daemon.DaemonStartupBusyError()
+    })
+    const spawnDaemon = vi.fn()
+    await expect(
+      ensureDesktopLocalBackend({
+        resources: TEST_RESOURCES,
+        webOrigin: origin,
+        spawnDaemon,
+        createClientImpl: () => fakeClient(),
+        readinessPollMs: 1,
+      }),
+    ).resolves.toMatchObject({ discovery: ready })
+    expect(spawnDaemon).not.toHaveBeenCalled()
   })
 
   it('keeps a desktop daemon pinned to the runtime that started it', async () => {
@@ -433,7 +505,7 @@ describe('ensureLocalBackend', () => {
       await expect(ensureLocalBackend(options)).rejects.toMatchObject(mismatch)
 
       vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(null)
-      const spawnDaemon = vi.fn(() => {
+      const spawnDaemon = vi.fn((_input: SpawnDaemonInput) => {
         vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(ready)
         return fakeChild()
       })
@@ -455,6 +527,7 @@ describe('ensureLocalBackend', () => {
         ensureLocalBackend({ resources: TEST_RESOURCES, createClientImpl: () => fakeClient() }),
       ).resolves.toBeDefined()
       expect(spawnDaemon).toHaveBeenCalledOnce()
+      expect(spawnDaemon.mock.calls[0]?.[0].argv).not.toContain('--desktop-mcp-boot')
       expect(daemon.stopDaemon).not.toHaveBeenCalled()
     } finally {
       rmSync(daemonDir, { recursive: true, force: true })
@@ -618,27 +691,39 @@ describe('ensureLocalBackend', () => {
     ).rejects.toThrow('local daemon did not become ready within the readiness deadline')
   })
 
-  it('honours an abort during startup and terminates only its child', async () => {
-    const child = fakeChild()
-    const controller = new AbortController()
-    const spawnDaemon = vi.fn((_input: SpawnDaemonInput) => {
-      setTimeout(() => controller.abort(), 5)
-      return child
-    })
+  it.each(['ordinary', 'desktop'])(
+    'honours a %s startup abort and terminates only its child',
+    async (mode) => {
+      const child = fakeChild()
+      if (mode === 'desktop')
+        child.kill.mockImplementation((signal: NodeJS.Signals) => {
+          if (signal === 'SIGTERM') setTimeout(() => Object.assign(child, { exitCode: 0 }), 300)
+          else Object.assign(child, { signalCode: signal })
+          return true
+        })
+      const controller = new AbortController()
+      const spawnDaemon = vi.fn((_input: SpawnDaemonInput) => {
+        setTimeout(() => controller.abort(), 5)
+        return child
+      })
 
-    await expect(
-      ensureLocalBackend({
-        signal: controller.signal,
-        resources: TEST_RESOURCES,
-        spawnDaemon,
-        readinessTimeoutMs: 1_000,
-        readinessPollMs: 5,
-      }),
-    ).rejects.toThrow('cancelled')
+      const ensure = mode === 'desktop' ? ensureDesktopLocalBackend : ensureLocalBackend
+      await expect(
+        ensure({
+          signal: controller.signal,
+          resources: TEST_RESOURCES,
+          spawnDaemon,
+          webOrigin: 'http://127.0.0.1:4181',
+          readinessTimeoutMs: 1_000,
+          readinessPollMs: 5,
+        }),
+      ).rejects.toThrow('cancelled')
 
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(vi.mocked(daemon.stopDaemon)).not.toHaveBeenCalled()
-  })
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(child.kill).not.toHaveBeenCalledWith('SIGKILL')
+      expect(vi.mocked(daemon.stopDaemon)).not.toHaveBeenCalled()
+    },
+  )
 
   it('bounds identity probing and still cleans up the spawned handle safely', async () => {
     const child = fakeChild()

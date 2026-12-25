@@ -224,6 +224,7 @@ function contrast(
 const TEXT_PAIRS: Array<[string, string]> = [
   ['--agnes-text-primary', '--agnes-bg-page'],
   ['--agnes-text-secondary', '--agnes-bg-page'],
+  ['--agnes-text-secondary', '--agnes-brand-emphasis-soft'],
   ['--agnes-text-tertiary', '--agnes-bg-page'],
   ['--agnes-text-tertiary', '--agnes-brand-emphasis-soft'],
   ['--agnes-text-tertiary', '--agnes-bg-hover'],
@@ -258,8 +259,6 @@ const PLACEHOLDER_FLOOR = 2.8
  * `.user .node-label` 已随 DSH 对齐删除（DSH 的用户回合没有名字标签），故移出白名单。
  */
 const TEXT_DISABLED_SELECTORS = [
-  '.composer-voice-button[data-testid="voice-mic"][aria-disabled="true"]:hover',
-  '.select-picker-option[aria-disabled="true"]',
   '#config-form .settings-rail-heading .eyebrow',
   '#config-form .config-detail-heading .eyebrow',
 ]
@@ -267,14 +266,10 @@ const TEXT_DISABLED_SELECTORS = [
 /**
  * 本产品没有消费点、且已在设计 §6.2 显式删除的语义 token 的"保留名单"。
  * 保持为空是目标：任何名字被加回来都会让 adoption 门禁提醒重新登记。
- * 玻璃面两档和浮起阴影是公开主题 token（extension-api theme-tokens），皮肤仍可设置；
+ * 玻璃面两档是公开主题 token（extension-api theme-tokens），皮肤仍可设置；
  * 账户表单的密钥帮助改用信息色后它们暂无本产品消费点。
  */
-const RESERVED_TOKENS = new Set<string>([
-  '--agnes-surface-glass-soft',
-  '--agnes-surface-glass-hover',
-  '--shadow-raised',
-])
+const RESERVED_TOKENS = new Set<string>(['--agnes-surface-glass-soft', '--agnes-surface-glass-hover'])
 
 /** mask 的不透明停靠点不是主题色，按设计 §5.1 豁免。 */
 const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
@@ -286,7 +281,6 @@ const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
 const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   '--agh-desktop-sidebar-width', // navigation-resize.ts writes the live width; CSS falls back to the initial clamp.
   '--composer-flow-angle', // Registered with @property and animated by the composer border keyframes.
-  '--flow-period', // Local gradient period measured in container units on the composer pseudo-element.
   // Measured native-sidebar width, set by backends/workbench.tsx on the iframe stage.
   '--backend-sidebar-right',
   '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
@@ -302,6 +296,136 @@ const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   '--workbench-gutter', // packages/web-conversation/src/workbench/files-preview.tsx 按行数位数写入，var() 自带 3ch 回退
   '--model-picker-room', // packages/web/src/model-picker.tsx 写入触发器上方的可用高度，var() 自带 100dvh 回退
 ])
+
+function findRule(source: Rule[], selector: string | RegExp): Rule {
+  const rule = source.find((candidate) => {
+    const normalized = candidate.selector.replace(/\s+/g, ' ')
+    return typeof selector === 'string' ? normalized === selector : selector.test(normalized)
+  })
+  if (!rule) throw new Error(`missing rule for ${selector}`)
+  return rule
+}
+
+function checkScopedTokens(): Set<string> {
+  const desktopSource = stripComments(
+    readFileSync(resolve(packageDirectory, '../desktop/src/titlebar.css'), 'utf8'),
+  )
+  const desktopRules = parseRules(desktopSource)
+  const mac = 'html[data-agh-desktop-chrome="mac"]'
+  const macDesktop = desktopRules.filter(({ selector }) => selector.startsWith(mac))
+  const localConversation = findRule(
+    rules.filter(({ selector }) => selector.startsWith(mac)),
+    /#main-content:not\(\[data-home-page\]\).*#conversation-shell:not\(:empty\)/,
+  )
+  const collapsedCaption = findRule(
+    macDesktop,
+    /body\[data-agnes-region="app"\]:where\(:not\(\[data-sidebar-layout="drawer"\]\)\)\.sidebar-collapsed:not\(/,
+  )
+  const dockedCaption = findRule(macDesktop, /:not\(\.sidebar-collapsed\).*#app-root > \.sidebar/)
+  const localPane = findRule(
+    parseRules(
+      findRule(
+        macDesktop,
+        / body\[data-agnes-region="app"\]:where\(:not\(\[data-sidebar-layout="drawer"\]\)\):has\(\s*> #agh-desktop-chrome/,
+      ).body,
+    ),
+    /^&:not\(\[data-agh-active-backend="cloud"\]\):has\(\s*> #app-root > #main-content\s*\)$/,
+  )
+  const homePage = findRule(rules, '.home-page')
+  const settingsButton = findRule(
+    rules,
+    ':is(.settings-shell, .runtime-settings, #account-dialog) .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)',
+  )
+  const addAccount = findRule(
+    rules,
+    '#config #model-settings-pane .config-accounts-welcome #config-add-account',
+  )
+  const composerOutline = findRule(
+    parseRules(
+      findRule(
+        rules,
+        '#main-content:has(:where(#empty-state:not([hidden]) .empty-state-welcome)) #composer:not([data-outline-settled])',
+      ).body,
+    ),
+    '&::before',
+  )
+  const tabs = findRule(rules, '.session-tabs-bar')
+  const compactTabs = rules.find(
+    (rule) =>
+      rule.selector === '.session-tabs-bar' && rule.atContext === '@container topbar-row (max-width: 32rem)',
+  )
+  expect(compactTabs && declarationsOf(compactTabs)).toContainEqual({
+    property: '--topbar-action-gap',
+    value: 'var(--s12)',
+  })
+  expect(homePage.body).toContain('var(--home-page-top-inset, var(--home-page-top))')
+  expect(declarationsOf(settingsButton)).toEqual(
+    expect.arrayContaining([
+      { property: 'padding', value: 'var(--s4) var(--settings-control-inline-padding, var(--s12))' },
+      { property: 'border-radius', value: 'var(--settings-control-radius, var(--radius-sm))' },
+    ]),
+  )
+  const scoped: Array<[string, Rule, Rule[]]> = [
+    [
+      '--agh-mac-caption-center',
+      findRule(desktopRules, mac),
+      [
+        findRule(desktopRules, `${mac} #agh-desktop-chrome .agh-desktop-caption`),
+        collapsedCaption,
+        dockedCaption,
+        localConversation,
+        findRule(macDesktop, /#main-content\[data-home-page="mhs"\].*iframe\[name="agnes-harness-mhs"\]/),
+      ],
+    ],
+    [
+      '--agh-mac-sidebar-toggle-left',
+      collapsedCaption,
+      [
+        collapsedCaption,
+        findRule(
+          parseRules(localConversation.body),
+          '&.sidebar-collapsed > #app-root > #main-content > .topbar-row',
+        ),
+      ],
+    ],
+    [
+      '--home-page-top-inset',
+      findRule(parseRules(localPane.body), '& > #app-root > #main-content[data-home-page]'),
+      [homePage],
+    ],
+    // report-problem-placement.test.ts checks that the rendered actions inherit from the tabs bar.
+    ['--topbar-action-gap', tabs, [tabs, findRule(rules, '.topbar-actions')]],
+    [
+      '--empty-brand-mark-size',
+      findRule(rules, '.empty-state-lockup'),
+      [
+        findRule(rules, '.empty-state-lockup .empty-brand-mark'),
+        findRule(
+          rules,
+          '.empty-state-lockup[data-brand-playing]:has(.agnes-mark.empty-brand-mark) .empty-state-heading',
+        ),
+      ],
+    ],
+    ['--settings-control-inline-padding', addAccount, [settingsButton]],
+    ['--settings-control-radius', addAccount, [settingsButton]],
+    ['--flow-period', composerOutline, [composerOutline]],
+  ]
+  const source = rules.map((rule) => rule.body).join('\n') + desktopSource
+  for (const [name, declaration, consumers] of scoped) {
+    expect(
+      declarationsOf(declaration).some(({ property }) => property === name),
+      declaration.selector,
+    ).toBe(true)
+    const referenceCount = (body: string) =>
+      [...body.matchAll(new RegExp(`var\\(\\s*${name}\\s*(?=[,)])`, 'g'))].length
+    for (const consumer of consumers)
+      expect(referenceCount(consumer.body), consumer.selector).toBeGreaterThan(0)
+    expect(referenceCount(source), `${name} references outside its scope`).toBe(
+      consumers.reduce((count, consumer) => count + referenceCount(consumer.body), 0),
+    )
+  }
+  return new Set(scoped.map(([name]) => name))
+}
 
 /** Extract only `@layer tokens { ... }` from web-ui/src/tokens.css so antd bridge rules stay separate. */
 function readUiTokenLayer(path: string): string {
@@ -341,10 +465,9 @@ describe('style.css token 门禁', () => {
     const buttonFocus = rules.find((rule) =>
       rule.selector.split(',').some((part) => part.trim() === 'button:focus-visible'),
     )
-    const inputFocus = rules.find(
-      (rule) =>
-        rule.selector ===
-        ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible',
+    const inputFocus = findRule(
+      rules,
+      ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible',
     )
     expect(declarationsOf(buttonFocus as Rule)).toContainEqual({
       property: 'outline',
@@ -355,9 +478,13 @@ describe('style.css token 门禁', () => {
       property: 'box-shadow',
       value: 'var(--focus-line)',
     })
-    expect(declarationsOf(inputFocus as Rule)).toContainEqual({
+    expect(declarationsOf(inputFocus)).toContainEqual({
       property: 'border-color',
-      value: 'var(--agnes-brand-primary)',
+      value: 'var(--agnes-input-border-focus)',
+    })
+    expect(declarationsOf(inputFocus)).toContainEqual({
+      property: 'box-shadow',
+      value: '0 0 0 3px var(--agnes-focus-ring-soft)',
     })
   })
 
@@ -444,6 +571,7 @@ describe('style.css token 门禁', () => {
     const focusPairs: Array<[string, string]> = [
       ['--agnes-brand-focus-ring', '--agnes-bg-surface'],
       ['--agnes-brand-focus-ring', '--agnes-bg-page'],
+      ['--agnes-brand-mark-content', '--agnes-brand-mark'],
       ['--agnes-input-border-focus', '--agnes-input-surface'],
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
@@ -455,6 +583,8 @@ describe('style.css token 门禁', () => {
     const controlTextPairs: Array<[string, string]> = [
       ['--agnes-text-primary', '--agnes-bg-control'],
       ['--agnes-text-primary', '--agnes-bg-control-hover'],
+      ['--agnes-button-outline-content', '--agnes-bg-control'],
+      ['--agnes-button-outline-content', '--agnes-bg-control-hover'],
       ['--agnes-text-primary', '--agnes-bg-selected'],
       ['--agnes-status-danger-text', '--agnes-status-danger-bg'],
       ['--agnes-text-emphasis', '--agnes-brand-emphasis-soft'],
@@ -613,24 +743,16 @@ describe('style.css token 门禁', () => {
 
   it('组件规则引用的每个 token 都有定义（悬空的 var() 声明失效，background 会静默变全透明）', () => {
     const source = rules.map((rule) => rule.body).join('\n')
-    // These declarations belong to their component or to the desktop title bar, outside :root.
-    const desktop = stripComments(
-      readFileSync(resolve(packageDirectory, '../desktop/src/titlebar.css'), 'utf8'),
-    )
-    const scoped = new Set([
-      '--agh-mac-caption-center',
-      '--agh-mac-sidebar-toggle-left',
-      '--home-page-top-inset',
-      '--agnes-text-select-min-width',
-      '--empty-brand-mark-size',
-      '--topbar-action-gap',
-    ])
-    for (const name of scoped) expect(source + desktop, name).toContain(name + ':')
+    const scopedTokens = checkScopedTokens()
+    expect(lightTokens.has('--agnes-text-select-min-width')).toBe(true)
+    expect(
+      declarationsOf(findRule(rules, /^:is\(\s*\.agnes-ui-text-select\.ant-select-dropdown,/)),
+    ).toContainEqual({ property: 'min-width', value: 'var(--agnes-text-select-min-width)' })
     const dangling = new Set<string>()
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       // 带回退值的引用同样要求登记：token 缺失时回退会被静默吃掉，语义层形同虚设。
-      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name) && !scoped.has(name))
+      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name) && !scopedTokens.has(name))
         dangling.add(name)
     }
     expect([...dangling].sort().join('\n')).toBe('')
@@ -712,7 +834,7 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
     'background: var(--agnes-action-soft-bg)',
     'box-shadow: none',
   ])
-  // 三个分区标题采用小号常规字和三级灰。
+  // 分区标题使用普通侧栏文字字号和字重，三级灰区分分区与项目。
   expect(declarationsFor('.sidebar-section > .workspace-heading-row .workspace-heading')).toEqual(
     expect.arrayContaining([
       'font-size: var(--font-size-sm)',
@@ -720,6 +842,16 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
       'color: var(--agnes-text-tertiary)',
     ]),
   )
+  expect(lightTokens.get('--font-size-sm')).toBe('0.8125rem')
+  const dockedSidebar = findRule(rules, /^body:is\(.*\[data-sidebar-layout="docked"\]/)
+  expect(
+    declarationsOf(
+      findRule(
+        parseRules(dockedSidebar.body),
+        '& .sidebar .sidebar-section > .workspace-heading-row .workspace-heading',
+      ),
+    ),
+  ).toContainEqual({ property: 'font-size', value: '0.8125rem' })
 })
 
 it('keeps the three sidebar sections apart in both list containers', () => {

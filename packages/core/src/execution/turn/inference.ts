@@ -1,4 +1,5 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import { beginLookupStep, lookupBoundary, resetLookupRepeat } from './lookup-repeat.js'
 import { selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
@@ -52,7 +53,6 @@ export { wireInputUpperBound } from './implicit-output.js'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
-import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
@@ -906,6 +906,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const target = resolveModel(s, slot)
   const revision = requestEvidenceRevision(s)
   const closing = closingRequest(s)
+  const lookupStart = lookupBoundary(s)
   const preparedOutput = await prepareClosingRequest(s, closing, prepareInferenceRequest)
   if ('phase' in preparedOutput) return preparedOutput
   let out: DeriveOutput = preparedOutput
@@ -1195,6 +1196,15 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const terminal = await settleClosing(s, closing, execution, cur, stepEnd(), text, calls.length, !complete)
     if (terminal) return terminal
     if (error) {
+      if (
+        outputStarted ||
+        partialTool ||
+        unparsed ||
+        calls.length ||
+        error.code === 'OVERFLOW' ||
+        error.reason === 'aborted'
+      )
+        resetLookupRepeat(s)
       // Admitted now rather than with the settlement: the hooks and the lock ahead of the settlement
       // can outlast a close, and close only drains what was admitted before it sealed the log.
       const cut = cutRow()
@@ -1344,6 +1354,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const answered = complete && !action && !empty && calls.length === 0
     if (answered && retained?.useOutputLimitOnly && execution.withinWindow(admitted.window))
       retained.answeredAt = s.opSeq()
+    // Native streams can emit argument deltas before a complete tool-use response.
+    if ((!complete && done?.reason !== 'toolUse') || unparsed || action) resetLookupRepeat(s)
+    else beginLookupStep(s, wire, calls, planned, lookupStart)
     if (planned.length && usesLayeredAssembly(s))
       rememberToolStep(t, wire, effect.effectId, step, effectIntentSeq)
     return {

@@ -1,9 +1,26 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
-import { workbenchNavigation, workbenchPanels } from '@agnes/web-client'
+import { Context } from '@agnes/cordis'
+import {
+  META_KEY,
+  rpcError,
+  type SessionWorkspaceChangesResult,
+  type SessionWorkspaceReadResult,
+} from '@agnes/protocol'
+import { createClient, memoryJournal, Session } from '@agnes/sdk'
+import { workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
+import {
+  fileViewerActions,
+  pluginSession,
+  SessionService,
+  type UiExtensionContext,
+  workbenchNavigation,
+  workbenchPanels,
+} from '@agnes/web-client'
+import { type WorkbenchContext, workbenchLocaleCatalog } from '@agnes/web-conversation/workbench'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, type MockInstance, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import * as frameContext from '../src/backends/frame-context.js'
 import { registerJobsClientContribution } from '../src/client-modules/jobs.js'
@@ -29,6 +46,158 @@ it.each([
   ['/', '/src', 'src'],
 ])('maps a mention from %s without changing the filesystem target', (root, path, expected) => {
   expect(mentionPanelPath(root, path)).toBe(expected)
+})
+
+const layoutKey = 'agnes.workbench.layout.v1'
+const selectionKey = 'agnes.workbench.selection.v1'
+const savedLayout = () => JSON.parse(localStorage.getItem(layoutKey) ?? '{}')
+
+// Tests with synthetic panels start with just their own registrations.
+const registeredPanels = workbenchPanels.entries.bind(workbenchPanels)
+const builtInPanels = new Set(registeredPanels())
+let isolatePanels: MockInstance
+beforeEach(() => {
+  isolatePanels = vi
+    .spyOn(workbenchPanels, 'entries')
+    .mockImplementation(() => registeredPanels().filter((panel) => !builtInPanels.has(panel)))
+})
+afterEach(() => {
+  isolatePanels.mockRestore()
+})
+
+function trackDockWrites() {
+  // Let happy-dom bind the storage method before spying on the instance.
+  void localStorage.setItem
+  const storage = vi.spyOn(localStorage, 'setItem')
+  return {
+    writes: () =>
+      storage.mock.calls.map(([key]) => key).filter((key) => key === layoutKey || key === selectionKey),
+    clear: () => storage.mockClear(),
+    restore: () => storage.mockRestore(),
+  }
+}
+
+function dispatchPointer(handle: HTMLElement, type: string, position = 0, pointerId = 1) {
+  const vertical = handle.getAttribute('aria-orientation') === 'vertical'
+  handle.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      pointerId,
+      clientX: vertical ? position : 0,
+      clientY: vertical ? 0 : position,
+    }),
+  )
+}
+
+function pointer(handle: HTMLElement, type: string, position = 0, pointerId = 1) {
+  flushSync(() => dispatchPointer(handle, type, position, pointerId))
+}
+
+function resizeHandle(dock: HTMLElement) {
+  const handle = dock.querySelector('hr')
+  if (!handle) throw new Error('Missing dock resize handle')
+  handle.setPointerCapture = vi.fn()
+  return handle
+}
+
+it.each([
+  ['right', 'rightWidth', '--workbench-width', 'pointerup'],
+  ['bottom', 'bottomHeight', '--workbench-height', 'pointercancel'],
+  ['right', 'rightWidth', '--workbench-width', 'lostpointercapture'],
+  ['bottom', 'bottomHeight', '--workbench-height', 'pagehide'],
+] as const)('previews %s at most once per frame and saves %s once (%s, %s)', (edge, field, property, end) => {
+  localStorage.clear()
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+  const host = document.getElementById('controls')
+  const split = document.querySelector<HTMLElement>('.workbench-split')
+  const dock = document.getElementById(`workbench-${edge}`)
+  if (!host || !split || !dock) throw new Error('Missing dock surfaces')
+  const remove = workbenchPanels.register({
+    id: 'test.resize',
+    edge,
+    order: 1,
+    titleKey: 'Resize',
+    component: () => null,
+  })
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  const frame = () => flushSync(() => vi.advanceTimersToNextFrame())
+  const storage = trackDockWrites()
+  const { writes } = storage
+  try {
+    renderRegion(host, <Dock context={{ t: (key) => key }} />)
+    flushSync(() => host.querySelector<HTMLButtonElement>(`[data-edge="${edge}"]`)?.click())
+    frame()
+    expect(dock.hidden).toBe(false)
+    const handle = resizeHandle(dock)
+    const start = Number(handle.getAttribute('aria-valuenow'))
+    const min = Number(handle.getAttribute('aria-valuemin'))
+    const expectSize = (size: number) => {
+      expect(handle.getAttribute('aria-valuenow')).toBe(String(size))
+      expect(split.style.getPropertyValue(property)).toBe(`${size}px`)
+    }
+    storage.clear()
+    pointer(handle, 'pointerdown', 100)
+    for (let i = 1; i <= 80; i++) pointer(handle, 'pointermove', 100 + i)
+    expectSize(start)
+    expect(writes()).toEqual([])
+    frame()
+    expectSize(start - 80)
+    pointer(handle, 'pointerdown', 300, 2)
+    for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'])
+      pointer(handle, type, 50, 2)
+    frame()
+    expectSize(start - 80)
+    expect(handle.dataset.dragging).toBe('true')
+    pointer(handle, 'pointermove', 2000)
+    frame()
+    expectSize(min)
+    pointer(handle, 'pointermove', 3000)
+    frame()
+    expectSize(min)
+    pointer(handle, 'pointermove', 130)
+    frame()
+    expectSize(start - 30)
+    expect(writes()).toEqual([])
+    pointer(handle, 'pointermove', 140)
+    if (end === 'pagehide') {
+      flushSync(() => {
+        window.dispatchEvent(new Event('pagehide'))
+        expect(savedLayout()[field]).toBe(start - 40)
+      })
+    } else pointer(handle, end)
+    expectSize(start - 40)
+    expect(handle.dataset.dragging).toBeUndefined()
+    expect(savedLayout()[field]).toBe(start - 40)
+    pointer(handle, 'pointermove', 300)
+    pointer(handle, 'pointerup')
+    pointer(handle, 'lostpointercapture')
+    frame()
+    expectSize(start - 40)
+    expect(writes()).toEqual([layoutKey])
+    pointer(handle, 'pointerdown', 100)
+    pointer(handle, 'pointermove', 110)
+    frame()
+    pointer(handle, 'pointermove', 100)
+    frame()
+    pointer(handle, 'pointerup')
+    expectSize(start - 40)
+    expect(writes()).toEqual([layoutKey])
+    flushSync(() => handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+    expectSize(start - 56)
+    expect(savedLayout()[field]).toBe(start - 56)
+    flushSync(() => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    expectSize(start)
+    expect(savedLayout()[field]).toBe(start)
+    expect(writes()).toEqual([layoutKey, layoutKey, layoutKey])
+  } finally {
+    unmountRegion(host)
+    storage.restore()
+    vi.useRealTimers()
+    remove()
+    document.body.replaceChildren()
+    localStorage.clear()
+  }
 })
 
 it('restores focus on Escape, resizes with keys, retires registrations and detaches on unmount', () => {
@@ -76,6 +245,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
   })
   let replacement: (() => void) | undefined
   const plugins: Array<() => void> = []
+  const storage = trackDockWrites()
   try {
     renderRegion(host, <Dock context={{ t: (key) => key }} />)
     expect(document.getElementById('workbench-tab-test.second')).toBeNull()
@@ -93,6 +263,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(dock.textContent).toContain('Second panel actual.txt')
     flushSync(() => (dock.querySelector('[role="tab"]') as HTMLButtonElement).click())
     const resize = dock.querySelector('hr') as HTMLElement
+    storage.clear()
     expect(resize.getAttribute('aria-valuenow')).toBe(
       String(Math.min(RIGHT_DEFAULT, window.innerWidth - 420)),
     )
@@ -115,12 +286,20 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(width()).toBe(`${Math.min(RIGHT_DEFAULT, window.innerWidth - 420)}px`)
     flushSync(() => resize.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
     expect(width()).toBe(`${Math.min(RIGHT_DEFAULT, window.innerWidth - 420) - 16}px`)
+    expect(savedLayout().rightWidth).toBe(Math.min(RIGHT_DEFAULT, window.innerWidth - 420) - 16)
+    expect(storage.writes()).not.toContain(selectionKey)
+    storage.clear()
     const selected = dock.querySelector('[aria-selected="true"]') as HTMLButtonElement
     selected.focus()
     flushSync(() =>
       selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })),
     )
     expect(dock.textContent).toContain('Second panel')
+    const secondTab = document.getElementById('workbench-tab-test.second')
+    if (!secondTab) throw new Error('Missing second tab')
+    expect(secondTab.getAttribute('aria-selected')).toBe('true')
+    flushSync(() => secondTab.click())
+    expect(storage.writes()).toEqual([selectionKey])
     flushSync(second)
     expect(dock.textContent).toContain('First panel')
     expect(() =>
@@ -192,6 +371,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(document.querySelector('.workbench-split')?.classList.contains('workbench-right-open')).toBe(false)
   } finally {
     unmountRegion(host)
+    storage.restore()
     first()
     second()
     replacement?.()
@@ -275,7 +455,7 @@ it('skips the saved browser panel in the cloud and keeps it available locally', 
     component: browser,
   })
   const removeFiles = workbenchPanels.register({
-    id: 'files',
+    id: 'test.files',
     edge: 'right',
     order: 1,
     titleKey: 'Files',
@@ -354,6 +534,30 @@ it('restores explicit dock visibility only for the same session, including new-c
       expect(workbenchNavigation.open('test.session-browser')).toBe(true)
     })
     expect(dock.hidden).toBe(false) // Explicit links and controls still open the panel.
+    const handle = resizeHandle(dock)
+    pointer(handle, 'pointerdown', 100)
+    pointer(handle, 'pointermove', 120)
+    unmountWorkbench(host)
+    expect.soft(handle.dataset.dragging).toBeUndefined()
+    expect(savedLayout()).toMatchObject({ sessionId: 'new-chat', rightWidth: 520, rightOpen: true })
+    pointer(handle, 'pointermove', 180)
+    flushSync(() => frame?.(0))
+    expect(savedLayout().rightWidth).toBe(520)
+    renderSession('new-chat')
+    expect(dock.hidden).toBe(false)
+    const previous = resizeHandle(dock)
+    expect(previous.getAttribute('aria-valuenow')).toBe('520')
+    pointer(previous, 'pointerdown', 100)
+    for (let i = 1; i <= 80; i++) dispatchPointer(previous, 'pointermove', 100 + i)
+    const pending = frame
+    renderSession('next')
+    expect(dock.hidden).toBe(true)
+    expect(savedLayout()).toMatchObject({ sessionId: 'next', rightOpen: false, rightWidth: 440 })
+    expect(previous.dataset.dragging).toBeUndefined()
+    flushSync(() => pending?.(0))
+    pointer(previous, 'pointerup')
+    expect(dock.querySelector('hr')?.getAttribute('aria-valuenow')).toBe('440')
+    expect(savedLayout()).toMatchObject({ sessionId: 'next', rightOpen: false, rightWidth: 440 })
   } finally {
     unmountWorkbench(host)
     remove()
@@ -363,7 +567,7 @@ it('restores explicit dock visibility only for the same session, including new-c
   }
 })
 
-it('a plugin workbench panel cannot decide through its session client', async () => {
+it('a plugin workbench panel cannot call owner input methods through its session client', async () => {
   localStorage.clear()
   document.body.innerHTML =
     '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
@@ -391,6 +595,7 @@ it('a plugin workbench panel cannot decide through its session client', async ()
       const session = (context.data as { session: { client: typeof client } }).session
       if (!outcomes.length)
         for (const method of [
+          '_agnes/v1/managedInput.count',
           '_agnes/v1/managedInput.decide',
           '_agnes/v1/managedInput.get',
           '_agnes/v1/session.list',
@@ -410,13 +615,345 @@ it('a plugin workbench panel cannot decide through its session client', async ()
     flushSync(() => {
       expect(workbenchNavigation.open('test.plugin-decides')).toBe(true)
     })
-    await vi.waitFor(() => expect(outcomes).toHaveLength(3))
-    expect(await Promise.all(outcomes)).toEqual(['CAPABILITY_DENIED', 'CAPABILITY_DENIED', 'sent'])
+    await vi.waitFor(() => expect(outcomes).toHaveLength(4))
+    expect(await Promise.all(outcomes)).toEqual([
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+    ])
     expect(sent).toEqual(['_agnes/v1/session.list'])
   } finally {
     unmountWorkbench(host)
     remove()
     vi.unstubAllGlobals()
+    localStorage.clear()
+    document.body.replaceChildren()
+  }
+})
+
+it('uses the live SDK binding through Dock while keeping file actions and review restricted', async () => {
+  isolatePanels.mockRestore()
+  localStorage.clear()
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside></div>'
+  const host = document.getElementById('controls')
+  const getAction = fileViewerActions.get.bind(fileViewerActions)
+  const review = getAction('review')
+  if (!host || !review) throw new Error('Missing the dock host or built-in review action')
+  const id = 'dock-files'
+  const path = 'first.txt'
+  const other = 'second.txt'
+  const revision = 'a'.repeat(64)
+  const contents = (path: string, text: string): SessionWorkspaceReadResult => ({
+    path,
+    text,
+    revision,
+    observedAt: '2026-10-14T00:00:00Z',
+    size: text.length,
+    binary: false,
+    truncated: false,
+  })
+  const full = vi.fn(({ path }: { path: string }) => contents(path, `Original ${path}`))
+  const conditional = vi.fn<(_params: unknown) => unknown>(() => ({ unchanged: true, path, revision }))
+  const cancel = vi.fn(() => ({}))
+  const load = vi.fn<() => unknown>(() => ({}))
+  const ownerCall = vi.fn(() => ({}))
+  const changes = vi.fn(
+    (_params: unknown): SessionWorkspaceChangesResult => ({
+      scope: 'session',
+      files: [
+        {
+          path,
+          kind: 'modified',
+          basis: 'session',
+          added: 1,
+          removed: 0,
+          diffStatus: 'available',
+          freshness: 'current',
+          afterRevision: revision,
+          currentRevision: revision,
+          effects: [
+            {
+              callSeq: 1,
+              receiptSeq: 2,
+              resultSeq: 3,
+              toolUseId: 'use-write',
+              tool: 'write',
+              turn: 1,
+              observedAt: '2026-10-14T00:00:00Z',
+              decisionId: 'allowed-write',
+              enforcement: 'full',
+            },
+          ],
+        },
+      ],
+      revision,
+      observedAt: '2026-10-14T00:00:00Z',
+      fromSeq: 1,
+      toSeq: 3,
+      turn: 1,
+      truncated: false,
+      unrecorded: false,
+    }),
+  )
+  let stopNotifications: () => void = () => {}
+  const handlers = {
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        _meta: {
+          [META_KEY]: { workspaceReadIfChanged: true, sessionReadCancellation: ['session.workspace.read'] },
+        },
+      },
+    }),
+    'session/new': () => ({ sessionId: id }),
+    'session/load': load,
+    '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    '_agnes/v1/session.workspace.changes': changes,
+    '_agnes/v1/session.workspace.read': full,
+    '_agnes/v1/session.workspace.readIfChanged': conditional,
+    '_agnes/v1/session.read.cancel': cancel,
+    '_agnes/v1/managedInput.decide': ownerCall,
+  }
+  const client = createClient({
+    journal: memoryJournal(),
+    transport: {
+      kind: 'inproc',
+      endpoint: {
+        async handle(request) {
+          if (!('method' in request) || !('id' in request)) return
+          const { id, method, params } = request
+          const handler = handlers[method as keyof typeof handlers]
+          if (!handler) return { jsonrpc: '2.0', id, error: rpcError('METHOD_NOT_FOUND') }
+          return { jsonrpc: '2.0', id, result: await handler(params as { path: string }) }
+        },
+        notifications: {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              stopNotifications = resolve
+            })
+          },
+        },
+        async close() {
+          stopNotifications()
+        },
+      },
+    },
+  })
+  const views = new Map<string, Session>()
+  const inspect = (kind: string, context: UiExtensionContext) => {
+    const view = (context.data as WorkbenchContext).session
+    if (view) views.set(kind, view)
+  }
+  const removeAction = fileViewerActions.register({
+    id: 'test.scope',
+    order: 1,
+    component: ({ context }) => {
+      inspect('action', context)
+      return null
+    },
+  })
+  const Review = review.component
+  const observedReview: typeof review = {
+    ...review,
+    component: (props) => {
+      inspect('review', props.context)
+      return <Review {...props} />
+    },
+  }
+  const reviewView = vi
+    .spyOn(fileViewerActions, 'get')
+    .mockImplementation((id) => (id === 'review' ? observedReview : getAction(id)))
+  const preview = () => document.querySelector('[data-testid="file-preview"]')
+  const expectText = (text: string) => vi.waitFor(() => expect(preview()?.textContent).toBe(text))
+  const open = (selector: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector)
+    if (!button) throw new Error(`Missing dock button ${selector}`)
+    flushSync(() => button.click())
+  }
+  const select = (path: string) =>
+    open(`[data-testid="file-tab"][data-path="${path}"] [data-testid="file-tab-select"]`)
+  const addFiles = (session: Session) => {
+    vi.spyOn(session, 'workspaceList').mockResolvedValue({
+      path: '',
+      truncated: false,
+      gitStatus: 'available',
+      revision,
+      observedAt: '2026-10-14T00:00:00Z',
+      entries: [path, other].map((name) => ({ name, kind: 'file' })),
+    })
+  }
+  let finishLoad: (value: object) => void = () => {}
+  let finishRead: (value: unknown) => void = () => {}
+  let reopening: Promise<Session> | undefined
+  let replacement: MockInstance | undefined
+  try {
+    const session = await client.session.new({ cwd: '/workspace' })
+    await session.attach()
+    addFiles(session)
+    const verify = vi.spyOn(session, 'workspaceReadIfChanged')
+    const service = new SessionService(new Context(), id)
+    service.setReadiness('ready', id)
+    const t = (key: string) => workbenchLocaleCatalog.en[key] ?? key
+    const render = (upto: number, selected = session) =>
+      renderWorkbench(host, {
+        t,
+        session: service,
+        data: { session: selected, timeline: { upto }, workspace: { name: 'Test', path: '/workspace' } },
+      })
+    const openFiles = (path?: string) =>
+      flushSync(() => expect(workbenchNavigation.open('files', path && { path })).toBe(true))
+    const assertRestricted = async (kind: string) => {
+      const view = views.get(kind)
+      if (!view) throw new Error(`Missing ${kind} Session`)
+      expect(view).toBe(pluginSession(session))
+      expect(view.client).not.toBe(client)
+      expect(Reflect.get(view.client, 'conn')).toBeNull()
+      expect(workspaceReadScope(view)).toBeUndefined()
+      await expect(view.client.call('_agnes/v1/managedInput.decide', {})).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
+      expect(ownerCall).not.toHaveBeenCalled()
+    }
+
+    render(0)
+    openFiles(path)
+    await expectText(`Original ${path}`)
+    expect(full).toHaveBeenCalledWith({ sessionId: id, path })
+    expect(conditional).not.toHaveBeenCalled()
+    await assertRestricted('action')
+    await vi.waitFor(() => expect(views.has('review')).toBe(true))
+    await assertRestricted('review')
+    expect(document.querySelector('[data-testid="file-review"]')).not.toBeNull()
+    expect(changes).toHaveBeenCalledWith({ sessionId: id, scope: 'session' })
+    const count = () => document.querySelector('[data-testid="workbench-tab-count-changed-files"]')
+    expect(count()?.textContent).toBe('1')
+
+    const original = preview()
+    render(1)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledWith({ sessionId: id, path, revision }))
+    expect(full).toHaveBeenCalledTimes(1)
+    expect(preview()).toBe(original)
+    openFiles(other)
+    await expectText(`Original ${other}`)
+    conditional.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRead = resolve
+      }),
+    )
+    render(2)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledTimes(2))
+    const retiringSignal = verify.mock.lastCall?.[2]?.signal
+    expect(retiringSignal?.aborted).toBe(false)
+
+    load.mockReturnValueOnce(
+      new Promise<object>((resolve) => {
+        finishLoad = resolve
+      }),
+    )
+    reopening = client.session.load(id, { cwd: '/workspace' })
+    void reopening.catch(() => {})
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(preview()).toBeNull())
+    expect(retiringSignal?.aborted).toBe(true)
+    expect(document.querySelectorAll('[data-testid="file-tab"]')).toHaveLength(2)
+    select(path)
+    expect(preview()).toBeNull()
+    unmountWorkbench(host)
+    render(3)
+    openFiles()
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="file-tab"]')).toHaveLength(2))
+    expect(preview()).toBeNull()
+    expect(full).toHaveBeenCalledTimes(2)
+
+    finishLoad({})
+    expect(await reopening).toBe(session)
+    expect(preview()).toBeNull()
+    full.mockReturnValueOnce(contents(path, 'Recovered text'))
+    render(4)
+    await expectText('Recovered text')
+    expect(full).toHaveBeenLastCalledWith({ sessionId: id, path })
+    expect(conditional).toHaveBeenCalledTimes(2)
+    finishRead({ unchanged: false, file: contents(other, 'Late text') })
+
+    full.mockReturnValueOnce(contents(path, 'New readiness epoch'))
+    flushSync(() => {
+      service.setReadiness('no-session')
+      service.setReadiness('ready', id)
+    })
+    await expectText('New readiness epoch')
+    expect(full).toHaveBeenCalledTimes(4)
+    expect(conditional).toHaveBeenCalledTimes(2)
+
+    conditional.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRead = resolve
+      }),
+    )
+    render(5)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledTimes(3))
+    const switchingSignal = verify.mock.lastCall?.[2]?.signal
+    expect(switchingSignal?.aborted).toBe(false)
+    const replacementSession = new Session(client, id, '/workspace')
+    addFiles(replacementSession)
+    await replacementSession.attach()
+    full.mockReturnValueOnce(contents(path, 'Different session object'))
+    render(6, replacementSession)
+    await expectText('Different session object')
+    expect(switchingSignal?.aborted).toBe(true)
+    await vi.waitFor(() =>
+      expect(cancel).toHaveBeenCalledWith({ sessionId: id, requestId: expect.any(String) }),
+    )
+    expect(full).toHaveBeenCalledTimes(5)
+    expect(conditional).toHaveBeenCalledTimes(3)
+    finishRead({ unchanged: false, file: contents(path, 'Late from previous object') })
+    expect(preview()?.textContent).toBe('Different session object')
+
+    const refresh = '[aria-label="Refresh workspace files"]'
+    const fileReview = () => document.querySelector('[data-testid="file-review"]')
+    await vi.waitFor(() => expect(fileReview()).not.toBeNull())
+    expect(count()?.textContent).toBe('1')
+    const changeReads = changes.mock.calls.length
+    const snapshot = changes.mock.results.at(-1)?.value
+    if (!snapshot) throw new Error('Missing changes snapshot')
+    changes.mockReturnValueOnce({ ...snapshot, files: [] })
+    open(refresh)
+    await vi.waitFor(() => expect(fileReview()).toBeNull())
+    expect(count()).toBeNull()
+    expect(changes).toHaveBeenCalledTimes(changeReads + 1)
+    open(refresh)
+    await vi.waitFor(() => expect(count()?.textContent).toBe('1'))
+    expect(fileReview()).not.toBeNull()
+    expect(changes).toHaveBeenCalledTimes(changeReads + 2)
+
+    const entries = workbenchPanels.entries()
+    replacement = vi.spyOn(workbenchPanels, 'entries').mockReturnValue(
+      entries.map((entry) =>
+        entry.id === 'files'
+          ? {
+              ...entry,
+              component: ({ context }) => {
+                inspect('replacement', context)
+                return <p>Replacement panel</p>
+              },
+            }
+          : entry,
+      ),
+    )
+    unmountWorkbench(host)
+    render(7)
+    openFiles()
+    await vi.waitFor(() => expect(views.has('replacement')).toBe(true))
+    await assertRestricted('replacement')
+  } finally {
+    finishLoad({})
+    finishRead({ unchanged: true, path: other, revision })
+    unmountWorkbench(host)
+    replacement?.mockRestore()
+    reviewView.mockRestore()
+    removeAction()
+    await client.close()
     localStorage.clear()
     document.body.replaceChildren()
   }
@@ -726,68 +1263,88 @@ it('opens a panel at the selection a link carries', () => {
   }
 })
 
-it('opens a bottom declaration on its own and restores the native dock without saving the transient layout', async () => {
-  localStorage.clear()
-  document.body.innerHTML =
-    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
-  const host = document.getElementById('controls')!
-  const right = document.getElementById('workbench-right')!
-  const bottom = document.getElementById('workbench-bottom')!
-  const remove = workbenchPanels.register({
-    id: 'test.native',
-    order: 1,
-    edge: 'right',
-    titleKey: 'Native tab',
-    component: () => <p>Native tab body</p>,
-  })
-  const click = (element: Element | null | undefined) => flushSync(() => (element as HTMLElement).click())
-  vi.stubGlobal('innerWidth', 390)
-  pluginUiEntries.setScope(true, 'local')
-  try {
-    await pluginUiEntries.refresh(async () => ({
-      entries: [
-        {
-          id: 'notes',
-          placement: 'workbench.bottom',
-          packageId: 'my-plugin',
-          rowId: 'my-plugin',
-          integrity: `sha256-${'a'.repeat(64)}`,
-          title: { en: 'Extension notes' },
-          markdown: { en: '**Owned by the host**' },
-        },
-      ],
-    }))
-    renderRegion(host, <Dock context={{ t: (key) => key }} />)
-    expect(bottom.hidden).toBe(true)
-    expect(host.querySelector('[data-edge="bottom"]')).toBeNull()
-    click(host.querySelector('[data-edge="right"]'))
-    const tab = right.querySelector('[aria-selected="true"]')
-    expect(tab?.textContent).toBe('Native tab')
-    const layout = localStorage.getItem('agnes.workbench.layout.v1')
-    const selection = localStorage.getItem('agnes.workbench.selection.v1')
-    click(right.querySelector('button[aria-label="Bottom extensions"]'))
-    const choice = await vi.waitFor(() => {
-      const item = document.querySelector('[data-testid="declarative-ui-workbench-bottom-notes"]')
-      expect(item).not.toBeNull()
-      return item
-    })
-    click(choice)
-    expect(right.hidden).toBe(true)
-    expect(bottom.hidden).toBe(false)
-    expect(bottom.querySelector('h2')?.textContent).toBe('Extension notes')
-    expect(bottom.querySelector('[role="tab"]')).toBeNull()
-    flushSync(() => pluginUiEntries.packageChanged('my-plugin'))
-    expect(bottom.hidden).toBe(true)
-    expect(right.hidden).toBe(false)
-    expect(right.querySelector('[aria-selected="true"]')).toBe(tab)
-    expect(localStorage.getItem('agnes.workbench.layout.v1')).toBe(layout)
-    expect(localStorage.getItem('agnes.workbench.selection.v1')).toBe(selection)
-  } finally {
-    unmountRegion(host)
-    remove()
-    pluginUiEntries.setScope(false, '')
-    document.body.replaceChildren()
+it.each([
+  ['right', 'bottom', 390],
+  ['right', 'right', 1440],
+  ['bottom', 'bottom', 1440],
+] as const)(
+  'keeps the %s panel mounted but inactive under a %s extension at %i px',
+  async (edge, extension, width) => {
     localStorage.clear()
-    vi.unstubAllGlobals()
-  }
-})
+    document.body.innerHTML =
+      '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+    const host = document.getElementById('controls')
+    const native = document.getElementById(`workbench-${edge}`)
+    const overlay = document.getElementById(`workbench-${extension}`)
+    if (!host || !native || !overlay) throw new Error('Missing dock surface')
+    const separate = edge !== extension
+    const remove = workbenchPanels.register({
+      id: 'test.native',
+      order: 1,
+      edge,
+      titleKey: 'Native tab',
+      component: ({ context }) => (
+        <input aria-label="Draft" data-visible={(context.data as WorkbenchContext).panelVisible} />
+      ),
+    })
+    const click = (element: Element | null | undefined) => flushSync(() => (element as HTMLElement).click())
+    vi.stubGlobal('innerWidth', width)
+    pluginUiEntries.setScope(true, 'local')
+    try {
+      await pluginUiEntries.refresh(async () => ({
+        entries: [
+          {
+            id: 'notes',
+            placement: `workbench.${extension}`,
+            packageId: 'my-plugin',
+            rowId: 'my-plugin',
+            integrity: `sha256-${'a'.repeat(64)}`,
+            title: { en: 'Extension notes' },
+            markdown: { en: '**Owned by the host**' },
+          },
+        ],
+      }))
+      renderRegion(host, <Dock context={{ t: (key) => key, data: { panelVisible: true } }} />)
+      expect(overlay.hidden).toBe(true)
+      if (separate) expect(host.querySelector('[data-edge="bottom"]')).toBeNull()
+      click(host.querySelector(`[data-edge="${edge}"]`))
+      const tab = native.querySelector('[aria-selected="true"]')
+      expect(tab?.textContent).toBe('Native tab')
+      const draft = native.querySelector('input')
+      if (!draft) throw new Error('Missing draft input')
+      draft.value = 'unfinished'
+      expect(draft.dataset.visible).toBe('true')
+      const layout = localStorage.getItem(layoutKey)
+      const selection = localStorage.getItem(selectionKey)
+      click(native.querySelector(`button[aria-label="${separate ? 'Bottom extensions' : 'Extensions'}"]`))
+      const choice = await vi.waitFor(() => {
+        const item = document.querySelector(`[data-testid="declarative-ui-workbench-${extension}-notes"]`)
+        expect(item).not.toBeNull()
+        return item
+      })
+      click(choice)
+      expect(native.hidden).toBe(separate)
+      expect(overlay.hidden).toBe(false)
+      expect(overlay.querySelector('h2')?.textContent).toBe('Extension notes')
+      if (separate) expect(overlay.querySelector('[role="tab"]')).toBeNull()
+      expect(draft.dataset.visible).toBe('false')
+      if (separate) flushSync(() => pluginUiEntries.packageChanged('my-plugin'))
+      else click(overlay.querySelector('.declarative-ui-content button'))
+      expect(overlay.hidden).toBe(separate)
+      expect(native.hidden).toBe(false)
+      expect(native.querySelector('[aria-selected="true"]')).toBe(tab)
+      expect(native.querySelector('input')).toBe(draft)
+      expect(draft.value).toBe('unfinished')
+      expect(draft.dataset.visible).toBe('true')
+      expect(localStorage.getItem(layoutKey)).toBe(layout)
+      expect(localStorage.getItem(selectionKey)).toBe(selection)
+    } finally {
+      unmountRegion(host)
+      remove()
+      pluginUiEntries.setScope(false, '')
+      document.body.replaceChildren()
+      localStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  },
+)

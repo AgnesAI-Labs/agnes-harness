@@ -1,28 +1,29 @@
-# Sidebar action menu specifications
+# Sidebar action menu UI specification
 
 English | [简体中文](sidebar-action-menu-ui.zh-CN.md)
 
-The project and session “…” menus and the project view settings menu share the
-[sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) and the
-[Menu component](../../packages/web-ui/src/ui/menu.tsx). Measurements use CSS pixels.
-The [project menu design](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955) provides the visual reference.
+<a id="侧栏操作菜单-ui-规格"></a>
+
+The ellipsis menus on project and session rows and the project section's **View options** menu share the same component and sidebar styles. Measurements use CSS pixels. The project menu design provides the visual reference. [Sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) · [Shared Menu component](../../packages/web-ui/src/ui/menu.tsx) · [Project menu design](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
 
 | Element | Specification |
 | --- | --- |
-| Container | Minimum width 170 px, corner radius 16 px, padding 7 px vertically and 12 px horizontally |
+| Menu container | 170 px minimum width, 16 px corner radius, 7 px vertical padding and 12 px horizontal padding |
 | Surface | Solid `--agnes-bg-popover` background and `--shadow-elevation-soft` shadow |
-| Action row | Height 38 px, horizontal padding 8 px, gap 8 px between icon and text |
-| Label | Font size 13 px, line height 20 px, `--agnes-text-primary` for standard actions |
-| Icon | 16 × 16 px, `--agnes-icon-secondary` for standard actions |
-| Separator | Height 1 px, horizontal inset 8 px, vertical margin 5 px, `--agnes-line-subtle` |
-| View settings groups | Heading size 12 px, line height 18 px, horizontal padding 8 px, bottom padding 4 px, gap 8 px between groups |
-| Check mark | 14 × 14 px, `--agnes-brand-primary`, gap 8 px from the label |
-| Destructive action | In light mode, “Remove project…” uses #D91D27 for text and #FF3339 for the icon. Dark mode uses the theme danger colors. Archive and restore use standard action styles. |
+| Action row | 38 px minimum height, 8 px horizontal padding and an 8 px gap between icon and label |
+| Labels | 13 px font size, 20 px line height and `--agnes-text-primary` for regular actions |
+| Icons | 16 × 16 px and `--agnes-icon-secondary` for regular actions |
+| Divider | 1 px high, inset 8 px on each side, with 5 px above and below, using `--agnes-line-subtle` |
+| View options groups | 12 px heading font size with an 18 px line height, 8 px horizontal padding, 4 px bottom padding and 8 px between groups |
+| Selection checkmark | 14 × 14 px, using `--agnes-brand-primary`, with an 8 px gap from the label |
+| Destructive action | **Remove project…** uses #D91D27 for its label and #FF3339 for its icon in light mode. Dark mode uses the theme's danger color. Session archive and restore use regular action styles. |
 
-Menus align with the right edge of the trigger. The shared component adjusts placement near viewport edges. Opening with the mouse leaves the first item in its normal state. Hover uses `--agnes-bg-hover`. Keyboard navigation shows a 2 px theme focus outline on the active row. Arrow keys move between items, Enter or Space activates the selection, and Escape closes the menu and restores focus to the trigger.
+The menu opens below the trigger, aligned with its right edge by default. The shared component adjusts its placement near viewport edges. When opened with a mouse, the initial focused row uses its resting style until hovered. Hover uses `--agnes-bg-hover`. Keyboard focus shows a 2 px theme outline. Up and Down move between enabled actions, Enter or Space activates the focused action, and Escape closes the menu and returns focus to the trigger.
 
-The project menu offers a new session, opening the directory in Finder, and removing the project, with a separator before removal. The session menu groups pinning and editing, directory and runtime information, and archiving. Pin and archive state, project type and operating system determine which actions and localized labels appear.
+The project menu offers **New session**, an action to reveal the folder, and **Remove project…**, with a divider before removal. The reveal label is **Show in Finder** on macOS, **Show in Explorer** on Windows, and **Show in File Manager** elsewhere. The managed chats workspace provides a separate new-session button.
 
-View settings group the actions by grouping, session filter and order. Headings and action icons start 20 px from the container edge. Both grouping and filtering show a trailing check mark for the current choice. Reset order uses a standard row. With three groups and six items, the menu is 324 px high and expands to fit the labels.
+The session menu groups pin or unpin, rename and fork together, followed by the folder and runtime details, then archive or restore. Sessions in the managed chats workspace omit the folder action. Archived sessions offer restore and omit pin and unpin.
 
-In Simplified Chinese the standard project menu with three items and one separator measures 170 × 139 px. The standard session menu with a project directory, six items and two separators measures 170 × 264 px. Other languages may require more width. Height varies with the number of actions and separators.
+**View options** has three groups named **Group by**, **Filter sessions**, and **Order**. Group headings and action icons start 20 px from the menu edge. The current grouping and filter options each show a checkmark aligned to the end of the row. **Reset order** is a regular action row. With all three groups and six rows, the reference height is 324 px.
+
+Reference sizes in Simplified Chinese are 170 × 139 px for a project menu with three actions and one divider, and 170 × 264 px for a session menu with a project folder, six actions and two dividers. Width can grow with translated labels. Height follows the available rows and dividers.

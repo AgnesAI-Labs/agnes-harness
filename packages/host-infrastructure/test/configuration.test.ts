@@ -2031,7 +2031,8 @@ it.runIf(process.getuid !== undefined).each([0o500, 0o755])(
     const server = await fixture('deepseek-flash')
     const root = await home()
     const directory = join(root, 'secrets')
-    await mkdir(directory, { mode })
+    await mkdir(directory, { mode: 0o700 })
+    await chmod(directory, mode)
     const service = createConfigurationService({ home: root, profile: 'local-dev' })
     const input = { providerId: 'deepseek', baseUrl: server.baseUrl, apiKey: 'sk-test-value' }
     await expect(

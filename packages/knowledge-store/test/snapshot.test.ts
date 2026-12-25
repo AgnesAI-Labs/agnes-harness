@@ -86,6 +86,22 @@ describe('one read snapshot per search', () => {
       (w: KnowledgeStore) => w.ingest({ uri: 'runbook', deleted: true, origin: text }, me),
     ],
     ['a claim retraction', (w: KnowledgeStore, id: number) => w.retract({ id, reason: 'drill moved' }, me)],
+    [
+      'a conflict side',
+      (w: KnowledgeStore) => {
+        w.ingest({ uri: 'notice', text: 'The exercise runs monthly.', origin: text }, me)
+        w.addClaim(
+          {
+            subject: 'drill cadence',
+            text: 'The failover drill is monthly',
+            origin: 'source',
+            cite: '[kb:notice@v1#L1-1]',
+            quote: 'monthly',
+          },
+          me,
+        )
+      },
+    ],
   ] as const) {
     it(`does not see ${name} committed by another connection during the search`, () => {
       const { reader, writer } = stores()
@@ -112,6 +128,14 @@ describe('one read snapshot per search', () => {
       if (name === 'a claim retraction') {
         expect(after.hits.some((h) => h.kind === 'claim')).toBe(false)
         expect(after.hits.flatMap((h) => h.claims).map((c) => [c.id, c.status])).toEqual([[id, 'retracted']])
+      }
+      if (name === 'a conflict side') {
+        expect(
+          after.hits.filter((h) => h.kind === 'claim').map((h) => [h.uri, h.claims[0]?.conflict]),
+        ).toEqual([
+          ['runbook', 'drill cadence'],
+          ['notice', 'drill cadence'],
+        ])
       }
       writer.close()
       reader.close()

@@ -14,12 +14,11 @@ import { attachPendingArtifact, pendingArtifactOf } from '../artifact-delivery.j
 import { decisionKey } from '../decision.js'
 import { escapeReviewText } from '../degrade.js'
 import { surfaceBlock } from './surface.js'
-import { chunkText } from './throttle.js'
+import { nextTextChunk } from './throttle.js'
 
-// UINode's approval options are Agnes' own vocabulary (it has a 'allow_permanent' entry for the
-// durable-grant flow, core/src/project/ui.ts:1018-1023); the channel card only understands ACP's
-// four native PermissionOptionKind values and has no "grant permanently" button to offer, so that
-// entry is dropped rather than forwarded to a wire field that cannot represent it.
+// `UIProjectionCell` in `core-ledger/src/project/ui.ts` maps durable grants to `allow_permanent`.
+// Channel cards forward only the four ACP `PermissionOptionKind` values. The wire field has no
+// permanent-grant option, so the card omits `allow_permanent`.
 const ACP_OPTION_KINDS = new Set<AcpPermissionKind>([
   'allow_once',
   'allow_always',
@@ -319,18 +318,17 @@ export function splitChannelMessage(
       blocks.push(block)
       continue
     }
-    let remaining = block.markdown
-    while (remaining.length > 0) {
-      if (textChars === limit) {
+    let offset = 0
+    while (offset < block.markdown.length) {
+      const markdown = nextTextChunk(block.markdown, offset, limit, textChars)
+      if (markdown.length === 0) {
         flush()
         textChars = 0
+        continue
       }
-      const capacity = limit - textChars
-      const markdown = chunkText(remaining, capacity)[0]
-      if (markdown === undefined || markdown.length === 0) throw new Error('text chunker made no progress')
       blocks.push({ kind: 'text', markdown })
       textChars += markdown.length
-      remaining = remaining.slice(markdown.length)
+      offset += markdown.length
     }
   }
   flush()

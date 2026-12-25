@@ -45,7 +45,7 @@ StateSwitch also renders Boolean schema/settings fields; optional id/testId and 
 | `SettingsCheckbox` | A | 原生 checkbox | 紧凑标签与共享字段尺寸；避免全局输入框样式撑大 |
 | `SettingsCode` | A | 原生 pre | 只读代码区域；可用键盘滚动，来源名称由调用方提供 |
 
-`terminalScreen` / `terminalKey` are shared pure-text VT and keyboard helpers for session and settings terminals; they do not create processes or render HTML. / 两者是会话与设置终端共用的纯文本 VT 和键盘辅助函数，不创建进程或渲染 HTML。
+`@agnes/web-ui` exports `terminalScreen` / `terminalKey` for plain-text VT output and key mapping; web-admin settings re-exports them. They do not create processes or render HTML. The interactive terminal uses `@xterm/xterm` instead. / `@agnes/web-ui` 导出纯文本 VT 输出和按键映射辅助函数 `terminalScreen` / `terminalKey`，由 web-admin 设置模块重导出。两者不创建进程，也不渲染 HTML。交互终端使用 `@xterm/xterm`，不依赖这两个函数。
 
 | `SettingsChoice` | A | 原生 radio/checkbox | 共享外观选择呈现；保留 name/value 与方向键、表单语义 / Shared choice presentation preserves native group and form semantics |
 
@@ -61,6 +61,11 @@ SettingsPage accepts `headingId` and `bodyClassName` for existing native pane ID
 | `SettingsPageHeader` / `SettingsSaveBar` | Shared | SettingsPage / Button | One header line (`PushHeader line`), with page actions before the dialog's close button. The settings dialog's top-level page titles are visually hidden. Caller-owned dirty state, discard/save order, busy guard and two-second saved feedback. |
 | `EmptyState` / `Banner` / `ListRow` | Shared | Contract CSS | Teaching empty state; one inline notice/action; flat detail rows with independent trailing actions. |
 | `Drawer` | Shared | antd Drawer | 480px right detail surface, narrow full screen, Escape and focus return. Close other modal hosts before opening. |
+
+A neutral `Menu` uses the shared text popup style when each item omits `icon` and `checked`.
+An explicit `popupClassName` takes precedence. /
+中性 `Menu` 在所有菜单项均未提供 `icon` 和 `checked` 时使用共享的纯文本弹层样式。
+显式传入的 `popupClassName` 优先。
 
 `Dialog` adds `size="sm|md|lg"` (420/560/720px) while retaining all existing Modal props,
 including explicit width. Dialog chrome uses `--agh-dialog-inset` (20px by default) for content

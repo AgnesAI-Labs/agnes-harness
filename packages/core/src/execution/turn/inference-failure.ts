@@ -5,6 +5,7 @@ import { compactionGate, installedCompaction } from '../../loop/background-compa
 import { claimedCompaction } from '../../loop/late-receipt.js'
 import { oneShotOverflow, recoveryUnit, spentOverflowResend } from '../../loop/overflow-recovery.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
+import { turnTimeLimit } from '../../step/time-limit.js'
 import type { ModelExecution } from '../model-execution.js'
 
 /** Retry feedback contains no discarded model text or executable tool calls. */
@@ -118,9 +119,11 @@ export async function settleInferenceFailure(
     cur.phase.kind === 'inference' && cur.phase.gen.status === 'effect_pending'
       ? s.state.pendingEffects.get(cur.phase.gen.effectId)
       : undefined
-  const delay = Math.max(error.retryAfterMs ?? 0, s.preset.model.retry.baseDelayMs * 2 ** attempt)
-  const retryAt = s.d.clock() + delay
-  if (
+  const retryAfterMs = error.retryAfterMs ?? 0
+  const delay = Math.max(retryAfterMs, s.preset.model.retry.baseDelayMs * 2 ** attempt)
+  const now = s.d.clock()
+  const retryAt = now + delay
+  const canRetry =
     error.retryable &&
     attempt + 1 < s.preset.model.retry.maxAttempts &&
     Number.isFinite(delay) &&
@@ -128,7 +131,17 @@ export async function settleInferenceFailure(
     delay <= 2_147_483_647 &&
     Math.abs(retryAt) <= 8.64e15 &&
     !(await spentOverflowResend(s, cur.meta.triggerSeq, pending?.intentSeq ?? s.lastSeq))
-  ) {
+  const waitLimit = s.preset.model.timeoutMs
+  const deadlineAt = turnTimeLimit(s.turn)?.deadlineAt
+  // A deadline at or before the wait limit keeps the existing timed cancellation path.
+  const waitExceedsModelTimeout =
+    canRetry &&
+    error.code === 'RATE_LIMIT' &&
+    Number.isInteger(retryAfterMs) &&
+    retryAfterMs > 0 &&
+    delay > waitLimit &&
+    (deadlineAt === undefined || deadlineAt - now > waitLimit)
+  if (canRetry && !waitExceedsModelTimeout) {
     const notBefore = new Date(retryAt).toISOString()
     await execution.commit(
       [
@@ -149,9 +162,11 @@ export async function settleInferenceFailure(
       kind: 'failure_drain',
       error: {
         code: error.code,
-        message: error.retryable
-          ? `${error.message}; retries exhausted after ${attempt + 1} attempts`
-          : error.message,
+        message: waitExceedsModelTimeout
+          ? `${error.message}. Retry wait ${delay} ms exceeds model timeout ${waitLimit} ms`
+          : error.retryable
+            ? `${error.message}; retries exhausted after ${attempt + 1} attempts`
+            : error.message,
       },
       provenance: { kind: 'inference' },
     }),

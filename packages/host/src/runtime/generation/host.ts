@@ -63,6 +63,7 @@ import {
   pinnedBindings,
   translateSessionFailure,
 } from './seam-pins.js'
+import { createGenerationSessionBinder } from './session-binding.js'
 import { createGenerationSnapshotter } from './snapshotter.js'
 import { describeGenerationStatus, type PluginGenerationStatus } from './status.js'
 import {
@@ -156,22 +157,7 @@ export async function createRuntimeGenerationHost(
 
   const sourcesFor = async (target: RuntimeTarget) =>
     selectGenerationSources(await generationSources(options, developmentSources), target, profile.packages)
-  const bindGeneration = (key: string, id: string, host: Host): void => {
-    const existing = store.session(key)
-    const bound = pinnedBindings(host.seamBindings())
-    if (existing) assertPinsMatch(key, existing.seams, bound)
-    if (existing && live.get(existing.generationId)?.host === host) return
-    if (!existing)
-      id = generationAliases.inheritedGenerationId(key, id, host, live, (parent) => store.session(parent))
-    const pin = store.pin(key, id, bound)
-    if (pin.generationId !== id)
-      throw generationError('E_GENERATION_BINDING_CONFLICT', 'session was bound by another worker')
-    if (!existing)
-      options.audit?.write({
-        kind: 'session.seams.pinned',
-        detail: { sessionKey: key, generationId: id, seams: bound },
-      })
-  }
+  const bindGeneration = createGenerationSessionBinder(store, live, options.audit)
   const headKey = options.compositionPin?.hash ?? 'default'
   const snapshotTarget = createGenerationSnapshotter({
     profile: () => profile,
@@ -1081,7 +1067,7 @@ export async function createRuntimeGenerationHost(
           })
           try {
             if (closed) throw new HostError('E_HOST_CLOSED', 'host is closed')
-            await store.recordLoop(key, session.loop)
+            await store.recordLoop(key, session.loop, pin.generationId)
           } catch (error) {
             await session.close()
             throw error

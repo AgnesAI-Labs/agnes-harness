@@ -4,6 +4,8 @@ import { expand, section, sectionSurface } from './ui.js'
 // Explicit Playwright tier. Run against an isolated demo home after all streams are integrated.
 for (const locale of ['en', 'zh-CN']) {
   test(`runtime navigation (${locale})`, async ({ page }) => {
+    const en = locale === 'en'
+    const settingsRoute = () => new URL(page.url()).searchParams.get('settings')
     const pageErrors: string[] = []
     page.on('pageerror', (error) => pageErrors.push(error.message))
     await page.addInitScript((value) => localStorage.setItem('agnes-locale', value), locale)
@@ -45,30 +47,94 @@ for (const locale of ['en', 'zh-CN']) {
     await page.getByTestId('local-plugins').locator('summary, .agh-disclosure-summary').click()
     await expect(page.getByTestId('reload-local-plugins')).toBeVisible()
     await section(page, 'security')
+    const security = sectionSurface(page, 'security')
+    const defaults = security.getByTestId('security-default-permissions')
+    const modes = defaults.getByRole('group', { name: en ? 'Default permissions' : '默认权限', exact: true })
+    await expect(defaults).toBeVisible()
+    await expect(modes.getByRole('radio')).toHaveCount(3)
+    for (const level of ['read-only', 'workspace-write', 'full-access']) {
+      await expect(modes.getByTestId(`security-${level}`).getByRole('radio')).toHaveValue(level)
+    }
+    const approvals = security.getByTestId('auto-review-settings')
     await expect(
-      page.getByTestId('sandbox-security-status').or(page.getByTestId('sandbox-status-unavailable')),
+      approvals.getByRole('heading', { name: en ? 'Approvals' : '审批', exact: true }),
+    ).toBeVisible()
+    await expect(approvals.getByTestId('auto-review-customize')).toBeVisible()
+    await expect(approvals.getByTestId('auto-review-overrides')).toBeVisible()
+    const credentials = security.locator('#settings-subsection-credentials')
+    await expect(
+      credentials.getByRole('heading', { name: en ? 'Credentials' : '凭据', exact: true }),
+    ).toBeVisible()
+    await expect(
+      credentials.getByRole('button', { name: en ? 'New credential' : '新建凭据', exact: true }),
     ).toBeVisible()
     await page.setViewportSize({ width: 375, height: 812 })
     const settingsDialog = page.locator('#config')
+    const settingsBack = page.getByTestId('settings-back')
     await expect(settingsDialog).toHaveCSS('width', '327px')
     await expect(settingsDialog).toHaveCSS('border-radius', '24px')
     await expect(page.getByTestId('settings-navigation')).toBeHidden()
-    await page.getByTestId('settings-back').click()
-    await expect(page.getByTestId('settings-nav-security')).toBeVisible()
-    await expect(page.getByTestId('settings-nav-security')).toBeFocused()
-    await section(page, 'security')
-    await expect(page.getByTestId('settings-back')).toBeFocused()
+    await settingsBack.click()
+    const securityNav = page.getByTestId('settings-nav-security')
+    await expect(securityNav).toBeVisible()
+    await expect(securityNav).toBeFocused()
+    await securityNav.press('Enter')
+    await expect(settingsBack).toBeFocused()
+    await expect.poll(settingsRoute).toBe('security')
+    await expect(defaults).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(
       true,
     )
-    const policyTable = page.getByTestId('permission-preset-status')
-    if (await policyTable.count()) {
-      await page.getByTestId('security-details-toggle').click()
-      const scrollRegion = policyTable.locator('..')
+
+    await settingsBack.press('Enter')
+    const diagnosticsNav = page.getByTestId('settings-nav-diagnostics')
+    await expect(diagnosticsNav).toBeVisible()
+    await diagnosticsNav.press('Enter')
+    await expect.poll(settingsRoute).toBe('diagnostics')
+    const isolation = sectionSurface(page, 'diagnostics').getByTestId('sandbox-isolation')
+    const isolationName = en ? 'Security' : '安全'
+    await expect(isolation).toHaveAccessibleName(isolationName)
+    await isolation.press('Enter')
+    await expect.poll(settingsRoute).toBe('diagnostics/isolation')
+    const heading = settingsDialog.getByTestId('settings-subpage-header').getByRole('heading', {
+      name: isolationName,
+      exact: true,
+    })
+    await expect(heading).toBeFocused()
+    const details = settingsDialog.getByTestId('security-details')
+    const unavailable = settingsDialog.getByTestId('sandbox-status-unavailable')
+    await expect(details.or(unavailable)).toBeVisible()
+    if (await unavailable.isVisible()) {
+      await expect(unavailable).toHaveText(
+        en
+          ? 'Security status is unavailable. Reconnect and refresh.'
+          : '安全状态暂不可用。请重新连接后刷新。',
+      )
+    } else {
+      const policyTable = details.getByTestId('permission-preset-status')
+      const scrollRegion = details.getByRole('region').filter({
+        has: page.getByTestId('permission-preset-status'),
+      })
+      await expect(policyTable).toBeVisible()
+      await expect(policyTable.getByRole('columnheader')).toHaveCount(6)
+      await expect(scrollRegion).toHaveAttribute('tabindex', '0')
+      await expect(scrollRegion).toHaveCSS('overflow-x', 'auto')
       await scrollRegion.focus()
+      await expect(scrollRegion).toBeFocused()
+      expect(await scrollRegion.evaluate((element) => element.scrollLeft)).toBe(0)
       await scrollRegion.press('ArrowRight')
       await expect.poll(() => scrollRegion.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
     }
+    await expect(settingsDialog).toHaveCSS('width', '327px')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(
+      true,
+    )
+    await page.keyboard.press('Escape')
+    await expect.poll(settingsRoute).toBe('diagnostics')
+    await expect(settingsBack).toBeFocused()
+    await expect(isolation).toBeVisible()
+    await expect(isolation).toBeEnabled()
+    await expect(isolation).toHaveAttribute('aria-expanded', 'false')
     await page.goto('/?page=plugins&tab=plugins.search')
     await expect(page.getByTestId('search-providers')).toBeVisible()
     await page.goto('/?page=agents')
@@ -106,9 +172,9 @@ test('settings navigation, narrow master-detail and old links keep their destina
   test.setTimeout(150_000)
   await page.goto('/?settings=model')
   await expect(page.locator('#config')).toBeVisible()
-  // General, Models, Permissions, Cloud connection and Interface & apps.
+  // Accounts and Run configuration each have a destination in the main list.
   const everyday = page.locator('#settings-everyday button[data-settings-group]')
-  await expect(everyday).toHaveCount(5)
+  await expect(everyday).toHaveCount(6)
   await expect(page.getByTestId('settings-nav-cloud-connection')).toBeVisible()
   await expect(page.getByTestId('settings-nav-diagnostics')).toBeVisible()
   await section(page, 'model')
@@ -117,12 +183,20 @@ test('settings navigation, narrow master-detail and old links keep their destina
   await page.getByTestId('settings-back').click()
   await expect(page.getByTestId('settings-navigation')).toBeVisible()
   await expect(page.locator('#settings-content-slots')).toBeHidden()
+  const runtime = page.getByRole('button', { name: 'Run configuration', exact: true })
+  await runtime.press('Enter')
+  await expect(sectionSurface(page, 'models')).toBeVisible()
+  await expect(sectionSurface(page, 'model')).toBeHidden()
+  await expect(page.getByTestId('settings-back')).toBeFocused()
+  await page.getByTestId('settings-back').click()
+  await expect(runtime).toBeFocused()
   await page.getByTestId('settings-nav-general').click()
   await expect(page.getByTestId('settings-back')).toBeFocused()
   await page.getByTestId('settings-back').click()
   await expect(page.getByTestId('settings-nav-general')).toBeFocused()
   // Provider kinds now live in the diagnostics technical-details subpage.
   for (const [old, target, anchor] of [
+    ['runtime-config', 'models', '#settings-subsection-models'],
     ['context', 'models', '#settings-subsection-context'],
     ['providers', 'diagnostics', '[data-testid="settings-subsection-provider-types"]'],
   ] as const) {

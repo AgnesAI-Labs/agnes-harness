@@ -49,6 +49,8 @@ export interface NavigationHistory {
     /** Absent on hosts that predate the three-state filter; the UI derives it from `filter`. */
     mode?: SessionListMode
     rows: readonly PageSessionMeta['items'][number][]
+    loaded?: boolean
+    hasMore?: boolean
     status: 'idle' | 'loading' | 'error'
     error?: string
     restoring: readonly string[]
@@ -57,7 +59,11 @@ export interface NavigationHistory {
   show(filter: 'unarchived' | 'archived'): void
   /** Optional so a host without the three-state filter still implements this port. */
   setMode?(mode: SessionListMode): void
-  /** Optional: reads the whole session list once, which the flat list and mixed views need. */
+  ensurePage?(): Promise<void>
+  loadMore?(): Promise<void>
+  retryPage?(): Promise<void>
+  cancelPageRead?(): void
+  /** Reads the whole list once, continuing any partial inventory. */
   ensureLoaded?(): Promise<void>
   reload(): Promise<void>
   restore(sessionId: string): Promise<void>

@@ -4,6 +4,7 @@ import type { Args } from './config.js'
 import { DaemonDiscoveryError, type DaemonDiscoveryReadOptions, readDaemonDiscovery } from './discovery.js'
 import { resolveOwnerIdentity } from './owner-identity.js'
 import { type Owner, readOwner } from './owner-record.js'
+import { queryProcessIdentityWithDeadline } from './process-identity-deadline.js'
 import { resolveDaemonScope } from './scope.js'
 import { publishWindowsStopRequest } from './stop-request.js'
 
@@ -34,27 +35,6 @@ export type StopDaemonOptions = {
   pollMs?: number
   now?: () => number
   sleep?: (ms: number) => Promise<void>
-}
-
-async function processIdentity(
-  pid: number,
-  query: (pid: number) => Promise<ProcessIdentity>,
-  timeoutMs: number,
-): Promise<ProcessIdentity> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      Promise.resolve().then(() => query(pid)),
-      new Promise<ProcessIdentity>((resolve) => {
-        timer = setTimeout(() => resolve({ state: 'unknown', reason: 'identity deadline' }), timeoutMs)
-        timer.unref()
-      }),
-    ])
-  } catch {
-    return { state: 'unknown', reason: 'identity query failed' }
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
 }
 
 function matches(owner: Owner, identity: ProcessIdentity): boolean {
@@ -97,7 +77,7 @@ export async function daemonStatus(
 ): Promise<DaemonStatus> {
   const owner = await readOwner(dataDir)
   if (!owner) return { running: false }
-  const identity = await processIdentity(
+  const identity = await queryProcessIdentityWithDeadline(
     owner.pid,
     async (pid) =>
       resolveOwnerIdentity(dataDir, owner, await (options.processIdentity ?? defaultProcessIdentity)(pid)),
@@ -127,14 +107,14 @@ export async function stopDaemon(
   const query = async (pid: number) =>
     resolveOwnerIdentity(dataDir, owner, await (options.processIdentity ?? defaultProcessIdentity)(pid))
 
-  const first = await processIdentity(owner.pid, query, identityTimeoutMs)
+  const first = await queryProcessIdentityWithDeadline(owner.pid, query, identityTimeoutMs)
   if (first.state === 'dead' || (first.state === 'alive' && !matches(owner, first))) return 'not-running'
   if (first.state === 'unknown') throw new DaemonControlError('daemon process identity unavailable')
 
   const current = await readOwner(dataDir)
   if (!current || !sameOwner(owner, current))
     throw new DaemonControlError('daemon owner changed before shutdown signal')
-  const confirmed = await processIdentity(owner.pid, query, identityTimeoutMs)
+  const confirmed = await queryProcessIdentityWithDeadline(owner.pid, query, identityTimeoutMs)
   if (confirmed.state === 'dead' || (confirmed.state === 'alive' && !matches(owner, confirmed)))
     return 'not-running'
   if (confirmed.state === 'unknown')
@@ -155,7 +135,7 @@ export async function stopDaemon(
   const deadline = now() + (options.waitMs ?? 35_000)
   const pollMs = options.pollMs ?? 100
   while (now() < deadline) {
-    const identity = await processIdentity(owner.pid, query, identityTimeoutMs)
+    const identity = await queryProcessIdentityWithDeadline(owner.pid, query, identityTimeoutMs)
     if (identity.state === 'dead' || (identity.state === 'alive' && !matches(owner, identity)))
       return 'stopped'
     await sleep(Math.min(pollMs, Math.max(0, deadline - now())))

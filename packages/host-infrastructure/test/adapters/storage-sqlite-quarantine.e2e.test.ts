@@ -33,6 +33,8 @@ it('seals an uncaptured database for existing handles and future processes', asy
     const probe = spawnSync(
       process.execPath,
       [
+        '--import',
+        'tsx',
         '--input-type=module',
         '-e',
         'const {ownerConnections}=await import(process.argv[1]);ownerConnections().open(process.argv[2],db=>db.exec("INSERT INTO items VALUES(2)"))',

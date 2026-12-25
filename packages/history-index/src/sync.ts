@@ -110,10 +110,12 @@ class Batch {
   constructor(
     private readonly db: DatabaseSync,
     private readonly sql: Statements,
+    readonly check?: () => void,
   ) {}
 
   begin(): void {
     if (this.open) return
+    this.check?.()
     this.db.exec('BEGIN IMMEDIATE')
     this.open = true
   }
@@ -127,6 +129,7 @@ class Batch {
 
   commit(): void {
     if (!this.open) return
+    this.check?.()
     this.db.exec('COMMIT')
     this.open = false
   }
@@ -152,17 +155,26 @@ type Context = { sql: Statements; batch: Batch; ledger: LedgerReader | undefined
  * snapshot no older than what an earlier one published, and an old snapshot cannot write back a session
  * the ledger has dropped. `stamp` is kept in meta for diagnostics only.
  */
-export function syncLedger(db: DatabaseSync, dataDir: string, stamp: string | undefined): void {
+export function syncLedger(
+  db: DatabaseSync,
+  dataDir: string,
+  stamp: string | undefined,
+  check?: () => void,
+): void {
   let ledger: LedgerReader | undefined
   let batch: Batch | undefined
   try {
     const sql = statements(db)
-    batch = new Batch(db, sql)
+    batch = new Batch(db, sql, check)
     batch.begin()
-    ledger = openLedger(dataDir)
+    check?.()
+    ledger = openLedger(dataDir, check)
+    check?.()
     // Without a ledger there is no history; side tables alone do not make a session.
-    const side = ledger ? readSideTables(dataDir) : NO_SIDE
+    const side = ledger ? readSideTables(dataDir, check) : NO_SIDE
+    check?.()
     const appended = ledger?.appended(Number(metaValue(sql, 'ledger_rowid') ?? '0'))
+    check?.()
     const stored = new Map((sql.all.all() as Array<Row & { key: string }>).map((row) => [row.key, row]))
     const fresh = new Set(appended?.keys ?? [])
     const keys = new Set<string>([
@@ -172,6 +184,7 @@ export function syncLedger(db: DatabaseSync, dataDir: string, stamp: string | un
       ...stored.keys(),
     ])
     for (const key of keys) {
+      check?.()
       if (!key || key.includes('\u0000')) continue
       if (!fresh.has(key) && unchanged(key, stored.get(key), ledger, side)) continue
       syncSession({ sql, batch, ledger, side }, key)
@@ -239,7 +252,10 @@ function syncSession({ sql, batch, ledger, side }: Context, key: string): void {
     }
     const events =
       ledger && tail !== undefined && tail > derived.seq ? ledger.events(key, derived.seq, BATCH) : []
-    if (events.length) batch.write()
+    if (events.length) {
+      batch.check?.()
+      batch.write()
+    }
     for (const event of events) {
       insertDoc(sql, event)
       derived = advance(derived, event)
@@ -250,6 +266,7 @@ function syncSession({ sql, batch, ledger, side }: Context, key: string): void {
       write(sql, key, stored, next)
     }
     if (events.length < BATCH) return
+    batch.check?.()
   }
 }
 

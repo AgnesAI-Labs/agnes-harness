@@ -1,14 +1,21 @@
 /** Exact comparison of protocol JSON values; never use sampled text fingerprints. */
-export function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(
+  a: unknown,
+  b: unknown,
+  pairs?: WeakMap<object, { other: object; equal: boolean }>,
+): boolean {
   if (Object.is(a, b)) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
   if (Array.isArray(a) !== Array.isArray(b)) return false
+  const known = pairs?.get(a)
+  if (known && known.other === b) return known.equal
   const left = Object.keys(a)
   const right = Object.keys(b)
-  return (
+  const equal =
     left.length === right.length &&
-    left.every((key) => Object.hasOwn(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key)))
-  )
+    left.every((key) => Object.hasOwn(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), pairs))
+  pairs?.set(a, { other: b, equal })
+  return equal
 }
 
 /** Retain unchanged JSON record identities, bounded to this window. Own copies also detect caller edits. */

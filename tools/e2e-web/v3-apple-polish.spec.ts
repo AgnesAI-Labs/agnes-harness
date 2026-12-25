@@ -2,12 +2,12 @@ import { expect, test } from './fixtures.js'
 import { homePage, preferences, section, settings } from './ui.js'
 
 const RESPONSIVE_VIEWPORTS = [
-  { width: 1440, height: 900, desktop: true },
-  { width: 1100, height: 820, desktop: true },
-  { width: 1080, height: 800, desktop: true },
-  { width: 960, height: 760, desktop: true },
-  { width: 720, height: 800, desktop: false },
-  { width: 390, height: 844, desktop: false },
+  { width: 1440, height: 900 },
+  { width: 1100, height: 820 },
+  { width: 1080, height: 800 },
+  { width: 960, height: 760 },
+  { width: 720, height: 800 },
+  { width: 390, height: 844 },
 ] as const
 
 const PLUGIN_TABS = ['plugins', 'market', 'skills', 'mcp', 'channels', 'review'] as const
@@ -217,7 +217,11 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
       )
     }
     const installedPanel = page.locator('.plugins-page-panel[data-plugin-tab="plugins"]')
-    await expect(installedPanel.getByTestId('plugin-toolbar')).toBeVisible()
+    const pluginToolbar = installedPanel.getByTestId('plugin-toolbar')
+    await expect(pluginToolbar).toBeVisible()
+    await expect(pluginToolbar.getByRole('searchbox')).toBeVisible()
+    await expect(pluginToolbar.getByTestId('plugin-filter')).toBeVisible()
+    await expect(pluginToolbar.locator('.plugin-source-filter')).toBeVisible()
     await expect(installedPanel.getByTestId('plugin-capability-settings')).toHaveCount(0)
     await expect(installedPanel.locator('.plugins-capability-card')).toHaveCount(0)
     await expect(
@@ -226,46 +230,46 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
       ),
     ).toHaveCount(3)
 
-    const geometry = await page.evaluate(() => {
-      const rect = (sel: string) => {
-        const el = document.querySelector(sel)
+    const geometry = await installedPanel.evaluate((panel, inlineToolbar) => {
+      const rect = (el: Element | null | undefined) => {
         if (!el) return null
-        const r = el.getBoundingClientRect()
-        return { left: r.left, right: r.right, top: r.top, width: r.width }
+        const { left, right, top } = el.getBoundingClientRect()
+        return { left, right, top }
       }
+      const toolbar = panel.querySelector('[data-testid="plugin-toolbar"]')
+      const browser = panel.querySelector('[data-testid="plugin-browser"]')
+      const list = browser?.querySelector('.agnes-settings-list')
+      // On wide screens the tab strip and toolbar occupy opposite ends of one row.
+      const leadingControls = inlineToolbar
+        ? panel.closest('.plugins-page-tabs')?.querySelector(':scope > .agh-scroll-tabs-viewport')
+        : toolbar
       const capabilityRows = [
-        ...document.querySelectorAll(
-          '[data-testid="plugin-browser"] .agnes-settings-list > [data-testid="plugin-capability-row"]',
-        ),
+        ...(list?.querySelectorAll(':scope > [data-testid="plugin-capability-row"]') ?? []),
       ].map((el) => {
-        const r = el.getBoundingClientRect()
-        return {
-          id: el.getAttribute('data-capability'),
-          top: r.top,
-          left: r.left,
-          right: r.right,
-          width: r.width,
-        }
+        const { left, right, top } = el.getBoundingClientRect()
+        return { id: el.getAttribute('data-capability'), left, right, top }
       })
-      const firstInstalledPlugin = rect(
-        '[data-testid="plugin-browser"] .agnes-settings-list > .plugin-row[data-plugin-id]',
-      )
       return {
-        toolbar: rect('.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"]'),
-        searchControl: rect(
-          '.plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .agh-search-bar-input, .plugins-page-panel[data-plugin-tab="plugins"] #plugin-search',
-        ),
-        browser: rect('[data-testid="plugin-browser"]'),
+        leadingControls: rect(leadingControls),
+        toolbar: rect(toolbar),
+        controls: {
+          search: rect(toolbar?.querySelector('input[type="search"]')),
+          capabilityFilter: rect(toolbar?.querySelector('[data-testid="plugin-filter"]')),
+          sourceFilter: rect(toolbar?.querySelector('.plugin-source-filter')),
+        },
+        browser: rect(browser),
         capabilityRows,
-        firstInstalledPlugin,
+        firstInstalledPlugin: rect(list?.querySelector(':scope > .plugin-row[data-plugin-id]')),
       }
-    })
-    const { toolbar, searchControl, browser, capabilityRows, firstInstalledPlugin } = geometry
+    }, vp.width >= 1200)
+    const { leadingControls, toolbar, controls, browser, capabilityRows, firstInstalledPlugin } = geometry
+    expect(leadingControls).not.toBeNull()
     expect(toolbar).not.toBeNull()
     expect(browser).not.toBeNull()
-    if (!toolbar || !browser) throw new Error('Expected plugin toolbar and browser rects')
-    expect(Math.abs(toolbar.left - browser.left)).toBeLessThanOrEqual(1)
-    expect(Math.abs(toolbar.right - browser.right)).toBeLessThanOrEqual(1)
+    if (!leadingControls || !toolbar || !browser) throw new Error('Expected plugin controls and list rects')
+    const viewport = `${vp.width}x${vp.height}`
+    expect(Math.abs(leadingControls.left - browser.left), `${viewport} list left edge`).toBeLessThanOrEqual(1)
+    expect(Math.abs(toolbar.right - browser.right), `${viewport} list right edge`).toBeLessThanOrEqual(1)
     expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'computer-use', 'subagents'])
     const [capSearch, capComputerUse, capSubagents] = capabilityRows
     if (!capSearch || !capComputerUse || !capSubagents) throw new Error('Expected 3 capability rows')
@@ -278,11 +282,11 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
         expect(Math.abs(row.right - firstInstalledPlugin.right)).toBeLessThanOrEqual(1)
       }
     }
-    if (vp.desktop) {
-      expect(searchControl).not.toBeNull()
-      if (!searchControl) throw new Error('Expected desktop search control rect')
-      expect(searchControl.left).toBeGreaterThanOrEqual(toolbar.left - 1)
-      expect(searchControl.right).toBeLessThanOrEqual(toolbar.right + 1)
+    for (const [name, control] of Object.entries(controls)) {
+      expect(control, `${viewport} ${name} rect`).not.toBeNull()
+      if (!control) throw new Error(`Expected plugin ${name} rect`)
+      expect(control.left, `${viewport} ${name} left edge`).toBeGreaterThanOrEqual(toolbar.left - 1)
+      expect(control.right, `${viewport} ${name} right edge`).toBeLessThanOrEqual(toolbar.right + 1)
     }
   }
 
@@ -429,21 +433,52 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await expect(channelDialog).toBeHidden()
   await page.unroute('**/api/channels', stubChannels)
 
-  // Assertion 3 & 4c: Flattened Models & Accounts + sticky header over a scrolling pane + jargon-free Decision Models & Permissions.
+  // Separate settings destinations, a sticky header over the scrolling model pane, and clear permission labels.
   // The compact account list fits at 760px. Use a short desktop so the real pane scrolls.
   await page.setViewportSize({ width: 1280, height: 540 })
   await settings(page, 'zh-CN')
+  const settingsDialog = page.locator('#config')
+  const settingsRoute = () => new URL(page.url()).searchParams.get('settings')
+  const settingsNav = settingsDialog.getByTestId('settings-navigation')
+  const accountsNav = settingsNav.getByTestId('settings-nav-model')
+  const runConfigNav = settingsNav.getByTestId('settings-nav-models')
+  const modelPane = settingsDialog.locator('#model-settings-pane')
+  const runConfigPane = settingsDialog.getByTestId('settings-page-models')
+  const closeSettings = settingsDialog.getByRole('button', { name: '关闭设置', exact: true })
+  await expect(accountsNav).toBeVisible()
+  await expect(accountsNav).toHaveAccessibleName('模型与账号')
+  await expect(runConfigNav).toBeVisible()
+  await expect(runConfigNav).toHaveAccessibleName('运行配置')
+
+  const assertStandaloneTitle = async (pane: typeof modelPane, title: string) => {
+    await expect(settingsDialog.locator('#settings-group-title')).toBeHidden()
+    await expect(settingsDialog.locator('#settings-section-tabs')).toBeHidden()
+    const pageTitle = pane.getByTestId('settings-page-header').locator('.agh-push-heading')
+    await expect(pageTitle.getByRole('heading', { name: title, exact: true })).toHaveCount(1)
+    // The rail names this page visually. Its content heading stays available to assistive technology.
+    await expect(pageTitle).toHaveCSS('clip-path', 'inset(50%)')
+    await expect(settingsDialog.getByRole('heading', { name: title, exact: true })).toHaveCount(1)
+  }
+
+  await section(page, 'models')
+  await expect.poll(settingsRoute).toBe('models')
+  await expect(runConfigNav).toHaveAttribute('aria-current', 'page')
+  await expect(accountsNav).not.toHaveAttribute('aria-current', 'page')
+  await expect(runConfigPane.locator('#settings-subsection-models')).toBeVisible()
+  await expect(modelPane).toBeHidden()
+  await assertStandaloneTitle(runConfigPane, '运行配置')
+
   await section(page, 'model')
+  await expect.poll(settingsRoute).toBe('model')
+  await expect(accountsNav).toHaveAttribute('aria-current', 'page')
+  await expect(runConfigNav).not.toHaveAttribute('aria-current', 'page')
+  await expect(modelPane.getByRole('heading', { name: '模型账号', exact: true })).toBeVisible()
+  await expect(runConfigPane).toBeHidden()
+  await assertStandaloneTitle(modelPane, '模型与账号')
   await page.evaluate(() => (window as unknown as { __aghResetCls?: () => void }).__aghResetCls?.())
 
-  const groupTitle = (await page.locator('#settings-group-title').textContent())?.trim() ?? ''
-  const modelTabLabel = (await page.getByTestId('settings-nav-model-tab').textContent())?.trim() ?? ''
-  expect(groupTitle.length).toBeGreaterThan(0)
-  expect(modelTabLabel.length).toBeGreaterThan(0)
-  expect(modelTabLabel).not.toBe(groupTitle)
-
   // Unified Specialized Models (Auxiliary, Decision, Voice, Image, Video) with 52px single-row drill headers, zero dashed borders, jargon-free copy, and Escape single-level pop.
-  const specializedGroup = page.getByTestId('specialized-models-group')
+  const specializedGroup = modelPane.getByTestId('specialized-models-group')
   await expect(specializedGroup).toBeVisible()
   await expect(specializedGroup.locator('.agh-disclosure-summary')).toHaveCount(0)
   for (const id of [
@@ -453,7 +488,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     'media-drill-image',
     'media-drill-video',
   ] as const) {
-    await expect(page.getByTestId(id)).toBeVisible()
+    await expect(specializedGroup.getByTestId(id)).toBeVisible()
   }
 
   const assertNoDashed = async (locator: ReturnType<typeof page.getByTestId>) => {
@@ -473,26 +508,30 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     })
     expect(dashedDescendants).toEqual([])
   }
-  const assertSingleRowDrillHeader = async () => {
-    await expect(page.locator('#settings-group-title')).toBeHidden()
-    await expect(page.locator('#settings-section-tabs')).toBeHidden()
-    const heading = page.locator(
-      '#model-settings-pane .agnes-settings-subpage-header .agnes-settings-page-heading',
-    )
+  const assertSingleRowDrillHeader = async (title: string) => {
+    await expect(settingsDialog.locator('#settings-group-title')).toBeHidden()
+    await expect(settingsDialog.locator('#settings-section-tabs')).toBeHidden()
+    await expect(modelPane.getByTestId('settings-page-header')).toBeHidden()
+    const header = modelPane.getByTestId('settings-subpage-header')
+    await expect(header).toBeVisible()
+    await expect(header.getByTestId('settings-subpage-back')).toBeVisible()
+    const heading = header.getByRole('heading', { level: 2, name: title, exact: true })
     await expect(heading).toBeVisible()
-    const box = await heading.boundingBox()
-    expect(box).not.toBeNull()
-    expect(box!.height).toBeGreaterThanOrEqual(48)
-    expect(box!.height).toBeLessThanOrEqual(56)
+    const box = await header.boundingBox()
+    if (!box) throw new Error('Expected settings drill header box')
+    expect(box.height).toBeGreaterThanOrEqual(48)
+    expect(box.height).toBeLessThanOrEqual(56)
+    return heading
   }
   await assertNoDashed(specializedGroup)
 
   // Level 2: Auxiliary models
-  await page.getByTestId('specialized-drill-auxiliary').click()
-  const auxSubpage = page.getByTestId('settings-subpage-auxiliary-models')
+  const auxiliaryDrill = specializedGroup.getByTestId('specialized-drill-auxiliary')
+  await auxiliaryDrill.click()
+  const auxSubpage = modelPane.getByTestId('settings-subpage-auxiliary-models')
   await expect(auxSubpage).toBeVisible()
-  await assertSingleRowDrillHeader()
-  const aux = page.getByTestId('auxiliary-models-panel')
+  await expect(await assertSingleRowDrillHeader('辅助模型')).toBeFocused()
+  const aux = auxSubpage.getByTestId('auxiliary-models-panel')
   await expect(aux).toBeVisible()
   await expect(aux.locator('.agh-disclosure-summary')).toHaveCount(0)
   await expect(aux.locator('.agh-advanced-mark')).toHaveCount(0)
@@ -507,16 +546,20 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     await expect(trigger).toHaveAttribute('aria-expanded', 'true')
     await page.keyboard.press('Escape')
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(trigger).toBeFocused()
     await expect(auxSubpage).toBeVisible()
   }
   await page.keyboard.press('Escape')
+  await expect(auxSubpage).toBeHidden()
   await expect(specializedGroup).toBeVisible()
+  await expect(auxiliaryDrill).toBeFocused()
 
   // Level 2 -> Level 3: Decision models (jargon-free copy + 52px single-row breadcrumb header)
-  await page.getByTestId('specialized-drill-decision').click()
-  const decisionSubpage = page.getByTestId('settings-subpage-decision-models')
+  const decisionDrill = specializedGroup.getByTestId('specialized-drill-decision')
+  await decisionDrill.click()
+  const decisionSubpage = modelPane.getByTestId('settings-subpage-decision-models')
   await expect(decisionSubpage).toBeVisible()
-  await assertSingleRowDrillHeader()
+  await expect(await assertSingleRowDrillHeader('决策模型')).toBeFocused()
   const sideEmpty = decisionSubpage.getByTestId('side-models-empty')
   await expect(sideEmpty).toBeVisible()
   const sideEmptyText = (await sideEmpty.textContent()) ?? ''
@@ -530,11 +573,13 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   const addSideBorder = await addSide.evaluate((node) => getComputedStyle(node).borderStyle)
   expect(addSideBorder).not.toContain('dashed')
   await addSide.click()
-  const addSideSubpage = page.getByTestId('settings-subpage-add-side-model')
+  const addSideSubpage = modelPane.getByTestId('settings-subpage-add-side-model')
   await expect(addSideSubpage).toBeVisible()
-  await assertSingleRowDrillHeader()
+  const addSideHeading = await assertSingleRowDrillHeader('添加决策模型')
   const sideEditor = addSideSubpage.getByTestId('side-editor')
   await expect(sideEditor).toBeVisible()
+  const focused = page.locator(':focus')
+  await expect(addSideHeading.and(focused).or(sideEditor.locator(':focus'))).toHaveCount(1)
   await expect(sideEditor.getByTestId('side-model-name-0')).toHaveValue('Agnes Decision 1.0')
   const editorText = (await sideEditor.textContent()) ?? ''
   expect(editorText).not.toContain('Sys1')
@@ -545,57 +590,69 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await addSideSubpage.getByTestId('side-cancel').click()
   await expect(addSideSubpage).toBeHidden()
   await expect(decisionSubpage).toBeVisible()
+  await expect(addSide).toBeFocused()
   await page.keyboard.press('Escape')
+  await expect(decisionSubpage).toBeHidden()
   await expect(specializedGroup).toBeVisible()
+  await expect(decisionDrill).toBeFocused()
 
-  // Level 2 -> Level 3: Image models (52px single-row breadcrumb header, zero 104px stacked double header, Escape pops 1 level at a time)
-  await page.getByTestId('media-drill-image').click()
-  const imageSubpage = page.getByTestId('settings-subpage-image-models')
+  // Level 2 -> Level 3: Image models (52px single-row breadcrumb header, Escape pops one level at a time).
+  const imageDrill = specializedGroup.getByTestId('media-drill-image')
+  await imageDrill.click()
+  const imageSubpage = modelPane.getByTestId('settings-subpage-image-models')
   await expect(imageSubpage).toBeVisible()
-  await assertSingleRowDrillHeader()
-  await imageSubpage.getByTestId('media-dedicated-add-image').click()
-  const addImageSubpage = page.getByTestId('settings-subpage-add-image-model')
+  await expect(await assertSingleRowDrillHeader('图像模型')).toBeFocused()
+  const addImage = imageSubpage.getByTestId('media-dedicated-add-image')
+  await addImage.click()
+  const addImageSubpage = modelPane.getByTestId('settings-subpage-add-image-model')
   await expect(addImageSubpage).toBeVisible()
-  await assertSingleRowDrillHeader()
+  await expect(await assertSingleRowDrillHeader('添加图像模型')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(addImageSubpage).toBeHidden()
   await expect(imageSubpage).toBeVisible()
+  await expect(await assertSingleRowDrillHeader('图像模型')).toBeFocused()
+  await expect(addImage).toBeVisible()
+  await expect(addImage).toBeEnabled()
   await page.keyboard.press('Escape')
+  await expect(imageSubpage).toBeHidden()
   await expect(specializedGroup).toBeVisible()
+  await expect(imageDrill).toBeFocused()
 
-  // Verify actual scrolling beneath the sticky header, including the translucent title background.
-  const scrollMetrics = await page.evaluate(() => {
-    const workspace = document.querySelector<HTMLElement>('#model-settings-pane .config-workspace')
-    const title = document.getElementById('settings-group-title')
-    const tabs = document.getElementById('settings-section-tabs')
-    if (!workspace || !title || !tabs) return null
+  // The body scrolls below a stationary translucent header and close button.
+  await expect(closeSettings).toBeVisible()
+  const scrollMetrics = await modelPane.evaluate((pane) => {
+    const workspace = pane.querySelector<HTMLElement>('.config-workspace')
+    const header = pane.querySelector<HTMLElement>('[data-testid="settings-page-header"]')
+    const close = document.getElementById('config-close')
+    if (!workspace || !header || !close) return null
+    const headerTop = header.getBoundingClientRect().top
+    const closeTop = close.getBoundingClientRect().top
     workspace.scrollTop = Math.min(260, workspace.scrollHeight - workspace.clientHeight)
-    const titleRect = title.getBoundingClientRect()
-    const tabsRect = tabs.getBoundingClientRect()
-    const workspaceRect = workspace.getBoundingClientRect()
-    const titleStyle = getComputedStyle(title)
-    const tabsStyle = getComputedStyle(tabs)
-    const workspaceStyle = getComputedStyle(workspace)
+    const headerRect = header.getBoundingClientRect()
+    const closeRect = close.getBoundingClientRect()
+    const headerStyle = getComputedStyle(header)
     return {
       scrolledTop: workspace.scrollTop,
-      titleBottom: titleRect.bottom,
-      tabsBottom: tabsRect.bottom,
-      workspaceTop: workspaceRect.top,
-      titleBorderBottom: titleStyle.borderBottomWidth,
-      tabsBorderBottom: tabsStyle.borderBottomWidth,
-      titleBg: titleStyle.backgroundColor,
-      tabsBg: tabsStyle.backgroundColor,
-      workspaceOverflowY: workspaceStyle.overflowY,
+      headerBottom: headerRect.bottom,
+      closeBottom: closeRect.bottom,
+      headerShift: Math.abs(headerRect.top - headerTop),
+      closeShift: Math.abs(closeRect.top - closeTop),
+      workspaceTop: workspace.getBoundingClientRect().top,
+      headerBorderBottom: headerStyle.borderBottomWidth,
+      headerBg: headerStyle.backgroundColor,
+      workspaceOverflowY: getComputedStyle(workspace).overflowY,
       cls: (window as unknown as { __aghCls?: () => number }).__aghCls?.() ?? 0,
     }
   })
   expect(scrollMetrics).not.toBeNull()
-  if (!scrollMetrics) throw new Error('missing scrollMetrics')
+  if (!scrollMetrics) throw new Error('Expected the model header, close action and scroll body')
   expect(scrollMetrics.scrolledTop).toBeGreaterThan(0)
-  expect(scrollMetrics.titleBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
-  expect(scrollMetrics.tabsBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
-  expect(scrollMetrics.titleBorderBottom !== '0px' || scrollMetrics.tabsBorderBottom !== '0px').toBe(true)
-  expect(alphaOf(scrollMetrics.titleBg)).toBeGreaterThanOrEqual(0.85)
+  expect(scrollMetrics.headerBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
+  expect(scrollMetrics.closeBottom).toBeLessThanOrEqual(scrollMetrics.workspaceTop + 1)
+  expect(scrollMetrics.headerShift).toBeLessThanOrEqual(1)
+  expect(scrollMetrics.closeShift).toBeLessThanOrEqual(1)
+  expect(scrollMetrics.headerBorderBottom).toBe('0px')
+  expect(alphaOf(scrollMetrics.headerBg)).toBeGreaterThanOrEqual(0.85)
   expect(scrollMetrics.workspaceOverflowY).toBe('auto')
   expect(scrollMetrics.cls).toBe(0)
 
@@ -611,6 +668,17 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await expect(page.locator('#settings-sections-pane .agnes-settings-modes input[type="radio"]')).toHaveCount(
     3,
   )
+
+  const settingsOpener = page.locator('#settings')
+  await closeSettings.click()
+  await expect(settingsDialog).toBeHidden()
+  await expect.poll(settingsRoute).toBeNull()
+  await expect(settingsOpener).toBeFocused()
+  await settings(page, 'zh-CN')
+  await page.keyboard.press('Escape')
+  await expect(settingsDialog).toBeHidden()
+  await expect.poll(settingsRoute).toBeNull()
+  await expect(settingsOpener).toBeFocused()
 
   // Direct URL /?settings=model/add-account renders full 3-tier provider card wall (height > 200px) on narrow 720 dark AND desktop 1440 light.
   for (const check of [

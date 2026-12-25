@@ -1,13 +1,23 @@
+import { randomUUID } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Event, EventInput } from '@agnes/core-common/types'
-import { projectUI, type SlotFillRunner, UIProjectionCell } from '@agnes/core-ledger/project/ui'
+import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
+import {
+  markIncomplete,
+  projectUI,
+  type SlotFillRunner,
+  UIProjectionCell,
+} from '@agnes/core-ledger/project/ui'
 import type { ApprovalVerdict, UINode } from '@agnes/protocol'
-import { validateAgainst, validateSlotPayload } from '@agnes/protocol'
+import { rpcError, validateAgainst, validateSlotPayload } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { approvalFactsOf } from '../../core-ledger/src/project/approval-subject.js'
 import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { queueProjectionRead } from '../src/step/history.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { fakeProvider, sentFor, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -31,6 +41,26 @@ async function input(session: SessionImpl) {
 const run = (session: SessionImpl) => session.run({ until: 'turn-end', signal: new AbortController().signal })
 const kind = <K extends UINode['kind']>(nodes: UINode[], target: K) =>
   nodes.filter((node): node is Extract<UINode, { kind: K }> => node.kind === target)
+type ReadHistory = (
+  ...args: [
+    ...Parameters<SessionImpl['projectUIHistory']>,
+    access: { reader: string; signal?: AbortSignal } | { reader?: string; signal: AbortSignal },
+  ]
+) => ReturnType<SessionImpl['projectUIHistory']>
+const readHistory = (session: SessionImpl) => session.projectUIHistory.bind(session) as ReadHistory
+type ReadOpening = (
+  opts: Parameters<SessionImpl['projectUIOpening']>[0],
+  signal: AbortSignal,
+) => ReturnType<SessionImpl['projectUIOpening']>
+const readOpening = (session: SessionImpl): ReadOpening => session.projectUIOpening.bind(session)
+const readPatch = (session: SessionImpl) =>
+  session.projectUIPatch.bind(session) as (
+    ...args: [...Parameters<SessionImpl['projectUIPatch']>, signal: AbortSignal]
+  ) => ReturnType<SessionImpl['projectUIPatch']>
+const readPatchFallback = (session: SessionImpl) =>
+  session.projectUI.bind(session) as (
+    ...args: [...Parameters<SessionImpl['projectUI']>, signal: AbortSignal]
+  ) => ReturnType<SessionImpl['projectUI']>
 const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> = {}): EventInput => ({
   type,
   data,
@@ -39,6 +69,24 @@ const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> 
   trust: 'trusted',
   ...extra,
 })
+const message = (text: string) => row('user/message', { content: [{ type: 'text', text }] })
+
+function stampedStorage() {
+  const original = new MemoryStorage()
+  const stamp = vi.fn<NonNullable<StorageAdapter['historyReadStamp']>>().mockResolvedValue(Symbol())
+  return { storage: Object.assign(original, { historyReadStamp: stamp }), stamp }
+}
+
+async function oldCut(over: Parameters<typeof open>[0] = { provider: fakeProvider([]) }, count = 3) {
+  const { storage, stamp } = stampedStorage()
+  const { session } = await open({ ...over, storage })
+  await session.append(Array.from({ length: count }, (_, index) => message(`message ${index + 1}`)))
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const read = storage.scan.bind(storage)
+  const scan = vi.spyOn(storage, 'scan')
+  return { session, storage, stamp, read, scan, cut, access: { reader: randomUUID() } }
+}
 
 it('projects empty defaults without invented generation, state or budget', async () => {
   expect(await projectUI([], { sessionKey: 'empty' })).toEqual({
@@ -122,7 +170,8 @@ it('pages through adapter scan caps instead of silently truncating a long sessio
 })
 
 it('opens a bounded live tail without cloning through storage and pages a stable historical cut', async () => {
-  const { session, storage } = await open({ provider: fakeProvider([]) })
+  const { storage } = stampedStorage()
+  const { session } = await open({ provider: fakeProvider([]), storage })
   await session.append(
     Array.from({ length: 1000 }, (_, index) =>
       row('user/message', { content: [{ type: 'text', text: `bounded ${index + 1}` }] }),
@@ -142,11 +191,14 @@ it('opens a bounded live tail without cloning through storage and pages a stable
 
   const cut = opening.timeline.upto
   await session.append([row('user/message', { content: [{ type: 'text', text: 'after stable cut' }] })])
-  const firstHistory = await session.projectUIHistory(cut, opening.startIndex, {
+  const access = { reader: randomUUID() }
+  const history = readHistory(session)
+  const options = {
     surface: 'tui',
     limit: 37,
     maxBytes: 1024 * 1024,
-  })
+  } as const
+  const firstHistory = await history(cut, opening.startIndex, options, access)
   expect(firstHistory).toMatchObject({
     cut,
     hasEarlier: true,
@@ -155,15 +207,23 @@ it('opens a bounded live tail without cloning through storage and pages a stable
   })
   expect(firstHistory.nodes).toHaveLength(37)
   expect(JSON.stringify(firstHistory.nodes)).not.toContain('after stable cut')
+  const scannedRows = async () =>
+    (await Promise.all(scan.mock.results.map((result) => result.value))).reduce(
+      (total, events) => total + events.length,
+      0,
+    )
+  expect(await scannedRows()).toBe(cut)
+  const node = kind(firstHistory.nodes, 'user')[0]
+  if (!node) throw new Error('user message was not projected')
+  node.content[0] = { type: 'text', text: 'mutated return value' }
+  expect(JSON.stringify(await history(cut, opening.startIndex, options, access))).not.toContain(
+    'mutated return value',
+  )
 
   const seen = new Set(opening.timeline.nodes.map((node) => node.id))
   let before = opening.startIndex
   while (before > 0) {
-    const page = await session.projectUIHistory(cut, before, {
-      surface: 'tui',
-      limit: 137,
-      maxBytes: 1024 * 1024,
-    })
+    const page = await history(cut, before, { ...options, limit: 137 }, access)
     expect(page.totalNodes).toBe(1000)
     for (const node of page.nodes) {
       expect(seen.has(node.id)).toBe(false)
@@ -173,6 +233,565 @@ it('opens a bounded live tail without cloning through storage and pages a stable
     before = page.startIndex
   }
   expect(seen.size).toBe(1000)
+  expect(await scannedRows()).toBe(cut)
+})
+
+it('stops historical opening after the in-flight page and recovers at the same cut', async () => {
+  const { session, storage, ui } = await open({ provider: fakeProvider([]) })
+  await session.append(Array.from({ length: 1001 }, (_, index) => message(`message ${index + 1}`)))
+  markIncomplete(ui)
+  const opts = { surface: 'tui', maxNodes: 17 } as const
+  const control = new AbortController()
+  const reason = new Error('opening superseded')
+  const read = storage.scan.bind(storage)
+  let physicalRows = 0
+  vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+    const page = await read(key, query)
+    physicalRows += page.length
+    control.abort(reason)
+    return page
+  })
+
+  await expect(readOpening(session)(opts, AbortSignal.abort(reason))).rejects.toBe(reason)
+  expect(physicalRows).toBe(0)
+  const stopped = await readOpening(session)(opts, control.signal).catch((error: unknown) => error)
+  expect(physicalRows).toBe(500)
+  expect(stopped).toBe(reason)
+  physicalRows = 0
+  const resumed = await readOpening(session)(opts, new AbortController().signal)
+  expect(resumed).toMatchObject({ hasEarlier: true, startIndex: 984, totalNodes: 1001 })
+  expect(resumed).toEqual(await session.projectUIOpening(opts))
+  expect(physicalRows).toBe(session.lastSeq * 2)
+})
+
+it.each([
+  ['opening', 'abort'],
+  ['opening', 'revoke'],
+  ['opening', 'error'],
+  ['history', 'abort'],
+  ['history', 'revoke'],
+  ['history', 'error'],
+  ['patch', 'abort'],
+  ['patch', 'revoke'],
+  ['patch', 'abort and error'],
+  ['patch fallback', 'abort'],
+  ['patch fallback', 'revoke'],
+  ['patch fallback', 'error'],
+] as const)(
+  'keeps a blocked %s serialized through guard %s and recovers without filling it',
+  async (projection, cause) => {
+    let revoke = () => {}
+    const { session } = await open({
+      provider: fakeProvider([]),
+      onHistoryAuthorizationChanged: (notify) => {
+        revoke = notify
+        return () => {}
+      },
+    })
+    await session.append([message('baseline')])
+    const baseline = await session.projectUIOpening({ maxNodes: 1 })
+    const control = new AbortController()
+    const reason = new Error('guard interrupted')
+    let enter = () => {}
+    let release = () => {}
+    const started = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    session.catchUpSummaryReceipts = async () => {
+      delete session.catchUpSummaryReceipts
+      enter()
+      await blocked
+      if (cause === 'abort and error') throw new Error('late receipt failure')
+      if (cause === 'error') throw reason
+    }
+    const fills = vi.fn<SlotFillRunner>(async () => [])
+    const opts = { surface: 'web', fills } as const
+    const read = (signal: AbortSignal) => {
+      const cut = baseline.timeline.upto
+      if (projection === 'opening') return readOpening(session)(opts, signal)
+      if (projection === 'history') return readHistory(session)(cut, 1, opts, { signal })
+      if (projection === 'patch') return readPatch(session)(cut, undefined, opts, signal)
+      return readPatchFallback(session)(undefined, opts, signal)
+    }
+    let activeSettled = false
+    const first = read(control.signal)
+      .catch((error: unknown) => error)
+      .finally(() => {
+        activeSettled = true
+      })
+    await started
+    const queued = new AbortController()
+    queued.signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { once: true })
+    let queuedError: unknown
+    const ignored = read(queued.signal).catch((error: unknown) => {
+      queuedError = error
+    })
+    let patchReturned = false
+    let patch: ReturnType<SessionImpl['projectUIPatch']> | undefined
+    try {
+      queued.abort(reason)
+      if (cause === 'abort' || cause === 'abort and error') control.abort(reason)
+      if (cause === 'revoke') revoke()
+      await session.append([message('after baseline')])
+      patch = session.projectUIPatch(baseline.timeline.upto).then((result) => {
+        patchReturned = true
+        return result
+      })
+      // The queued caller can stop while the active read still owns the projection lock.
+      await vi.waitFor(() => expect(queuedError).toBe(reason), { timeout: 500 })
+      expect(getEventListeners(queued.signal, 'abort')).toEqual([])
+      expect(activeSettled).toBe(false)
+      expect(patchReturned).toBe(false)
+    } finally {
+      release()
+      await Promise.allSettled([first, ignored, patch])
+    }
+    if (cause === 'revoke')
+      await expect(first).resolves.toEqual(
+        rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' }),
+      )
+    else await expect(first).resolves.toBe(reason)
+    expect(getEventListeners(queued.signal, 'abort')).toEqual([])
+    expect(getEventListeners(control.signal, 'abort')).toEqual([])
+    expect(fills).not.toHaveBeenCalled()
+    expect(await patch).toMatchObject({
+      kind: 'patch',
+      patch: { from: baseline.timeline.upto, upto: session.lastSeq },
+    })
+    await expect(readOpening(session)({ maxNodes: 1 }, new AbortController().signal)).resolves.toMatchObject({
+      timeline: { upto: session.lastSeq },
+      totalNodes: 2,
+    })
+    if (projection === 'history')
+      await expect(read(new AbortController().signal)).resolves.toMatchObject({
+        cut: baseline.timeline.upto,
+        totalNodes: 1,
+      })
+  },
+)
+
+it.each(['throws', 'rejects'] as const)('stops observing cancellation when enqueue %s', async (failure) => {
+  const control = new AbortController()
+  const reason = new Error('history projection could not be queued')
+  let checkedAfterAbort = false
+  const check = () => {
+    checkedAfterAbort = control.signal.aborted
+    control.signal.throwIfAborted()
+  }
+  const enqueue = () => {
+    if (failure === 'throws') throw reason
+    return Promise.reject(reason)
+  }
+
+  await expect(queueProjectionRead(control.signal, check, enqueue, async () => {})).rejects.toBe(reason)
+  control.abort()
+  expect(checkedAfterAbort).toBe(false)
+})
+
+it.each(['opening', 'history', 'patch replacement', 'patch fallback'] as const)(
+  'stops dispatching dynamic and live fills on %s abort',
+  async (projection) => {
+    const { session } = await open()
+    await input(session)
+    await run(session)
+    await input(session)
+    await run(session)
+    const control = new AbortController()
+    const reason = new Error('fill superseded')
+    const triggers: string[] = []
+    const fills: SlotFillRunner = async (_surface, trigger) => {
+      triggers.push(trigger.kind)
+      control.abort(reason)
+      return []
+    }
+    const liveFills: SlotFillRunner = async (_surface, trigger) => {
+      triggers.push(`live ${trigger.kind}`)
+      return []
+    }
+    const opts = { surface: 'web', fills, liveFills } as const
+    const cut = session.lastSeq
+    if (projection === 'history') await session.append([message('past the cut')])
+    const read = (signal: AbortSignal) => {
+      if (projection === 'opening') return readOpening(session)(opts, signal)
+      if (projection === 'history') return readHistory(session)(cut, 1, opts, { signal })
+      if (projection === 'patch replacement') return readPatch(session)(0, undefined, opts, signal)
+      return readPatchFallback(session)(undefined, opts, signal)
+    }
+    const stopped = await read(control.signal).catch((error: unknown) => error)
+    expect(triggers).toEqual(['turn_end'])
+    expect(stopped).toBe(reason)
+    triggers.length = 0
+    await read(new AbortController().signal)
+    expect(triggers).toEqual(['turn_end', 'turn_end', 'tick', 'live tick'])
+  },
+)
+
+it('reuses history only for the explicitly bound reader and cut', async () => {
+  let authorizationChanged = () => {}
+  const { session, cut, stamp, scan, access } = await oldCut({
+    provider: fakeProvider([]),
+    onHistoryAuthorizationChanged: (notify) => {
+      authorizationChanged = notify
+      return () => {}
+    },
+  })
+  const history = readHistory(session)
+  await history(session.lastSeq, 1, {}, access)
+  const ordinaryOpts = { surface: 'tui' as const, ...access }
+  const publicPage = await session.projectUIHistory(cut, 2, ordinaryOpts)
+  expect(stamp).not.toHaveBeenCalled()
+  scan.mockClear()
+
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  const second = { reader: randomUUID() }
+  expect(await history(cut, 2, {}, second)).toEqual(publicPage)
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(publicPage)).not.toContain(access.reader)
+  await history(cut - 1, 2, {}, access)
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(5)
+  await session.projectUIHistory(cut, 2)
+  expect(scan).toHaveBeenCalledTimes(6)
+  await history(cut, 2, {}, access)
+  expect(scan).toHaveBeenCalledTimes(6)
+
+  const queued = history(cut, 2, {}, access)
+  authorizationChanged()
+  const denial = rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' })
+  await expect(queued).rejects.toEqual(denial)
+  const freshAccess = { reader: randomUUID() }
+  expect(await history(cut, 2, {}, freshAccess)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(7)
+
+  const fills = vi.fn<SlotFillRunner>(async () => {
+    authorizationChanged()
+    return []
+  })
+  await expect(history(cut, 2, { surface: 'web', fills }, freshAccess)).rejects.toEqual(denial)
+  expect(fills).toHaveBeenCalledTimes(1)
+  expect(scan).toHaveBeenCalledTimes(7)
+  expect(await history(cut, 2, {}, { reader: randomUUID() })).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(8)
+})
+
+it.each(['rewrite', 'delete'] as const)('re-reads a same-tail middle row after a %s', async (change) => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const before = await history(cut, 3, {}, access)
+  const head = session.lastSeq
+  const target = cut - 1
+  scan.mockImplementation(async (key, query) => {
+    const rows = await read(key, query)
+    return change === 'delete'
+      ? rows.filter((event) => event.seq !== target)
+      : rows.map((event) => (event.seq === target ? { ...event, data: message('rewritten').data } : event))
+  })
+  stamp.mockResolvedValue(Symbol())
+  if (change === 'delete') {
+    await expect(history(cut, 3, {}, access)).rejects.toMatchObject({
+      code: 'E_STORAGE_FAULT',
+      detail: { expectedSeq: target, actualSeq: cut, cut },
+    })
+  } else {
+    const next = await history(cut, 3, {}, access)
+    expect(next).not.toEqual(before)
+    expect(JSON.stringify(next)).toContain('rewritten')
+  }
+  expect(session.lastSeq).toBe(head)
+  expect(scan).toHaveBeenCalledTimes(2)
+})
+
+it('leaves the cut cold after an unavailable marker or a marker change during scanning', async () => {
+  const { session, cut, stamp, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const base = await history(cut, 3, {}, access)
+  stamp.mockRejectedValueOnce(new Error('marker unavailable'))
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  stamp.mockResolvedValueOnce(Symbol()).mockResolvedValue(Symbol())
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(4)
+  stamp.mockResolvedValueOnce(undefined)
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(5)
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(6)
+})
+
+it('refreshes dynamic fills and rechecks the parent without replaying fills when the stamp moves', async () => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const payload = { text: 'original fill', level: 'info' as const }
+  const scannedText = { type: 'text', text: 'message 2' }
+  scan.mockImplementationOnce(async (key, query) =>
+    (await read(key, query)).map((event) =>
+      event.seq === cut - 1 ? { ...event, data: { content: [scannedText] } } : event,
+    ),
+  )
+  const fills = vi.fn<SlotFillRunner>(async () => [{ slot: 'status.line', extId: 'test', payload }])
+  fills.mockImplementationOnce(async () => {
+    scannedText.text = 'mutated scan row'
+    return [{ slot: 'status.line', extId: 'test', payload }]
+  })
+  const opts = { surface: 'web', fills } as const
+  const base = await history(cut, 4, opts, access)
+  expect(kind(base.nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  payload.text = 'new fill'
+  expect(kind(base.nodes, 'slot')[0]?.fill.payload).toMatchObject({ text: 'original fill' })
+  const hit = await history(cut, 4, opts, access)
+  expect(kind(hit.nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  expect(kind(hit.nodes, 'user')).toEqual(kind(base.nodes, 'user'))
+  expect(JSON.stringify(hit.nodes)).not.toContain('mutated scan row')
+  expect(scan).toHaveBeenCalledTimes(1)
+
+  fills.mockImplementationOnce(async () => {
+    await session.append([message('concurrent append')])
+    stamp.mockResolvedValue(Symbol())
+    return [{ slot: 'status.line', extId: 'test', payload }]
+  })
+  expect(kind((await history(cut, 4, opts, access)).nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  expect(fills).toHaveBeenCalledTimes(3)
+  expect(scan).toHaveBeenCalledTimes(2)
+
+  fills.mockImplementationOnce(async () => {
+    scan.mockImplementation(async (key, query) =>
+      (await read(key, query)).map((event) =>
+        event.seq === cut - 1 ? { ...event, data: message('changed during fill').data } : event,
+      ),
+    )
+    stamp.mockResolvedValue(Symbol())
+    return []
+  })
+  await expect(history(cut, 3, opts, access)).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  expect(fills).toHaveBeenCalledTimes(4)
+  expect(scan).toHaveBeenCalledTimes(4)
+  expect(JSON.stringify(await history(cut, 3, {}, access))).toContain('changed during fill')
+})
+
+it('refuses to publish an already filled page if its one recheck crosses a second write', async () => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  await history(cut, 3, {}, access)
+  const fills = vi.fn<SlotFillRunner>(async () => {
+    stamp.mockResolvedValue(Symbol())
+    scan.mockImplementationOnce(async (key, query) => {
+      const events = await read(key, query)
+      stamp.mockResolvedValue(Symbol())
+      return events
+    })
+    return []
+  })
+  await expect(history(cut, 3, { surface: 'web', fills }, access)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
+  expect(fills).toHaveBeenCalledTimes(1)
+  expect(scan).toHaveBeenCalledTimes(2)
+  expect(await history(cut, 3, {}, access)).toEqual(await session.projectUIHistory(cut, 3))
+  expect(scan).toHaveBeenCalledTimes(4)
+})
+
+it('skips an inherited prefix even when the provider offers a stamp', async () => {
+  const { session, storage, cut, stamp } = await oldCut()
+  await storage.createChild(session.key, cut, 'inherited')
+  const { session: child, log } = await open({ key: 'inherited', storage, provider: fakeProvider([]) })
+  await child.append([message('own')])
+  await log.fullVerified()
+  const history = readHistory(child)
+  expect(await history(cut, 3, {}, { reader: randomUUID() })).toEqual(await child.projectUIHistory(cut, 3))
+  expect(stamp).not.toHaveBeenCalled()
+})
+
+it.each(['with reader', 'without reader', 'patch replacement', 'patch fallback'] as const)(
+  'stops parent scans on cancellation %s',
+  async (mode) => {
+    const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
+    const project = (signal: AbortSignal) => {
+      if (mode === 'patch replacement') return readPatch(session)(0, cut, {}, signal)
+      if (mode === 'patch fallback') return readPatchFallback(session)(cut, {}, signal)
+      const reader = mode === 'with reader' ? access : {}
+      return readHistory(session)(cut, 2, {}, { ...reader, signal })
+    }
+    const cancelled = new Error('request cancelled')
+
+    await expect(project(AbortSignal.abort(cancelled))).rejects.toBe(cancelled)
+    expect(stamp).not.toHaveBeenCalled()
+    expect(scan).not.toHaveBeenCalled()
+
+    const paging = new AbortController()
+    scan.mockImplementationOnce(async (key, query) => {
+      const rows = await read(key, query)
+      paging.abort(cancelled)
+      return rows
+    })
+    await expect(project(paging.signal)).rejects.toBe(cancelled)
+    expect(scan).toHaveBeenCalledTimes(1)
+    expect(await scan.mock.results[0]?.value).toHaveLength(500)
+    const base = await project(new AbortController().signal)
+    expect(scan).toHaveBeenCalledTimes(3)
+    if (mode !== 'with reader') expect(stamp).not.toHaveBeenCalled()
+    const ordinary =
+      mode === 'patch replacement'
+        ? await session.projectUIPatch(0, cut)
+        : mode === 'patch fallback'
+          ? await session.projectUI(cut)
+          : await session.projectUIHistory(cut, 2)
+    expect(base).toEqual(ordinary)
+  },
+)
+
+it.each([
+  ['hit', 0, 0],
+  ['different reader', 2, 0],
+  ['signal only', 1, 0],
+  ['patch', 1, 0],
+  ['patch fallback', 1, 0],
+  ['stale stamp', 1, 2],
+  ['stamp moves during fill', 1, 2],
+] as const)(
+  'does not commit cancelled cache work on the %s path',
+  async (path, interruptedScans, retryScans) => {
+    const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
+    const history = readHistory(session)
+    const base = await history(cut, 2, {}, access)
+    scan.mockClear()
+    stamp.mockClear()
+    const publishing = new AbortController()
+    const cancelled = new Error('history request cancelled')
+    const fills: SlotFillRunner = async () => {
+      if (path === 'hit' || path === 'different reader') publishing.abort(cancelled)
+      if (path === 'stamp moves during fill') stamp.mockResolvedValue(Symbol())
+      return []
+    }
+    if (path !== 'hit' && path !== 'different reader') {
+      scan.mockImplementationOnce(async (key, query) => {
+        const rows = await read(key, query)
+        publishing.abort(cancelled)
+        return rows
+      })
+      if (path === 'stale stamp') stamp.mockResolvedValue(Symbol())
+    }
+    const { signal } = publishing
+    const readAccess =
+      path === 'signal only'
+        ? { signal }
+        : { reader: path === 'different reader' ? randomUUID() : access.reader, signal }
+    const opts = { surface: 'tui', fills } as const
+    const pending =
+      path === 'patch'
+        ? readPatch(session)(0, cut, opts, signal)
+        : path === 'patch fallback'
+          ? readPatchFallback(session)(cut, opts, signal)
+          : history(cut, 2, opts, readAccess)
+    await expect(pending).rejects.toBe(cancelled)
+    expect(scan).toHaveBeenCalledTimes(interruptedScans)
+    if (path === 'patch' || path === 'patch fallback') expect(stamp).not.toHaveBeenCalled()
+    if (path === 'signal only') expect(stamp).not.toHaveBeenCalled()
+    scan.mockClear()
+    expect(await history(cut, 2, {}, access)).toEqual(base)
+    expect(scan).toHaveBeenCalledTimes(retryScans)
+  },
+)
+
+it('stops head history inline fills without scanning or sampling the cache', async () => {
+  const { session, scan, stamp } = await oldCut({
+    provider: fakeProvider([
+      toolTurn('read', { path: 'a' }),
+      textTurn('first'),
+      toolTurn('read', { path: 'b' }),
+      textTurn('second'),
+    ]),
+  })
+  await input(session)
+  await run(session)
+  await input(session)
+  await run(session)
+  const cut = session.lastSeq
+  const control = new AbortController()
+  const reason = new Error('head history cancelled')
+  const inlineFills = vi.fn<SlotFillRunner>(async () => {
+    control.abort(reason)
+    return []
+  })
+  scan.mockClear()
+  const baseline = await session.projectUIOpening({ maxNodes: 1 })
+  const before = baseline.totalNodes
+  const opts = { surface: 'web', inlineFills } as const
+  await expect(readHistory(session)(cut, before, opts, { signal: control.signal })).rejects.toBe(reason)
+  expect(inlineFills).toHaveBeenCalledOnce()
+  expect(scan).not.toHaveBeenCalled()
+  expect(stamp).not.toHaveBeenCalled()
+  await expect(
+    readHistory(session)(cut, before, opts, { signal: new AbortController().signal }),
+  ).resolves.toEqual(await session.projectUIHistory(cut, before, opts))
+})
+
+it('releases idle history cuts across sessions and discards a cut during close and reopen', async () => {
+  const first = await oldCut()
+  const second = await oldCut()
+  const history = readHistory(first.session)
+  const otherHistory = readHistory(second.session)
+  const base = await first.session.projectUIHistory(first.cut, 3)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await history(first.cut, 3, {}, first.access)
+    await otherHistory(second.cut, 3, {}, second.access)
+    expect(vi.getTimerCount()).toBe(2)
+
+    let reached = () => {}
+    const sampling = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    first.stamp.mockImplementationOnce(async () => {
+      reached()
+      await held
+      return undefined
+    })
+    const pending = history(first.cut, 3, {}, first.access)
+    await sampling
+    await first.session.close()
+    expect(vi.getTimerCount()).toBe(1)
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'E_CLOSED' })
+    vi.advanceTimersByTime(10_001)
+    expect(vi.getTimerCount()).toBe(0)
+    await otherHistory(second.cut, 3, {}, second.access)
+    expect(second.scan).toHaveBeenCalledTimes(2)
+    await second.session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+  const reopened = await open({ storage: first.storage, provider: fakeProvider([]), writerRunId: 'new' })
+  await reopened.log.fullVerified()
+  first.scan.mockClear()
+  expect(await readHistory(reopened.session)(first.cut, 3, {}, first.access)).toEqual(base)
+  expect(first.scan).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { count: 1, data: { padding: 'x'.repeat(9 * 1024 * 1024) }, case: 'one oversized row' },
+  { count: 52, data: { padding: 'x'.repeat(160 * 1024) }, case: 'a prefix above the aggregate limit' },
+  { count: 1, data: { value: -0 }, case: 'a value changed by JSON encoding' },
+])('projects $case through the scan path', async ({ count, data }) => {
+  const { storage } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
+  await session.append(Array.from({ length: count }, () => row('x/test/padding', data, { ignorable: true })))
+  await session.append([message('within the old cut')])
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const scan = vi.spyOn(storage, 'scan')
+  const access = { reader: randomUUID() }
+  const history = readHistory(session)
+  const page = await history(cut, 1, {}, access)
+  expect(JSON.stringify(page)).toContain('within the old cut')
+  expect(await history(cut, 1, {}, access)).toEqual(page)
+  expect(scan).toHaveBeenCalledTimes(2)
 })
 
 it('honors the opening byte budget at node boundaries and reports global patch coordinates', async () => {
@@ -195,7 +814,8 @@ it('honors the opening byte budget at node boundaries and reports global patch c
 })
 
 it('keeps a ten-thousand-node opening snapshot at the frozen default tail size', async () => {
-  const { session, storage } = await open({ provider: fakeProvider([]) })
+  const { storage, stamp } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
   await session.append(
     Array.from({ length: 10_000 }, (_, index) =>
       row('user/message', { content: [{ type: 'text', text: `ten-k ${index + 1}` }] }),
@@ -208,6 +828,10 @@ it('keeps a ten-thousand-node opening snapshot at the frozen default tail size',
   expect(JSON.stringify(opening.timeline.nodes.at(-1))).toContain('ten-k 10000')
   expect(new TextEncoder().encode(JSON.stringify(opening.timeline)).byteLength).toBeLessThan(256 * 1024)
   expect(scan).not.toHaveBeenCalled()
+  await session.append([message('past the row limit')])
+  const history = await readHistory(session)(opening.timeline.upto, 1, {}, { reader: randomUUID() })
+  expect(history.totalNodes).toBe(10_000)
+  expect(stamp).not.toHaveBeenCalled()
 })
 
 it.each(['tui', 'web'] as const)('projects permission-only changes for %s subscribers', async (surface) => {
@@ -278,6 +902,48 @@ it('falls back to an authoritative historical replacement when append races past
   expect(JSON.stringify(update.timeline.nodes)).toContain('at cut')
   expect(JSON.stringify(update.timeline.nodes)).not.toContain('after cut')
   expect(scan).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['web', 'journal patch'],
+  ['tui', 'journal patch'],
+  ['web', 'stale baseline'],
+  ['tui', 'stale baseline'],
+  ['web', 'explicit replacement'],
+  ['web', 'patch fallback'],
+] as const)('keeps a coherent %s %s when a live fill advances the head', async (surface, projection) => {
+  const { session } = await open({ provider: fakeProvider([]) })
+  const after = session.lastSeq
+  await session.append([message('first')])
+  const cut = session.lastSeq
+  if (projection === 'stale baseline') session.d.ui.sealReplay()
+  const signal = new AbortController().signal
+  const timeline = await session.projectUI(cut, { surface, liveFills: async () => [] })
+  const liveFills = vi.fn<SlotFillRunner>(async () => {
+    if (session.lastSeq === cut) await session.append([message('during fill')])
+    return []
+  })
+  const opts = {
+    surface,
+    liveFills,
+    ...(projection === 'explicit replacement' ? { fills: async () => [] } : {}),
+  }
+  const result =
+    projection === 'patch fallback'
+      ? { kind: 'replace', timeline: await readPatchFallback(session)(undefined, opts, signal) }
+      : await readPatch(session)(after, undefined, opts, signal)
+  expect(liveFills).toHaveBeenCalledTimes(1)
+  expect(session.lastSeq).toBeGreaterThan(cut)
+  if (projection === 'journal patch') {
+    expect(result).toMatchObject({
+      kind: 'patch',
+      patch: { from: after, upto: cut, totalNodes: 1, opState: timeline.opState },
+    })
+  } else expect(result).toEqual({ kind: 'replace', timeline })
+  await expect(readPatch(session)(cut, undefined, { surface }, signal)).resolves.toMatchObject({
+    kind: 'patch',
+    patch: { from: cut, upto: session.lastSeq, totalNodes: 2 },
+  })
 })
 
 it('bounds the change journal and rejects gaps instead of publishing a plausible delta', async () => {
@@ -388,6 +1054,23 @@ it('groups approval continuation into one lane-isolated turn with measured cost 
   ]
 
   const timeline = await projectUI(events, { sessionKey: 'approval-chain', lane: 'main' })
+  const cell = new UIProjectionCell('approval-chain')
+  const pageOptions = { maxNodes: 100, maxBytes: 1024 * 1024 }
+  for (const [start, end] of [
+    [0, 1],
+    [1, 5],
+    [5, 7],
+    [7, 8],
+    [8, events.length],
+  ] as const) {
+    cell.apply(events.slice(start, end))
+    const replayed = await projectUI(events.slice(0, end), { sessionKey: 'approval-chain' })
+    expect((await cell.opening(pageOptions)).timeline).toEqual(replayed)
+    expect(cell.history(cell.upto, replayed.nodes.length, 0, pageOptions.maxBytes).turns).toEqual([])
+    expect(cell.history(cell.upto, replayed.nodes.length, 100, pageOptions.maxBytes).turns).toEqual(
+      replayed.turns.filter((turn) => turn.nodeIds.length > 0),
+    )
+  }
   expect(kind(timeline.nodes, 'approval')[0]?.options).toEqual(['allow_once', 'allow_always', 'reject_once'])
   // The node keeps the position it first appeared at; `decidedSeq` is where it ended, after the turn
   // had already parked, and a node that has not ended carries none.
@@ -858,7 +1541,7 @@ it('preserves a turn error before inference in live patches and through a reopen
   const provider = fakeProvider([])
   const { session, storage } = await open({ provider })
   await input(session)
-  const baseline = await session.projectUI()
+  const baseline = (await session.projectUIOpening()).timeline
   const error = { code: 'BUDGET_EXCEEDED', message: 'Increase the context budget or reset it to automatic.' }
   await session.endTurn('budget', { error })
   const timeline = await session.projectUI()
@@ -870,7 +1553,11 @@ it('preserves a turn error before inference in live patches and through a reopen
   expect(validateAgainst(UITimeline, { ...timeline, generation: 1 }).ok).toBe(true)
   await session.close()
   const reopened = (await open({ provider, storage })).session
-  expect((await reopened.projectUI()).turns).toEqual(timeline.turns)
+  const opening = await reopened.projectUIOpening()
+  expect(opening.timeline.turns).toEqual(timeline.turns)
+  expect((await reopened.projectUIHistory(opening.timeline.upto, opening.totalNodes)).turns).toEqual(
+    timeline.turns,
+  )
 })
 
 it('preserves a failed tool result through a reopen without declaring completion', async () => {
@@ -1009,7 +1696,75 @@ it('rejects invalid bounds and unknown events rather than returning a plausible 
   await expect(projectUI([{ type: 'bad', seq: 1 } as Event], { sessionKey: 's' })).rejects.toMatchObject({
     code: 'E_UNKNOWN_EVENT',
   })
+  const { session, cut, scan, stamp } = await oldCut()
+  const history = readHistory(session)
+  const signal = new AbortController().signal
+  const invalid = { code: 'E_ENVELOPE' }
+  await expect(history(session.lastSeq + 1, 0, {}, { signal })).rejects.toMatchObject(invalid)
+  await expect(history(cut, -1, {}, { signal })).rejects.toMatchObject(invalid)
+  const reason = new Error('cancelled before admission')
+  await expect(history(cut, -1, {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+  await expect(readPatch(session)(-1, cut, {}, signal)).rejects.toMatchObject(invalid)
+  await expect(readPatchFallback(session)(-1, {}, signal)).rejects.toMatchObject(invalid)
+  await expect(readPatch(session)(-1, cut, {}, AbortSignal.abort(reason))).rejects.toBe(reason)
+  await expect(readPatchFallback(session)(-1, {}, AbortSignal.abort(reason))).rejects.toBe(reason)
+  expect(scan).not.toHaveBeenCalled()
+  expect(stamp).not.toHaveBeenCalled()
+  await expect(history(cut, 4, {}, { signal })).rejects.toMatchObject(invalid)
 })
+
+it.each([
+  ['tui', 'inline', 'abort'],
+  ['tui', 'live', 'abort'],
+  ['web', 'live', 'revoke'],
+] as const)(
+  'refuses a %s journal patch when a %s fill triggers %s and recovers from the same coordinate',
+  async (surface, phase, stop) => {
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    let revoke = () => {}
+    const { session } = await open({
+      provider: fakeProvider([toolTurn('read', {}), toolTurn('read', {}), textTurn('done')]),
+      registry,
+      onHistoryAuthorizationChanged: (notify) => {
+        revoke = notify
+        return () => {}
+      },
+    })
+    const after = session.lastSeq
+    await input(session)
+    await run(session)
+    const cut = session.lastSeq
+    const control = new AbortController()
+    const reason = new Error('patch superseded')
+    const triggers: string[] = []
+    session.d.slotFills = () => async (_surface, trigger) => {
+      triggers.push(trigger.kind)
+      if (phase === 'inline' || trigger.kind === 'tick') {
+        if (stop === 'abort') control.abort(reason)
+        else if (session.lastSeq === cut) {
+          await session.append([message('after revocation cut')])
+          revoke()
+        }
+      }
+      return []
+    }
+    const opts = { surface }
+    const stopped = readPatch(session)(after, undefined, opts, control.signal)
+    if (stop === 'abort') await expect(stopped).rejects.toBe(reason)
+    else {
+      await expect(stopped).rejects.toEqual(
+        rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' }),
+      )
+      expect(session.lastSeq).toBeGreaterThan(cut)
+    }
+    expect(triggers).toEqual(phase === 'inline' ? ['tool_result'] : ['tool_result', 'tool_result', 'tick'])
+    triggers.length = 0
+    const resumed = await readPatch(session)(after, undefined, opts, new AbortController().signal)
+    expect(resumed).toMatchObject({ kind: 'patch', patch: { from: after, upto: session.lastSeq } })
+    expect(triggers).toEqual(['tool_result', 'tool_result', 'tick'])
+  },
+)
 
 it('fills only supported surface triggers after real results, never pending tool cards', async () => {
   const registry = new ToolRegistry()
@@ -1161,53 +1916,97 @@ it('enforces the slot byte cap after schema validation with a valid payload cont
 })
 
 it('refuses projection after storage fault and reconstructs the committed prefix after reopening', async () => {
-  const { session, storage } = await open()
+  const { storage } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
   await input(session)
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const read = readHistory(session)
+  const access = { reader: randomUUID() }
+  await read(cut, 1, {}, access)
   const before = await session.projectUI()
   const failing = vi.spyOn(storage, 'commit').mockRejectedValueOnce(new Error('disk unavailable'))
   await expect(
     session.append([row('user/message', { content: [{ type: 'text', text: 'not committed' }] })]),
   ).rejects.toThrow()
   await expect(session.projectUI()).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  await expect(read(cut, 1, {}, access)).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  const signal = new AbortController().signal
+  await expect(readPatch(session)(cut, undefined, {}, signal)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
+  await expect(readPatchFallback(session)(undefined, {}, signal)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
   failing.mockRestore()
   await session.close()
   const reopened = (await open({ storage, provider: fakeProvider([]) })).session
   expect(await reopened.projectUI()).toEqual(before)
 })
 
-it('keeps two-turn notifications in source order and same-sequence fills stable', async () => {
-  const { session } = await open({ provider: fakeProvider([textTurn('first'), textTurn('second')]) })
-  await input(session)
-  await run(session)
-  await input(session)
-  await run(session)
-  const turnEnds = await session.scan({ type: 'turn/end', toSeq: session.lastSeq })
-  expect(turnEnds).toHaveLength(2)
-  const fills: SlotFillRunner = async (_surface, trigger) =>
-    trigger.kind === 'turn_end'
-      ? [
-          { slot: 'notification', extId: 'test/first', payload: { title: 'first fill', body: 'one' } },
-          { slot: 'notification', extId: 'test/second', payload: { title: 'second fill', body: 'two' } },
-        ]
-      : [{ slot: 'status.line', extId: 'test/tick', payload: { text: 'current', level: 'info' } }]
-  const timeline = await session.projectUI(undefined, { surface: 'web', fills })
-  const slots = kind(timeline.nodes, 'slot')
-  expect(slots.map((node) => [node.seq, node.fill.extId])).toEqual([
-    [turnEnds[0]?.seq, 'test/first'],
-    [turnEnds[0]?.seq, 'test/second'],
-    [turnEnds[1]?.seq, 'test/first'],
-    [turnEnds[1]?.seq, 'test/second'],
-    [session.lastSeq, 'test/tick'],
-  ])
-  const secondUser = kind(timeline.nodes, 'user')[1]
-  if (!secondUser || !slots[0] || !slots[1]) throw new Error('missing projected nodes')
-  expect(timeline.nodes.indexOf(slots[0])).toBeLessThan(timeline.nodes.indexOf(secondUser))
-  expect(timeline.nodes.indexOf(slots[1])).toBeLessThan(timeline.nodes.indexOf(secondUser))
-  expect(timeline.nodes.map((node) => node.seq)).toEqual(
-    timeline.nodes.map((node) => node.seq).sort((a, b) => (a ?? 0) - (b ?? 0)),
-  )
-  expect(timeline.nodes.at(-1)).toBe(slots.at(-1))
-})
+it.each(['stable head', 'append during fill'] as const)(
+  'keeps turn notifications in source order and same-sequence fills stable with %s',
+  async (mode) => {
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    const { session } = await open({
+      registry,
+      provider: fakeProvider([
+        toolTurn('read', {}),
+        textTurn('first'),
+        textTurn('second'),
+        toolTurn('read', {}),
+        textTurn('third'),
+      ]),
+    })
+    await input(session)
+    await run(session)
+    await input(session)
+    await run(session)
+    const cut = session.lastSeq
+    const base = await session.projectUI(cut, { surface: 'web' })
+    const turnEnds = await session.scan({ type: 'turn/end', toSeq: cut })
+    expect(turnEnds).toHaveLength(2)
+    const fills = vi.fn<SlotFillRunner>(async (_surface, trigger) => {
+      if (mode === 'append during fill' && session.lastSeq === cut) {
+        await input(session)
+        await run(session)
+      }
+      if (trigger.kind === 'tool_result') return []
+      return trigger.kind === 'turn_end'
+        ? [
+            { slot: 'notification', extId: 'test/first', payload: { title: 'first fill', body: 'one' } },
+            { slot: 'notification', extId: 'test/second', payload: { title: 'second fill', body: 'two' } },
+          ]
+        : [{ slot: 'status.line', extId: 'test/tick', payload: { text: 'current', level: 'info' } }]
+    })
+    const timeline = await session.projectUI(undefined, { surface: 'web', fills })
+    expect(fills.mock.calls.map(([, trigger]) => trigger.kind)).toEqual([
+      'tool_result',
+      'turn_end',
+      'turn_end',
+      'tick',
+    ])
+    if (mode === 'append during fill') expect(session.lastSeq).toBeGreaterThan(cut)
+    const slots = kind(timeline.nodes, 'slot')
+    expect({ ...timeline, nodes: timeline.nodes.filter((node) => node.kind !== 'slot') }).toEqual(base)
+    expect(slots.map((node) => [node.seq, node.fill.extId])).toEqual([
+      [turnEnds[0]?.seq, 'test/first'],
+      [turnEnds[0]?.seq, 'test/second'],
+      [turnEnds[1]?.seq, 'test/first'],
+      [turnEnds[1]?.seq, 'test/second'],
+      [cut, 'test/tick'],
+    ])
+    const secondUser = kind(timeline.nodes, 'user')[1]
+    if (!secondUser || !slots[0] || !slots[1]) throw new Error('missing projected nodes')
+    expect(timeline.nodes.indexOf(slots[0])).toBeLessThan(timeline.nodes.indexOf(secondUser))
+    expect(timeline.nodes.indexOf(slots[1])).toBeLessThan(timeline.nodes.indexOf(secondUser))
+    expect(timeline.nodes.map((node) => node.seq)).toEqual(
+      timeline.nodes.map((node) => node.seq).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    )
+    expect(timeline.nodes.at(-1)).toBe(slots.at(-1))
+  },
+)
 
 describe('cache health on the live projection cell', () => {
   const usageOpts = {

@@ -118,18 +118,26 @@ describe('history search route', () => {
       [['none', 'cross-site'], 200],
       [['cross-site', 'same-origin'], 403],
     ] as const) {
-      expect(
-        (
-          await handleHistorySearch({
-            method: 'GET',
-            search: '?q=alpha',
-            origin: undefined,
-            site: [...site],
-            expectedOrigin: origin,
-            searchHistory: async () => ({ items: [], truncated: false }),
-          })
-        ).status,
-      ).toBe(status)
+      const { signal } = new AbortController()
+      const calls: unknown[] = []
+      const result = await handleHistorySearch({
+        method: 'GET',
+        search: '?q=alpha&requestId=browser',
+        origin: undefined,
+        site: [...site],
+        expectedOrigin: origin,
+        signal,
+        searchHistory: async (params, received) => {
+          calls.push([params, received])
+          return { items: [], truncated: false }
+        },
+      })
+      expect(result.status).toBe(status)
+      expect(calls).toEqual(
+        status === 200
+          ? [[{ query: 'alpha', title: '', workspace: '', workspaceMatch: 'contains' }, signal]]
+          : [],
+      )
     }
     expect((await call(dir, '?q=alpha', { site: 'cross-site' })).status).toBe(403)
     expect((await call(dir, '?q=alpha', { method: 'POST' })).status).toBe(405)

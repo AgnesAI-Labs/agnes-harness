@@ -1,11 +1,13 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
+type Connection = Pick<DatabaseSync, 'prepare'>
+
 // Each owner already has its own confined connection. Cache query plans, never rows or admission
 // decisions; the table facade still checks SQL and every bound value on every operation.
-const connections = new WeakMap<DatabaseSync, Map<string, StatementSync>>()
+const connections = new WeakMap<Connection, Map<string, StatementSync>>()
 const MAX_STATEMENTS = 128
 
-export function preparedStatement(connection: DatabaseSync, sql: string): StatementSync {
+export function preparedStatement(connection: Connection, sql: string): StatementSync {
   let statements = connections.get(connection)
   if (!statements) {
     statements = new Map()

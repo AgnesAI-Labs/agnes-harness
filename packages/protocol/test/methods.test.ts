@@ -1,11 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { ContentBlock as ContentBlockSchema } from '../gen/ts/session-v1.js'
+import type {
+  AppServerParams as StandaloneParams,
+  AppServerResult as StandaloneResult,
+} from '../gen/types/app-server.js'
 import {
+  type AppServerParams,
+  type AppServerResult,
   attachmentLink,
   canAccessResourceControl,
   fromAcpPrompt,
+  type ManagedInputCountParams,
+  type ManagedInputCountResult,
   METHOD_TIERS,
   METHODS,
+  type SessionJob,
+  type SessionWorkspaceChangeSummaryParams,
+  type SessionWorkspaceChangeSummaryResult,
+  type SessionWorkspaceListBatchParams,
+  type SessionWorkspaceListBatchResult,
+  type SessionWorkspaceListResult,
   toAcpPrompt,
   UI_PROJECTION_MAX_BYTES,
   type ValidationError,
@@ -43,6 +57,29 @@ function errorsOf(r: ReturnType<typeof validateMethod>): ValidationError[] {
 }
 
 describe('methods (I1 set)', () => {
+  it('uses a closed owner input count request and a bounded integer response', () => {
+    const method = '_agnes/v1/managedInput.count'
+    const params = {} satisfies ManagedInputCountParams
+    expect(METHODS[method]).toMatchObject({ kind: 'request', direction: 'c2s' })
+    expect(METHOD_TIERS[method]).toBe('admin')
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    for (const invalid of [{ sessionId: 'owned' }, { owner: 'plugin' }, [], null])
+      expect(validateMethod(method, 'params', invalid).ok).toBe(false)
+    for (const count of [0, 256, 512]) {
+      const result = { count } satisfies ManagedInputCountResult
+      expect(validateMethod(method, 'result', result).ok).toBe(true)
+    }
+    for (const invalid of [
+      {},
+      { count: 2, inputs: [] },
+      { count: -1 },
+      { count: 513 },
+      { count: 1.5 },
+      { count: '1' },
+    ])
+      expect(validateMethod(method, 'result', invalid).ok).toBe(false)
+  })
+
   it('accepts a standalone memory deletion and preserves legacy memory management', () => {
     const method = '_agnes/v1/admin.memory'
     const deleteFile = { path: 'prefs.md', baseHash: '0'.repeat(64) }
@@ -208,6 +245,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.treeUsage',
         '_agnes/v1/session.factChain',
         '_agnes/v1/managedInput.list',
+        '_agnes/v1/managedInput.count',
         '_agnes/v1/managedInput.get',
         '_agnes/v1/managedInput.decide',
         '_agnes/v1/trace.request',
@@ -229,6 +267,8 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/admin.observability',
         '_agnes/v1/admin.telemetry',
         '_agnes/v1/admin.history.search',
+        '_agnes/v1/admin.history.searchCancelable',
+        '_agnes/v1/admin.history.cancel',
         '_agnes/v1/admin.plan',
         '_agnes/v1/admin.mcp.oauth.get',
         '_agnes/v1/admin.mcp.oauth.complete',
@@ -396,14 +436,19 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.view',
         '_agnes/v1/session.tools',
         '_agnes/v1/session.jobs.read',
+        '_agnes/v1/session.jobs.readIfChanged',
         '_agnes/v1/session.jobs.control',
         '_agnes/v1/session.workspace.list',
+        '_agnes/v1/session.workspace.listBatch',
         '_agnes/v1/session.workspace.browse',
+        '_agnes/v1/session.read.cancel',
         '_agnes/v1/session.references.search',
         '_agnes/v1/session.references.searchCancelable',
         '_agnes/v1/session.references.cancel',
         '_agnes/v1/session.workspace.read',
+        '_agnes/v1/session.workspace.readIfChanged',
         '_agnes/v1/session.workspace.changes',
+        '_agnes/v1/session.workspace.changeSummary',
         '_agnes/v1/session.undo.preview',
         '_agnes/v1/session.undo',
         '_agnes/v1/sessionSelection.defaults.get',
@@ -449,12 +494,32 @@ describe('methods (I1 set)', () => {
         'session/update',
       ].sort(),
     )
+    for (const name of [
+      '_agnes/v1/admin.history.searchCancelable',
+      '_agnes/v1/admin.history.cancel',
+    ] as const)
+      expect(METHODS[name]).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/packages.docs.get']).toMatchObject({
       kind: 'request',
       direction: 'c2s',
       administration: { execution: 'read', permission: 'packages.read', identity: 'none' },
     })
     expect(METHOD_TIERS['_agnes/v1/packages.docs.get']).toBe('admin')
+    expect(METHOD_TIERS['_agnes/v1/session.jobs.readIfChanged']).toBe('client')
+    expect(METHODS['_agnes/v1/session.jobs.readIfChanged']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
+    expect(METHOD_TIERS['_agnes/v1/session.workspace.readIfChanged']).toBe('client')
+    expect(METHODS['_agnes/v1/session.workspace.readIfChanged']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
+    expect(METHOD_TIERS['_agnes/v1/session.workspace.changeSummary']).toBe('client')
+    expect(METHODS['_agnes/v1/session.workspace.changeSummary']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
     expect(METHODS['_agnes/v1/session.integrity']).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/session.loading']).toMatchObject({ kind: 'notification', direction: 's2c' })
     expect(METHODS['_agnes/v1/session.loadingCancel']).toMatchObject({
@@ -467,6 +532,119 @@ describe('methods (I1 set)', () => {
 
   it('keeps unknown method names outside the closed method table', () => {
     expect(Object.hasOwn(METHODS, '_agnes/v1/not-a-method')).toBe(false)
+  })
+
+  it('keeps summary variants exclusive and the original workspace changes contract strict', () => {
+    const summary = '_agnes/v1/session.workspace.changeSummary'
+    const changes = '_agnes/v1/session.workspace.changes'
+    const params = { sessionId: 's', mode: 'count' } satisfies SessionWorkspaceChangeSummaryParams
+    const count = {
+      mode: 'count',
+      count: 0,
+      truncated: false,
+      unrecorded: true,
+    } satisfies SessionWorkspaceChangeSummaryResult
+    const marks = {
+      ...count,
+      mode: 'marks',
+      count: 1,
+      files: [{ path: 'report.md', kind: 'modified', added: 0 }],
+    } satisfies SessionWorkspaceChangeSummaryResult
+    expect(validateMethod(changes, 'params', { sessionId: params.sessionId }).ok).toBe(true)
+    expect(validateMethod(changes, 'params', params).ok).toBe(false)
+    expect(validateMethod(summary, 'params', params).ok).toBe(true)
+    for (const result of [count, { ...marks, count: 0, files: [] }, marks])
+      expect(validateMethod(summary, 'result', result).ok).toBe(true)
+    for (const result of [count, marks]) expect(validateMethod(changes, 'result', result).ok).toBe(false)
+  })
+
+  it('registers the bounded batch as a separate client request and preserves the single-directory contract', () => {
+    const batch = '_agnes/v1/session.workspace.listBatch'
+    const list = '_agnes/v1/session.workspace.list'
+    const params = {
+      sessionId: 's',
+      items: [
+        { path: '', requestId: 'root' },
+        { path: 'src/docs', requestId: 'docs' },
+      ],
+    } satisfies SessionWorkspaceListBatchParams
+    const root = {
+      path: '',
+      gitStatus: 'not-repository',
+      revision: 'r',
+      observedAt: '2026-10-08T00:00:00Z',
+      truncated: false,
+      entries: [],
+    } satisfies SessionWorkspaceListResult
+    const result = {
+      items: [
+        { index: 0, result: root },
+        { index: 1, error: 'SESSION_READ_CANCELLED' },
+      ],
+    } satisfies SessionWorkspaceListBatchResult
+    expect(METHOD_TIERS[batch]).toBe('client')
+    expect(METHODS[batch]).toMatchObject({ kind: 'request', direction: 'c2s' })
+    expect(validateMethod(batch, 'params', params).ok).toBe(true)
+    expect(validateMethod(batch, 'params', { ...params, items: params.items.slice(0, 1) }).ok).toBe(true)
+    expect(validateMethod(batch, 'result', result).ok).toBe(true)
+    expect(validateMethod(batch, 'result', { items: result.items.slice(0, 1) }).ok).toBe(true)
+    expect(validateMethod(list, 'params', { sessionId: 's' }).ok).toBe(true)
+    expect(validateMethod(list, 'params', params).ok).toBe(false)
+    expect(validateMethod(list, 'result', root).ok).toBe(true)
+    expect(validateMethod(list, 'result', result).ok).toBe(false)
+  })
+
+  it('keeps the conditional job result variants exclusive and preserves the ordinary job contract', () => {
+    const read = '_agnes/v1/session.jobs.read'
+    const conditional = '_agnes/v1/session.jobs.readIfChanged'
+    const params = { sessionId: 's', jobId: 'j' } satisfies AppServerParams<typeof read>
+    const snapshot = { jobs: [], completions: [] } satisfies AppServerResult<typeof read>
+    const version = 'a'.repeat(64)
+    const changed = { changed: true, version, snapshot } satisfies AppServerResult<typeof conditional>
+    const unchanged = { changed: false, version } satisfies AppServerResult<typeof conditional>
+    type ReadParams = { sessionId: string; jobId?: string }
+    type ReadResult = { jobs: SessionJob[]; completions: SessionJob[]; job?: SessionJob }
+    expectTypeOf<AppServerParams<typeof read>>().toEqualTypeOf<ReadParams>()
+    expectTypeOf<AppServerResult<typeof read>>().toEqualTypeOf<ReadResult>()
+    expectTypeOf<StandaloneParams<typeof read>>().toEqualTypeOf<ReadParams>()
+    expectTypeOf<StandaloneResult<typeof read>>().toEqualTypeOf<ReadResult>()
+
+    expect(validateMethod(read, 'params', params).ok).toBe(true)
+    expect(validateMethod(read, 'params', { ...params, ifVersion: version }).ok).toBe(false)
+    expect(validateMethod(read, 'result', snapshot).ok).toBe(true)
+    for (const result of [{ jobs: [] }, { completions: [] }, changed, unchanged])
+      expect(validateMethod(read, 'result', result).ok).toBe(false)
+
+    expect(validateMethod(conditional, 'params', params).ok).toBe(true)
+    expect(validateMethod(conditional, 'params', { ...params, ifVersion: version }).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', changed).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', unchanged).ok).toBe(true)
+    for (const result of [{ ...unchanged, snapshot }, { changed: true, version }, snapshot])
+      expect(validateMethod(conditional, 'result', result).ok).toBe(false)
+  })
+
+  it('keeps the conditional result variants exclusive and preserves the ordinary file contract', () => {
+    const read = '_agnes/v1/session.workspace.read'
+    const conditional = '_agnes/v1/session.workspace.readIfChanged'
+    const params = { sessionId: 's', path: 'report.md' }
+    const file = {
+      revision: 'weak-revision',
+      observedAt: '2026-09-18T00:00:00.000Z',
+      path: params.path,
+      size: 12,
+      binary: true,
+      truncated: false,
+    }
+    const changed = { unchanged: false, file }
+    const unchanged = { unchanged: true, path: params.path, revision: 'a'.repeat(64) }
+    expect(validateMethod(read, 'params', params).ok).toBe(true)
+    expect(validateMethod(read, 'params', { ...params, revision: unchanged.revision }).ok).toBe(false)
+    expect(validateMethod(read, 'result', file).ok).toBe(true)
+    expect(validateMethod(read, 'result', changed).ok).toBe(false)
+    expect(validateMethod(conditional, 'result', changed).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', unchanged).ok).toBe(true)
+    for (const result of [{ ...unchanged, file }, { ...changed, revision: unchanged.revision }, file])
+      expect(validateMethod(conditional, 'result', result).ok).toBe(false)
   })
 
   it('bounds on-demand tool detail reads and validates base64 chunks', () => {
@@ -919,16 +1097,25 @@ describe('methods (I1 set)', () => {
     ).toBe(false)
   })
 
-  it('validates attach params and rejects seams', () => {
-    expect(
-      validateMethod('_agnes/v1/session.attach', 'params', {
-        sessionId: 's',
-        cursor: { fromSeq: 0, generation: 1 },
-      }).ok,
-    ).toBe(true)
-    const r = validateMethod('_agnes/v1/session.attach', 'params', { sessionId: 's', seams: {} })
-    expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors[0]).toMatchObject({ code: 'UNKNOWN_KEY', key: 'seams' })
+  it('accepts the workspace read opt-in without changing cursor or legacy attach diagnostics', () => {
+    const method = '_agnes/v1/session.attach'
+    const params = { sessionId: 's', cursor: { fromSeq: 0, generation: 1 }, filter: { preview: false } }
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    const optedIn = { ...params, workspaceReadOnAttach: true }
+    expect(validateMethod(method, 'params', optedIn).ok).toBe(true)
+    for (const request of [params, optedIn]) {
+      expect(errorsOf(validateMethod(method, 'params', { ...request, seams: {} }))[0]).toMatchObject({
+        code: 'UNKNOWN_KEY',
+        key: 'seams',
+        path: '/seams',
+      })
+      const badCursor = { ...request, cursor: { ...request.cursor, generation: 0 } }
+      expect(errorsOf(validateMethod(method, 'params', badCursor))[0]).toMatchObject({
+        code: 'RANGE',
+        key: 'generation',
+        path: '/cursor/generation',
+      })
+    }
   })
 
   it('validates submit Ack', () => {
@@ -1305,33 +1492,95 @@ describe('methods (I1 set)', () => {
     expect(validateMethod('_agnes/v1/session.fork', 'result', { sessionId: 's-2' }).ok).toBe(true)
   })
 
+  it.each([
+    ['_agnes/v1/session.references.search', { sessionId: 's', query: '' }],
+    ['_agnes/v1/session.references.searchCancelable', { sessionId: 's', query: 'file src/', requestId: 'r' }],
+  ] as const)('%s accepts the legacy and folder-selection wire shapes', (method, params) => {
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    expect.soft(validateMethod(method, 'params', { ...params, includeFolders: true }).ok).toBe(true)
+    for (const includeFolders of [false, null, 'true', 1])
+      expect.soft(validateMethod(method, 'params', { ...params, includeFolders }).ok).toBe(false)
+
+    const legacy = { items: [{ source: 'file', id: 'src/a.ts', label: 'src/a.ts' }], truncated: false }
+    const fullPaths = Array.from({ length: 40 }, (_, index) => `src/dir-${index}`)
+    for (const result of [
+      legacy,
+      { ...legacy, folders: { paths: [], truncated: false } },
+      { ...legacy, folders: { paths: fullPaths, truncated: true } },
+      { ...legacy, truncated: true, folders: { paths: ['src/资料', 'a'.repeat(4096)], truncated: false } },
+    ])
+      expect.soft(validateMethod(method, 'result', result).ok).toBe(true)
+  })
+
   it('list pages SessionMeta and accepts an optional query', () => {
-    expect(validateMethod('_agnes/v1/session.list', 'params', {}).ok).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/session.list', 'params', {
-        q: { cwd: '/work', prefix: 'x', text: 'hello' },
-        cursor: 'c1',
-        limit: 20,
-      }).ok,
-    ).toBe(true)
-    // The legacy and sidebar shapes share a union; invalid input is rejected at that boundary.
-    expect(validateMethod('_agnes/v1/session.list', 'params', { limit: 0 }).ok).toBe(false)
     const sidebar = { groupId: 'unassigned' }
-    expect(validateMethod('_agnes/v1/session.list', 'params', { sidebar, limit: 5 }).ok).toBe(true)
+    const exact = { exactSessionId: 's' }
+    const archive = { archivedOnly: true }
+    const paramsOk = (params: unknown) => validateMethod('_agnes/v1/session.list', 'params', params).ok
     for (const input of [
+      {},
+      { q: {}, cursor: '' },
+      { q: { cwd: '/work', prefix: 'x', text: 'hello' }, cursor: 'c1', limit: 20, includePromptTitles: true },
+      { sidebar, limit: 5 },
+      { q: exact },
+      { q: exact, limit: 1, includePromptTitles: false },
+      { q: { exactSessionId: 's'.repeat(512) }, limit: 500, includePromptTitles: true },
+      { q: archive, cursor: '' },
+      {
+        q: { ...archive, cwd: '/work', prefix: 'x', text: 'hello' },
+        cursor: 'opaque😀',
+        limit: 500,
+        includePromptTitles: false,
+      },
+    ])
+      expect.soft(paramsOk(input), JSON.stringify(input)).toBe(true)
+    for (const input of [
+      { limit: 0 },
       { sidebar, limit: 0 },
       { sidebar, limit: 6 },
       { sidebar, q: { cwd: '/work' } },
+      { sidebar, q: exact },
+      { sidebar, q: archive },
+      { q: { ...exact, ...archive } },
+      { q: { ...archive, unknown: true } },
+      { archivedOnly: true },
+      ...[false, null, 'true', 1, {}].map((archivedOnly) => ({ q: { archivedOnly } })),
+      { q: { exactSessionId: '' } },
+      { q: { exactSessionId: 's'.repeat(513) } },
+      { q: { exactSessionId: 1 } },
+      { q: exact, limit: 0 },
+      { q: exact, limit: 501 },
+      { q: exact, cursor: '' },
+      { q: exact, cursor: 'c1' },
+      { q: { ...exact, cwd: '' } },
+      { q: { ...exact, prefix: '' } },
+      { q: { ...exact, text: '' } },
+      { q: { ...exact, unknown: true } },
+      { q: exact, unknown: true },
     ])
-      expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(false)
+      expect(paramsOk(input)).toBe(false)
     const meta = {
-      sessionId: 's',
-      createdAt: '2026-09-10T00:00:00Z',
+      sessionId: 's'.repeat(512),
+      createdAt: '2026-09-10T00:00:00.000Z',
       lastSeq: 3,
       generation: 1,
       preset: 'code',
     }
     expect(validateMethod('_agnes/v1/session.list', 'result', { items: [meta] }).ok).toBe(true)
+    const cursor = JSON.stringify([meta.createdAt, meta.sessionId])
+    expect(cursor).toHaveLength(543)
+    for (const next of [cursor, 'c'.repeat(4096)]) {
+      const page = { items: [meta], next }
+      expect(validateMethod('_agnes/v1/session.list', 'result', page).ok).toBe(true)
+      expect(paramsOk({ cursor: page.next })).toBe(true)
+      expect.soft(paramsOk({ q: archive, cursor: page.next })).toBe(true)
+    }
+    const oversized = 'c'.repeat(4097)
+    expect(paramsOk({ cursor: oversized })).toBe(false)
+    expect(paramsOk({ q: archive, cursor: oversized })).toBe(false)
+    expect(validateMethod('_agnes/v1/session.list', 'result', { items: [meta], next: oversized }).ok).toBe(
+      false,
+    )
     expect(
       errorsOf(validateMethod('_agnes/v1/session.list', 'result', { items: [{ sessionId: 's' }] })),
     ).toContainEqual(expect.objectContaining({ path: '/items/0', code: 'MISSING', key: 'createdAt' }))
@@ -1370,7 +1619,27 @@ describe('methods (I1 set)', () => {
     ).toContainEqual(expect.objectContaining({ code: 'ENUM', key: 'slot' }))
     expect(validateMethod('_agnes/v1/session.setModel', 'result', { effectiveFromSeq: 1 }).ok).toBe(true)
     const selection = { sessionId: 's', slot: 'primary', route: 'r1', model: 'm' }
+    const modelSwitch = { seq: 2, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' }
+    const result = { effectiveFromSeq: 2, modelSwitch }
+    expect(validateMethod('_agnes/v1/session.setModel', 'result', result).ok).toBe(true)
+    for (const method of ['_agnes/v1/session.setPreset', '_agnes/v1/session.setYolo'] as const)
+      expect(validateMethod(method, 'result', result).ok).toBe(false)
+    for (const invalid of [
+      { seq: 2 },
+      { ...modelSwitch, id: '' },
+      { ...modelSwitch, extra: 1 },
+      ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1].map((seq) => ({ ...modelSwitch, seq })),
+    ]) {
+      expect(
+        validateMethod('_agnes/v1/session.setModel', 'params', { ...selection, ifModelSwitch: invalid }).ok,
+      ).toBe(false)
+      expect(
+        validateMethod('_agnes/v1/session.setModel', 'result', { ...result, modelSwitch: invalid }).ok,
+      ).toBe(false)
+    }
     for (const settings of [
+      { ifModelSwitch: null },
+      { ifModelSwitch: modelSwitch },
       { thinking: 'high', contextWindow: 32000 },
       { thinking: null, contextWindow: null },
     ])

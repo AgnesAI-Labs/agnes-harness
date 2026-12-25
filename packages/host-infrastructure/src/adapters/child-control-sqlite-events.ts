@@ -13,6 +13,7 @@ import {
   type TreeBudgetScopeNode,
   type UnboundedBudgetTask,
 } from '@agnes/core-ledger/log/child-budget'
+import { preparedStatement } from './prepared-statements.js'
 
 type Db = Pick<DatabaseSync, 'prepare' | 'exec'>
 
@@ -123,7 +124,10 @@ const UNBOUNDED_FLOORS_DDL = `CREATE TABLE IF NOT EXISTS child_unbounded_floors 
 
 function hasUnboundedFloorsTable(db: Db): boolean {
   return Boolean(
-    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'child_unbounded_floors'").get(),
+    preparedStatement(
+      db,
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'child_unbounded_floors'",
+    ).get(),
   )
 }
 
@@ -137,9 +141,9 @@ export function saveSqliteUnboundedFloor(db: Db, childKey: string, floorMicro: b
 
 export function readSqliteUnboundedFloor(db: Db, childKey: string): bigint | undefined {
   if (!hasUnboundedFloorsTable(db)) return undefined
-  const row = db
-    .prepare('SELECT floor_micro FROM child_unbounded_floors WHERE child_key = ?')
-    .get(childKey) as { floor_micro: string } | undefined
+  const row = preparedStatement(db, 'SELECT floor_micro FROM child_unbounded_floors WHERE child_key = ?').get(
+    childKey,
+  ) as { floor_micro: string } | undefined
   return row ? BigInt(row.floor_micro) : undefined
 }
 

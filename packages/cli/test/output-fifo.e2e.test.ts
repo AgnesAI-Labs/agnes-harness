@@ -315,6 +315,7 @@ it.skipIf(process.platform === 'win32').each(['old', 'previous', 'absent'])(
           const { stdout } = await exec(
             'python3',
             [
+              '-B',
               fixture('embedded-admission.py'),
               name,
               process.execPath,
@@ -349,31 +350,41 @@ it.skipIf(process.platform === 'win32').each(['old', 'previous', 'absent'])(
         if (mode === 'embedded' && addon === 'absent')
           destinations.push('custom-writable', 'custom-stalled', 'borrowed-file', 'borrowed-fifo')
         for (const destination of destinations) {
-          const dir = mkdtempSync(join(root, 'case-'))
-          const { stdout } = await exec(
-            'python3',
-            [
-              fixture('admission-fifo.py'),
-              mode,
-              destination,
-              process.execPath,
-              '--require',
-              preload,
-              '--import',
-              import.meta.resolve('tsx'),
-              fixture('admission-fifo.mjs'),
-              new URL('../src/bin.ts', import.meta.url).href,
-            ],
-            { cwd: dir, timeout: 40_000 },
-          )
-          const result = JSON.parse(stdout)
-          expect(result.code).toBe(1)
-          expect(result.elapsed).toBeLessThan(2)
-          if (destination === 'file' || destination === 'borrowed-file' || destination.startsWith('custom'))
-            expect(result.diagnostic).toBe(
-              'agh: Redirected Linux FIFO output requires the current @agnes/system-node native addon. Rebuild @agnes/system-node or update the runtime.\n',
+          const fileDiagnostic =
+            destination === 'file' || destination === 'borrowed-file' || destination.startsWith('custom')
+          const darwinPipe = process.platform === 'darwin' && !fileDiagnostic
+          // On Darwin, where an anonymous pipe can hold as little as 512 bytes, keep the main full-pipe case
+          // at 4096 bytes or more and also fill an anonymous pipe until a one-byte write gets EAGAIN to
+          // verify refusal with no extra output.
+          for (const transport of darwinPipe ? ['named', 'anonymous'] : ['anonymous']) {
+            const { stdout } = await exec(
+              'python3',
+              [
+                '-B',
+                fixture('admission-fifo.py'),
+                mode,
+                destination,
+                transport,
+                process.execPath,
+                '--require',
+                preload,
+                '--import',
+                import.meta.resolve('tsx'),
+                fixture('admission-fifo.mjs'),
+                new URL('../src/bin.ts', import.meta.url).href,
+              ],
+              { cwd: mkdtempSync(join(root, 'case-')), timeout: 40_000 },
             )
-          else expect(result.filled).toBeGreaterThanOrEqual(4096)
+            const result = JSON.parse(stdout)
+            expect(result.code).toBe(1)
+            expect(result.elapsed).toBeLessThan(2)
+            if (fileDiagnostic)
+              expect(result.diagnostic).toBe(
+                'agh: Redirected Linux FIFO output requires the current @agnes/system-node native addon. Rebuild @agnes/system-node or update the runtime.\n',
+              )
+            else
+              expect(result.filled).toBeGreaterThanOrEqual(darwinPipe && transport === 'anonymous' ? 1 : 4096)
+          }
         }
       }
     } finally {

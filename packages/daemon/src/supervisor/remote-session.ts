@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { PreviewSnapshotEntry } from '@agnes/daemon-foundation/registry'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
-import { FEEDBACK_PROVIDER_ID } from '@agnes/host'
+import { FEEDBACK_PROVIDER_ID, type HostSession } from '@agnes/host'
 import {
   type Actor,
   type EventEnvelope,
+  rpcError,
   type SessionToolFilter,
   VOICE_LINK_TIMEOUT_MS,
 } from '@agnes/protocol'
@@ -16,7 +17,28 @@ import type {
   ToolDetailRead,
   ToolDetailReadResult,
 } from '@agnes/worker-runtime'
+import {
+  type HistoryCutAccess,
+  type HistoryCutOptions,
+  historyCutParams,
+  historyCutReaderUnavailable,
+} from './worker-history-read.js'
 import type { WorkerSessionChannel } from './worker-link.js'
+import type { UIOpeningOptions } from './worker-ui-opening-read.js'
+import type { UIPatchReadCommand } from './worker-ui-patch-read.js'
+import type { WorkspaceListBatchAccess, WorkspaceListBatchInput } from './worker-workspace-list-batch.js'
+import {
+  type SessionReadCancellationMethod,
+  type SessionReadCancellationOptions,
+  type WorkspaceChangeSummaryInput,
+  type WorkspaceChangesInput,
+  type WorkspaceReadCondition,
+  workspaceChangeSummaryMethod,
+  workspaceListBatchMethod,
+  workspaceReadCancellationMethod,
+  workspaceReadCancellationUnavailable,
+  workspaceReadIfChangedMethod,
+} from './workspace-read-cancellation.js'
 
 /**
  * The event types whose register a daemon reader takes from `latest()`: `budget.state` is read by
@@ -27,6 +49,7 @@ export const REGISTER_CACHE_EVENT_TYPES: readonly string[] = ['budget.state']
 
 /** How long a viewer's live previews may wait on a worker's snapshot. */
 export const PREVIEW_SNAPSHOT_TIMEOUT_MS = 2_000
+const REFERENCE_ABORT_TIMEOUT_MS = 10_000
 
 /**
  * A core `Session`-shaped subset a worker-backed session exposes to daemon's in-process RPC
@@ -46,6 +69,9 @@ export class RemoteSession {
   private activityLeases = 0
   private queuedInputReservation = 0
   private readonly latestCache = new Map<string, unknown>()
+  private historyBinding?: { channel: symbol; session: symbol }
+  private historyCancellation?: { channel: symbol; session: symbol }
+  private readonly patchBinding = Symbol()
 
   constructor(
     readonly key: string,
@@ -248,12 +274,27 @@ export class RemoteSession {
     }
   }
 
-  workspaceChanges(input: {
-    scope?: 'session' | 'turn'
-    path?: string
-    expectedRevision?: string
-  }): Promise<unknown> {
-    return this.link.command('workspaceChanges', input)
+  workspaceChanges(
+    input: WorkspaceChangesInput,
+    cancellation?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    return cancellation === undefined
+      ? this.link.command('workspaceChanges', input)
+      : this.link.readWorkspace('session.workspace.changes', input, cancellation)
+  }
+
+  readonly workspaceChangeSummaryAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceChangeSummaryMethod)
+
+  workspaceChangeSummary(input: WorkspaceChangeSummaryInput, access: SessionReadCancellationOptions) {
+    return this.link.readWorkspace(workspaceChangeSummaryMethod, input, access)
+  }
+
+  readonly workspaceListBatchAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceListBatchMethod)
+
+  workspaceListBatch(input: WorkspaceListBatchInput, access: WorkspaceListBatchAccess) {
+    return this.link.readWorkspaceListBatch(input, access)
   }
 
   undoPreview(input: { turn?: number }): Promise<unknown> {
@@ -264,22 +305,66 @@ export class RemoteSession {
     return this.link.command('undo', input)
   }
 
+  get referenceFoldersBinding(): symbol | undefined {
+    return this.link.referenceFoldersBinding
+  }
+
   async references(operation: 'search' | 'resolve', input: unknown, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted()
+    const combined =
+      operation === 'search' &&
+      typeof input === 'object' &&
+      input !== null &&
+      'includeFolders' in input &&
+      input.includeFolders === true
+    if (combined && this.referenceFoldersBinding === undefined)
+      throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' })
     const runId = signal ? `reference:${randomUUID()}` : undefined
     const abort = () => {
-      if (runId) void this.link.command('abort', { runId }).catch(() => undefined)
+      if (runId)
+        void this.link
+          .command('abort', { runId }, combined ? { timeoutMs: REFERENCE_ABORT_TIMEOUT_MS } : undefined)
+          .catch(() => undefined)
     }
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      return await this.link.command('references', { operation, input, ...(runId ? { runId } : {}) })
+      return await this.link.command(
+        'references',
+        { operation, input, ...(runId ? { runId } : {}) },
+        combined && signal ? { signal } : undefined,
+      )
     } finally {
       signal?.removeEventListener('abort', abort)
-      abort()
+      if (!combined) abort()
     }
   }
 
-  workspaceFiles(operation: 'list' | 'read', path: string, browse = false): Promise<unknown> {
+  get sessionReadCancellationBinding(): symbol | undefined {
+    return this.link.sessionReadCancellationBinding
+  }
+
+  get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
+    return this.link.sessionReadCancellationMethods
+  }
+
+  readonly workspaceReadIfChangedAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceReadIfChangedMethod)
+
+  workspaceReadIfChanged(condition: WorkspaceReadCondition, access: SessionReadCancellationOptions) {
+    return this.link.readWorkspace(workspaceReadIfChangedMethod, condition, access)
+  }
+
+  workspaceFiles(
+    operation: 'list' | 'read',
+    path: string,
+    browse = false,
+    cancellation?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    if (cancellation !== undefined) {
+      const method = workspaceReadCancellationMethod(operation, browse)
+      if (method === undefined) return Promise.reject(workspaceReadCancellationUnavailable())
+      return this.link.readWorkspace(method, path, cancellation)
+    }
     return this.link.command('workspaceFiles', { operation, path, browse })
   }
 
@@ -575,24 +660,93 @@ export class RemoteSession {
     return this.latestCache.get(`${register}/${key ?? ''}`)
   }
 
-  projectUI(upto?: number, o: { surface?: string } = {}): Promise<unknown> {
-    return this.link.command('projectUI', { upto, ...o })
+  get uiPatchCancellationBinding(): symbol | undefined {
+    return this.link.uiPatchCancellationBinding === undefined ? undefined : this.patchBinding
   }
 
-  projectUIPatch(after: number, upto?: number, o: { surface?: string } = {}): Promise<unknown> {
-    return this.link.command('projectUIPatch', { after, upto, ...o })
+  projectUI(
+    upto?: number,
+    o: { surface?: string } = {},
+    access?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    if (access === undefined) return this.link.command('projectUI', { upto, ...o })
+    return this.readUIPatch(
+      { method: 'projectUI', params: { upto, surface: o.surface }, patchFallback: true },
+      access,
+    )
   }
 
-  projectUIOpening(o: { surface?: string; maxNodes?: number; maxBytes?: number } = {}): Promise<unknown> {
-    return this.link.command('projectUIOpening', o)
+  projectUIPatch(
+    after: number,
+    upto?: number,
+    o: { surface?: string } = {},
+    access?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    const params = { after, upto, surface: o.surface }
+    if (access === undefined) return this.link.command('projectUIPatch', params)
+    return this.readUIPatch({ method: 'projectUIPatch', params }, access)
+  }
+
+  private readUIPatch(command: UIPatchReadCommand, access: SessionReadCancellationOptions): Promise<unknown> {
+    const binding = this.link.uiPatchCancellationBinding
+    if (binding === undefined || access?.binding !== this.patchBinding)
+      return Promise.reject(workspaceReadCancellationUnavailable())
+    return this.link.readUIPatch(command, { binding, signal: access.signal })
+  }
+
+  projectUIOpening(opts: UIOpeningOptions = {}, access?: SessionReadCancellationOptions): Promise<unknown> {
+    return this.link.projectUIOpening(opts, access)
+  }
+
+  /** A registry session has its own binding even when the pool reuses a channel. */
+  get historyCutReaderBinding(): symbol | undefined {
+    const channel = this.link.historyCutReaderBinding
+    if (channel === undefined) return undefined
+    if (this.historyBinding?.channel !== channel) this.historyBinding = { channel, session: Symbol() }
+    return this.historyBinding.session
+  }
+
+  get historyReadCancellationBinding(): symbol | undefined {
+    const channel = this.link.historyReadCancellationBinding
+    if (channel === undefined) return undefined
+    if (this.historyCancellation?.channel !== channel)
+      this.historyCancellation = { channel, session: Symbol() }
+    return this.historyCancellation.session
   }
 
   projectUIHistory(
     cut: number,
     beforeIndex: number,
-    o: { surface?: string; limit?: number; maxBytes?: number } = {},
+    opts: HistoryCutOptions = {},
+    access?: HistoryCutAccess,
   ): Promise<unknown> {
-    return this.link.command('projectUIHistory', { cut, beforeIndex, ...o })
+    const params = historyCutParams(cut, beforeIndex, opts)
+    if (access === undefined) return this.link.command('projectUIHistory', params)
+    if (!access || typeof access !== 'object') return Promise.reject(historyCutReaderUnavailable())
+    const { signal, reader, binding, cancelBinding } = access
+    let channelCancellation: symbol | undefined
+    if (cancelBinding !== undefined) {
+      if (cancelBinding !== this.historyReadCancellationBinding)
+        return Promise.reject(workspaceReadCancellationUnavailable())
+      channelCancellation = this.historyCancellation?.channel
+    }
+    if ('reader' in access || 'binding' in access) {
+      if (
+        reader === undefined ||
+        binding === undefined ||
+        binding !== this.historyCutReaderBinding ||
+        !this.historyBinding
+      )
+        return Promise.reject(historyCutReaderUnavailable())
+      return this.link.readHistory(params, {
+        reader,
+        binding: this.historyBinding.channel,
+        signal,
+        ...(channelCancellation === undefined ? {} : { cancelBinding: channelCancellation }),
+      })
+    }
+    if (channelCancellation === undefined) return Promise.reject(workspaceReadCancellationUnavailable())
+    return this.link.readHistory(params, { signal, cancelBinding: channelCancellation })
   }
 
   append(tx: unknown[]): Promise<{ seqs: number[] }> {
@@ -615,8 +769,10 @@ export class RemoteSession {
     return { seq: result.effectiveFromSeq, filter: result.filter }
   }
 
-  async setModel(sel: unknown): Promise<number> {
-    const result = (await this.link.command('setModel', { sel })) as { effectiveFromSeq: number }
+  async setModel(sel: Parameters<HostSession['setModel']>[0]): Promise<number> {
+    // Older workers accept setModel but ignore its condition.
+    const method = sel.ifModelSwitch === undefined ? 'setModel' : 'setModelIfCurrent'
+    const result = (await this.link.command(method, { sel })) as { effectiveFromSeq: number }
     this.lastSeq = Math.max(this.lastSeq, result.effectiveFromSeq)
     return result.effectiveFromSeq
   }

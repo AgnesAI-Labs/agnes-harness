@@ -11,6 +11,8 @@ import { ComposerDrafts } from '../src/composer-drafts.js'
 import { type DraftPermissionInput, newSessionRequest } from '../src/session-permission.js'
 import { enT, zhT } from './helpers/locale.js'
 
+const mockDrafts = () => ({ setReferences: vi.fn() })
+
 describe('composer submission validation', () => {
   it.each([
     [enT, 'A message can hold at most 50 attachments.'],
@@ -57,7 +59,7 @@ describe('composer submission validation', () => {
           refusal = attachmentErrorMessage(error, t)
         },
       } as unknown as Parameters<typeof createSubmissionController>[0]
-      createSubmissionController(context).submitComposer()
+      createSubmissionController(context, mockDrafts).submitComposer()
       expect(sent).toBe(false)
       expect(draft).toBe('keep this draft')
       expect(attachments).toHaveLength(USER_MESSAGE_ATTACHMENT_LIMITS.maxCount + 1)
@@ -121,7 +123,7 @@ describe('new session request', () => {
       t: (key: string) => key,
       settingsText: (key: string) => key,
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    const controller = createSubmissionController(context)
+    const controller = createSubmissionController(context, mockDrafts)
     await expect(controller.prepareComposerSession()).rejects.toThrow('stop after the request')
     await expect(controller.prepareAttachmentSession()).rejects.toThrow('stop after the request')
     for (const [request] of created.mock.calls as unknown as [Record<string, unknown>][])
@@ -179,7 +181,7 @@ describe('new session request', () => {
       t: (key: string) => key,
       settingsText: (key: string) => key,
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    createSubmissionController(context).submitComposer()
+    createSubmissionController(context, mockDrafts).submitComposer()
     expect(
       (homeNavigation.getSnapshot()?.selection as { composerLaunch?: unknown } | undefined)?.composerLaunch,
     ).toEqual({
@@ -239,7 +241,7 @@ describe('new session request', () => {
       t: (key: string) => key,
       settingsText: (key: string) => key,
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    const controller = createSubmissionController(context)
+    const controller = createSubmissionController(context, mockDrafts)
     const launch = () => homeNavigation.getSnapshot()?.selection as { composerLaunch?: unknown } | undefined
     controller.submitComposer()
     expect(launch()?.composerLaunch).toEqual({
@@ -307,6 +309,7 @@ describe('new session request', () => {
       }
       const controller = createSubmissionController(
         context as unknown as Parameters<typeof createSubmissionController>[0],
+        () => drafts,
       )
       const opening = controller[method]()
       text += '\nKeep my latest edit too.'
@@ -343,7 +346,9 @@ describe('new session request', () => {
       t: (key: string) => key,
       settingsText: (key: string) => key,
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    await expect(createSubmissionController(context).prepareComposerSession()).rejects.toThrow('notAllowed')
+    await expect(createSubmissionController(context, mockDrafts).prepareComposerSession()).rejects.toThrow(
+      'notAllowed',
+    )
     expect(created).not.toHaveBeenCalled()
   })
 })
@@ -526,6 +531,7 @@ describe('retry of a failed turn', () => {
     const prompt = vi.fn(async () => ({ reason: 'completed' }))
     const shown: unknown[] = []
     const binding = new SessionBindingOwner()
+    let draft = 'returned draft'
     const session = { id: 'fixture-session', prompt, pendingCommands: async () => [] }
     binding.attach(binding.capture(), {
       session: session as unknown as import('@agnes/sdk/browser').Session,
@@ -559,23 +565,52 @@ describe('retry of a failed turn', () => {
       render: vi.fn(),
       live: undefined,
       intentionalClose: false,
-      composerRuntime: { getDraft: () => '', getAttachmentBlocks: () => [], hasPendingImages: () => false },
+      composerRuntime: {
+        getDraft: () => draft,
+        setDraft(value: string) {
+          draft = value
+        },
+        getAttachmentBlocks: () => [],
+        hasPendingImages: () => false,
+      },
       references: { getSnapshot: () => [], restore: vi.fn() },
       clientModules: { locale: { getSnapshot: () => 'en' } },
       selectedModelAvailable: () => true,
       t: (key: string) => key,
       showError: (error: unknown) => shown.push(error),
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    return { controller: createSubmissionController(context), prompt, shown }
+    return { controller: createSubmissionController(context, mockDrafts), context, prompt, shown }
   }
 
-  it('sends the turn user content again through the shared submission path', async () => {
-    const { controller, prompt, shown } = retryContext()
-    await controller.retryTurn(failedTurn)
-    expect(shown).toEqual([])
-    expect(prompt).toHaveBeenCalledTimes(1)
-    expect(prompt).toHaveBeenCalledWith(userContent, { references: [], titleLocale: 'en' })
-  })
+  it.each(['retryTurn', 'submitImageEdit'] as const)(
+    'sends only the requested content through %s and leaves returned drafts pending',
+    async (method) => {
+      const { controller, context, prompt, shown } = retryContext()
+      const keys = ['agnes-return:fixture-session:1', 'agnes-return:other:2']
+      vi.stubGlobal('sessionStorage', new Storage())
+      try {
+        for (const key of keys) {
+          context.recoveredReturns.add(key)
+          sessionStorage.setItem(key, 'pending')
+        }
+        if (method === 'retryTurn') await controller.retryTurn(failedTurn)
+        else {
+          expect(controller.submitImageEdit({ prompt: 'edit image' })).toBe(true)
+          await vi.waitFor(() => expect(context.submissions.sending).toBe(false))
+        }
+        expect(shown).toEqual([])
+        expect(prompt).toHaveBeenCalledTimes(1)
+        expect(prompt).toHaveBeenCalledWith(
+          method === 'retryTurn' ? userContent : [{ type: 'text', text: 'edit image' }],
+          { references: [], titleLocale: 'en' },
+        )
+        expect(context.composerRuntime.getDraft()).toBe('returned draft')
+        for (const key of keys) expect(sessionStorage.getItem(key)).toBe('pending')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 
   it('refuses while the connection is down', async () => {
     const { controller, prompt } = retryContext({ connected: false })
@@ -600,7 +635,9 @@ it.each(['prepareComposerSession', 'prepareAttachmentSession'] as const)(
       client: { session: { new: create } },
       t: (key: string) => key,
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    await expect(createSubmissionController(context)[method]()).rejects.toThrow('app.session.createFailed')
+    await expect(createSubmissionController(context, mockDrafts)[method]()).rejects.toThrow(
+      'app.session.createFailed',
+    )
     expect(create).not.toHaveBeenCalled()
   },
 )

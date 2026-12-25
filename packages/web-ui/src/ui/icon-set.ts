@@ -98,6 +98,8 @@ const agnesMarkPaths = [
 ]
 
 const projectIcons = {
+  // Centerlines of web/public/settings-add.svg, scaled to the shared 24-unit view box.
+  'composer-attachment-add': [['path', { d: 'M3.055 12.241H20.946M12 3.295V21.186' }]],
   'report-problem': [
     [
       'path',

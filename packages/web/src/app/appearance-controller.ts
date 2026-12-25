@@ -20,6 +20,7 @@ import {
   THEME_STORAGE_KEY,
   watchSystemTheme,
 } from '@agnes/web-foundation/theme'
+import { appearanceStorage, readPersisted, syncAppearanceStorage } from '../appearance-storage.js'
 import { updateApplicationTitle } from '../application.js'
 import { backendResourceUrl, selectedRemoteOrigin } from '../remote-frontend.js'
 import { broadcast, onBroadcast, onPageHide, onWindowFocus } from './global-events.js'
@@ -71,16 +72,16 @@ export function createAppearanceController(options: {
     isCurrent: () => boolean,
   ): Promise<unknown>
 }) {
-  const storage = safeThemeStorage(window)
   const appearance = bindAppearance({
     scope: document,
     root: document.documentElement,
-    storage,
+    storage: appearanceStorage,
+    readPersisted,
     locale: {
       rendered: true,
-      current: () => readLocalePreference(storage),
+      current: () => readLocalePreference(appearanceStorage),
       select: (value) => {
-        writeLocalePreference(storage, value)
+        writeLocalePreference(appearanceStorage, value)
         applyDocumentLocale(document.documentElement, value)
         options.locale.setLocale(value)
         updateApplicationTitle()
@@ -98,7 +99,7 @@ export function createAppearanceController(options: {
 
   const paintSkin = () => {
     const root = document.documentElement
-    const mode = resolveTheme(readThemePreference(storage), systemPrefersDark(window))
+    const mode = resolveTheme(readThemePreference(appearanceStorage), systemPrefersDark(window))
     if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
       try {
         sheet = syncSkinSheet(document, sheet, skin?.css ?? '', () => new CSSStyleSheet())
@@ -155,7 +156,7 @@ export function createAppearanceController(options: {
       roster = listed
       let legacyNone = false
       try {
-        legacyNone = listed.revision === 0 && storage.getItem(SKIN_PREFERENCE_KEY) === 'none'
+        legacyNone = listed.revision === 0 && safeThemeStorage(window).getItem(SKIN_PREFERENCE_KEY) === 'none'
       } catch {
         // The obsolete preference can only suppress a skin.
       }
@@ -225,7 +226,9 @@ export function createAppearanceController(options: {
   const stopTheme = onBroadcast('agnes:theme-changed', paintSkin)
   const stopSystem = watchSystemTheme(window, paintSkin)
   const storageChanged = (event: StorageEvent) => {
-    if (event.key === THEME_STORAGE_KEY) paintSkin()
+    if (!syncAppearanceStorage(event)) return
+    if (event.key === null || event.key === THEME_STORAGE_KEY) paintSkin()
+    appearance.sync()
   }
   window.addEventListener('storage', storageChanged)
   onPageHide(() => {

@@ -6,23 +6,11 @@ import { hydrateOutboundMessage, type ReadChannelArtifact } from '../artifact-de
 import { type DegradedCap, degrade } from '../degrade.js'
 import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
-import {
-  type ChannelDeliverableProgress,
-  type ChannelDeliverableSession,
-  channelOptionalReadUnavailable,
-  createDeliverableBudget,
-  isDeliveredFileSurface,
-  readChannelDeliverables,
-} from './deliverables.js'
-import {
-  completedReplies,
-  contentHash,
-  drawSurfaceMessage,
-  splitChannelMessage,
-  stale,
-  whatToDraw,
-} from './draw.js'
+import type { ChannelDeliverableProgress, ChannelDeliverableSession } from './deliverables.js'
+import { completedReplies, contentHash, splitChannelMessage, stale } from './draw.js'
 import { historyRefusalText } from './notices.js'
+import { normalOutboundMessages, type OutboundMessage, surfaceOutboundMessages } from './outbound-messages.js'
+import { checkOutboundProjection, type OutboundProjectionCut } from './outbound-projection.js'
 import { legacyIntentIsCurrent, settledApprovalIds } from './outbound-recovery.js'
 import { passiveIntentIsCurrent, renderPassiveReplies, sendChannelSessionPiece } from './passive-replies.js'
 import {
@@ -42,7 +30,7 @@ type Log = {
 }
 
 type OutboundSession = Pick<Session, 'id' | 'events' | 'projectUI'> &
-  Partial<Pick<Session, 'uiRead'>> &
+  Partial<Pick<Session, 'projectUIPatch' | 'uiRead'>> &
   ChannelDeliverableSession
 
 type OutboundDeps = {
@@ -70,6 +58,10 @@ type OutboundDeps = {
 }
 
 type Watermark = Pick<UITimeline, 'generation' | 'upto'>
+type FlushReason = 'gap' | 'generationChanged' | 'event'
+// Stagger the full projection audit across twelve polling rounds.
+const FULL_RECONCILE_EVERY = 12
+
 type Lane = {
   afterSeq: number | undefined
   deliveryEpoch: string | null | undefined
@@ -85,10 +77,13 @@ type Lane = {
   stop: AbortController
   degraded: Set<DegradedCap>
   watermark?: Watermark
+  quietProjection?: OutboundProjectionCut
+  patchUnavailable?: boolean
   deliveredFiles?: ChannelDeliverableProgress
   pumping?: Promise<void>
   reconcileTimer?: ReturnType<typeof setInterval>
   reconciling?: boolean
+  reconcilePhase: number
 }
 
 export class Outbound {
@@ -99,6 +94,7 @@ export class Outbound {
   private readonly direct = new AbortController()
   private stopped = false
   private halted = false
+  private nextReconcilePhase = 0
   onDegraded?: (sessionKey: string, capability: DegradedCap) => void
 
   constructor(private readonly dependencies: OutboundDeps) {
@@ -136,13 +132,15 @@ export class Outbound {
       flushing: Promise.resolve(),
       stop: new AbortController(),
       degraded: new Set(),
+      reconcilePhase: this.nextReconcilePhase,
     }
+    this.nextReconcilePhase = (this.nextReconcilePhase + 1) % FULL_RECONCILE_EVERY
     this.lanes.set(sessionKey, lane)
     lane.pumping = this.pump(sessionKey, lane)
     lane.reconcileTimer = setInterval(() => {
       if (!this.isCurrent(sessionKey, lane) || lane.reconciling) return
       lane.reconciling = true
-      void this.flush(sessionKey)
+      void this.queueFlush(sessionKey, 'periodic')
         .catch(() => this.safeError('channel bound session reconciliation failed', { sessionKey }))
         .finally(() => {
           lane.reconciling = false
@@ -180,7 +178,10 @@ export class Outbound {
 
   updateTarget(sessionKey: string, chat: ChatTarget): void {
     const lane = this.lanes.get(sessionKey)
-    if (lane !== undefined) lane.chat = { ...lane.chat, ...chat }
+    if (lane !== undefined) {
+      lane.chat = { ...lane.chat, ...chat }
+      delete lane.quietProjection
+    }
   }
 
   flushSession(sessionId: string, reason: 'gap' | 'generationChanged'): Promise<void> {
@@ -278,21 +279,26 @@ export class Outbound {
       ...[...this.lanes.values()].flatMap((lane) => [lane.flushing, lane.pumping]),
     ]
     for (const key of this.keys()) this.detach(key)
+    const timer = new AbortController()
     await Promise.race([
       Promise.allSettled(pending),
-      new Promise<void>((resolve) => setTimeout(resolve, this.dependencies.stopSettleMs ?? 1_000)),
-    ])
+      delay(this.dependencies.stopSettleMs ?? 1_000, timer.signal),
+    ]).finally(() => timer.abort())
   }
 
-  flush(
-    sessionKey: string,
-    _options: { reason?: 'gap' | 'generationChanged' | 'event' } = {},
-  ): Promise<void> {
+  flush(sessionKey: string, options: { reason?: FlushReason } = {}): Promise<void> {
+    return this.queueFlush(sessionKey, options.reason ?? 'event')
+  }
+
+  private queueFlush(sessionKey: string, reason: FlushReason | 'periodic'): Promise<void> {
     const lane = this.lanes.get(sessionKey)
     if (lane === undefined) return Promise.resolve()
     lane.flushing = lane.flushing
       .catch(() => undefined)
-      .then(() => this.render(sessionKey, lane))
+      .then(() => {
+        if (reason === 'gap' || reason === 'generationChanged') delete lane.patchUnavailable
+        return this.render(sessionKey, lane, reason === 'periodic')
+      })
       .catch(async (error: unknown) => {
         if (!this.isCurrent(sessionKey, lane)) {
           if (historyRefusalText(error) !== null) return
@@ -374,6 +380,8 @@ export class Outbound {
         }
       } catch (error) {
         if (!this.isCurrent(sessionKey, lane)) return
+        delete lane.quietProjection
+        delete lane.patchUnavailable
         if (await this.dependencies.onHistoryRefused?.(sessionKey, error)) return
         failures++
         this.safeError('channel outbound event pump failed; rebuilding iterator', {
@@ -394,9 +402,19 @@ export class Outbound {
     })
   }
 
-  private async render(sessionKey: string, lane: Lane): Promise<void> {
+  private async render(sessionKey: string, lane: Lane, periodic: boolean): Promise<void> {
     if (!this.isCurrent(sessionKey, lane)) return
+    const cut = lane.quietProjection
+    delete lane.quietProjection
+    const chat = lane.chat
     await lane.assertCurrent?.()
+    if (!this.isCurrent(sessionKey, lane)) return
+    if (periodic) {
+      lane.reconcilePhase = (lane.reconcilePhase + 1) % FULL_RECONCILE_EVERY
+      if (lane.reconcilePhase !== 0 && cut && lane.chat === chat) {
+        if (await this.reconcileQuiet(sessionKey, lane, cut)) return
+      }
+    }
     if (!this.isCurrent(sessionKey, lane)) return
     const timeline = await lane.session.projectUI(undefined, { surface: 'channel' })
     if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
@@ -428,11 +446,67 @@ export class Outbound {
     }
     const known = this.dependencies.refs.forSession(sessionKey, lane.session.id, lane.chat)
     const projected = passive
-      ? { messages: [...passive].map(([id, message]) => ({ id, message })) }
-      : await this.normalMessages(sessionKey, lane, timeline, known, settled, finalReplies)
+      ? { messages: [...passive].map(([id, message]) => ({ id, message })), canReuseProjection: false }
+      : await normalOutboundMessages(
+          this.dependencies,
+          sessionKey,
+          lane,
+          timeline,
+          known,
+          settled,
+          finalReplies,
+          () => this.isCurrent(sessionKey, lane),
+        )
     if (!projected) return
-    for (const node of projected.messages) {
-      if (!this.isCurrent(sessionKey, lane)) return
+    const complete = await this.deliverMessages(sessionKey, lane, projected.messages, known, settled)
+    if (!this.isCurrent(sessionKey, lane)) return
+    if ('fileProgress' in projected && projected.fileProgress) lane.deliveredFiles = projected.fileProgress
+    if (
+      complete &&
+      projected.canReuseProjection &&
+      lane.session.projectUIPatch &&
+      !lane.patchUnavailable &&
+      lane.chat === chat &&
+      timeline.sessionId === lane.session.id
+    ) {
+      lane.quietProjection = {
+        generation: timeline.generation,
+        upto: timeline.upto,
+        totalNodes: timeline.nodes.length,
+      }
+    }
+  }
+
+  private async reconcileQuiet(sessionKey: string, lane: Lane, cut: OutboundProjectionCut): Promise<boolean> {
+    const { chat, session } = lane
+    const status = await checkOutboundProjection(session, cut)
+    if (!this.isCurrent(sessionKey, lane)) return true
+    if (status === 'unsupported') lane.patchUnavailable = true
+    if (status !== 'unchanged' || lane.chat !== chat) return false
+
+    // The server cut covers the ledger, while receipts and surfaces have their own recovery paths.
+    const known = this.dependencies.refs.forSurfaceReconciliation(sessionKey, session.id, chat)
+    if (!known) return false
+    const messages = await surfaceOutboundMessages(this.dependencies, lane, known, lane.deliveredFiles)
+    if (!this.isCurrent(sessionKey, lane)) return true
+    if (lane.chat !== chat) return false
+    const complete = await this.deliverMessages(sessionKey, lane, messages, known)
+    if (complete && this.isCurrent(sessionKey, lane) && lane.chat === chat) {
+      lane.quietProjection = cut
+    }
+    return true
+  }
+
+  private async deliverMessages(
+    sessionKey: string,
+    lane: Lane,
+    messages: OutboundMessage[],
+    known: Map<string, DeliveryRefRow>,
+    settled?: ReadonlySet<string>,
+  ): Promise<boolean> {
+    let complete = true
+    for (const node of messages) {
+      if (!this.isCurrent(sessionKey, lane)) return false
       const message = node.message
       const hash = contentHash(message)
       const previous = known.get(node.id)
@@ -450,7 +524,7 @@ export class Outbound {
         signal: lane.stop.signal,
         log: this.dependencies.log,
       })
-      if (!this.isCurrent(sessionKey, lane)) return
+      if (!this.isCurrent(sessionKey, lane)) return false
       const rendered = degrade(hydrated.message, this.dependencies.caps, {
         updating,
         limits: this.dependencies.limits,
@@ -467,112 +541,13 @@ export class Outbound {
         rendered.msg,
         previous,
         updating,
-        settled.has(node.id),
+        settled?.has(node.id) ?? false,
       )
-      if (!this.isCurrent(sessionKey, lane)) return
+      if (!this.isCurrent(sessionKey, lane)) return false
       if (delivered) known.set(node.id, delivered)
+      else complete = false
     }
-    if ('fileProgress' in projected && projected.fileProgress) lane.deliveredFiles = projected.fileProgress
-  }
-
-  private async normalMessages(
-    sessionKey: string,
-    lane: Lane,
-    timeline: UITimeline,
-    known: Map<string, DeliveryRefRow>,
-    settled: ReadonlySet<string>,
-    finalReplies: ReadonlySet<string> | undefined,
-  ) {
-    const messages: Array<{ id: string; message: ChannelMessage }> = []
-    const budget = createDeliverableBudget(this.dependencies, {
-      chatType: lane.chat.chatType,
-      sessionKey,
-      sessionId: lane.session.id,
-      deliveryEpoch: lane.deliveryEpoch,
-      turns: timeline.turns,
-      known,
-      signal: lane.stop.signal,
-    })
-    for (const node of timeline.nodes) {
-      if (
-        lane.interactionsOnly &&
-        node.kind !== 'approval' &&
-        !(node.kind === 'assistant' && finalReplies?.has(node.id))
-      )
-        continue
-      const receipt = known.get(node.id)
-      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !receipt?.complete) continue
-      if (
-        settled.has(node.id) &&
-        !(this.dependencies.caps.edit && receipt?.parts.some((part) => part.subject?.kind === 'approval'))
-      )
-        continue
-      if (!this.isCurrent(sessionKey, lane)) return
-      if (budget?.allowsNode(node) === false) continue
-      const message = whatToDraw(node, {
-        costLine: this.dependencies.cfg.outbound.costLine,
-        approvalTextChars: this.dependencies.limits.textChars,
-        caps: this.dependencies.caps,
-        verbosity: lane.verbosity,
-        ...(this.dependencies.artifactsUrl === undefined
-          ? {}
-          : { artifactsUrl: this.dependencies.artifactsUrl }),
-      })
-      if (message !== null) messages.push({ id: node.id, message })
-    }
-    const files = lane.interactionsOnly
-      ? undefined
-      : await readChannelDeliverables(
-          lane.session,
-          lane.deliveredFiles,
-          timeline,
-          lane.afterSeq ?? 0,
-          lane.stop.signal,
-          budget?.admit,
-        )
-    if (files) messages.push(...files.messages)
-    if (budget) messages.push(...budget.notices())
-    if (lane.session.uiRead) {
-      try {
-        const page = await lane.session.uiRead()
-        let cursor = page.nextCursor
-        while (cursor) {
-          const next = await lane.session.uiRead({ cursor })
-          page.surfaces.push(...next.surfaces)
-          cursor = next.nextCursor
-        }
-        const openIds = new Set(page.surfaces.map((record) => record.surface.id))
-        for (const [id, delivery] of known) {
-          if (!id.startsWith('surface:')) continue
-          const surfaceId = id.slice('surface:'.length)
-          if (openIds.has(surfaceId)) continue
-          const subject = delivery.parts.find((part) => part.subject?.kind === 'surface')?.subject
-          if (subject?.kind === 'surface' && !subject.actionId && delivery.complete) continue
-          const closed = await lane.session.uiRead({ surfaceId })
-          page.surfaces.push(...closed.surfaces)
-        }
-        for (const record of page.surfaces.filter(
-          (record) =>
-            lane.afterSeq === undefined ||
-            record.createdSeq > lane.afterSeq ||
-            known.get(`surface:${record.surface.id}`)?.complete,
-        )) {
-          if (isDeliveredFileSurface(record, files?.progress ?? lane.deliveredFiles)) continue
-          messages.push({
-            id: `surface:${record.surface.id}`,
-            message: drawSurfaceMessage(
-              record,
-              lane.session.id,
-              this.dependencies.cfg.outbound.webUrl,
-              this.dependencies.nativeInteractions === true && !!this.dependencies.adapter.onSurfaceAction,
-            ),
-          })
-        }
-      } catch (error) {
-        if (!channelOptionalReadUnavailable(error)) throw error
-      }
-    }
-    return { messages, fileProgress: files?.progress }
+    return complete
   }
 
   private async deliverNode(

@@ -1,10 +1,10 @@
 /** @vitest-environment happy-dom */
 import { createRegionRenderer, type RegionRenderer } from '@agnes/web-ui'
-import { act, createElement, createRef } from 'react'
+import { createElement, createRef, act as reactAct } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComposerProps } from '../src/composer/contracts.js'
 import { type DraftMention, mentionTokens } from '../src/composer/file-mentions.js'
-import { skillMentionTokens } from '../src/composer/skill-mentions.js'
+import { parseSkillMentions } from '../src/composer/skill-mentions.js'
 import {
   Composer,
   type ComposerDependencies,
@@ -13,6 +13,18 @@ import {
 } from '../src/composer.js'
 import { webUnitsLocaleCatalog } from '../src/locales/index.js'
 import { createComposerReferences, withFolders } from '../src/reference-picker.js'
+
+function act(callback: () => void): void {
+  const key = 'IS_REACT_ACT_ENVIRONMENT'
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+  Object.defineProperty(globalThis, key, { value: true, writable: true, configurable: true })
+  try {
+    reactAct(callback)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous)
+    else Reflect.deleteProperty(globalThis, key)
+  }
+}
 
 const dependencies: ComposerDependencies = {
   translate: (key, vars) =>
@@ -133,7 +145,8 @@ describe('file chips in the draft', () => {
     const { host, handle, prompt } = mount()
     act(() => handle.mention(report))
     await vi.waitFor(() => expect(handle.getDraft()).toBe('@3-report.md  '))
-    const token = mentionTokens(handle.getDraft(), [{ ...report, label: report.name }])[0]!
+    const [token] = mentionTokens(handle.getDraft(), [{ ...report, label: report.name }])
+    if (!token) throw new Error('missing file mention token')
     prompt.setSelectionRange(token.start, token.start)
     press(prompt, 'ArrowRight')
     expect(prompt.selectionStart).toBe(token.end)
@@ -166,8 +179,10 @@ describe('file chips in the draft', () => {
 
   it('reports a newly inserted file reference before React has rendered it', () => {
     const { handle } = mount()
-    act(() => handle.mention(report))
-    expect(handle.getDraftReferences()).toEqual({ files: [report], skills: [] })
+    act(() => {
+      handle.mention(report)
+      expect(handle.getDraftReferences()).toEqual({ files: [report], skills: [] })
+    })
   })
 
   it('drops a chip whose text was deleted, keeps one link per file and clears after sending', async () => {
@@ -182,6 +197,12 @@ describe('file chips in the draft', () => {
     act(() => handle.clearImageBlocks())
     expect(handle.getAttachmentBlocks()).toEqual([])
   })
+
+  const a = { path: '/synthetic/a/demo.md', name: 'demo.md', directory: false }
+  const b = { ...a, path: '/synthetic/b/demo.md' }
+  const labeledB = { ...b, label: 'b/demo.md' } satisfies DraftMention
+  const linkA = { type: 'resource_link', uri: 'file:///synthetic/a/demo.md', name: 'demo.md' }
+  const linkB = { ...linkA, uri: 'file:///synthetic/b/demo.md' }
 
   it('gives back its chips when a failed send restores the draft and its blocks', async () => {
     const { handle } = mount()
@@ -204,6 +225,45 @@ describe('file chips in the draft', () => {
         },
       ]),
     )
+
+    act(() => handle.mention(a))
+    act(() => handle.mention(b))
+    const text = '@b/demo.md @demo.md'
+    act(() => handle.setDraft(text))
+    const blocks = handle.getAttachmentBlocks()
+    expect(blocks).toEqual([linkB, linkA])
+    act(() => {
+      handle.setDraft('')
+      handle.clearImageBlocks()
+    })
+    act(() => {
+      handle.setDraft(text)
+      handle.restoreAttachmentBlocks(blocks)
+    })
+    act(() => handle.setDraft('@demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([linkA])
+
+    const other = mount({ initialDraft: '@b/demo.md' }).handle
+    act(() => other.restoreAttachmentBlocks(blocks.slice(0, 1)))
+    expect(other.getAttachmentBlocks()).toEqual([])
+    act(() => {
+      handle.clearImageBlocks()
+      handle.setDraft('@b/demo.md')
+      handle.restoreAttachmentBlocks(blocks.slice(0, 1).map((block) => ({ ...block })))
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
+
+    const [changed] = blocks
+    if (changed?.type !== 'resource_link') throw new Error('missing file link')
+    const uri = 'file:///synthetic/other/demo.md'
+    Object.assign(changed, { uri })
+    act(() => {
+      handle.clearImageBlocks()
+      handle.restoreAttachmentBlocks([changed])
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
+    act(() => handle.setDraft('@demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([{ ...linkB, uri }])
   })
 
   it('tells two files with the same name apart by their folder', () => {
@@ -215,27 +275,116 @@ describe('file chips in the draft', () => {
     // `@3-report.md.bak` is not a chip.
     expect(mentionTokens('@3-report.md.bak', [one])).toEqual([])
   })
+
+  it.each([
+    ['@b/demo.md', [labeledB], [linkB], '@b/demo.md', linkB],
+    ['@b/demo.md @demo.md @b/demo.md', [labeledB, a], [linkB, linkA], '@demo.md', linkA],
+  ] as const)(
+    'keeps same-name files distinct after editing and reloading %s',
+    (text, files, links, remaining, link) => {
+      const { handle, prompt } = mount()
+      act(() => handle.mention(a))
+      act(() => handle.mention(b))
+      expect(handle.getDraft()).toBe('@demo.md  @b/demo.md  ')
+      act(() => type(prompt, text))
+      expect(handle.getAttachmentBlocks()).toEqual(links)
+      const saved = handle.getDraftReferences()
+      const restored = mount({ initialDraft: text, initialDraftReferences: saved }).handle
+      act(() => restored.setDraft(remaining))
+      expect(restored.getAttachmentBlocks()).toEqual([link])
+      expect(saved.files).toEqual(files)
+      act(() => handle.restoreDraftReferences(restored.getDraftReferences()))
+      act(() => handle.setDraft(`${remaining} @demo.md.bak @other/demo.md`))
+      expect(handle.getAttachmentBlocks()).toEqual([link])
+    },
+  )
+
+  it('restores only valid path labels and updates them even when the path stays the same', () => {
+    const { handle } = mount({
+      initialDraft: '@demo.md @b/demo.md',
+      initialDraftReferences: { files: [a, b], skills: [] },
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkA, linkB])
+    const windows = { ...b, path: 'C:\\synthetic\\b\\demo.md' }
+    for (const label of ['b/demo.md', 'synthetic/b/demo.md', windows.path, 'demo.md']) {
+      act(() => {
+        handle.setDraft(`@${label}`)
+        handle.restoreDraftReferences({ files: [{ ...windows, label }], skills: [] })
+      })
+      expect(handle.getAttachmentBlocks()).toEqual([{ ...linkB, uri: 'file:///C:/synthetic/b/demo.md' }])
+    }
+    for (const label of ['renamed.md', 'c/b/demo.md', 'a/demo.md', 'b\\demo.md']) {
+      act(() => {
+        handle.setDraft(`@${label}`)
+        handle.restoreDraftReferences({ files: [{ ...windows, label }], skills: [] })
+      })
+      expect(handle.getAttachmentBlocks()).toEqual([])
+    }
+    const nested = { ...b, path: '/synthetic/c/b/demo.md' }
+    act(() => {
+      handle.setDraft('@b/demo.md')
+      handle.restoreDraftReferences({ files: [a, nested, labeledB], skills: [] })
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
+    const first = { ...labeledB }
+    act(() =>
+      handle.restoreDraftReferences({ files: [first, { ...nested, label: first.label }], skills: [] }),
+    )
+    first.path = a.path
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
+  })
 })
 
 describe('skill chips in the draft', () => {
-  it('renders saved file and skill references when a draft is restored', async () => {
+  it('renders restored references and reads replacements synchronously for the same text', async () => {
+    const skill = { name: 'review-notes', description: 'Review project notes' }
+    const initial = { files: [report], skills: [skill] }
     const { host, handle } = mount({
       initialDraft: '@3-report.md  $review-notes  ',
-      initialDraftReferences: {
-        files: [report],
-        skills: [{ name: 'review-notes', description: 'Review project notes' }],
-      },
+      initialDraftReferences: initial,
     })
     await vi.waitFor(() => expect(host.querySelector('[data-testid="composer-file-mention"]')).toBeTruthy())
     expect(host.querySelector('[data-testid="composer-skill-mention"]')).toBeTruthy()
-    expect(handle.getDraftReferences()).toEqual({
-      files: [report],
-      skills: [{ name: 'review-notes', description: 'Review project notes' }],
+    expect(handle.getDraftReferences()).toEqual(initial)
+
+    const otherReport = { ...report, path: `${ROOT}/other/3-report.md` }
+    const files = [otherReport]
+    const skills = [{ ...skill, description: 'Review other notes' }]
+    act(() => {
+      handle.restoreDraftReferences({ files, skills: initial.skills })
+      expect(handle.getDraftReferences()).toEqual({ files, skills: initial.skills })
+      handle.restoreDraftReferences({ files, skills })
+      expect(handle.getDraftReferences()).toEqual({ files, skills })
     })
+    expect(host.querySelector('[data-testid="composer-file-mention"]')?.getAttribute('title')).toBe(
+      otherReport.path,
+    )
+    expect(handle.getDraftReferences()).toEqual({ files, skills })
   })
 
+  it.each([
+    ['$foo $bar', ['foo', 'foo $bar', 'bar'], ['foo $bar']],
+    ['x$foo $bar.bak $foo-bar $bar/path', [], []],
+    ['x$foo\t$bar,\n$foo!', ['foo', 'bar'], ['bar', 'foo']],
+    ['plain text', [], []],
+  ] as const)(
+    'saves complete skills independently and displays non-overlapping chips in %s',
+    (text, saved, shown) => {
+      const skills = ['foo', 'foo $bar', 'bar'].map((name) => ({ name }))
+      const { host, handle } = mount({ initialDraftReferences: { files: [], skills } })
+      act(() => {
+        handle.setDraft(text)
+        expect(handle.getDraftReferences().skills.map((skill) => skill.name)).toEqual(saved)
+      })
+      const chips = host.querySelectorAll('[data-testid="composer-skill-mention"]')
+      expect(Array.from(chips, (chip) => chip.getAttribute('aria-label'))).toEqual(
+        shown.map((name) => `打开技能详情: ${name}`),
+      )
+    },
+  )
+
   it('only decorates complete selected skill names', () => {
-    expect(skillMentionTokens('用 $review-notes 和 $review-notes.bak', ['review-notes'])).toEqual([
+    expect(parseSkillMentions('用 $review-notes 和 $review-notes.bak', ['review-notes']).tokens).toEqual([
       { start: 2, end: 15, name: 'review-notes' },
     ])
   })
@@ -271,7 +420,8 @@ describe('skill chips in the draft', () => {
         'Review project notes',
       ),
     )
-    const token = skillMentionTokens(handle.getDraft(), ['review-notes'])[0]!
+    const [token] = parseSkillMentions(handle.getDraft(), ['review-notes']).tokens
+    if (!token) throw new Error('missing skill mention token')
     prompt.setSelectionRange(token.start, token.start)
     press(prompt, 'ArrowRight')
     expect(prompt.selectionStart).toBe(token.end)
@@ -401,9 +551,10 @@ describe('voice handle', () => {
     }
     act(() => handle.render(view))
     expect(host.querySelector('#session-action-slot')).toBeTruthy()
-    expect(host.querySelector('#send')?.closest('.agh-tooltip-anchor')?.previousElementSibling?.id).toBe(
-      'voice-slot',
+    const send = host.querySelector(
+      '.composer-controls > .agh-tooltip-anchor[role="group"] > button#send[type="submit"]',
     )
+    expect(send?.parentElement?.previousElementSibling?.id).toBe('voice-slot')
     act(() => handle.render({ ...view, readOnly: true }))
     expect(host.querySelector('#voice-slot')).toBeNull()
   })

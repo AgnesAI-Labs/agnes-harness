@@ -8,21 +8,25 @@ export type SkillMentionToken = Readonly<{ start: number; end: number; name: str
 /** A selected skill is only a display token when its complete explicit `$name` is still in the draft. */
 const NAME_CHAR = /[\p{L}\p{N}_.\-/\\]/u
 
-export function skillMentionTokens(draft: string, names: readonly string[]): SkillMentionToken[] {
-  const found: SkillMentionToken[] = []
+export function parseSkillMentions(draft: string, names: readonly string[]) {
+  const tokens: SkillMentionToken[] = []
+  const matchedNames = new Set<string>()
   for (const name of [...new Set(names)].sort((left, right) => right.length - left.length)) {
     const text = `$${name}`
     let start = draft.indexOf(text)
     while (start >= 0) {
       const end = start + text.length
       const before = draft[start - 1] ?? ''
-      const free = !found.some((token) => start < token.end && end > token.start)
-      if (free && (!before || /\s/u.test(before)) && !NAME_CHAR.test(draft[end] ?? ''))
-        found.push({ start, end, name })
+      if ((!before || /\s/u.test(before)) && !NAME_CHAR.test(draft[end] ?? '')) {
+        // A longer chip can cover another complete skill that still belongs to the draft.
+        matchedNames.add(name)
+        if (!tokens.some((token) => start < token.end && end > token.start)) tokens.push({ start, end, name })
+      }
       start = draft.indexOf(text, start + 1)
     }
   }
-  return found.sort((left, right) => left.start - right.start)
+  tokens.sort((left, right) => left.start - right.start)
+  return { tokens, matchedNames }
 }
 
 const MIRRORED = [

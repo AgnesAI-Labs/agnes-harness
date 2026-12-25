@@ -24,6 +24,7 @@ import {
   type MacOSDriverVerifierDependencies,
   verifyMacOSComputerUseDriver,
 } from './macos-driver-verifier.js'
+import { inspectPosixDriverArchive } from './posix-driver-archive-private.js'
 
 const execute = promisify(execFile)
 const MAX_EXPANDED_BYTES = 256 * 1024 * 1024
@@ -76,18 +77,6 @@ export type MacOSDriverArchiveDependencies = Readonly<{
 
 function selectedArtifact(lock: ComputerUseDriverLock) {
   return lock.artifacts.find((artifact) => artifact.platform === 'darwin')
-}
-
-async function inspect(archive: string) {
-  const options = { timeout: 20_000, maxBuffer: 128 * 1024, env: { PATH: '/usr/bin:/bin' } }
-  const [names, verbose] = await Promise.all([
-    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tzf', archive], options)),
-    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tvzf', archive], options)),
-  ])
-  return {
-    names: names.stdout.trimEnd().split(/\r?\n/u),
-    verbose: verbose.stdout.trimEnd().split(/\r?\n/u),
-  }
 }
 
 async function extract(archive: string, destination: string): Promise<void> {
@@ -207,7 +196,7 @@ export async function extractLockedMacOSComputerUseDriver(input: {
     }
     const prefix = `cua-driver-rs-${version}-darwin-universal`
     const dependencies = input.dependencies ?? {}
-    verifyListing(await (dependencies.inspect ?? inspect)(archive), prefix)
+    verifyListing(await (dependencies.inspect ?? inspectPosixDriverArchive)(archive), prefix)
     input.signal?.throwIfAborted()
     await (dependencies.extract ?? extract)(archive, container)
     input.signal?.throwIfAborted()

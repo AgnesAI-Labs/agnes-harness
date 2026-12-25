@@ -3,21 +3,19 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
   renameSync,
   rmdirSync,
   rmSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
-import { createPrivateDirectorySync, createPrivateFileSync, renameWriteThroughSync } from '@agnes/system-node'
+import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { checkDriverPreparation } from './dispatch-authorization.js'
+import { matchesDriverLockRecord } from './driver-install-lock-private.js'
 import { type ComputerUseDriverLock, inspectComputerUseDriverLock } from './driver-lock.js'
 import {
   assertComputerUseCoreHealth,
@@ -32,6 +30,12 @@ import type { VerifiedLinuxComputerUseDriver } from './linux-driver-backend.js'
 import { createLinuxComputerUseSessionRuntime } from './linux-driver-backend.js'
 import { downloadLockedLinuxComputerUseDriver } from './linux-driver-download.js'
 import { verifyLinuxComputerUseDriver } from './linux-driver-verifier.js'
+import {
+  ensureDirectory,
+  queueDriverInstall,
+  readPrivate,
+  writePrivate,
+} from './posix-driver-install-private.js'
 
 const STATE_FILE = 'activation.json'
 const STATE_MAX_BYTES = 32 * 1024
@@ -82,18 +86,6 @@ function canonicalRoot(root: string): string {
   return root
 }
 
-function ensureDirectory(path: string): void {
-  if (!existsSync(path)) createPrivateDirectorySync(path)
-  const stat = lstatSync(path)
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (process.getuid !== undefined && stat.uid !== process.getuid()) ||
-    (createPlatform().os !== 'win32' && (stat.mode & 0o077) !== 0)
-  )
-    throw new Error('Computer Use driver directory is not private')
-}
-
 function ensureLayout(root: string): void {
   if (!existsSync(root)) mkdirSync(root, { recursive: true, mode: 0o700 })
   const stat = lstatSync(root)
@@ -106,38 +98,6 @@ function ensureLayout(root: string): void {
   chmodSync(root, 0o700)
   ensureDirectory(root)
   for (const name of ['versions', 'staging', 'locks']) ensureDirectory(join(root, name))
-}
-
-function readPrivate(path: string, maximum: number): string {
-  const stat = lstatSync(path)
-  if (
-    !stat.isFile() ||
-    stat.isSymbolicLink() ||
-    stat.nlink !== 1 ||
-    (process.getuid !== undefined && stat.uid !== process.getuid()) ||
-    (createPlatform().os !== 'win32' && (stat.mode & 0o077) !== 0) ||
-    stat.size > maximum
-  )
-    throw new Error('Computer Use private state file is unsafe')
-  return readFileSync(path, 'utf8')
-}
-
-function writePrivate(path: string, bytes: Uint8Array): void {
-  const temporary = `${path}.${randomUUID()}.tmp`
-  const fd = createPrivateFileSync(temporary)
-  let committed = false
-  try {
-    try {
-      writeFileSync(fd, bytes)
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameWriteThroughSync(temporary, path)
-    committed = true
-  } finally {
-    if (!committed) rmSync(temporary, { force: true })
-  }
 }
 
 function record(value: unknown): LinuxComputerUseDriverRecord {
@@ -232,14 +192,7 @@ function selectedArtifact(lock: ComputerUseDriverLock) {
 }
 
 function matchesLock(value: LinuxComputerUseDriverRecord, lock: ComputerUseDriverLock): boolean {
-  const artifact = selectedArtifact(lock)
-  return (
-    artifact !== undefined &&
-    value.version === lock.source.tag.slice('cua-driver-rs-v'.length) &&
-    value.sourceTag === lock.source.tag &&
-    value.sourceCommit === lock.source.commit &&
-    value.archiveSha256 === artifact.sha256
-  )
+  return matchesDriverLockRecord(value, lock, selectedArtifact(lock))
 }
 
 function writeSnapshot(root: string, value: LinuxComputerUseDriverRecord, lock: ComputerUseDriverLock): void {
@@ -351,23 +304,6 @@ async function verifyRecord(
     throw new Error('Computer Use Linux installed identity changed')
   await (dependencies.health ?? probeLinuxComputerUseDriverHealth)(verified, signal)
   return verified
-}
-
-async function queue<T>(root: string, operation: () => Promise<T>): Promise<T> {
-  const prior = queues.get(root) ?? Promise.resolve()
-  let release: () => void = () => undefined
-  const next = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const tail = prior.then(() => next)
-  queues.set(root, tail)
-  await prior
-  try {
-    return await operation()
-  } finally {
-    release()
-    if (queues.get(root) === tail) queues.delete(root)
-  }
 }
 
 function defaultProcessAlive(pid: number): boolean {
@@ -553,7 +489,7 @@ export async function installOrUpdateLockedLinuxComputerUseDriver(input: {
   if (createPlatform().os !== 'linux' && !input.dependencies)
     throw new Error('Linux Computer Use driver installation is unavailable on this platform')
   ensureLayout(root)
-  return queue(root, async () => {
+  return queueDriverInstall(queues, root, async () => {
     const unlock = acquireProcessLock(root, dependencies)
     try {
       checkDriverPreparation(signal)

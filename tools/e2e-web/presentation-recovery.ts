@@ -1,12 +1,13 @@
-import type { ClientModuleListResult } from '@agnes/protocol'
+import type { ClientModuleListAdditiveResult, ClientModuleListResult } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk'
 import type { Page } from '@playwright/test'
 import { expect } from './fixtures.js'
 
 type ReadFault = 'roster-request' | 'application-request' | 'roster-authority'
 type RecoveryEvidence = { draft: string; deliverable: string }
+type Roster = ClientModuleListResult | ClientModuleListAdditiveResult
 
-function unavailableRoster(roster: ClientModuleListResult): ClientModuleListResult {
+function unavailableRoster(roster: Roster): Roster {
   const withheld = new Set<string>()
   const rows = roster.rows?.filter((row) => {
     if (row.documentAdmission?.kind !== 'approved-presentation') return true
@@ -43,9 +44,12 @@ export async function preparePresentationRecovery(page: Page) {
       const message = JSON.parse(raw.toString())
       if (message.method === 'session/new' || message.method === 'session/prompt') writes.push(message.method)
       const pendingFault = cold?.failApplication ? 'application-request' : fault
-      const method =
-        pendingFault === 'application-request' ? '_agnes/v1/applications.get' : '_agnes/v1/clientModules.list'
-      if (pendingFault && message.method === method) affected.set(message.id, pendingFault)
+      const matchesFault =
+        pendingFault === 'application-request'
+          ? message.method === '_agnes/v1/applications.get'
+          : message.method === '_agnes/v1/clientModules.list' ||
+            message.method === '_agnes/v1/clientModules.listAdditive'
+      if (pendingFault && matchesFault) affected.set(message.id, pendingFault)
       server.send(raw)
     })
     server.onMessage((raw) => {
@@ -59,7 +63,8 @@ export async function preparePresentationRecovery(page: Page) {
         return
       const pendingFault = affected.get(message.id)
       affected.delete(message.id)
-      if (!pendingFault || (pendingFault === 'roster-authority' && !message.result)) {
+      // Forward roster errors so an older backend can still trigger the client's legacy fallback.
+      if (!pendingFault || (pendingFault !== 'application-request' && !message.result)) {
         socket.send(raw)
         return
       }
