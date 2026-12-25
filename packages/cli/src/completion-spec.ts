@@ -16,7 +16,7 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   ...(localMacBuild
     ? {
         'computer-use': [
-          ...(releaseMacBuild ? [] : ['native', 'app']),
+          ...(releaseMacBuild ? [] : ['native', 'app', 'actions']),
           'install',
           'status',
           'stop-all',

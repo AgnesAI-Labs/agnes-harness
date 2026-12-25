@@ -20,6 +20,17 @@ export function validateNativeCommand(parsed: ParsedArgs) {
     ([key, value]) =>
       !['positional', 'command', 'json', 'rest'].includes(key) && value !== undefined && value !== false,
   )
+  if (
+    parsed.command === 'computer-use' &&
+    !unsupported &&
+    !parsed.json &&
+    !parsed.rest.length &&
+    args.length === 2 &&
+    args[0] === 'actions' &&
+    args[1] &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(args[1])
+  )
+    return { actions: args[1] } as const
   if (parsed.command === 'computer-use' && !unsupported && !parsed.rest.length && args[0] === 'app') {
     if (args.length === 2 && args[1] === 'list') return { method: 'list', params: {} } as const
     const method = (['find', 'open', 'new', 'activate', 'hide', 'restore', 'quit'] as const).find(

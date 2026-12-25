@@ -37,6 +37,8 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
           ? ['请在 Desktop 的插件页启用电脑控制并在对话中授权。']
           : [
               'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
+              'actions 使用同一 AGH_HOME 的可见 Desktop 会话审批。每行输入一条文本模型 JSON，exit 退出。',
+              '先 findApps，再用返回的 id 调 getApp。listWindows 为空时经单次批准 show，再重新列窗并 getState。',
               'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
             ]),
       ].join('\n')}\n`,

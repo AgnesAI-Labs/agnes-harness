@@ -16,7 +16,7 @@ describe('computer-use CLI status', () => {
       expect(spec.subcommands.doctor).toContain('computer-use')
       expect(spec.valueFlags).toContain('--bundle')
       const verbs = ['install', 'status', 'stop-all', 'permissions', 'uninstall']
-      if (build === 'debug') verbs.push('native', 'app', 'demo', 'start')
+      if (build === 'debug') verbs.push('native', 'app', 'demo', 'start', 'actions')
       expect(spec.subcommands['computer-use']?.toSorted()).toEqual(verbs.toSorted())
     } finally {
       vi.unstubAllGlobals()
@@ -56,6 +56,10 @@ describe('computer-use CLI status', () => {
 
   it('validates native commands before touching the desktop or starting a daemon', () => {
     const command = (...args: string[]) => validateNativeCommand(parseArgs(['computer-use', ...args]))
+    const session = '00000000-0000-4000-8000-000000000001'
+    expect(command('actions', session)).toEqual({ actions: session })
+    expect(() => command('actions', session, '--json')).toThrow(UsageError)
+    expect(() => command('actions', 'other')).toThrow(UsageError)
     expect(command('native', 'status', '--json')).toBe('status')
     expect(command('native', 'stop-all', '--json')).toBe('stop-all')
     expect(() => command('stop-all', '--connect', 'other')).toThrow(UsageError)

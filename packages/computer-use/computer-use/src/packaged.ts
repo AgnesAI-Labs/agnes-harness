@@ -130,5 +130,13 @@ export function packagedNativeAction(profile: string, home: string): Mount {
   }
 }
 
-export const runPackagedCommand: ManagementCommand = (command, io, json) =>
-  packagedPlatform(binding()).command(command, io, json)
+export function runPackagedCommand(
+  command: Parameters<ManagementCommand>[0] | { actions: string },
+  io: Parameters<ManagementCommand>[1],
+  json: boolean,
+) {
+  const pair = binding()
+  const platform = packagedPlatform(pair)
+  if (typeof command !== 'object' || !('actions' in command)) return platform.command(command, io, json)
+  return platform.actions(command.actions, io, json, pair.integrity)
+}

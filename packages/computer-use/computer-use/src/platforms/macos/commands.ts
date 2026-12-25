@@ -51,7 +51,7 @@ function explain(status: Awaited<ReturnType<typeof probe>>) {
   ].join('\n')
 }
 
-async function interactive<T>(
+export async function interactive<T>(
   io: IO,
   abort: AbortController,
   run: (ask: (prompt: string) => Promise<string>) => Promise<T>,

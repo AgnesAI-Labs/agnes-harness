@@ -13,5 +13,6 @@ export const macUsage = releaseMacBuild
       'agh computer-use [native] install | status | stop-all | demo [--json]',
       'agh computer-use [native] app list | app find|open|new|activate|hide|restore|quit <名称或 Bundle ID> [--json]',
       'agh computer-use [native] permissions | start | uninstall',
+      'agh computer-use actions <可见的 Desktop 会话 UUID>',
       'agh doctor computer-use [--json]',
     ]

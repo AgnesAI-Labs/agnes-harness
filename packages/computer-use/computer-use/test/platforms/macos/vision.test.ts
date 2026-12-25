@@ -8,6 +8,7 @@ import { macCapabilities, macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { expect, it, vi } from 'vitest'
+import { actionConsole } from '../../../src/diagnostics/actions.js'
 import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { createToolDefinition } from '../../../src/plugin.js'
 import { openDesktopHistory } from '../../../src/runtime/history-store.js'
@@ -99,11 +100,12 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   const { origin, id } = setup()
   const dir = home()
   writeFileSync(join(dir, 'desktop-access.json'), '{}', { mode: 0o600 })
-  const row = macNativeAction(
+  const mount = macNativeAction(
     { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
     'local-dev',
     dir,
-  )(origin, { integrity: 'trusted', current: () => true })
+  )
+  const row = mount(origin, { integrity: 'trusted', current: () => true })
   if (!row) throw Error('missing row')
   const { review, lifecycle } = row
   const signal = AbortSignal.timeout(5000)
@@ -273,6 +275,46 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     if (revoke) fake.revision++
     return permit.invoke(call.toolUseId, input, signal, stage, undefined, 6144)
   }
+  empty = true
+  metadataOnly = false
+  const output: unknown[] = []
+  const commands = [
+    () => ({ method: 'findApps', params: { query: 'Editor' } }),
+    () => ({ method: 'getApp', params: { selector: (output[0] as { id: string }[])[0]?.id } }),
+    () => ({ method: 'listWindows', params: { appHandle: 'a' } }),
+    () => ({ method: 'show', params: { appHandle: 'a' } }),
+    () => ({ method: 'show', params: { appHandle: 'a' } }),
+    () => ({ method: 'listWindows', params: { appHandle: 'a' } }),
+    () => ({ method: 'getState', params: { appHandle: 'a', windowId: 'w' } }),
+  ]
+  await actionConsole(
+    mount,
+    'trusted',
+    id.session,
+    signal,
+    async (prompt) => {
+      if (prompt === 'action> ') return JSON.stringify(commands.shift()?.()) ?? 'exit'
+      expect(prompt).toContain('仅本次允许目标应用自行切换到前台')
+      return output.length === 3 ? 'cancel' : (prompt.split(' ').at(-3) ?? '')
+    },
+    (line) => {
+      output.push(JSON.parse(line))
+      if (output.length === 5) empty = false
+    },
+  )
+  expect(output.slice(1)).toMatchObject([
+    { appHandle: 'a' },
+    [],
+    { code: 'ACCESS_CANCELLED' },
+    { dispatched: true, foregroundChanged: true },
+    windows,
+    { snapshotId: 'new' },
+  ])
+  expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(1)
+  expect(macDevelopmentDial).toHaveBeenCalledTimes(1)
+  vi.mocked(macDevelopmentDial).mockClear()
+  seen.length = 0
+  metadataOnly = true
   await lifecycle.open(signal)
   try {
     if (!review.textModelParameters) throw Error('Missing text model schema')
