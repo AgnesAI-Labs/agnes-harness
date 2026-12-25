@@ -133,17 +133,24 @@ async function park({ call, op, ready, facts }: Pending, ports: RuntimePorts, si
   return { handoffId, state: 'waiting_for_user' }
 }
 
+type ExecutionHooks = {
+  open(): Promise<Lease>
+  recheck(stage?: RecheckStage): Promise<void>
+  hot: boolean
+  observations: ReturnType<typeof createObservations>
+}
+
+// The commit phase of the action template. Only native operations acquire
+// a lease. All routes consume the same reviewed proof before publishing data.
 export async function dispatch(
   reviewed: Reviewed,
   commit: Commit,
   connection: Connection | undefined,
   bindings: SchemaPorts | RuntimePorts,
   signal: AbortSignal,
-  open: () => Promise<Lease>,
-  recheck: (stage?: RecheckStage) => Promise<void>,
-  hot: boolean,
-  observations: ReturnType<typeof createObservations>,
+  hooks: ExecutionHooks,
 ) {
+  const { recheck, hot } = hooks
   const { call, op, ready } = reviewed
   const { operationId } = ready
   check(
@@ -167,13 +174,11 @@ export async function dispatch(
   }
   check(connection && 'resolveTarget' in bindings, 'UNSUPPORTED')
   const p = reviewed
-  const conn = connection
   const ports = bindings
-  const { grantRevision } = p
   const catalog = isCatalog(op)
   if (catalog || ready.kind === 'handoff' || !hot) await recheck()
-  if (catalog) {
-    if (p.device.summary === null) {
+  if (catalog || ready.kind === 'handoff') {
+    if (catalog && p.device.summary === null) {
       check(op.method === 'getCapabilities' && !p.facts.identity && ports.discovery, 'UNSUPPORTED')
       const summary = validateActionResult<'getCapabilities'>(op, ports.discovery(call, signal))
       await recheck('scope')
@@ -181,16 +186,27 @@ export async function dispatch(
       check(summary.platform === p.facts.platform && summary.methods.includes(op.method), 'UNSUPPORTED')
       return summary
     }
-    const value = op.method === 'getCapabilities' ? p.device.summary : await ports.catalog(call, op, signal)
+    const value = !catalog
+      ? await park(p, ports, signal)
+      : op.method === 'getCapabilities'
+        ? p.device.summary
+        : await ports.catalog(call, op, signal)
     await permitted(p, ports, signal)
     return validateActionResult(op, value)
   }
-  if (ready.kind === 'handoff') {
-    const value = await park(p, ports, signal)
-    await permitted(p, ports, signal)
-    return validateActionResult(op, value)
-  }
+  return executeNative(p, commit, connection, ports, signal, hooks)
+}
 
+async function executeNative(
+  p: Pending,
+  commit: Commit,
+  conn: Connection,
+  ports: RuntimePorts,
+  signal: AbortSignal,
+  { open, hot, recheck, observations }: ExecutionHooks,
+) {
+  const { call, op, ready, grantRevision } = p
+  const { operationId } = ready
   // A wait or continuation cannot refer to an observation on a cold lease.
   if (op.method === 'wait' || (op.method === 'getState' && 'cursor' in op.params)) check(hot, 'STALE_TARGET')
   const lease = await open()

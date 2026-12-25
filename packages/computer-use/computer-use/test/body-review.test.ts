@@ -144,10 +144,11 @@ async function exercise(
   const scripts: Script[] = []
   let reply: unknown
   let replay: (() => Promise<JsonValue>) | undefined
+  const model = fakeProvider(scripts)
   const { session, log } = await openSession({
     registry,
     clock: Date.now,
-    provider: fakeProvider(scripts),
+    provider: model,
     hostToolDispatch: {
       async dispatch({ invoke, context, args }) {
         const result = await invoke()
@@ -223,13 +224,22 @@ async function exercise(
     const publicRows = rows.filter((e) => e.type === 'decision/state' || e.type === 'x/core/computer-action')
     expect(JSON.stringify([approvals, publicRows])).not.toContain(replacement?.argument ?? text)
     const operations = state.operations.slice(before)
+    const issued = !!replay
+    if (issued && !replacement) {
+      // A dispatch receipt must reach the next inference before any new
+      // observation. The model explicitly asks to read the unchanged UI.
+      expect(operations).toEqual([edit])
+      expect(await run({ method: 'getState', params: target })).toMatchObject({ snapshotId: 'obs' })
+      expect(JSON.stringify(model.requests.at(-1))).toContain('dispatched')
+      expect(state.operations.slice(before)).toEqual([edit, { method: 'getState', params: target }])
+    }
     return {
       result,
       previews,
       approvals,
       reads: operations.filter((op) => op.method === 'listActions'),
       writes: operations.filter((op) => op.method !== 'listActions'),
-      issued: !!replay,
+      issued,
       outcome: rows.find((e) => e.type === 'tool/result')?.data,
     }
   } finally {

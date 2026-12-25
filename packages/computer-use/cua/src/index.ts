@@ -198,7 +198,9 @@ export function createRuntime(
     s.cleaning = drain(s, AbortSignal.timeout(3000))
     return s.cleaning
   }
-  return {
+  // One split-phase template for both modes. Core may suspend between
+  // prepare and commit for approval. No lease is opened by that suspension.
+  const execution: Pick<ComputerUseService, 'prepare' | 'recheck' | 'invokeOnce'> = {
     async prepare(ctx, input, signal) {
       let current = signal
       try {
@@ -245,26 +247,24 @@ export function createRuntime(
       const { s, combined } = active(call, signal)
       try {
         const key = digest({ ...p.call, toolUseId: null })
-        return await dispatch(
-          p,
-          structuredClone(proof),
-          conn,
-          ports,
-          combined,
-          () => open(s, p.call, key),
-          async (stage) => {
+        return await dispatch(p, structuredClone(proof), conn, ports, combined, {
+          open: () => open(s, p.call, key),
+          async recheck(stage) {
             await reviewer.recheck(p, combined, stage)
             check(!isolated && !closing)
           },
-          s.leases.has(key),
+          hot: s.leases.has(key),
           observations,
-        )
+        })
       } catch (error) {
         const reason = failure(error, combined)
         if (reason.code === 'CLEANUP_FAILED') isolated = true
         throw reason
       }
     },
+  }
+  return {
+    ...execution,
     control,
     close() {
       closing ??= Promise.resolve().then(async () => {
