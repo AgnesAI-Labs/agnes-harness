@@ -664,6 +664,13 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   channel.commit()
   expect(await channel.confirm('readPixels')).toBe(true)
   expect(cards).not.toContain('launch')
+  offer.challenge = 'e'.repeat(64)
+  const denied = await reopened.authorize({ ...launch, offer: JSON.stringify(offer) }, signal)
+  denied.commit()
+  const attempt = 'c'.repeat(64)
+  expect(await denied.openOnce(attempt, false, undefined, true)).toEqual({ error: 'ACCESS_CANCELLED' })
+  expect(cards.at(-1)).toBe('launch')
+  await expect(denied.openOnce(attempt)).rejects.toThrow()
   await expect(channel.confirm('paste')).rejects.toThrow()
   term = 'once'
   expect(await channel.confirm('pixels')).toBe(true)

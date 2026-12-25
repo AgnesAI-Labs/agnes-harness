@@ -141,6 +141,13 @@ still verifies the installed app, lease, permissions, cancellation and foregroun
 application. If another process has already opened the app, the response binds
 the existing instance to the selected app and reports no new launch.
 
+On macOS, Desktop can request one-time consent for a stopped app to bring
+itself forward when policy permits activation. The helper still requests a
+background launch. A separate signature binds consent to the selection and
+operation. Only the verified new process may take focus. Cancellation consumes
+the attempt. Background-only and separate-instance signatures grant no such
+permission.
+
 | Execution path | Quiet interval | Maximum wait |
 | --- | --- | --- |
 | Background open, discovery, reads and AX editing | None | None |
