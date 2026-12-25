@@ -195,7 +195,7 @@ for (const locale of ['en', 'zh-CN'])
       )
     })
 
-test('full access auto-allows memory and retains private-store isolation and off mode', async ({
+test('full access auto-allows memory while a confined session keeps the private store out of reach', async ({
   runtime,
 }) => {
   const { symlink } = await import('node:fs/promises')
@@ -229,21 +229,26 @@ test('full access auto-allows memory and retains private-store isolation and off
     return { verdict }
   })
   await session.attach()
-  let requestedTool = ''
-  let lastResultSeq = 0
-  const send = async (name: string, args: Record<string, unknown>) => {
-    requestedTool = name
-    await prompt(session, `call ${name} ${JSON.stringify(args)}`)
+  const tools = (target: typeof session) => {
+    let requestedTool = ''
+    let lastResultSeq = 0
+    return {
+      send: async (name: string, args: Record<string, unknown>) => {
+        requestedTool = name
+        await prompt(target, `call ${name} ${JSON.stringify(args)}`)
+      },
+      last: async () => {
+        const view = await target.projectUI(undefined, { surface: 'web' })
+        const node = view.nodes.findLast((node) => node.kind === 'tool')
+        if (node?.kind !== 'tool' || node.resultSeq === undefined) throw new Error('missing tool result')
+        expect(node.name).toBe(requestedTool)
+        expect(node.resultSeq).toBeGreaterThan(lastResultSeq)
+        lastResultSeq = node.resultSeq
+        return (await target.readToolDetail(node.seq, node.resultSeq)).result
+      },
+    }
   }
-  const last = async () => {
-    const view = await session.projectUI(undefined, { surface: 'web' })
-    const node = view.nodes.findLast((node) => node.kind === 'tool')
-    if (node?.kind !== 'tool' || node.resultSeq === undefined) throw new Error('missing tool result')
-    expect(node.name).toBe(requestedTool)
-    expect(node.resultSeq).toBeGreaterThan(lastResultSeq)
-    lastResultSeq = node.resultSeq
-    return (await session.readToolDetail(node.seq, node.resultSeq)).result
-  }
+  const { send, last } = tools(session)
   await send('write', { path, content: 'Prefer concise synthetic summaries.' })
   expect(await last()).toMatchObject({ isError: false })
   expect(reviews).toBe(0)
@@ -267,19 +272,34 @@ test('full access auto-allows memory and retains private-store isolation and off
   })
   await send('skill_read', { name: 'remembering' })
   expect(JSON.stringify(await last())).toContain('Consolidate')
+  const confined = await client.session.new({
+    sessionKey: randomUUID(),
+    cwd,
+    preset: 'standard',
+    permission: 'workspace-write',
+  })
+  // Approving the command does not lift the operating system boundary around the private store.
+  confined.onPermissionRequest(async () => ({ verdict: 'allowed-once' }))
+  await confined.attach()
+  const restricted = tools(confined)
   for (const mode of ['ask', 'off'] as const) {
     await owner.request('_agnes/v1/admin.memory', { cwd, settings: { mode } })
+    // Confirmed full access gives the shell the account's own reach (docs/guide/memory.md).
+    await send('shell', { command: `cat '${path}'` })
+    const open = await last()
+    expect(open).toMatchObject({ isError: false })
+    expect(JSON.stringify(open)).toContain('PRIVATE_MEMORY_E2E')
     for (const target of [path, `${alias}/MEMORY.md`]) {
-      await send('shell', { command: `cat '${target}'` })
-      const denied = await last()
+      await restricted.send('shell', { command: `cat '${target}'` })
+      const denied = await restricted.last()
       expect(denied).toMatchObject({ isError: true })
       expect(JSON.stringify(denied)).not.toContain('PRIVATE_MEMORY_E2E')
       // bubblewrap hides the entire tree; its absent descendant is an ENOENT refusal.
       expect(JSON.stringify(denied)).toMatch(
         /Operation not permitted|Permission denied|No such file or directory|Directory nonexistent|unconfined.*refused|denied|EACCES|EPERM/,
       )
-      await send('shell', { command: `printf bypass > '${target}'` })
-      const writeDenied = await last()
+      await restricted.send('shell', { command: `printf bypass > '${target}'` })
+      const writeDenied = await restricted.last()
       expect(writeDenied).toMatchObject({ isError: true })
       expect(JSON.stringify(writeDenied)).toMatch(
         /Operation not permitted|Permission denied|No such file or directory|Directory nonexistent|unconfined.*refused|denied|EACCES|EPERM/,
@@ -288,8 +308,10 @@ test('full access auto-allows memory and retains private-store isolation and off
         'PRIVATE_MEMORY_E2E',
       )
     }
-    await send('read', { path: `${alias}/MEMORY.md` })
-    expect(await last()).toMatchObject({ isError: true })
+    for (const { send, last } of [tools(session), restricted]) {
+      await send('read', { path: `${alias}/MEMORY.md` })
+      expect(await last()).toMatchObject({ isError: true })
+    }
   }
   // Includes an active-memory turn and any later echo, even after settings are off.
   expect(await runtime.diagnostics()).not.toContain('PRIVATE_MEMORY_E2E')

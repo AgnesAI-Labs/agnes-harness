@@ -367,8 +367,13 @@ async function openMarket(page: Page, runtime: Runtime, daemonProxy: DaemonProxy
   await expect(guide).toBeVisible()
   await page.getByTestId('first-run-skip').click()
   await expect(guide).toBeHidden()
-  await page.locator('#composer-workspace').hover()
-  await expect(page.getByRole('tooltip')).toHaveText(runtime.workspace)
+  // The button is disabled, then replaced, while the workspaces load. A pointer that rests on it
+  // through a replacement opens nothing, so each try enters it anew.
+  await expect(async () => {
+    await page.mouse.move(0, 0)
+    await page.locator('#composer-workspace').hover({ timeout: 1_000 })
+    await expect(page.getByRole('tooltip')).toHaveText(runtime.workspace, { timeout: 1_000 })
+  }).toPass({ timeout: 30_000 })
   daemonProxy.beginMarketplace()
   await homePage(page, 'plugins', 'market')
 }
