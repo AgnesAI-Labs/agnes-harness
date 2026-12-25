@@ -20,6 +20,8 @@ function mount(profile: (typeof platforms)[number]) {
     resources: 0,
     interactive: true,
     diagnostics: false,
+    screen: true,
+    confirmations: 0,
     stale: false,
     rev: 1,
     beforePermit: async () => {},
@@ -49,7 +51,10 @@ function mount(profile: (typeof platforms)[number]) {
               grantRevision: () => live.rev,
               clipboard: () => false,
               launch: unsupported,
-              confirm: unsupported,
+              async confirm() {
+                live.confirmations++
+                return false
+              },
               handoffViewer: unsupported,
               releasePresenter: unsupported,
             }
@@ -57,7 +62,7 @@ function mount(profile: (typeof platforms)[number]) {
         inspect: () => ({
           capabilities: probe.live,
           ready: true,
-          permissions: { accessibility: true, screenRecording: true },
+          permissions: { accessibility: true, screenRecording: live.screen },
           sessionLocked: false,
           inputIsolated: false,
           ...(profile.platform === 'win32' && {
@@ -107,7 +112,13 @@ function mount(profile: (typeof platforms)[number]) {
   const signal = AbortSignal.timeout(5000)
   async function run(method: string, params: Record<string, JsonValue>, session = id.session) {
     const input = { method, params }
-    const call = { ...id, session, toolUseId: randomUUID(), generation: review.generation }
+    const call = {
+      ...id,
+      session,
+      toolUseId: randomUUID(),
+      generation: review.generation,
+      imageInput: method === 'screenshot' || id.imageInput,
+    }
     const ready = await review.prepare(call, input, signal, { seq: 1, text: 'Inspect Editor' })
     if (!('reviewId' in ready)) return ready
     if (method === 'getApp') await live.beforePermit()
@@ -161,7 +172,10 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
       },
     ]
     state.result = rows
+    live.screen = false
     expect(await run('listWindows', app)).toEqual(rows)
+    expect(await run('screenshot', window)).toMatchObject({ kind: 'deny', code: 'PERMISSION_REQUIRED' })
+    expect(live.confirmations).toBe(0)
     state.result = undefined
     expect(await run('getState', window)).toMatchObject({ snapshotId: 'obs' })
     expect(await run('invoke', { ...window, snapshotId: 'obs', elementId: 'button' })).toMatchObject({

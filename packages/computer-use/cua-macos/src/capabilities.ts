@@ -81,6 +81,21 @@ export function macDevice(
           ],
           keyboard: [],
         })
+  // Shared review gates pixel waits and frame-based points on screenshot support.
+  const withoutScreen = declareCapabilities({
+    ...capabilities,
+    methods: capabilities.methods.filter((method) => method !== 'screenshot'),
+    features: capabilities.features.filter((feature) => feature !== 'backgroundScreenshot'),
+  })
+  // Screen permission alone does not prove window ownership or privacy.
+  const withoutAccessibility = declareCapabilities({
+    ...capabilities,
+    methods: [],
+    keyboard: [],
+    systemInput: [],
+    directedScroll: false,
+    features: [],
+  })
   let previous: string | undefined
   let capabilityRevision = 0
   return {
@@ -127,13 +142,13 @@ export function macDevice(
         previous = key
         capabilityRevision++
       }
+      const scoped = value.screen ? capabilities : withoutScreen
       return {
         kind: 'execution',
         spec: peer.spec,
         connection: peer.connection,
         capabilityRevision,
-        // The current worker requires both permissions even for a text-only session.
-        capabilities: value.screen ? capabilities : { ...capabilities, methods: [] },
+        capabilities: value.accessibility ? scoped : withoutAccessibility,
         permissions: { accessibility: value.accessibility, screenRecording: value.screen },
         sessionLocked: value.locked,
         // Pairing acquired the input lock. The session fence and cleanup result

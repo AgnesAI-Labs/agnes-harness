@@ -89,6 +89,11 @@ export function createVision(
       throw error
     }
   }
+  function requirePixels() {
+    check(current())
+    if (!readable()) throw Error('PERMISSION_REQUIRED')
+  }
+
   return {
     retire,
     delivered,
@@ -100,24 +105,21 @@ export function createVision(
       // The Desktop's existing consent permits exactly one masked read.
       // Collect one per sample. No publishModel scope or image sink is used.
       for (let i = 0; i < pixelWaitSamples; i++) {
-        if (!desktop || !readable() || !(await desktop.confirm('readPixels', signal)) || !current())
-          return false
+        requirePixels()
+        if (!desktop || !(await desktop.confirm('readPixels', signal))) return false
       }
+      requirePixels()
       imageOwner = toolUseId
       return true
     },
     async allowImage(toolUseId: string, signal: AbortSignal) {
       retire()
       clearImage()
-      if (
-        !desktop ||
-        !readable() ||
-        !(await desktop.confirm('readPixels', signal)) ||
-        !current() ||
-        !(await desktop.confirm('pixels', signal)) ||
-        !readable()
-      )
-        return false
+      requirePixels()
+      if (!desktop || !(await desktop.confirm('readPixels', signal))) return false
+      requirePixels()
+      if (!(await desktop.confirm('pixels', signal))) return false
+      requirePixels()
       imageOwner = toolUseId
       return true
     },

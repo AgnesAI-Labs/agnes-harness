@@ -52,8 +52,8 @@ export async function acquireMacPlatform(
           permissions: { accessibility: status.accessibility, screenRecording: status.screen },
           sessionLocked: status.locked,
           inputIsolated: !status.inputReady,
-          // Even an AX-only operation on this worker requires both grants.
-          ready: status.accessibility && status.screen && status.locked === false,
+          // Discovery and AX requests share this gate. Pixel variants also require screenRecording.
+          ready: status.accessibility === true && status.locked === false,
         }
       },
       provider(authority, onExit) {

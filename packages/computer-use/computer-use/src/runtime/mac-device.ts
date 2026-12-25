@@ -53,7 +53,7 @@ function checkAvailability(bin: string, catalog: boolean) {
 
 // undefined is a standalone CLI probe. A Desktop probe requires its live
 // authenticated endpoint, including when the locator has disappeared (null).
-export async function probe(install: VerifiedMac, socket?: string | null, catalog = false) {
+async function probeAccess(install: VerifiedMac, socket?: string | null, catalog = false) {
   const bin = join(install.app, executable)
   let connection: 'verified' | 'timeout' | 'version' | 'unavailable' = 'unavailable'
   let worker: ReturnType<typeof capabilityStatus> | undefined
@@ -84,13 +84,19 @@ export async function probe(install: VerifiedMac, socket?: string | null, catalo
     available,
     permissions: { accessibility, screenRecording: screen },
     connection,
-    ready:
+    axReady:
       (desktopPeer === undefined || desktopPeer === 'verified') &&
       available &&
       worker?.locked === false &&
-      accessibility === true &&
-      screen === true,
+      accessibility === true,
   }
+}
+
+// Management reports full readiness, including capture. AX requests use the
+// same authenticated checks without requiring a screen recording grant.
+export async function probe(install: VerifiedMac, socket?: string | null, catalog = false) {
+  const { axReady, ...status } = await probeAccess(install, socket, catalog)
+  return { ...status, ready: axReady && status.permissions.screenRecording === true }
 }
 
 export async function withLease<T>(home: string, exclusive: boolean, run: () => Promise<T>) {
@@ -161,7 +167,6 @@ export async function acquireMacDevice(
         summary &&
         !status.locked &&
         status.accessibility &&
-        status.screen &&
         checkAvailability(join(current.app, executable), false).available
       return { ...status, inputReady }
     }
@@ -169,15 +174,14 @@ export async function acquireMacDevice(
     if (summary) return { verified, release, inspect }
     const desktopControl = macControlStamp(join(verified.app, executable))
     if (catalog && !desktopSocket) throw Error('DESKTOP_UNAVAILABLE')
-    const status = await probe(verified, desktopSocket, catalog)
+    const status = await probeAccess(verified, desktopSocket, catalog)
     signal.throwIfAborted()
     if (status.desktopPeer === 'mismatch') throw new Error('DESKTOP_PEER_MISMATCH')
     if (status.locked) throw new Error('SESSION_LOCKED')
-    if (status.permissions.accessibility === false || status.permissions.screenRecording === false)
-      throw new Error('PERMISSION_REQUIRED')
+    if (status.permissions.accessibility === false) throw new Error('PERMISSION_REQUIRED')
     if (status.connection === 'version') throw new Error('DESKTOP_UPDATE_REQUIRED')
     if (status.inputIsolated) throw new Error('INPUT_ISOLATED')
-    if (!status.ready) throw new Error('DESKTOP_UNAVAILABLE')
+    if (!status.axReady) throw new Error('DESKTOP_UNAVAILABLE')
     return { verified: { ...verified, desktopControl }, release, inspect }
   } catch (error) {
     release()

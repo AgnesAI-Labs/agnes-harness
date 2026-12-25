@@ -106,7 +106,14 @@ export async function connectDesktop(
         ? { platform: target.platform, statePages: capabilities.features.includes('statePages') }
         : undefined,
     )
-    const vision = createVision(approval, current, readable, revision)
+    // Pixel consent, delivery and history must remain revocable independently
+    // of the AX session, including while a frame is being staged.
+    function pixelsReadable() {
+      if (!current()) return false
+      const status = device.inspect()
+      return ready(status) && status.permissions.screenRecording === true
+    }
+    const vision = createVision(approval, current, pixelsReadable, revision)
     const parked = new AbortController()
     let parking: ReturnType<typeof parkSession> | undefined
     let inputAttempted = false
@@ -149,7 +156,7 @@ export async function connectDesktop(
     }
 
     const feedback = channel && device.feedback(channel)
-    history = device.history((p) => current() && !!approval && samePrincipal(p, owner), allowed)
+    history = device.history((p) => !!approval && samePrincipal(p, owner) && pixelsReadable(), allowed)
     let source: { tool: string; seq: number } | undefined
     function store() {
       if (!approval || !current()) throw Error('STALE_HANDOFF')
