@@ -236,8 +236,10 @@
       }
     }
 
-    private func launch(_ intent: DesktopOffer.LaunchIntent, operation: String, newInstance: Bool = false) throws -> Data {
-      let purpose = newInstance ? "agh-desktop-instance-v1" : "agh-desktop-launch-v3"
+    private func launch(_ intent: DesktopOffer.LaunchIntent, operation: String,
+      newInstance: Bool = false, focus: Bool = false) throws -> Data {
+      let purpose = newInstance ? "agh-desktop-instance-v1"
+        : (focus ? "agh-desktop-launch-focus-v1" : "agh-desktop-launch-v3")
       let subject = Data("\(purpose)|\(intent.selection)|\(operation)".utf8)
       return try JSONSerialization.data(withJSONObject: [
         "launch": true, "operation": operation,
@@ -254,6 +256,18 @@
         verified: reply(offerFor(installed), query: "Example"))
       func reject(_ peer: DesktopPeer) { XCTFail("Invalid launch reached Desktop") }
       let independent = try launch(intent, operation: operation, newInstance: true)
+      let focus = try launch(intent, operation: operation, focus: true)
+      XCTAssertTrue(try intent.verify(focus, operation: operation) { _ in })
+      XCTAssertFalse(try intent.verify(bytes, operation: operation) { _ in })
+      XCTAssertThrowsError(try intent.verify(focus, operation: operation, newInstance: true, confirm: reject))
+      XCTAssertThrowsError(try intent.verify(focus, operation: ref(), confirm: reject))
+      XCTAssertThrowsError(try fresh.verify(focus, operation: operation, confirm: reject))
+      let allowed = DesktopInstallation.Request.allowSelfActivation
+      XCTAssertFalse(allowed.configuration.activates || allowed.configuration.createsNewApplicationInstance)
+      XCTAssertTrue(allowed.acceptsFrontChange(to: 12, launched: 12))
+      XCTAssertFalse(allowed.acceptsFrontChange(to: 13, launched: 12))
+      XCTAssertFalse(allowed.acceptsFrontChange(to: nil, launched: 12))
+      XCTAssertFalse(DesktopInstallation.Request.ensureRunning.acceptsFrontChange(to: 12, launched: 12))
       XCTAssertThrowsError(try intent.verify(independent, operation: operation, confirm: reject))
       XCTAssertThrowsError(try intent.verify(bytes, operation: operation, newInstance: true, confirm: reject))
       XCTAssertNoThrow(try intent.verify(independent, operation: operation, newInstance: true) { _ in })
@@ -939,7 +953,7 @@
               dispatch()
               launches += 1
               try opened.verify(expected: installed.identity, previous: [], dispatched: 1233,
-                current: live, foregroundUnchanged: false)
+                current: live, foregroundPermitted: false)
               XCTFail("Unexpected foreground change must stop binding")
               throw Refusal.forbidden
             }

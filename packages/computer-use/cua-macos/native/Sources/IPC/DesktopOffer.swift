@@ -123,17 +123,22 @@
         key = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
       }
 
-      func verify(_ bytes: Data, operation: String, newInstance: Bool = false, confirm: (DesktopPeer) throws -> Void) throws {
+      @discardableResult
+      func verify(_ bytes: Data, operation: String, newInstance: Bool = false,
+        confirm: (DesktopPeer) throws -> Void) throws -> Bool {
         let response = try Wire.object(bytes)
         try response.fields(["launch", "operation", "signature"])
         try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
         try demand(try response.string("operation") == operation)
         let purpose = newInstance ? "agh-desktop-instance-v1" : "agh-desktop-launch-v3"
-        let subject = Data("\(purpose)|\(selection)|\(operation)".utf8)
-        guard let signature = Data(base64Encoded: try response.string("signature")),
-          key.isValidSignature(signature, for: subject)
-        else { throw Refusal.forbidden }
+        guard let signature = Data(base64Encoded: try response.string("signature")) else { throw Refusal.forbidden }
+        func signed(_ domain: String) -> Bool {
+          key.isValidSignature(signature, for: Data("\(domain)|\(selection)|\(operation)".utf8))
+        }
+        let acceptsFocus = !newInstance && signed("agh-desktop-launch-focus-v1")
+        guard acceptsFocus || signed(purpose) else { throw Refusal.forbidden }
         try confirm(DesktopPeer(path: path, signature: signature))
+        return acceptsFocus
       }
     }
 

@@ -65,13 +65,14 @@ final class LaunchAttempt {
       defer { try? pipe.close() }
       let activity = fence.activity
       let bytes = try DesktopApproval.decision(pipe, timeout: 2000)
-      try intent.verify(bytes, operation: sha(Data(call.operation.utf8)), newInstance: launch, confirm: confirm)
+      let acceptsFocus = try intent.verify(bytes, operation: sha(Data(call.operation.utf8)), newInstance: launch, confirm: confirm)
       if let selected { _ = try selected.validate() }
       else { try installation.checkForOpen() }
       try check()
       try demand(workspace.available() && .now < deadline)
       try workspace.installed()
-      let request: DesktopInstallation.Request = launch ? .newInstance(selected: selected) : .ensureRunning
+      let request: DesktopInstallation.Request = launch ? .newInstance(selected: selected)
+        : (acceptsFocus ? .allowSelfActivation : .ensureRunning)
       return try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
         try attempt.open(call) { dispatch in
           try workspace.open(installation, request, deadline, dispatch) {

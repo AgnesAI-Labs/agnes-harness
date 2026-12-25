@@ -23,7 +23,7 @@
     // a sibling, a recycled PID or a concurrent startup as the new instance.
     func verify(
       expected: String, previous: Set<pid_t>, dispatched: UInt64, current: [Self],
-      existing: [Self] = [], foregroundUnchanged: Bool = true
+      existing: [Self] = [], foregroundPermitted: Bool = true
     ) throws {
       guard identity == expected,
         existing.allSatisfy({ $0.identity == expected && previous.contains($0.pid) }),
@@ -34,12 +34,12 @@
       guard !previous.contains(pid), started >= dispatched,
         Set(current) == Set(existing + [self])
       else { throw Refusal.unconfirmed }
-      guard foregroundUnchanged else { throw ForegroundChange(verified: self) }
+      guard foregroundPermitted else { throw ForegroundChange(verified: self) }
     }
   }
 
   extension LaunchAttempt {
-    // The signed Mac launch permits background execution only. Let the
+    // A focus change outside the signed scope blocks publication. Let the
     // generic attempt record the verified dispatch before refusing to publish
     // a process that took focus. All unverified errors still escape inside it.
     func open(_ call: MethodCall, _ run: (() -> Void) throws -> ProcessRef) throws -> ProcessRef {
@@ -198,7 +198,12 @@
     }
 
     enum Request {
-      case ensureRunning
+      case ensureRunning, allowSelfActivation
+
+      func acceptsFrontChange(to front: pid_t?, launched: pid_t) -> Bool {
+        guard case .allowSelfActivation = self else { return false }
+        return front == launched
+      }
       case newInstance(selected: ProcessRef?)
 
       var configuration: NSWorkspace.OpenConfiguration {
@@ -208,7 +213,7 @@
         config.allowsRunningApplicationSubstitution = false
         config.promptsUserIfNeeded = false
         switch self {
-        case .ensureRunning: config.createsNewApplicationInstance = false
+        case .ensureRunning, .allowSelfActivation: config.createsNewApplicationInstance = false
         case .newInstance: config.createsNewApplicationInstance = true
         }
         return config
@@ -253,7 +258,7 @@
       var opened: NSRunningApplication?
       try checkSession()
       let existing = try liveReceipts()
-      if case .ensureRunning = request,
+      if !config.createsNewApplicationInstance,
         let verified = try LaunchReceipt.reusable(existing, expected: app.identity) {
         guard let live = NSRunningApplication(processIdentifier: verified.pid),
           live.isFinishedLaunching, let process = ProcessRef(live),
@@ -299,9 +304,12 @@
       try checkSession()
       guard .now < end, process.isCurrent
       else { throw Refusal.unconfirmed }
+      let after = workspace.frontmostApplication
+      let permitted = front == after || (after == opened && opened.isActive
+        && request.acceptsFrontChange(to: after?.processIdentifier, launched: result.pid))
       try result.verify(
         expected: app.identity, previous: previous, dispatched: dispatched,
-        current: current, existing: existing, foregroundUnchanged: front == workspace.frontmostApplication)
+        current: current, existing: existing, foregroundPermitted: permitted)
       return process
     }
   }
