@@ -4,6 +4,7 @@ import {
   digest,
   type InteractionConstraints,
   interactionPlan,
+  isInputRelease,
   isMode,
   MethodError,
   type NativeChannel,
@@ -141,16 +142,13 @@ export class ReviewScope {
   }
 }
 
-function releasing(op: CuaOperation) {
-  return (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
-}
-
 function blocked(scope: ReviewScope, op: CuaOperation, target: ReplayTarget | undefined, sample: boolean) {
   if (scope.isolated) return 'INPUT_ISOLATED'
   if (scope.inFlight) return 'RESOURCE_BUSY'
   // The diagnostic fixture has exactly one outward effect. A reworded prompt or
   // a different interaction on the same control cannot authorize a second send.
-  if (!releasing(op) && ((sample && scope.sampleUsed) || scope.overlaps(target))) return 'VERIFY_REQUIRED'
+  if (!isInputRelease(op) && ((sample && scope.sampleUsed) || scope.overlaps(target)))
+    return 'VERIFY_REQUIRED'
 }
 
 // A fresh review is possible only for a technical failure known to precede dispatch.
@@ -337,7 +335,7 @@ export function methodReview(
             deadline,
           }),
           ...(body && { edit: Object.freeze(body.fields) }),
-          ordinary: releasing(op) || (op.method === 'getApp' && device.selected === true),
+          ordinary: isInputRelease(op) || (op.method === 'getApp' && device.selected === true),
           deadline,
         }
         runtime ??= bindService(identity, device, live, actionCatalog)

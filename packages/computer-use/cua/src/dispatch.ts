@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Connection, Lease, MethodCall, Failure as NativeFailure } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
+import { isInputRelease } from './interaction.js'
 import { verifySend } from './policy.js'
 import {
   type ActionOptions,
@@ -307,8 +308,7 @@ async function executeNative(
     if (write) {
       const inputs = nativeWrites.get(lease)
       if (
-        (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') &&
-        op.params.direction === 'up' &&
+        isInputRelease(op) &&
         p.device.status?.kind === 'execution' &&
         !p.device.status.capabilities.features.includes('heldInput')
       )

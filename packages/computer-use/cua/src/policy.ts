@@ -7,6 +7,7 @@ import {
   type Ref,
   type Way,
 } from '@agnes/cua-contract'
+import { isInputRelease } from './interaction.js'
 import type { CuaMethod, CuaOperation } from './protocol.js'
 
 export type Risk = 'ordinary' | 'outward' | 'critical' | 'unknown' | 'blocked'
@@ -67,11 +68,8 @@ type VerifiedEffects = Readonly<{
 
 const modeApproval = {
   app: () => 'covered',
-  step: (op) =>
-    (op.method === 'sendKeyEvent' || op.method === 'toggleMouse') && op.params.direction === 'up'
-      ? 'covered'
-      : 'human_once',
-} satisfies Record<Mode, (op: CuaOperation) => Approval>
+  step: (op, selected) => (selected || isInputRelease(op) ? 'covered' : 'human_once'),
+} satisfies Record<Mode, (op: CuaOperation, selected: boolean) => Approval>
 
 // Runtime always supplies verified effects. A standalone classification
 // without a subject can only account for the direct operation.
@@ -102,8 +100,8 @@ export function approvalFor(
     ('useSystemInput' in op.params && op.params.useSystemInput)
   )
     return 'human_once'
-  if (op.method === 'getApp' && target?.alreadySelected && risk === 'ordinary') return 'covered'
-  return modeApproval[mode](op)
+  const selected = op.method === 'getApp' && target?.alreadySelected === true && risk === 'ordinary'
+  return modeApproval[mode](op, selected)
 }
 
 const impact: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }

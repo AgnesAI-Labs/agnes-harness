@@ -11,6 +11,10 @@ export type InteractionConstraints = Readonly<{
   allowSemanticHover?: boolean
 }>
 
+export function isInputRelease(op: CuaOperation) {
+  return (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
+}
+
 export function isAXAdjustment(action: string) {
   return action === 'AXIncrement' || action === 'AXDecrement'
 }
@@ -35,7 +39,7 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod | unde
     }
     case 'pressKey':
     case 'sendKeyEvent': {
-      if (op.method === 'sendKeyEvent' && op.params.direction === 'up') break
+      if (isInputRelease(op)) break
       const key = op.params.key.toLowerCase().replace(/^key/u, '')
       const mods = op.method === 'pressKey' ? op.params.modifiers?.map((m) => m.toLowerCase()) : undefined
       // A split key-down may complete a chord. Never apply this to the original release.

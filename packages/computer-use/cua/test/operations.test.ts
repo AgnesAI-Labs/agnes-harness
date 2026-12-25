@@ -59,6 +59,10 @@ it.each([
   expect(approvalFor('app', 'ordinary', op)).toBe(app)
   expect(approvalFor('step', 'ordinary', op)).toBe(step)
   expect(approvalFor('app', 'outward', op)).toBe('outward_once')
+  const selected = { alreadySelected: true }
+  expect(approvalFor('step', 'ordinary', op, selected)).toBe(method === 'getApp' ? 'covered' : step)
+  expect(approvalFor('step', 'critical', op, selected)).toBe(step)
+  expect(approvalFor('step', 'outward', op, selected)).toBe('outward_once')
 })
 
 it('requires an independent clipboard decision', () => {
