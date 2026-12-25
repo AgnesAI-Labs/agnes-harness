@@ -292,6 +292,14 @@ final class WindowRecoveryTests: XCTestCase {
     XCTAssertFalse(WindowLayer.vetoesReopen([panel], pid: 22))
     var parked = own
     parked.onScreen = false
+    XCTAssertFalse(WindowSpace.detached(own) { _ in (false, [], 7) })
+    for facts: (Bool?, [NSNumber]?, UInt64?) in [
+      (nil, [], 7), (false, nil, 7), (false, [], nil), (true, [], 7),
+      (false, [0], 7), (false, [7], 7), (false, [9], 7)
+    ] {
+      XCTAssertFalse(WindowSpace.detached(parked) { _ in facts })
+    }
+    XCTAssertEqual(WindowSpace.detached(parked) { _ in (false, [], 7) }, !WindowSpace.stageManager)
     let local = WindowSpace(current: true, orderedIn: false)
     func allowed(_ binding: WindowLayer.Association, _ space: WindowSpace, stage: Bool = false) -> Bool {
       space.permitsRecovery(binding, id: 7, bounds: rect, stageManager: stage)

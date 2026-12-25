@@ -15,7 +15,7 @@ extension WindowLayer {
 
   static func consistent(pid: pid_t, retries: Int, check: () throws -> Void) throws -> [WindowLayer] {
     try consistent(pid: pid, retries: retries, check: check) {
-      (try inventory(pid: pid), try current())
+      (try inventory(pid: pid).filter { !WindowSpace.detached($0) }, try current())
     }
   }
 
@@ -54,7 +54,7 @@ extension WindowLayer {
   static func catalog(pid: pid_t) throws -> [(WindowLayer, String)] {
     try read(.excludeDesktopElements, owner: pid) { layer, info in
       (layer, info[kCGWindowName as String] as? String ?? "")
-    }
+    }.filter { !WindowSpace.detached($0.0) }
   }
 
   private static func read(_ options: CGWindowListOption, owner: pid_t?) throws -> [WindowLayer] {

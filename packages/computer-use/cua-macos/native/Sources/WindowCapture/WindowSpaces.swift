@@ -50,6 +50,16 @@ struct WindowSpace {
     return known ? found : nil
   }
 
+  // An unordered surface with no assigned Space is not a parked document.
+  // Absence of a query result, a placeholder ID, or ordering alone proves nothing.
+  static func detached(_ layer: WindowLayer,
+    facts: (CGWindowID) -> (ordered: Bool?, spaces: [NSNumber]?, current: UInt64?) = api.facts
+  ) -> Bool {
+    guard !layer.onScreen, layer.id != kCGNullWindowID, !stageManager else { return false }
+    let sample = facts(layer.id)
+    return sample.ordered == false && sample.spaces?.isEmpty == true && (sample.current ?? 0) > 0
+  }
+
   static func read(_ id: CGWindowID) -> Self {
     let facts = api.facts(id)
     let current = facts.current.flatMap { membership(facts.spaces, displaySpace: $0) }
