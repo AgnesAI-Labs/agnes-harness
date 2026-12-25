@@ -334,16 +334,6 @@ export function methodReview(
         const enter = platform === 'darwin' && op.method === 'pressKey' && op.params.key === 'Enter'
         const confirmation = enter ? recent : undefined
         if (kind === 'write') recent = undefined
-        if (
-          enter &&
-          (!confirmation ||
-            confirmation.window !== op.params.windowId ||
-            confirmation.revision !== revision ||
-            performance.now() >= confirmation.until ||
-            op.params.modifiers?.length ||
-            op.params.useSystemInput)
-        )
-          return { kind: 'deny', code: 'BLOCKED' }
         const access = interactionScope(limits)
         access.allowClipboard &&= device.clipboard?.() === true
         const inventory = await device.authorize(op, id, signal)

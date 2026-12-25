@@ -167,9 +167,7 @@ it('projects AX reads and writes independently of screen capture in the unpaired
     expect(isolated.keyboard).toEqual([])
     state.guide = 'agh-cu-guide-v1'
     worker.inputMonitoring = false
-    expect(discovery(true).methods).toEqual(
-      methods.filter((name) => !['sendKeyEvent', 'toggleMouse', 'drag'].includes(name)),
-    )
+    expect(discovery(true).methods).toEqual(methods)
     worker.inputMonitoring = true
     for (const fault of ['accessibility', 'locked'] as const) {
       worker[fault] = fault === 'locked'

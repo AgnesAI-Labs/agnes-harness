@@ -163,7 +163,9 @@ export function desktopOwners(
       const discovery = route === 'catalog'
       const schema = route === 'schema'
       const summary = route === 'summary' || schema
-      const candidate = routesTo(op, 'selection') ? owner.catalog.resolve(op.params.selector) : undefined
+      const candidate = routesTo(op, 'selection')
+        ? owner.catalog.resolveSelector(op.params.selector)
+        : undefined
       if (candidate && owner.reviewScope.overlaps(candidate.strong ? candidate : undefined))
         return { kind: 'deny', code: 'VERIFY_REQUIRED' }
       const fixture = diagnostics && op.method === 'findApps' && op.params.query === diagnostics.sample

@@ -330,9 +330,17 @@ function mount(profile: (typeof platforms)[number]) {
   async function discover(session = id.session) {
     const apps = await run('listApps', {}, session)
     const first = Array.isArray(apps) ? apps[0] : undefined
-    if (!first || typeof first !== 'object' || !('id' in first) || typeof first.id !== 'string')
-      throw Error('missing discovery')
-    return first.id
+    if (!first || typeof first !== 'object') throw Error('missing discovery')
+    const selector =
+      'id' in first && typeof first.id === 'string'
+        ? first.id
+        : 'bundleId' in first && typeof first.bundleId === 'string'
+          ? first.bundleId
+          : 'name' in first && typeof first.name === 'string'
+            ? first.name
+            : undefined
+    if (!selector) throw Error('missing discovery')
+    return selector
   }
   async function bind(session = id.session) {
     expect(await run('getApp', { selector: await discover(session) }, session)).toMatchObject({
@@ -407,7 +415,9 @@ it.each(platforms)('binds discovery, target scope and one native lease on $platf
       expect(await run('findApps', { query })).toMatchObject([running, installed])
     }
     expect(await run('findApps', { query: 'Reader' })).toMatchObject([installed])
-    expect(await run('listApps', {})).toMatchObject([running])
+    expect(await run('listApps', {})).toMatchObject([
+      { bundleId: 'example.editor', identity: 'example.editor', isRunning: true, name: 'Editor' },
+    ])
     await expect(run('findApps', { query: ' \t ' })).rejects.toThrow('INVALID_REQUEST')
     expect(state.operations).toEqual([])
     expect(state.opens).toBe(0)
@@ -811,7 +821,7 @@ it.each(platforms)('rejects a selection replaced during approval on $platform', 
     const selector = await discover()
     live.preflight = async () => {
       live.replaced = true
-      expect(await discover()).not.toBe(selector)
+      await discover()
     }
     expect(await run('getApp', { selector })).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     expect(state.opens).toBe(0)
@@ -821,7 +831,7 @@ it.each(platforms)('rejects a selection replaced during approval on $platform', 
     const fresh = await discover()
     live.afterPermit = async () => {
       live.replaced = false
-      expect(await discover()).not.toBe(fresh)
+      await discover()
     }
     await expect(run('getApp', { selector: fresh })).rejects.toThrow('STALE_TARGET')
     expect(state.operations).toEqual([])

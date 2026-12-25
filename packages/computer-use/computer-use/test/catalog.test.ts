@@ -61,7 +61,14 @@ it.each([
   const match = catalog.apps([target], path.toUpperCase())
   expect(catalog.apps([target, { ...target }], path)).toEqual(match)
   expect(match).toEqual([
-    { id: expect.any(String), displayName: editor.name, identity: editor.bundle, isRunning: false },
+    {
+      id: expect.any(String),
+      displayName: editor.name,
+      identity: editor.bundle,
+      isRunning: false,
+      bundleId: editor.bundle,
+      path,
+    },
   ])
   const id = onlyId(match)
   expect(catalog.apps([target], file)[0]?.id).toBe(id)
@@ -168,7 +175,7 @@ it('publishes only scoped discovery references before app selection', () => {
   expect(apps.map((x) => x.displayName)).toEqual(['备忘录', 'Notes Plus'])
   const [notes] = apps
   if (!notes) throw Error('Missing discovery result')
-  expect(Object.keys(notes).sort()).toEqual(['displayName', 'id', 'identity', 'isRunning'])
+  expect(Object.keys(notes).sort()).toEqual(['bundleId', 'displayName', 'id', 'identity', 'isRunning'])
   for (const query of [null, '']) {
     expect(first.apps([source, running], query).map((x) => x.displayName)).toEqual(['Notes Plus', '备忘录'])
   }

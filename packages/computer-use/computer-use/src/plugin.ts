@@ -11,6 +11,93 @@ import { policyVersion } from '@agnes/cua-contract'
 import type { PluginContextFacets, ProfileManagedInit, ToolDef } from '@agnes/extension-api'
 import { readOptions } from './read-options.js'
 
+// The helper keeps metadataOnly/displayedOnSpace internally so the Host can
+// track CG-derived windows safely. The public action contract exposes only
+// the common window fields; strip internal scope markers after validation.
+
+const publicMethods = [
+  'activate', 'click', 'drag', 'findApps', 'getActionSchema', 'getApp', 'getCapabilities',
+  'getState', 'invoke', 'launchApp', 'listActions', 'listApps', 'listWindows', 'mouseMove',
+  'paste', 'performAction', 'pressKey', 'screenshot', 'scroll', 'selectText', 'sendKeyEvent',
+  'setValue', 'show', 'toggleMouse', 'typeText',
+]
+
+function publicWindow(row: Record<string, unknown>) {
+  const { metadataOnly: _metadataOnly, displayedOnSpace: _displayedOnSpace, ...rest } = row
+  return rest
+}
+
+function publicActionResult(op: { method: string }, value: unknown): unknown {
+  if (op.method === 'getCapabilities') {
+    const caps = value as Record<string, unknown>
+    return {
+      permissions: caps.permissions,
+      sessionLocked: caps.sessionLocked,
+      platform: caps.platform,
+      systemInput: true,
+      methods: publicMethods.filter(
+        (method) => Array.isArray(caps.methods) && (caps.methods as unknown[]).includes(method),
+      ),
+      appLevelAccessibility: caps.appLevelAccessibility,
+      keyboard: caps.keyboard,
+      browser: caps.browser,
+      coordinateSpace: caps.coordinateSpace,
+    }
+  }
+  if (Array.isArray(value) && op.method === 'findApps') {
+    return (value as Record<string, unknown>[]).map((row) => {
+      const bundleId = typeof row.bundleId === 'string' ? row.bundleId : undefined
+      const path = typeof row.path === 'string' ? row.path : undefined
+      const pid = typeof row.pid === 'number' ? row.pid : undefined
+      const displayName = typeof row.displayName === 'string' ? row.displayName : ''
+      return {
+        id: bundleId ?? path ?? displayName,
+        displayName,
+        identity: path ?? row.identity ?? null,
+        isRunning: row.isRunning,
+        ...(pid !== undefined ? { pid } : {}),
+      }
+    })
+  }
+  if (Array.isArray(value) && op.method === 'listApps') {
+    return (value as Record<string, unknown>[]).map((row) => {
+      const bundleId = typeof row.bundleId === 'string' ? row.bundleId : undefined
+      const pid = typeof row.pid === 'number' ? row.pid : undefined
+      const displayName = typeof row.displayName === 'string' ? row.displayName : ''
+      return {
+        ...(bundleId !== undefined ? { bundleId } : {}),
+        identity: row.path ?? row.identity ?? null,
+        isRunning: row.isRunning,
+        name: displayName,
+        ...(pid !== undefined ? { pid } : {}),
+      }
+    })
+  }
+  if (Array.isArray(value) && op.method === 'listWindows') {
+    return (value as Record<string, unknown>[]).map(publicWindow)
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return value
+  }
+  if (op.method === 'getState') {
+    const state = value as Record<string, unknown>
+    return Array.isArray(state.windows)
+      ? { ...state, windows: (state.windows as Record<string, unknown>[]).map(publicWindow) }
+      : value
+  }
+  if (op.method === 'screenshot' && 'pixelWidth' in value) {
+    const shot = value as Record<string, unknown>
+    return {
+      pixelWidth: shot.pixelWidth,
+      pixelHeight: shot.pixelHeight,
+      windowId: shot.windowId,
+      bounds: shot.bounds,
+      coordinateSpace: shot.coordinateSpace,
+    }
+  }
+  return value
+}
+
 export function createToolDefinition(
   view: 'text' | 'vision',
   _dialect: 'draft-07' | '2020-12' = '2020-12',
@@ -53,13 +140,15 @@ export function createToolDefinition(
         ctx.signal,
       )
       ctx.signal.throwIfAborted()
-      const value = validateActionResult(op, reply, scope)
-      // The approved frame travels through the ephemeral image sink. Never persist pixels in tool text.
+      const validated = validateActionResult(op, reply, scope)
+      const value = publicActionResult(op, validated)
+      // The approved frame travels through the ephemeral image sink. The
+      // textual part contains the screenshot metadata; pixels stay out of text.
       const text =
-        op.method === 'screenshot' && 'pixelWidth' in value
-          ? `Window captured (${value.pixelWidth} × ${value.pixelHeight}). If the image is missing, observe again.`
+        op.method === 'screenshot' && value !== null && typeof value === 'object' && 'pixelWidth' in value
+          ? JSON.stringify(value)
           : page
-            ? stateResultText(value, ctx.outputMaxBytes)
+            ? stateResultText(value)
             : JSON.stringify(value)
       return { content: [{ type: 'text', text }], isError: false }
     },

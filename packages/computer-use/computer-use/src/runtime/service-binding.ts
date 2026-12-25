@@ -198,7 +198,6 @@ export function bindService(
         way: impact.way,
         ...(impact.semanticHover && { semanticHover: true as const }),
         ...r.access,
-        ...(r.confirmation && { fieldWrite: r.confirmation.operation }),
         allowReopen: impact.reopen,
         existingWindowOnly: !impact.reopen,
         allowClipboard: r.access.allowClipboard && device.clipboard?.() === true,
@@ -286,10 +285,7 @@ export function bindService(
         await r.sample.invoke(() => send('sample'))
         if (r.sample.present) r.submitted = operationId
       } else {
-        const dispatch =
-          target.platform === 'darwin' && op.method === 'getState'
-            ? () => send(undefined, r.outputMaxBytes)
-            : send
+        const dispatch = send
         const offerFocus =
           target.platform === 'darwin' &&
           op.method === 'getApp' &&

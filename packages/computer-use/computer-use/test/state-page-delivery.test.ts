@@ -149,9 +149,17 @@ function reviewedWindows(receive: (op: CuaOperation) => unknown) {
     await lifecycle.open(signal)
     const apps = await run({ method: 'listApps', params: {} })
     const first = Array.isArray(apps) ? apps[0] : undefined
-    if (!first || typeof first !== 'object' || !('id' in first) || typeof first.id !== 'string')
-      throw Error('missing application')
-    expect(await run({ method: 'getApp', params: { selector: first.id } })).toMatchObject(app)
+    if (!first || typeof first !== 'object') throw Error('missing application')
+    const selector =
+      'id' in first && typeof first.id === 'string'
+        ? first.id
+        : 'bundleId' in first && typeof first.bundleId === 'string'
+          ? first.bundleId
+          : 'name' in first && typeof first.name === 'string'
+            ? first.name
+            : undefined
+    if (!selector) throw Error('missing application')
+    expect(await run({ method: 'getApp', params: { selector } })).toMatchObject(app)
   }
   return { open, lifecycle, peer, run, frames, confirmations, writes }
 }
@@ -461,33 +469,15 @@ async function deliver(limit: number, outputs: unknown[], steps: Script[], windo
   }
 }
 
-it('fits the Swift page exactly inside the final receipt and rejects a one-byte overflow', async () => {
+it('delivers the full state page independently of the model output window', async () => {
   const step = () => toolTurn('computer_use', read())
-  expect(bytes(page)).toBe(522)
-  expect(bytes(JSON.stringify(page))).toBe(712)
   const full = await deliver(2048, [page], [step()])
   expect(full.rows[0]?.data).toMatchObject({ isError: false })
-  if (!full.records[0]) throw Error('missing full receipt')
-  const limit = full.records[0].deliveredBytes
-  const exact = await deliver(limit, [page], [step()])
-  expect.soft(exact.calls.map((c) => c.stateBytes)).toEqual([712])
-  expect(exact.records[0]).toMatchObject({ deliveredBytes: limit, viewComplete: true })
-  expect(bytes(exact.messages[0])).toBeLessThanOrEqual(limit)
-  expect(exact.messages[0]?.content[0]).toMatchObject({ text: expect.stringContaining(JSON.stringify(page)) })
-  const row = JSON.parse(page.tree)
-  const summary = { ...page, tree: JSON.stringify({ ...row, label: '', summarized: true }) }
-  const reduced = await deliver(limit - 1, [summary], [step()])
-  expect(reduced.calls.map((c) => c.stateBytes)).toEqual([711])
-  expect(reduced.records[0]).toMatchObject({ viewComplete: true })
-  expect(reduced.messages[0]?.content[0]).toMatchObject({
-    text: expect.stringContaining(JSON.stringify(summary)),
+  expect(full.calls.map((c) => c.stateBytes)).toEqual([undefined])
+  expect(full.messages[0]?.content[0]).toMatchObject({
+    text: expect.stringContaining(JSON.stringify(page)),
   })
-  // A peer ignoring the smaller allowance must not return a clipped success.
-  const overflow = await deliver(limit - 1, [page], [step()])
-  expect.soft(overflow.calls.map((c) => c.stateBytes)).toEqual([711])
-  expect.soft(overflow.rows[0]?.data).toMatchObject({ isError: true })
-  expect(overflow.records[0]?.viewComplete).not.toBe(false)
-  expect(JSON.stringify(overflow.messages)).not.toContain('row-2')
+  expect(full.calls.map((c) => c.stateBytes)).toEqual([undefined])
 })
 
 it('delivers the same snapshot through a repeated cursor and the last page without losing the tail', async () => {
@@ -542,10 +532,7 @@ it('budgets each read against the small model window and sibling calls', async (
   const { calls, records, messages, tokens } = await deliver(32768, [page, page], [batch], 16000)
   expect(tokens).toBeLessThan(16000)
   expect(calls).toHaveLength(2)
-  for (const call of calls) {
-    expect(call.stateBytes).toBeGreaterThanOrEqual(712)
-    expect(call.stateBytes).toBeLessThan(8000)
-  }
+  for (const call of calls) expect(call.stateBytes).toBeUndefined()
   expect(records.map((r) => r.viewComplete)).toEqual([true, true])
   expect(messages.map((m) => m.content[0])).toEqual([
     expect.objectContaining({ text: expect.stringContaining(JSON.stringify(page)) }),

@@ -549,7 +549,7 @@ export function desktopApproval(
       )
         throw Error('PAIRING_INCOMPLETE')
       if (!candidate.running && !route.ensureRunning) throw Error('APP_NOT_RUNNING')
-      const { app, expires, ...record } = candidate
+      const { app, expires, pid: _pid, ...record } = candidate
       if (expires <= performance.now()) throw Error('STALE_TARGET')
       const channel = route.connect()
       preparation = channel
@@ -597,7 +597,7 @@ export function desktopApproval(
       const offer = await line(pipe, signal)
       const catalog = JSON.parse(offer)
       if (candidate) {
-        const { app, expires: _, ...record } = candidate
+        const { app, expires: _, pid: _pid, ...record } = candidate
         if (catalog.protocol !== 4 || catalog.candidate !== app || !equal(catalog.apps, [record]))
           throw Error('STALE_TARGET')
       } else if (catalog.protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')

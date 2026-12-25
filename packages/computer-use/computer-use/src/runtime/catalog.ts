@@ -22,6 +22,7 @@ export type CatalogEntry = {
   strong: boolean
   // Only a provider can attest an installation path. It is not part of the signed offer.
   path?: string
+  pid?: number
 }
 
 export type Candidate = Omit<CatalogEntry, 'path'> & { app: string; expires: number }
@@ -74,7 +75,8 @@ function snapshot(rows: readonly CatalogEntry[]) {
       !row.name ||
       (row.publisher !== undefined && typeof row.publisher !== 'string') ||
       (row.alternateName !== undefined && typeof row.alternateName !== 'string') ||
-      (row.path !== undefined && (typeof row.path !== 'string' || !row.path))
+      (row.path !== undefined && (typeof row.path !== 'string' || !row.path)) ||
+      (row.pid !== undefined && (!Number.isSafeInteger(row.pid) || row.pid < 1))
     )
       throw Error('INVALID_CATALOG')
     const previous = records.get(row.binding)
@@ -123,6 +125,17 @@ export function validateCatalogQuery(query: string | null) {
   if (query && (!query.trim() || Buffer.byteLength(query) > 4096)) throw Error('INVALID_REQUEST')
 }
 
+export function selectorMatchesCandidate(selector: string, candidate: Candidate) {
+  const needle = selector.toLowerCase()
+  return (
+    selector === candidate.app ||
+    candidate.bundle.toLowerCase() === needle ||
+    candidate.name.toLowerCase() === needle ||
+    candidate.alternateName?.toLowerCase() === needle ||
+    candidate.pid?.toString() === selector
+  )
+}
+
 // Each owner gets its own namespace. A candidate is never an application grant.
 export function applicationCatalog(now = () => performance.now()) {
   const refs = new Map<string, { candidate: Candidate; path: string | undefined }>()
@@ -136,6 +149,27 @@ export function applicationCatalog(now = () => performance.now()) {
     const row = refs.get(app)?.candidate
     if (row && row.expires <= now()) {
       purge(app)
+      return
+    }
+    return row
+  }
+
+  function resolveSelector(selector: string) {
+    const direct = resolve(selector)
+    if (direct) return direct
+    const needle = selector.toLowerCase()
+    const matches = [...refs.entries()].filter(([key, { candidate, path }]) =>
+      key === selector ||
+      candidate.bundle.toLowerCase() === needle ||
+      candidate.name.toLowerCase() === needle ||
+      candidate.alternateName?.toLowerCase() === needle ||
+      candidate.pid?.toString() === selector ||
+      (path !== undefined && path.toLowerCase() === needle),
+    )
+    if (matches.length !== 1 || !matches[0]) return
+    const row = matches[0][1].candidate
+    if (row.expires <= now()) {
+      purge(row.app)
       return
     }
     return row
@@ -225,6 +259,9 @@ export function applicationCatalog(now = () => performance.now()) {
         displayName: row.name,
         identity: row.strong ? row.bundle : null,
         isRunning: row.running,
+        ...(row.bundle ? { bundleId: row.bundle } : {}),
+        ...(row.path !== undefined ? { path: row.path } : {}),
+        ...(row.pid !== undefined ? { pid: row.pid } : {}),
       }
     })
     // Retain at least the complete, byte-bounded result just returned.
@@ -234,5 +271,5 @@ export function applicationCatalog(now = () => performance.now()) {
     }
     return apps
   }
-  return { resolve, apps, purge }
+  return { resolve, resolveSelector, apps, purge }
 }

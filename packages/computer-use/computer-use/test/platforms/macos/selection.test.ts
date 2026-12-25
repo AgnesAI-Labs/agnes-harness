@@ -97,7 +97,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     expect(result).not.toHaveProperty('helperBuild')
     expect(result).toMatchObject({
       methods: expect.arrayContaining(['getState', 'click', 'pressKey', 'scroll']),
-      keyboard: ['app', 'window'],
+      keyboard: ['app'],
     })
     expect(() => review.invocation(handle)).toThrow()
     expect(macDevelopmentDial).not.toHaveBeenCalled()

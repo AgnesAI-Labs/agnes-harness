@@ -8,7 +8,7 @@ import {
   routesTo,
 } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
-import { validateCatalogQuery } from './catalog.js'
+import { selectorMatchesCandidate, validateCatalogQuery } from './catalog.js'
 import { historyRecorder, type SessionHistory } from './history.js'
 import type { MethodDevice } from './method-review.js'
 import type { DesktopDevice, SessionScope } from './platform.js'
@@ -115,7 +115,7 @@ export function applicationMethods(context: Application): MethodDevice {
       }
       check(approval && candidate && channel && readable())
       if (op.method === 'getApp') {
-        check(op.params.selector === candidate.app)
+        check(selectorMatchesCandidate(op.params.selector, candidate))
         requireSelection()
       } else if ('appHandle' in op.params) check(selectedHandle && op.params.appHandle === selectedHandle)
       if (op.method === 'launchApp') requireLaunch()

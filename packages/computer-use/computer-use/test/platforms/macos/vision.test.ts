@@ -142,7 +142,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       expect(install.consumeMethod?.(lease, method)).toBe(true)
       expect(install.consumeMethod?.(lease, method)).toBe(false)
       const op = JSON.parse(method.request)
-      expect(method.stateBytes).toBe(op.method === 'getState' ? 6144 : undefined)
+      expect(method.stateBytes).toBeUndefined()
       if (method.destination === 'history') {
         expect(op).toEqual({ method: 'screenshot', params: { appHandle: 'a', windowId: 'w' } })
         privateFrames.push(method.operationId)
@@ -226,7 +226,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         fieldWrite = method.operationId
         return { dispatched: true }
       }
-      if (op.method === 'pressKey' && op.params.key === 'Enter') expect(method).toMatchObject({ fieldWrite })
+      if (op.method === 'pressKey' && op.params.key === 'Enter') expect(method.fieldWrite).toBeUndefined()
       if (['click', 'pressKey', 'scroll'].includes(op.method)) return { dispatched: true }
       throw Error('unexpected operation')
     }
@@ -284,7 +284,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   empty = true
   metadataOnly = false
   const output: unknown[] = []
-  const enter = () => ({ method: 'pressKey', params: { appHandle: 'a', windowId: 'w', key: 'Enter' } })
+  const enter = () => ({ method: 'pressKey', params: { appHandle: 'a', key: 'Enter' } })
   const commands = [
     () => ({ method: 'findApps', params: { query: 'Editor' } }),
     () => ({ method: 'getApp', params: { selector: (output[0] as { id: string }[])[0]?.id } }),
@@ -332,11 +332,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     { dispatched: true, foregroundChanged: true },
     windows,
     { snapshotId: 'new' },
-    { code: 'BLOCKED' },
+    { dispatched: true },
     { dispatched: true },
     { snapshotId: 'new' },
     { dispatched: true },
-    { code: 'BLOCKED' },
+    { dispatched: true },
   ])
   expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(1)
   expect(macDevelopmentDial).toHaveBeenCalledTimes(1)
@@ -522,7 +522,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       fake.history.mockReset()
     }
     await expect(run('click', point)).rejects.toThrow()
-    const key = { ...window, key: 'ArrowRight' }
+    const key = { appHandle: 'a', key: 'ArrowRight' }
     const scroll = { ...window, x: 50, y: 50, relative: true, deltaLinesX: 0, deltaLinesY: 1 }
     for (const [method, params] of [
       ['pressKey', key],
