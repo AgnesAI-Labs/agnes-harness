@@ -117,6 +117,36 @@ function expectSharedWorkspaceChangeSummary(
   }
 }
 
+async function freePort(): Promise<number> {
+  const listener = createServer()
+  await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+  const address = listener.address()
+  if (!address || typeof address === 'string') throw new Error('No test port')
+  await new Promise<void>((resolve) => listener.close(() => resolve()))
+  return address.port
+}
+
+/**
+ * The server needs its port up front, for the page origin. Another process can take a free port
+ * before the server binds it, so a taken port means choosing another one.
+ */
+async function serveOnFreePort(root: string) {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort()
+    try {
+      return await createWebServer({
+        root,
+        wsUrl: 'ws://127.0.0.1:4316',
+        token: 'synthetic',
+        port,
+        origin: `http://127.0.0.1:${port}`,
+      })
+    } catch (error) {
+      if (attempt === 5 || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+    }
+  }
+}
+
 it('builds local web assets with the shared platform vendor modules', async () => {
   const output = await mkdtemp(join(tmpdir(), 'agnes-local-web-build-'))
   try {
@@ -197,19 +227,7 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const assets = (await readdir(output, { recursive: true })).filter((file) => /\.(js|css|map)$/.test(file))
     expect(assets.some((file) => /^terminal-[A-Z0-9]{8}\.js$/.test(file))).toBe(true)
     expect(assets.filter((file) => file.startsWith('vendor/') && file.endsWith('.css'))).toEqual([])
-    const listener = createServer()
-    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
-    const address = listener.address()
-    if (!address || typeof address === 'string') throw new Error('No test port')
-    const port = address.port
-    await new Promise<void>((resolve) => listener.close(() => resolve()))
-    const server = await createWebServer({
-      root: output,
-      wsUrl: 'ws://127.0.0.1:4316',
-      token: 'synthetic',
-      port,
-      origin: `http://127.0.0.1:${port}`,
-    })
+    const server = await serveOnFreePort(output)
     try {
       const favicon = await fetch(`${server.url}/favicon.ico`)
       expect(favicon.status).toBe(200)
