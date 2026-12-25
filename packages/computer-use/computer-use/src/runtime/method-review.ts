@@ -76,6 +76,39 @@ function check(value: unknown): asserts value {
   if (!value) throw Error('STALE_REVIEW')
 }
 
+// desktopOwners shares one write guard across the application rows of a single
+// principal and lane. Keep only the latest direct message's restrictions there,
+// never its text, a device grant or an approval decision.
+type Limits = ReturnType<typeof interactionLimits>
+type Task = { seq: number; policy: string; sourceDigest: string; limits: Limits }
+const tasks = new WeakMap<ReturnType<typeof writeGuard>, Task>()
+
+function taskLimits(writes: ReturnType<typeof writeGuard>, seq: number, policy: string, text: string) {
+  const previous = tasks.get(writes)
+  if (!Number.isSafeInteger(seq) || seq <= 0 || !policy || (previous && seq < previous.seq)) return
+  const sourceDigest = digest(text)
+  if (previous?.seq === seq && previous.policy === policy && previous.sourceDigest === sourceDigest)
+    return previous.limits
+  const next = interactionLimits(text)
+  if (previous?.seq === seq) {
+    const prior = previous.limits
+    if (prior.maxWay === 'background') next.maxWay = 'background'
+    next.allowActivation &&= prior.allowActivation
+    next.allowWindowRestore &&= prior.allowWindowRestore
+    next.allowUnhide &&= prior.allowUnhide
+    next.allowReopen &&= prior.allowReopen
+    next.refuseReopen ||= prior.refuseReopen
+    next.allowClipboard &&= prior.allowClipboard
+    next.allowSemanticHover &&= prior.allowSemanticHover
+    next.deniedEffects = [...new Set([...prior.deniedEffects, ...next.deniedEffects])]
+    if (policy === previous.policy && equal(prior, next)) return prior
+  }
+  // Replacing the snapshot also invalidates reviews on sibling application rows.
+  Object.freeze(next.deniedEffects)
+  tasks.set(writes, { seq, policy, sourceDigest, limits: Object.freeze(next) })
+  return next
+}
+
 export function methodReview(
   identity: Pick<ActionReviewPort, 'instanceId' | 'integrity' | 'generation'>,
   writes: ReturnType<typeof writeGuard>,
@@ -96,7 +129,8 @@ export function methodReview(
   let busy = false
   function live() {
     const r = active
-    check(r && equal(r.id, r.reviewedId))
+    check(r && equal(r.id, r.reviewedId) && tasks.get(writes)?.limits === r.limits)
+    check(r.mode === r.device.mode && r.mode === r.device.owner.permissionMode)
     if (r.decision) check(r.decision.expires > Date.now())
     check(
       current() && r.device.current() && r.device.revision() === r.revision && performance.now() < r.deadline,
@@ -133,7 +167,8 @@ export function methodReview(
         const reviewedId = { ...id }
         const seq = source.seq
         const instruction = source.text
-        const limits = interactionLimits(instruction)
+        const limits = taskLimits(writes, seq, reviewedId.policyHash, instruction)
+        if (!limits) return { kind: 'deny', code: 'STALE_REVIEW' }
         const submission =
           submissionRequest(source) &&
           !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
@@ -150,15 +185,19 @@ export function methodReview(
         if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
         const request = digest(op)
         const device = await open(id, op, signal, report, seq)
-        check(device.target.platform === platform)
-        const sample = submission && device.mode === 'step' ? device.sample?.prepare(op, source) : undefined
+        const mode = device.mode
+        check(tasks.get(writes)?.limits === limits && device.target.platform === platform)
+        check((mode === 'app' || mode === 'step') && mode === device.owner.permissionMode)
+        const sample = submission && mode === 'step' ? device.sample?.prepare(op, source) : undefined
         if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
           return { kind: 'deny', code: 'UNVERIFIED' }
         if (op.method === 'launchApp') await report?.('waiting', device.label, true)
         const revision = device.revision()
+        const allowClipboard = limits.allowClipboard && device.clipboard?.() === true
         await device.authorize(op, id, signal)
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
+        check(tasks.get(writes)?.limits === limits && device.mode === mode)
         check(
           seq === source.seq &&
             instruction === source.text &&
@@ -169,7 +208,7 @@ export function methodReview(
         const preview =
           body &&
           (body.fields.source === 'proposal' ||
-            device.mode === 'step' ||
+            mode === 'step' ||
             op.method === 'paste' ||
             op.method === 'performAction')
         active = {
@@ -181,8 +220,12 @@ export function methodReview(
           sample,
           seq,
           limits,
+          mode,
+          allowClipboard,
           scope: digest({
             limits,
+            mode,
+            allowClipboard,
             id,
             request,
             revision,

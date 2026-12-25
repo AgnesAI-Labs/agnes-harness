@@ -21,6 +21,8 @@ import type { MethodDevice, SampleReview } from './method-review.js'
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
 export interface Prepared {
   limits: ReturnType<typeof interactionLimits>
+  mode: MethodDevice['mode']
+  allowClipboard: boolean
   device: MethodDevice
   id: ActionReviewCall
   reviewedId: ActionReviewCall
@@ -200,7 +202,7 @@ export function bindService(
         allowReopen: impact.reopen,
         existingWindowOnly: !impact.reopen,
         deniedEffects: r.limits.deniedEffects,
-        allowClipboard: r.limits.allowClipboard && device.clipboard?.() === true,
+        allowClipboard: r.allowClipboard && device.clipboard?.() === true,
         allowSystemInput: false,
       }
     },
@@ -213,7 +215,7 @@ export function bindService(
         revision: r.revision,
         term: { lifetime: 'session', session: owner.session },
         scope: {
-          ...(device.mode === 'app'
+          ...(r.mode === 'app'
             ? { mode: 'app', operations: 'all' }
             : { mode: 'step', operations: 'ordinary' }),
           readModes: modes(r),

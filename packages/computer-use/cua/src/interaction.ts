@@ -3,8 +3,8 @@ import type { CuaMethod, CuaOperation } from './protocol.js'
 
 export const interactionLevel = { background: 'L4', restore: 'L3', focus: 'L2', system_input: 'L1' } as const
 
-// Task restrictions only narrow the device grant. Quoted text is a payload,
-// never instructions to the permission system.
+// Direct text can narrow the task or identify a candidate for review. Neither
+// a match nor the absence of an exclusion supplies a grant. Ignore quoted payloads.
 export function interactionLimits(instruction: string) {
   const task = instruction.replace(/「[^「」]*」|“[^“”]*”|"[^"]*"/gu, '')
   const quiet =
@@ -125,6 +125,10 @@ export function interactionPlan(
   limits: ReturnType<typeof interactionLimits>,
 ) {
   const effect = effectOf(op, limits.deniedEffects)
+  // Known aliases can be refused before a live action lookup. The reviewer
+  // still checks the independently verified effects and the one-shot decision.
+  if (limits.deniedEffects.includes(op.method) || limits.deniedEffects.includes(effect))
+    throw Error('BLOCKED')
   const semanticHover =
     op.method === 'mouseMove' &&
     !op.params.useSystemInput &&

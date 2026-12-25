@@ -1,5 +1,8 @@
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { writeGuard } from '../src/runtime/input.js'
+import { methodReview } from '../src/runtime/method-review.js'
+import { setup } from './fixtures/desktop.js'
 import { element, session, signal, window } from './fixtures/windows.js'
 
 const app = { appHandle: window.appHandle }
@@ -64,14 +67,82 @@ it.each<[string, string, Record<string, JsonValue>]>([
   ['输入「text」', 'performAction', { ...element, action: 'AXVendorPanel.AXValue.Set', argument: 'text' }],
   ['输入「text」', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
 ])('stops %s at %s review before a helper operation (%j)', async (text, method, params) => {
-  const { prepare, review, invoke } = session('app')
+  const { prepare, review, invoke, device } = session('app')
+  const probe = vi.spyOn(device, 'resolveAction')
   try {
     expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
+    expect(probe).not.toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalled()
   } finally {
     await review.close()
   }
 })
+
+it.each<[string, string, Record<string, JsonValue>]>([
+  ['仅后台操作', 'activate', app],
+  ['禁止恢复窗口', 'performAction', restore],
+  ['禁止关闭窗口', 'pressKey', close],
+  ['禁止关闭窗口', 'invoke', element],
+])('keeps %s across a same-task rewrite to %s', async (restriction, method, params) => {
+  const { prepare, review, invoke } = session('app')
+  try {
+    const first = await prepare('getState', window, restriction, 7)
+    expect(first.ready.kind).toBe('read')
+    expect((await prepare(method, params, 'inspect', 7)).ready).toMatchObject({ kind: 'deny' })
+    const fresh = await prepare(method, params, 'inspect', 8)
+    expect(fresh.ready.kind).toBe('write')
+    expect((await prepare(method, params, 'inspect', 7)).ready).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_REVIEW',
+    })
+    if (fresh.ready.kind !== 'write') throw Error('missing review')
+    expect(review.commitCheck(fresh.call, fresh.ready)).toBe(false)
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it.each(['restriction', 'policy'] as const)(
+  'retires a sibling app review when the task %s changes, without crossing owners',
+  async (change) => {
+    const { id } = setup()
+    const writes = writeGuard()
+    const row = (name: string) => {
+      const { device } = session('app')
+      device.identity = name
+      return methodReview(
+        { instanceId: 'mount', integrity: 'verified', generation: id.generation },
+        writes,
+        async () => device,
+        () => true,
+        device.target.platform,
+      )
+    }
+    const first = row('first')
+    const second = row('second')
+    const other = session('app')
+    try {
+      const source = { seq: 1, text: 'inspect' }
+      const op = { method: 'activate', params: app }
+      const pending = await first.prepare(id, op, signal, source)
+      if (pending.kind !== 'write') throw Error('missing approval')
+      const read = { method: 'getState', params: window }
+      const sibling = { ...id, toolUseId: 'second-read' }
+      expect((await second.prepare(sibling, read, signal, source)).kind).toBe('read')
+      expect(first.commitCheck(id, pending)).toBe(true)
+      const update = { ...sibling, toolUseId: 'updated-read' }
+      if (change === 'policy') update.policyHash = 'replacement'
+      const next = change === 'restriction' ? { ...source, text: '仅后台操作' } : source
+      expect((await second.prepare(update, read, signal, next)).kind).toBe('read')
+      expect(first.commitCheck(id, pending)).toBe(false)
+      await expect(first.recheck(id, pending.reviewId, signal)).rejects.toThrow('STALE_REVIEW')
+      expect((await other.prepare('activate', app)).ready.kind).toBe('write')
+    } finally {
+      await Promise.all([first.close(), second.close(), other.review.close()])
+    }
+  },
+)
 
 it('reviews zoom and AX size setters as layout changes even when the text contains a quoted exclusion', async () => {
   const { prepare, review, invoke } = session()
@@ -142,7 +213,8 @@ it('keeps a scoped show separate from one human decision to reopen an applicatio
     const original = { dispatched: false, windowId: window.windowId, foregroundChanged: false }
     invoke.mockResolvedValueOnce(original)
     await expect(scoped.run()).resolves.toEqual(original)
-    const request = await prepare('show', app, '无窗口时允许重新打开')
+    expect((await prepare('show', app, '无窗口时允许重新打开')).ready).toMatchObject({ kind: 'deny' })
+    const request = await prepare('show', app, '无窗口时允许重新打开', 2)
     expect(request.ready).toMatchObject({
       kind: 'write',
       approval: 'human_once',
@@ -224,7 +296,7 @@ it('reviews the foreground condition and the same close effect for commands and 
 it.each(['app', 'step'] as const)(
   'preserves the approved menu paste route and never substitutes keys in %s mode',
   async (mode) => {
-    const { prepare, review, invoke, probe, device } = session(mode)
+    const { prepare, review, invoke, probe, device, live } = session(mode)
     if (!device.connection) throw Error('missing connection')
     const operate = vi.spyOn(device.connection, 'operate')
     async function approved() {
@@ -237,11 +309,24 @@ it.each(['app', 'step'] as const)(
       return send
     }
     try {
+      device.clipboard = () => false
+      device.authorize = async () => {
+        device.clipboard = () => true
+      }
+      const widened = await prepare('paste', { ...window, text: 'hello' }, '请粘贴「hello」')
+      expect(widened.ready.kind).toBe('deny')
+      live.revision++
       const pending = await approved()
       probe.live.features = probe.live.features.filter((f) => f !== 'menuPaste')
       await expect(pending.run()).rejects.toThrow()
       expect(operate).not.toHaveBeenCalled()
       probe.live.features.push('menuPaste')
+      const revoked = await approved()
+      device.clipboard = () => false
+      await expect(revoked.run()).rejects.toThrow()
+      expect(operate).not.toHaveBeenCalled()
+      live.revision++
+      device.clipboard = () => true
       const current = await approved()
       await expect(current.run()).resolves.toEqual({ dispatched: true })
       expect(operate.mock.calls[0]?.[1].menuPaste).toBe(true)
@@ -266,7 +351,8 @@ it('binds an approved semantic hover without granting directed gestures or chang
     probe.live.features.push('semanticHover')
     const raw = await prepare('mouseMove', element, '仅后台悬停，要求真实鼠标轨迹')
     expect(raw.ready).toMatchObject({ kind: 'deny' })
-    const call = await prepare('mouseMove', element, '仅后台悬停')
+    expect((await prepare('mouseMove', element, '仅后台悬停')).ready).toMatchObject({ kind: 'deny' })
+    const call = await prepare('mouseMove', element, '仅后台悬停', 2)
     const result = { dispatched: true, hoverRoute: 'accessibility', systemPointerMoved: false }
     invoke.mockResolvedValueOnce(result)
     await expect(call.run()).resolves.toEqual(result)
