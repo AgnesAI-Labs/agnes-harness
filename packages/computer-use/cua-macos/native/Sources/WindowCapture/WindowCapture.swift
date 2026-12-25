@@ -32,6 +32,14 @@ struct Frame {
 enum CaptureSource {
   case sample(reveal: CGRect)
   case authorized(WindowIdentity, PixelInspection)
+  // Authorized desktop screenshots capture the complete selected window. The
+  // accessibility state projection keeps its own sensitive-label redaction.
+  case full(WindowIdentity)
+
+  var masked: Bool {
+    if case .full = self { return false }
+    return true
+  }
 
   static func select<Window>(_ windows: [Window], id: CGWindowID, pid: pid_t,
     identify: (Window) -> (CGWindowID, pid_t?)) throws -> Window
@@ -43,9 +51,14 @@ enum CaptureSource {
   }
 
   func verify(check: () throws -> Void) throws {
-    if case .authorized(let identity, let inspection) = self {
+    switch self {
+    case .authorized(let identity, let inspection):
       try inspection.verify(PixelInspection(identity, check: check))
       guard identity.screenCurrent else { throw Refusal.stale }
+    case .full(let identity):
+      guard identity.screenCurrent else { throw Refusal.stale }
+    case .sample:
+      break
     }
     try check()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
@@ -55,6 +68,7 @@ enum CaptureSource {
     switch self {
     case .sample(let reveal): return [reveal]
     case .authorized(_, let inspection): return inspection.regions.map(\.rect)
+    case .full(let identity): return [identity.rect]
     }
   }
 }
@@ -71,7 +85,7 @@ extension WindowRef {
     else { throw Refusal.unavailable }
     let match: SCWindow
     switch source {
-    case .authorized(let identity, _):
+    case .authorized(let identity, _), .full(let identity):
       guard let id = identity.screenID, identity.window.binding == binding, identity.rect == bounds
       else { throw Refusal.stale }
       match = try CaptureSource.select(content.windows, id: id, pid: owner.pid) {
@@ -142,7 +156,7 @@ extension WindowRef {
     try await revalidate()
     let frame = try Frame.encode(
       image, window: surface.window, bounds: geometry.bounds, captured: start, reveals: policy.reveals,
-      numbered: numbered, thumbnail: thumbnail, maxBytes: maxBytes, check: live)
+      numbered: numbered, thumbnail: thumbnail, maxBytes: maxBytes, masked: policy.masked, check: live)
     try await revalidate()
     try live()
     return frame
@@ -153,7 +167,7 @@ extension Frame {
   static func encode(
     _ image: CGImage, window: CGWindowID, bounds: CGRect, captured start: ContinuousClock.Instant,
     reveals: [CGRect], numbered: Bool, thumbnail: Bool, maxBytes: Int = FrameStorage.maxPNGBytes,
-    check: () throws -> Void
+    masked: Bool = true, check: () throws -> Void
   ) throws -> Frame {
     let originalEdge = max(image.width, image.height)
     guard originalEdge <= 1456, (1...FrameStorage.maxPNGBytes).contains(maxBytes) else {
@@ -173,9 +187,9 @@ extension Frame {
     // Only the first draw may touch raw pixels. Resampling must never blend
     // hidden neighbors into a visible region. Recompute each output clip from AX.
     try validate()
-    let sourceRegions = try reveals.map { try source.pixels($0, inset: 2) }
-    try source.validateRegions(sourceRegions)
-    let protected = try maskedWindow(image, geometry: source, regions: sourceRegions)
+    let sourceRegions = masked ? try reveals.map { try source.pixels($0, inset: 2) } : []
+    if masked { try source.validateRegions(sourceRegions) }
+    let protected = masked ? try maskedWindow(image, geometry: source, regions: sourceRegions) : image
     var edge = originalEdge
     while edge >= 8 {
       try validate()
@@ -183,17 +197,28 @@ extension Frame {
       let height = image.height * edge / originalEdge
       guard min(width, height) >= 8 else { throw Refusal.unavailable }
       let geometry = FrameGeometry(bounds: bounds, width: width, height: height)
-      let regions = try edge == originalEdge ? sourceRegions : reveals.map { try geometry.pixels($0, inset: 2) }
-      if edge != originalEdge { try geometry.validateRegions(regions) }
+      let regions: [CGRect]
+      if masked {
+        regions = try edge == originalEdge ? sourceRegions : reveals.map { try geometry.pixels($0, inset: 2) }
+        if edge != originalEdge { try geometry.validateRegions(regions) }
+      } else {
+        regions = []
+      }
       let frame: Frame? = try autoreleasepool {
-        let masked = try edge == originalEdge ? protected :
-          maskedWindow(protected, geometry: geometry, regions: regions)
-        let safe = numbered ? try numberedWindow(masked, geometry: geometry, boxes: regions) : masked
+        let base: CGImage
+        if masked {
+          base = try edge == originalEdge ? protected :
+            maskedWindow(protected, geometry: geometry, regions: regions)
+        } else {
+          base = try edge == originalEdge ? protected : resizedWindow(protected, geometry: geometry)
+        }
+        let safe = numbered ? try numberedWindow(base, geometry: geometry, boxes: regions) : base
         try validate()
         guard let png = try FrameStorage.png(safe, maxBytes: maxBytes) else { return nil }
+        let frameRegions = masked ? regions : [CGRect(x: 0, y: 0, width: width, height: height)]
         return Frame(
           window: window, bounds: bounds, captured: start, png: png, width: width, height: height,
-          regions: regions, thumbnail: thumbnail ? ObservationThumbnail(masked) : nil)
+          regions: frameRegions, thumbnail: thumbnail ? ObservationThumbnail(base) : nil)
       }
       try validate()
       if let frame { return frame }
@@ -290,6 +315,19 @@ extension WindowRef {
       }
     }
   }
+}
+
+private func resizedWindow(_ image: CGImage, geometry: FrameGeometry) throws -> CGImage {
+  guard FrameStorage.fits(image), let stride = FrameStorage.rgbaStride(geometry.width),
+    let canvas = CGContext(
+      data: nil, width: geometry.width, height: geometry.height,
+      bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+  else { throw Refusal.unavailable }
+  canvas.interpolationQuality = .low
+  canvas.draw(image, in: CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height))
+  guard let scaled = canvas.makeImage() else { throw Refusal.unavailable }
+  return scaled
 }
 
 func maskedWindow(_ image: CGImage, bounds: CGRect, reveal: CGRect) throws -> CGImage {

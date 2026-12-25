@@ -93,9 +93,8 @@ extension Desktop {
     switch access {
     case .desktop:
       guard identity.screenCurrent else { throw Refusal.stale }
-      let inspected = try PixelInspection(identity, check: check)
-      inspection = inspected
-      source = .authorized(identity, inspected)
+      inspection = nil
+      source = .full(identity)
     case .sample:
       // The isolated sample contains exactly one non-sensitive checkbox.
       // No text, window decorations or other pixels may leave this process.
@@ -122,9 +121,10 @@ extension Desktop {
     try check()
     guard Frame.fresh(frame.captured), frame.bounds == identity.rect,
       CGPreflightScreenCaptureAccess() else { throw Refusal.stale }
-    if case .authorized = source {
+    switch source {
+    case .authorized, .full:
       // Observation assembly and focus checks may run after the last encoder
-      // check. Reinspect immediately before publishing screenshots or history.
+      // check. Reverify immediately before publishing screenshots or history.
       let captured = frame.captured
       frame.verifyPrivacy = {
         try source.verify {
@@ -134,6 +134,8 @@ extension Desktop {
         try check()
         guard Frame.fresh(captured) else { throw Refusal.stale }
       }
+    case .sample:
+      break
     }
     return (frame, inspection)
   }

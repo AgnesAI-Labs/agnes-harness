@@ -64,6 +64,17 @@ final class FrameEncodingTests: XCTestCase {
     }
   }
 
+  func testFullWindowEncodingKeepsCompleteFrameWithoutMasking() throws {
+    let bounds = CGRect(x: -10, y: 20, width: 400, height: 240)
+    let original = try image(400, 240)
+    let frame = try Frame.encode(
+      original, window: 75, bounds: bounds, captured: .now, reveals: [], numbered: false,
+      thumbnail: false, maxBytes: FrameStorage.maxPNGBytes, masked: false, check: {})
+    let decoded = try XCTUnwrap(NSBitmapImageRep(data: frame.png))
+    XCTAssertEqual([decoded.pixelsWide, decoded.pixelsHigh], [400, 240])
+    XCTAssertEqual(frame.regions, [CGRect(x: 0, y: 0, width: 400, height: 240)])
+  }
+
   func testReducedFrameAndThumbnailIgnoreChangesOutsideTheReveal() throws {
     let bounds = CGRect(x: 0, y: 0, width: 400, height: 240)
     let reveal = CGRect(x: 40, y: 0, width: 360, height: 240)
