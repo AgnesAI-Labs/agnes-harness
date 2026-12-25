@@ -6,6 +6,28 @@ import XCTest
 // Only XCTest children know these private login paths. No application launch,
 // system input, real login stop or test override in the shipping executable.
 final class DesktopControlTests: XCTestCase {
+  func testReadOnlyAvailabilityNeverTakesOwnershipOrRepairsMarkers() throws {
+    let path = try fixture()
+    XCTAssertTrue(try LoginLock.inspectAvailability(path: path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    let owner = try LoginLock.input(path: path)
+    defer { withExtendedLifetime(owner) {} }
+    XCTAssertThrowsError(try LoginLock(path: path))
+    let press = try owner.marker.beginPress()
+    XCTAssertFalse(try LoginLock.inspectAvailability(path: path, idle: { false }))
+    XCTAssertThrowsError(try owner.marker.snapshot())
+    XCTAssertFalse(FileManager.default.fileExists(atPath: path + ".watch"))
+    let watcher = try LoginLock.watching(path)
+    try withExtendedLifetime(watcher) {
+      XCTAssertFalse(try LoginLock.inspectAvailability(path: path, idle: { true }))
+    }
+    try owner.marker.endPress(press)
+    XCTAssertTrue(try LoginLock.inspectAvailability(path: path))
+    XCTAssertEqual(unlink(path), 0)
+    XCTAssertEqual(symlink("/dev/null", path), 0)
+    XCTAssertThrowsError(try LoginLock.inspectAvailability(path: path))
+  }
+
   func testSchedulerWaitRechecksIdleWithSameTicketBeforeBufferedWork() throws {
     let queue = RequestScheduler()
     let limit = ContinuousClock.now + .seconds(2)
@@ -452,8 +474,8 @@ final class DesktopControlTests: XCTestCase {
         do {
           let probe = try LoginLock(path: path)
           defer { withExtendedLifetime(probe) {} }
-          XCTAssertTrue(probe.canStartInput(idle: { true }))
-          XCTAssertFalse(probe.canStartInput(idle: { false }))
+          XCTAssertTrue(try LoginLock.inspectAvailability(path: path, idle: { true }))
+          XCTAssertFalse(try LoginLock.inspectAvailability(path: path, idle: { false }))
           XCTAssertThrowsError(try probe.marker.snapshot())
         }
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), interrupted)

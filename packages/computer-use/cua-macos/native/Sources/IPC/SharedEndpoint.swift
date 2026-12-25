@@ -131,6 +131,27 @@
       return try body()
     }
 
+    // Serialize with start-up, never start or take over an execution process.
+    // A published but unverifiable endpoint must not become a cold probe.
+    func inspect() throws -> [String: Bool]? {
+      let limit = ContinuousClock.now + .seconds(3)
+      return try withStartupLock(until: limit) {
+        guard let ready = try readReady() else {
+          try demand(try !valid(socketPath, type: S_IFSOCK) && !valid(readyPath, type: S_IFREG))
+          return nil
+        }
+        try demand(try valid(socketPath, type: S_IFSOCK))
+        let fd = try socket(listening: false)
+        defer { close(fd) }
+        try demand(try IndependentLaunch.authenticate(fd, audit: audit) == ready.pid)
+        let handshake = try LocalHandshake(fd, runtime: ready.binding, command: "--desktop-session",
+          timeout: ContinuousClock.now.duration(to: limit))
+        let status = try handshake.query(inspectOnly: true)
+        try demand(try readReady()?.binding == ready.binding)
+        return status
+      }
+    }
+
     func connect(_ files: [Int32]) throws -> Int32 {
       let limit = ContinuousClock.now + .seconds(10)
       return try withStartupLock(until: limit) { try handoff(files, limit: limit) }

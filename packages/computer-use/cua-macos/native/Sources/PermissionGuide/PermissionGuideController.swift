@@ -29,12 +29,12 @@
 
     // No application object, TCC requests, or event monitoring for --guide-check.
     nonisolated public static func check() throws -> Bool {
-      let lock = try LoginLock()
-      defer { withExtendedLifetime(lock) {} }
       try checkDesktop()
-      // A successful handshake alone cannot establish input availability.
-      // Read under the same login lock as pairing. Never repair a marker here.
-      return lock.canStartInput()
+      let endpoint = try SharedEndpoint.current(IndependentLaunch.runtime())
+      if let live = try endpoint.inspect() {
+        return live["inputIsolated"] == false && live["locked"] == false
+      }
+      return try LoginLock.inspectAvailability(path: LoginLock.loginPath())
     }
 
     // Discovery has no input lane. A paired session may already hold LoginLock.

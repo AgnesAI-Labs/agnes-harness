@@ -59,33 +59,44 @@
       return result
     }
 
-    func expect(_ kind: String, _ id: UUID?) throws -> Message {
+    func expect(_ kind: String, _ id: UUID?, allowInspection: Bool = false) throws -> Message {
       let size = try read(2).reduce(0) { $0 * 256 + Int($1) }
       try demand((1...1024).contains(size))
       let value = try JSONDecoder().decode(Message.self, from: read(size))
       guard value.version == 1, value.runtime == runtime else { throw Failure.version }
-      try demand(value.kind == kind && value.command == command && (id == nil || id == value.connection))
+      try demand(value.kind == kind || (allowInspection && kind == "query" && value.kind == "inspect"))
+      try demand(value.command == command && (id == nil || id == value.connection))
       try demand((kind == "permissions") == (value.permissions != nil))
       return value
     }
 
-    func query() throws -> [String: Bool] {
+    func query(inspectOnly: Bool = false) throws -> [String: Bool] {
       let id = UUID()
       try send("hello", id)
       _ = try expect("ready", id)
-      try send("query", id)
+      try send(inspectOnly ? "inspect" : "query", id)
       let result = try expect("permissions", id)
-      guard let status = result.permissions,
-        Set(status.keys) == ["accessibility", "screen", "locked", "inputMonitoring"]
+      var expected: Set<String> = ["accessibility", "screen", "locked", "inputMonitoring"]
+      if inspectOnly { expected.insert("inputIsolated") }
+      guard let status = result.permissions, Set(status.keys) == expected
       else { throw Refusal.forbidden }
       return status
     }
 
     func respond(_ inspect: () -> [String: Bool]) throws {
+      _ = try respondToShared(inspect: inspect, isolated: nil)
+    }
+
+    // Only the shared listener accepts a status-only query. A probe ends
+    // here, before descriptor transfer or creation of a ConnectionContext.
+    func respondToShared(inspect: () -> [String: Bool], isolated: (() -> Bool)?) throws -> Bool {
       let id = try expect("hello", nil).connection
       try send("ready", id)
-      _ = try expect("query", id)
-      try send("permissions", id, permissions: inspect())
+      let request = try expect("query", id, allowInspection: isolated != nil)
+      var status = inspect()
+      if request.kind == "inspect" { status["inputIsolated"] = isolated?() }
+      try send("permissions", id, permissions: status)
+      return request.kind == "query"
     }
   }
 #endif

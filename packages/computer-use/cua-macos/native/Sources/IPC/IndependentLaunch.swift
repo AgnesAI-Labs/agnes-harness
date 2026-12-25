@@ -132,6 +132,12 @@
       let files = try lanes(verb)
       let parent = getppid()
       try demand(parent > 1 && files.allSatisfy { fcntl($0, F_GETFD) >= 0 })
+      if verb == "--capability-status", var status = try SharedEndpoint.current(digest).inspect() {
+        // Keep the four-field capability response. The guide check reports isolation.
+        status.removeValue(forKey: "inputIsolated")
+        try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
+        return
+      }
       let client = try verb == "--desktop-session"
         ? SharedEndpoint.current(digest).connect(files)
         : handoff(verb, files, digest)

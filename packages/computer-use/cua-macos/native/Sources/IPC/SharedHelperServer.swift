@@ -84,7 +84,12 @@
           try demand(host > 1)
           let handshake = try LocalHandshake(fd, runtime: ready.binding,
             command: "--desktop-session", timeout: .seconds(3))
-          try handshake.respond(Permissions.capabilityStatus)
+          let admit = try handshake.respondToShared(inspect: Permissions.capabilityStatus,
+            isolated: { [self] in stopping || scheduler.unsafe || !reservation.current })
+          if !admit {
+            Darwin.close(fd)
+            continue
+          }
           let files = try IndependentLaunch.lanes("--desktop-session")
           var received = [Int32](repeating: -1, count: files.count)
           try demand(agh_receive_lanes(fd, &received, Int32(files.count)))

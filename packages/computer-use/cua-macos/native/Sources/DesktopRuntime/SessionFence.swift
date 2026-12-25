@@ -360,7 +360,7 @@ final class ResumeMarker {
     return controlEpoch > 0
   }
 
-  // Only a newly acquired execution lock may inspect an interrupted press.
+  // Only the exclusive execution owner may repair an interrupted press.
   fileprivate func read() throws -> Data {
     var bytes = [UInt8](repeating: 0, count: 18)
     let size = pread(fd, &bytes, bytes.count, 0)
@@ -410,28 +410,43 @@ final class LoginLock {
   private let fd: Int32
   private let path: String
   let marker: ResumeMarker
-  // A probe never changes a decision or acknowledges an earlier release.
-  func canStartInput(idle: () -> Bool = { InputAdmission.recoveryReady }) -> Bool {
-    (try? admit(idle, probe: true)) != nil
+  // Cold status is advisory. Never create, lock or repair the input file here.
+  // Only input() can establish ownership and retire an interrupted press.
+  static func inspectAvailability(path: String, idle: () -> Bool = { InputAdmission.recoveryReady })
+    throws -> Bool
+  {
+    let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+    if fd < 0 && errno == ENOENT { return true }
+    guard fd >= 0 else { throw Refusal.unavailable }
+    defer { Darwin.close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
+      (info.st_mode & S_IFMT) == S_IFREG else { throw Refusal.unavailable }
+    guard try ResumeMarker(fd: fd).read().count == 17 else { return true }
+    guard idle() else { return false }
+    let watch = Darwin.open(path + ".watch", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    if watch < 0 { return errno == ENOENT }
+    defer { Darwin.close(watch) }
+    return fstat(watch, &info) == 0 && info.st_uid == getuid() && info.st_nlink == 1
+      && (info.st_mode & S_IFMT) == S_IFREG && flock(watch, LOCK_EX | LOCK_NB) == 0
   }
 
   static func input(path: String? = nil, idle: () -> Bool = { InputAdmission.recoveryReady })
     throws -> LoginLock
   {
     let lock = try LoginLock(path: path ?? loginPath())
-    try lock.admit(idle, probe: false)
+    try lock.admit(idle)
     return lock
   }
 
   // Only a fresh owner can retire an interrupted press. The old sender
   // cannot still hold this lock. A late watcher rechecks its parent.
-  private func admit(_ idle: () -> Bool, probe: Bool) throws {
+  private func admit(_ idle: () -> Bool) throws {
     guard current else { throw Refusal.unavailable }
     guard try marker.read().count == 17 else { return }
     let gate = try LoginLock(path: path + ".watch")
     defer { withExtendedLifetime(gate) {} }
     guard gate.current, idle(), current else { throw Refusal.unavailable }
-    if probe { return }
     try DesktopControl(loginPath: path).betweenStops {
       try marker.rotate()
       guard ftruncate(fd, 16) == 0 else { throw Refusal.unavailable }

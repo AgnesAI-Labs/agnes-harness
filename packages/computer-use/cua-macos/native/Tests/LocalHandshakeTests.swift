@@ -10,6 +10,28 @@
       try run(sockets[0], sockets[1])
     }
 
+    func testSharedInspectionNeverAdmitsDesktopLanes() throws {
+      for isolated in [false, true, nil] as [Bool?] {
+        try pair { client, worker in
+          let status = ["accessibility": true, "screen": false, "inputMonitoring": false, "locked": false]
+          let peer = try LocalHandshake(worker, runtime: "bound", command: "--desktop-session")
+          let request = try LocalHandshake(client, runtime: "bound", command: "--desktop-session")
+          let done = expectation(description: "status and admission are distinct")
+          DispatchQueue.global().async {
+            defer { done.fulfill() }
+            do {
+              let admit = try peer.respondToShared(inspect: { status }, isolated: { isolated ?? false })
+              XCTAssertEqual(admit, isolated == nil)
+            } catch { XCTFail("shared probe failed: \(error)") }
+          }
+          let result = try request.query(inspectOnly: isolated != nil)
+          XCTAssertEqual(result["inputIsolated"], isolated)
+          XCTAssertEqual(result.filter { $0.key != "inputIsolated" }, status)
+          wait(for: [done], timeout: 2)
+        }
+      }
+    }
+
     func testRejectOtherUserRootAndChangedEffectiveUID() throws {
       try LocalHandshake.checkUser(501, current: 501, effective: 501)
       XCTAssertThrowsError(try LocalHandshake.checkUser(502, current: 501, effective: 501))

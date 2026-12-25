@@ -243,18 +243,23 @@ extension ChannelTests {
     let root = FileManager.default.temporaryDirectory
     let endpoint = try SharedEndpoint(root: root.path, audit: 1, digest: ref())
     defer { try? FileManager.default.removeItem(atPath: endpoint.directory) }
+    XCTAssertNil(try endpoint.inspect())
+    XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint.socketPath))
     XCTAssertNil(try endpoint.readReady())
     let ready = try endpoint.publish()
     XCTAssertEqual(try endpoint.readReady()?.binding, ready.binding)
+    XCTAssertThrowsError(try endpoint.inspect(), "published instance without a socket")
     let fake = SharedEndpoint.Ready(sharedVersion: 1, key: ready.key, pid: getpid(),
       start: "old", instanceId: ready.instanceId)
     let path = endpoint.readyPath
     try JSONEncoder().encode(fake).write(to: URL(fileURLWithPath: path))
     XCTAssertEqual(chmod(path, 0o600), 0)
     XCTAssertThrowsError(try endpoint.readReady())
+    XCTAssertThrowsError(try endpoint.inspect())
     XCTAssertEqual(unlink(path), 0)
     XCTAssertEqual(symlink(endpoint.directory, path), 0)
     XCTAssertThrowsError(try endpoint.readReady())
+    XCTAssertThrowsError(try endpoint.inspect())
     XCTAssertEqual(unlink(path), 0)
     _ = try endpoint.publish()
     XCTAssertEqual(chmod(path, 0o644), 0)
