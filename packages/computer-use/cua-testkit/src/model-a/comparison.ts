@@ -138,7 +138,7 @@ export function freezeComparison(value: unknown) {
   const settings = comparisonSettings(cfg.settings)
   check(hasAX === (settings.platform === 'darwin'), 'platform AX budgets')
   const c = fields(cfg.C, ['commit', 'mode', 'buildSha256', 'promptSha256'])
-  check(c.commit === pairedPolicy.C && c.mode === pairedPolicy.mode, 'DSH raw build')
+  check(c.commit === pairedPolicy.C && c.mode === pairedPolicy.mode, 'raw build')
   const pilot = fields(cfg.pilot, ['evidenceSha256', 'power', 'requiredTotal', 'requiredBackground'])
   check(
     typeof pilot.power === 'number' && pilot.power >= pairedPolicy.power && pilot.power <= 1,

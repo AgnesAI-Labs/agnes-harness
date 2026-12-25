@@ -1,8 +1,8 @@
 import AppKit
 import MacPrivateAPI
 
-// The same read-only WindowServer queries used by DSH WindowSpaces.swift
-// (DeepSeek, 9e7a095561). This bridge never switches Spaces or posts input.
+// Read-only WindowServer space queries. This bridge never switches Spaces
+// or posts input.
 struct WindowSpace {
   let current: Bool?
   let orderedIn: Bool?

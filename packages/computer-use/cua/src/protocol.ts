@@ -7,7 +7,7 @@ export * from './tool/protocol.js'
 
 type ResultSchema = (typeof P)[Extract<keyof typeof P, `${string}Result` | 'ApplicationIcon'>]
 
-// Requests and the action schema are strict. Other DSH result objects discard
+// Requests and the action schema are strict. Other result objects discard
 // unrecognized fields. Normalize a copy so that host evidence remains intact.
 export function parseResult<S extends ResultSchema>(schema: S, input: unknown): Static<S> {
   let data = structuredClone(input)

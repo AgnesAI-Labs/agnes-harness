@@ -2,8 +2,8 @@ import ApplicationServices
 import Darwin
 import Foundation
 
-// Symbol spellings and ABIs checked against DSH 9e7a095561 WindowSpaces,
-// AXAccess and PIDEventPoster. Handles outlive every function pointer.
+// Symbol spellings and ABIs used by the private window-server bridge.
+// Handles outlive every function pointer.
 package final class WindowServerAPI {
   private typealias Connection = @convention(c) () -> UInt32
   private typealias Order = @convention(c) (UInt32, CGWindowID, UnsafeMutablePointer<Bool>) -> Int32
@@ -47,7 +47,7 @@ package final class WindowServerAPI {
       .postPID: skyLight("SLEventPostToPid"),
       .localPoint: skyLight("CGEventSetWindowLocation"),
       .integerField: skyLight("SLEventSetIntegerValueField"),
-      // DSH 9e7a095561 ExactWindowFocus, window-owner path only.
+      // Exact window-focus window-owner path.
       // Probe availability without casting or invoking any focus function.
       .windowOwner: skyLight("SLSGetWindowOwner"),
       .connectionPSN: skyLight("SLSGetConnectionPSN"),
@@ -120,7 +120,7 @@ package final class WindowServerAPI {
 }
 
 extension WindowServerAPI {
-  // DSH 9e7a095561 PIDEventPoster.swift, SkyLight C function signatures.
+  // Process-directed event posting, SkyLight C function signatures.
   private typealias PostPID = @convention(c) (pid_t, CGEvent) -> Void
   private typealias LocalPoint = @convention(c) (CGEvent, CGFloat, CGFloat) -> Void
   private typealias IntegerField = @convention(c) (CGEvent, UInt32, Int64) -> Void

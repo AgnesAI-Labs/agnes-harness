@@ -67,8 +67,8 @@ struct PIDEventRouter<Event: PIDEventRecord> {
       self.drag = drag
     }
 
-    // DSH WindowPointerInput uses subtype 3 for a click or move, 0 for
-    // every leg of a drag. A wheel only carries the common window fields.
+    // Window pointer input uses subtype 3 for a click or move, 0 for every
+    // leg of a drag. A wheel only carries the common window fields.
     func mouseFields(_ copy: Event) -> [(UInt32, Int64)]? {
       let button: Int64
       switch copy.type {
