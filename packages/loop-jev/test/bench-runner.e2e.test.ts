@@ -616,7 +616,9 @@ describe('bench runner', () => {
     expect(same.status).toBe(2)
     expect(same.stderr).toContain('must be a new directory')
     expect(runSync(['--rescore', dir, '--out', again]).stderr).toContain('already holds a report')
-  }, 300_000)
+    // Two runner processes, each with its own 240 s limit: about 240 s in total on a hosted Windows
+    // runner at its usual speed, over 300 s on a slower one.
+  }, 480_000)
 
   it('names what is missing or ambiguous in the saved accounts', async () => {
     const plan = (home: string, ...extra: string[]) =>

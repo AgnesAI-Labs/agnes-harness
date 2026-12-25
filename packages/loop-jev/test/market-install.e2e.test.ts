@@ -8,6 +8,7 @@ import { createCredentialStore, createSecretsFile, initializeHome } from '@agnes
 import { type PackageOperationReceipt, publicErrorContract } from '@agnes/protocol'
 import { createClient, memoryJournal, unixTransport } from '@agnes/sdk'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { sourceTranspileCache } from '../../../tools/test-fixtures/source-transpile-cache.mjs'
 import { workerStderrEvidence } from '../../daemon/src/supervisor/runtime-log.js'
 import { answersFor, PICK_LS, PICK_RESPOND } from './helpers/fake-jev.js'
 import { marketEndpoint } from './helpers/market-endpoint.js'
@@ -111,6 +112,9 @@ describe('the Jev loop installed from the Market into a real daemon', () => {
       JSON.stringify({
         name: PROFILE,
         computerUse: { enabled: false },
+        // Without the shared cache the worker transpiles every official plugin under this fresh home,
+        // which took it past the limit below on hosted Windows runners.
+        cacheDir: sourceTranspileCache(),
         // The first request that needs the shared worker boots it, and assembling its Host takes
         // about 15 s on an idle machine; the 30 s default fails on a loaded or swapping one.
         limits: { 'worker.startup_ms': 120_000 },

@@ -26,6 +26,7 @@ import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
 import { runAgnesd, startSupervisor } from '../src/supervisor/supervisor.js'
 import { WorkerLink } from '../src/supervisor/worker-link.js'
 import { WorkerPool } from '../src/supervisor/worker-pool.js'
+import { configureSourceWorkerProfile, SOURCE_WORKER_STARTUP_MS } from './source-transpile-cache.js'
 
 const directories = new Set<string>()
 const tableStores = new Set<ReturnType<typeof sqliteTables>>()
@@ -294,6 +295,7 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
     const f = fixture()
     const profile = 'local-dev'
     initializeHome(f.home, profile)
+    configureSourceWorkerProfile(f.home)
     const store = createResourceControlStore({
       directory: resourceControlDirectory(f.home),
       scope: { allowedProfiles: [profile] },
@@ -433,5 +435,5 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
     }
     await f.released()
   },
-  DEFAULT_LIMITS.workerStartupMs + 20_000,
+  SOURCE_WORKER_STARTUP_MS + 20_000,
 )
