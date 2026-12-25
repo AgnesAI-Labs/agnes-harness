@@ -19,16 +19,17 @@ afterEach(() => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
-it('selects every current and future heavy file once across six shards, with browser and registry ownership on six', () => {
-  expect(lists).toHaveLength(5)
+it('selects every current and future heavy file once across the shards, with browser and registry ownership on the last', () => {
+  const last = lists.length + 1
+  const indexes = Array.from({ length: last }, (_, at) => at + 1)
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
     encoding: 'utf8',
   })
     .split('\0')
     .filter((path) => /\.(?:e2e|slow)\.test\.(?:ts|tsx|jsx)$/.test(path))
   const future = 'packages/example/future.e2e.test.ts'
-  const shards = [1, 2, 3, 4, 5, 6].map((index) => heavyShard(`${index}/6`, lists))
-  const ordinary = [1, 2, 3, 4, 5, 6].map((index) => heavyShard(`${index}/6`, lists, undefined, true))
+  const shards = indexes.map((index) => heavyShard(`${index}/${last}`, lists))
+  const ordinary = indexes.map((index) => heavyShard(`${index}/${last}`, lists, undefined, true))
   const ownersOf = (selections: typeof shards, file: string) =>
     selections.flatMap((shard, index) =>
       (shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file)) ? [index + 1] : [],
@@ -41,8 +42,23 @@ it('selects every current and future heavy file once across six shards, with bro
       browsers.includes(file) ||
       file === 'packages/host-infrastructure/test/refinement-registry-processes.e2e.test.ts'
     )
-      expect(owners, file).toEqual([6])
+      expect(owners, file).toEqual([last])
   }
+})
+
+it('runs one workflow job per shard and keeps the last-shard steps on the last shard', () => {
+  const workflow = readFileSync(
+    new URL('../../.github/workflows/ci-platform-heavy.yml', import.meta.url),
+    'utf8',
+  )
+  const last = lists.length + 1
+  const matrix = /^ {8}shard: \[([\d, ]+)\]$/m.exec(workflow)?.[1]?.split(', ').map(Number)
+  expect(matrix).toEqual(Array.from({ length: last }, (_, at) => at + 1))
+  expect(workflow).toContain(`--shard=\${{ matrix.shard }}/${last} `)
+  // Chromium and the files Windows runs alone belong to the complement shard.
+  const pinned = [...workflow.matchAll(/matrix\.shard == (\d+)/g)].map((match) => Number(match[1]))
+  expect(pinned).toHaveLength(5)
+  expect(new Set(pinned)).toEqual(new Set([last]))
 })
 
 it('excludes only browser files when requested while preserving local full selections and future complements', () => {
@@ -80,7 +96,7 @@ it('consumes --without-browser before invoking Vitest and keeps platform holdout
     process.execPath,
     [
       fileURLToPath(new URL('./run-heavy-shard.mjs', import.meta.url)),
-      '--shard=6/6',
+      `--shard=${lists.length + 1}/${lists.length + 1}`,
       '--without-browser',
       '--maxWorkers=1',
     ],

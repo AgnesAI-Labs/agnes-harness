@@ -168,11 +168,12 @@ describe('CI scope', () => {
     const excluded = /AGNES_TEST_EXCLUDE: \$\{\{ runner.os == 'Windows' && '([^']*)' \|\| '' \}\}/.exec(heavy)
     expect(excluded === null).toBe(false)
     const held = new Set(excluded?.[1]?.split(',') ?? [])
-    const shardOwners = [1, 2, 3, 4, 5, 6].filter((index) => {
-      const shard = heavyShard(`${index}/6`, lists)
+    const last = lists.length + 1
+    const shardOwners = Array.from({ length: last }, (_, at) => at + 1).filter((index) => {
+      const shard = heavyShard(`${index}/${last}`, lists)
       return !held.has(file) && (shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file))
     })
-    expect(shardOwners).toEqual([6])
+    expect(shardOwners).toEqual([last])
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch']) {
       const extra = checkRows.filter((row) => matches(osNames[row[1] as string] ?? '', row[2] ?? '', event))
       expect(
@@ -215,7 +216,8 @@ describe('CI scope', () => {
       expect(steps.indexOf(step)).toBeGreaterThan(steps.findIndex((s) => s.includes('id: suite')))
     }
     const rows = platformCheckRows(workflow)
-    expect(rows).toHaveLength(13)
+    // One Linux job, three macOS shards and six Windows shards.
+    expect(rows).toHaveLength(10)
     const osNames: Record<string, string> = {
       'ubuntu-latest': 'Linux',
       'macos-latest': 'macOS',
@@ -242,11 +244,12 @@ describe('CI scope', () => {
     const excluded = /AGNES_TEST_EXCLUDE: \$\{\{ runner.os == 'Windows' && '([^']*)' \|\| '' \}\}/.exec(heavy)
     expect(excluded === null).toBe(false)
     expect(new Set(excluded?.[1]?.split(',') ?? []).has(file)).toBe(false)
-    const owners = [1, 2, 3, 4, 5, 6].filter((index) => {
-      const shard = heavyShard(`${index}/6`, lists)
+    const last = lists.length + 1
+    const owners = Array.from({ length: last }, (_, at) => at + 1).filter((index) => {
+      const shard = heavyShard(`${index}/${last}`, lists)
       return shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file)
     })
-    expect(owners).toEqual([6])
+    expect(owners).toEqual([last])
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch']) {
       const extra = rows.flatMap((row) =>
         isolated
@@ -256,7 +259,7 @@ describe('CI scope', () => {
       expect(extra, event).toEqual(
         event === 'pull_request'
           ? [
-              ['macos-latest', '1/6'],
+              ['macos-latest', '1/3'],
               ['windows-latest', '1/6'],
             ]
           : [],

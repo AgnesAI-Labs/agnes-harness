@@ -57,6 +57,9 @@ function selected(name: string, os: string, shard: string, event: string) {
   expect(index).toBe(tokens.length)
   return result
 }
+// macOS has fewer, larger shards: hosted macOS runners are the scarce ones.
+const shardCounts: Record<string, number> = { Linux: 0, macOS: 3, Windows: 6 }
+const firstShard = (os: string) => (shardCounts[os] ? `1/${shardCounts[os]}` : '')
 function callerShards(os: string): string[] {
   const callers = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   const platforms: Record<string, string> = { Linux: 'linux', macOS: 'macos', Windows: 'windows' }
@@ -65,12 +68,13 @@ function callerShards(os: string): string[] {
   const configured = /^ {6}shards: '([^']+)'$/m.exec(job)?.[1]
   if (!configured) throw new Error(`Missing check matrix for ${os}`)
   const shards = JSON.parse(configured) as string[]
-  expect(shards).toEqual(os === 'Linux' ? [''] : Array.from({ length: 6 }, (_, i) => `${i + 1}/6`))
+  const count = shardCounts[os]
+  expect(shards).toEqual(count ? Array.from({ length: count }, (_, i) => `${i + 1}/${count}`) : [''])
   return shards
 }
 const owners = [
   ['Windows PowerShell private scripts on pull requests', 'Windows', '1/6', true],
-  ['macOS registry processes on pull requests', 'macOS', '1/6', true],
+  ['macOS registry processes on pull requests', 'macOS', '1/3', true],
   ['Windows registry processes on pull requests', 'Windows', '1/6', true],
   ['Windows Skill install requests', 'Windows', '2/6', false],
   ['Windows daemon startup directories', 'Windows', '1/6', false],
@@ -82,7 +86,7 @@ const owners = [
   ['verify local delivery with Windows PowerShell 5.1', 'Windows', '1/6', false],
   ['verify local delivery with PowerShell 7', 'Windows', '1/6', false],
 ] as const
-it('keeps every isolated check on exactly one of six platform shards', () => {
+it('keeps every isolated check on exactly one platform shard', () => {
   for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch'])
     for (const os of ['Linux', 'macOS', 'Windows']) {
       const shards = callerShards(os)
@@ -100,19 +104,14 @@ it('keeps every isolated check on exactly one of six platform shards', () => {
         expect(
           shards.filter((part) => selected(name, os, part, event)),
           `${event}/${os}/${name}`,
-        ).toEqual([os === 'Linux' ? '' : '1/6'])
+        ).toEqual([firstShard(os)])
     }
 })
 it('runs story once on Linux with actual sandbox and shell prerequisites', () => {
   expect(workflow.match(/run: pnpm test:story/g)).toHaveLength(1)
   for (const os of ['Linux', 'macOS', 'Windows'])
     expect(
-      selected(
-        'Story regressions (zero retries, no selected skips)',
-        os,
-        os === 'Linux' ? '' : '1/6',
-        'pull_request',
-      ),
+      selected('Story regressions (zero retries, no selected skips)', os, firstShard(os), 'pull_request'),
     ).toBe(os === 'Linux')
   const sandbox = steps.get('Linux sandbox and shells') ?? ''
   expect(sandbox).toContain("if: runner.os == 'Linux'")
