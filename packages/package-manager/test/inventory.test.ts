@@ -398,43 +398,54 @@ it('rechecks an ordinary inventory after an installed file is linked by a concur
   }
 })
 
-it('revalidates a runtime snapshot added during an ordinary scan', async () => {
-  const f = await currentFixture()
-  const writer = createPackageManager({ dataDir: f.root, agnesVersion: '0.1.0' })
-  const entry = f.lock.packages[f.id]
-  assert(entry?.treeIntegrity)
-  const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
-  const reading = f.manager.inventory(f.profileDir)
-  const outcome = Promise.allSettled([reading])
-  try {
-    await entered.promise
-    expect(existsSync(join(f.profileDir, '.agnes-lock.lock'))).toBe(false)
-    const pin = await writer.pinRuntimeSnapshot(f.profileDir, {
-      pinId: 'inventory-pin',
-      operationId: 'inventory-pin',
-      purpose: 'recovery',
-      packageId: f.id,
-      selector: {
-        kind: 'installed',
-        expectedIntegrity: entry.integrity,
-        expectedTreeIntegrity: entry.treeIntegrity,
-      },
-    })
-    const file = join(pin.snapshot.directory, 'index.mjs')
-    // Replace the pin's file so this only damages the runtime tree if it shares a hard link.
-    rmSync(file)
-    writeFileSync(file, 'invalid runtime code')
-    release.resolve()
-    await expect(reading).rejects.toMatchObject({ detail: { reason: 'runtime-tree-mismatch' } })
-    await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toMatchObject({
-      detail: { reason: 'runtime-tree-mismatch' },
-    })
-  } finally {
-    release.resolve()
-    await outcome
-    spy.mockRestore()
-  }
-})
+it.each(['valid', 'damaged'] as const)(
+  'revalidates a %s runtime snapshot added during an ordinary scan',
+  async (content) => {
+    const f = await currentFixture()
+    const writer = createPackageManager({ dataDir: f.root, agnesVersion: '0.1.0' })
+    const entry = f.lock.packages[f.id]
+    assert(entry?.treeIntegrity)
+    const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+    const reading = f.manager.inventory(f.profileDir)
+    const outcome = Promise.allSettled([reading])
+    try {
+      await entered.promise
+      expect(existsSync(join(f.profileDir, '.agnes-lock.lock'))).toBe(false)
+      const pin = await writer.pinRuntimeSnapshot(f.profileDir, {
+        pinId: 'inventory-pin',
+        operationId: 'inventory-pin',
+        purpose: 'recovery',
+        packageId: f.id,
+        selector: {
+          kind: 'installed',
+          expectedIntegrity: entry.integrity,
+          expectedTreeIntegrity: entry.treeIntegrity,
+        },
+      })
+      if (content === 'damaged') {
+        const file = join(pin.snapshot.directory, 'index.mjs')
+        // Replace rather than write through the pin's possible hard link to the installed file.
+        rmSync(file)
+        writeFileSync(file, 'invalid runtime code')
+        release.resolve()
+        await expect(reading).rejects.toMatchObject({ detail: { reason: 'runtime-tree-mismatch' } })
+        await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toMatchObject({
+          detail: { reason: 'runtime-tree-mismatch' },
+        })
+      } else {
+        release.resolve()
+        const current = await reading
+        expect(current.packages[0]?.id).toBe(f.id)
+        expect(current).toEqual(await f.manager.inventory(f.profileDir, { fresh: true }))
+        expect(await writer.listRuntimePins(f.profileDir)).toContainEqual(pin)
+      }
+    } finally {
+      release.resolve()
+      await outcome
+      spy.mockRestore()
+    }
+  },
+)
 
 it('does not settle an older read when a newer scan has completed at the same boundary', async () => {
   const f = await currentFixture()
