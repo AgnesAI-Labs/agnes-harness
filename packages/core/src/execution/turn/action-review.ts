@@ -51,15 +51,9 @@ const reviewHints = new Map([
   ['READ_FAILED', 'The read failed.'],
   ['INVALID_REQUEST', 'The request was invalid or duplicated. Verify the previous result. Do not replay it.'],
   ['INVALID_RESULT', 'The device returned invalid data.'],
-  ['VISION_UNAVAILABLE', 'VISION_UNAVAILABLE. Use AX instead. 当前模型无法读取截图，请使用 AX。'],
-  [
-    'STALE_TARGET',
-    'STALE_TARGET. Observe the window again with listWindows. If discovery failed, discard the handle. Use findApps, verify the same running app, then getApp. Use only fresh references. Do not repeat a write.',
-  ],
-  [
-    'WINDOW_NOT_EXPOSED',
-    'Window metadata alone cannot identify controls. Keep the app in the background. Refresh with listWindows and getState if the window changes. Do not reopen or activate it.',
-  ],
+  ['VISION_UNAVAILABLE', 'VISION_UNAVAILABLE. The current model cannot read screenshots.'],
+  ['STALE_TARGET', 'STALE_TARGET. The target reference is no longer valid. Do not repeat a write.'],
+  ['WINDOW_NOT_EXPOSED', 'WINDOW_NOT_EXPOSED. Window metadata alone cannot identify controls.'],
   ['EXPIRED_PLAN', 'The plan expired. Check the target and prepare a new plan.'],
   ['STALE_REVIEW', 'The review changed. Check the target and prepare a new plan for review.'],
   ['PERMISSION_REQUIRED', 'Ask the user to check system permissions in Computer Use before continuing.'],

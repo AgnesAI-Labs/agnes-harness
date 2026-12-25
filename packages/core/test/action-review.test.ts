@@ -615,7 +615,8 @@ it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired
 )
 
 it.each([
-  ['STALE_TARGET', /STALE_TARGET.*listWindows.*findApps.*running app.*getApp.*do not repeat/i],
+  ['VISION_UNAVAILABLE', /cannot read screenshots/i],
+  ['STALE_TARGET', /STALE_TARGET.*reference.*do not repeat/i],
   ['EXPIRED_PLAN', /new plan/i],
   ['STALE_REVIEW', /new plan/i],
   ['PERMISSION_REQUIRED', /system permissions/i],
@@ -627,7 +628,7 @@ it.each([
   ['DEVICE_UNAVAILABLE', /Plugins.*Computer Use/i],
   ['RESOURCE_BUSY', /wait until the resource is available/i],
   ['AMBIGUOUS', /ask the user.*target/i],
-  ['WINDOW_NOT_EXPOSED', /window metadata.*controls.*background.*listWindows.*do not reopen/i],
+  ['WINDOW_NOT_EXPOSED', /WINDOW_NOT_EXPOSED.*window metadata.*controls/i],
   ['CONTROL_LOST', /connection.*user/i],
   ['UNVERIFIED', /user.*verify/i],
   ['DENIED', /denied.*do not retry/i],
@@ -646,6 +647,8 @@ it.each([
         code: phase === 'deny' ? 'ACTION_REVIEW_DENIED' : 'STALE_REVIEW',
       })
       const feedback = JSON.stringify(r.result)
+      if (['STALE_TARGET', 'WINDOW_NOT_EXPOSED', 'VISION_UNAVAILABLE'].includes(code))
+        expect(feedback).not.toMatch(/listWindows|getState|findApps|getApp|reopen|activate|use AX/i)
       expect(feedback).toMatch(phase === 'deny' ? hint : recheckHint)
       expect(feedback).not.toMatch(/private-failure-detail|pairing|status menu|menu bar/i)
       expect(r.grants).toBe(0)
