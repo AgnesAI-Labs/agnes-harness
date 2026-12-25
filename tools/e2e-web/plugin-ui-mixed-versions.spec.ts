@@ -9,9 +9,18 @@ import {
 } from '@agnes/protocol'
 import type { Page, Response, TestInfo } from '@playwright/test'
 import { expect, test } from './fixtures.js'
+import { settled } from './quality.js'
 import { isolatedRuntime, type Runtime } from './runtime.js'
 import { install } from './sdk.js'
-import { homePage, installPluginFromSource, openWorkspace, pluginTab, selectValue } from './ui.js'
+import {
+  fresh,
+  homePage,
+  installPluginFromSource,
+  openWorkspace,
+  pluginTab,
+  preferences,
+  selectValue,
+} from './ui.js'
 
 const profile = 'local-dev'
 const additiveFeature = 'packages.additive-ui.v1'
@@ -104,13 +113,64 @@ function browserTraffic(page: Page, origin: string) {
   return { rosterCalls, rosterReplies, markedAssets }
 }
 
-async function pluginsOverview(page: Page, runtime: Runtime, build: StagedBuild, firstVisit: boolean) {
+async function openLegacyPlugins(page: Page, runtime: Runtime, firstVisit: boolean) {
+  if (firstVisit) await preferences(page)
+  await page.goto(runtime.url)
+  if (firstVisit) {
+    const guide = page.getByTestId('first-run-guide')
+    await expect(guide).toBeVisible()
+    await guide.getByTestId('first-run-skip').click()
+    await expect(guide).toBeHidden()
+
+    // The SDK already registered this workspace. The old composer exposes its path as a title.
+    const workspacePath = await realpath(runtime.workspace)
+    const workspace = page.getByRole('dialog', { name: 'Choose a workspace', exact: true })
+    const chip = page.locator('#composer-workspace')
+    if (await workspace.isVisible()) {
+      await workspace.locator('#new-session-cwd').fill(workspacePath)
+      await workspace.getByRole('button', { name: 'Use', exact: true }).click()
+    } else {
+      await expect(chip).toBeEnabled()
+      if ((await chip.getAttribute('title')) !== workspacePath) {
+        await chip.click()
+        const picker = page.getByRole('region', { name: 'Select workspace', exact: true })
+        await picker.getByTitle(workspacePath, { exact: true }).click()
+        await expect(picker).toBeHidden()
+      }
+    }
+    await expect(workspace).toBeHidden()
+    await expect(chip).toHaveAttribute('title', workspacePath)
+    const names = page.locator('.workspace-heading .workspace-name')
+    await expect(names.filter({ hasText: /^w$/ })).toHaveCount(1)
+    expect((await names.allTextContents()).every((name) => name.trim().length > 0)).toBe(true)
+  }
+
+  const settings = page.locator('#settings')
+  const toggle = page.locator('#sidebar-toggle')
+  await expect.poll(async () => (await settings.isVisible()) || (await toggle.isVisible())).toBe(true)
+  if (!(await settings.isVisible())) await toggle.click()
+  await expect(settings).toBeVisible()
+  if (firstVisit) await fresh(page)
+  await page.getByTestId('home-entry-plugins').click()
+  await expect(page.getByTestId('home-page-plugins')).toBeVisible()
+  await settled(page)
+  await expect(page.getByTestId('push-back')).toBeHidden()
+}
+
+async function pluginsOverview(
+  page: Page,
+  runtime: Runtime,
+  build: StagedBuild,
+  firstVisit: boolean,
+  navigation: 'current' | 'legacy' = 'current',
+) {
   const matchesPath = (response: Response, pathname: string) =>
     response.url() === `${runtime.url}${pathname}` && response.request().method() === 'GET'
   const [app, overview] = await Promise.all([
     page.waitForResponse((response) => matchesPath(response, '/app.js')),
     page.waitForResponse((response) => matchesPath(response, overviewPath)),
     (async () => {
+      if (navigation === 'legacy') return openLegacyPlugins(page, runtime, firstVisit)
       if (firstVisit) await openWorkspace(page, runtime)
       else await page.goto(runtime.url)
       await homePage(page, 'plugins')
@@ -284,7 +344,7 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
         const owner = await test.step('Replace only the Web launcher with the baseline entry', () =>
           runtime.replaceWebLauncher(baseline.entry))
         const traffic = browserTraffic(page, runtime.url)
-        await assertLegacyOverview(await pluginsOverview(page, runtime, baseline, !marked), {
+        await assertLegacyOverview(await pluginsOverview(page, runtime, baseline, !marked, 'legacy'), {
           browserOptedIn: false,
           daemonSupportsAdditive: true,
           installedId,
