@@ -309,7 +309,9 @@ export function methodReview(
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
         check(scope.task === task && device.mode === mode)
         check(sourceHash === digest(source) && digest(input) === request)
-        const deadline = performance.now() + 12000
+        // Keep the review live through a single signed launch and its process receipt.
+        const opening = platform === 'darwin' && (op.method === 'getApp' || op.method === 'launchApp')
+        const deadline = performance.now() + (opening ? 22000 : 12000)
         active = {
           id,
           reviewedId,

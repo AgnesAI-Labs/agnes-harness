@@ -572,7 +572,11 @@ function session(
         const reply = await rpc<{ result: unknown }>('operate', op, {
           signal,
           leaseId: lease.id,
-          timeoutMs: 10000,
+          // Mac installation verification precedes the bounded 10 s workspace launch.
+          timeoutMs:
+            spec.platform === 'darwin' && (operation.method === 'getApp' || operation.method === 'launchApp')
+              ? 20000
+              : 10000,
           ...(write ? { writeId: op.operationId } : {}),
           ...((defaultAX || axAction) && {
             onAX(code: number, ok: boolean) {

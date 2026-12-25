@@ -80,6 +80,22 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
+  it('budgets Mac installation verification before the workspace launch without resending', async () => {
+    const peer = nativePeer(mac, (_, reply) =>
+      reply({ result: { appHandle: 'a', name: 'Editor', running: true } }),
+    )
+    const conn = await peer.dial(mac, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const request = JSON.stringify({ method: 'getApp', params: { selector: 'editor' } })
+      await conn.operate(lease, { ...op, request }, signal)
+      expect(peer.seen).toEqual(['open', 'operate'])
+      expect(peer.requests.at(-1)?.header.timeoutMs).toBeGreaterThan(10000)
+    } finally {
+      await conn.dispose()
+    }
+  })
+
   it.each([
     ['mouseMove', 'UNSUPPORTED', 'HOVER_UNAVAILABLE', 'stop'],
     ['selectText', 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'handoff'],
