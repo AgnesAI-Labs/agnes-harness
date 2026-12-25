@@ -346,6 +346,11 @@ it.each([
       const payload = results[0]?.data as { content: [{ text: string }] } | undefined
       const refusal = payload?.content[0].text ?? ''
       expect(refusal).toContain('Loading grants no permission.')
+      expect(
+        provider.requests[1]?.messages.findLast((message) => message.role === 'tool_result'),
+      ).toMatchObject({
+        content: [{ type: 'text', text: refusal }],
+      })
       expect(refusal).not.toContain('internal_validator_field')
       if (trust === 'builtin' && !isOpenWorld && !openSchema) {
         const preview = refusal.match(/parameters: (.*)\. Loading grants no permission\./)?.[1] ?? ''
@@ -357,7 +362,12 @@ it.each([
         expect(refusal).not.toContain('"published"')
         expect(refusal).not.toContain('界🙂')
       }
-      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('remote_3')
+      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toEqual([
+        'remote_3',
+        'tool_describe',
+        'tool_search',
+      ])
+      expect(JSON.stringify(provider.requests[1]?.system)).not.toContain('Loading grants no permission.')
       expect(executed).toEqual(verdict === 'allowed-once' ? [{}] : [])
       expect(approvals).toEqual(['remote_3'])
     } finally {

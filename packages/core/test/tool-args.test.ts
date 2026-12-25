@@ -292,6 +292,8 @@ describe('tool argument boundary', () => {
       expect(feedback).toContain('/content: missing required parameter')
       expect(feedback).toContain('Retry with complete arguments')
       expect(feedback.includes(wrapperHint)).toBe(targeted)
+      expect(out.provider.requests[1]?.system).toEqual(out.provider.requests[0]?.system)
+      expect(out.provider.requests[1]?.tools).toEqual(out.provider.requests[0]?.tools)
       expect(JSON.stringify(out.result)).not.toMatch(/synthetic-nested-value|synthetic-schema-body/)
       const [call] = await out.log.scan({ type: 'tool/call', limit: 1 })
       expect(call?.data).toMatchObject({ args })
