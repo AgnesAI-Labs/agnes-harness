@@ -240,10 +240,21 @@ async function directInput(s: SessionImpl, call: PlannedCall) {
   const { assistantSeq, calls } = op.phase.batch
   if (assistantSeq <= row.seq || calls.length !== 1 || calls[0]?.toolUseId !== call.toolUseId)
     return Object.freeze(direct)
-  // Only the committed, visible text accompanying this exact call is a draft.
-  // Never look through historical messages, reasoning blocks or tool output.
-  const [event] = await s.d.log.scan({ fromSeq: assistantSeq, toSeq: assistantSeq, limit: 1 })
-  if (event?.type === 'assistant/message' && event.origin === 'model' && (event.lane ?? 'main') === s.lane) {
+  // Only committed, visible assistant text from this direct-input turn can be
+  // a draft. Never look through historical turns, reasoning blocks or tool output.
+  const events =
+    call.argsSeq > row.seq + 1
+      ? await s.d.log.scan({
+          fromSeq: row.seq + 1,
+          toSeq: call.argsSeq - 1,
+          lane: s.lane,
+          type: 'assistant/message',
+          order: 'desc',
+          limit: 128,
+        })
+      : []
+  for (const event of events) {
+    if (event.origin !== 'model' || (event.lane ?? 'main') !== s.lane) continue
     const parts = (event.data as AssistantMessage).content.filter((p) => p.type === 'text')
     const body = parts.length === 1 ? parts[0]?.text : undefined
     const fence = body && body.length <= 8192 ? /```agh-draft\r?\n([\s\S]+?)\r?\n```/u.exec(body) : undefined
