@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { ResourceAdminApi } from '../src/api.js'
+import { resourceAdminLocaleCatalog } from '../src/locales/admin.js'
+import { readMcpStatus } from '../src/mcp-detail-status.js'
 import { SKILL_EMPTY_COPY, SKILL_LOCATION_HINTS } from '../src/skill-copy.js'
 
 const context = {
@@ -8,6 +10,55 @@ const context = {
   permissions: ['resources.read'],
   readOnly: false,
 }
+
+it.each(['MCP_UNTRUSTED_REVISION', 'MCP_RESTART_REQUIRED'])(
+  'renders the current MCP status detail for %s',
+  async (code) => {
+    const server = {
+      kind: 'mcp' as const,
+      resourceId: 'mcp/example',
+      serverId: 'example',
+      displayName: 'Example',
+      revision: 'a'.repeat(64),
+      definition: {
+        serverId: 'example',
+        displayName: 'Example',
+        transport: { kind: 'http' as const, url: 'https://example.test/mcp' },
+        secretBinding: { kind: 'none' as const },
+      },
+      transportKind: 'http' as const,
+      secretBindingKind: 'none' as const,
+      trust: 'untrusted' as const,
+      desired: 'enabled' as const,
+      actual: 'unavailable' as const,
+      source: 'managed' as const,
+    }
+    const fetcher: typeof fetch = async () =>
+      Response.json({
+        serverId: server.serverId,
+        connectionState: 'unavailable',
+        observedRevision: null,
+        catalogRevision: null,
+        toolCount: 0,
+        observedAt: new Date(0).toISOString(),
+        lastSafeError: { code, message: 'Fixture status' },
+      })
+    const api = new ResourceAdminApi(context, fetcher)
+    const messages: Record<string, string> = resourceAdminLocaleCatalog.en
+    expect(
+      await readMcpStatus(
+        api,
+        server,
+        (key) => messages[key] ?? key,
+        (key) => key,
+        'en',
+      ),
+    ).toContainEqual([
+      'Connection',
+      code === 'MCP_UNTRUSTED_REVISION' ? 'Awaiting trust review' : 'unavailable',
+    ])
+  },
+)
 
 it('sends an MCP create only through its fixed resource BFF route and only with SecretRef DTO data', async () => {
   const fetcher = vi

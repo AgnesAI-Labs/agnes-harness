@@ -23,6 +23,180 @@ afterEach(() => {
 
 const REVISION = 'f'.repeat(64)
 
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((finish) => {
+    resolve = finish
+  })
+  return { promise, resolve }
+}
+
+it.each([
+  'cancel before dispatch',
+  'cancel while replacement boots',
+  'cancel during dispatch',
+  'command rejected',
+  'no previous report',
+  'reply lost after install',
+  'worker replaced',
+  'slow confirmation',
+  'trust revoked',
+  'wrong installation',
+] as const)('publishes only the current MCP directory after %s', async (mode) => {
+  const { home } = snapshotFile()
+  const name = 'local-dev'
+  const serverId = 'srv'
+  const store = createResourceControlStore({ directory: home, scope: { allowedProfiles: [name] } })
+  const authority = {
+    audience: 'admin' as const,
+    principalId: 'owner',
+    clientId: 'client',
+    permissions: RESOURCE_ALL_PERMISSIONS,
+  }
+  await store.seedLegacyPreset(name, [
+    {
+      serverId,
+      displayName: 'Server',
+      transport: { kind: 'http', url: 'https://mcp.example.test/api' },
+      secretBinding: { kind: 'none' },
+    },
+  ])
+  const [row] = await store.mcp.workerManaged(name)
+  if (!row) throw new Error('MCP server was not seeded')
+  const { revision } = row
+  const invitation = '0'.repeat(32)
+  const worker = { invitation, bootIsCurrent: store.mcp.workerObservations.boot(name) }
+  const unavailable = fakeMcpStatus(serverId, 'unavailable')
+  const ready = { ...fakeMcpStatus(serverId), observedRevision: revision, catalogRevision: REVISION }
+  const page = { serverId, catalogRevision: REVISION, items: [] }
+  const reconnectEntered = deferred()
+  const reconnectReleased = deferred()
+  const confirmationEntered = deferred()
+  const confirmationReleased = deferred()
+  const replacementId = '1'.repeat(32)
+  let installed = invitation
+  const command = vi.fn(async (method: string, { mcpObservation }: { mcpObservation?: { id: string } }) => {
+    if (method === 'resourceMcpTools') return page
+    if (method === 'resourceMcpApply') {
+      confirmationEntered.resolve()
+      if (mode === 'slow confirmation' || mode === 'trust revoked') await confirmationReleased.promise
+      const id = mode === 'wrong installation' ? '2'.repeat(32) : installed
+      return { status: unavailable, observation: { id, revision, sequence: 2 } }
+    }
+    expect(method).toBe('resourceMcpReconnect')
+    if (mode === 'worker replaced') replace()
+    if ((mode === 'reply lost after install' || mode === 'slow confirmation') && mcpObservation)
+      installed = mcpObservation.id
+    reconnectEntered.resolve()
+    if (mode === 'cancel during dispatch') {
+      await reconnectReleased.promise
+      return { status: unavailable, observation: { id: installed, revision, sequence: 2 } }
+    }
+    throw new Error('synthetic reconnect reply failure')
+  })
+  const link = { hello: Promise.resolve({}), alive: true, close() {}, mcpObservation: worker, command }
+  let active = link
+  const replace = () => {
+    installed = replacementId
+    active = {
+      ...link,
+      mcpObservation: { invitation: replacementId, bootIsCurrent: store.mcp.workerObservations.boot(name) },
+    }
+  }
+  installResourceServiceAdapters({
+    store,
+    profile: { name, hash: REVISION },
+    pool: {
+      acquire: vi.fn(),
+      acquireSharedWorker: async () => active,
+      isCurrentSharedWorker: (candidate) => candidate === active,
+    },
+    refreshPackageSkills: async () => {},
+  })
+  const observe = (value: McpStatus, id: string, sequence: number, origin = active) =>
+    store.mcp.observeWorker(name, [value], () => origin === active && origin.alive, {
+      ...origin.mcpObservation,
+      observation: { id, revision, sequence },
+    })
+  const params = { profile: name, serverId }
+  const tools = () => store.mcp.call('_agnes/v1/mcp.servers.tools.list', params, authority)
+  if (mode !== 'no previous report') await observe(unavailable, invitation, 1)
+  const { operationId } = (await store.mcp.call(
+    '_agnes/v1/mcp.servers.reconnect',
+    { ...params, commandId: 'reconnect' },
+    authority,
+  )) as { operationId: string }
+  const cancel = () =>
+    store.mcp.call(
+      '_agnes/v1/resources.operation.cancel',
+      {
+        profile: name,
+        operationId,
+        commandId: 'cancel',
+      },
+      authority,
+    )
+  if (mode === 'cancel while replacement boots') {
+    replace()
+    await observe(ready, installed, 1)
+    await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+  }
+  const cancelledBeforeDispatch =
+    mode === 'cancel before dispatch' || mode === 'cancel while replacement boots'
+  if (cancelledBeforeDispatch) await cancel()
+  const driving = store.mcp.driveOperation(name, operationId)
+  try {
+    if (mode === 'cancel during dispatch') {
+      await reconnectEntered.promise
+      await cancel()
+      reconnectReleased.resolve()
+    }
+    if (mode === 'slow confirmation') {
+      await confirmationEntered.promise
+      await observe(ready, installed, 3)
+      await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+    }
+    if (mode === 'trust revoked') {
+      await confirmationEntered.promise
+      await store.mcp.call(
+        '_agnes/v1/mcp.servers.trust.set',
+        {
+          ...params,
+          trust: 'rejected',
+          commandId: 'revoke',
+        },
+        authority,
+      )
+    }
+  } finally {
+    reconnectReleased.resolve()
+    confirmationReleased.resolve()
+    await driving
+  }
+  expect(
+    await store.mcp.call('_agnes/v1/resources.operation.get', { profile: name, operationId }, authority),
+  ).toMatchObject({ state: mode.startsWith('cancel') ? 'cancelled' : 'failed' })
+  const methods = command.mock.calls.map(([method]) => method)
+  expect(methods).toEqual(cancelledBeforeDispatch ? [] : ['resourceMcpReconnect', 'resourceMcpApply'])
+  if (mode === 'slow confirmation') {
+    await expect(tools()).resolves.toEqual(page)
+    return
+  }
+  await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+  if (installed !== invitation) {
+    await observe(ready, invitation, 10, link)
+    await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+  }
+  if (mode !== 'cancel while replacement boots') {
+    await observe(ready, installed, 1)
+    await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+  }
+  await observe(ready, installed, 3)
+  if (mode === 'trust revoked' || mode === 'wrong installation')
+    await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+  else await expect(tools()).resolves.toEqual(page)
+})
+
 it('publishes only confirmed same-revision MCP lifetimes through the shared adapter', async () => {
   const { home } = snapshotFile()
   const name = 'local-dev'

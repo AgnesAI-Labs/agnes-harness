@@ -1073,6 +1073,69 @@ describe('MCP durable resource control', () => {
     },
   )
 
+  it('keeps enabled untrusted MCP awaiting trust after restart without reconciling it', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-untrusted-'))
+    const remote = {
+      ...definition,
+      transport: { kind: 'http' as const, url: 'https://mcp.example.test/api' },
+    }
+    const store = new McpResourceStore(
+      directory,
+      scope,
+      startupAdapter(async ({ serverId, enabled }) => ({
+        status: {
+          ...ready(serverId),
+          connectionState: enabled ? 'unavailable' : 'disabled',
+          observedRevision: null,
+          catalogRevision: null,
+          toolCount: 0,
+        },
+      })),
+    )
+    const service = drivenService(store)
+    const params = { profile, serverId: remote.serverId }
+    const created = await service.call(
+      '_agnes/v1/mcp.servers.create',
+      {
+        profile,
+        definition: remote,
+        clientId: 'client',
+        commandId: 'create-untrusted',
+      },
+      authority,
+    )
+    await settled(service, created.operationId)
+    const enabled = await service.call(
+      '_agnes/v1/mcp.servers.enable',
+      {
+        ...params,
+        expectedRevision: revision(remote),
+        clientId: 'client',
+        commandId: 'enable-untrusted',
+      },
+      authority,
+    )
+    await settled(service, enabled.operationId)
+
+    const reconcile = vi.fn(async ({ serverId }: { serverId: string }) => ({ status: ready(serverId) }))
+    const resumed = new McpResourceStore(directory, scope, startupAdapter(reconcile))
+    await resumed.recover()
+    const current = testService(createResourceControlService(resumed))
+    expect(await current.call('_agnes/v1/mcp.servers.get', params, authority)).toMatchObject({
+      trust: 'untrusted',
+      desired: 'enabled',
+      actual: 'unavailable',
+      lastSafeError: { code: 'MCP_UNTRUSTED_REVISION' },
+    })
+    expect(await current.call('_agnes/v1/mcp.servers.status', params, authority)).toMatchObject({
+      connectionState: 'unavailable',
+      observedRevision: null,
+      toolCount: 0,
+      lastSafeError: { code: 'MCP_UNTRUSTED_REVISION' },
+    })
+    expect(reconcile).not.toHaveBeenCalled()
+  })
+
   it('skips a replaced server queued behind startup reconciliation and isolates other servers and profiles', async () => {
     directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-queued-'))
     const otherProfile = 'other-profile'

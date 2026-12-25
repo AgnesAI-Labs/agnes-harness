@@ -37,10 +37,18 @@ export async function workerMcpChange(
     else if (method !== 'resourceMcpApply' || mcpObservation !== null)
       throw new TypeError('invalid MCP observation request')
   } else if (Object.hasOwn(input, 'mcpObservation')) throw new TypeError('unexpected MCP observation request')
+  const slot = context.resources
+  // An observation-only Apply confirms the installation against the requested snapshot reload.
+  // A deferred or failed reload may have left a usable row, but cannot confirm which one should
+  // survive the change that the supervisor is trying to reconcile.
+  const confirmationMark =
+    slot && method === 'resourceMcpApply' && mcpObservation === null ? slot.staleMarks + 1 : undefined
   const status =
     method === 'resourceMcpSignOut'
       ? await signOutMcpRow(context, serverId, ticket)
       : await applyMcpRowChange(context, serverId, method === 'resourceMcpReconnect', ticket)
+  if (slot && confirmationMark !== undefined && slot.reloadedMarks < confirmationMark)
+    throw new Error('MCP snapshot reload did not complete')
   if (!status) throw new Error(`MCP server ${serverId} is not part of the current snapshot`)
   if (!negotiated) return status
   const observation = context.resources?.mcpRows?.evidence?.(status)?.observation

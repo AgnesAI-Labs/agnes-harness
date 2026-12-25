@@ -17,12 +17,16 @@ type Report = { confirmation: Confirmation; status: McpStatus }
 type RowLifetime = {
   boundary: number
   pending: boolean
+  undispatchedReconnect?: true
   selected?: Confirmation | undefined
+  resume?: Confirmation
 }
 type Admission = {
   lifetime: RowLifetime | undefined
   ticket?: Ticket
   previous?: Confirmation
+  reconnect?: boolean
+  dispatched?: boolean
 }
 type Drive = {
   profile: string
@@ -32,7 +36,8 @@ type Drive = {
   reconnect: boolean
   recovered: boolean
   worker?: Worker
-  report?: Report
+  recoveryWorker?: Worker
+  reports: Map<string, Report>
   reply?: Confirmation
 }
 
@@ -134,10 +139,15 @@ export class McpWorkerObservations {
 
   boot(profile: string): (serverId: string) => boolean {
     const boundary = this.boundary
-    const pending = new Set([...this.rows].filter(([, row]) => row.pending).map(([key]) => key))
+    const pending = new Map([...this.rows].filter(([, row]) => row.pending))
     return (serverId) => {
       const key = this.key(profile, serverId)
-      return !pending.has(key) && (this.rows.get(key)?.boundary ?? 0) <= boundary
+      const row = this.rows.get(key)
+      const blocked = pending.get(key)
+      return (
+        (row?.boundary ?? 0) <= boundary &&
+        (!blocked || (row === blocked && row.undispatchedReconnect === true))
+      )
     }
   }
 
@@ -158,13 +168,15 @@ export class McpWorkerObservations {
       this.admitted.set(operationId, { lifetime: prior })
       return
     }
-    const lifetime = { boundary: ++this.boundary, pending: true }
+    const lifetime: RowLifetime = { boundary: ++this.boundary, pending: true }
+    const previous = prior?.selected ?? prior?.resume
     this.rows.set(key, lifetime)
     this.pending.delete(key)
     this.admitted.set(operationId, {
       lifetime,
       ticket: { id: randomBytes(16).toString('hex'), revision },
-      ...(prior?.selected ? { previous: prior.selected } : {}),
+      reconnect: op.operation.kind === '_agnes/v1/mcp.servers.reconnect',
+      ...(previous ? { previous } : {}),
     })
   }
 
@@ -183,6 +195,7 @@ export class McpWorkerObservations {
       admission,
       reconnect: kind === '_agnes/v1/mcp.servers.reconnect',
       recovered,
+      reports: new Map<string, Report>(),
     }
     this.drives.set(signal, drive)
     if (admission.ticket && this.isCurrent(signal)) this.pending.set(this.key(profile, serverId), drive)
@@ -194,6 +207,12 @@ export class McpWorkerObservations {
     if (admission?.ticket && admission.lifetime) {
       // Keep the boundary for boot fences that can still veto a late report.
       admission.lifetime.pending = false
+      if (admission.reconnect && !admission.dispatched) {
+        // The cancellation left the installation alone. A fresh frame still has to identify
+        // either the previously witnessed installation or the live replacement's boot row.
+        admission.lifetime.undispatchedReconnect = true
+        if (admission.previous) admission.lifetime.resume = admission.previous
+      }
       for (const [key, drive] of this.pending) if (drive.admission === admission) this.pending.delete(key)
     }
   }
@@ -214,7 +233,74 @@ export class McpWorkerObservations {
     const drive = this.drives.get(signal)
     if (!drive) return null
     if (worker) drive.worker = worker
+    drive.admission.dispatched = true
     return drive.admission.ticket ?? null
+  }
+
+  /** A lost reconnect reply did not establish which installation survived. Read the current
+   * Worker's installation using the ordinary snapshot apply, without another reconnect. */
+  async confirmReconnect(
+    signal: AbortSignal,
+    worker: Worker,
+    linkIsCurrent: () => boolean,
+    read: () => Promise<{ status: McpStatus; observation: Observation | undefined }>,
+  ): Promise<void> {
+    const drive = this.drives.get(signal)
+    if (!drive?.reconnect || !drive.worker) return
+    const { profile, serverId, revision, admission } = drive
+    const { ticket, previous, lifetime } = admission
+    if (!ticket || !lifetime || drive.reply) return
+    const key = this.key(profile, serverId)
+    const current = () => linkIsCurrent() && this.rows.get(key) === lifetime
+    const eligible = (row: McpRow | undefined) =>
+      current() && row?.revision === revision && row.trust === 'trusted' && row.desired === 'enabled'
+    const started = await this.journal.inspect(profile, (journal) => {
+      if (!eligible(journal.servers[serverId])) return
+      drive.recoveryWorker = worker
+      this.pending.set(key, drive)
+      return { reply: (async () => read())().catch(() => undefined) }
+    })
+    if (!started) return
+    try {
+      const result = await started.reply
+      const observation = result?.observation
+      if (!result || !observation || observation.revision !== revision) return
+      const prior =
+        previous?.invitation === worker.invitation &&
+        observation.id === previous.observation.id &&
+        observation.sequence >= previous.observation.sequence
+      const boot =
+        observation.id === worker.invitation && (!previous || worker.invitation !== drive.worker.invitation)
+      if (!prior && !boot && (worker !== drive.worker || observation.id !== ticket.id)) return
+      const reply = confirm(worker.invitation, observation)
+      await this.journal.txn(profile, (journal) => {
+        const row = journal.servers[serverId]
+        if (!row || !eligible(row)) return { result: undefined }
+        const last = lifetime.selected
+        if (last?.invitation === reply.invitation && last.observation.sequence >= observation.sequence)
+          return { result: undefined }
+        const reported = drive.reports.get(observation.id)
+        const newer =
+          reported?.confirmation.invitation === reply.invitation &&
+          reported.confirmation.observation.sequence > observation.sequence
+            ? workerObservedRow(row, reported.status, journal.operations)
+            : undefined
+        const updated = newer ?? workerObservedRow(row, result.status, journal.operations)
+        if (!updated) return { result: undefined }
+        return {
+          next: { ...journal, servers: { ...journal.servers, [serverId]: updated } },
+          result: undefined,
+          canCommit: current,
+          onCommit: () => {
+            lifetime.selected = newer && reported ? reported.confirmation : reply
+            delete lifetime.resume
+            this.recordStartupObservation(profile, serverId, updated)
+          },
+        }
+      })
+    } finally {
+      if (this.pending.get(key) === drive) this.pending.delete(key)
+    }
   }
 
   reply(signal: AbortSignal, observation: Observation | undefined): void {
@@ -263,18 +349,25 @@ export class McpWorkerObservations {
     const { observation } = confirmation
     const pending = this.pending.get(key)
     let lifetime = this.rows.get(key)
+    const previous = pending?.admission.previous
     if (
-      pending?.worker?.invitation === invitation &&
-      pending.admission.ticket?.id === observation.id &&
-      pending.revision === observation.revision &&
+      pending?.revision === observation.revision &&
       lifetime?.selected?.observation.id !== observation.id &&
-      observation.sequence > (pending.report?.confirmation.observation.sequence ?? 0)
+      ((pending.worker?.invitation === invitation && pending.admission.ticket?.id === observation.id) ||
+        (pending.reconnect &&
+          ((previous?.invitation === invitation &&
+            previous.observation.id === observation.id &&
+            observation.sequence > previous.observation.sequence) ||
+            (pending.recoveryWorker?.invitation === invitation && observation.id === invitation))))
     ) {
-      pending.report = { confirmation, status }
+      if (
+        observation.sequence > (pending.reports.get(observation.id)?.confirmation.observation.sequence ?? 0)
+      )
+        pending.reports.set(observation.id, { confirmation, status })
       return
     }
     const current = () => {
-      const selected = lifetime?.selected
+      const selected = lifetime?.selected ?? lifetime?.resume
       return (
         isCurrent() &&
         this.rows.get(key) === lifetime &&
@@ -293,6 +386,7 @@ export class McpWorkerObservations {
           this.rows.set(key, lifetime)
         }
         lifetime.selected = confirmation
+        delete lifetime.resume
       },
     }
   }
@@ -306,7 +400,7 @@ export class McpWorkerObservations {
     const reply = drive?.reply
     const key = drive && this.key(drive.profile, drive.serverId)
     let lifetime = key ? this.rows.get(key) : undefined
-    const report = drive?.report
+    const report = reply && drive?.reports.get(reply.observation.id)
     const newer =
       reply &&
       report &&

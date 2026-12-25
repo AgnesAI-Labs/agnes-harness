@@ -367,7 +367,12 @@ async function pendingStartup(options: { boot: boolean; server: 'stdio' | 'http'
         ? {
             profile,
             signal: shutdown.signal,
-            publishSnapshot: async () => ({ revision: 'a'.repeat(64), isCurrent: () => true }),
+            publishSnapshot: async () => ({
+              revision: 'a'.repeat(64),
+              currentRevision: () => 'a'.repeat(64),
+              matchesMcp: () => true,
+              isCurrent: () => true,
+            }),
             confirm,
           }
         : undefined,

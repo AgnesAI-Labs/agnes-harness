@@ -25,7 +25,7 @@ import { listenUnix } from '../src/supervisor/socket.js'
 import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
 import { runAgnesd, startSupervisor } from '../src/supervisor/supervisor.js'
 import { WorkerLink } from '../src/supervisor/worker-link.js'
-import type { WorkerPool } from '../src/supervisor/worker-pool.js'
+import { WorkerPool } from '../src/supervisor/worker-pool.js'
 
 const directories = new Set<string>()
 const tableStores = new Set<ReturnType<typeof sqliteTables>>()
@@ -288,9 +288,9 @@ it.each(['refused', 'storage-read', 'partial-workers', 'listener', 'signal'] as 
   30_000,
 )
 
-it(
-  'publishes local Web discovery during the real source Worker’s first remote MCP catalog load',
-  async () => {
+it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
+  'publishes local Web discovery with %s during the real source Worker’s first remote MCP catalog load',
+  async (mode) => {
     const f = fixture()
     const profile = 'local-dev'
     initializeHome(f.home, profile)
@@ -329,7 +329,42 @@ it(
       close = shutdown
       return () => undefined
     })
-    const commands = vi.spyOn(WorkerLink.prototype, 'command')
+    const command = WorkerLink.prototype.command
+    const launches = vi.spyOn(WorkerPool.prototype, 'acquireFreshSharedWorker')
+    const install = resourceAdapters.installResourceServiceAdapters
+    let currentStore = store
+    vi.spyOn(resourceAdapters, 'installResourceServiceAdapters').mockImplementation((input) => {
+      currentStore = input.store
+      return install(input)
+    })
+    let clockOffset = 0
+    const now = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffset)
+    const commands = vi.spyOn(WorkerLink.prototype, 'command').mockImplementation(async function (
+      this: WorkerLink,
+      method,
+      ...params
+    ) {
+      if (mode === 'expired confirmation' && method === 'resourceMcpApply') release()
+      const result = await command.call(this, method, ...params)
+      if (method === 'resourceMcpConfirmBoot') {
+        if (mode === 'expired confirmation') clockOffset = 10_000
+        if (mode === 'revoked target') {
+          await currentStore.mcp.call(
+            '_agnes/v1/mcp.servers.disable',
+            { profile, serverId: 'slow', commandId: 'disable-during-boot' },
+            {
+              audience: 'admin',
+              principalId: 'owner',
+              clientId: 'test',
+              permissions: ['mcp.activate'],
+            },
+          )
+          await currentStore.writeWorkerSnapshot(profile)
+        }
+      }
+      return result
+    })
     const origin = 'http://127.0.0.1:4181'
     const args = { home: f.home, dataDir: f.home, workspace: f.home }
     const status = () => store.mcp.observedStatus(profile, 'slow')
@@ -361,14 +396,36 @@ it(
       const discovery = await readDaemonDiscovery(scope)
       expect(discovery?.web?.origin).toBe(origin)
       expect(discovery).not.toHaveProperty('desktopMcpBoot')
-      expect(await status()).toMatchObject({ connectionState: 'connecting' })
       const methods = commands.mock.calls.map(([method]) => method)
-      expect(methods.filter((method) => method === 'resourceMcpConfirmBoot')).toHaveLength(1)
-      expect(methods).not.toContain('resourceMcpApply')
-      release()
-      await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }))
+      const launched = await launches.mock.results[0]?.value
+      const hello = await launched?.hello
+      expect(
+        methods.filter((method) => method === 'resourceMcpConfirmBoot'),
+        JSON.stringify({
+          methods,
+          launched: !!launched,
+          registered: !!hello?.mcpBootRegistration,
+          catalogRequests: listed,
+          status: (await status())?.connectionState,
+        }),
+      ).toHaveLength(1)
+      if (mode === 'expired confirmation') {
+        expect(methods.filter((method) => method === 'resourceMcpApply')).toHaveLength(1)
+        expect(await status()).toMatchObject({ connectionState: 'ready' })
+      } else {
+        expect(methods).not.toContain('resourceMcpApply')
+        if (mode === 'adopt') {
+          expect(await status()).toMatchObject({ connectionState: 'connecting' })
+          release()
+          await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }))
+        } else {
+          expect(await store.mcp.workerManaged(profile)).toMatchObject([{ desired: 'disabled' }])
+          expect(await status()).not.toMatchObject({ connectionState: 'ready' })
+        }
+      }
       expect(listed).toBe(1)
     } finally {
+      clock.mockRestore()
       release()
       await close?.()
       mcp.closeAllConnections()
