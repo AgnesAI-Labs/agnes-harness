@@ -98,9 +98,7 @@ it.each(['desktop', 'sample', 'model', 'local-user'] as const)(
       status.inputMonitoring = false
       try {
         const restricted = await inspect(true, true)
-        expect(restricted.summary.methods).toEqual(
-          methods.filter((method) => !['toggleMouse', 'sendKeyEvent', 'drag'].includes(method)),
-        )
+        expect(restricted.summary.methods).toEqual(methods)
       } finally {
         status.inputMonitoring = true
       }

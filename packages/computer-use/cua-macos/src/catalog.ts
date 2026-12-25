@@ -13,6 +13,7 @@ type MacCatalogEntry = {
   identity: string
   running: boolean
   strong: boolean
+  pid?: number
 }
 
 export async function readCatalog(

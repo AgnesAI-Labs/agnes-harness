@@ -42,8 +42,8 @@ export const macCapabilities = declareCapabilities({
     'restoreWindow',
     'closeWindow',
   ],
-  appLevelAccessibility: false,
-  keyboard: ['app', 'window'],
+  appLevelAccessibility: true,
+  keyboard: ['app'],
   directedScroll: true,
   systemInput: [],
   features: [
@@ -104,17 +104,11 @@ export function macLiveCapabilities(
       directedScroll: false,
       features: [],
     })
-  if (status.screen && status.inputMonitoring) return capabilities
+  if (status.screen) return capabilities
   return declareCapabilities({
     ...capabilities,
-    methods: capabilities.methods.filter(
-      (method) => (status.screen || method !== 'screenshot') && (status.inputMonitoring || method !== 'drag'),
-    ),
-    features: capabilities.features.filter(
-      (feature) =>
-        (status.screen || feature !== 'backgroundScreenshot') &&
-        (status.inputMonitoring || feature !== 'heldInput'),
-    ),
+    methods: capabilities.methods.filter((method) => method !== 'screenshot'),
+    features: capabilities.features.filter((feature) => feature !== 'backgroundScreenshot'),
   })
 }
 

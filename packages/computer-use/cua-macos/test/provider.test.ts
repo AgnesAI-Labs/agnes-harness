@@ -49,9 +49,9 @@ it('only advertises scoped AX menu reads for the desktop execution mode', () => 
   for (const mode of ['desktop', 'sample', 'model', 'local-user'] as const) {
     const { capabilities } = macDevice(peer, verify, spec.manifestDigest, stamp, mode)
     expect(capabilities.features.includes('menus')).toBe(mode === 'desktop')
-    expect(capabilities.keyboard).toEqual(mode === 'desktop' ? ['app', 'window'] : [])
+    expect(capabilities.keyboard).toEqual(mode === 'desktop' ? ['app'] : [])
     expect(capabilities.features).not.toContain('backgroundKeyboard')
-    expect(capabilities.appLevelAccessibility).toBe(false)
+    expect(capabilities.appLevelAccessibility).toBe(true)
   }
 })
 
