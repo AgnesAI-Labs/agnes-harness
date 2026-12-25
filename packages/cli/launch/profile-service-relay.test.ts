@@ -281,6 +281,18 @@ it('rejects arbitrary fields, page-chosen references and credential-bearing endp
     const { post, call } = fixture(dataDir)
     for (const input of [
       { ...settings, extra: 'unexpected' },
+      { ...settings, manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['deepseek-flash'] }] },
+      { ...settings, manual: { ...manual, wire: 'deepseek' } },
+      { ...settings, manual: { ...manual, provider: 'aliyun', reasoningEffort: 'off' } },
+      {
+        ...settings,
+        manual: {
+          ...manual,
+          provider: 'gemini',
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          reasoningEffort: 'off',
+        },
+      },
       { ...settings, live: { ...live, provider: 'unknown' } },
       { ...settings, live: { ...live, provider: 'gemini', model: 'gemini-live-1' } },
       { ...settings, live: { ...live, model: 'QWEN3.8-omni-flash-realtime' } },
@@ -367,6 +379,42 @@ it('binds approvals to the original credential and cleans up after a lost RPC or
     expect(await post(save)).toBe(200)
     expect(call.mock.calls.at(-1)?.[1]).toEqual(approved)
     expect(readdirSync(root)).toEqual([])
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('relays explicit thinking off for OpenAI manual and AGH reuse saves with bound credentials', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const { post, call } = fixture(dataDir)
+    const offInput = {
+      ...settings,
+      reuse: { ...settings.reuse, thinking: 'off' },
+      manual: {
+        provider: 'openai',
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-flash',
+        reasoningEffort: 'off',
+        apiKey: randomUUID(),
+      },
+    }
+    expect(await post({ ...save, input: offInput })).toBe(200)
+    expect(call).toHaveBeenLastCalledWith('_agnes/v1/extension.callScoped', {
+      extension,
+      service: 'skypilot.config.save',
+      operationId: 'one',
+      input: expect.objectContaining({
+        reuse: { ...settings.reuse, thinking: 'off' },
+        manual: expect.objectContaining({
+          provider: 'openai',
+          baseUrl: 'https://api.deepseek.com',
+          model: 'deepseek-flash',
+          reasoningEffort: 'off',
+          keyRef: expect.stringMatching(/^[a-f0-9]{64}$/),
+        }),
+      }),
+    })
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
   }

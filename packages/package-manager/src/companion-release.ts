@@ -20,6 +20,7 @@ export type ApprovedCompanionRelease = Readonly<{
   integrity: string
   treeIntegrity: string
   capabilityHash: string
+  signedUpdateCapabilityHashes?: readonly string[]
   rowId: string
   exportName: string
   companion: 'skypilot'
@@ -35,6 +36,7 @@ export const APPROVED_COMPANION_RELEASES: readonly ApprovedCompanionRelease[] = 
     integrity: 'sha256-ef6a676b9b21ac50ee708c07781950cbdbfb922dead81d9f2e7c38eaac0a3b36',
     treeIntegrity: 'sha256-ef6a676b9b21ac50ee708c07781950cbdbfb922dead81d9f2e7c38eaac0a3b36',
     capabilityHash: '1097cb5713b73564d266695db59b4c30dc7fc6b9dc1ae6a6ba5011387f9e386a',
+    signedUpdateCapabilityHashes: ['5155109a90ce516e514d37e04af0181667995963519b2fd2d917768fa9547402'],
     rowId: 'ext:yuzigewmy.skypilot/main',
     exportName: 'main',
     companion: 'skypilot',
@@ -55,7 +57,8 @@ function signedUpdate(
     (item) =>
       item.packageId === packageId &&
       item.publisherKey &&
-      item.capabilityHash === capabilityHash &&
+      (item.capabilityHash === capabilityHash ||
+        item.signedUpdateCapabilityHashes?.includes(capabilityHash) === true) &&
       source.ref === `git:https://github.com/${item.repository}.git#${commit}`,
   )
   if (!policy?.publisherKey || policy.version === version || policy.commit === commit) return undefined
@@ -64,7 +67,7 @@ function signedUpdate(
   const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: policy.publisherKey } })
   const message = Buffer.from(`skypilot-agh-plugin-v1:${version}:${capabilityHash}:${signed.payload}`)
   if (!verify(null, message, key, signed.signature)) return undefined
-  return freezeData({ ...policy, commit, version, integrity, treeIntegrity })
+  return freezeData({ ...policy, commit, version, integrity, treeIntegrity, capabilityHash })
 }
 
 /** Recheck the exact reviewed tree and its in-process owner for each grant or projection. */
