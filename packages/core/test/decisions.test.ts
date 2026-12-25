@@ -148,10 +148,7 @@ describe('session decision authority', () => {
       const tool = replay === 'never' ? shellTool : readTool
       const seams = fakeSeams({
         approval: {
-          ask: async (request) =>
-            request.kind === 'unknown-outcome'
-              ? { ticket: 'reconcile-original', expiresAt: request.deadline }
-              : { verdict: 'allowed-once', answeredBy: actor },
+          ask: async () => ({ verdict: 'allowed-once', answeredBy: actor }),
         },
       })
       registry.add(
@@ -208,8 +205,7 @@ describe('session decision authority', () => {
         const reconciliations = (await second.session.decisions.list()).filter(
           (value) => value.request.spec.purpose === 'unknown-outcome',
         )
-        expect(reconciliations).toHaveLength(1)
-        expect(reconciliations[0]).toMatchObject({ result: null, consumption: null })
+        expect(reconciliations).toEqual([])
         expect((await second.log.scan({ type: 'effect/settled', limit: 20 })).at(-1)?.data).toMatchObject({
           outcome: 'unknown',
         })
@@ -625,15 +621,21 @@ it.each(['full-access', 'workspace-write', 'custom'])(
       }
       const question = await port.request({ ...spec, key: 'question' })
       expect((await port.get(question)).result).toBeNull()
-      for (const purpose of ['plan.exit', 'unknown-outcome']) {
-        const handle = await port.request({
+      const plan = await port.request({
+        ...spec,
+        key: 'plan.exit',
+        purpose: 'plan.exit',
+        options: ['allowed-once', 'rejected'],
+      })
+      expect((await port.get(plan)).result).toBeNull()
+      await expect(
+        port.request({
           ...spec,
-          key: purpose,
-          purpose,
+          key: 'unknown-outcome',
+          purpose: 'unknown-outcome',
           options: ['allowed-once', 'rejected'],
-        })
-        expect((await port.get(handle)).result).toBeNull()
-      }
+        }),
+      ).rejects.toMatchObject({ code: 'E_RELATION' })
       const persisted = await f.session.scan({ type: 'decision/state', limit: 100 })
       expect(persisted.length).toBeGreaterThan(0)
       expect(

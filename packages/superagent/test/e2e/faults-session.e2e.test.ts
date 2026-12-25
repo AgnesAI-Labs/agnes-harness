@@ -290,10 +290,9 @@ it('lets a worker turn whose shell call a crash left unknown go on without a per
     await again.effects.idle('launch')
     await until('the worker going on after the restart', () => model.recovery)
     expect(model.recovery).toContainEqual(
-      expect.stringContaining('the outcome of shell is unknown: the process died after the call went out'),
+      expect.stringContaining('the outcome of shell is unknown: the process stopped before settlement'),
     )
-    // Nobody attends Superagent's sessions, so nobody was asked whether the call happened: the question was refused,
-    // and the turn never parked on a person.
+    // Crash recovery settles the original call without creating any retrospective question.
     const reader = new Sessions({
       client: daemon.client as unknown as SessionClient,
       registry: new SessionRegistry(temp.store),
@@ -307,12 +306,7 @@ it('lets a worker turn whose shell call a crash left unknown go on without a per
     const asked = nodes.filter(
       (node) => node.kind === 'approval' && (node as Approval).purpose === 'unknown-outcome',
     )
-    expect(asked).toEqual([
-      expect.objectContaining({
-        state: 'expired',
-        decision: expect.objectContaining({ reason: 'unattended-refused' }),
-      }),
-    ])
+    expect(asked).toEqual([])
     const ticket = ticketOf(ticketId)
     expect(ticket.assignments).toHaveLength(2)
     expect(ticket.assignments[0]!.endedReason).toBe('hostRestarted')

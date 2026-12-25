@@ -304,9 +304,7 @@ export { surfaceProducers, surfaceToolCalls } from './execution/turn/message-pro
 export {
   checkUncertainRetryFence,
   listUncertainEffects,
-  markUncertainEffectsVerified,
   recordUncertainEffect,
-  resolveUncertainEffectFromHuman,
   restoreUncertainEffectFence,
 } from './execution/turn/unknown-outcome-fence.js'
 export { HookBlockedError } from './hooks/block.js'

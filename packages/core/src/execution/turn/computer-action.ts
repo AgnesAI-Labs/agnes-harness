@@ -143,6 +143,7 @@ export function computerAction(s: SessionImpl, call: PlannedCall, id: ActionRevi
     verifying: () => phase('verifying'),
     executing: () => phase('executing'),
     deny: (code?: string) => phase('settled', { outcome: 'not_sent', ...reason(code) }),
+    sent: (code: string) => phase('settled', { outcome: 'sent', ...reason(code) }),
     unknown: () => phase('settled', { outcome: 'unknown' }),
     readFailed: (code: string) => phase('settled', { outcome: 'failed', ...reason(code) }),
     async finish(result: JsonValue, ready: ActionReady) {

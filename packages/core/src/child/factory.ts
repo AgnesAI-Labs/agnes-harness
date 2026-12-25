@@ -16,6 +16,7 @@ import type { ChildAgentListing, ChildAgentResult, ChildAgentStatus } from '@agn
 import type { Actor } from '@agnes/protocol'
 import { parentAgentInput } from '@agnes/protocol/input-author'
 import { bestEffort } from '../best-effort.js'
+import { retireOutcomeQuestions } from '../execution/turn/parked.js'
 import { listUncertainEffects } from '../execution/turn/unknown-outcome-fence.js'
 import type { Kernel } from '../kernel.js'
 import { delegationAttendance, enqueueDelegatedTask } from '../step/opening-input.js'
@@ -792,6 +793,20 @@ export class KernelChildren implements ChildrenFactory {
         try {
           lifecycle.assertActive()
           const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
+          // Never enqueue the original delegation again for an already parked child.
+          if (
+            opts.recovering &&
+            (await retireOutcomeQuestions(child)) &&
+            !inbox?.items?.length &&
+            !child.op()
+          ) {
+            const [end] = await child.scan({ type: 'turn/end', lane: child.lane, order: 'desc', limit: 1 })
+            if ((end?.data as { reason?: string } | undefined)?.reason === 'parked')
+              throw new CoreError(
+                'E_RELATION',
+                'The interrupted child action remains unconfirmed. Do not repeat it.',
+              )
+          }
           if (!inbox?.items?.length && !child.op())
             await enqueueDelegatedTask(parent, child, record, input ?? '', false)
           if (opts.recovering && child.op()) await child.resume()

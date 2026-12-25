@@ -737,7 +737,9 @@ describe('tools phase', () => {
     }
     // The code and the settlement keep a possibly-applied mutation from ever being replayed.
     expect(res).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
-    expect(res.content[0]?.text).toMatch(/5 ms limit.*aborted.*partial.*in the background/s)
+    expect(res.content[0]?.text).toMatch(
+      /5 ms limit.*aborted.*partial.*do not rerun.*only when still authorized/s,
+    )
     expect((await s.log.scan({ type: 'effect/settled', limit: 10 })).at(-1)?.data).toMatchObject({
       outcome: 'unknown',
     })
@@ -890,9 +892,7 @@ describe('tools phase', () => {
           (value) => value.request.spec.purpose === 'unknown-outcome',
         ),
       ).toEqual([])
-      expect((await s.log.scan({ type: 'x/core/unknown-outcome', limit: 5 }))[0]?.data).toMatchObject({
-        waitEndedBy: 'stopped',
-      })
+      expect(await s.log.scan({ type: 'x/core/unknown-outcome', limit: 5 })).toEqual([])
     })
 
     it('is still recorded as cancelled, at once, for a read-only call', async () => {

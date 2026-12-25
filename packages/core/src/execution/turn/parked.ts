@@ -3,8 +3,7 @@ import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { userWordsNote } from '@agnes/core-effects/effects/approval-answer'
 import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { DecisionSnapshot } from '@agnes/extension-api'
-import type { ExecutionDomain, ResolvedToolCallPolicy } from '@agnes/protocol'
+import { type ExecutionDomain, isRetiredOutcomeDecision, type ResolvedToolCallPolicy } from '@agnes/protocol'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
@@ -28,10 +27,15 @@ export async function approvalContinuation(
     | undefined
   const requestId = data?.continues?.requestId
   const toolUseId = data?.continues?.toolUseId
+  const request =
+    typeof requestId === 'string' ? s.state.registers.decisionStates.get(requestId)?.value.request : undefined
   return start?.type === 'turn/start' &&
     data?.trigger === 'approval-resume' &&
     typeof requestId === 'string' &&
-    typeof toolUseId === 'string'
+    typeof toolUseId === 'string' &&
+    request?.owner === TOOL_DECISION_OWNER &&
+    request.operationId === toolUseId &&
+    !isRetiredOutcomeDecision(request)
     ? { requestId, toolUseId }
     : undefined
 }
@@ -76,12 +80,38 @@ async function refusedRows(
   ]
 }
 
+export async function retireOutcomeQuestions(s: SessionImpl) {
+  // Retire historical questions without delivering, answering or consuming them. The writer
+  // rechecks terminal states so a second pass leaves the original audit trail intact.
+  const historical = [...s.state.registers.decisionStates.values()].filter(
+    ({ value }) =>
+      isRetiredOutcomeDecision(value.request) &&
+      value.handle.sessionId === s.key &&
+      value.request.lane === s.lane,
+  )
+  const retired = historical.flatMap(({ value }) =>
+    !value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered')
+      ? [value.handle]
+      : [],
+  )
+  if (retired.length)
+    await s.locked(async () => {
+      const rows = s.decisions.withdrawnEvents(retired, 'OUTCOME_REVIEW_RETIRED')
+      if (rows.length) await s.d.log.append(rows)
+    })
+  return historical.some(
+    ({ value }) => s.state.toolCalls.get(value.request.operationId)?.turn === s.lastTurnNumber(),
+  )
+}
+
 /** Opens the single-call continuation. Multi-call batch policy remains explicitly pending. */
 export async function continueParked(s: SessionImpl): Promise<'opened' | 'waiting' | 'blocked' | false> {
+  await retireOutcomeQuestions(s)
   if (s.op()) return false
   for (const { value } of s.state.registers.decisionStates.values()) {
     if (
-      !['core/unknown-outcome', 'core/budget'].includes(value.request.owner) ||
+      value.request.owner !== 'core/budget' ||
+      isRetiredOutcomeDecision(value.request) ||
       value.request.lane !== s.lane ||
       value.request.sourcePackage !== '@agnes/core' ||
       value.consumption
@@ -91,10 +121,6 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
       continue
     const snapshot = await s.decisions.get(value.handle)
     if (!snapshot.result && !snapshot.invalidation) continue
-    // The turn parked on "did it happen?" and the answer came afterwards: reopen that turn with the
-    // answer, so the model carries on from it instead of waiting for the next user message.
-    if (value.request.owner === 'core/unknown-outcome' && snapshot.result?.reason === 'answered')
-      if (!snapshot.invalidation) return reopenAfterReconciliation(s, snapshot)
     if (snapshot.result?.reason === 'answered' && !snapshot.invalidation)
       await s.locked(async () => {
         await s.d.log.append([
@@ -114,6 +140,7 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
   for (const { value } of s.state.registers.decisionStates.values()) {
     if (
       value.request.owner !== TOOL_DECISION_OWNER ||
+      isRetiredOutcomeDecision(value.request) ||
       value.request.sourcePackage !== '@agnes/core' ||
       value.request.lane !== s.lane ||
       value.consumption
@@ -313,64 +340,4 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
     return 'opened'
   }
   return false
-}
-
-/**
- * Opens the continuation of a turn that parked on an unknown-outcome question once it is answered.
- * The start, the consumption and the note naming the answer commit together, so a restart either
- * sees the question still answered-and-open (and reopens here) or the continuation already running.
- * The never-replay call itself is not run again: its unknown result stays, and the note tells the
- * model which way the person settled it.
- */
-async function reopenAfterReconciliation(s: SessionImpl, snapshot: DecisionSnapshot): Promise<'opened'> {
-  const toolUseId = snapshot.request.operationId
-  const call = s.state.toolCalls.get(toolUseId)
-  if (!call || call.lane !== s.lane) throw new CoreError('E_RELATION', 'DECISION_CALL_MISSING')
-  const name = (snapshot.request.spec.subject as { name?: unknown }).name
-  const tool = typeof name === 'string' ? name : 'the call'
-  const happened =
-    snapshot.result?.reason === 'answered' && snapshot.result.response.option.startsWith('allow')
-  const turn = s.lastTurnNumber() + 1
-  await s.transition(
-    () => [
-      s.ev(
-        'turn/start',
-        {
-          turn,
-          trigger: 'approval-resume',
-          continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
-        },
-        { sourceEventSeqs: [call.seq] },
-      ),
-      ...domainDecisionEvents(s, snapshot, domainDecisionSource(s, 'unknown-outcome', toolUseId)),
-      s.ev('user/message', {
-        content: [
-          {
-            type: 'text',
-            text: happened
-              ? `The outcome of ${tool} was unknown. The user confirmed that ${tool} happened; do not run it again.`
-              : `The outcome of ${tool} was unknown. The user confirmed that ${tool} did not happen; check the current state before trying again.`,
-          },
-        ],
-        kind: 'runtime_context',
-      }),
-    ],
-    (cur, seq) => {
-      if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
-      return newOpState(
-        {
-          turn,
-          lane: s.lane,
-          acceptedAt: new Date(s.d.clock()).toISOString(),
-          triggerSeq: seq,
-          presetName: s.preset.name,
-          profileHash: s.d.resolvedProfileHash,
-          depthLimit: s.preset.depthLimit,
-        },
-        seq,
-      )
-    },
-  )
-  await s.rehydrateTurn(s.op() as OpStateObj)
-  return 'opened'
 }

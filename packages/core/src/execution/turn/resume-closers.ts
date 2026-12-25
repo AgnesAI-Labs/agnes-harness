@@ -11,13 +11,12 @@ import {
   type PersistedToolPolicyFields,
   toolPolicyBindingProblem,
 } from '../../registry/tool-policy.js'
-import { closeTurn } from '../../step/control.js'
 import type { SessionImpl } from '../../step/session.js'
 import { classifyToolRecovery, type ToolRecoveryDecision } from '../../step/tool-recovery.js'
 import { recoveryNotes } from './nested-note.js'
+import { retireOutcomeQuestions } from './parked.js'
 import type { ResumeAction, ResumeReport } from './resume.js'
 import { toolResultRecords } from './tool-result-records.js'
-import { unknownOutcomeRows } from './unknown-outcome.js'
 
 /**
  * A call closed on resume, keeping its dispatch audit fields when they are complete. A call left in
@@ -89,27 +88,6 @@ function nestedCallGraph(o: OpStateObj, rootEffectId: string): ToolCallState[] {
   return [...found.values()]
 }
 
-/**
- * What to do about a call whose outcome nobody saw. It is asked as an approval because it is a
- * judgement only a person can make - the side effect may or may not have happened - and the turn
- * stops there while it is open. A pending answer returns through approval-callback and `continueParked`: allowed
- * acknowledges that it happened, while rejected records that it did not. Neither verdict replays
- * the never-replay tool.
- *
- * The turn is closed through `closeTurn` rather than `endTurn`, because the step the killed process
- * opened is still open here and a `turn/end` beside an open step is refused.
- */
-async function askUnknownOutcome(s: SessionImpl, toolUseId: string, name: string): Promise<void> {
-  const reconciliation = await unknownOutcomeRows(s, toolUseId, name)
-  if (reconciliation.park) {
-    await closeTurn(s, 'parked', { events: reconciliation.rows })
-    return
-  }
-  // Answered while recovery waited (or before the crash): the answer is consumed here and the
-  // resumed turn carries on, exactly as it does when the same answer arrives during a live batch.
-  await s.transition(reconciliation.rows, (cur) => cur)
-}
-
 /** A synthesized `tool/result` closing a call the resume path is answering for, not the tool itself. */
 function syntheticResult(
   s: SessionImpl,
@@ -143,16 +121,21 @@ function syntheticResult(
  * that: a non-tool descendant is settled the same way, only without a result to close (there is no
  * `toolUseId` to address one to).
  */
-function settleUnknownSubtree(s: SessionImpl, n: EffectNode, events: EventInput[]): void {
-  for (const c of n.children) settleUnknownSubtree(s, c, events)
+function settleUnknownSubtree(
+  s: SessionImpl,
+  n: EffectNode,
+  events: EventInput[],
+  results: ReadonlyMap<string, Event>,
+): void {
+  for (const c of n.children) settleUnknownSubtree(s, c, events, results)
   events.push(s.ev('effect/settled', { effectId: n.effectId, outcome: 'unknown' }))
-  if (n.kind === 'tool' && n.tool)
+  if (n.kind === 'tool' && n.tool && !results.has(n.tool.toolUseId))
     events.push(
       ...syntheticResult(
         s,
         n.tool.toolUseId,
         'TOOL_OUTCOME_UNKNOWN',
-        `the outcome of ${n.tool.name} is unknown: the process died after the call went out`,
+        `the outcome of ${n.tool.name} is unknown: the process stopped before settlement`,
         n.argsSeq ?? n.intentSeq,
       ),
     )
@@ -243,9 +226,25 @@ export async function resumeToolEffect(
   tool: NonNullable<EffectNode['tool']>,
   actions: ResumeReport['actions'],
 ): Promise<void> {
+  await retireOutcomeQuestions(s)
+  // A legacy writer could commit the receipt before the settlement. Never answer the same
+  // call twice, including descendants, or use an ambiguous receipt to authorize a retry.
+  const results = new Map<string, Event>()
+  for await (const page of scanPages((q) => s.d.log.scan(q), {
+    fromSeq: root.intentSeq,
+    toSeq: s.lastSeq,
+    type: 'tool/result',
+    lane: s.lane,
+  })) {
+    for (const row of page) {
+      const id = (row.data as { toolUseId: string }).toolUseId
+      results.set(id, row)
+    }
+  }
+  const prior = results.get(tool.toolUseId)
   const nestedCalls = nestedCallGraph(cur, root.effectId)
   const undispatchedNested = nestedCalls.filter(
-    (call) => call.status !== 'completed' && call.effectId === undefined,
+    (call) => call.status !== 'completed' && call.effectId === undefined && !results.has(call.toolUseId),
   )
   const undispatchedNestedEvents = undispatchedNested.flatMap((call) =>
     syntheticResult(
@@ -279,30 +278,26 @@ export async function resumeToolEffect(
     persistedDefinitionMatches(registered, persisted.definitionFingerprint)
       ? persisted.dispatchPhase
       : undefined
-  // A parent whose own children are still unsettled: the process died somewhere inside the
-  // call it made, and there is no way to tell from here whether the parent's own work finished
-  // around them. Every descendant is closed as `unknown` and the parent is handed the list, so
-  // the model (or, per `preset.recovery.unknownChild`, a human) decides what to do about a call
-  // that may or may not have completed - this branch runs before the replay check below, which
-  // answers a different question (whether the parent itself, not its children, may be re-run).
+  // An interrupted subtree cannot be replayed, even when the parent's own policy permits retry.
   if (root.children.length > 0) {
     const events: EventInput[] = []
-    for (const c of root.children) settleUnknownSubtree(s, c, events)
+    for (const c of root.children) settleUnknownSubtree(s, c, events, results)
     const descendants = flattenDescendants(root).map(effectSummary)
-    events.push(
-      ...syntheticResult(
-        s,
-        tool.toolUseId,
-        'CHILD_INTERRUPTED',
-        JSON.stringify({ interrupted: true, effects: descendants }),
-        root.argsSeq ?? root.intentSeq,
-        dispatchPhase,
-      ),
-      // The interrupted children's own closers are not on the ledger yet, so only the nested
-      // calls that had already settled are listed.
-      ...(await notesFor('CHILD_INTERRUPTED')),
-      s.ev('effect/settled', { effectId: root.effectId, outcome: 'unknown' }),
-    )
+    if (!prior)
+      events.push(
+        ...syntheticResult(
+          s,
+          tool.toolUseId,
+          'CHILD_INTERRUPTED',
+          JSON.stringify({ interrupted: true, effects: descendants }),
+          root.argsSeq ?? root.intentSeq,
+          dispatchPhase,
+        ),
+        // The interrupted children's own closers are not on the ledger yet, so only the nested
+        // calls that had already settled are listed.
+        ...(await notesFor('CHILD_INTERRUPTED')),
+      )
+    events.push(s.ev('effect/settled', { effectId: root.effectId, outcome: 'unknown' }))
     events.push(...undispatchedNestedEvents)
     const descendantIds = new Set(
       flattenDescendants(root).flatMap((node) =>
@@ -313,14 +308,13 @@ export async function resumeToolEffect(
     await s.transition(events, setCallsCompleted(setCallCompleted(cur, tool.toolUseId), descendantIds))
     await s.diag('child-interrupted', { effectId: root.effectId, children: descendants.length })
     actions.push({ effectId: root.effectId, action: 'unknown' })
-    if (s.preset.recovery.unknownChild === 'human') await askUnknownOutcome(s, tool.toolUseId, tool.name)
     return
   }
   // Recovery consumes the envelope durably written for this exact call. Looking at today's
   // ToolDef would re-run a classifier after a crash and could turn an input mutation into a safe
   // capture (or the reverse). Legacy open calls, tampered policy hashes, replay disagreement,
   // and definition drift all have an unknown external outcome and therefore take the same
-  // human-reconciliation path as an explicit never-replay call.
+  // terminal path as an explicit never-replay call.
   let recoveryRefusal: string | undefined
   const bindingProblem = toolPolicyBindingProblem(persisted, ledgerPolicy ?? undefined)
   if (bindingProblem === 'missing') recoveryRefusal = 'persisted-policy-missing'
@@ -347,19 +341,10 @@ export async function resumeToolEffect(
       tool: tool.name,
       reason: recoveryRefusal,
     })
-  let hasMatchingResult = false
-  const results = scanPages((q) => s.d.log.scan(q), {
-    fromSeq: root.argsSeq ?? root.intentSeq,
-    toSeq: s.lastSeq,
-    type: 'tool/result',
-    lane: s.lane,
-  })
-  for await (const page of results) {
-    hasMatchingResult = page.some(
-      (row) => (row.data as { toolUseId?: unknown } | null)?.toolUseId === root.tool?.toolUseId,
-    )
-    if (hasMatchingResult) break
-  }
+  const hasMatchingResult =
+    prior?.sourceEventSeqs?.length === 1 &&
+    prior.sourceEventSeqs[0] === callSeq &&
+    prior.origin === `tool:${tool.name}`
   const decision = classifyToolRecovery({
     mode: cur.control.status === 'cancel_requested' ? 'cancel' : 'resume',
     call: persisted ?? {
@@ -371,12 +356,14 @@ export async function resumeToolEffect(
     policyBinding: recoveryRefusal ? 'untrusted' : 'trusted',
     hasMatchingResult,
   })
-  if (decision === 'settle-only') {
+  if (prior) {
+    const outcome =
+      decision !== 'settle-only' ? 'unknown' : (prior.data as { isError?: boolean }).isError ? 'error' : 'ok'
     await s.transition(
-      [...undispatchedNestedEvents, s.ev('effect/settled', { effectId: root.effectId, outcome: 'ok' })],
+      [...undispatchedNestedEvents, s.ev('effect/settled', { effectId: root.effectId, outcome })],
       setCallsCompleted(setCallCompleted(cur, tool.toolUseId), nestedCallIds),
     )
-    actions.push({ effectId: root.effectId, action: actionForDecision(decision) })
+    actions.push({ effectId: root.effectId, action: outcome === 'ok' ? 'settle' : outcome })
     return
   }
   if (decision === 'cancelled') {
@@ -411,9 +398,6 @@ export async function resumeToolEffect(
   // Never rerun it, and preserve the normal refusal path on any binding drift.
   const interruptedRead =
     !recoveryRefusal &&
-    !hasMatchingResult &&
-    tool.name === 'computer_use' &&
-    registered?.packageIdentity === '@agnes/computer-use' &&
     persisted?.executionDomain === 'host-native-action' &&
     persisted.resolvedPolicy?.isReadOnly &&
     !persisted.resolvedPolicy.isDestructive &&
@@ -426,7 +410,7 @@ export async function resumeToolEffect(
       : 'TOOL_OUTCOME_UNKNOWN'
   const message = interruptedRead
     ? 'The read was interrupted. No result is available.'
-    : `the outcome of ${tool.name} is unknown: the process died after the call went out`
+    : `the outcome of ${tool.name} is unknown: the process stopped before settlement`
   const outcome = interruptedRead ? 'error' : 'unknown'
   await s.transition(
     [
@@ -445,8 +429,6 @@ export async function resumeToolEffect(
     setCallsCompleted(setCallCompleted(cur, tool.toolUseId), nestedCallIds),
   )
   actions.push({ effectId: root.effectId, action: outcome })
-  // Reentry refusal says nothing about effects that may already have occurred.
-  if (!interruptedRead) await askUnknownOutcome(s, tool.toolUseId, tool.name)
 }
 
 export function interruptedClosers(

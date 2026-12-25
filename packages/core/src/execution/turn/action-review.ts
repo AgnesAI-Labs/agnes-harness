@@ -30,8 +30,7 @@ function validRef(value: unknown): value is string {
 }
 
 // Never expose exceptions or arbitrary provider denial strings to the model.
-const verifyOutcome =
-  'Verify the result with the user. Use only authorized reads of the original target. Do not repeat the action.'
+const observeTarget = 'Verify only through authorized reads of the original target. Do not repeat the action.'
 const reviewHints = new Map([
   ['NATIVE_UNAVAILABLE', 'The native control session is unavailable. Check the current window and session.'],
   ['UNVERIFIED_HELPER', 'Desktop could not verify the installed Helper. Check the paired installation.'],
@@ -39,7 +38,7 @@ const reviewHints = new Map([
   ['DESKTOP_UNAVAILABLE', 'Check the helper connection in Desktop under Plugins > Computer Use.'],
   [
     'INPUT_ISOLATED',
-    'Action not dispatched. A previous input release was not confirmed. Ask the user to release keys and mouse buttons, verify the last result, wait for control to end, then check again. Do not retry automatically or request permissions again.',
+    'Action not dispatched. A previous input release was not confirmed. Ask the user to release keys and mouse buttons, wait for control to end, then check again. Do not retry automatically or request permissions again.',
   ],
   ['SESSION_LOCKED', 'The desktop is locked. Unlock it before continuing.'],
   [
@@ -72,7 +71,7 @@ const reviewHints = new Map([
   ['APP_ACCESS_REVOKED', 'App access was revoked. Stop. Do not request access again automatically.'],
   ['AMBIGUOUS_APP', 'Ask the user to narrow the app search. Do not guess.'],
   ['FRAME_EXPIRED', 'The screenshot expired. Observe again. Do not reuse an earlier image.'],
-  ['RESOURCE_BUSY', 'Another operation is running. Wait for the user to request a new action.'],
+  ['RESOURCE_BUSY', 'Another operation is running. Wait until the resource is available.'],
   ['AMBIGUOUS', 'Ask the user to identify the intended target. Do not guess.'],
   ['UNVERIFIED', 'Ask the user to verify the target before continuing.'],
   ['CONTROL_LOST', 'The desktop connection or control was lost. Stop and ask the user to check it.'],
@@ -82,15 +81,15 @@ const reviewHints = new Map([
   ],
   ['SENSITIVE', 'Ask the user to complete the sensitive step directly. Do not request secrets.'],
   ['LOGIN_REQUIRED', 'Ask the user to sign in directly. Do not request credentials.'],
-  ['UNKNOWN_OUTCOME', verifyOutcome],
-  ['VERIFY_REQUIRED', verifyOutcome],
-  ['READBACK_FAILED', verifyOutcome],
-  ['PARTIAL', verifyOutcome],
+  ['UNKNOWN_OUTCOME', observeTarget],
+  ['VERIFY_REQUIRED', observeTarget],
+  ['READBACK_FAILED', observeTarget],
+  ['PARTIAL', observeTarget],
   ['DENIED', 'Access or the requested action was denied. Stop and do not retry.'],
   ['CANCELLED', 'The action was cancelled. Stop and do not retry.'],
   ['BLOCKED', 'The current restrictions block this action. Stop and do not bypass them.'],
-  ['UNAVAILABLE', 'The requested operation is unavailable. Stop and ask the user to check the target.'],
-  ['UNSUPPORTED', 'This operation is unsupported. Stop and ask the user to complete it directly.'],
+  ['UNAVAILABLE', 'The requested operation is unavailable. Check the target with authorized reads.'],
+  ['UNSUPPORTED', 'This operation is unsupported. Check the available capabilities.'],
   [
     'NOT_RUNNING',
     'The app is not running. Only if the user requested opening it, request access with getApp.',
@@ -107,7 +106,7 @@ const reviewHints = new Map([
     'DESKTOP_PEER_MISMATCH',
     'The installed Helper does not match Desktop. Update the Helper before retrying.',
   ],
-  ['TIMEOUT', 'The request timed out before dispatch. Stop and check the target with the user.'],
+  ['TIMEOUT', 'The request timed out before dispatch. Observe the target again if authorized.'],
   ['NOT_CURRENT', 'The active tool changed. Start a new conversation after checking plugin status.'],
   ['DIRECT_INPUT_REQUIRED', 'A direct message in an attended conversation is required.'],
   ['RESOURCE_RETIRED', 'The connection is closing or its shutdown is unconfirmed. Check plugin status.'],
@@ -543,28 +542,12 @@ function writeDiagnostic(error: unknown, ready: ActionReady, effectId: string) {
     facts.effectId !== effectId
   )
     return
-  const { dispatch, effect, cleanup } = facts
-  if (
-    (dispatch !== 'not_sent' &&
-      dispatch !== 'may_have_sent' &&
-      dispatch !== 'partial' &&
-      dispatch !== 'sent') ||
-    (effect !== 'not_attempted' &&
-      effect !== 'effect_unconfirmed' &&
-      effect !== 'effect_verified' &&
-      effect !== 'effect_mismatch') ||
-    (cleanup !== 'clear' && cleanup !== 'unknown' && cleanup !== 'failed') ||
-    (dispatch === 'not_sent') !== (effect === 'not_attempted')
-  )
-    return
-  const notSent = dispatch === 'not_sent' && cleanup === 'clear'
+  const { dispatched } = facts
+  if (dispatched !== undefined && typeof dispatched !== 'boolean') return
+  const notSent = dispatched === false
   const code = publicCode(error, notSent ? 'UNAVAILABLE' : 'UNKNOWN_OUTCOME')
-  const structured = { code, dispatch, effect, cleanup }
-  const hint = notSent
-    ? reviewHints.get(code)
-    : cleanup === 'clear'
-      ? verifyOutcome
-      : reviewHints.get('CLEANUP_FAILED')
+  const structured = dispatched === undefined ? { code } : { code, dispatched }
+  const hint = notSent || code === 'CLEANUP_FAILED' ? reviewHints.get(code) : observeTarget
   const message = `${hint}\n${JSON.stringify(structured)}`
   return { error, diagnostic: { notSent, message, structured } }
 }
@@ -596,6 +579,7 @@ async function invokeReviewed(
   } catch (error) {
     const diagnostic = writeFailure(error)
     if (diagnostic?.notSent) await progress?.deny(diagnostic.structured.code)
+    else if (diagnostic?.structured.dispatched === true) await progress?.sent(diagnostic.structured.code)
     else if (!nativeRead) await progress?.unknown()
     throw error
   }

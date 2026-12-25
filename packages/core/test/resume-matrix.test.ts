@@ -23,7 +23,7 @@ const PHASE_KINDS = ['checkpoint', 'inference', 'tools', 'compaction', 'deferred
 const EXPECTED_REASON: Record<string, readonly string[]> = {
   checkpoint: ['completed'],
   inference: ['completed', 'error'],
-  tools: ['completed', 'parked'],
+  tools: ['completed'],
   compaction: ['completed'],
   deferred: ['completed'],
   failure_drain: ['error', 'completed'],
@@ -133,18 +133,13 @@ describe('resume matrix (core Task 39)', () => {
       const lastEnd = [...all].reverse().find((e) => e.type === 'turn/end')
       const phase = f.split('-')[1] as string
       expect(EXPECTED_REASON[phase], f).toContain(dataOf(lastEnd as Event).reason)
-      // A turn that ended parked is allowed to leave a sibling call unresolved: v0.1's
-      // unknown-outcome path stops the whole turn without touching calls it had not reached yet.
-      // Anything else - completed, error, aborted, budget, max_steps - must not.
-      if (dataOf(lastEnd as Event).reason !== 'parked') {
-        const calls = all.filter((e) => e.type === 'tool/call')
-        const results = all.filter((e) => e.type === 'tool/result')
-        for (const c of calls)
-          expect(
-            results.some((r) => dataOf(r).toolUseId === dataOf(c).toolUseId),
-            `${f}: ${dataOf(c).toolUseId} has no matching tool/result`,
-          ).toBe(true)
-      }
+      const calls = all.filter((e) => e.type === 'tool/call')
+      const results = all.filter((e) => e.type === 'tool/result')
+      for (const c of calls)
+        expect(
+          results.filter((r) => dataOf(r).toolUseId === dataOf(c).toolUseId),
+          `${f}: ${dataOf(c).toolUseId} must have exactly one result`,
+        ).toHaveLength(1)
     })
 
     it(`${f}: close mode synthesizes closers, clears the program counter, and leaves no open turn`, async () => {
@@ -171,7 +166,7 @@ describe('resume matrix (core Task 39)', () => {
     })
   }
 
-  it('interrupted child effects surface to the parent as CHILD_INTERRUPTED (recovery.unknownChild = model)', async () => {
+  it('interrupted child effects surface to the parent as CHILD_INTERRUPTED', async () => {
     const f = fixtures.find((x) => x.includes('-tools-child'))
     expect(f, 'a tools-child fixture must exist').toBeDefined()
     const events = load(f as string)
@@ -210,33 +205,38 @@ describe('resume matrix (core Task 39)', () => {
     expect(session.pendingEffects()).toEqual([])
   })
 
-  it('parks for a human after closing an interrupted child subtree when policy requires it', async () => {
+  it('closes an interrupted child subtree once even with a legacy human recovery preference', async () => {
     const f = fixtures.find((x) => x.includes('-tools-child'))
-    expect(f, 'a tools-child fixture must exist').toBeDefined()
+    expect(f).toBeDefined()
     const preset = { ...presetDefaults(), recovery: { unknownChild: 'human' as const } }
+    const ask = vi.fn(async () => 'unavailable' as const)
     const { session, log } = await openSession({
-      provider: fakeProvider([]),
+      provider: fakeProvider([textTurn('after')]),
       storage: crashStorage(f as string),
       key: 'k',
       preset,
-      seams: fakeSeams({ approval: { ask: async () => 'rejected' } }),
+      seams: fakeSeams({ approval: { ask } }),
     })
-
     expect((await session.resume()).actions).toContainEqual({
       effectId: expect.any(String),
       action: 'unknown',
     })
-    expect(session.op()).toBeNull()
-    expect((await log.scan({ type: 'decision/state', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
-      request: { spec: { purpose: 'unknown-outcome' } },
-    })
-    expect((await log.scan({ type: 'turn/end', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
-      reason: 'parked',
-    })
+    const results = await log.scan({ type: 'tool/result', limit: 100 })
+    expect(results.map((row) => dataOf(row).code)).toEqual(
+      expect.arrayContaining(['CHILD_INTERRUPTED', 'TOOL_OUTCOME_UNKNOWN']),
+    )
     expect(session.pendingEffects()).toEqual([])
+    expect((await session.resume()).actions).toEqual([])
+    expect(await log.scan({ type: 'tool/result', limit: 100 })).toEqual(results)
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    expect(ask).not.toHaveBeenCalled()
+    expect(await log.scan({ type: ['decision/state', 'x/core/decision-delivery'], limit: 100 })).toEqual([])
+    expect(await log.scan({ type: 'turn/start', limit: 100 })).toHaveLength(1)
   })
 
-  it('a pending effect whose tool is missing on resume is unknown and parked instead of declared not-found', async () => {
+  it('closes a missing tool as unknown without parking or declaring not-found', async () => {
     const f = fixtures.find((x) => {
       if (!x.includes('-tools-batch')) return false
       const rows = load(x)
@@ -266,7 +266,8 @@ describe('resume matrix (core Task 39)', () => {
     expect(
       (await log.scan({ type: 'x/core/tool-policy-refused-on-resume', limit: 5 }))[0]?.data,
     ).toMatchObject({ reason: expect.stringMatching(/tool-definition-missing|persisted-policy-missing/) })
-    // Not re-run: the tool is gone, and the human reconciliation path parks safely.
+    expect(session.op()?.phase.kind).toBe('tools')
+    expect(await log.scan({ type: 'decision/state', limit: 100 })).toEqual([])
     expect(session.pendingEffects()).toEqual([])
   })
 
@@ -329,7 +330,7 @@ describe('resume matrix (core Task 39)', () => {
     }
   })
 
-  it('parks a reopened call when op.state policy binding disagrees with its tool/call ledger row', async () => {
+  it('closes a reopened call without replay when op.state policy binding disagrees with its tool/call ledger row', async () => {
     let entered!: () => void
     let release!: () => void
     const started = new Promise<void>((resolve) => {
@@ -377,14 +378,16 @@ describe('resume matrix (core Task 39)', () => {
       registry: tools,
       storage: MemoryStorage.fromEvents('k', crashPrefix, { opCells }),
       writerRunId: 'reopened-tampered',
-      // The question stays open: an answer given at once would settle it and let the turn go on.
       seams: fakeSeams({
         approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) },
       }),
     })
     try {
       expect(await reopened.session.resume()).toMatchObject({ actions: [{ action: 'unknown' }] })
-      expect(reopened.session.op()).toBeNull()
+      expect(reopened.session.op()?.phase.kind).toBe('tools')
+      expect(reopened.session.pendingEffects()).toEqual([])
+      expect(await reopened.session.decisions.list()).toEqual([])
+      expect((await reopened.session.resume()).actions).toEqual([])
       expect(
         (await reopened.log.scan({ type: 'x/core/tool-policy-refused-on-resume', limit: 5 }))[0]?.data,
       ).toMatchObject({ reason: 'ledger-state-policy-mismatch' })

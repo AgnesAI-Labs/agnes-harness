@@ -29,15 +29,13 @@ import {
 import {
   checkUncertainRetryFence,
   listUncertainEffects,
-  markUncertainEffectsVerified,
   recordUncertainEffect,
-  resolveUncertainEffectFromHuman,
   restoreUncertainEffectFence,
 } from '../src/execution/turn/unknown-outcome-fence.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, openSession, writeTool } from './helpers/open-session.js'
+import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
 
 const cleanup: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -494,7 +492,6 @@ const mutation = {
   args: { paymentId: 'p1', amount: 15 },
   resolvedPolicy: { isReadOnly: false, replay: 'never' },
 }
-const read = { name: 'payment_status', args: { paymentId: 'p1' }, isReadOnly: true }
 async function fenceSession(storage = new MemoryStorage(), key = 'test') {
   const { session } = await openSession({ key, storage, provider: fakeProvider([]) })
   cleanup.push(() => session.close())
@@ -502,121 +499,144 @@ async function fenceSession(storage = new MemoryStorage(), key = 'test') {
 }
 
 describe('uncertain outcomes', () => {
-  it('blocks a canonical or same-payment retry until a matching successful read', async () => {
+  it('matches canonical arguments only for the same tool when no transaction key exists', async () => {
     const s = await fenceSession()
-    let effects = 0
-    const dispatch = async (call: typeof mutation) => {
-      const refused = await checkUncertainRetryFence(s, call)
-      if (refused) return refused.code
-      effects++
-      await recordUncertainEffect(s, call, 'effect1')
-      return 'TOOL_OUTCOME_UNKNOWN'
+    await recordUncertainEffect(s, { ...mutation, args: { path: 'note', body: 'a' } }, 'effect1')
+    const retry = { ...mutation, args: { body: 'a', path: 'note' }, toolUseId: 'u2' }
+    expect((await checkUncertainRetryFence(s, retry))?.code).toBe('E_VERIFICATION_REQUIRED')
+    expect(await checkUncertainRetryFence(s, { ...retry, name: 'independent' })).toBeUndefined()
+    expect(
+      await checkUncertainRetryFence(s, { ...retry, args: { path: 'other', body: 'a' } }),
+    ).toBeUndefined()
+  })
+
+  it.each(['idempotencyKey', 'orderId', 'paymentId', 'transactionId'])(
+    'retains the same %s across restarts without blocking a different transaction',
+    async (key) => {
+      const storage = new MemoryStorage()
+      const s = await fenceSession(storage)
+      await recordUncertainEffect(s, { ...mutation, args: { [key]: 'first' } }, 'effect1')
+      await s.close()
+      const resumed = await fenceSession(storage)
+      const retry = {
+        ...mutation,
+        toolUseId: 'u2',
+        name: 'second_gateway',
+        args: { [key]: 'first', amount: 42 },
+      }
+      expect((await checkUncertainRetryFence(resumed, retry))?.code).toBe('E_VERIFICATION_REQUIRED')
+      expect(
+        await checkUncertainRetryFence(resumed, { ...retry, args: { [key]: 'second', amount: 42 } }),
+      ).toBeUndefined()
+    },
+  )
+
+  it('blocks repeat writes across tool, target reference and replay policy changes', async () => {
+    const s = await fenceSession()
+    expect(await checkUncertainRetryFence(s, mutation)).toBeUndefined()
+    await recordUncertainEffect(s, mutation, 'effect1')
+    await recordUncertainEffect(s, mutation, 'effect1')
+    expect(await s.scan({ type: 'x/core/uncertain-effect-fence', limit: 100 })).toHaveLength(1)
+    for (const changed of [
+      { args: { amount: 15, paymentId: 'p1' } },
+      { args: { paymentId: 'p1', amount: 16 } },
+      { name: 'other_gateway', args: { paymentId: 'p1', window: 'new', lease: 'new' } },
+      { resolvedPolicy: { isReadOnly: false, replay: 'idempotent' } },
+      { resolvedPolicy: { isReadOnly: true, isDestructive: true, replay: 'safe' } },
+    ]) {
+      expect(await checkUncertainRetryFence(s, { ...mutation, ...changed, toolUseId: 'u2' })).toMatchObject({
+        code: 'E_VERIFICATION_REQUIRED',
+      })
     }
-    expect(await dispatch(mutation)).toBe('TOOL_OUTCOME_UNKNOWN')
-    const retry = { ...mutation, toolUseId: 'u2', args: { amount: 15, paymentId: 'p1' } }
-    expect(await dispatch(retry)).toBe('E_VERIFICATION_REQUIRED')
-    await markUncertainEffectsVerified(s, 'files', { name: 'list_files', args: {}, isReadOnly: true })
-    await markUncertainEffectsVerified(s, 'other', { ...read, args: { paymentId: 'p2' } })
-    await markUncertainEffectsVerified(s, 'write', { ...read, isReadOnly: false })
-    expect(await dispatch({ ...retry, args: { amount: 16, paymentId: 'p1' } })).toBe(
-      'E_VERIFICATION_REQUIRED',
-    )
-    expect(effects).toBe(1)
+    for (const changed of [
+      { args: { paymentId: 'p2', amount: 15 } },
+      { name: 'write_note', args: { path: 'other.txt' } },
+    ])
+      expect(await checkUncertainRetryFence(s, { ...mutation, ...changed, toolUseId: 'u3' })).toBeUndefined()
     expect(await listUncertainEffects(s)).toMatchObject([
       { toolName: mutation.name, effectId: 'effect1', argsHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
     ])
-    await markUncertainEffectsVerified(s, 'read', read)
-    expect(await checkUncertainRetryFence(s, retry)).toBeUndefined()
   })
 
-  it('hydrates a real unknown settlement without a live marker and consumes the parked human answer', async () => {
+  it.each([
+    { path: 'reports/payments' },
+    { path: 'reports/payments/q1' },
+    { paymentId: 'p1' },
+    { paymentId: 'p2' },
+    {},
+  ])('keeps a real failed write fenced after a successful read of %j', async (readArgs) => {
     const storage = new MemoryStorage()
     const registry = new ToolRegistry()
-    let effects = 0
-    registry.add(
-      writeTool(async () => {
-        effects++
-        throw new Error('connection lost after send')
-      }),
-      { source: 'test', trust: 'builtin' },
-    )
-    const args = {}
-    const { session } = await openSession({
+    const write = vi.fn(async (input) => {
+      if (input.paymentId === 'p1') throw new Error('connection lost after send')
+      return { content: [{ type: 'text' as const, text: 'independent write' }] }
+    })
+    const read = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }))
+    registry.add(writeTool(write), { source: 'test', trust: 'builtin' })
+    registry.add(readTool(read), { source: 'test', trust: 'builtin' })
+    const args = { paymentId: 'p1', path: 'reports/payments/q1' }
+    const ask = vi.fn(async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }))
+    const { session, log } = await openSession({
       storage,
       registry,
-      provider: fakeProvider([toolTurn('write_note', args), textTurn('done')]),
-      seams: fakeSeams({
-        approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) },
-      }),
+      provider: fakeProvider([
+        toolTurn('write_note', args),
+        toolTurn('read', readArgs),
+        toolTurn('write_note', { paymentId: 'p2' }),
+        toolTurn('write_note', args),
+        textTurn('done'),
+      ]),
+      seams: fakeSeams({ approval: { ask } }),
     })
     cleanup.push(() => session.close())
-    const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
     await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'run' }] })
-    expect((await run()).reason).toBe('parked')
-    const retry = { ...mutation, name: 'write_note', args }
-    expect((await checkUncertainRetryFence(session, retry))?.code).toBe('E_VERIFICATION_REQUIRED')
-    const question = (await session.decisions.list()).find((d) => d.request.owner === 'core/unknown-outcome')
-    if (!question) throw new Error('missing reconciliation')
-    await session.decisions.answer(
-      {
-        handle: question.handle,
-        revision: question.revision,
-        commandId: 'human-answer',
-        response: { option: 'allowed-once', value: null },
-      },
-      { actor, category: 'human', authorize() {} },
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
     )
-    expect((await run()).reason).toBe('completed')
+    expect(write.mock.calls.map(([input]) => input.paymentId)).toEqual(['p1', 'p2'])
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(ask).not.toHaveBeenCalled()
+    expect(await session.decisions.list()).toEqual([])
+    expect((await log.scan({ type: 'tool/result', limit: 100 })).map((row) => row.data)).toMatchObject([
+      { code: 'TOOL_OUTCOME_UNKNOWN' },
+      { content: [{ text: 'ok' }] },
+      { content: [{ text: 'independent write' }] },
+      { code: 'E_VERIFICATION_REQUIRED' },
+    ])
     await session.close()
+    const retry = { ...mutation, name: 'write_note', args }
     expect((await checkUncertainRetryFence(await fenceSession(storage, 'k'), retry))?.code).toBe(
-      'E_ALREADY_APPLIED',
+      'E_VERIFICATION_REQUIRED',
     )
-    expect(effects).toBe(1)
   })
 
   it.each(['pending', 'verified', 'happened', 'not-happened'] as const)(
-    'restores %s from ledger and isolates sessions',
+    'restores the pending effect despite legacy %s history and isolates sessions',
     async (answer) => {
       const storage = new MemoryStorage()
       const s = await fenceSession(storage)
       await recordUncertainEffect(s, mutation, 'effect1')
-      if (answer === 'verified') await markUncertainEffectsVerified(s, 'read', read)
-      if (answer === 'happened' || answer === 'not-happened')
-        await resolveUncertainEffectFromHuman(s, 'u1', answer)
+      if (answer !== 'pending') {
+        const change =
+          answer === 'verified'
+            ? { kind: 'verified', verifiedByToolUseId: 'read' }
+            : { kind: 'human', answer }
+        await s.append([
+          s.ev(
+            'x/core/uncertain-effect-fence',
+            { ...change, sessionKey: s.key, toolUseId: 'u1' },
+            { ignorable: true },
+          ),
+        ])
+      }
       await s.close()
       const resumed = await fenceSession(storage)
       await restoreUncertainEffectFence(resumed)
-      if (answer === 'happened') {
-        await markUncertainEffectsVerified(resumed, 'later-read', read)
-        await resolveUncertainEffectFromHuman(resumed, 'u1', 'not-happened')
-      }
-      expect((await checkUncertainRetryFence(resumed, mutation))?.code).toBe(
-        answer === 'pending'
-          ? 'E_VERIFICATION_REQUIRED'
-          : answer === 'happened'
-            ? 'E_ALREADY_APPLIED'
-            : undefined,
-      )
+      expect((await checkUncertainRetryFence(resumed, mutation))?.code).toBe('E_VERIFICATION_REQUIRED')
+      expect(await listUncertainEffects(resumed)).toMatchObject([{ toolUseId: 'u1', effectId: 'effect1' }])
       expect(await checkUncertainRetryFence(await fenceSession(storage, 'other'), mutation)).toBeUndefined()
     },
   )
-
-  it.each([
-    [{ verifiesTools: ['payment_charge'] }, {}],
-    [{ discoveryGroup: 'payments' }, {}],
-    [{ name: 'payment_inspect' }, {}],
-    [{}, { paymentId: 'p1' }],
-    [{}, { path: '/reports/payments' }],
-  ] as const)('accepts a correlated read %j %j', async (meta, args) => {
-    const s = await fenceSession()
-    await recordUncertainEffect(
-      s,
-      { ...mutation, args: { ...mutation.args, path: '/reports/payments/q1' }, discoveryGroup: 'payments' },
-      'effect',
-    )
-    await markUncertainEffectsVerified(s, 'status', { name: 'lookup', isReadOnly: true, args, ...meta })
-    expect(await checkUncertainRetryFence(s, mutation)).toBeUndefined()
-  })
 })
 
 function notice(id: number) {

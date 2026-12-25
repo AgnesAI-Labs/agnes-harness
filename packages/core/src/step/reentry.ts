@@ -253,16 +253,16 @@ export async function runPlannedTool(
   }
   if (park) {
     await s.transition([], (cur) => {
-      // An uncertain call is already completed; reconciliation must never make it dispatchable. A
-      // call whose nested call parked has its own result, and the nested call is the one awaiting.
-      if (cur?.phase.kind !== 'tools' || park?.type === 'x/core/unknown-outcome' || parked !== toolUseId)
-        return cur
+      // Only the nested call awaiting permission can park. Its parent may already be terminal.
+      if (cur?.phase.kind !== 'tools' || parked !== toolUseId) return cur
       return withPhase(cur, {
         ...cur.phase,
         batch: {
           ...cur.phase.batch,
           calls: cur.phase.batch.calls.map((call) =>
-            call.toolUseId === toolUseId ? { ...call, status: 'awaiting_approval' as const } : call,
+            call.toolUseId === toolUseId && call.status !== 'completed'
+              ? { ...call, status: 'awaiting_approval' as const }
+              : call,
           ),
         },
       })

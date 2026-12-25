@@ -1580,7 +1580,7 @@ describe('runtime-context user/message projection', () => {
   })
 })
 
-it('marks a core/unknown-outcome decision as a reconciliation of the tool it asks about', async () => {
+it('omits retired outcome decisions without hiding a real permission', async () => {
   let seq = 0
   const event = (type: string, data: Event['data'], extra: Partial<Event> = {}): Event => {
     seq += 1
@@ -1612,9 +1612,10 @@ it('marks a core/unknown-outcome decision as a reconciliation of the tool it ask
     ],
     { sessionKey: 'reconcile', lane: 'main' },
   )
-  const [asked, permitted] = kind(timeline.nodes, 'approval')
-  expect(asked).toMatchObject({ state: 'pending', reconcile: { tool: 'mcp_manage' } })
-  expect(permitted?.reconcile).toBeUndefined()
+  const approvals = kind(timeline.nodes, 'approval')
+  expect(approvals).toHaveLength(1)
+  expect(approvals[0]).toMatchObject({ state: 'pending', toolUseId: 'tool-2' })
+  expect(approvals[0]).not.toHaveProperty('reconcile')
   expect(validateAgainst(UITimeline, { ...timeline, generation: 1 }).ok).toBe(true)
 })
 

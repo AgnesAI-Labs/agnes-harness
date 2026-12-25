@@ -349,7 +349,7 @@ describe('durable tool dispatch state', () => {
         const safe = mode === 'rejected' || mode === 'unanswered' || mode === 'referenced-delete'
         expect(
           await opened.session.run({ until: 'turn-end', signal: new AbortController().signal }),
-        ).toMatchObject({ reason: safe ? 'completed' : 'parked' })
+        ).toMatchObject({ reason: 'completed' })
         const rows = await opened.log.scan({ fromSeq: 1, toSeq: opened.log.lastSeq })
         expect(rows.find((row) => row.type === 'tool/result')?.data).toMatchObject({
           isError: true,
@@ -376,7 +376,7 @@ describe('durable tool dispatch state', () => {
               (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
                 'unknown-outcome',
           ),
-        ).toHaveLength(safe ? 0 : 1)
+        ).toHaveLength(0)
         const intent = rows.find(
           (row) =>
             row.type === 'effect/intent' &&
@@ -440,7 +440,7 @@ describe('durable tool dispatch state', () => {
       })
       const opened = await ready(registry, port, undefined, seams)
       try {
-        expect((await opened.session.runToolsPhase()).reason).toBe('parked')
+        expect((await opened.session.runToolsPhase()).phase).toBe('checkpoint')
         expect(executions).toBe(1)
         expect((await opened.log.scan({ type: 'tool/result', limit: 10 }))[0]?.data).toMatchObject({
           isError: true,
@@ -455,7 +455,7 @@ describe('durable tool dispatch state', () => {
             (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
               'unknown-outcome',
         )
-        expect(requests).toHaveLength(1)
+        expect(requests).toHaveLength(0)
         await opened.session.resume()
         expect(
           (await opened.log.scan({ type: 'decision/state', limit: 100 })).filter(
@@ -467,8 +467,8 @@ describe('durable tool dispatch state', () => {
         ).toEqual(requests)
         expect(executions).toBe(1)
         const rows = await scanAll((q) => opened.log.scan(q), { fromSeq: 1, toSeq: opened.log.lastSeq })
-        const edge = rows.find((row) => row.type === 'step/end' && row.seq > (requests[0]?.seq ?? 0))
-        if (!edge) throw new Error('missing parked step edge')
+        const edge = rows.find((row) => row.type === 'tool/result')
+        if (!edge) throw new Error('missing tool result')
         const cut = MemoryStorage.fromEvents(
           'k',
           rows.filter((row) => row.seq < edge.seq),
@@ -489,7 +489,11 @@ describe('durable tool dispatch state', () => {
         })
         try {
           await reopened.session.resume()
-          expect((await reopened.session.runToolsPhase()).reason).toBe('parked')
+          expect(
+            (await reopened.log.scan({ type: 'tool/result', limit: 10 })).filter(
+              (row) => (row.data as { code?: string }).code === 'TOOL_OUTCOME_UNKNOWN',
+            ),
+          ).toHaveLength(1)
           expect(
             (await reopened.log.scan({ type: 'decision/state', limit: 100 })).filter(
               (row) =>
@@ -502,7 +506,7 @@ describe('durable tool dispatch state', () => {
             (await reopened.session.decisions.list()).filter(
               (value) => value.request.spec.purpose === 'unknown-outcome' && !value.result,
             ),
-          ).toHaveLength(1)
+          ).toHaveLength(0)
           expect(executions).toBe(1)
         } finally {
           await reopened.session.close()
@@ -590,7 +594,7 @@ describe('durable tool dispatch state', () => {
       // A genuine transport failure keeps the plain wording: no timeout or cancel is claimed.
       content: [
         {
-          text: 'the outcome of computer_use is unknown after dispatch. The user confirmed that it happened; do not run it again.',
+          text: 'the outcome of computer_use is unknown. Inspect the original target using authorized reads only. Do not repeat the action.',
         },
       ],
     })
@@ -1060,7 +1064,7 @@ describe('durable tool dispatch state', () => {
             (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
               'unknown-outcome',
         ),
-      ).toHaveLength(recovery === 'close' ? 0 : 1)
+      ).toHaveLength(0)
       expect(preflights).toBe(1)
       await reopened.session.close()
     },

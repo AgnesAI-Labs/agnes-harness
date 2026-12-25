@@ -110,13 +110,7 @@ import {
   toolResultRecords,
 } from './tool-result-records.js'
 import { commitToolSettlement, settlementRows, stopRequestedBy, userStoppedMessage } from './tool-settle.js'
-import {
-  notStartedResults,
-  reconciledMessage,
-  unknownOutcomeMessage,
-  unknownOutcomeRows,
-  unrecordedParkEvents,
-} from './unknown-outcome.js'
+import { notStartedResults, unknownOutcomeMessage } from './unknown-outcome.js'
 import * as fence from './unknown-outcome-fence.js'
 
 const modelBatch = Symbol('validated model batch')
@@ -197,7 +191,6 @@ type SyntheticFailure = {
   code: string
   message: string
   structured?: JsonValue
-  reconciliation?: EventInput[]
   outcome: EffectOutcome
   cancelledBy?: Actor
   partial?: boolean
@@ -244,7 +237,6 @@ async function settleSyntheticDispatch(
       { sourceEventSeqs: [call.argsSeq] },
     ),
     effect.settle(input.outcome),
-    ...(input.reconciliation ?? []),
     ...notes,
   ]
   const options = await contextReceipt(s, rows, effect.effectId, deps)
@@ -1459,19 +1451,14 @@ export async function approveAndExecute(
         }
         // Code and `unknown` settlement stay: the call may have changed the world, so it is never replayed.
         await fence.recordUncertainEffect(s, fenceCall, effect.effectId)
-        const reconciled = await unknownOutcomeRows(s, call.toolUseId, call.name)
         const cause = timedOut ? 'timeout' : cancelled ? 'cancelled' : undefined
         const result = await settleFailed(attempt, 'may_have_sent', {
           code: 'TOOL_OUTCOME_UNKNOWN',
-          reconciliation: reconciled.rows,
           ...(write && { structured: write.structured }),
-          message:
-            unknownOutcomeMessage(call.name, cause, timeoutMs) +
-            reconciledMessage(reconciled) +
-            (write ? '\n' + write.message : ''),
+          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + (write ? '\n' + write.message : ''),
           outcome: 'unknown',
         })
-        return { result, ...(reconciled.park ? { park: reconciled.park } : {}) }
+        return { result, ...(await parkOutcome(s, nestedParks, updateCall)) }
       }
       if (timedOut || cancelled) {
         const result = await settleFailed(attempt, 'may_have_sent', {
@@ -1574,9 +1561,6 @@ export async function approveAndExecute(
     })
     await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
     cancelled = settlement.cancelled
-    const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
-    if (!settlement.deferred && succeeded && verdict.verdict === 'pass')
-      await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
     if (!settlement.deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
     return {
       result: inheritDelivery(recordedResult, result),
@@ -1752,20 +1736,8 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
         ]
       : []
   })
-  // One writer closes the batch. Unrecorded asks, step close and turn end are one transaction;
-  // uncertain results already committed their reconciliation asks with the effect settlement.
-  // because a turn left open around an unanswered question is a turn no resume can tell apart from
-  // a crash — and a second member writing its own would be writing into a turn already closed.
-  const pendingReconciliation = [...s.state.registers.decisionStates.values()].some(
-    ({ value }) =>
-      value.request.lane === s.lane &&
-      value.request.spec.purpose === 'unknown-outcome' &&
-      !value.result &&
-      !value.invalidation &&
-      !value.consumption &&
-      batch.calls.some((call) => call.toolUseId === value.request.operationId),
-  )
-  if (parks.length || pendingReconciliation) {
+  // Only a pending pre-execution decision parks the batch. Unknown results are already settled.
+  if (parks.length) {
     const cur = s.op() as OpStateObj
     const deferredClosers = deferredJobs.flatMap(({ toolUseId, jobId }) => {
       const effectId = deferredEffectId(jobId, toolUseId)
@@ -1776,7 +1748,6 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
       if (callSeq !== undefined) rows.push(parkedJobResult(s, toolUseId, jobId, callSeq))
       return rows
     })
-    // Reconciliation preserves uncertain side effects, but cannot supersede a person's Stop.
     // Cancelled decisions have already been invalidated; do not park the stopped turn on them.
     if (s.ac.signal.aborted) {
       if (deferredClosers.length) await s.append(deferredClosers)
@@ -1785,7 +1756,7 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
     const notStarted = notStartedResults(s, skipped)
     await s.endTurn('parked', {
       events: [
-        ...unrecordedParkEvents(s, parks),
+        ...parks,
         ...deferredClosers,
         ...notStarted,
         s.ev('step/end', { turn: cur.meta.turn, step: cur.step }),

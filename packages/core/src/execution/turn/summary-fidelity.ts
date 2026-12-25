@@ -3,7 +3,6 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
 import { isNestedCall } from '@agnes/core-ledger/project/surface'
-import type { DecisionSnapshot } from '@agnes/extension-api'
 import { type ContentBlock, DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
@@ -448,61 +447,10 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
       legacyByCall.set(call!.event.seq, previous ?? b)
     }
   }
-  // A tool can return normally without proving a business outcome. Only an explicit
-  // affirmative Core reconciliation for this physical effect can populate businessProofSeq.
-  const decisions = new Map<
-    string,
-    { d: DecisionSnapshot; seq: number; session: string; incarnation: string }
-  >()
-  const fenced = new Map<string, string>()
-  const businessProof = new Map<string, number>()
-  const intentByUse = new Map<string, string | null>()
+  // Settlements describe execution. No current receipt or legacy answer independently proves
+  // the business effect, so the summary must leave businessProofSeq empty.
   for (const { event, origin } of p.history.rows.values()) {
     if (event.origin !== 'system' || event.trust !== 'trusted') continue
-    if (event.type === 'effect/intent') {
-      const intent = event.data as { effectId: string; tool?: { toolUseId: string } }
-      if (intent.tool) {
-        const use = effectKey(origin.session, origin.incarnation, intent.tool.toolUseId)
-        intentByUse.set(
-          use,
-          intentByUse.has(use) ? null : effectKey(origin.session, origin.incarnation, intent.effectId),
-        )
-      }
-    }
-    if (event.type === 'decision/state') {
-      const d = event.data as DecisionSnapshot
-      if (
-        d.handle.sessionId === origin.session &&
-        d.request.owner === 'core/unknown-outcome' &&
-        d.request.sourcePackage === '@agnes/core'
-      )
-        decisions.set(canonicalJson([origin.incarnation, d.handle]), {
-          d,
-          seq: event.seq,
-          session: origin.session,
-          incarnation: origin.incarnation,
-        })
-    }
-    if (event.type === 'x/core/uncertain-effect-fence') {
-      const change = event.data as {
-        sessionKey?: string
-        kind?: string
-        entry?: { toolUseId: string; effectId: string }
-        toolUseId?: string
-        answer?: string
-      }
-      const physical = origin.session
-      if (change.sessionKey !== physical) continue
-      if (change.kind === 'pending' && change.entry)
-        fenced.set(
-          effectKey(physical, origin.incarnation, change.entry.toolUseId),
-          effectKey(physical, origin.incarnation, change.entry.effectId),
-        )
-      if (change.kind === 'human' && change.answer === 'happened' && change.toolUseId) {
-        const effectId = fenced.get(effectKey(physical, origin.incarnation, change.toolUseId))
-        if (effectId) businessProof.set(effectId, event.seq)
-      }
-    }
     if (event.type !== 'effect/settled') continue
     const data = event.data as { effectId: string; outcome: string }
     settlements.set(effectKey(origin.session, origin.incarnation, data.effectId), {
@@ -545,20 +493,6 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
     )
       invalid('receipt intent does not own a unique selected call')
     sources.delete(key)
-    for (const { d, seq, session, incarnation } of decisions.values()) {
-      if (
-        session === origin.session &&
-        incarnation === origin.incarnation &&
-        seq > event.seq &&
-        d.request.operationId === data.tool.toolUseId &&
-        intentByUse.get(effectKey(session, incarnation, d.request.operationId)) === key &&
-        d.consumption &&
-        !d.invalidation &&
-        d.result?.reason === 'answered' &&
-        d.result.response.option.startsWith('allowed')
-      )
-        businessProof.set(key, seq)
-    }
     const settlement = settlements.get(key)
     if (settlement && settlement.seq <= event.seq) invalid('settlement precedes its physical intent')
     const outcome = settlement?.outcome
@@ -568,7 +502,7 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
       effectId: data.effectId,
       intentSeq: event.seq,
       settlementSeq: settlement?.seq ?? null,
-      businessProofSeq: settlement ? (businessProof.get(key) ?? null) : null,
+      businessProofSeq: null,
       source: source.id,
       executionOutcome: !settlement
         ? 'pending'

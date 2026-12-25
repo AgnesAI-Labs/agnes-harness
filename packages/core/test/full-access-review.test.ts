@@ -168,7 +168,7 @@ it('review: auto answers bind exact subject, source, operation and session; cons
   }
 })
 
-it.each(['ask_user', 'ask_user_question', 'plan.exit', 'unknown-outcome', 'fact-check', 'author.question'])(
+it.each(['ask_user', 'ask_user_question', 'plan.exit', 'fact-check', 'author.question'])(
   'review: %s stays unanswered even with permission options',
   async (purpose) => {
     const f = await fixture('full-access')
@@ -180,6 +180,18 @@ it.each(['ask_user', 'ask_user_question', 'plan.exit', 'unknown-outcome', 'fact-
     }
   },
 )
+
+it('review: full access cannot open a retired outcome question', async () => {
+  const f = await fixture('full-access')
+  try {
+    await expect(f.ctx.decisions.request({ ...spec, purpose: 'unknown-outcome' })).rejects.toMatchObject({
+      code: 'E_RELATION',
+    })
+    expect(await f.session.decisions.list()).toEqual([])
+  } finally {
+    await f.session.close()
+  }
+})
 
 it('review: a business question with permission-shaped options still needs human input', async () => {
   const f = await fixture('full-access')

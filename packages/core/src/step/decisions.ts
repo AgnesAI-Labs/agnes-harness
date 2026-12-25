@@ -18,6 +18,7 @@ import {
   type DecisionResponse,
   inspectJsonData,
   isPermissionPurpose,
+  isRetiredOutcomeDecision,
   permissionEffectAdmission,
   validateAgainst,
 } from '@agnes/protocol'
@@ -573,7 +574,11 @@ export class DecisionCommands {
       this.live()
       const values: DecisionSnapshot[] = []
       for (const { value } of this.s.readDecisions().values()) {
-        if (this.owns(value.handle) && value.request.lane === this.s.lane)
+        if (
+          !isRetiredOutcomeDecision(value.request) &&
+          this.owns(value.handle) &&
+          value.request.lane === this.s.lane
+        )
           values.push(detached(await this.automatic(await this.expire(value))))
       }
       return values
@@ -600,6 +605,8 @@ export class DecisionCommands {
       const original = this.read(command.handle)
       await context.authorize(detached(original))
       if (!humanDecisionActorAllowed(this.s, context, original.request.spec)) fail('HUMAN_REQUIRED')
+      // Retired questions remain in the ledger for audit only, including previously answered commands.
+      if (isRetiredOutcomeDecision(original.request)) fail('NOT_PENDING')
       if (original.answerCommand?.commandId === command.commandId) {
         if (original.answerCommand.digest !== digest) fail('COMMAND_CONFLICT')
         return detached(original.answerCommand)

@@ -19,7 +19,14 @@ import { requestTimeout } from '../src/step/time-limit.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, noTimers, shellTool, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
+import {
+  actor,
+  noTimers,
+  shellTool,
+  testFsOps,
+  testWorkspaceInvocation,
+  writeTool,
+} from './helpers/open-session.js'
 
 const logger = {
   debug: () => undefined,
@@ -555,6 +562,59 @@ describe('recovery descriptor and close reasons', () => {
       }
     },
   )
+
+  it('approves a child mutation before dispatch and never asks for a verdict or repeats it', async () => {
+    const storage = new MemoryStorage()
+    const provider = fakeProvider([
+      toolTurn('write_note', {}),
+      toolTurn('write_note', {}),
+      textTurn('unconfirmed'),
+    ])
+    Object.assign(provider, { models: () => [model()] })
+    const ask = vi.fn(fakeSeams().approval.ask)
+    const seams = fakeSeams({ approval: { ask } })
+    const k = kernel({ storage, provider, seams })
+    const write = vi.fn(async () => {
+      throw new Error('lost after send')
+    })
+    k.tools.add(writeTool(write), { source: 't', trust: 'builtin' })
+    try {
+      const fs = testFsOps()
+      const parent = await k.session('parent', {
+        ...sessionOpts,
+        childWorkspaceRuntime: {
+          reserve: async () => ({
+            runtime: { fs, invocation: testWorkspaceInvocation(fs, seams) },
+            commit: () => true,
+            close: async () => undefined,
+          }),
+        },
+      })
+      const child = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'tool' })
+      await child.run('tool')
+      const results = await storage.scan(child.key, { type: 'tool/result', limit: 10 })
+      expect(results.map((row) => row.data)).toMatchObject([
+        { code: 'TOOL_OUTCOME_UNKNOWN', isError: true },
+        { code: 'E_VERIFICATION_REQUIRED', isError: true },
+      ])
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(ask).toHaveBeenCalledTimes(1)
+      const decisions = await storage.scan(child.key, { type: 'decision/state', limit: 10 })
+      expect(
+        new Set(decisions.map((row) => (row.data as { request: { owner: string } }).request.owner)),
+      ).toEqual(new Set(['core/tool-permission']))
+      const [marker] = await storage.scan(child.key, { type: 'x/core/uncertain-effect-fence', limit: 1 })
+      const { entry } = marker!.data as { entry: { effectId: string } }
+      expect(decisions.at(-1)?.data).toMatchObject({ consumption: { effectId: entry.effectId } })
+      expect(await storage.scan(child.key, { type: 'effect/settled', limit: 10 })).toContainEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({ effectId: entry.effectId, outcome: 'unknown' }),
+        }),
+      )
+    } finally {
+      await k.close()
+    }
+  })
 
   it('does not re-run a replay:never tool after abort', async () => {
     let runs = 0

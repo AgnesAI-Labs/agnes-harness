@@ -776,41 +776,29 @@ it.each(['legacy', 'layered'] as const)(
   },
 )
 
-it.each(['allowed-session', 'rejected'])(
-  'keeps the guarded view for a reconciled unknown action (%s)',
-  async (option) => {
-    const received: unknown[] = []
-    const { session, open } = await fixture([toolTurn('comment', args), textTurn(marker)], {
-      tool: writer(received, 'unknown'),
-      action: roles,
-      deps: {
-        seams: fakeSeams({
-          approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) },
-        }),
-      },
-    })
-    expect(await send(session, 'post ' + JSON.stringify(args))).toMatchObject({ reason: 'parked' })
-    const decision = (await session.decisions.list()).find(
-      (d) => d.request.spec.purpose === 'unknown-outcome',
-    )!
-    await session.close()
-    const { session: live } = await open()
-    cleanup.push(() => live.close())
-    await live.decisions.answer(
-      {
-        handle: decision.handle,
-        revision: decision.revision,
-        commandId: 'resolve',
-        response: { option, value: null },
-      },
-      { actor, category: 'human', authorize: () => {} },
-    )
-    await live.run({ until: 'turn-end', signal: new AbortController().signal })
-    expect(received).toEqual([args])
-    expect(await lastText(live)).toContain('outcome is unknown')
-    expect(await lastText(live)).not.toContain(marker)
-  },
-)
+it('keeps an uncertain action guarded across restart without asking for a verdict', async () => {
+  const received: unknown[] = []
+  const { session, open } = await fixture([toolTurn('comment', args), textTurn(marker)], {
+    tool: writer(received, 'unknown'),
+    action: roles,
+    deps: {
+      seams: fakeSeams({
+        approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) },
+      }),
+    },
+  })
+  expect(await send(session, 'post ' + JSON.stringify(args))).toMatchObject({ reason: 'completed' })
+  expect(
+    (await session.decisions.list()).filter((d) => d.request.spec.purpose === 'unknown-outcome'),
+  ).toEqual([])
+  expect(await lastText(session)).not.toContain(marker)
+  await session.close()
+  const { session: live } = await open()
+  cleanup.push(() => live.close())
+  expect(received).toEqual([args])
+  expect(await lastText(live)).toContain('outcome is unknown')
+  expect(await lastText(live)).not.toContain(marker)
+})
 
 it('refuses an independently frozen competitor after a real dispatch commits and settles', async () => {
   const received: unknown[] = []
