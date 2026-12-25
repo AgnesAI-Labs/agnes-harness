@@ -76,28 +76,28 @@ async function exercise(executable: string, args: string[]) {
     if (!stdin || !stdout) throw new Error('Missing work pipe')
     const control = processHandle.stdio[3] as Duplex
     const secretPipe = processHandle.stdio[4] as Duplex
-    const provider = createProvider(
-      createNativeDial(async () => {
-        const key = randomBytes(32)
-        secretPipe.end(
-          packet(Buffer.from(JSON.stringify({ ...spec, contractSha256, secret: key.toString('base64') }))),
-        )
-        return {
-          verifiedPeer: spec,
-          role: 'execution',
-          pairingKey: key,
-          contractSha256,
-          work: { incoming: stdout, send: (bytes) => stdin.write(bytes) },
-          control: { incoming: control, send: (bytes) => control.write(bytes) },
-          grantCurrent: (_, revision) => revision === 1,
-          close() {
-            stdin.end()
-            control.end()
-          },
-        }
-      }),
-    )
-    const conn = await provider.connect(spec, signal)
+    // The diagnostic process authenticates transport lanes but provides no
+    // execution inspection. Exercise its diagnostic lease at that boundary.
+    const dial = createNativeDial(async () => {
+      const key = randomBytes(32)
+      secretPipe.end(
+        packet(Buffer.from(JSON.stringify({ ...spec, contractSha256, secret: key.toString('base64') }))),
+      )
+      return {
+        verifiedPeer: spec,
+        role: 'execution',
+        pairingKey: key,
+        contractSha256,
+        work: { incoming: stdout, send: (bytes) => stdin.write(bytes) },
+        control: { incoming: control, send: (bytes) => control.write(bytes) },
+        grantCurrent: (_, revision) => revision === 1,
+        close() {
+          stdin.end()
+          control.end()
+        },
+      }
+    })
+    const conn = await dial(spec, signal)
     const owner = {
       actor: 'user',
       profile: 'test',
@@ -146,7 +146,13 @@ async function exercise(executable: string, args: string[]) {
       expect(processHandle.kill()).toBe(true)
       await lost
       await expect(select(fresh)).rejects.toThrow()
-    } else await conn.close(fresh, signal)
+    } else {
+      await conn.close(fresh, signal)
+      // Even a live, authenticated channel cannot become an execution device.
+      await expect(createProvider(async () => conn).connect(spec, signal)).rejects.toThrow(
+        'UNVERIFIED_HELPER',
+      )
+    }
     await conn.dispose()
   } finally {
     processHandle.kill()

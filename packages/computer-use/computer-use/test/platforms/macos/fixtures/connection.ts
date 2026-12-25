@@ -2,7 +2,13 @@ import type { Connection, LaunchSpec, StopResult } from '@agnes/cua-contract'
 import { macCapabilities } from '@agnes/cua-macos'
 
 export function activeMacPermissions() {
-  return { accessibility: true, screen: true, locked: false }
+  return {
+    accessibility: true,
+    screen: true,
+    locked: false,
+    capabilities: macCapabilities,
+    inputIsolated: false,
+  }
 }
 
 // The dial owns the launch identity. The transport already owns the lease ID
@@ -11,7 +17,7 @@ export function mockMacConnection(
   spec: LaunchSpec,
   transport: Connection,
   connection: string,
-  inspect = activeMacPermissions,
+  inspect: () => { accessibility: boolean; screen: boolean; locked: boolean } = activeMacPermissions,
 ): Connection {
   const lifetime = new AbortController()
   const isolation = new AbortController()
@@ -57,7 +63,7 @@ export function mockMacConnection(
           spec: peer.spec,
           connection: peer.connection,
           capabilityRevision,
-          capabilities: screen ? macCapabilities : { ...macCapabilities, methods: [] },
+          capabilities: macCapabilities,
           permissions: { accessibility, screenRecording: screen },
           sessionLocked: locked,
           inputIsolated,

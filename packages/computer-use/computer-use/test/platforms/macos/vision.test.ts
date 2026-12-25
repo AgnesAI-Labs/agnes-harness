@@ -1,6 +1,8 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { macDevelopmentDial } from '@agnes/cua-macos'
+import { localMethods } from '@agnes/cua'
+import { operationKind, Request } from '@agnes/cua/protocol'
+import { macCapabilities, macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { expect, it, vi } from 'vitest'
@@ -15,9 +17,9 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-const fake = vi.hoisted(() => ({ screen: false, revision: 1, confirm: vi.fn(), history: vi.fn() }))
+const fake = vi.hoisted(() => ({ screen: false, revision: 1, fault: '', confirm: vi.fn(), history: vi.fn() }))
 function inspectMac() {
-  return { locked: false, screen: fake.screen, accessibility: true }
+  return { locked: false, screen: fake.screen, accessibility: true, inputMonitoring: true }
 }
 vi.mock('@agnes/cua-macos/catalog', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos/catalog')>()),
@@ -30,19 +32,56 @@ vi.mock('@agnes/cua-macos/catalog', async (load) => ({
       strong: true,
       running: true,
     },
+    {
+      name: 'Viewer',
+      bundle: 'org.test.viewer',
+      identity: 'c'.repeat(64),
+      binding: 'd'.repeat(64),
+      strong: true,
+      running: true,
+    },
   ],
 }))
-vi.mock('@agnes/cua-macos/device', () => ({
-  acquireMacDevice: async () => ({
-    verified: { capabilitySet: 'macos-ax-v1', helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
-    inspect: inspectMac,
-    release() {},
+// Keep installation verification, TCC and the native transport outside the
+// test. Run the actual acquisition, catalog, binding and summary adapters.
+vi.mock('@agnes/cua-macos/lock', () => ({ acquire: () => () => {} }))
+vi.mock('@agnes/cua-macos/install', () => ({
+  macArchitecture: () => 'arm64',
+  macInstaller: () => ({
+    verify: () => ({
+      app: '/fixture',
+      executableSha256: 'test',
+      capabilitySet: 'macos-ax-v1',
+      helperBuild: 'fixture',
+      manifestDigest: 'a'.repeat(64),
+    }),
   }),
 }))
-vi.mock('@agnes/cua-macos/install', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('node:child_process', async (load) => ({
+  ...(await load<typeof import('node:child_process')>()),
+  execFileSync(_path: string, args: string[]) {
+    switch (args.join(' ')) {
+      case '--control-epoch':
+        return Buffer.from(JSON.stringify({ instance: '1.2.3.4', controlEpoch: 0 }))
+      case '--desktop-peer-status /fixture/socket':
+        return Buffer.from('verified')
+      case '--catalog-check':
+        return Buffer.from('agh-cu-catalog-v2')
+      case '--launch --capability-status test':
+        if (fake.fault === 'exit') throw Object.assign(Error(), { status: 77 })
+        return Buffer.from(JSON.stringify(inspectMac()))
+      case '--guide-check':
+        if (fake.fault === 'timeout') throw Object.assign(Error(), { status: 75 })
+        return Buffer.from(fake.fault || 'agh-cu-guide-v1')
+      default:
+        throw Error('unexpected command')
+    }
+  },
+}))
 vi.mock('../../../src/platforms/macos/approval.js', () => ({
   macApproval: () => ({
     mode: 'app',
+    desktopSocket: '/fixture/socket',
     preflight: async () => {},
     current: () => true,
     grantRevision: () => fake.revision,
@@ -68,6 +107,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   fake.screen = true
   fake.revision = 1
   const seen: unknown[] = []
+  let viewer = ''
   let unavailable = false
   let metadataOnly = true
   let twins = false
@@ -100,6 +140,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         expect(op).toEqual({ method: 'screenshot', params: { appHandle: 'a', windowId: 'w' } })
         privateFrames.push(method.operationId)
       } else seen.push(op)
+      if (op.method === 'getApp' && op.params.selector === viewer)
+        return { appHandle: 'v', name: 'Viewer', running: true }
       if (op.method === 'getApp') return { appHandle: 'a', name: 'Editor', running: true }
       if (op.method === 'show') {
         expect(method.toolUseId).toBe(preflight?.toolUseId)
@@ -163,7 +205,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
           bounds,
         }
       if (op.method === 'wait') return { matched: false, timedOut: true, changed: false }
-      if (op.method === 'click') return { dispatched: true }
+      if (['click', 'pressKey', 'scroll'].includes(op.method)) return { dispatched: true }
       throw Error('unexpected operation')
     }
     helper.dispose = async () => {
@@ -179,8 +221,19 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     }),
     { maxEdge: 1024, maxBytes: 65536 },
   )
-  const run = async (method: string, params: Record<string, string | number>, revoke = false) => {
-    const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID(), imageInput: true }
+  const run = async (
+    method: string,
+    params: Record<string, string | number | boolean>,
+    revoke = false,
+    session = id.session,
+  ) => {
+    const call = {
+      ...id,
+      session,
+      generation: review.generation,
+      toolUseId: crypto.randomUUID(),
+      imageInput: true,
+    }
     const input = { method, params }
     if (method === 'click' && !clickId && fake.history()) clickId = call.toolUseId
     if (method === 'screenshot') screenshotId = call.toolUseId
@@ -210,12 +263,36 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         params: { appHandle: 'a', windowId: 'w', cursor: 'next' },
       }),
     ).toBe(true)
-    expect(await run('getCapabilities', {})).toMatchObject({ platform: 'darwin', browser: false })
+    const methods = Request.anyOf.map((branch) => branch.properties.method.const)
+    expect(new Set(methods)).toEqual(new Set([...localMethods, ...macCapabilities.methods]))
+    const summary = () => run('getCapabilities', {})
+    const cold = await summary()
+    expect(cold).toMatchObject({ platform: 'darwin', browser: false, methods })
+    const running = await run('listApps', {})
+    if (!Array.isArray(running)) throw Error('missing catalog')
+    const second = running.find(
+      (app) => app && typeof app === 'object' && 'displayName' in app && app.displayName === 'Viewer',
+    )
+    if (!second || typeof second !== 'object' || !('id' in second)) throw Error('missing viewer')
+    viewer = String(second.id)
     const apps = await run('findApps', { query: 'Editor' })
     if (!Array.isArray(apps) || typeof apps[0] !== 'object' || !apps[0] || !('id' in apps[0]))
       throw Error('missing app')
     const selector = String(apps[0].id)
     expect(await run('getApp', { selector })).toMatchObject({ appHandle: 'a' })
+    expect(await summary()).toEqual(cold)
+    expect(await run('getApp', { selector: viewer })).toMatchObject({ appHandle: 'v' })
+    expect(await summary()).toEqual(cold)
+    // This is the historical read-only subset. Require positive isolation
+    // evidence for it, never infer it merely from a second live binding.
+    fake.fault = 'input-isolated'
+    expect(await summary()).toEqual({
+      ...cold,
+      keyboard: [],
+      methods: methods.filter((method) => operationKind(method) !== 'write'),
+    })
+    fake.fault = ''
+    expect(await summary()).toEqual(cold)
     const noWindow = { kind: 'deny', code: 'WINDOW_NOT_EXPOSED' }
     expect(await run('show', { appHandle: 'a' })).toMatchObject(noWindow)
     expect(await run('listWindows', { appHandle: 'a' })).toMatchObject([{ metadataOnly: true }])
@@ -300,6 +377,19 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     })
     await run('screenshot', window)
     const late = screenshotId
+    // A failed summary cannot consume the previously authorized frame,
+    // disturb the paired input channel or publish a false read-only subset.
+    for (const [fault, code] of [
+      ['timeout', 'TIMEOUT'],
+      ['exit', 'DESKTOP_UNAVAILABLE'],
+    ] as const) {
+      fake.fault = fault
+      await expect(run('getCapabilities', {}, false, 'other')).rejects.toThrow(code)
+      await expect(summary()).rejects.toThrow(code)
+      fake.fault = ''
+      expect(await summary()).toEqual(cold)
+      expect(lifecycle.snapshot()).toMatchObject({ paired: true, cleanup: 'clear' })
+    }
     expect(await run('click', point)).toEqual({ dispatched: true })
     expect(new Set(privateFrames).size).toBe(2)
     expect(stage).toHaveBeenCalledTimes(2)
@@ -331,9 +421,27 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       fake.history.mockReset()
     }
     await expect(run('click', point)).rejects.toThrow()
+    const key = { ...window, key: 'ArrowRight' }
+    const scroll = { ...window, x: 50, y: 50, relative: true, deltaLinesX: 0, deltaLinesY: 1 }
+    for (const [method, params] of [
+      ['pressKey', key],
+      ['scroll', scroll],
+    ] as const) {
+      expect(await run('getState', window)).toMatchObject({ snapshotId: 'new' })
+      expect(await run(method, params)).toMatchObject({ dispatched: true })
+      expect(await summary()).toEqual(cold)
+    }
+    expect(macDevelopmentDial).toHaveBeenCalledTimes(2)
+    expect(await Promise.all([summary(), summary(), summary()])).toEqual([cold, cold, cold])
+    fake.screen = false
+    expect((await summary()).methods).toEqual(methods.filter((method) => method !== 'screenshot'))
+    expect(await run('getState', window)).toMatchObject({ snapshotId: 'new' })
+    fake.screen = true
+    expect(await summary()).toEqual(cold)
     await expect(run('listWindows', { appHandle: 'a' }, true)).rejects.toThrow('STALE_REVIEW')
     expect(seen).toEqual([
       { method: 'getApp', params: { selector } },
+      { method: 'getApp', params: { selector: viewer } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'getState', params: { appHandle: 'a', windowId: 'parked' } },
@@ -357,6 +465,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'click', params: point },
       { method: 'screenshot', params: window },
       { method: 'wait', params: { ...window, condition: 'pixels', after: screenshotId, timeoutMs: 100 } },
+      { method: 'getState', params: window },
+      { method: 'pressKey', params: key },
+      { method: 'getState', params: window },
+      { method: 'scroll', params: scroll },
+      { method: 'getState', params: window },
     ])
   } finally {
     await lifecycle.close('exit')

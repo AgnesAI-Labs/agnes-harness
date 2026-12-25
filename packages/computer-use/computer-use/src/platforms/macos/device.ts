@@ -72,19 +72,12 @@ export async function acquireMacPlatform(
       approval,
       inspect() {
         const status = inspect()
-        const inputIsolated = typeof status.inputReady === 'boolean' ? !status.inputReady : null
         return {
-          capabilities,
+          capabilities: capabilities === diagnostics ? diagnostics : status.capabilities,
           permissions: { accessibility: status.accessibility, screenRecording: status.screen },
           sessionLocked: status.locked,
-          inputIsolated,
-          // An isolated device can still serve AX reads. Only summaries
-          // need this probe because catalog and binding verify their own route.
-          ready:
-            capabilities !== diagnostics &&
-            status.accessibility === true &&
-            status.locked === false &&
-            (!summary || inputIsolated !== null),
+          inputIsolated: status.inputIsolated,
+          ready: capabilities !== diagnostics && status.accessibility === true && status.locked === false,
         }
       },
       provider(authority, onExit, onTargetLost) {

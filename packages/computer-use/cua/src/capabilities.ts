@@ -5,7 +5,7 @@ import type {
   DeviceFeature,
   DeviceInspection,
 } from '@agnes/cua-contract'
-import { menuPasteSupported } from './interaction.js'
+import { type interactionLimits, menuPasteSupported, requestable } from './interaction.js'
 import {
   type CuaCapabilities,
   type CuaMethod,
@@ -68,7 +68,7 @@ type CapabilityPolicy = Pick<
   | 'allowSystemInput'
   | 'c10'
   | 'maxWay'
->
+> & { limits?: ReturnType<typeof interactionLimits> | undefined }
 type DeviceSnapshot = Pick<
   Extract<DeviceInspection, { kind: 'execution' }>,
   'permissions' | 'sessionLocked' | 'inputIsolated' | 'windows' | 'capabilities'
@@ -104,6 +104,7 @@ function available(
   live: DeviceSnapshot | undefined,
   facts: CapabilityPolicy,
   catalog?: ActionCatalog,
+  request?: CuaOperation,
 ) {
   const { platform } = facts
   const supported = live && intersectCapabilities(declared, live.capabilities)
@@ -130,11 +131,27 @@ function available(
     if (!readable) return false
     if (local.has(method)) return true
     if (!supported?.methods.includes(method)) return false
-    if (operationKind(method) === 'write' && !canWrite) return false
+    if (operationKind(method) === 'write') {
+      // The result has no "unknown" input state. A catalog-only read needs
+      // no input probe, but a full summary must not claim a smaller device.
+      if ((!request || request.method === 'getCapabilities') && live?.inputIsolated === null)
+        throw Error('DESKTOP_UNAVAILABLE')
+      if (!canWrite) return false
+      if (facts.limits && !requestable(method, platform, supported.features, facts.limits)) return false
+    }
     if (method === 'screenshot' && !pixels) return false
     if (method === 'paste' && facts.allowClipboard !== true) return false
     if (dynamic(method) && !has('dynamicActions')) return false
-    if ((method === 'sendKeyEvent' || method === 'toggleMouse') && !has('heldInput')) return false
+    if ((method === 'sendKeyEvent' || method === 'toggleMouse') && !has('heldInput')) {
+      // Losing monitoring blocks new holds. A retained method may still
+      // release its original press, checked by lease, route and grant at send.
+      if (
+        !declared.features.includes('heldInput') ||
+        request?.method !== method ||
+        request.params.direction !== 'up'
+      )
+        return false
+    }
     if (keyboard(method) && !targets.length) return false
     return true
   })
@@ -263,7 +280,26 @@ export async function inspectCapabilities(
     evidence.kind === 'execution' ? evidence : undefined,
     facts,
     catalog,
+    op,
   )
-  if (!supports(op, facts, scope)) throw Error('UNSUPPORTED')
+  if (!supports(op, facts, scope)) {
+    if (status.kind === 'execution' && desktopVerified(facts.platform, status))
+      throw Error(refusal(op, status))
+    throw Error('UNSUPPORTED')
+  }
   return { status: evidence, summary: scope.summary, options: scope.options }
+}
+
+function refusal(op: CuaOperation, status: DeviceSnapshot) {
+  if (status.sessionLocked === true) return 'SESSION_LOCKED'
+  if (status.sessionLocked === null) return 'DESKTOP_UNAVAILABLE'
+  const { accessibility, screenRecording } = status.permissions
+  const frame = needsFrame(op)
+  if (accessibility === false || (frame && screenRecording === false)) return 'PERMISSION_REQUIRED'
+  if (accessibility === null || (frame && screenRecording === null)) return 'DESKTOP_UNAVAILABLE'
+  if (operationKind(op.method) === 'write') {
+    if (status.inputIsolated === true) return 'INPUT_ISOLATED'
+    if (status.inputIsolated === null) return 'DESKTOP_UNAVAILABLE'
+  }
+  return 'UNSUPPORTED'
 }

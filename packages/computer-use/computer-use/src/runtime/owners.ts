@@ -221,6 +221,7 @@ export function desktopOwners(
         if (
           error instanceof Error &&
           [
+            'TIMEOUT',
             'DESKTOP_UPDATE_REQUIRED',
             'PAIRING_INCOMPLETE',
             'DESKTOP_PEER_MISMATCH',

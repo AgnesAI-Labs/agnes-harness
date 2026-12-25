@@ -9,7 +9,7 @@ import { expect, it, vi } from 'vitest'
 import { macNativeAction } from '../../../src/platforms/macos/index.js'
 import { setup } from '../../fixtures/desktop.js'
 import { home } from '../../fixtures/history.js'
-import { mockMacConnection } from './fixtures/connection.js'
+import { activeMacPermissions, mockMacConnection } from './fixtures/connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
@@ -18,7 +18,7 @@ vi.mock('@agnes/cua-macos', async (load) => ({
 const fake = vi.hoisted(() => ({ epoch: 0, screen: false, release: vi.fn() }))
 vi.mock('@agnes/cua-macos/catalog', () => ({ readCatalog: vi.fn() }))
 function inspectMac() {
-  return { locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }
+  return { ...activeMacPermissions(), screen: fake.screen, helperBuild: 'fixture' }
 }
 vi.mock('@agnes/cua-macos/device', () => ({
   acquireMacDevice: vi.fn(async () => ({
@@ -95,7 +95,10 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
       browser: false,
     })
     expect(result).not.toHaveProperty('helperBuild')
-    expect(result).toMatchObject({ methods: ['getCapabilities', 'getActionSchema'], keyboard: [] })
+    expect(result).toMatchObject({
+      methods: expect.arrayContaining(['getState', 'click', 'pressKey', 'scroll']),
+      keyboard: ['app', 'window'],
+    })
     expect(() => review.invocation(handle)).toThrow()
     expect(macDevelopmentDial).not.toHaveBeenCalled()
     expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' })

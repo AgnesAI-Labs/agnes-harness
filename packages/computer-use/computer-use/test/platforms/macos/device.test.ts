@@ -1,7 +1,12 @@
-import { macActionCatalog } from '@agnes/cua-macos'
+import { createCuaApi, localMethods } from '@agnes/cua'
+import { operationKind, Request } from '@agnes/cua/protocol'
+import { macActionCatalog, macCapabilities } from '@agnes/cua-macos'
 import { probe } from '@agnes/cua-macos/device'
+import { Check } from '@sinclair/typebox/value'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { acquireMacPlatform } from '../../../src/platforms/macos/device.js'
+import { createToolDefinition } from '../../../src/plugin.js'
+import { readOptions } from '../../../src/read-options.js'
 import { applicationCatalog } from '../../../src/runtime/catalog.js'
 import { connectDesktop } from '../../../src/runtime/connection.js'
 import { ReviewScope } from '../../../src/runtime/method-review.js'
@@ -16,7 +21,7 @@ const install = {
   executableSha256: 'test',
   contractSha256: 'test',
 }
-const worker = { accessibility: true, screen: false, locked: false, inputMonitoring: false }
+const worker = { accessibility: true, screen: false, locked: false, inputMonitoring: true }
 const state = { peer: 'verified', guide: 'agh-cu-guide-v1', catalog: 'agh-cu-catalog-v2', leases: 0 }
 
 vi.mock('@agnes/cua-macos/install', () => ({
@@ -45,6 +50,8 @@ vi.mock('node:child_process', () => ({
       case '--desktop-peer-status /fixture/socket':
         return Buffer.from(state.peer)
       case '--guide-check':
+        if (state.guide === 'timeout') throw Object.assign(Error(), { code: 'ETIMEDOUT' })
+        if (state.guide === 'exit') throw Object.assign(Error(), { status: 77 })
         return Buffer.from(state.guide)
       case '--catalog-check':
         return Buffer.from(state.catalog)
@@ -88,7 +95,7 @@ function scope(op: SessionScope['op']): SessionScope {
 }
 
 beforeEach(() => {
-  Object.assign(worker, { accessibility: true, screen: false, locked: false })
+  Object.assign(worker, { accessibility: true, screen: false, locked: false, inputMonitoring: true })
   Object.assign(state, { peer: 'verified', guide: 'agh-cu-guide-v1', catalog: 'agh-cu-catalog-v2' })
 })
 
@@ -140,31 +147,36 @@ it('projects AX reads and writes independently of screen capture in the unpaired
   try {
     const { discovery } = session.methods
     if (!discovery) throw Error('Missing summary')
+    const methods = Request.anyOf.map((branch) => branch.properties.method.const)
+    expect(new Set([...localMethods, ...macCapabilities.methods])).toEqual(new Set(methods))
     const ax = discovery(true)
-    expect(ax.methods).toEqual(expect.arrayContaining(['findApps', 'listWindows', 'getState', 'invoke']))
-    expect(ax.methods).not.toContain('screenshot')
+    expect(ax.methods).toEqual(methods.filter((name) => name !== 'screenshot'))
     worker.screen = true
-    expect(discovery(true).methods).toHaveLength(32)
-    expect(discovery(false).methods).not.toContain('screenshot')
-    // Permission facts survive an unverifiable endpoint, but they cannot
-    // establish that the device currently supports even a read.
-    state.guide = 'unavailable'
-    for (const screen of [false, true]) {
-      worker.screen = screen
-      const unknown = discovery(true)
-      expect(unknown.permissions).toEqual({ accessibility: true, screenRecording: screen })
-      expect(new Set(unknown.methods)).toEqual(new Set(['getCapabilities', 'getActionSchema']))
-      expect(unknown.keyboard).toEqual([])
+    const full = discovery(true)
+    expect(full.methods).toEqual(methods)
+    expect(discovery(false).methods).toEqual(ax.methods)
+    for (const fault of ['unavailable', 'timeout', 'exit']) {
+      state.guide = fault
+      expect(() => discovery(true)).toThrow(fault === 'timeout' ? 'TIMEOUT' : 'DESKTOP_UNAVAILABLE')
+      state.guide = 'agh-cu-guide-v1'
+      expect(discovery(true)).toEqual(full)
     }
-    worker.screen = false
     state.guide = 'input-isolated'
     const isolated = discovery(true)
-    expect(isolated.methods).toContain('getState')
-    expect(isolated.methods).not.toContain('invoke')
+    expect(isolated.methods).toEqual(methods.filter((name) => operationKind(name) !== 'write'))
+    expect(isolated.keyboard).toEqual([])
     state.guide = 'agh-cu-guide-v1'
-    expect(discovery(true)).toEqual(ax)
-    worker.locked = true
-    expect(discovery(true).methods).not.toContain('getState')
+    worker.inputMonitoring = false
+    expect(discovery(true).methods).toEqual(
+      methods.filter((name) => !['sendKeyEvent', 'toggleMouse', 'drag'].includes(name)),
+    )
+    worker.inputMonitoring = true
+    for (const fault of ['accessibility', 'locked'] as const) {
+      worker[fault] = fault === 'locked'
+      expect(discovery(true).methods).toEqual(['getCapabilities', 'getActionSchema'])
+      worker[fault] = fault !== 'locked'
+      expect(discovery(true)).toEqual(full)
+    }
   } finally {
     await session.close()
   }
@@ -197,7 +209,9 @@ it.each([
   ['offline', 'DESKTOP_UNAVAILABLE'],
   ['isolated', 'INPUT_ISOLATED'],
   ['unavailable', 'DESKTOP_UNAVAILABLE'],
+  ['timeout', 'TIMEOUT'],
 ] as const)('refuses %s AX acquisition and releases its lease', async (fault, error) => {
+  if (fault === 'timeout') state.guide = 'timeout'
   if (fault === 'denied') worker.accessibility = false
   if (fault === 'locked') worker.locked = true
   if (fault === 'mismatch' || fault === 'offline') state.peer = fault
@@ -205,4 +219,35 @@ it.each([
     state.guide = fault === 'isolated' ? 'input-isolated' : ''
   await expect(platform.acquire(scope(operation), signal)).rejects.toThrow(error)
   expect(state.leases).toBe(0)
+})
+
+it('shares the Mac provider variants with both model schemas and the object API', async () => {
+  const options = readOptions('darwin')
+  for (const feature of ['html', 'expandedState', 'statePages'] as const)
+    expect(options?.[feature]).toBe(macCapabilities.features.includes(feature))
+  const window = { appHandle: 'a', windowId: 'w' }
+  const invoke = vi.fn(async () => ({ dispatched: true }))
+  for (const view of ['text', 'vision'] as const) {
+    const tool = createToolDefinition(view, '2020-12', options)
+    if (!tool.modelParameters) throw Error('missing model schema')
+    const expected = Request.anyOf
+      .map((branch) => branch.properties.method.const)
+      .filter((method) => view === 'vision' || method !== 'screenshot')
+    const api = createCuaApi(invoke, view, options)
+    const html = { ...window, text: 'body', format: 'html' } as const
+    for (const schema of [tool.parameters, tool.modelParameters]) {
+      expect(
+        schema.anyOf.map(
+          (branch: { properties: { method: { const: string } } }) => branch.properties.method.const,
+        ),
+      ).toEqual(expected)
+      expect(Check(schema, { method: 'paste', params: html })).toBe(false)
+      expect(Check(schema, { method: 'paste', params: { ...html, format: 'text' } })).toBe(true)
+      const point = { ...window, x: 0, y: 1 }
+      expect(Check(schema, { method: 'click', params: point })).toBe(view === 'vision')
+      expect(Check(schema, { method: 'click', params: { ...point, relative: true } })).toBe(true)
+    }
+    await expect(api.paste(html)).rejects.toThrow('INVALID_REQUEST')
+    expect(invoke).not.toHaveBeenCalled()
+  }
 })

@@ -80,26 +80,46 @@ export async function connectDesktop(
       s.sessionLocked === false &&
       s.permissions.accessibility === true &&
       desktopVerified(target.platform, s)
-    const readable = () => current() && ready(device.inspect())
+    function requireReadable() {
+      const status = device.inspect()
+      if (status.sessionLocked === true) throw Error('SESSION_LOCKED')
+      if (status.permissions.accessibility === false) throw Error('PERMISSION_REQUIRED')
+      if (!ready(status)) throw Error('DEVICE_UNAVAILABLE')
+      return true
+    }
+    const readable = () => current() && requireReadable()
     function discovery(imageInput?: boolean) {
       const status = device.inspect()
+      // A transport failure is not a smaller platform declaration. Let the
+      // shared projection handle confirmed locks and missing permissions.
+      if (
+        !diagnostics &&
+        !status.ready &&
+        status.sessionLocked !== true &&
+        status.permissions.accessibility !== false
+      )
+        throw Error('DESKTOP_UNAVAILABLE')
+      const { isolated, task } = options.reviewScope
+      const limits = task?.limits
       const rules = platform.actionCatalog?.(identity.integrity)
       return summarizeCapabilities(
         capabilities,
-        status,
+        isolated ? { ...status, inputIsolated: true } : status,
         {
           platform: target.platform,
-          locked: status.sessionLocked !== false,
+          locked: false,
           view: imageInput ? 'vision' : 'text',
           readModes: imageInput ? ['ax', 'vision', 'readPixels', 'publishModel'] : ['ax'],
           destinations: ['model'],
-          admitted:
-            !diagnostics && ready(status)
-              ? [...localMethods, ...capabilities.methods]
-              : ['getCapabilities', 'getActionSchema'],
-          allowClipboard: true,
+          admitted: catalog
+            ? [scope.op.method]
+            : diagnostics
+              ? ['getCapabilities', 'getActionSchema']
+              : [...localMethods, ...capabilities.methods],
+          limits,
+          allowClipboard: limits?.allowClipboard ?? true,
           allowSystemInput: false,
-          maxWay: 'focus',
+          maxWay: limits?.maxWay ?? 'focus',
         },
         rules?.providerBuild === identity.integrity ? rules : undefined,
       )
@@ -145,7 +165,7 @@ export async function connectDesktop(
       if (!approval) throw Error('DESKTOP_UNAVAILABLE')
       if (!options.selectionCurrent?.()) throw Error('STALE_TARGET')
       // Refuse an ineligible desktop before prompting the user or opening a native lease.
-      if (!ready(device.inspect())) throw Error('DEVICE_UNAVAILABLE')
+      requireReadable()
       await approval.preflight(signal, async () => {
         await scope.report?.('waiting', candidate.name, !candidate.running && ensureRunning)
       })

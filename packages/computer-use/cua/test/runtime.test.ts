@@ -1066,7 +1066,7 @@ it.each(['unchanged', 'permission', 'subject', 'revoked', 'disconnected'] as con
       if (change === 'unchanged') await expect(result).resolves.toEqual({ dispatched: true })
       else {
         const errors = {
-          permission: 'UNSUPPORTED',
+          permission: 'PERMISSION_REQUIRED',
           subject: 'STALE_REVIEW',
           revoked: 'DENIED',
           disconnected: 'CONTROL_LOST',

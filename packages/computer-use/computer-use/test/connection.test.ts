@@ -75,10 +75,11 @@ function mount(profile: (typeof platforms)[number]) {
   const live = {
     editors: new Map<string, ReturnType<typeof editor>>(),
     queue: async (_session: string, _signal: AbortSignal) => {},
-    isolated: false,
+    isolated: false as boolean | null,
     locked: false,
     accessibility: true,
     vision: false,
+    instruction: 'Inspect Editor and copy the draft',
     resources: 0,
     lost: new Map<string, () => void>(),
     exited: new Map<string, () => void>(),
@@ -96,6 +97,7 @@ function mount(profile: (typeof platforms)[number]) {
     beforePermit: async () => {},
     afterPermit: async () => {},
     beforeInvoke: () => {},
+    duringWrite: async () => {},
   }
   const unsupported = (): never => {
     throw Error('Unexpected interaction')
@@ -200,6 +202,7 @@ function mount(profile: (typeof platforms)[number]) {
                 approvals.delete(signed.toolUseId)
                 expect(op.params.elementId).toBe('button')
                 expect(op.params.windowId).toBe(target.window.windowId)
+                await live.duringWrite()
                 target.press()
               }
               if (op.method === 'getState' && op.params.windowId === target.window.windowId)
@@ -278,7 +281,7 @@ function mount(profile: (typeof platforms)[number]) {
     }
     const ready = await review.prepare(call, input, abort, {
       seq: 1,
-      text: 'Inspect Editor and copy the draft',
+      text: live.instruction,
     })
     if (!('reviewId' in ready)) return ready
     if (method === 'invoke') expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
@@ -490,6 +493,11 @@ it.each([true, false])('keeps hot AX after queued cancellation (screen %s)', asy
     const other = await bind('other')
     const button = { ...first.window, snapshotId: before.snapshotId, elementId: 'button' }
     expect(await run('invoke', button, 'other')).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    live.duringWrite = async () => {
+      expect(await run('getCapabilities', {})).toEqual(cold)
+      expect(await run('getCapabilities', {}, 'other')).toEqual(cold)
+      expect(live.resources).toBe(2)
+    }
     expect(await run('invoke', button)).toMatchObject({ dispatched: true })
     expect(await run('getState', first.window)).toMatchObject({ tree: expect.stringContaining('copies=1') })
     expect(await run('getState', other.window, 'other')).toMatchObject({
@@ -525,12 +533,18 @@ it('withdraws hot input on isolation, AX revocation and lock with no extra dispa
     expect(isolated.methods).not.toContain('invoke')
     const { snapshotId } = await run('getState', first.window)
     const button = { ...first.window, snapshotId, elementId: 'button' }
-    expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
+    expect(await run('invoke', button)).toMatchObject({ kind: 'deny', code: 'INPUT_ISOLATED' })
+    live.isolated = null
+    await expect(run('getCapabilities', {})).rejects.toThrow('DESKTOP_UNAVAILABLE')
+    expect(await run('invoke', button)).toEqual({ kind: 'deny', code: 'DESKTOP_UNAVAILABLE' })
     live.isolated = false
     for (const fault of ['locked', 'accessibility'] as const) {
       live[fault] = fault === 'locked'
       expect((await run('getCapabilities', {})).methods).not.toContain('invoke')
-      await expect(run('invoke', button)).rejects.toThrow('NATIVE_UNAVAILABLE')
+      expect(await run('invoke', button)).toEqual({
+        kind: 'deny',
+        code: fault === 'locked' ? 'SESSION_LOCKED' : 'PERMISSION_REQUIRED',
+      })
       live[fault] = fault !== 'locked'
     }
     expect(first).toMatchObject({ received: 0, reads: 1, document: { copies: 0 } })
@@ -649,6 +663,7 @@ it('retires only the lost target and rebinds after cleanup without an idle timeo
   const { lifecycle, run, discover, bind, signal, state, live } = mount(platforms[0])
   await lifecycle.open(signal)
   try {
+    const cold = await run('getCapabilities', {})
     const selector = await discover()
     const first = await bind()
     const { snapshotId } = await run('getState', first.window)
@@ -656,6 +671,7 @@ it('retires only the lost target and rebinds after cleanup without an idle timeo
     await run('getApp', { selector: await discover('other') }, 'other')
     expect(live.resources).toBe(2)
     if (!lost) throw Error('Missing target lifecycle')
+    expect(await run('getCapabilities', {})).toEqual(cold)
     live.beforeInvoke = lost
     await expect(run('invoke', { ...first.window, snapshotId, elementId: 'button' })).rejects.toThrow(
       'STALE_REVIEW',
@@ -671,6 +687,7 @@ it('retires only the lost target and rebinds after cleanup without an idle timeo
     live.replaced = true
     expect(await run('getApp', { selector: await discover() })).toMatchObject({ appHandle: 'app' })
     lost()
+    expect(await run('getCapabilities', {})).toEqual(cold)
     expect(live.resources).toBe(2)
     expect(state.operations.map((op) => op.method)).toEqual(['getApp', 'listWindows', 'getState'])
   } finally {
@@ -839,3 +856,65 @@ for (const phase of ['beforePermit', 'afterPermit'] as const) {
     expect(live.resources).toBe(0)
   })
 }
+
+it('applies the active task limits to discovery without carrying them across sessions', async () => {
+  const { lifecycle, run, signal, live } = mount(platforms[0])
+  await lifecycle.open(signal)
+  try {
+    const cold = await run('getCapabilities', {})
+    live.instruction = 'Inspect Editor. Never paste or close a window.'
+    const limited = await run('getCapabilities', {})
+    expect(limited.methods).toEqual(
+      cold.methods.filter(
+        (method: string) => !['paste', 'closeWindow', 'invoke', 'click', 'drag'].includes(method),
+      ),
+    )
+    live.instruction = 'Inspect Editor'
+    expect(await run('getCapabilities', {}, 'other')).toEqual(cold)
+    expect(await run('getCapabilities', {})).toEqual(limited)
+    live.instruction = 'Background only'
+    const quiet = await run('getCapabilities', {}, 'quiet')
+    expect(quiet.methods).toEqual(
+      cold.methods.filter(
+        (method: string) =>
+          ![
+            'activate',
+            'show',
+            'toggleMouse',
+            'drag',
+            'paste',
+            'moveWindow',
+            'resizeWindow',
+            'minimizeWindow',
+            'restoreWindow',
+            'closeWindow',
+          ].includes(method),
+      ),
+    )
+    expect(live.resources).toBe(0)
+  } finally {
+    await lifecycle.close('exit')
+  }
+})
+
+it('does not extend the lifetime of an idle binding by reading capabilities', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { lifecycle, run, bind, signal, live } = mount(platforms[0])
+  try {
+    await lifecycle.open(signal)
+    const cold = await run('getCapabilities', {})
+    const first = await bind()
+    await vi.advanceTimersByTimeAsync(90000)
+    expect(await run('getCapabilities', {})).toEqual(cold)
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(live.resources).toBe(0)
+    expect(first.state.stopped).toBe(true)
+    expect(await run('getState', first.window)).toEqual({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('getCapabilities', {})).toEqual(cold)
+    await bind()
+    expect(await run('getCapabilities', {})).toEqual(cold)
+  } finally {
+    vi.useRealTimers()
+    await lifecycle.close('exit')
+  }
+})

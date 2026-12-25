@@ -1,18 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
+import { macCapabilities, macLiveCapabilities, probeFailure, readStatus } from './capabilities.js'
+import { macControlStamp } from './control.js'
 import { executable, requireSafe } from './files.js'
-import { macControlStamp } from './index.js'
 import { type MacPayload, macArchitecture, macInstaller, type VerifiedMac } from './install.js'
 import { acquire } from './lock.js'
 import type { MacOwner } from './registry.js'
-
-function permissions(bytes: Buffer) {
-  requireSafe(bytes.length <= 1024)
-  const { accessibility, screen } = JSON.parse(bytes.toString())
-  requireSafe(typeof accessibility === 'boolean' && typeof screen === 'boolean')
-  return { accessibility, screen }
-}
 
 function probeDesktopPeer(bin: string, socket: string | null) {
   if (!socket) return 'unavailable'
@@ -44,9 +38,11 @@ function checkAvailability(bin: string, catalog: boolean) {
     })
       .toString()
       .trim()
-    return { available: result === expected, inputIsolated: !catalog && result === 'input-isolated' }
-  } catch {
-    return { available: false, inputIsolated: false }
+    if (result === expected) return 'available'
+    if (!catalog && result === 'input-isolated') return 'INPUT_ISOLATED'
+    return 'DESKTOP_UNAVAILABLE'
+  } catch (error) {
+    return probeFailure(error)
   }
 }
 
@@ -60,21 +56,22 @@ async function probeAccess(install: VerifiedMac, socket?: string | null, catalog
     worker = capabilityStatus(install)
     connection = 'verified'
   } catch (error) {
-    const failure = error as { status?: number; code?: string }
-    if (failure.status === 75 || failure.code === 'ETIMEDOUT') connection = 'timeout'
-    if (failure.status === 78) connection = 'version'
+    const failure = probeFailure(error)
+    if (failure === 'TIMEOUT') connection = 'timeout'
+    if (failure === 'DESKTOP_UPDATE_REQUIRED') connection = 'version'
   }
   // A failed handshake cannot tell us whether macOS granted access. Preserve
   // the connection error and never launch a second, unchecked permission probe.
   const accessibility = worker?.accessibility ?? null
   const screen = worker?.screen ?? null
-  const { available, inputIsolated } = worker
-    ? checkAvailability(bin, catalog)
-    : { available: false, inputIsolated: false }
+  const check = worker && checkAvailability(bin, catalog)
+  const available = check === 'available'
+  if (check === 'TIMEOUT') connection = 'timeout'
+  if (check === 'DESKTOP_UPDATE_REQUIRED') connection = 'version'
   const desktopPeer = socket === undefined ? undefined : probeDesktopPeer(bin, worker ? socket : null)
   return {
     ...(desktopPeer && { desktopPeer }),
-    ...(inputIsolated && { inputIsolated }),
+    ...(check === 'INPUT_ISOLATED' && { inputIsolated: true }),
     locked: worker?.locked ?? null,
     installed: true,
     channel: install.channel ?? 'debug',
@@ -119,14 +116,7 @@ export function capabilityStatus(install: VerifiedMac) {
       stdio: ['ignore', 'pipe', 'ignore'],
     },
   )
-  const { locked, inputMonitoring } = JSON.parse(bytes.toString())
-  requireSafe(typeof locked === 'boolean' && typeof inputMonitoring === 'boolean')
-  return {
-    ...permissions(bytes),
-    locked: Boolean(locked),
-    inputMonitoring: Boolean(inputMonitoring),
-    helperBuild: install.helperBuild,
-  }
+  return { ...readStatus(bytes), helperBuild: install.helperBuild }
 }
 
 export async function acquireMacDevice(
@@ -150,15 +140,26 @@ export async function acquireMacDevice(
       // installed tree before spawning each short-lived permission probe.
       const current = installer.verify()
       requireSafe(current.manifestDigest === verified.manifestDigest)
-      const status = capabilityStatus(current)
-      // Only an unpaired summary probes the guide. A failed check cannot
-      // establish isolation or readiness. Paired input uses its own fence.
-      let inputReady: boolean | null = null
-      if (summary && !status.locked && status.accessibility) {
-        const { available, inputIsolated } = checkAvailability(join(current.app, executable), false)
-        if (available || inputIsolated) inputReady = available
+      let status: ReturnType<typeof capabilityStatus>
+      try {
+        status = capabilityStatus(current)
+      } catch (error) {
+        throw Error(probeFailure(error))
       }
-      return { ...status, inputReady }
+      // Unknown transport health has no representation in CapabilitiesResult.
+      // Fail this query instead of publishing a fabricated permission change.
+      let inputIsolated: boolean | null = null
+      if (
+        summary &&
+        verified.capabilitySet === macCapabilities.capabilitySet &&
+        !status.locked &&
+        status.accessibility
+      ) {
+        const check = checkAvailability(join(current.app, executable), false)
+        if (check !== 'available' && check !== 'INPUT_ISOLATED') throw Error(check)
+        inputIsolated = check === 'INPUT_ISOLATED'
+      }
+      return { ...status, inputIsolated, capabilities: macLiveCapabilities(macCapabilities, status) }
     }
     signal.throwIfAborted()
     if (summary) return { verified, release, inspect }
@@ -169,6 +170,7 @@ export async function acquireMacDevice(
     if (status.desktopPeer === 'mismatch') throw new Error('DESKTOP_PEER_MISMATCH')
     if (status.locked) throw new Error('SESSION_LOCKED')
     if (status.permissions.accessibility === false) throw new Error('PERMISSION_REQUIRED')
+    if (status.connection === 'timeout') throw new Error('TIMEOUT')
     if (status.connection === 'version') throw new Error('DESKTOP_UPDATE_REQUIRED')
     if (status.inputIsolated) throw new Error('INPUT_ISOLATED')
     if (!status.axReady) throw new Error('DESKTOP_UNAVAILABLE')

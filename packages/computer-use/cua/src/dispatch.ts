@@ -285,7 +285,17 @@ export async function dispatch(
   try {
     // Reject invalid holds before the plugin reserves an unresolved write.
     // The native client rechecks and reserves atomically after all awaits.
-    if (write) nativeWrites.get(lease)?.check(lease, op, grantRevision)
+    if (write) {
+      const inputs = nativeWrites.get(lease)
+      if (
+        (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') &&
+        op.params.direction === 'up' &&
+        p.device.status?.kind === 'execution' &&
+        !p.device.status.capabilities.features.includes('heldInput')
+      )
+        check(inputs, 'DENIED')
+      inputs?.check(lease, op, grantRevision)
+    }
     if (ports.around) await ports.around(call, op, operationId, signal, send)
     else await send()
     check(receipt !== undefined, 'INVALID_RESULT')

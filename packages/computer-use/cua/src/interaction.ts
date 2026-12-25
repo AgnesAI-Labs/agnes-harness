@@ -61,6 +61,10 @@ export function isAXAdjustment(action: string) {
 
 // Resolve known aliases before approval. An opaque gesture cannot prove it
 // avoids a forbidden consequence. Never use a label as proof of a safe effect.
+function opaqueGesture(method: CuaMethod) {
+  return method === 'invoke' || method === 'click' || method === 'drag'
+}
+
 function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
   switch (op.method) {
     case 'performAction': {
@@ -93,12 +97,8 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
     case 'toggleMouse':
       if (op.params.direction === 'up') return op.method
       break
-    case 'invoke':
-    case 'click':
-    case 'drag':
-      break
     default:
-      return op.method
+      if (!opaqueGesture(op.method)) return op.method
   }
   if (denied.length) throw Error('BLOCKED')
   return op.method
@@ -118,6 +118,14 @@ export function menuPasteSupported(
   )
 }
 
+function supportsHover(
+  platform: string,
+  features: readonly string[],
+  limits: ReturnType<typeof interactionLimits>,
+) {
+  return platform === 'darwin' && limits.allowSemanticHover && features.includes('semanticHover')
+}
+
 export function interactionPlan(
   op: CuaOperation,
   platform: string,
@@ -130,21 +138,35 @@ export function interactionPlan(
   if (limits.deniedEffects.includes(op.method) || limits.deniedEffects.includes(effect))
     throw Error('BLOCKED')
   const semanticHover =
-    op.method === 'mouseMove' &&
-    !op.params.useSystemInput &&
-    platform === 'darwin' &&
-    limits.allowSemanticHover &&
-    features.includes('semanticHover')
+    op.method === 'mouseMove' && !op.params.useSystemInput && supportsHover(platform, features, limits)
   const reopen = effect === 'show' && !('windowId' in op.params)
   if (reopen && limits.refuseReopen) throw Error('BLOCKED')
-  let way: Way = 'background'
-  if ('useSystemInput' in op.params && op.params.useSystemInput === true) way = 'system_input'
-  else if (effect === 'show') way = 'restore'
-  else if (['moveWindow', 'resizeWindow', 'minimizeWindow', 'restoreWindow', 'closeWindow'].includes(effect))
-    way = platform === 'darwin' ? 'focus' : 'restore'
-  else if (
+  const way: Way =
+    'useSystemInput' in op.params && op.params.useSystemInput === true
+      ? 'system_input'
+      : defaultWay(
+          effect,
+          platform,
+          features,
+          semanticHover,
+          menuPasteSupported(op, platform, (name) => features.includes(name)),
+        )
+  return { way, effect, reopen: reopen && limits.allowReopen, semanticHover }
+}
+
+function defaultWay(
+  effect: CuaMethod,
+  platform: string,
+  features: readonly string[],
+  semanticHover: boolean,
+  menuPaste: boolean,
+): Way {
+  if (effect === 'show') return 'restore'
+  if (['moveWindow', 'resizeWindow', 'minimizeWindow', 'restoreWindow', 'closeWindow'].includes(effect))
+    return platform === 'darwin' ? 'focus' : 'restore'
+  if (
     effect === 'activate' ||
-    (effect === 'paste' && !menuPasteSupported(op, platform, (name) => features.includes(name))) ||
+    (effect === 'paste' && !menuPaste) ||
     effect === 'toggleMouse' ||
     effect === 'drag' ||
     (platform === 'win32' && (effect === 'getApp' || effect === 'launchApp')) ||
@@ -153,6 +175,24 @@ export function interactionPlan(
       !semanticHover &&
       !features.includes('backgroundPointer'))
   )
-    way = 'focus'
-  return { way, effect, reopen: reopen && limits.allowReopen, semanticHover }
+    return 'focus'
+  return 'background'
+}
+
+// Apply only task-wide exclusions. Aliases and target-dependent effects are
+// resolved against the original parameters by interactionPlan during review.
+export function requestable(
+  method: CuaMethod,
+  platform: string,
+  features: readonly string[],
+  limits: ReturnType<typeof interactionLimits>,
+) {
+  if (limits.deniedEffects.includes(method) || (limits.deniedEffects.length && opaqueGesture(method)))
+    return false
+  if (method === 'show' && (!limits.allowWindowRestore || !limits.allowUnhide)) return false
+  if (method === 'activate' && !limits.allowActivation) return false
+  if (method === 'restoreWindow' && !limits.allowWindowRestore) return false
+  if (limits.maxWay !== 'background') return true
+  const hover = method === 'mouseMove' && supportsHover(platform, features, limits)
+  return defaultWay(method, platform, features, hover, false) === 'background'
 }

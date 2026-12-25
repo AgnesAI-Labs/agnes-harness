@@ -147,6 +147,10 @@ it('only a native resume notification can wait beyond ordinary pairing, never be
 })
 
 it('covers the full method contract and rejects malformed requests before native dispatch', () => {
+  const { capabilities } = createProvider()
+  expect(capabilities.systemInput).toEqual([])
+  const directed = ['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag', 'scroll']
+  expect(capabilities.methods).toEqual(expect.arrayContaining(directed))
   const vectors: ['allow' | 'deny', { method: string; params: object }][] = JSON.parse(
     readFileSync(new URL('../../cua-testkit/vectors/methods.json', import.meta.url), 'utf8'),
   )
@@ -166,6 +170,7 @@ it('covers the full method contract and rejects malformed requests before native
     ).toThrow('INVALID_REQUEST')
     if (
       op.method === 'screenshot' ||
+      (('x' in op.params || 'fromX' in op.params) && op.method !== 'moveWindow' && !op.params.relative) ||
       (op.method === 'wait' &&
         (op.params.condition === 'pixels' ||
           (op.params.condition === 'stable' && op.params.source === 'pixels')))

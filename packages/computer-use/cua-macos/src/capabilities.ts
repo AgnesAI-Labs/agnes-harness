@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { type DeviceMethod, declareCapabilities } from '@agnes/cua'
+import { type DeviceMethod, declareCapabilities, type ProviderCapabilities } from '@agnes/cua'
 import type { ConnectionPeer, DeviceSource } from '@agnes/cua-contract'
 import { parseJson } from '@agnes/cua-contract/wire'
 import { type DesktopStamp, macControlStamp } from './control.js'
@@ -55,8 +55,60 @@ export const macCapabilities = declareCapabilities({
 
 const run = promisify(execFile)
 
-// This is the read-only, authenticated Launch Services worker. The guide
-// would contend with the execution session's login lock and must not be run.
+// One decoder for the authenticated cold worker and the connected provider.
+export function readStatus(bytes: Buffer) {
+  const value = parseJson(bytes)
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    typeof value.accessibility !== 'boolean' ||
+    typeof value.screen !== 'boolean' ||
+    typeof value.locked !== 'boolean' ||
+    typeof value.inputMonitoring !== 'boolean'
+  )
+    throw Error('UNVERIFIED_HELPER')
+  const { accessibility, screen, locked, inputMonitoring } = value
+  return { accessibility, screen, locked, inputMonitoring }
+}
+
+export function probeFailure(error: unknown) {
+  const failure = error as { status?: number; code?: string | number }
+  if (failure.status === 75 || failure.code === 75 || failure.code === 'ETIMEDOUT') return 'TIMEOUT'
+  if (failure.status === 78 || failure.code === 78) return 'DESKTOP_UPDATE_REQUIRED'
+  return 'DESKTOP_UNAVAILABLE'
+}
+
+// Only routes with no independent AX implementation disappear. Element clicks,
+// semantic hover and AX scrolling still validate their specific target at dispatch.
+export function macLiveCapabilities(
+  capabilities: ProviderCapabilities,
+  status: ReturnType<typeof readStatus>,
+) {
+  if (!status.accessibility)
+    return declareCapabilities({
+      ...capabilities,
+      methods: [],
+      keyboard: [],
+      systemInput: [],
+      directedScroll: false,
+      features: [],
+    })
+  if (status.screen && status.inputMonitoring) return capabilities
+  return declareCapabilities({
+    ...capabilities,
+    methods: capabilities.methods.filter(
+      (method) => (status.screen || method !== 'screenshot') && (status.inputMonitoring || method !== 'drag'),
+    ),
+    features: capabilities.features.filter(
+      (feature) =>
+        (status.screen || feature !== 'backgroundScreenshot') &&
+        (status.inputMonitoring || feature !== 'heldInput'),
+    ),
+  })
+}
+
+// A paired connection has its own authenticated isolation fence.
 export function macDevice(
   peer: ConnectionPeer,
   verify: () => string,
@@ -81,21 +133,6 @@ export function macDevice(
           ],
           keyboard: [],
         })
-  // Shared review gates pixel waits and frame-based points on screenshot support.
-  const withoutScreen = declareCapabilities({
-    ...capabilities,
-    methods: capabilities.methods.filter((method) => method !== 'screenshot'),
-    features: capabilities.features.filter((feature) => feature !== 'backgroundScreenshot'),
-  })
-  // Screen permission alone does not prove window ownership or privacy.
-  const withoutAccessibility = declareCapabilities({
-    ...capabilities,
-    methods: [],
-    keyboard: [],
-    systemInput: [],
-    directedScroll: false,
-    features: [],
-  })
   let previous: string | undefined
   let previousScreen: boolean | undefined
   let nonPixelRevision = 0
@@ -112,6 +149,9 @@ export function macDevice(
         maxBuffer: 1024,
         signal,
         encoding: 'buffer',
+      }).catch((error) => {
+        signal.throwIfAborted()
+        throw Error(probeFailure(error))
       })
       signal.throwIfAborted()
       const current = macControlStamp(bin)
@@ -121,17 +161,7 @@ export function macDevice(
         current.controlEpoch !== stamp.controlEpoch
       )
         throw Error('CONTROL_LOST')
-      const value = parseJson(stdout)
-      if (
-        !value ||
-        typeof value !== 'object' ||
-        Array.isArray(value) ||
-        typeof value.accessibility !== 'boolean' ||
-        typeof value.screen !== 'boolean' ||
-        typeof value.locked !== 'boolean' ||
-        typeof value.inputMonitoring !== 'boolean'
-      )
-        throw Error('UNVERIFIED_HELPER')
+      const value = readStatus(stdout)
       const inputIsolated = peer.inputIsolation?.aborted ?? null
       const key = JSON.stringify([value.accessibility, value.inputMonitoring, value.locked, inputIsolated])
       if (key !== previous || value.screen !== previousScreen) {
@@ -140,14 +170,13 @@ export function macDevice(
         previous = key
         previousScreen = value.screen
       }
-      const scoped = value.screen ? capabilities : withoutScreen
       return {
         kind: 'execution',
         spec: peer.spec,
         connection: peer.connection,
         capabilityRevision,
         nonPixelRevision,
-        capabilities: value.accessibility ? scoped : withoutAccessibility,
+        capabilities: macLiveCapabilities(capabilities, value),
         permissions: { accessibility: value.accessibility, screenRecording: value.screen },
         sessionLocked: value.locked,
         // Pairing acquired the input lock. The session fence and cleanup result

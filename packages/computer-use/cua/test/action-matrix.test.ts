@@ -102,6 +102,8 @@ it.each(profiles)('intersects declarations, live methods and policy on $platform
     expect(status.methods).toEqual(expect.arrayContaining(['click', 'paste', 'getState', 'pressKey']))
     expect(await prepare('pressKey', { appHandle: 'app', key: 'a' })).toMatchObject({ kind: 'deny' })
     expect(await prepare('pressKey', { ...window, key: 'a' })).toMatchObject({ kind: 'write' })
+    const held = { ...window, key: 'shift' }
+    expect(await prepare('sendKeyEvent', { ...held, direction: 'down' })).toMatchObject({ kind: 'deny' })
     // A command targets the reported keyboard receiver even when invoke is unavailable.
     const command = { ...window, key: 'n', modifiers: [profile.platform === 'darwin' ? 'command' : 'ctrl'] }
     expect(await prepare('pressKey', command)).toMatchObject({ kind: 'write' })
@@ -119,6 +121,9 @@ it.each(profiles)('intersects declarations, live methods and policy on $platform
     Object.assign(state.facts, { allowSystemInput: false, maxWay: 'focus', way: 'focus' })
     const ready = await reviewWrite('scroll', scroll)
     await expect(service.invokeOnce(call, proof(ready), signal)).resolves.toEqual({ dispatched: true })
+    // An untracked release must not reach the transport even if the method remains declared.
+    const release = await reviewWrite('sendKeyEvent', { ...held, direction: 'up' })
+    await expect(service.invokeOnce(call, proof(release), signal)).rejects.toThrow('DENIED')
     expect(state.operations).toEqual([{ method: 'scroll', params: scroll }])
   } finally {
     await service.close()
@@ -144,9 +149,28 @@ it.each(profiles)('keeps non-pixel variants when capture disappears on $platform
     probe.change({ permissions: { accessibility: true, screenRecording: null } })
     expect((await summary()).permissions.screenRecording).toBe(false)
     expect(await prepare('screenshot', window)).toMatchObject({ kind: 'deny' })
-    probe.change({ inputIsolated: true })
-    expect(await prepare('click', point)).toMatchObject({ kind: 'deny' })
-    expect(await prepare('listWindows', { appHandle: 'app' })).toMatchObject({ kind: 'read' })
+    for (const inputIsolated of [null, true]) {
+      probe.change({ inputIsolated })
+      if (inputIsolated === null) {
+        expect(await prepare('getCapabilities')).toEqual({ kind: 'deny', code: 'DESKTOP_UNAVAILABLE' })
+      } else {
+        expect((await summary()).methods).toEqual([
+          'getCapabilities',
+          'listApps',
+          'findApps',
+          'listWindows',
+          'getState',
+          'listActions',
+          'wait',
+          'handoff',
+        ])
+      }
+      expect(await prepare('click', point)).toEqual({
+        kind: 'deny',
+        code: inputIsolated ? 'INPUT_ISOLATED' : 'DESKTOP_UNAVAILABLE',
+      })
+      expect(await prepare('listWindows', { appHandle: 'app' })).toMatchObject({ kind: 'read' })
+    }
     probe.change({ sessionLocked: null })
     expect(await summary()).toMatchObject({ sessionLocked: null, methods: ['getCapabilities'] })
     probe.change({ sessionLocked: true })

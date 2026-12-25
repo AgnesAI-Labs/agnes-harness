@@ -1,4 +1,5 @@
 import { localMethods, summarizeCapabilities } from '@agnes/cua'
+import { Request } from '@agnes/cua/protocol'
 import { expect, it, vi } from 'vitest'
 import { macActionCatalog } from '../src/action-schema.js'
 import { macDevice } from '../src/capabilities.js'
@@ -75,7 +76,10 @@ it.each(['desktop', 'sample', 'model', 'local-user'] as const)(
     const granted = await inspect(true, true)
     expect(granted.live.capabilities).toEqual(declared)
     expect(granted.summary.methods).toContain('screenshot')
-    if (mode === 'desktop') expect(granted.summary.methods).toHaveLength(32)
+    if (mode === 'desktop') {
+      const methods = Request.anyOf.map((branch) => branch.properties.method.const)
+      expect(granted.summary.methods).toEqual(methods)
+    }
     expect(new Set(cold.summary.methods)).toEqual(
       new Set(granted.summary.methods.filter((m) => m !== 'screenshot')),
     )
@@ -86,6 +90,19 @@ it.each(['desktop', 'sample', 'model', 'local-user'] as const)(
     expect(cold.live.nonPixelRevision).toBeGreaterThan(0)
     expect(granted.live.nonPixelRevision).toBe(cold.live.nonPixelRevision)
     expect(revoked.live.nonPixelRevision).toBe(cold.live.nonPixelRevision)
+    if (mode === 'desktop') {
+      const methods = granted.summary.methods
+      status.inputMonitoring = false
+      try {
+        const restricted = await inspect(true, true)
+        expect(restricted.summary.methods).toEqual(
+          methods.filter((method) => !['toggleMouse', 'sendKeyEvent', 'drag'].includes(method)),
+        )
+      } finally {
+        status.inputMonitoring = true
+      }
+      expect((await inspect(true, true)).summary).toEqual(granted.summary)
+    }
     const denied = await inspect(false, false)
     const restored = await inspect(true, false)
     expect(denied.live.nonPixelRevision).not.toBe(cold.live.nonPixelRevision)
