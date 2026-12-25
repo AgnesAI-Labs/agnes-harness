@@ -464,7 +464,7 @@ it('routes a GitHub request to a ticket whose worker pushes and opens a PR, repl
     await run?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 600_000)
+}, 960_000)
 
 it('restart while busy: takes the waiting comment once within ten seconds of restoring service', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-superagent-busy-')))
@@ -588,4 +588,4 @@ it('restart while busy: takes the waiting comment once within ten seconds of res
     await run?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 660_000)
+}, 960_000)

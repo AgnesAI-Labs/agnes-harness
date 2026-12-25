@@ -382,8 +382,12 @@ async function dismissWorkbench(page: Page) {
 export async function openGoal(page: Page) {
   // The first Enter completes the slash suggestion; the second submits that command.
   const input = page.locator('#prompt')
-  await input.fill('/goal')
-  await expect(input).toHaveAttribute('role', 'combobox')
+  // A dock that has just opened moves the focus to its tab a frame later. That closes the list, which
+  // stays closed until the text box is used again.
+  await expect(async () => {
+    await input.fill('/goal')
+    await expect(input).toHaveAttribute('role', 'combobox', { timeout: 2_000 })
+  }).toPass()
   await input.press('Enter')
   await expect(input).toHaveValue('/goal ')
   await input.press('Enter')

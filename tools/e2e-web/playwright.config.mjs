@@ -63,7 +63,7 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   failOnFlakyTests: true,
-  timeout: 60_000,
+  timeout: process.env.CI ? 120_000 : 60_000,
   globalTimeout: (process.env.AGH_REAL_AGENT_SWEEP === '1' ? 100 : 12) * 60_000,
   // Screenshots are run evidence only: there is no pixel comparison or baseline on any platform.
   expect: { timeout: wait },

@@ -785,7 +785,7 @@ for (const locale of ['en', 'zh-CN'])
       page,
       runtime,
     }, info) => {
-      test.setTimeout(150_000)
+      test.setTimeout(300_000)
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)

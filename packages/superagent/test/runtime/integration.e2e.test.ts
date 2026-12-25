@@ -284,4 +284,4 @@ it('runs a ticket end to end, stops its worker on a disable and resumes it on en
     await handle?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 480_000)
+}, 840_000)

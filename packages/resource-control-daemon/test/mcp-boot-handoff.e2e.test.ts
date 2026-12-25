@@ -28,7 +28,9 @@ type Frame = Awaited<Link['hello']> & {
 }
 const name = 'local-dev'
 const invite = 'b'.repeat(32)
-const polling = { timeout: 90_000, interval: 10 }
+// A source worker needs about 62 s on a fast hosted Windows runner before it says hello, and over 90 s
+// on a slow one. A wait ends as soon as its condition holds.
+const polling = { timeout: 180_000, interval: 10 }
 const rootRequire = createRequire(import.meta.url)
 const baseRequire = createRequire(new URL('../../base/package.json', import.meta.url))
 const workerEntry = fileURLToPath(new URL('../../worker-runtime/src/main.ts', import.meta.url))
@@ -376,5 +378,6 @@ it.each(['slow', 'slow with two offline endpoints'])(
     }
     console.info(`MCP private recovery timings (ms), ${scenario}`, measurements)
   },
-  210_000,
+  // Two worker starts, one after the other.
+  600_000,
 )

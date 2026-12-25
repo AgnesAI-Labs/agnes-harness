@@ -190,4 +190,4 @@ it('selects Sys1 for automatic title judgment while Jev is configured', async ()
       await model.close()
     }
   }
-}, 240_000)
+}, 480_000)

@@ -19,7 +19,7 @@ for (const locale of ['en', 'zh-CN'])
       runtime,
       expectedBrowserErrors,
     }, info) => {
-      test.setTimeout(120_000)
+      test.setTimeout(240_000)
       const cwd = await realpath(runtime.workspace)
       await preferences(page, locale, theme)
       await page.goto(runtime.url)

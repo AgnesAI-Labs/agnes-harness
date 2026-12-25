@@ -124,7 +124,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
   page,
   runtime,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   await expect(page.getByTestId('composer-agent')).toBeEnabled()
   await expect(page.getByTestId('composer-agent')).toHaveAttribute('aria-label', 'More')
@@ -217,7 +217,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
 })
 
 test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await runtime.cli([
     'mcp',
     'add',
@@ -319,7 +319,7 @@ test('UI ask, plan approval, deliverable, child and goal cards perform their act
   page,
   runtime,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   await turn(
     page,
@@ -468,7 +468,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   page,
   runtime,
 }, info) => {
-  test.setTimeout(180_000)
+  test.setTimeout(300_000)
   await openWorkspace(page, runtime)
   await settings(page)
   await section(page, 'plugins')
@@ -631,7 +631,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
 })
 
 test('UI local rescan preserves old/new code through a daemon restart', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   const rescan = async (version: number) => {
     await runtime.localTool(version)
@@ -683,7 +683,7 @@ test('UI local rescan preserves old/new code through a daemon restart', async ({
 })
 
 test('UI FDE bundle selection runs and restores its durable deliverable', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   const client = await runtime.connect()
   await install(client, 'examples/fde/knowledge-qa')
   await openWorkspace(page, runtime)

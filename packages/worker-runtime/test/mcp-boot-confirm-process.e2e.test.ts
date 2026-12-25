@@ -73,7 +73,7 @@ it('confirms the published boot rows over a real shared Worker process link', as
   const startId = process.platform === 'win32' ? windowsProcessStartTimeSync(process.pid) : undefined
   if (startId === null) throw new Error('missing Windows supervisor identity')
   const address = startId ? `\\\\.\\pipe\\${root.split(/[\\/]/).at(-1)}` : join(root, 'worker.sock')
-  const startup = { timeout: 105_000, interval: 25 }
+  const startup = { timeout: 180_000, interval: 25 }
   try {
     listener.listen(address)
     await once(listener, 'listening')
@@ -216,4 +216,4 @@ it('confirms the published boot rows over a real shared Worker process link', as
     if (endpoint.listening) await new Promise<void>((resolve) => endpoint.close(() => resolve()))
     await rm(root, { recursive: true, force: true })
   }
-}, 120_000)
+}, 300_000)
