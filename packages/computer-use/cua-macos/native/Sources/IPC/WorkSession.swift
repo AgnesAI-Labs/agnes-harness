@@ -190,6 +190,15 @@
               matches = selector.lowercased() == name.lowercased()
             }
           }
+          if !matches {
+            let installed = pending.installation
+            let needle = selector.lowercased()
+            matches = installed.app.bundle.lowercased() == needle
+              || installed.app.name.lowercased() == needle
+              || installed.app.alternateName?.lowercased() == needle
+              || selector == installed.path
+              || URL(fileURLWithPath: selector).resolvingSymlinksInPath().path == installed.path
+          }
           try demand(matches)
         }
         let process = try pending.openMethod(call, lease: lease, fence: fence, deadline: deadline,
