@@ -115,14 +115,13 @@ final class Desktop {
   }
 
   func finishDocumentWrite() {
-    createdEditor = nil
-    needsCreatedEditor = false
+    documentProtection = nil
     evidence.retain(WindowStore())
   }
   let evidence = EvidenceStore()
   let pixelBudget = PixelBudget.shared
-  var createdEditor: CreatedEditor?
-  var needsCreatedEditor = false
+  var documentProtection: DocumentProtection?
+  var needsCreatedEditor: Bool { documentProtection != nil }
 
   var windows: [String: WindowIdentity] { windowStore.identities }
   var publishedWindows: [Object] { windowStore.published }

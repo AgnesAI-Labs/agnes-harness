@@ -100,71 +100,55 @@ struct NewDocument {
     additions == (newWindow ? 1 : 0)
   }
 
-  func send(in observation: Observation, activity: Int, deadline: ContinuousClock.Instant,
-            beforeSend: () throws -> Void,
-            check: @escaping () throws -> Void) throws
-    -> CreatedEditor?
-  {
-    // A truncated observation cannot establish that its only visible
-    // table is the only document collection. Still allow a distinct new
-    // window or document identity, with independent original text evidence.
-    let priorRows = windows.document == nil && (focused == nil || observation.complete)
-      ? DocumentRows.before(observation) : nil
-    try beforeSend()
-    // AX can report a transport failure after the target has already created
-    // the document. Never press twice. Require the same independent proof.
-    let reply = AXUIElementPerformAction(node, kAXPressAction as CFString)
-    guard reply == .success || reply == .failure || reply == .cannotComplete else { return nil }
-    return try Self.readback(in: observation, activity: activity, deadline: deadline, windows: windows,
-      original: original, priorRows: priorRows, check: check)
+  func protect(_ obs: Observation, activity: Int) -> DocumentProtection {
+    let rows = windows.document == nil && (focused == nil || obs.complete)
+      ? DocumentRows.before(obs) : nil
+    return DocumentProtection(origin: obs.window.window, windows: windows, activity: activity, revision: obs.revision,
+      original: original, rows: rows)
   }
 
-  static func sendDirected(_ input: InputDispatch, anchor: ElementState) throws
-    -> (KeyGuardian.Result, CreatedEditor?)
-  {
+  // A successful AX call attests only to dispatch. Never retry an ambiguous
+  // return or turn a later UI change into a successful receipt.
+  static func press(_ send: () -> AXError) throws {
+    guard send() == .success else { throw Refusal.unconfirmed }
+  }
+}
+
+// A later edit must not fall through to the original document. Only an
+// explicit getState can bind a new receiver, never the command or a timer.
+struct DocumentProtection {
+  let origin: WindowRef
+  let windows: DocumentWindows<AXUIElement>
+  let activity: Int
+  let revision: [String: Int]
+  fileprivate let original: OriginalEditor?
+  let rows: DocumentRows?
+  private let expires = ContinuousClock.now + .seconds(60)
+  fileprivate var bound: CreatedEditor?
+
+  static func directed(_ obs: Observation, anchor: ElementState, activity: Int,
+    windows: DocumentWindows<AXUIElement>) throws -> Self {
     guard let original = try OriginalEditor(anchor) else { throw Refusal.forbidden }
-    var editor: CreatedEditor?
-    let result = try KeyboardInput.sendCreation(input, anchor: anchor) { windows in
-      editor = try readback(in: input.observation, activity: input.activity, deadline: input.deadline,
-        windows: windows, original: original, priorRows: nil, check: input.check)
-      return editor != nil
-    }
-    return (result, result == .completed ? editor : nil)
+    return Self(origin: obs.window.window, windows: windows, activity: activity, revision: obs.revision,
+      original: original, rows: nil)
   }
 
-  private static func readback(in observation: Observation, activity: Int, deadline: ContinuousClock.Instant,
-    windows: DocumentWindows<AXUIElement>, original: OriginalEditor?, priorRows: DocumentRows?,
-    check: @escaping () throws -> Void
-  ) throws -> CreatedEditor? {
-    let window = observation.window.window
-    let app = AXUIElementCreateApplication(window.owner.pid)
-    let until = min(deadline, observation.expires, ContinuousClock.now + .milliseconds(1200))
-    let budget = AXReadBudget(deadline: until, check: check)
-    repeat {
-      try budget.spend(0)
-      if let editor = try app.linkedElement(kAXFocusedUIElementAttribute, budget: budget) {
-        let after = try DocumentWindows.read(window, budget: budget)
-        let same = after.focused == window.ax
-        let rows = same ? priorRows?.inserted(in: window) : nil
-        if windows.confirms(after, insertedRow: rows != nil) {
-          guard same || priorRows?.current(in: window) != false else { return nil }
-          let target = same ? window : WindowRef(owner: window.owner, ax: after.focused)
-          if let identity = try? WindowIdentity(target) {
-            let created = CreatedEditor(window: identity, editor: editor, activity: activity,
-              revision: observation.revision, original: original, windows: after, rows: rows)
-            if created.current(activity, readback: budget) {
-              try budget.spend(0)
-              return created
-            }
-          }
-        } else if after != windows {
-          // Do not wait for an extra window or conflicting edit to disappear.
-          return nil
-        }
-      }
-      Thread.sleep(forTimeInterval: 0.04)
-    } while .now < until
-    return nil
+  mutating func receiver(_ identity: WindowIdentity, focus: AXUIElement?, activity: Int,
+    budget: AXReadBudget) throws -> CreatedEditor? {
+    guard .now < expires, activity == self.activity, let focus else { return nil }
+    if let bound { return bound.current(activity) ? bound : nil }
+    let window = identity.window
+    let after = try DocumentWindows.read(window, budget: budget)
+    guard after.focused == window.ax else { return nil }
+    let same = windows.focused == window.ax
+    let inserted = same ? rows?.inserted(in: window) : nil
+    guard windows.confirms(after, insertedRow: inserted != nil), same || rows?.current(in: origin) != false
+    else { return nil }
+    let editor = CreatedEditor(window: identity, editor: focus, activity: activity,
+      revision: revision, original: original, windows: after, rows: inserted, expires: expires)
+    guard editor.current(activity) else { return nil }
+    bound = editor
+    return editor
   }
 }
 
@@ -201,10 +185,12 @@ struct CreatedEditor {
   let rows: DocumentRows?
   private let original: OriginalEditor?
   private let windows: DocumentWindows<AXUIElement>
-  let expires = ContinuousClock.now + .seconds(60)
+  let expires: ContinuousClock.Instant
 
   fileprivate init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int],
-    original: OriginalEditor?, windows: DocumentWindows<AXUIElement>, rows: DocumentRows?) {
+    original: OriginalEditor?, windows: DocumentWindows<AXUIElement>, rows: DocumentRows?,
+    expires: ContinuousClock.Instant) {
+    self.expires = expires
     self.window = window
     self.editor = editor
     self.activity = activity
@@ -218,22 +204,15 @@ struct CreatedEditor {
     current >= original && current - original == (approvalClick ? 1 : 0)
   }
 
-  func current(_ activity: Int, approvalClick: Bool = false, readback: AXReadBudget? = nil) -> Bool {
+  func current(_ activity: Int, approvalClick: Bool = false) -> Bool {
     let w = window.window
     let app = AXUIElementCreateApplication(w.owner.pid)
     var writable = DarwinBoolean(false)
     do {
-      if let readback {
-        // Only for effect observation. Subsequent publication and all writes
-        // still require a newly listed, writable WindowIdentity.
-        guard try w.validateTreeRoot(includeMenus: false, budget: readback).roots == [w.ax],
-          window.attributesCurrent else { return false }
-      } else {
-        try window.check()
-      }
+      try window.check()
       guard windows.focused == w.ax, !KeyboardPlan.sensitive(window.title),
         rows?.current(in: w) != false, original?.preserved() != false,
-        try DocumentWindows.read(w, budget: readback ?? AXReadBudget()) == windows
+        try DocumentWindows.read(w, budget: AXReadBudget()) == windows
       else { return false }
     } catch { return false }
     let control = Control(window: w, node: editor, role: kAXTextAreaRole, depth: 0)

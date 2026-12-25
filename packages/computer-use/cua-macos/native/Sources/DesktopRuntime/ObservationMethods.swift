@@ -154,10 +154,11 @@ extension Desktop {
     try validate()
     let revision = evidence.nextRevision(grant: call.grant, epoch: call.epoch)
     let complete = !screenshot && tree.complete
-    let editor = screenshot || identity.window.readOnly ? nil : createdEditor
+    let editor = call.kind == .getState && !identity.window.readOnly
+      ? try? documentProtection?.receiver(identity, focus: context.focus, activity: access.activity, budget: budget)
+      : nil
     let verified = editor.map { candidate in
       tree.controls.filter { candidate.matches($0, revision) }.count == 1
-        && candidate.current(access.activity)
     } ?? false
     let duration = screenshot ? 8000 : (model ? 30000 : 15000)
     var observation = Observation(

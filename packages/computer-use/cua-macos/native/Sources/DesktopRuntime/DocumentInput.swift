@@ -107,7 +107,7 @@ extension Desktop {
       command = try resolve()
     }
     try confirmLocal(call, observation: obs, element: anchor, deadline: deadline,
-      message: "新建空白文稿或备忘录。应用可能自动保存并同步。")
+      message: "执行新建命令。应用可能自动保存并同步。")
     let activity = access.activity
     try access.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
       func verify() throws {
@@ -115,42 +115,28 @@ extension Desktop {
         try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
       }
       let previous = windowStore
-      func retire() {
-        needsCreatedEditor = true
-        createdEditor = nil
+      func retire(_ protection: DocumentProtection) {
+        documentProtection = protection
         access.windowActivity?.didDispatch(obs.target)
         invalidateWindows()
       }
-      guard let command else {
+      if let command {
+        let protection = command.protect(obs, activity: activity)
+        try command.check(resolve())
+        try verify()
+        retire(protection)
+        try NewDocument.press { AXUIElementPerformAction(command.node, kAXPressAction as CFString) }
+      } else {
         let input = InputDispatch(call: call, lease: lease, observation: obs, deadline: min(deadline, obs.expires),
           activity: activity, access: access, check: verify)
-        let (result, editor) = try NewDocument.sendDirected(input, anchor: anchor)
-        // Keep the window selection alive through the guardian's last
-        // release. Even a partial chord retires the original observation.
-        if result != .refused { retire() }
+        let windows = try DocumentWindows.read(obs.window.window,
+          budget: AXReadBudget(deadline: input.deadline, check: verify))
+        let protection = try DocumentProtection.directed(obs, anchor: anchor, activity: activity, windows: windows)
+        let result = try KeyboardInput.sendCreation(input, anchor: anchor, original: windows)
+        if result != .refused { retire(protection) }
         try requireDelivery(result)
-        guard let editor else { throw Refusal.unconfirmed }
-        createdEditor = editor
-        rememberDocumentWindows(previous)
-        return
       }
-      var dispatched = false
-      do {
-        let editor = try command.send(in: obs, activity: activity, deadline: deadline, beforeSend: {
-          try command.check(resolve())
-          try verify()
-          retire()
-          dispatched = true
-        }, check: verify)
-        guard let editor else { throw Refusal.unconfirmed }
-        createdEditor = editor
-        // Token continuity is allowed only after confirmed creation. No prior
-        // window or observation is actionable until a fresh AX enumeration.
-        rememberDocumentWindows(previous)
-      } catch {
-        if dispatched { throw Refusal.unconfirmed }
-        throw error
-      }
+      rememberDocumentWindows(previous)
     }
     return ["dispatched": true]
   }

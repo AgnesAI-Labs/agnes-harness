@@ -22,11 +22,10 @@ enum KeyboardInput {
       })
   }
 
-  // Called inside the original dispatch, before any menu action. The caller
-  // must independently authorize creation for this application and verify
-  // the blank editor and preservation of the original document on readback.
+  // Preserve the original receiver, layout and key release proof. A
+  // successful keystroke cannot attest to the application's next screen.
   static func sendCreation(_ input: InputDispatch, anchor: ElementState,
-    verifyEffect: (DocumentWindows<AXUIElement>) throws -> Bool
+    original: DocumentWindows<AXUIElement>
   ) throws -> KeyGuardian.Result {
     let obs = input.observation
     let window = obs.window.window
@@ -46,7 +45,6 @@ enum KeyboardInput {
     let budget = AXReadBudget(recoveryCalls: obs.limit, deadline: min(input.deadline, obs.expires),
       check: input.check)
     let app = AXUIElementCreateApplication(process.pid)
-    let original = try DocumentWindows.read(window, budget: budget)
     guard original.focused == window.ax else { throw Refusal.stale }
     func current() throws {
       try budget.spend(0)
@@ -83,9 +81,7 @@ enum KeyboardInput {
       }, canRelease: { target, _ in target == route.target && process.isCurrent },
       verifyEffect: {
         try current()
-        guard try verifyEffect(original),
-          original.confirms(try DocumentWindows.read(window, budget: budget), insertedRow: false),
-          anchor.control.node.belongs(to: process.pid),
+        guard anchor.control.node.belongs(to: process.pid),
           anchor.control.node.same(kAXWindowAttribute, window.ax),
           let after = anchor.control.textAreaValue, TextWrite.matches(value, after)
         else { return false }

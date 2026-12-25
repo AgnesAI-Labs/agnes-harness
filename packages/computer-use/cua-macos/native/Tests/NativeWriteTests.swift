@@ -4,7 +4,19 @@ import XCTest
 @testable import CUAFeatures
 
 final class NativeWriteTests: XCTestCase {
-  func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
+  func testCommandReceiptDoesNotWaitForOrInferANewEditor() throws {
+    var calls = 0
+    try NewDocument.press { calls += 1; return .success }
+    XCTAssertEqual(calls, 1)
+    for status: AXError in [.failure, .cannotComplete, .invalidUIElement] {
+      XCTAssertThrowsError(try NewDocument.press { calls += 1; return status }) {
+        XCTAssertEqual($0 as? Refusal, .unconfirmed)
+      }
+    }
+    XCTAssertEqual(calls, 4)
+  }
+
+  func testFollowUpEditRequiresIndependentDocumentEvidence() throws {
     let prior = [1, 2]
     XCTAssertTrue(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3]))
     XCTAssertFalse(DocumentRows.provesInsertion([], [3], selected: [3]))
