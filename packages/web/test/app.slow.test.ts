@@ -4030,9 +4030,12 @@ describe('image composer submissions', () => {
       [{ type: 'text', text: '请解释这张图' }, imageReference(imagePngBytes, 'image/png', 'one.png')],
       { references: [] },
     )
-    await vi.waitFor(() => expect(draft.value).toBe('请解释这张图'))
-    expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png')
-    expect(document.querySelector('.agh-notifications')?.textContent).toContain('follow-up rejected')
+    // The text returns at once; the attachment and the notice follow with the next render.
+    await vi.waitFor(() => {
+      expect(draft.value).toBe('请解释这张图')
+      expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png')
+      expect(document.querySelector('.agh-notifications')?.textContent).toContain('follow-up rejected')
+    })
   })
 
   it('accepts an image as a file attachment when the selected model has only text input', async () => {

@@ -60,8 +60,8 @@ const textOf = (content: unknown): string =>
       : ''
 
 const windows = process.platform === 'win32'
-// Only guards against a hang: the promise under test is RECOVERY_MS, counted from readiness. Seven
-// nightly runs on hosted Windows took 96 to 152 s to get here, and a slower runner took over 180 s.
+// Only guards against a hang: the promise under test is RECOVERY_MS, counted from readiness. Hosted
+// Windows runners took 96 to 152 s to get here in eight nightly runs, and over 180 s in three later ones.
 const RESTART_READY_MS = windows ? 300_000 : 120_000
 /** The worker's commands as Windows PowerShell runs them in a session there: the same steps as the `sh` ones. */
 const powershellWork = (work: 'fix' | 'follow-up' | 'readme', branch: string): string =>

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createResourceControlStore } from '@agnes/resource-control-store'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
+import { sourceTranspileCache } from '../../../tools/test-fixtures/source-transpile-cache.mjs'
 import { installResourceServiceAdapters, type ResourceAdapterOptions } from '../src/service-adapters.js'
 
 type Link = Awaited<ReturnType<ResourceAdapterOptions['pool']['acquireSharedWorker']>>
@@ -42,7 +43,8 @@ async function createProfile(root: string) {
       user: {
         name,
         dataDir: join(root, 'data'),
-        cacheDir: join(root, 'cache'),
+        // A private cache makes every worker transpile the official plugins again before it can start.
+        cacheDir: sourceTranspileCache(),
         computerUse: { enabled: false },
         provider: demoProvider(),
       },

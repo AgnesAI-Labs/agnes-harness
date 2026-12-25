@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveProfile } from '@agnes/host'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
+import { sourceTranspileCache } from '../../../tools/test-fixtures/source-transpile-cache.mjs'
 import {
   MCP_OBSERVATION_ARG,
   parseWorkerHello,
@@ -30,7 +31,8 @@ async function profileFor(root: string) {
       user: {
         name: 'local-dev',
         dataDir: join(root, 'data'),
-        cacheDir: join(root, 'cache'),
+        // A private cache makes every worker transpile the official plugins again before it can start.
+        cacheDir: sourceTranspileCache(),
         computerUse: { enabled: false },
         provider: demoProvider(),
       },
