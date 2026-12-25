@@ -57,6 +57,9 @@ extension Desktop {
       if method == .pressKey {
         return try pressApplicationKey(call, lease: lease, deadline: deadline, check: check)
       }
+      if method == .typeText {
+        return try typeApplicationText(call, lease: lease, deadline: deadline, check: check)
+      }
     }
     let prior = fieldWrite
     fieldWrite = nil
@@ -185,6 +188,101 @@ extension Desktop {
 }
 
 extension Desktop {
+  // Application-scoped text dispatch follows the current focused text control.
+  // The exact bytes are carried on process-directed Unicode key events.
+  func typeApplicationText(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
+  ) throws -> Object {
+    let p = call.params
+    guard p["useSystemInput"] as? Bool != true else { throw Refusal.forbidden }
+    guard let text = p["text"] as? String else { throw Refusal.invalidRequest }
+    try TextWrite.validate(text)
+    try access.requireControl()
+    try check()
+    _ = try process.validate()
+    let app = AXUIElementCreateApplication(process.pid)
+    guard let focus = try app.checkedElement(kAXFocusedUIElementAttribute),
+      focus.belongs(to: process.pid) else { throw Refusal.stale }
+    let role = try focus.checkedRead(kAXRoleAttribute) as? String ?? ""
+    let subrole = try focus.subrole()
+    guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
+      subrole == nil || subrole != kAXSecureTextFieldSubrole else { throw Refusal.forbidden }
+    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
+      kAXHelpAttribute] {
+      if let value = focus.read(attr) as? String, KeyboardPlan.sensitive(value) {
+        throw Refusal.forbidden
+      }
+    }
+    if let identifier = focus.read(kAXIdentifierAttribute) as? String,
+      KeyboardPlan.sensitive(identifier)
+    {
+      throw Refusal.forbidden
+    }
+    if let requested = p["windowId"] as? String {
+      guard let token = windowStore.internalID(for: requested),
+        let identity = windowStore.identities[token] else { throw Refusal.stale }
+      guard let focusedWindow = try app.checkedElement(kAXFocusedWindowAttribute),
+        CFEqual(focusedWindow, identity.window.ax), !KeyboardPlan.sensitive(identity.title)
+      else { throw Refusal.stale }
+    } else if let focusedWindow = app.element(kAXFocusedWindowAttribute),
+      let title = try? focusedWindow.checkedRead(kAXTitleAttribute) as? String,
+      KeyboardPlan.sensitive(title)
+    {
+      throw Refusal.forbidden
+    }
+    if p["snapshotId"] != nil || p["elementId"] != nil {
+      guard p["snapshotId"] != nil, p["elementId"] != nil else { throw Refusal.invalidRequest }
+      let element = try stateElement(call, check: check)
+      guard CFEqual(element, focus) else { throw Refusal.stale }
+    }
+    let fence = access
+    let target = process
+    let activity = fence.activity
+    guard let marker = fence.pressMarker else { throw Refusal.forbidden }
+    let owner = KeyGuardian.Owner(lease: lease, action: call.operation, epoch: call.epoch)
+    guard let source = CGEventSource(stateID: .combinedSessionState) else {
+      throw Refusal.unavailable
+    }
+    let parts = try UnicodeInsertion.chunks(text)
+    let stroke = KeyStroke(code: CGKeyCode(49), flags: [])
+    try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
+      try check()
+      let alive = { .now < deadline && fence.holding(owner, activity: activity) && target.isCurrent }
+      for part in parts {
+        try check()
+        guard alive() else { throw Refusal.unconfirmed }
+        let pair = try stroke.events(source: source)
+        try UnicodeInsertion.encode(Array(part.utf16), on: pair.down)
+        let ready = {
+          desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
+            && CGPreflightPostEventAccess()
+            && (try? KeyboardPlan.released(stroke.code)) != nil
+        }
+        let result = KeyStroke.send(pair, in: fence, owner: owner, marker: marker,
+          alive: alive, ready: ready,
+          down: { event in
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            event.postToPid(target.pid)
+            Thread.sleep(forTimeInterval: 0.008)
+          },
+          release: { event in
+            guard CGPreflightPostEventAccess(),
+              !CGEventSource.keyState(.hidSystemState, key: stroke.code), target.isCurrent else {
+              return false
+            }
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            event.postToPid(target.pid)
+            guard target.isCurrent else { return false }
+            return (try? KeyboardPlan.released(stroke.code)) != nil
+          })
+        _ = try requireDelivery(result)
+        Thread.sleep(forTimeInterval: 0.008)
+      }
+    }
+    return ["dispatched": true]
+  }
+
   // Application-scoped key dispatch follows the focused application target.
   // The key pair and its release stay bound to this process and lease.
   func pressApplicationKey(

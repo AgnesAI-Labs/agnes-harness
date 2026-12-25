@@ -73,7 +73,7 @@ extension Desktop {
     return id
   }
 
-  private func stateElement(
+  func stateElement(
     _ call: MethodCall, check: @escaping () throws -> Void
   ) throws -> AXUIElement {
     let p = call.params
