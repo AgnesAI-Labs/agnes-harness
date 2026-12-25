@@ -3,7 +3,9 @@ import type { ConfigSnapshot, ModelSwitchRef } from '@agnes/protocol'
 import type { Store } from '../app/store.js'
 import { family } from '../kv.js'
 import type { RoleModel } from '../policy.js'
+import type { Log } from './app.js'
 import { until } from './executor.js'
+import { ROLE_MODEL_RECOVERY_FILE, type RoleModelRecovery } from './role-model-recovery.js'
 import type { SessionClient, SessionHandle, SessionRegistry, Sessions } from './sessions.js'
 
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -73,9 +75,10 @@ export async function modelCatalog(client: Pick<SessionClient, 'config'>) {
   }
 }
 
-type ModelState =
+type ModelState = { reviewedRecovery?: ModelSwitchRef } & (
   | { role: Role; mode: 'external' }
   | { role: Role; mode: 'override' | 'inherit'; modelSwitch: ModelSwitchRef; selection: AghModel }
+)
 const MODEL = family<ModelState, [session: string]>('superagent-role-model:')
 
 interface Selection {
@@ -99,7 +102,9 @@ export class RoleModels {
       client: Pick<SessionClient, 'config'>
       store: Pick<Store, 'settings' | 'get' | 'set' | 'delete'>
       lifetime: AbortSignal
+      log?: Log
     },
+    private recovery?: RoleModelRecovery,
   ) {
     this.lifetime = AbortSignal.any([deps.lifetime, this.stopped.signal])
   }
@@ -140,6 +145,7 @@ export class RoleModels {
     if (created) {
       this.deps.store.delete(MODEL(id))
       this.unsaved.delete(id)
+      if (this.recovery?.sessionId === id) this.recovery = undefined
     }
     await this.refresh(id, role, handle)
   }
@@ -173,21 +179,44 @@ export class RoleModels {
     if (retry) this.remember(id, retry)
     return retry ?? this.deps.store.get(MODEL(id))
   }
+  private recoveryFor(id: string, role: Role, state: ModelState | undefined) {
+    const request = this.recovery
+    if (request?.sessionId !== id || request.role !== role || this.registry?.role(id)?.kind !== role) return
+    const reviewed = state?.reviewedRecovery
+    if (reviewed?.seq === request.modelSwitch.seq && reviewed.id === request.modelSwitch.id) return
+    return request
+  }
   private async write(
     handle: Promise<SessionHandle>,
     session: SessionHandle,
     target: { role: Role; mode: 'override' | 'inherit'; selection: AghModel },
-    expected: ModelSwitchRef | null,
+    state: ModelState | undefined,
+    recovery: RoleModelRecovery | undefined,
   ) {
     const { id } = session
     const { role, selection } = target
     let result: Awaited<ReturnType<SessionHandle['setModel']>>
+    const owned = state && state.mode !== 'external' ? state.modelSwitch : null
+    const reviewedRecovery = recovery?.modelSwitch ?? state?.reviewedRecovery
+    const reviewed = reviewedRecovery ? { reviewedRecovery } : {}
     try {
-      result = await session.setModel({ ...selection, ifModelSwitch: expected })
+      result = await session.setModel({ ...selection, ifModelSwitch: recovery?.modelSwitch ?? owned })
     } catch (error) {
       const rpc = error as { code?: unknown; data?: { code?: unknown } } | undefined
       if (rpc?.code !== -32011 || rpc.data?.code !== 'MODEL_SWITCH_CONFLICT') throw error
-      if (this.current(id, handle)) this.remember(id, { role, mode: 'external' })
+      if (!this.current(id, handle)) return
+      if (recovery) {
+        this.recovery = undefined
+        this.deps.log?.warn(
+          `Ignoring ${ROLE_MODEL_RECOVERY_FILE} because the model switch receipt is stale or mismatched`,
+        )
+      } else if (!owned) {
+        this.deps.log?.warn(
+          `Keeping the existing ${role} model selection. To resume following the role, review the session and provide ${ROLE_MODEL_RECOVERY_FILE}.`,
+        )
+      }
+      const retained = recovery && owned && state ? state : { role, mode: 'external' as const }
+      this.remember(id, { ...retained, ...reviewed })
       return
     }
     if (!this.current(id, handle)) return
@@ -195,15 +224,18 @@ export class RoleModels {
     if (!modelSwitch?.id || modelSwitch.seq !== result.effectiveFromSeq)
       throw new Error('Missing or mismatched model switch reference')
     // A superseding selection must use this receipt even if this request is no longer the latest.
-    this.remember(id, { ...target, modelSwitch })
+    this.remember(id, { ...target, modelSwitch, ...reviewed })
+    if (recovery) this.recovery = undefined
   }
   private async select(id: string, role: Role, model: RoleModel | null, allowFirst: boolean): Promise<void> {
     const sessions = this.sessions
     if (!sessions || this.lifetime.aborted) return
     const previous = this.pending.get(id)
     const saved = this.state(id)
-    if (saved && (saved.role !== role || saved.mode === 'external')) return
-    if (!saved && !this.writes.has(id)) {
+    if (saved && saved.role !== role) return
+    const recovering = this.recoveryFor(id, role, saved)
+    if (saved?.mode === 'external' && !recovering) return
+    if (!saved && !recovering && !this.writes.has(id)) {
       if (!model) {
         if (previous?.role === role) this.pending.delete(id)
         return
@@ -222,12 +254,15 @@ export class RoleModels {
         if (writing) await writing.catch(() => {})
         if (!latest()) return
         const state = this.state(id)
-        if (state && (state.role !== role || state.mode === 'external' || !state.modelSwitch?.id)) return
-        if (!state && !model) return
-        const applied = state?.selection
+        if (state && state.role !== role) return
+        const recovery = this.recoveryFor(id, role, state)
+        const followed = state?.mode !== 'external' ? state : undefined
+        if (!recovery && (state ? !followed?.modelSwitch?.id : !model)) return
+        const applied = followed?.selection
         if (
+          !recovery &&
           model &&
-          state?.mode === 'override' &&
+          followed?.mode === 'override' &&
           applied?.route === model.provider &&
           applied.model === model.model &&
           applied.thinking === model.reasoningEffort
@@ -237,14 +272,21 @@ export class RoleModels {
           ? await resolveRoleModel(this.deps.client, model)
           : defaultModel(await this.deps.client.config.get())
         if (!latest()) return
+        if (recovery && this.recoveryFor(id, role, state) !== recovery) return
         if (!selection) throw new Error('AGH has no usable default model')
-        if (!model && state?.mode === 'inherit' && JSON.stringify(applied) === JSON.stringify(selection))
+        if (
+          !recovery &&
+          !model &&
+          followed?.mode === 'inherit' &&
+          JSON.stringify(applied) === JSON.stringify(selection)
+        )
           return
         const write = this.write(
           handle,
           session,
           { role, mode: model ? 'override' : 'inherit', selection },
-          state?.modelSwitch ?? null,
+          state,
+          recovery,
         )
         this.writes.set(id, write)
         try {

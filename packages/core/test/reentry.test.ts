@@ -1169,6 +1169,9 @@ describe('setModel', () => {
     }
     expect(session.preset.model.contextWindow?.primary).toBeUndefined()
     expect(log.lastSeq).toBe(second)
+    const reviewed = await switchRef(session, second)
+    await session.setModel({ ...selection, contextWindow: 4096, ifModelSwitch: reviewed })
+    expect(session.preset.model.contextWindow?.primary).toBe(4096)
   })
 
   it('only accepts a switch from this incarnation and slot, not just a matching sequence or event ID', async () => {
