@@ -79,8 +79,13 @@ The [05A experiment](cua-testkit/MODEL-A.md) has a separate freeze and evidence 
   Windows currently ships diagnostics only. Linux is outside the active rollout.
 - `cua` prepares and rechecks a request, consumes a single invocation and verifies
   the result. The [protocol bindings](cua/src/tool/actions.ts) associate each
-  request method with its result schema, operation kind and route. The
-  [approval policies](cua/src/policy.ts) select coverage after mandatory checks.
+  request method with its result schema, operation kind and route.
+  [Review](cua/src/review.ts) rejects unsafe targets, invalid evidence and
+  prohibited effects. For each eligible write, [approvalFor](cua/src/policy.ts)
+  applies mandatory decisions before consulting the app or step strategy.
+  Both modes use the same [execution template](cua/src/index.ts). Core may
+  suspend for a decision between preparation and dispatch. Revalidation can
+  reject stale authority, and a decision can never override a safety refusal.
   A dispatch receipt cannot establish that a task succeeded. The model can
   request a fresh observation with `getState`, `screenshot` or `wait`.
   An outward action requires separate acceptance evidence. A local echo
