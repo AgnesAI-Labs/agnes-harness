@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { type createWindowTargets, type NativeChannel, readsPixels } from '@agnes/cua'
 import {
-  routesTo,
   type CuaCapabilities,
   type CuaOperation,
   type CuaResult,
   operationKind,
+  routesTo,
 } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
 import { validateCatalogQuery } from './catalog.js'

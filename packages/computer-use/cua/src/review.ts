@@ -27,12 +27,12 @@ import {
 } from './policy.js'
 import {
   actionResults,
-  routesTo,
   type CuaCapabilities,
   type CuaMethod,
   type CuaOperation,
   type CuaResult,
   operationKind,
+  routesTo,
   validateActionResult,
 } from './protocol.js'
 import {

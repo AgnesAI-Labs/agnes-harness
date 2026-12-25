@@ -293,13 +293,19 @@ it('rejects a draft replaced during device authorization even if its text is unc
   }
 })
 
-it.each(['write', 'window', 'decision', 'purpose', 'text', 'revision', 'policy during dispatch'] as const)(
-  'binds a proposal to one witnessed decision, original receiver and purpose (%s)',
-  async (change) => {
-    const { prepare, invoke, review, live, device } = session('step')
-    const draft = { seq: 6, text: '俯瞰\n👩🏿‍🚀 harbour' }
-    const params = { ...window, text: draft.text }
-    const task = await prepare('typeText', params, 'write', 5, draft)
+const editCases = ['write', 'window', 'purpose', 'text', 'revision', 'policy during dispatch']
+it.each([
+  ...editCases.map((change) => ['app', change] as const),
+  ...[...editCases, 'decision'].map((change) => ['step', change] as const),
+])('binds a proposal to its %s grant, receiver and purpose (%s)', async (mode, change) => {
+  const { prepare, invoke, review, live, device } = session(mode)
+  const draft = { seq: 6, text: '俯瞰\n👩🏿‍🚀 harbour' }
+  const params = { ...window, text: draft.text }
+  const task = await prepare('typeText', params, 'write', 5, draft)
+  if (mode === 'app') {
+    expect(task.ready).toMatchObject({ kind: 'write', approval: 'covered' })
+    expect(task.ready).not.toHaveProperty('localPreview')
+  } else {
     const view = await task.present()
     expect(view.displayed).toMatchObject({
       source: 'proposal',
@@ -310,36 +316,36 @@ it.each(['write', 'window', 'decision', 'purpose', 'text', 'revision', 'policy d
     view.click()
     expect(await view.verify()).toBe(true)
     expect(await view.verify()).toBe(false)
-    if (change === 'revision') live.revision++
-    if (change === 'policy during dispatch') {
-      const original = device.invoke
-      device.invoke = async (...args) => {
-        task.call.policyHash = 'changed'
-        return original(...args)
-      }
+  }
+  if (change === 'revision') live.revision++
+  if (change === 'policy during dispatch') {
+    const original = device.invoke
+    device.invoke = async (...args) => {
+      task.call.policyHash = 'changed'
+      return original(...args)
     }
-    if (change === 'write') {
-      await expect(task.run()).resolves.toEqual({ dispatched: true })
-      expect(invoke).toHaveBeenCalledOnce()
-      await expect(task.issue()).rejects.toThrow()
-    } else {
-      if (change === 'decision') await expect(task.issue({ decisionId: 'other' })).rejects.toThrow()
-      else
-        await expect(
-          task.run({
-            method: change === 'purpose' ? 'paste' : 'typeText',
-            params: {
-              ...params,
-              ...(change === 'window' && { windowId: 'foreign' }),
-              ...(change === 'text' && { text: 'modified' }),
-            },
-          }),
-        ).rejects.toThrow()
-      expect(invoke).not.toHaveBeenCalled()
-    }
-    await review.close()
-  },
-)
+  }
+  if (change === 'write') {
+    await expect(task.run()).resolves.toEqual({ dispatched: true })
+    expect(invoke).toHaveBeenCalledOnce()
+    await expect(task.issue()).rejects.toThrow()
+  } else {
+    if (change === 'decision') await expect(task.issue({ decisionId: 'other' })).rejects.toThrow()
+    else
+      await expect(
+        task.run({
+          method: change === 'purpose' ? 'paste' : 'typeText',
+          params: {
+            ...params,
+            ...(change === 'window' && { windowId: 'foreign' }),
+            ...(change === 'text' && { text: 'modified' }),
+          },
+        }),
+      ).rejects.toThrow()
+    expect(invoke).not.toHaveBeenCalled()
+  }
+  await review.close()
+})
 
 it.each(['before', 'transport', 'after', 'denied'] as const)(
   'keeps pending writes scoped to the actual send boundary (%s)',
