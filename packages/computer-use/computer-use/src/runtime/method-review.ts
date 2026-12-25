@@ -4,6 +4,7 @@ import {
   digest,
   type InteractionConstraints,
   interactionPlan,
+  isMode,
   MethodError,
   type NativeChannel,
   type RuntimePorts,
@@ -17,7 +18,7 @@ import {
   operationKind,
   snapshotOperation,
 } from '@agnes/cua/protocol'
-import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
+import type { Call, Connection, LaunchSpec, Mode } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
@@ -32,6 +33,7 @@ type SampleOperation = { invoke(send: () => ReturnType<Send>): ReturnType<Send> 
 // The optional fixture owns its evidence, display text and local confirmation.
 // An observation alone cannot present or approve an outward action.
 export interface SampleReview {
+  readonly requiredMode: Mode
   prepare(
     op: CuaOperation,
     source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
@@ -53,7 +55,7 @@ export interface MethodDevice {
   connection?: Connection
   discovery?(imageInput?: boolean): CuaCapabilities
   clipboard?(): boolean
-  mode: 'app' | 'step'
+  mode: Mode
   selected?: boolean
   bundle?: string
   strongIdentity?: boolean
@@ -279,11 +281,11 @@ export function methodReview(
         const device = await open(id, op, signal, report, seq)
         const mode = device.mode
         check(scope.task === task && device.target.platform === platform)
-        check((mode === 'app' || mode === 'step') && mode === device.owner.permissionMode)
+        check(isMode(mode) && mode === device.owner.permissionMode)
         const target = replayTarget(device)
         const refusal = kind === 'write' && blocked(scope, op, target, !!device.sample)
         if (refusal) return { kind: 'deny', code: refusal }
-        const sample = mode === 'step' ? device.sample?.prepare(op, source) : undefined
+        const sample = device.sample?.requiredMode === mode ? device.sample.prepare(op, source) : undefined
         if (
           device.sample &&
           kind === 'write' &&

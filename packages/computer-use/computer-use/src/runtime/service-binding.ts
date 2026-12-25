@@ -3,6 +3,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import {
   type CuaProvider,
   digest,
+  grantForMode,
   interactionLevel,
   type interactionPlan,
   localMethods,
@@ -208,9 +209,7 @@ export function bindService(
         revision: r.revision,
         term: { lifetime: 'session', session: owner.session },
         scope: {
-          ...(r.mode === 'app'
-            ? { mode: 'app', operations: 'all' }
-            : { mode: 'step', operations: 'ordinary' }),
+          ...grantForMode(r.mode),
           readModes: modes(r),
           destinations: ['model'],
         },

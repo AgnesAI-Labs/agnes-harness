@@ -236,9 +236,19 @@ it.each(['success', 'replaced', 'changed args', 'read', 'policy narrowed', 'old 
   },
 )
 
-it.each(['persistent', 'session'] as const)(
-  'binds %s access to an explicit decision and invalidates prior reviews before draining',
-  async (lifetime) => {
+it.each([
+  ['persistent', 'app', 'all'],
+  ['session', 'app', 'all'],
+  ['persistent', 'step', 'ordinary'],
+  ['session', 'step', 'ordinary'],
+] as const)(
+  'binds %s access to %s mode and invalidates prior reviews before draining',
+  async (lifetime, permissionMode, operations) => {
+    const owner = { ...call, permissionMode }
+    const switched = {
+      ...owner,
+      permissionMode: permissionMode === 'app' ? ('step' as const) : ('app' as const),
+    }
     let epoch = 1
     let drained = false
     const signal = new AbortController().signal
@@ -248,7 +258,7 @@ it.each(['persistent', 'session'] as const)(
       decide: async () => ({ decisionId: 'decision', lifetime }),
       current: () => true,
       async drain() {
-        expect(await grants.readGrant(call, 'signed-editor', signal)).toMatchObject({
+        expect(await grants.readGrant(owner, 'signed-editor', signal)).toMatchObject({
           access: 'missing',
           revision: 2,
         })
@@ -256,38 +266,41 @@ it.each(['persistent', 'session'] as const)(
       },
     }
     const grants = createDesktopGrants(store, authority)
-    const { ports, helper, state, clock } = syntheticDesktop()
+    const { ports, helper, state, clock } = syntheticDesktop(owner)
     const service = createRuntime({ ...ports, readGrant: grants.readGrant }, helper, undefined, clock.now)
     const input = { method: 'getState', params: { appHandle: 'app', windowId: 'window' } } as const
-    const card = await service.prepare(call, input, signal)
+    const card = await service.prepare(owner, input, signal)
     if (card.kind !== 'access') throw new Error(card.kind)
+    expect(card.scope).toMatchObject({ mode: permissionMode, operations })
+    await expect(grants.requestAccess(switched, card, signal)).rejects.toThrow('STALE_GRANT')
     expect(card.options).toEqual({ canPersist: true, selected: 'persistent' })
-    expect(await grants.requestAccess(call, card, signal)).toBe(true)
-    await expect(grants.requestAccess(call, card, signal)).rejects.toThrow('STALE_GRANT')
-    expect(await service.prepare(call, input, signal)).toMatchObject({ kind: 'read' })
+    expect(await grants.requestAccess(owner, card, signal)).toBe(true)
+    await expect(grants.requestAccess(owner, card, signal)).rejects.toThrow('STALE_GRANT')
+    expect(await service.prepare(owner, input, signal)).toMatchObject({ kind: 'read' })
     const restarted = createDesktopGrants(store, authority)
-    const access = (ctx = call) => restarted.readGrant(ctx, card.identity, signal)
-    expect(await access({ ...call, session: 'next' })).toMatchObject({
+    const access = (ctx = owner) => restarted.readGrant(ctx, card.identity, signal)
+    expect(await access(switched)).toMatchObject({ access: 'missing' })
+    expect(await access({ ...owner, session: 'next' })).toMatchObject({
       access: lifetime === 'session' ? 'missing' : 'granted',
     })
     for (const field of ['device', 'desktop', 'profile', 'actor'])
-      expect(await access({ ...call, [field]: 'other' })).toMatchObject({ access: 'missing' })
-    await expect(grants.revoke(call, card.identity, 0)).rejects.toThrow()
-    await grants.revoke(call, card.identity, 1)
+      expect(await access({ ...owner, [field]: 'other' })).toMatchObject({ access: 'missing' })
+    await expect(grants.revoke(owner, card.identity, 0)).rejects.toThrow()
+    await grants.revoke(owner, card.identity, 1)
     expect(drained).toBe(true)
     state.facts = { ...state.facts, strong: false }
-    const weak = await service.prepare(call, input, signal)
+    const weak = await service.prepare(owner, input, signal)
     if (weak.kind !== 'access') throw new Error(weak.kind)
     expect(weak.options).toEqual({ canPersist: false, selected: 'session' })
-    expect(await grants.requestAccess(call, weak, signal)).toBe(lifetime === 'session')
-    grants.endSession(call.session)
+    expect(await grants.requestAccess(owner, weak, signal)).toBe(lifetime === 'session')
+    grants.endSession(owner.session)
     expect(await access()).toMatchObject({ access: 'missing' })
     state.facts = { ...state.facts, strong: true }
-    const fresh = await service.prepare(call, input, signal)
+    const fresh = await service.prepare(owner, input, signal)
     if (fresh.kind !== 'access') throw new Error(fresh.kind)
-    await grants.requestAccess(call, fresh, signal)
+    await grants.requestAccess(owner, fresh, signal)
     epoch++
-    expect(await access({ ...call, permissionMode: 'app' })).toMatchObject({ access: 'missing' })
+    expect(await access(switched)).toMatchObject({ access: 'missing' })
     epoch++
     expect(await access()).toMatchObject({ access: 'missing' })
     await service.close()

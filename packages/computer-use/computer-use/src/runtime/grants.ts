@@ -1,4 +1,4 @@
-import { digest, selectedTerm } from '@agnes/cua'
+import { digest, grantForMode, isMode, selectedTerm } from '@agnes/cua'
 import {
   type Call,
   type GrantOptions,
@@ -60,12 +60,7 @@ function save(store: PersistenceMetadataNamespace, id: string, b: Bucket, entrie
 export function createDesktopGrants(store: PersistenceMetadataNamespace, authority: DesktopGrantAuthority) {
   function epoch(call: Call) {
     const value = authority.epoch(call)
-    requireValid(
-      Number.isSafeInteger(value) &&
-        value >= 0 &&
-        call.session &&
-        (call.permissionMode === 'step' || call.permissionMode === 'app'),
-    )
+    requireValid(Number.isSafeInteger(value) && value >= 0 && call.session && isMode(call.permissionMode))
     return value
   }
   return {
@@ -86,7 +81,7 @@ export function createDesktopGrants(store: PersistenceMetadataNamespace, authori
         row.decisionId &&
           Array.isArray(row.scope.destinations) &&
           Array.isArray(row.scope.readModes) &&
-          row.scope.operations === (call.permissionMode === 'app' ? 'all' : 'ordinary'),
+          row.scope.operations === grantForMode(call.permissionMode).operations,
       )
       return { access: 'granted', identity, revision, scope: row.scope, term: row.term }
     },
@@ -99,7 +94,7 @@ export function createDesktopGrants(store: PersistenceMetadataNamespace, authori
       requireValid(
         card.subjectRevision &&
           card.scope.mode === call.permissionMode &&
-          card.scope.operations === (call.permissionMode === 'app' ? 'all' : 'ordinary') &&
+          card.scope.operations === grantForMode(call.permissionMode).operations &&
           load(store, id).revision === card.grantRevision,
       )
       requireValid(![...card.scope.destinations, ...card.scope.readModes].includes('historyScreenshots'))

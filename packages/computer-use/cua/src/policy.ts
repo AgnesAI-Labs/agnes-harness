@@ -37,16 +37,24 @@ export function selectedTerm(
   if (choice === 'persistent' && options.canPersist) return { lifetime: 'persistent' }
   return undefined
 }
+export function isMode(raw: unknown): raw is Mode {
+  return raw === 'app' || raw === 'step'
+}
 export function parseMode(raw: unknown): Mode {
   if (raw === undefined) return 'app'
-  if (raw === 'app' || raw === 'step') return raw
+  if (isMode(raw)) return raw
+  throw new Error('INVALID_MODE')
+}
+export function grantForMode(mode: Mode) {
+  if (mode === 'app') return { mode, operations: 'all' } as const
+  if (mode === 'step') return { mode, operations: 'ordinary' } as const
   throw new Error('INVALID_MODE')
 }
 export function accessFor(mode: Mode, identity: Ref, grant: GrantState, session: Ref): GrantState['access'] {
   if (grant.access !== 'granted') return grant.access
   if (grant.identity !== identity || grant.scope.mode !== mode) return 'missing'
   if (grant.term.lifetime === 'session' && grant.term.session !== session) return 'missing'
-  return grant.scope.operations === (mode === 'app' ? 'all' : 'ordinary') ? 'granted' : 'missing'
+  return grant.scope.operations === grantForMode(mode).operations ? 'granted' : 'missing'
 }
 
 type VerifiedEffects = Readonly<{

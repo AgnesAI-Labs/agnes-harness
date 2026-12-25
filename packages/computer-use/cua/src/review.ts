@@ -19,6 +19,7 @@ import {
   type Approval,
   accessFor,
   approvalFor,
+  grantForMode,
   grantOptions,
   permitsInteraction,
   permitsMethod,
@@ -424,9 +425,7 @@ export function createReviewer(
       const scope: GrantScope = {
         readModes: facts.readModes,
         destinations: facts.destinations,
-        ...(call.permissionMode === 'app'
-          ? { mode: 'app', operations: 'all' }
-          : { mode: 'step', operations: 'ordinary' }),
+        ...grantForMode(call.permissionMode),
       }
       const options = grantOptions(facts.strong, facts.mayPersist)
       const card = { identity: facts.identity, grantRevision: grant.revision, scope, options }

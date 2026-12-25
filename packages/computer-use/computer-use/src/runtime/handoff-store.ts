@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { digest } from '@agnes/cua'
+import { digest, isMode } from '@agnes/cua'
 import type { Call, Handoff } from '@agnes/cua-contract'
 import type { PersistenceMetadataNamespace } from '@agnes/extension-api'
 import { directory, present, privateFile, storePath } from './desktop-files.js'
@@ -113,7 +113,7 @@ export function createSessionHandoffs(
   }
   function forCall(call: Call) {
     const { rootId, definitionFingerprint, permissionMode } = call
-    check(rootId && definitionFingerprint && (permissionMode === 'step' || permissionMode === 'app'))
+    check(rootId && definitionFingerprint && isMode(permissionMode))
     const binding = digest({ rootId, definitionFingerprint, permissionMode })
     let invalidate: AbortController | undefined
     const store: PersistenceMetadataNamespace = {

@@ -144,5 +144,5 @@ export function sampleReview(route: Route) {
       },
     }
   }
-  return { prepare } satisfies SampleReview
+  return { requiredMode: 'step', prepare } satisfies SampleReview
 }
