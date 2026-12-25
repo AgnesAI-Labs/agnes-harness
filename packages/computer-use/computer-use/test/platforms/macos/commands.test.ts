@@ -41,6 +41,7 @@ it('never starts a local application pairing without an interactive user or in r
   const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }
   for (const command of [
     { method: 'list', params: {} },
+    { method: 'find', params: { query: 'Example' } },
     { method: 'quit', params: { query: 'Example' } },
   ] as const) {
     await expect(runMacCommand(command, payload, io, true)).rejects.toThrow('TTY_REQUIRED')

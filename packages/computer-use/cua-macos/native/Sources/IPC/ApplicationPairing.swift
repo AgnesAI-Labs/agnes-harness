@@ -24,11 +24,21 @@
         return request
       }
 
+      // Debug-only exact lookup. Never return a control handle or enumerate
+      // other applications through this path.
+      func lookup(in rows: [ApplicationTarget]) throws -> Object? {
+        guard method == .find else { return nil }
+        guard let query else { throw Refusal.invalidRequest }
+        let target = try ApplicationTarget.select(query, in: rows)
+        try target.validate()
+        return ["code": "OK", "app": try target.summary()]
+      }
+
       func review(target: ApplicationTarget?, parent: pid_t, resume: Bool) throws {
         let purpose: String
         switch method {
         case .list: purpose = "披露正在运行的应用列表"
-        case .find: purpose = "查询应用"
+        case .find: throw Refusal.invalidRequest
         case .open: purpose = "复用或后台启动应用"
         case .new: purpose = "单独启动一个新实例（可能产生额外进程）"
         case .activate: purpose = "切换前台应用"
@@ -90,9 +100,23 @@
       app.finishLaunching()
       let watch = control.watch { _exit(77) }
       defer { watch.cancel() }
+      // Do not acquire input ownership, consume resume evidence or show UI
+      // for a single read. Recheck the verified peer before publication.
+      if request.method == .find {
+        let result: Object
+        do {
+          let rows = try ApplicationTarget.catalog(runningOnly: false)
+          guard let row = try request.lookup(in: rows) else { throw Refusal.invalidRequest }
+          result = row
+        } catch is ApplicationTarget.Missing { result = ["code": "APP_NOT_FOUND"] }
+        catch { result = ["code": DiagnosticSession.failureCode(error)] }
+        _ = try helper.current()
+        try check()
+        finish(request, result)
+      }
       let pending = try LoginLock.pendingResume()
       let rows = try ApplicationTarget.catalog(runningOnly: request.method == .list)
-      // Do not disclose even a negative lookup before local confirmation.
+      // List disclosure and every control request still require local confirmation.
       let selection = request.query.map { query in Result { try ApplicationTarget.select(query, in: rows) } }
       try check()
       do {
@@ -121,23 +145,18 @@
           try fence.check(lease, epoch)
           var result: Object
           if let target = try selection?.get() {
-            if request.method == .find {
-              try target.validate()
-              result = ["app": try target.summary()]
-            } else {
-              let deadline = ContinuousClock.now + .seconds(12)
-              let idle = ContinuousClock.now + .milliseconds(1500)
-              while !ActivityTracker.idle && .now < idle {
-                try fence.checkInput(activity)
-                Thread.sleep(forTimeInterval: 0.025)
-              }
-              result = try fence.dispatch(lease, epoch: epoch, action: action, activity: activity) {
-                try request.method.perform(target, deadline: deadline, onDispatch: { sent = true }) {
-                  try check()
-                  try arbiter.check()
-                  try ActivityTracker.checkAppAction()
-                  try fence.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
-                }
+            let deadline = ContinuousClock.now + .seconds(12)
+            let idle = ContinuousClock.now + .milliseconds(1500)
+            while !ActivityTracker.idle && .now < idle {
+              try fence.checkInput(activity)
+              Thread.sleep(forTimeInterval: 0.025)
+            }
+            result = try fence.dispatch(lease, epoch: epoch, action: action, activity: activity) {
+              try request.method.perform(target, deadline: deadline, onDispatch: { sent = true }) {
+                try check()
+                try arbiter.check()
+                try ActivityTracker.checkAppAction()
+                try fence.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
               }
             }
           } else {

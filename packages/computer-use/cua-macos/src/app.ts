@@ -17,7 +17,7 @@ export async function runAppCommand(
   signal: AbortSignal,
 ) {
   const code = randomBytes(4).toString('hex')
-  diagnostics.write(`请核对本机弹窗的配对码 ${code} 和操作目标。\n`)
+  if (command.method !== 'find') diagnostics.write(`请核对本机弹窗的配对码 ${code} 和操作目标。\n`)
   signal.throwIfAborted()
   const result = promisify(execFile)(bin, ['--launch', '--app-pair', executableSha256], {
     signal,

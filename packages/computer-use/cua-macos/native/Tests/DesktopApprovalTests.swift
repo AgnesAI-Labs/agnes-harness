@@ -482,6 +482,14 @@
           try ApplicationPairing.Request.read(JSONSerialization.data(withJSONObject: object))
         }
         XCTAssertEqual(try decode(valid).method, .quit)
+        for method in ["open", "new", "activate", "hide", "restore", "quit"] {
+          let request = try decode(valid.merging(["method": method]) { _, v in v })
+          XCTAssertNil(try request.lookup(in: []))
+        }
+        let list = try decode(valid.merging(["method": "list", "params": Object()]) { _, v in v })
+        XCTAssertNil(try list.lookup(in: []))
+        let find = try decode(valid.merging(["method": "find"]) { _, v in v })
+        XCTAssertThrowsError(try find.lookup(in: [])) { XCTAssertTrue($0 is ApplicationTarget.Missing) }
         XCTAssertThrowsError(try decode(["action": "quit", "query": "Example", "code": "cafed00d", "stamp": stamp]))
         for patch: Object in [["v": 1], ["method": "force"], ["pid": 123], ["method": "list"],
           ["params": ["query": "Example", "approved": true]], ["code": "invalid!"],

@@ -56,7 +56,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 
 ## 本机应用管理（仅开发版）
 
-从本机终端执行，每条命令都需要核对配对码并在 Mac 上确认一次，包括披露应用列表或查询结果。先按上文完成安装和权限检查。仅选择获准操作的测试应用。名称可含空格，使用引号包裹。
+从本机交互终端执行。`app find` 仅按完整名称或 Bundle ID 查询单个应用的摘要，不弹配对框、不取得输入执行权。完整列表和控制命令仍须核对配对码并在 Mac 上确认一次。先按上文完成安装和权限检查。仅选择获准操作的测试应用。名称可含空格，使用引号包裹。
 
 ```sh
 ./packages/cli/bin/agh computer-use app list --json
