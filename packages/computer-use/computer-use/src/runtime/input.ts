@@ -144,31 +144,38 @@ export function submissionIntent(input: Input) {
   }
 }
 
-// The row outlives native connections. A lost receipt permits inspection, but
-// further writes require another direct user message in the affected session.
+export type GeometryTarget = Readonly<{ device: string; desktop: string; app: string }>
+
+// One guard spans the owner's application rows and native reconnects. Only
+// direct geometry changes on disjoint app targets have a bounded overlap test.
 export function writeGuard() {
-  const unresolved = new Map<string, { seq: number }>()
-  let pending: { session: string; seq: number; id: string } | undefined
-  function allowed(session: string, seq: number) {
-    const prior = unresolved.get(session)
-    return prior ? seq > prior.seq : unresolved.size < 256
+  const unresolved = new Set<{ session: string; geometry: GeometryTarget | undefined }>()
+  function allowed(session: string, geometry?: GeometryTarget) {
+    if (unresolved.size >= 256) return false
+    for (const prior of unresolved) {
+      if (prior.session !== session) continue
+      const target = prior.geometry
+      if (
+        !geometry ||
+        !target ||
+        geometry.device !== target.device ||
+        geometry.desktop !== target.desktop ||
+        geometry.app === target.app
+      )
+        return false
+    }
+    return true
   }
   return {
     allowed,
-    prepare(session: string, seq: number, id: string) {
-      pending = undefined
-      if (!allowed(session, seq)) return false
-      pending = { session, seq, id }
-      return true
-    },
-    begin(id: string) {
-      const attempt = pending
-      pending = undefined
-      if (!attempt || attempt.id !== id) throw new Error('VERIFY_REQUIRED')
-      const { session } = attempt
-      unresolved.set(session, attempt)
-      return () => {
-        if (unresolved.get(session) === attempt) unresolved.delete(session)
+    begin(session: string, geometry?: GeometryTarget) {
+      if (!allowed(session, geometry)) throw Error('VERIFY_REQUIRED')
+      // Stay session-wide while in flight or without a trusted cleanup result.
+      const attempt = { session, geometry: undefined }
+      unresolved.add(attempt)
+      return (outcome: 'settled' | 'unresolved') => {
+        if (!unresolved.delete(attempt)) return
+        if (outcome === 'unresolved') unresolved.add({ session, geometry })
       }
     },
   }

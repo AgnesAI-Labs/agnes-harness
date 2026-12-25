@@ -374,7 +374,20 @@ it.each(['revision', 'device', 'newer', 'cancel', 'lost'])('invalidates input af
   await expect(action.run(undefined, reason === 'cancel' ? AbortSignal.abort() : signal)).rejects.toThrow()
   if (reason === 'lost') {
     expect((await prepare('invoke', element)).ready).toMatchObject({ code: 'VERIFY_REQUIRED' })
-    expect((await prepare('getState', window)).ready).toMatchObject({ kind: 'read' })
-    expect((await prepare('invoke', element, 'retry', 2)).ready).toMatchObject({ kind: 'write' })
+    const observation = await prepare('getState', window)
+    invoke.mockResolvedValueOnce({
+      ...window,
+      snapshotId: 'new',
+      tree: 'editor',
+      windows: [],
+      truncated: false,
+    })
+    await expect(observation.run()).resolves.toMatchObject({ snapshotId: 'new' })
+    const denied = { kind: 'deny', code: 'VERIFY_REQUIRED' }
+    expect((await prepare('invoke', element, 'retry', 2)).ready).toMatchObject(denied)
+    const alias = { ...element, windowId: 'other', snapshotId: 'new', action: 'AXPress' }
+    expect((await prepare('performAction', alias, 'it did not happen', 3)).ready).toMatchObject(denied)
+    expect((await prepare('getApp', { selector: 'selected' }, 'inspect', 4)).ready).toMatchObject(denied)
+    expect(invoke.mock.calls.map(([op]) => op.method)).toEqual(['invoke', 'getState'])
   } else expect(invoke).not.toHaveBeenCalled()
 })

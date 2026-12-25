@@ -53,6 +53,7 @@ export interface MethodDevice {
   clipboard?(): boolean
   mode: 'app' | 'step'
   selected?: boolean
+  strongIdentity?: boolean
   signedLaunch?: boolean
   sample?: SampleReview
   presentEdit?: ReturnType<typeof desktopApproval>['releasePresenter']
@@ -179,7 +180,8 @@ export function methodReview(
         const kind = operationKind(op.method)
         const releasing =
           (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
-        if (kind === 'write' && !writes.allowed(id.session, source.seq))
+        const layout = op.method === 'moveWindow' || op.method === 'resizeWindow'
+        if (kind === 'write' && !layout && !writes.allowed(reviewedId.session))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         const body = textBody(op, source)
         if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
@@ -188,6 +190,18 @@ export function methodReview(
         const mode = device.mode
         check(tasks.get(writes)?.limits === limits && device.target.platform === platform)
         check((mode === 'app' || mode === 'step') && mode === device.owner.permissionMode)
+        // Only a selected provider target identifies the owner of a window.
+        // Diagnostic handles, new leases and window references cannot do so.
+        const geometry =
+          layout &&
+          device.selected &&
+          device.strongIdentity &&
+          device.signedLaunch &&
+          /^[a-f0-9]{64}$/u.test(device.identity)
+            ? { device: device.target.device, desktop: device.target.desktop, app: device.identity }
+            : undefined
+        if (layout && !writes.allowed(reviewedId.session, geometry))
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         const sample = submission && mode === 'step' ? device.sample?.prepare(op, source) : undefined
         if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
           return { kind: 'deny', code: 'UNVERIFIED' }
@@ -218,7 +232,7 @@ export function methodReview(
           revision,
           device,
           sample,
-          seq,
+          geometry,
           limits,
           mode,
           allowClipboard,

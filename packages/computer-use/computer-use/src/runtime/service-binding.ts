@@ -15,7 +15,7 @@ import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
-import type { TextBody, writeGuard } from './input.js'
+import type { GeometryTarget, TextBody, writeGuard } from './input.js'
 import type { MethodDevice, SampleReview } from './method-review.js'
 
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
@@ -27,7 +27,7 @@ export interface Prepared {
   id: ActionReviewCall
   reviewedId: ActionReviewCall
   op: CuaOperation
-  seq: number
+  geometry: GeometryTarget | undefined
   scope: string
   edit?: TextBody['fields']
   decision?: { id: string; expires: number }
@@ -41,7 +41,7 @@ export interface Prepared {
   turnSignal?: AbortSignal | undefined
   outputMaxBytes?: number | undefined
   submitted?: string
-  finishWrite?: () => void
+  finishWrite?: (outcome: 'settled' | 'unresolved') => void
 }
 
 function check(ok: unknown): asserts ok {
@@ -281,8 +281,17 @@ export function bindService(
     async around(call, op, operationId, signal, send) {
       const r = state(call, op)
       if (r.ready?.kind === 'write') {
-        check(writes.prepare(call.session, r.seq, call.toolUseId))
-        r.finishWrite = writes.begin(call.toolUseId)
+        check(call.session === r.reviewedId.session)
+        if (r.geometry)
+          check(
+            device.selected &&
+              device.strongIdentity &&
+              device.signedLaunch &&
+              r.geometry.device === device.target.device &&
+              r.geometry.desktop === device.target.desktop &&
+              r.geometry.app === device.identity,
+          )
+        r.finishWrite = writes.begin(call.session, r.geometry)
       }
       if (r.sample) {
         await r.sample.invoke(() => send('sample'))
@@ -304,10 +313,9 @@ export function bindService(
       if (r.sample?.approve || receipt.cleanup !== 'clear') return
       // A fresh review may follow an unsent technical failure. An error
       // string alone cannot release the guard on an attempted write.
-      if (
-        failure &&
-        !(
-          receipt.dispatch === 'not_sent' &&
+      const settled =
+        !failure ||
+        (receipt.dispatch === 'not_sent' &&
           receipt.effect === 'not_attempted' &&
           [
             'TIMEOUT',
@@ -316,11 +324,8 @@ export function bindService(
             'UNSUPPORTED',
             'STALE_TARGET',
             'WINDOW_NOT_EXPOSED',
-          ].includes(failure)
-        )
-      )
-        return
-      r.finishWrite?.()
+          ].includes(failure))
+      r.finishWrite?.(settled ? 'settled' : 'unresolved')
       delete r.finishWrite
     },
     async verifySubmission(call, evidence, operationId) {
