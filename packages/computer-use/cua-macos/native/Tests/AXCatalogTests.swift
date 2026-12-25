@@ -94,7 +94,13 @@ final class AXCatalogTests: XCTestCase {
       "action": "AXCheckBox.AXValue.Set", "argument": true,
     ]) { $1 })
     XCTAssertNil(AXInvocation(setter))
-    XCTAssertNil(AXInvocation(try signedCall("invoke", params.filter { $0.key != "action" })))
+    let ordinary = try signedCall("invoke", params.filter { $0.key != "action" })
+    let activation = try XCTUnwrap(AXInvocation(ordinary))
+    XCTAssertFalse(activation.matches(request))
+    XCTAssertNil(try activation.payload(["dispatched": false])["axCode"])
+    XCTAssertNil(activation.failure(Refusal.stale))
+    XCTAssertFalse(activation.matches(try signedCall("invoke", ordinary.params,
+      operation: ordinary.operation, lease: "other")))
     let untouched = try XCTUnwrap(AXInvocation(request))
     XCTAssertNil(untouched.failure(Refusal.stale))
     XCTAssertNil(try untouched.payload(["dispatched": false])["axCode"])
@@ -136,6 +142,97 @@ final class AXCatalogTests: XCTestCase {
       let stopped = DiagnosticSession.failureFields(cleanup, method: "operate") { request }
       XCTAssertEqual(stopped["code"] as? String, "CLEANUP_FAILED")
       XCTAssertEqual(stopped["axCode"] as? Int32, status.rawValue)
+    }
+  }
+
+  func testInvokeEvidenceFollowsOneDefaultActionThroughCancellationAndReadback() throws {
+    let params: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "private-id"]
+    let call = try signedCall("invoke", params)
+    let others = try [
+      signedCall("invoke", params),
+      signedCall("invoke", params, operation: call.operation, lease: "other"),
+      signedCall("invoke", params, operation: call.operation, epoch: 2),
+      signedCall("invoke", params.merging(["elementId": "other"]) { $1 }, operation: call.operation),
+    ]
+    for name in [kAXPressAction, kAXPickAction] {
+      let command = try XCTUnwrap(AXCommand.activation(role: kAXRadioButtonRole, action: name, value: false))
+      let preflight = try XCTUnwrap(AXInvocation(call))
+      for other in others { XCTAssertThrowsError(try preflight.select(other, mechanism: name)) }
+      XCTAssertThrowsError(try preflight.select(call, mechanism: "AXShowMenu"))
+      try preflight.select(call, mechanism: name)
+      XCTAssertNil(preflight.failure(CancellationError()))
+      XCTAssertThrowsError(try preflight.payload(["dispatched": true]))
+      let trace = InputDiagnostic(call, invocation: preflight)
+      XCTAssertTrue(trace.summary(error: CancellationError()).contains("dispatch=not_sent"))
+      XCTAssertTrue(trace.summary(error: CancellationError()).contains("next=stop"))
+      XCTAssertTrue(trace.summary(error: Refusal.stale).contains("dispatch=not_sent"))
+      XCTAssertThrowsError(try AXInvocation.$current.withValue(preflight) {
+        try AXInvocation.perform(name == kAXPressAction ? kAXPickAction : kAXPressAction) {
+          XCTFail("Mechanism changed"); return .success
+        }
+      })
+
+      for fault in ["none", "lost", "cancel", "stale", "mismatch", "cleanup", "ax"] {
+        let receipt = try XCTUnwrap(AXInvocation(call))
+        let diagnostic = InputDiagnostic(call, invocation: receipt)
+        try receipt.select(call, mechanism: name)
+        let status: AXError = fault == "ax" ? .cannotComplete : .success
+        var sent = [String]()
+        try AXInvocation.$current.withValue(receipt) {
+          func send(_ action: String) throws {
+            try AXInvocation.perform(action) {
+              sent.append(action)
+              if fault == "lost" { throw CancellationError() }
+              return status
+            }
+          }
+          func run() throws {
+            let ok = try command.execute(press: { try send(kAXPressAction) }, pick: { try send(kAXPickAction) },
+              write: { _, _ in XCTFail("Unexpected setter") }, readBack: { _ in
+                XCTAssertThrowsError(try receipt.payload(["dispatched": true]))
+                if fault == "cancel" { throw CancellationError() }
+                if fault == "stale" { throw Refusal.stale }
+                return fault != "mismatch"
+              })
+            if !ok { throw Refusal.unconfirmed }
+            if fault == "cleanup" { throw Refusal.cleanupFailed }
+          }
+          if fault == "none" {
+            try run()
+            let payload = try receipt.payload(["dispatched": true])
+            XCTAssertEqual(payload["axCode"] as? Int32, status.rawValue)
+            XCTAssertEqual(try payload.object("result").keys.sorted(), ["dispatched"])
+          } else {
+            XCTAssertThrowsError(try run()) { error in
+              guard let failure = receipt.failure(error) else { return XCTFail("Missing AX receipt") }
+              XCTAssertEqual(failure.status, fault == "lost" ? nil : status.rawValue)
+              let fields = DiagnosticSession.failureFields(failure, method: "operate") { call }
+              let code = fault == "cleanup" ? "CLEANUP_FAILED"
+                : fault == "ax" || fault == "lost" ? "UNKNOWN_OUTCOME" : "READBACK_FAILED"
+              XCTAssertEqual(fields["code"] as? String, code)
+              XCTAssertEqual(fields["axCode"] as? Int32, failure.status)
+              let line = diagnostic.summary(error: failure)
+              XCTAssertTrue(line.contains(fault == "lost" ? "dispatch=may_have_sent" : "dispatch=sent"))
+              if ["cancel", "lost", "cleanup"].contains(fault) { XCTAssertTrue(line.contains("next=stop")) }
+              if fault == "cleanup" { XCTAssertTrue(line.contains("readback=verified")) }
+              if fault == "mismatch" { XCTAssertTrue(line.contains("readback=mismatch")) }
+              if fault == "stale" { XCTAssertTrue(line.contains("readback=unconfirmed")) }
+              XCTAssertTrue(line.contains("mechanism=\(name)"))
+              XCTAssertFalse(line.contains("private-id"))
+              for other in others {
+                let rejected = DiagnosticSession.failureFields(failure, method: "operate") { other }
+                XCTAssertEqual(rejected["code"] as? String, "UNKNOWN_OUTCOME")
+                XCTAssertNil(rejected["axCode"])
+                let unrelated = InputDiagnostic(other, invocation: receipt).summary(error: failure)
+                XCTAssertFalse(unrelated.contains("dispatch=sent"))
+                XCTAssertFalse(unrelated.contains("mechanism="))
+              }
+            }
+          }
+          XCTAssertThrowsError(try send(name))
+          XCTAssertEqual(sent, [name])
+        }
+      }
     }
   }
 

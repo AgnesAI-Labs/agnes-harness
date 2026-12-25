@@ -18,7 +18,7 @@ async function reviewed(
   payload: unknown,
   fault?: { code: Failure; axCode?: unknown },
   wrap?: (operate: Connection['operate']) => Connection['operate'],
-  action = 'AXPress',
+  action: string | null = 'AXPress',
 ) {
   const { ports, probe, state } = syntheticDesktop(call)
   const peer = nativePeer(probe.peer.spec, (_, reply) => reply(payload), fault)
@@ -32,7 +32,7 @@ async function reviewed(
       ...ports,
       verifySubject: async () => ({
         kind: 'matched',
-        subject: { ...state.subject, actionBinding: binding },
+        subject: action === null ? state.subject : { ...state.subject, actionBinding: binding },
       }),
       recordReceipt: (_, receipt) => receipts.push(receipt),
       async around(_owner, _op, _id, _signal, send) {
@@ -47,7 +47,11 @@ async function reviewed(
     { ...conn, device: probe.device, operate: wrap ? wrap(conn.operate) : conn.operate },
   )
   try {
-    const ready = await runtime.prepare(call, perform(action), signal)
+    const ready = await runtime.prepare(
+      call,
+      action === null ? { method: 'invoke', params } : perform(action),
+      signal,
+    )
     if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
     const commit = proof(ready, call)
     const result = await runtime.invokeOnce(call, commit, signal).catch((error: unknown) => error)
@@ -71,6 +75,28 @@ async function reviewed(
     await conn.dispose()
   }
 }
+
+it.each([
+  [0, undefined],
+  [0, 'READBACK_FAILED'],
+  [-25204, 'UNKNOWN_OUTCOME'],
+  [-25200, 'CLEANUP_FAILED'],
+] as const)('binds an invoke AX return %i to the original operation on %s', async (axCode, code) => {
+  const { result, receipt, seen } = await reviewed(
+    code ? undefined : { result: sent, axCode },
+    code && { code, axCode },
+    undefined,
+    null,
+  )
+  expect(result).toMatchObject(code ? { code } : sent)
+  expect(receipt).toHaveProperty('axCode', axCode)
+  expect(receipt).toMatchObject({
+    dispatch: 'sent',
+    effect: 'effect_unconfirmed',
+    cleanup: code === 'CLEANUP_FAILED' ? 'failed' : 'clear',
+  })
+  expect(seen).toEqual(['open', 'operate'])
+})
 
 it.each([
   ['AXPress', 0],

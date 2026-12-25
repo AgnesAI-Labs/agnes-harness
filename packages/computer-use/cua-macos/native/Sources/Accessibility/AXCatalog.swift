@@ -126,7 +126,10 @@ struct AXCommand: Equatable {
       try write(attribute, !before)
     default: throw Refusal.forbidden
     }
-    return try AXSetting.bit(readBack(attribute)) == !before
+    guard let after = try AXSetting.bit(readBack(attribute)) else { return false }
+    let matches = after != before
+    try AXInvocation.current?.recordDefaultReadback(mechanism, matches: matches)
+    return matches
   }
 }
 
@@ -311,7 +314,8 @@ extension AXUIElement {
 }
 
 extension ElementState {
-  func executeCommand(_ command: AXCommand, beforeSend: () throws -> Void) throws -> Bool {
+  func executeCommand(_ command: AXCommand, beforeReadback: () throws -> Void = {},
+    beforeSend: () throws -> Void) throws -> Bool {
     guard command == catalog.command || command == catalog.pickCandidate else { throw Refusal.forbidden }
     return try command.execute(
       press: { try control.invoke(beforeSend: beforeSend) },
@@ -320,10 +324,11 @@ extension ElementState {
         try validate()
         guard try AXCatalog.live(self).defaultCommand() == command else { throw Refusal.stale }
         try beforeSend()
-        try AXInvocation.perform { AXUIElementPerformAction(control.node, kAXPickAction as CFString) }
+        try AXInvocation.perform(kAXPickAction) { AXUIElementPerformAction(control.node, kAXPickAction as CFString) }
       },
       write: { try control.node.write($0, NSNumber(value: $1), beforeSend: beforeSend) },
       readBack: {
+        try beforeReadback()
         try verifyReceiver()
         return control.node.read($0)
       })

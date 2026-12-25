@@ -69,8 +69,8 @@
         grant = request.grant
         call = request
       } else { call = nil }
-      let trace = call.map(InputDiagnostic.init)
       let invocation = call.flatMap(AXInvocation.init)
+      let trace = call.map { InputDiagnostic($0, invocation: invocation) }
       let launch = call?.launchBinding == nil ? nil : LaunchAttempt()
       do {
         // Only a verified release may bypass the scheduler's input pin.
@@ -132,6 +132,8 @@
           }
         }
         do { try check() } catch {
+          // Keep cancellation and cleanup distinct after an observed AX return.
+          if case .returned = invocation?.defaultState { throw error }
           if (value as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
           throw error
         }

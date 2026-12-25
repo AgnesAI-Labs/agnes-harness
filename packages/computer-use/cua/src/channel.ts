@@ -281,6 +281,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
             permit: randomUUID(),
           },
           abort,
+          op.method === 'invoke' && target.platform === 'darwin' ? { platform: target.platform } : undefined,
         )
       },
     }

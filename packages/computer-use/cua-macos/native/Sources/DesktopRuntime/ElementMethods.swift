@@ -166,7 +166,8 @@ extension Desktop {
       }
     case .invoke:
       guard let activation else { throw Refusal.forbidden }
-      perform = { try el.executeCommand(activation, beforeSend: verify) }
+      try AXInvocation.current?.select(input.call, mechanism: activation.mechanism)
+      perform = { try el.executeCommand(activation, beforeReadback: input.check, beforeSend: verify) }
     case .click:
       guard let command = el.catalog.command, command.mechanism == kAXPressAction
       else { throw Refusal.forbidden }

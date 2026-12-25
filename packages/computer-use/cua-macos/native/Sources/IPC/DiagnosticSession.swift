@@ -61,7 +61,7 @@
         guard method == "operate", let call = try? verifiedCall(),
           AXInvocation.Binding(call) == failure.binding else { return fields }
         fields["code"] = failure.code
-        fields["axCode"] = failure.status
+        if let status = failure.status { fields["axCode"] = status }
         return fields
       }
       // Only typed pre-dispatch failures can attest to an unsent write.

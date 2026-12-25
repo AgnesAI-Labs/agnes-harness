@@ -504,6 +504,9 @@ function session(
             !op.destination,
         )
       let axAction: string | undefined
+      // Unlike performAction, invoke has no signed action name. Accept AX
+      // evidence only in the matching platform view, never for a generic call.
+      const defaultAX = scope?.platform === 'darwin' && operation.method === 'invoke' && !op.destination
       if (spec.platform === 'darwin' && operation.method === 'performAction' && !op.destination) {
         requireWire(
           typeof op.actionRef === 'string' &&
@@ -552,7 +555,7 @@ function session(
           leaseId: lease.id,
           timeoutMs: 10000,
           ...(write ? { writeId: op.operationId } : {}),
-          ...(axAction && {
+          ...((defaultAX || axAction) && {
             onAX(code: number, ok: boolean) {
               requireWire(!ok || code === 0 || axAction === 'AXZoomWindow')
               axCode = code

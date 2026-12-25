@@ -7,6 +7,9 @@ package struct MethodCall {
   package let kind: CUAProtocol.Method
   // Correlate a local launch receipt without retaining the signed permit.
   package let launchBinding: String?
+  // Digest of the verified permit, including connection, lease, exact request
+  // bytes, operation, grant and cancellation epoch. Never expose the permit.
+  package let axBinding: String?
   package let operation, toolUseId: String
   package var method: String { kind.rawValue }
   package let params: Object
@@ -97,6 +100,8 @@ package struct MethodCall {
     try demand((actionRef != nil) == (destination == "client" && kind == .performAction))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     launchBinding = kind == .getApp || kind == .launchApp ? sha(permit) : nil
+    axBinding = !sample && (kind == .invoke || (kind == .performAction && params["argument"] == nil))
+      ? sha(permit) : nil
     self.kind = kind
   }
 
