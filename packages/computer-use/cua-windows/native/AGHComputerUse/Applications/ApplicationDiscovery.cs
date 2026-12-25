@@ -11,8 +11,38 @@ namespace Agnes.ComputerUse;
 internal sealed record ApplicationSnapshot(ApplicationCatalog Catalog, WindowIdentity? Foreground);
 internal sealed record WindowApplication(WindowIdentity Owner, string? WindowAppId, ProcessIdentity Process);
 
-internal static class ApplicationDiscovery
+internal sealed class ApplicationDiscovery(CancellationToken lifetime, Action<ManualResetEventSlim, CancellationToken> listen,
+    Func<IdentityGeneration> requireDesktop, Func<bool, IdentityGeneration, CancellationToken, ApplicationSnapshot> collect)
+    : IDisposable
 {
+    private readonly DesktopMonitor monitor = new(lifetime, listen);
+
+    [SupportedOSPlatform("windows")]
+    internal ApplicationDiscovery(CancellationToken lifetime)
+        : this(lifetime, DesktopIdentity.MonitorChanges, RequireNativeDesktop, CaptureNative) { }
+
+    public void Dispose() => monitor.Dispose();
+
+    internal CancellationTokenSource Begin(CancellationToken cancel) => monitor.Begin(cancel);
+
+    internal IdentityGeneration RequireDesktop()
+    {
+        monitor.Check();
+        return requireDesktop();
+    }
+
+    internal ApplicationSnapshot Capture(bool includeInstalled, CancellationToken cancel)
+    {
+        using var operation = Begin(cancel);
+        var generation = RequireDesktop();
+        var result = collect(includeInstalled, generation, operation.Token);
+        monitor.Check();
+        operation.Token.ThrowIfCancellationRequested();
+        if (!generation.Current || result.Catalog.DesktopGeneration != generation)
+            throw new InvalidDataException("STALE_TARGET");
+        return result;
+    }
+
     // Registration alone permits display. Binding also needs a file or a package identity.
     internal static InstalledApplication Registration(string id, string? name, string? package, ExecutableIdentity? image)
     {
@@ -38,12 +68,16 @@ internal static class ApplicationDiscovery
     }
 
     [SupportedOSPlatform("windows")]
-    internal static ApplicationSnapshot Capture(bool includeInstalled, CancellationToken cancel)
+    private static IdentityGeneration RequireNativeDesktop()
     {
-        cancel.ThrowIfCancellationRequested();
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
             throw new InvalidOperationException("STA_REQUIRED");
-        var generation = DesktopIdentity.RequireDesktop();
+        return DesktopIdentity.RequireDesktop();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static ApplicationSnapshot CaptureNative(bool includeInstalled, IdentityGeneration generation, CancellationToken cancel)
+    {
         using var self = Process.GetCurrentProcess();
         var installed = includeInstalled ? AppsFolder.Read(cancel) : Array.Empty<InstalledApplication>();
         var foreground = DesktopIdentity.GetForegroundWindow();

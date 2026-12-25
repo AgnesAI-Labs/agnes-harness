@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.Versioning;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
@@ -24,13 +23,14 @@ internal sealed record LaunchObservation(ProcessInstance? Appeared, bool NewWind
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(3);
 
-    [SupportedOSPlatform("windows")]
-    internal static LaunchObservation Watch(ApplicationSnapshot before, InstalledApplication target,
+    internal static LaunchObservation Watch(ApplicationDiscovery discovery, ApplicationSnapshot before, InstalledApplication target,
         long submittedUtcTicks, long submittedTimestamp, SafeProcessHandle? reported, CancellationToken cancel)
     {
+        using var operation = discovery.Begin(cancel);
+        cancel = operation.Token;
         cancel.ThrowIfCancellationRequested();
         before.Catalog.RequireTarget(target);
-        if (before.Catalog.DesktopGeneration != DesktopIdentity.RequireDesktop())
+        if (before.Catalog.DesktopGeneration != discovery.RequireDesktop())
             throw new InvalidDataException("STALE_TARGET");
         var elapsed = Stopwatch.GetElapsedTime(submittedTimestamp);
         if (elapsed < TimeSpan.Zero || submittedUtcTicks <= 0) throw new InvalidDataException("STALE_TARGET");
@@ -40,11 +40,10 @@ internal sealed record LaunchObservation(ProcessInstance? Appeared, bool NewWind
         before.Catalog.RequireTarget(target);
         if (Stopwatch.GetElapsedTime(submittedTimestamp) >= Limit) return new LaunchObservation(null, false, null, true);
         var submission = new LaunchSubmission(target, submittedUtcTicks, process);
-        return Observe(before, submission, ReadSamples(submittedTimestamp, cancel), cancel);
+        return Observe(before, submission, ReadSamples(discovery, submittedTimestamp, cancel), cancel);
     }
 
-    [SupportedOSPlatform("windows")]
-    private static IEnumerable<LaunchSample> ReadSamples(long submittedTimestamp, CancellationToken cancel)
+    private static IEnumerable<LaunchSample> ReadSamples(ApplicationDiscovery discovery, long submittedTimestamp, CancellationToken cancel)
     {
         var start = Stopwatch.GetElapsedTime(submittedTimestamp);
         if (start >= Limit) yield break;
@@ -53,7 +52,7 @@ internal sealed record LaunchObservation(ProcessInstance? Appeared, bool NewWind
         while (Stopwatch.GetElapsedTime(submittedTimestamp) < Limit)
         {
             ApplicationSnapshot current;
-            try { current = ApplicationDiscovery.Capture(includeInstalled: true, deadline.Token); }
+            try { current = discovery.Capture(includeInstalled: true, deadline.Token); }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested) { yield break; }
             yield return new LaunchSample(Stopwatch.GetElapsedTime(submittedTimestamp), current);
             // Stay on the STA. A new window on an existing process is not a second instance.
