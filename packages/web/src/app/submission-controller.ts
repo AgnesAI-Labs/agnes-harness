@@ -64,6 +64,32 @@ function mergeFileReferences(
   return { files: [...recovered, ...newer], reselect }
 }
 
+/** Keep the user's attachments in the draft, without resubmitting or reviving a rejected receipt. */
+function restoreDraftAttachments(
+  runtime: AppSessionContext['composerRuntime'],
+  submitted: ReturnType<typeof runtime.getAttachmentBlocks>,
+  error: unknown,
+): boolean {
+  const original = submitted.filter((block) => !fileMentionOf(block))
+  if (!original.length) return true
+  if (runtime.hasPendingImages()) return false
+  const code = attachmentErrorCode(error)
+  const rejected =
+    code === 'ATTACHMENT_MISSING' ||
+    code === 'ATTACHMENT_NOT_AUTHORIZED' ||
+    code === 'ATTACHMENT_HASH_MISMATCH'
+  const reusable = rejected ? original.filter((block) => block.type !== 'resource_link') : original
+  if (!reusable.length) return false
+  const combined = [...reusable, ...runtime.getAttachmentBlocks().filter((block) => !fileMentionOf(block))]
+  try {
+    validateUserAttachments(combined)
+    runtime.restoreAttachmentBlocks(combined)
+    return reusable.length === original.length
+  } catch {
+    return false
+  }
+}
+
 export function createSubmissionController(
   context: Pick<
     AppSessionContext,
@@ -657,12 +683,11 @@ export function createSubmissionController(
             const text = aside ? composer.draft : [composer.draft, laterDraft].filter(Boolean).join('\n')
             if (!aside && composer.draft) runtime.setDraft(text)
             if (aside || composer.draft) updateDraftStorage(context.composerDraftKey, text)
-            const originalAttachments = composer.attachments.filter((block) => !fileMentionOf(block))
+            reselect = !restoreDraftAttachments(runtime, composer.attachments, error)
             if (uncertain) {
-              reselect = !!(
+              reselect ||= !!(
                 composer.inline.files.length ||
                 composer.inline.skills.length ||
-                originalAttachments.length ||
                 composer.references.length
               )
               drafts().setReferences(aside ? { files: [], skills: [] } : later, text)
@@ -679,38 +704,14 @@ export function createSubmissionController(
                       ...later.skills,
                     ],
                   }
-              reselect = !aside && merged.reselect
-              if (originalAttachments.length) {
-                const attachmentError = attachmentErrorCode(error)
-                const rejectedReceipt =
-                  attachmentError === 'ATTACHMENT_MISSING' ||
-                  attachmentError === 'ATTACHMENT_NOT_AUTHORIZED' ||
-                  attachmentError === 'ATTACHMENT_HASH_MISMATCH'
-                const reusable = rejectedReceipt
-                  ? originalAttachments.filter((block) => block.type !== 'resource_link')
-                  : originalAttachments
-                const uploading = runtime.hasPendingImages()
-                reselect ||= reusable.length !== originalAttachments.length || uploading
-                if (reusable.length && !uploading) {
-                  const combined = [
-                    ...reusable,
-                    ...runtime.getAttachmentBlocks().filter((block) => !fileMentionOf(block)),
-                  ]
-                  try {
-                    validateUserAttachments(combined)
-                    runtime.restoreAttachmentBlocks(combined)
-                  } catch {
-                    reselect = true
-                  }
-                }
-              }
+              reselect ||= !aside && merged.reselect
               // A private question stays visible, but only the main draft belongs in storage.
               drafts().setReferences(restored, text)
               if (!aside) runtime.restoreDraftReferences(restored)
               context.references.restore([...composer.references, ...context.references.getSnapshot()])
             }
           }
-          if (!tracked && !(recoverDraft && uncertain)) context.showError(error)
+          if (!tracked) context.showError(error)
           const feedback = session && (await showCommandFeedback(context, session).catch(context.showError))
           if (recoverDraft && !feedback && context.submissions.isCurrent(submission)) {
             const key = uncertain

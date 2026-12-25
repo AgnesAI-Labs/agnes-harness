@@ -390,7 +390,8 @@ it.each([
   const failure = scenario === 'remove' || scenario === 'sent' ? scenario : undefined
   const text = failure ? '补充一条' : original
   const inline = failure ? empty : selected
-  const { context, submitComposer, drafts } = submission(session, text, [], [], inline)
+  const attachments = uncertain ? [returnedFile(1)] : []
+  const { context, submitComposer, drafts } = submission(session, text, [], attachments, inline)
   if (method === 'prompt') context.projection.opState = null
   const storage = draftStorage(context, failure)
   storage.setItem(context.composerDraftKey, text)
@@ -412,7 +413,10 @@ it.each([
     const references = uncertain ? empty : selected
     expect(composer.getDraft()).toBe(original)
     expect(composer.getDraftReferences()).toEqual(references)
-    expect(composer.getAttachmentBlocks()).toEqual(references.files.map(fileMentionBlock))
+    expect(composer.getAttachmentBlocks()).toEqual([
+      ...attachments,
+      ...references.files.map(fileMentionBlock),
+    ])
     expect(drafts().readReferences()).toEqual(references)
     expect(openDrafts().readWithReferences()).toEqual({ text: original, references })
     if (uncertain) {
