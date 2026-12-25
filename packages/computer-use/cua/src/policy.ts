@@ -71,7 +71,7 @@ export function approvalFor(
 
 const impact: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }
 export function defaultMaxWay(systemEnabled: boolean): Way {
-  return systemEnabled ? 'system_input' : 'focus'
+  return systemEnabled === true ? 'system_input' : 'focus'
 }
 
 export function permitsInteraction(
@@ -102,8 +102,8 @@ export function permitsInteraction(
   return (
     impact[facts.way] <= impact[facts.maxWay] &&
     system === (facts.way === 'system_input') &&
-    (!system || facts.allowSystemInput) &&
-    (op.method !== 'paste' || facts.allowClipboard)
+    (!system || facts.allowSystemInput === true) &&
+    (op.method !== 'paste' || facts.allowClipboard === true)
   )
 }
 

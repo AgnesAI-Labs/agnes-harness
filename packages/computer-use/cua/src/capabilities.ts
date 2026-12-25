@@ -132,7 +132,7 @@ function available(
     if (!supported?.methods.includes(method)) return false
     if (operationKind(method) === 'write' && !canWrite) return false
     if (method === 'screenshot' && !pixels) return false
-    if (method === 'paste' && !facts.allowClipboard) return false
+    if (method === 'paste' && facts.allowClipboard !== true) return false
     if (dynamic(method) && !has('dynamicActions')) return false
     if ((method === 'sendKeyEvent' || method === 'toggleMouse') && !has('heldInput')) return false
     if (keyboard(method) && !targets.length) return false
@@ -143,7 +143,7 @@ function available(
       (method !== 'scroll' || platform === 'win32') &&
       Array.isArray(facts.c10) &&
       facts.c10.includes(method) &&
-      facts.allowSystemInput &&
+      facts.allowSystemInput === true &&
       facts.maxWay === 'system_input' &&
       admitted.includes(method) &&
       supported?.systemInput.includes(method),

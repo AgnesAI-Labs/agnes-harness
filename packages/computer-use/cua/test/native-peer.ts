@@ -1,6 +1,7 @@
 import { PassThrough } from 'node:stream'
-import type { Failure, LaunchSpec, Method, WireFrame } from '@agnes/cua-contract'
+import type { Failure, LaunchSpec, MethodCall, WireFrame } from '@agnes/cua-contract'
 import { assertWireFrame, packet, parseJson } from '@agnes/cua-contract/wire'
+import { createHelperScript } from '@agnes/cua-testkit'
 import { expect, vi } from 'vitest'
 import { binding, codec, proof } from '../src/native-client/codec.js'
 import { createNativeDial, type TrustedTransport } from '../src/native-client.js'
@@ -26,30 +27,14 @@ export function nativePeer(
   const epochs = new Map<string, number>()
   const seen: string[] = []
   const requests: Request[] = []
-  const held = new Map<Method, (send: () => void) => void>()
-  function hold(method: Method) {
-    let release: (() => void) | undefined
-    held.set(method, (send) => {
-      release = send
-    })
-    return () => {
-      if (!release) throw Error('no pending reply')
-      release()
-    }
-  }
-  // Seal in delivery order, echo the authenticated request's own correlation fields.
-  function deliver(method: Method, send: () => void) {
-    const delay = held.get(method)
-    held.delete(method)
-    if (delay) delay(send)
-    else send()
-  }
+  const script = createHelperScript(() => work.end())
+  const { deliver, hold } = script
   const transport: TrustedTransport = {
     role: 'execution',
     verifiedPeer: spec,
     contractSha256: 'b'.repeat(64),
     pairingKey: Buffer.from(key),
-    grantCurrent: () => fault !== 'revoked',
+    grantCurrent: script.grantCurrent,
     close: closed,
     work: {
       incoming: work,
@@ -116,6 +101,13 @@ export function nativePeer(
               payload: { leaseId: 'lease', active: true },
             }),
           )
+        } else if (header.method === 'operate') {
+          script.operate(
+            request.payload as MethodCall,
+            (receipt) => respond(request, receipt),
+            reply,
+            (code) => send({ ...response, ok: false, code, phase: 'operate', retryableRead: false }),
+          )
         } else respond(request, reply)
       },
     },
@@ -135,6 +127,7 @@ export function nativePeer(
         const result = {
           ...stop,
           epoch: fault === 'stale' && header.leaseId === 'lease' ? epoch - 1 : epoch,
+          ...(header.leaseId && script.cleanupFailed(header.leaseId) && { cleanup: 'failed' }),
           ...(fault === 'unclean' && header.leaseId === 'lease' && { cleanup: 'unknown' }),
           ...(fault === 'in-flight' && header.leaseId === 'lease' && { inFlight: ['pending'] }),
         }
@@ -150,5 +143,5 @@ export function nativePeer(
       },
     },
   }
-  return { dial: createNativeDial(async () => transport), closed, seen, requests, hold, transport }
+  return { dial: createNativeDial(async () => transport), closed, seen, requests, hold, script, transport }
 }

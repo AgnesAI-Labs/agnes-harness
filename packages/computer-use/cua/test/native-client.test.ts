@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createNativeProvider, createRuntime, openNativeChannel } from '@agnes/cua'
 import type { Call, LaunchSpec } from '@agnes/cua-contract'
 import { proof, syntheticDesktop, syntheticDevice } from '@agnes/cua-testkit'
@@ -55,14 +56,13 @@ const write = {
   operationId: 'write',
   request: JSON.stringify({ method: 'typeText', params: { appHandle: 'a', windowId: 'w', text: 'body' } }),
 }
-function multiplex(fault = '') {
+function multiplex(fault = '', target: LaunchSpec = mac) {
   return nativePeer(
-    mac,
+    target,
     ({ payload }, reply) => {
       const { operationId } = payload as { operationId: string }
       if (operationId === wait.operationId) reply({ result: expired })
-      else if (operationId === write.operationId)
-        reply({ result: fault === 'bad' ? {} : { dispatched: true } })
+      else if (operationId === write.operationId) reply({ result: { dispatched: true } })
       else reply({ result: [] })
     },
     fault,
@@ -131,6 +131,7 @@ describe('private native client', () => {
       if (method === 'mouseMove') expect(peer.requests.at(-1)?.payload).toMatchObject({ semanticHover: true })
       else expect(peer.requests.at(-1)?.payload).not.toHaveProperty('semanticHover')
       expect(operate).not.toHaveBeenCalled()
+      expect(peer.script.dispatches).toEqual([])
     } finally {
       await runtime.close()
     }
@@ -276,7 +277,7 @@ describe('private native client', () => {
         undefined,
         trace,
       )
-      if (mode === 'revoked') peer.transport.grantCurrent = () => false
+      if (mode === 'revoked') peer.script.revoke(lease)
       if (peer.seen.includes('operate')) release()
       if (mode === 'retarget') {
         await expect(result).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
@@ -694,6 +695,8 @@ describe('private native client', () => {
       if (!c.feedback) throw Error('missing feedback control')
       const feedback = c.feedback(a, { method: 'feedback.keepAlive', turn: 'turn' }).catch((error) => error)
       await expect(c.operate(b, write, signal)).resolves.toEqual({ dispatched: true })
+      await expect(c.operate(b, write, signal)).rejects.toThrow('INVALID_REQUEST')
+      expect(peer.script.dispatches).toEqual([wait.operationId, write.operationId])
       await expect(c.interrupt({ leaseId: b.id, epoch: 1 }, 'revoke', signal)).resolves.toEqual(stop)
       await expect(c.close(b, signal)).resolves.toEqual(stop)
       expect(peer.requests.filter((x) => x.header.leaseId === b.id).map((x) => x.header.method)).toEqual([
@@ -788,91 +791,361 @@ describe('private native client', () => {
     },
   )
 
-  it.each([mac, { ...spec, platform: 'win32' }] as const)(
-    'drains an uncertain down after a revoked queue refusal on $platform',
-    async (target) => {
-      const peer = nativePeer(target, vi.fn(), { code: 'DESKTOP_QUEUE_TIMEOUT' })
-      const conn = await peer.dial(target, signal)
-      try {
+  describe.each([mac, { ...spec, platform: 'win32' } as const])('authenticated $platform peer', (target) => {
+    it.each(['sendKeyEvent', 'toggleMouse'] as const)(
+      'pins %s to the owning lease, window and mechanism until a verified release',
+      async (method) => {
+        const peer = nativePeer(target, (_, reply) => reply({ result: { dispatched: true } }))
+        const conn = await peer.dial(target, signal)
+        const owner = await conn.open(ctx, signal)
+        const sibling = await conn.open({ ...ctx, session: 'other' }, signal)
+        let id = 0
+        const input = (lease: typeof owner, direction: 'down' | 'up', windowId = 'w', system = false) => {
+          const key = method === 'toggleMouse' ? { mouseButton: 'left' } : { key: 'shift' }
+          const params = {
+            appHandle: 'a',
+            windowId,
+            ...key,
+            direction,
+            ...(system && { useSystemInput: true }),
+          }
+          const request = JSON.stringify({ method, params })
+          return conn.operate(lease, { ...write, operationId: String(++id), request }, signal, {
+            platform: target.platform,
+            systemInput: [method],
+          })
+        }
+        try {
+          await expect(input(owner, 'up')).rejects.toThrow('INVALID_REQUEST')
+          await input(owner, 'down')
+          await expect(input(owner, 'down')).rejects.toThrow('RESOURCE_BUSY')
+          await expect(input(sibling, 'down')).rejects.toThrow('RESOURCE_BUSY')
+          await expect(input(sibling, 'up')).rejects.toThrow('DENIED')
+          await expect(input(owner, 'up', 'other')).rejects.toThrow('DENIED')
+          await expect(input(owner, 'up', 'w', true)).rejects.toThrow('DENIED')
+          await expect(conn.operate(sibling, write, signal)).rejects.toThrow('RESOURCE_BUSY')
+          expect(peer.script.dispatches).toEqual(['2'])
+          await input(owner, 'up')
+          await expect(input(owner, 'up')).rejects.toThrow('INVALID_REQUEST')
+          await input(owner, 'down')
+          await conn.interrupt({ leaseId: owner.id, epoch: 1 }, 'cancel', signal)
+          await input(sibling, 'down')
+          await input(sibling, 'up')
+          expect(peer.script.dispatches).toEqual(['2', '8', '10', '11', '12'])
+          await conn.close(owner, signal)
+          await conn.close(sibling, signal)
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
+
+    it.each(['cancel', 'revoke', 'lost up', 'unclean', 'queue'] as const)(
+      'retains the owner and attests the %s boundary through dispatchMethod',
+      async (mode) => {
+        const peer = nativePeer(target, (_, reply) => reply({ result: { dispatched: true } }))
+        const conn = await peer.dial(target, signal)
+        const lease = await conn.open(ctx, signal)
+        const input = (direction: 'down' | 'up', operationId: string, revision = 2) => {
+          const trace = trackWrite(lease, operationId)
+          const params = { appHandle: 'a', windowId: 'w', key: 'shift', direction }
+          const proof = { ...write, operationId, grantRevision: revision }
+          const result = dispatchMethod(
+            conn,
+            lease,
+            { method: 'sendKeyEvent', params },
+            proof,
+            signal,
+            undefined,
+            trace,
+          )
+          return { result, receipt: () => trace.finish(!!conn.peer?.inputIsolation?.aborted) }
+        }
+        try {
+          await input('down', 'press').result
+          for (const [direction, revision, reason] of [
+            ['down', 2, 'RESOURCE_BUSY'],
+            ['up', 3, 'DENIED'],
+          ] as const) {
+            const denied = input(direction, reason, revision)
+            await expect(denied.result).rejects.toThrow(reason)
+            expect(denied.receipt()).toMatchObject({
+              dispatch: 'not_sent',
+              effect: 'not_attempted',
+              cleanup: 'clear',
+            })
+          }
+          if (mode === 'lost up' || mode === 'queue') {
+            peer.script.inject('release', mode === 'queue' ? 'DESKTOP_QUEUE_TIMEOUT' : 'lost-receipt')
+            const up = input('up', 'release')
+            await expect(up.result).rejects.toThrow(
+              mode === 'queue' ? 'DESKTOP_QUEUE_TIMEOUT' : 'UNKNOWN_OUTCOME',
+            )
+            if (mode === 'queue') {
+              expect(up.receipt()).toMatchObject({ dispatch: 'not_sent', cleanup: 'clear' })
+              await input('up', 'reviewed-release').result
+              expect(peer.script.dispatches).toEqual(['press', 'reviewed-release'])
+            } else {
+              expect(up.receipt()).toMatchObject({ dispatch: 'may_have_sent', cleanup: 'unknown' })
+              expect(peer.script.dispatches).toEqual(['press', 'release'])
+            }
+          } else {
+            if (mode === 'unclean') peer.script.failCleanup(lease)
+            const reason = mode === 'revoke' ? 'revoke' : 'cancel'
+            if (reason === 'revoke') peer.script.revoke(lease)
+            const stop = await conn.interrupt({ leaseId: lease.id, epoch: 1 }, reason, signal)
+            expect(stop.cleanup).toBe(mode === 'unclean' ? 'failed' : 'clear')
+            await expect(input('up', 'retired').result).rejects.toThrow()
+            expect(peer.seen).toEqual(['open', 'operate', reason])
+            expect(peer.script.dispatches).toEqual(['press'])
+          }
+          expect(conn.peer?.inputIsolation?.aborted).toBe(mode === 'lost up' || mode === 'unclean')
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
+
+    it.each(['lost reply', 'partial', 'failed cleanup', 'revoked queue refusal'] as const)(
+      'drains an uncertain down on %s',
+      async (mode) => {
+        const peer = multiplex('', target)
+        const conn = await peer.dial(target, signal)
         const lease = await conn.open(ctx, signal)
         const params = { appHandle: 'a', windowId: 'w', key: 'shift', direction: 'down' }
-        const release = peer.hold('operate')
-        const pending = conn.operate(
-          lease,
-          { ...write, request: JSON.stringify({ method: 'sendKeyEvent', params }) },
-          signal,
+        const revoked = mode === 'revoked queue refusal'
+        const release = revoked ? peer.hold('operate') : undefined
+        peer.script.inject(
+          write.operationId,
+          revoked ? 'DESKTOP_QUEUE_TIMEOUT' : mode === 'lost reply' ? 'lost-receipt' : 'PARTIAL',
         )
-        peer.transport.grantCurrent = () => false
-        release()
-        await expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
-        expect(peer.seen).toEqual(['open', 'operate', 'cancel'])
-        expect(conn.peer?.inputIsolation?.aborted).toBe(false)
-      } finally {
-        await conn.dispose()
-      }
-    },
-  )
+        if (mode === 'failed cleanup') peer.script.failCleanup(lease)
+        try {
+          const pending = conn.operate(
+            lease,
+            { ...write, request: JSON.stringify({ method: 'sendKeyEvent', params }) },
+            signal,
+          )
+          if (release) {
+            peer.script.revoke(lease)
+            release()
+          }
+          await expect(pending).rejects.toThrow(
+            revoked || mode === 'lost reply' ? 'UNKNOWN_OUTCOME' : 'PARTIAL',
+          )
+          expect(peer.script.dispatches).toEqual(revoked ? [] : [write.operationId])
+          expect(conn.peer?.inputIsolation?.aborted).toBe(mode === 'lost reply' || mode === 'failed cleanup')
+          if (mode !== 'lost reply') expect(peer.seen).toEqual(['open', 'operate', 'cancel'])
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
 
-  it.each(['bad', 'eof', 'revoked-after-send', 'cancel', 'partial-send'])(
-    'never repeats an uncertain write (%s)',
-    async (fault) => {
-      const peer = multiplex(fault)
-      const c = await peer.dial(mac, signal)
+    it('isolates input on an unresolved held key after disconnect', async () => {
+      const peer = nativePeer(target, (_, reply) => reply({ result: { dispatched: true } }))
+      const conn = await peer.dial(target, signal)
+      const lease = await conn.open(ctx, signal)
+      const params = { appHandle: 'a', windowId: 'w', key: 'shift', direction: 'down' }
+      await conn.operate(
+        lease,
+        { ...write, request: JSON.stringify({ method: 'sendKeyEvent', params }) },
+        signal,
+      )
+      await conn.dispose()
+      expect(conn.peer?.inputIsolation?.aborted).toBe(true)
+    })
+
+    it.each(['STALE_TARGET', 'USER_BUSY', 'DESKTOP_QUEUE_TIMEOUT', 'DENIED', 'CONTROL_LOST'] as const)(
+      'returns an authenticated %s refusal before dispatch and forbids replay',
+      async (code) => {
+        const peer = multiplex('', target)
+        const c = await peer.dial(target, signal)
+        try {
+          const lease = await c.open(ctx, signal)
+          peer.script.inject(write.operationId, code)
+          const trace = trackWrite(lease, write.operationId)
+          // Control loss is ambiguous once sent, even if our simulated recipient
+          // knows it refused before dispatch. The sender must never infer safety.
+          const result = c.operate(lease, write, signal)
+          trace.sending()
+          await expect(result).rejects.toThrow(code === 'CONTROL_LOST' ? 'UNKNOWN_OUTCOME' : code)
+          const response = await result.catch((error) => error)
+          trace.rejected(response)
+          expect(trace.finish(false)).toMatchObject({
+            dispatch: code === 'DESKTOP_QUEUE_TIMEOUT' ? 'not_sent' : 'may_have_sent',
+            effect: code === 'DESKTOP_QUEUE_TIMEOUT' ? 'not_attempted' : 'effect_unconfirmed',
+          })
+          const foreign = trackWrite(lease, 'other')
+          foreign.sending()
+          foreign.rejected(response)
+          expect(foreign.finish(false).dispatch).toBe('may_have_sent')
+          await expect(c.operate(lease, write, signal)).rejects.toThrow('INVALID_REQUEST')
+          expect(peer.seen).toEqual(['open', 'operate'])
+          expect(peer.script.dispatches).toEqual([])
+          await expect(c.close(lease, signal)).resolves.toEqual({ ...stop, epoch: lease.epoch })
+        } finally {
+          await c.dispose()
+        }
+      },
+    )
+
+    it.each(['STALE_TARGET', 'USER_BUSY', 'CONTROL_LOST', 'DENIED'] as const)(
+      'keeps the original target pending on %s after dispatch while control can still close',
+      async (cause) => {
+        const peer = multiplex('', target)
+        const conn = await peer.dial(target, signal)
+        try {
+          const owner = await conn.open(ctx, signal)
+          peer.script.inject(write.operationId, { afterDispatch: cause })
+          await expect(conn.operate(owner, write, signal)).rejects.toThrow('UNKNOWN_OUTCOME')
+          await expect(conn.operate(owner, write, signal)).rejects.toThrow('INVALID_REQUEST')
+          expect(peer.script.dispatches).toEqual([write.operationId])
+          expect(peer.script.interrupted).toEqual([{ operationId: write.operationId, cause }])
+          expect(peer.seen).toEqual(['open', 'operate'])
+          await expect(conn.close(owner, signal)).resolves.toEqual({ ...stop, epoch: owner.epoch })
+          await expect(conn.operate(owner, op, signal)).rejects.toThrow()
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
+
+    it.each(['PARTIAL', 'READBACK_FAILED', 'TIMEOUT'] as const)(
+      'preserves the effect boundary after %s and blocks duplicate operation IDs across leases',
+      async (code) => {
+        const peer = multiplex('', target)
+        const conn = await peer.dial(target, signal)
+        try {
+          const owner = await conn.open(ctx, signal)
+          const sibling = await conn.open({ ...ctx, session: 'sibling' }, signal)
+          peer.script.inject(write.operationId, code)
+          const trace = trackWrite(owner, write.operationId)
+          trace.sending()
+          const result = conn.operate(owner, write, signal)
+          await expect(result).rejects.toThrow(code === 'TIMEOUT' ? 'UNKNOWN_OUTCOME' : code)
+          const response = await result.catch((error) => error)
+          trace.rejected(response)
+          expect(trace.finish(false)).toMatchObject({
+            dispatch: code === 'PARTIAL' ? 'partial' : code === 'READBACK_FAILED' ? 'sent' : 'may_have_sent',
+            effect: 'effect_unconfirmed',
+          })
+          const foreign = trackWrite(sibling, write.operationId)
+          foreign.sending()
+          foreign.rejected(response)
+          expect(foreign.finish(false).dispatch).toBe('may_have_sent')
+          await expect(conn.operate(sibling, write, signal)).rejects.toThrow('INVALID_REQUEST')
+          expect(peer.script.dispatches).toEqual([write.operationId])
+          expect(peer.seen).toEqual(['open', 'open', 'operate'])
+          await expect(conn.operate(sibling, op, signal)).resolves.toEqual([])
+          await conn.close(owner, signal)
+          await conn.close(sibling, signal)
+        } finally {
+          await conn.dispose()
+        }
+      },
+    )
+
+    it.each(['revoked', 'disconnected'])('never sends a write when already %s', async (fault) => {
+      const peer = multiplex('', target)
+      const c = await peer.dial(target, signal)
       try {
         const lease = await c.open(ctx, signal)
-        const controller = new AbortController()
-        const finish = peer.hold('operate')
-        if (fault === 'partial-send') {
-          const { send } = peer.transport.work
-          peer.transport.work.send = (bytes) => {
-            send(bytes)
-            throw Error('BACKPRESSURE')
-          }
+        if (fault === 'revoked') peer.script.revoke(lease)
+        else {
+          if (!c.peer) throw Error('missing authenticated peer')
+          const closed = once(c.peer.closed, 'abort')
+          peer.script.disconnect()
+          await closed
         }
-        const pending = c.operate(lease, write, controller.signal)
-        if (fault === 'revoked-after-send') peer.transport.grantCurrent = () => false
-        if (fault === 'cancel') controller.abort()
-        if (fault !== 'eof' && fault !== 'partial-send') finish()
-        await expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
-        peer.transport.grantCurrent = () => true
-        await expect(c.operate(lease, write, signal)).rejects.toThrow()
-        expect(peer.seen.filter((method) => method === 'operate')).toHaveLength(1)
+        await expect(c.operate(lease, write, signal)).rejects.toThrow('INVALID_REQUEST')
+        expect(peer.seen).toEqual(['open'])
+        expect(peer.script.dispatches).toEqual([])
       } finally {
         await c.dispose()
       }
-    },
-  )
+    })
 
-  it.each(['stale', 'unclean', 'in-flight', 'timeout'])(
-    'isolates input on %s cleanup while allowing independent cleanup',
-    async (fault) => {
-      vi.useFakeTimers()
-      const peer = multiplex(fault)
-      const c = await peer.dial(mac, signal)
-      try {
-        const a = await c.open({ ...ctx, cancelEpoch: fault === 'stale' ? 2 : 0 }, signal)
-        const b = await c.open({ ...ctx, session: 'other' }, signal)
-        if (fault === 'timeout') peer.hold('close')
-        const cleanup = c.close(a, signal)
-        if (fault === 'timeout') {
-          const failure = expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
-          await vi.advanceTimersByTimeAsync(5001)
-          await failure
-        } else if (fault === 'stale') await expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
-        else if (fault === 'in-flight')
-          await expect(cleanup).resolves.toMatchObject({ inFlight: ['pending'] })
-        else await expect(cleanup).resolves.toMatchObject({ cleanup: 'unknown' })
-        expect(c.peer?.inputIsolation?.aborted).toBe(true)
-        await expect(c.operate(b, write, signal)).rejects.toThrow('CLEANUP_FAILED')
-        expect(peer.seen).not.toContain('operate')
-        await expect(c.operate(b, op, signal)).resolves.toEqual([])
-        await expect(c.close(b, signal)).resolves.toEqual({ ...stop, epoch: b.epoch })
-      } finally {
-        await c.dispose()
-        vi.useRealTimers()
-      }
-    },
-  )
+    it.each(['malformed-receipt', 'lost-receipt', 'eof', 'revoked-after-send', 'cancel', 'partial-send'])(
+      'never repeats an uncertain write (%s)',
+      async (fault) => {
+        const peer = multiplex(fault, target)
+        const c = await peer.dial(target, signal)
+        try {
+          const lease = await c.open(ctx, signal)
+          const sibling = await c.open({ ...ctx, session: 'other' }, signal)
+          if (fault === 'lost-receipt' || fault === 'malformed-receipt')
+            peer.script.inject(write.operationId, fault)
+          const controller = new AbortController()
+          const finish = fault === 'lost-receipt' || fault === 'eof' ? undefined : peer.hold('operate')
+          if (fault === 'partial-send') {
+            const { send } = peer.transport.work
+            peer.transport.work.send = (bytes) => {
+              send(bytes)
+              throw Error('BACKPRESSURE')
+            }
+          }
+          const pending = c.operate(lease, write, controller.signal)
+          if (fault === 'revoked-after-send') peer.script.revoke(lease)
+          if (fault === 'cancel') controller.abort()
+          else if (fault !== 'partial-send') finish?.()
+          await expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
+          if (fault === 'cancel') {
+            await expect(c.interrupt({ leaseId: lease.id, epoch: 1 }, 'cancel', signal)).resolves.toEqual(
+              stop,
+            )
+            expect(peer.seen.filter((method) => method === 'cancel')).toHaveLength(1)
+            finish?.()
+          }
+          await expect(c.operate(lease, write, signal)).rejects.toThrow()
+          await expect(c.operate(sibling, write, signal)).rejects.toThrow('INVALID_REQUEST')
+          expect(peer.seen.filter((method) => method === 'operate')).toHaveLength(1)
+          expect(peer.script.dispatches).toEqual(fault === 'eof' ? [] : [write.operationId])
+          if (fault === 'cancel' || fault === 'revoked-after-send' || fault === 'malformed-receipt')
+            await expect(c.operate(sibling, op, signal)).resolves.toEqual([])
+          else expect(c.peer?.closed.aborted).toBe(true)
+        } finally {
+          await c.dispose()
+        }
+      },
+    )
+
+    it.each(['stale', 'unclean', 'failed', 'in-flight', 'timeout'])(
+      'isolates input on %s cleanup while allowing independent cleanup',
+      async (fault) => {
+        vi.useFakeTimers()
+        const peer = multiplex(fault, target)
+        const c = await peer.dial(target, signal)
+        try {
+          const a = await c.open({ ...ctx, cancelEpoch: fault === 'stale' ? 2 : 0 }, signal)
+          const b = await c.open({ ...ctx, session: 'other' }, signal)
+          if (fault === 'timeout') peer.hold('close')
+          if (fault === 'failed') peer.script.failCleanup(a)
+          const cleanup = c.close(a, signal)
+          if (fault === 'timeout') {
+            const failure = expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
+            await vi.advanceTimersByTimeAsync(5001)
+            await failure
+          } else if (fault === 'stale') await expect(cleanup).rejects.toThrow('CLEANUP_FAILED')
+          else if (fault === 'in-flight')
+            await expect(cleanup).resolves.toMatchObject({ inFlight: ['pending'] })
+          else
+            await expect(cleanup).resolves.toMatchObject({
+              cleanup: fault === 'failed' ? 'failed' : 'unknown',
+            })
+          expect(c.peer?.inputIsolation?.aborted).toBe(true)
+          await expect(c.operate(b, write, signal)).rejects.toThrow('CLEANUP_FAILED')
+          expect(peer.seen).not.toContain('operate')
+          expect(peer.script.dispatches).toEqual([])
+          await expect(c.operate(b, op, signal)).resolves.toEqual([])
+          await expect(c.close(b, signal)).resolves.toEqual({ ...stop, epoch: b.epoch })
+        } finally {
+          await c.dispose()
+          vi.useRealTimers()
+        }
+      },
+    )
+  })
 
   it('binds leases, rejects old requests and validates method results', async () => {
     for (const fault of ['', 'bad', 'revoked']) {
@@ -885,6 +1158,7 @@ describe('private native client', () => {
           c.operate(lease, { ...op, request: JSON.stringify({ action: 'list_windows' }) }, signal),
         ).rejects.toThrow()
         expect(f.seen).toEqual(['open'])
+        if (fault === 'revoked') f.script.revoke(lease)
         if (fault) await expect(c.operate(lease, op, signal)).rejects.toThrow()
         else await expect(c.operate(lease, op, signal)).resolves.toEqual([])
         await c.close(lease, signal)

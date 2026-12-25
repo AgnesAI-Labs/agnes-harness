@@ -43,6 +43,7 @@ it.each([
         },
       })
       expect(peer.seen).toEqual(['open', 'operate'])
+      expect(peer.script.dispatches).toEqual([])
     } finally {
       await review.close()
       await connection.dispose()

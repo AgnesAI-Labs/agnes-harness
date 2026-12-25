@@ -13,6 +13,7 @@ import { wireMethods } from '@agnes/cua-contract/wire'
 import { type DeviceFixture, syntheticDevice, systemMethods } from './capabilities.js'
 
 export { type DeviceFixture, syntheticDevice } from './capabilities.js'
+export { createHelperScript, type HelperFault } from './helper-script.js'
 
 export function virtualClock() {
   let tick = 0
