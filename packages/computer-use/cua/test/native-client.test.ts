@@ -242,56 +242,57 @@ describe('private native client', () => {
     }
   })
 
-  it.each(['revoked', 'wrong phase', 'retarget'] as const)(
-    'rejects a pre-dispatch reason outside its reviewed scope (%s)',
-    async (mode) => {
-      const fault =
-        mode === 'wrong phase'
-          ? { code: 'DESKTOP_QUEUE_TIMEOUT' as const, phase: 'close' }
-          : { code: 'STALE_TARGET' as const, detail: 'SHOW_PREFLIGHT_STALE' }
-      const peer = nativePeer(mac, vi.fn(), fault)
-      const conn = await peer.dial(mac, signal)
-      try {
-        const lease = await conn.open(ctx, signal)
-        const trace = trackWrite(lease, write.operationId)
-        const show = { method: 'show', params: { appHandle: 'a', windowId: 'w' } } as const
-        const release = peer.hold('operate')
-        const result = dispatchMethod(
-          {
-            ...conn,
-            operate(owner, call, abort, view) {
-              const request =
-                mode === 'retarget'
-                  ? JSON.stringify({ ...show, params: { ...show.params, windowId: 'other' } })
-                  : call.request
-              return conn.operate(owner, { ...call, request, permit: 'signed-once' }, abort, view)
-            },
+  it.each([
+    ['revoked', { code: 'STALE_TARGET', detail: 'SHOW_PREFLIGHT_STALE' }],
+    ['wrong phase', { code: 'DESKTOP_QUEUE_TIMEOUT', phase: 'close' }],
+    ['wrong phase', { code: 'READBACK_FAILED', phase: 'open' }],
+    ['wrong phase', { code: 'PARTIAL', phase: 'close' }],
+    ['revoked', { code: 'READBACK_FAILED' }],
+    ['revoked', { code: 'PARTIAL' }],
+    ['retarget', { code: 'STALE_TARGET', detail: 'SHOW_PREFLIGHT_STALE' }],
+  ] as const)('rejects native receipt evidence outside its reviewed scope (%s %j)', async (mode, fault) => {
+    const peer = nativePeer(mac, vi.fn(), fault)
+    const conn = await peer.dial(mac, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const trace = trackWrite(lease, write.operationId)
+      const show = { method: 'show', params: { appHandle: 'a', windowId: 'w' } } as const
+      const release = peer.hold('operate')
+      const result = dispatchMethod(
+        {
+          ...conn,
+          operate(owner, call, abort, view) {
+            const request =
+              mode === 'retarget'
+                ? JSON.stringify({ ...show, params: { ...show.params, windowId: 'other' } })
+                : call.request
+            return conn.operate(owner, { ...call, request, permit: 'signed-once' }, abort, view)
           },
-          lease,
-          show,
-          write,
-          signal,
-          undefined,
-          trace,
-        )
-        if (mode === 'revoked') peer.transport.grantCurrent = () => false
-        if (peer.seen.includes('operate')) release()
-        if (mode === 'retarget') {
-          await expect(result).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
-          expect(peer.seen).toEqual(['open'])
-        } else {
-          await expect(result).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' })
-          expect(trace.finish(false)).toMatchObject({
-            dispatch: 'may_have_sent',
-            effect: 'effect_unconfirmed',
-          })
-        }
-        expect(trace.finish(false)).not.toHaveProperty('detail')
-      } finally {
-        await conn.dispose()
+        },
+        lease,
+        show,
+        write,
+        signal,
+        undefined,
+        trace,
+      )
+      if (mode === 'revoked') peer.transport.grantCurrent = () => false
+      if (peer.seen.includes('operate')) release()
+      if (mode === 'retarget') {
+        await expect(result).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
+        expect(peer.seen).toEqual(['open'])
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' })
+        expect(trace.finish(false)).toMatchObject({
+          dispatch: 'may_have_sent',
+          effect: 'effect_unconfirmed',
+        })
       }
-    },
-  )
+      expect(trace.finish(false)).not.toHaveProperty('detail')
+    } finally {
+      await conn.dispose()
+    }
+  })
 
   it.each(['preserve', 'add', 'strip', 'retarget', 'windows'])(
     'checks the original menu paste authorization before the wire boundary (%s)',

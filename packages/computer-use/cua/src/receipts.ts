@@ -56,13 +56,16 @@ function refusalFor(error: unknown, lease: Lease, operationId: string) {
   if (refusal && refusal.lease === lease && refusal.operationId === operationId) return refusal
 }
 
-// Generic errors, including AMBIGUOUS, do not prove a pre-dispatch refusal.
-function beforeSend(refusal?: Refusal) {
-  return refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail !== undefined
+// Only a correlated refusal can narrow an uncertain write. Generic errors,
+// including AMBIGUOUS and STALE_TARGET, carry no delivery evidence.
+function delivery(refusal?: Refusal): WriteReceipt['dispatch'] | undefined {
+  if (refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail !== undefined) return 'not_sent'
+  if (refusal?.code === 'PARTIAL') return 'partial'
+  if (refusal?.code === 'READBACK_FAILED') return 'sent'
 }
 
-export function refusedBeforeSend(error: unknown, lease: Lease, operationId: string) {
-  return beforeSend(refusalFor(error, lease, operationId))
+export function nativeDelivery(error: unknown, lease: Lease, operationId: string) {
+  return delivery(refusalFor(error, lease, operationId))
 }
 
 export function trackWrite(lease: Lease, operationId: string) {
@@ -92,22 +95,10 @@ export function trackWrite(lease: Lease, operationId: string) {
     rejected(error: unknown) {
       const refusal = refusalFor(error, lease, operationId)
       if (axCode !== undefined && refusal?.code !== 'CLEANUP_FAILED') return
-      if (beforeSend(refusal)) {
-        dispatch = 'not_sent'
-        detail = refusal?.detail
-        return
-      }
-      switch (refusal?.code) {
-        case 'PARTIAL':
-          dispatch = 'partial'
-          break
-        case 'READBACK_FAILED':
-          dispatch = 'sent'
-          break
-        case 'CLEANUP_FAILED':
-          cleanup = 'failed'
-          break
-      }
+      if (refusal?.code === 'CLEANUP_FAILED') cleanup = 'failed'
+      const known = delivery(refusal)
+      if (known) dispatch = known
+      if (known === 'not_sent') detail = refusal?.detail
     },
     acknowledged(sent: boolean) {
       if (axFailure) throw axFailure

@@ -5,7 +5,7 @@ import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { createHeldInputs } from './inputs.js'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
-import { nativeRefusal, nativeWrites, refusedBeforeSend, type WriteReceipt } from './receipts.js'
+import { nativeDelivery, nativeRefusal, nativeWrites, type WriteReceipt } from './receipts.js'
 import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
@@ -231,8 +231,9 @@ function session(
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
-          // A queue timeout only attests to this write if it answers operate.
-          if (p.writeId && x.code === 'DESKTOP_QUEUE_TIMEOUT') requireWire(x.phase === p.method)
+          // A delivery classification can only come from the operation itself.
+          if (p.writeId && ['DESKTOP_QUEUE_TIMEOUT', 'READBACK_FAILED', 'PARTIAL'].includes(x.code))
+            requireWire(x.phase === p.method)
           let detail: WriteReceipt['detail']
           if ('detail' in x && Object.hasOwn(x, 'detail')) {
             requireWire(
@@ -582,9 +583,9 @@ function session(
         }
         return result
       } catch (error) {
-        const refused = refusedBeforeSend(error, state.lease, op.operationId)
+        const delivery = nativeDelivery(error, state.lease, op.operationId)
         let stale = false
-        if (!received && (axCode !== undefined || refused)) {
+        if (!received && (axCode !== undefined || delivery)) {
           // A cancelled or superseded request can still drain a valid frame.
           // Discard its evidence, but still drain any uncertain held input.
           try {
@@ -595,7 +596,7 @@ function session(
           }
         }
         if (finishInput) {
-          if (!sent || (refused && !stale)) finishInput(false)
+          if (!sent || (delivery === 'not_sent' && !stale)) finishInput(false)
           else if (!disposed && !state.stopped) {
             // Never construct an up from the new focus. Ask the independent
             // control lane to drain only the lease that owns the original down.
