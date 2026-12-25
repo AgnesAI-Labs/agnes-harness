@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { macActionCatalog } from '@agnes/cua-macos'
 import type { HandoffViewer } from './handoff-control.js'
 import { afterHandoff } from './mac-handoff.js'
 import type { MacPayload } from './mac-install.js'
@@ -15,6 +16,7 @@ export function macNativeAction(
 ) {
   return createDesktopMount(profile, {
     platform: 'darwin',
+    actionCatalog: macActionCatalog,
     afterHandoff: (profile, id, seq) => afterHandoff(home, profile, id, seq),
     acquire: (scope, signal) => acquireMacPlatform(payload, home, viewer, scope, signal),
     ...(payload.channel !== 'release' && {

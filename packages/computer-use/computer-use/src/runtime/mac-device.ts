@@ -161,13 +161,13 @@ export async function acquireMacDevice(
       const current = installer.verify()
       requireSafe(current.manifestDigest === verified.manifestDigest)
       const status = capabilityStatus(current)
-      // Only an unpaired summary may try the login lock. A live connection
-      // already holds it and has its own input isolation and cleanup fence.
-      const inputReady =
-        summary &&
-        !status.locked &&
-        status.accessibility &&
-        checkAvailability(join(current.app, executable), false).available
+      // Only an unpaired summary probes the guide. A failed check cannot
+      // establish isolation or readiness. Paired input uses its own fence.
+      let inputReady: boolean | null = null
+      if (summary && !status.locked && status.accessibility) {
+        const { available, inputIsolated } = checkAvailability(join(current.app, executable), false)
+        if (available || inputIsolated) inputReady = available
+      }
       return { ...status, inputReady }
     }
     signal.throwIfAborted()

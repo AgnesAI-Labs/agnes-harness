@@ -128,11 +128,23 @@ it('projects AX reads and writes independently of screen capture in the unpaired
     worker.screen = true
     expect(discovery(true).methods).toHaveLength(32)
     expect(discovery(false).methods).not.toContain('screenshot')
+    // Permission facts survive an unverifiable endpoint, but they cannot
+    // establish that the device currently supports even a read.
+    state.guide = 'unavailable'
+    for (const screen of [false, true]) {
+      worker.screen = screen
+      const unknown = discovery(true)
+      expect(unknown.permissions).toEqual({ accessibility: true, screenRecording: screen })
+      expect(new Set(unknown.methods)).toEqual(new Set(['getCapabilities', 'getActionSchema']))
+      expect(unknown.keyboard).toEqual([])
+    }
     worker.screen = false
     state.guide = 'input-isolated'
     const isolated = discovery(true)
     expect(isolated.methods).toContain('getState')
     expect(isolated.methods).not.toContain('invoke')
+    state.guide = 'agh-cu-guide-v1'
+    expect(discovery(true)).toEqual(ax)
     worker.locked = true
     expect(discovery(true).methods).not.toContain('getState')
   } finally {
