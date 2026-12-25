@@ -6,6 +6,8 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
+    "./distribution": "./src/distribution/index.ts",
+    "./owner": "./src/owner.ts",
     "./protocol": "./src/protocol.ts",
     "./tool": "./src/tool/index.ts",
     "./native-client": "./src/native-client.ts",

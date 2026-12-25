@@ -1,3 +1,4 @@
+import type { Distribution, DistributionTrust, VerifiedDistribution } from '@agnes/cua/distribution'
 import type {
   Change,
   ChangeContext,
@@ -5,7 +6,6 @@ import type {
   PlatformInstallation,
   Ref,
 } from '@agnes/cua-contract'
-import type { Distribution, DistributionTrust, VerifiedDistribution } from './distribution.js'
 
 export interface Release {
   build: string

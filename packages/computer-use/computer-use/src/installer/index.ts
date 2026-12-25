@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { validateDistribution } from '@agnes/cua/distribution'
 import type {
   Change,
   ChangeContext,
@@ -7,7 +8,6 @@ import type {
   InstallationStatus,
   Ref,
 } from '@agnes/cua-contract'
-import { validateDistribution } from './distribution.js'
 import {
   type InstallationRecord,
   type InstallerOptions,
@@ -21,8 +21,8 @@ import {
   validRef,
 } from './journal.js'
 
-export type { Distribution, DistributionTrust, VerifiedDistribution } from './distribution.js'
-export { validateDistribution } from './distribution.js'
+export type { Distribution, DistributionTrust, VerifiedDistribution } from '@agnes/cua/distribution'
+export { validateDistribution } from '@agnes/cua/distribution'
 export { createPermissionGuide, type GuideBinding, type GuideOptions } from './guide.js'
 export type { InstallationRecord, InstallerOptions, Journal, LockedStore, Operation } from './journal.js'
 
