@@ -172,6 +172,37 @@ it.each(['success', 'failure'] as const)('keeps a rename during refresh after a 
   expect(s.ui.rows()[0]).toEqual(renamed)
 })
 
+it.each([1, 5])('keeps fresh membership when a title changes during a %i-row reread', async (count) => {
+  const s = setup()
+  const first = Array.from({ length: count }, (_, index) => row(index))
+  const summary = await s.groups()
+  const group = summary.items[0]
+  if (!group) throw new Error('Expected a workspace')
+  s.groups.mockResolvedValueOnce({ ready: true, items: [{ ...group, total: count }] })
+  s.list.mockResolvedValueOnce({ items: first, revision: 'v1', total: count })
+  await s.ui.refresh()
+
+  const entered = deferred<void>()
+  const page = deferred<PageSessionMeta>()
+  s.groups.mockResolvedValue({ ready: true, items: [{ ...group, total: count + 1, revision: 'v2' }] })
+  s.list.mockImplementationOnce(() => {
+    entered.resolve()
+    return page.promise
+  })
+  const created = s.ui.created('a')
+  await entered.promise
+  s.ui.patch({ ...row(0), title: 'Renamed', titleSource: 'user' })
+  const items = [row(9), { ...row(0), lastSeq: 3 }, ...first.slice(1)].slice(0, 5)
+  page.resolve({ items, total: count + 1, revision: 'v2', ...(count === 5 ? { next: '5' } : {}) })
+  await created
+  expect(s.ui.rows()).toEqual([
+    row(9),
+    { ...row(0), lastSeq: 3, title: 'Renamed', titleSource: 'user' },
+    ...items.slice(2),
+  ])
+  expect(s.ui.snapshot().groups[0]).toMatchObject({ total: count + 1, revision: 'v2', stale: false })
+})
+
 it.each(['more', 'reload'] as const)(
   'retains expanded pages and cursors when renamed during %s',
   async (action) => {
