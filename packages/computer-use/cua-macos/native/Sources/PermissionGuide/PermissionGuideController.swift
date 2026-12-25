@@ -31,10 +31,17 @@
     nonisolated public static func check() throws -> Bool {
       try checkDesktop()
       let endpoint = try SharedEndpoint.current(IndependentLaunch.runtime())
-      if let live = try endpoint.inspect() {
-        return live["inputIsolated"] == false && live["locked"] == false
+      do { return try inputAvailable(endpoint.inspect(), path: LoginLock.loginPath()) }
+      catch LocalHandshake.Failure.timeout { exit(75) }
+      catch LocalHandshake.Failure.version { exit(78) }
+    }
+
+    nonisolated static func inputAvailable(_ live: [String: Bool]?, path: @autoclosure () throws -> String) throws -> Bool {
+      guard let live else { return try LoginLock.inspectAvailability(path: path()) }
+      guard live["locked"] == false, let isolated = live["inputIsolated"] else {
+        throw Refusal.unavailable
       }
-      return try LoginLock.inspectAvailability(path: LoginLock.loginPath())
+      return !isolated
     }
 
     // Discovery has no input lane. A paired session may already hold LoginLock.

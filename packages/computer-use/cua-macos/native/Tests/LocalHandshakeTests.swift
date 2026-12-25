@@ -32,6 +32,51 @@
       }
     }
 
+    func testInspectionDuringHeldInputLeavesOwnershipAndQueueIntact() throws {
+      let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+      defer { unlink(path) }
+      XCTAssertTrue(try PermissionGuideController.inputAvailable(nil, path: path))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+      let owner = try LoginLock.input(path: path)
+      let server = SharedHelperServer()
+      let queue = server.scheduler
+      let ticket = try queue.enter("first", deadline: .now + .seconds(5))
+      let waiting = try queue.enqueue("second")
+      XCTAssertTrue(queue.pin("first"))
+      let press = try owner.marker.beginPress()
+      let status = ["accessibility": true, "screen": true, "inputMonitoring": true, "locked": false]
+      func inspect() throws -> Bool {
+        var result = false
+        try pair { client, worker in
+          let peer = try LocalHandshake(worker, runtime: "bound", command: "--desktop-session")
+          let request = try LocalHandshake(client, runtime: "bound", command: "--desktop-session")
+          let done = expectation(description: "read-only inspection")
+          DispatchQueue.global().async {
+            defer { done.fulfill() }
+            do {
+              let admitted = try peer.respondToShared(inspect: { status },
+                isolated: { try server.inputIsolated(owner) })
+              XCTAssertFalse(admitted)
+            } catch { XCTFail("inspection failed: \(error)") }
+          }
+          result = try PermissionGuideController.inputAvailable(request.query(inspectOnly: true), path: path)
+          wait(for: [done], timeout: 2)
+        }
+        return result
+      }
+      for _ in 0..<3 { XCTAssertTrue(try inspect()) }
+      XCTAssertThrowsError(try PermissionGuideController.inputAvailable(["locked": true, "inputIsolated": false], path: path))
+      XCTAssertThrowsError(try PermissionGuideController.inputAvailable(status, path: path))
+      XCTAssertThrowsError(try LoginLock.input(path: path))
+      XCTAssertEqual(queue.waiting, 1)
+      try owner.marker.endPress(press)
+      queue.unpin("first", confirmed: true)
+      queue.leave(ticket)
+      queue.leave(try queue.enter(waiting, deadline: .now + .seconds(1)), isolated: true)
+      XCTAssertFalse(try inspect())
+      XCTAssertTrue(owner.current)
+    }
+
     func testIsolationDuringSharedHandshakeRefusesDesktopLanes() throws {
       try pair { client, worker in
         let peer = try LocalHandshake(worker, runtime: "bound", command: "--desktop-session")

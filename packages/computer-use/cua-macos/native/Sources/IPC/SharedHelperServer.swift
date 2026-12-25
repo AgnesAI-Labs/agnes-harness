@@ -56,6 +56,13 @@
       exit(77)
     }
 
+    // A retiring or replaced owner cannot attest to isolation. Only the
+    // scheduler's cleanup fence can, irrespective of active or queued work.
+    func inputIsolated(_ reservation: LoginLock) throws -> Bool {
+      guard !stopping && reservation.current else { throw Refusal.unavailable }
+      return scheduler.unsafe
+    }
+
     private func listen(_ listener: Int32, endpoint: SharedEndpoint,
       ready: SharedEndpoint.Ready, reservation: LoginLock)
     {
@@ -84,7 +91,7 @@
           let handshake = try LocalHandshake(fd, runtime: ready.binding,
             command: "--desktop-session", timeout: .seconds(3))
           let admit = try handshake.respondToShared(inspect: Permissions.capabilityStatus,
-            isolated: { [self] in stopping || scheduler.unsafe || !reservation.current })
+            isolated: { [self] in try inputIsolated(reservation) })
           if !admit {
             Darwin.close(fd)
             continue

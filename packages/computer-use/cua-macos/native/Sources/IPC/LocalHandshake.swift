@@ -89,14 +89,14 @@
 
     // Only the shared listener accepts a status-only query. A probe ends
     // here, before descriptor transfer or creation of a ConnectionContext.
-    func respondToShared(inspect: () -> [String: Bool], isolated: (() -> Bool)?) throws -> Bool {
+    func respondToShared(inspect: () -> [String: Bool], isolated: (() throws -> Bool)?) throws -> Bool {
       let id = try expect("hello", nil).connection
       try send("ready", id)
       let request = try expect("query", id, allowInspection: isolated != nil)
       var status = inspect()
       if request.kind == "inspect" {
-        status["inputIsolated"] = isolated?()
-      } else if isolated?() == true {
+        status["inputIsolated"] = try isolated?()
+      } else if try isolated?() == true {
         throw Refusal.unavailable
       }
       try send("permissions", id, permissions: status)

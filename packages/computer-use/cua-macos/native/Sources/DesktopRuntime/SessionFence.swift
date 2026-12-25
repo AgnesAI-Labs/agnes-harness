@@ -432,10 +432,14 @@ final class LoginLock {
     guard try ResumeMarker(fd: fd).read().count == 17 else { return true }
     guard idle() else { return false }
     let watch = Darwin.open(path + ".watch", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-    if watch < 0 { return errno == ENOENT }
+    if watch < 0 && errno == ENOENT { return true }
+    guard watch >= 0 else { throw Refusal.unavailable }
     defer { Darwin.close(watch) }
-    return fstat(watch, &info) == 0 && info.st_uid == getuid() && info.st_nlink == 1
-      && (info.st_mode & S_IFMT) == S_IFREG && flock(watch, LOCK_EX | LOCK_NB) == 0
+    guard fstat(watch, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
+      (info.st_mode & S_IFMT) == S_IFREG else { throw Refusal.unavailable }
+    if flock(watch, LOCK_EX | LOCK_NB) == 0 { return true }
+    guard errno == EWOULDBLOCK else { throw Refusal.unavailable }
+    return false
   }
 
   static func input(path: String? = nil, idle: () -> Bool = { InputAdmission.recoveryReady })

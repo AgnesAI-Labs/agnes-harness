@@ -17,6 +17,9 @@ final class DesktopControlTests: XCTestCase {
     XCTAssertFalse(try LoginLock.inspectAvailability(path: path, idle: { false }))
     XCTAssertThrowsError(try owner.marker.snapshot())
     XCTAssertFalse(FileManager.default.fileExists(atPath: path + ".watch"))
+    XCTAssertEqual(symlink("/dev/null", path + ".watch"), 0)
+    XCTAssertThrowsError(try LoginLock.inspectAvailability(path: path, idle: { true }))
+    XCTAssertEqual(unlink(path + ".watch"), 0)
     let watcher = try LoginLock.watching(path)
     try withExtendedLifetime(watcher) {
       XCTAssertFalse(try LoginLock.inspectAvailability(path: path, idle: { true }))
