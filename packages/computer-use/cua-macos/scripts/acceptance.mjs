@@ -26,6 +26,48 @@ const portable = [
   'packages/computer-use/cua-windows/test/protocol.test.ts',
 ]
 
+// Keep the 26M-B suites in the same isolated run as the extended vectors.
+// Only portable fixtures belong here. No build, signing or desktop setup.
+const chain = [
+  ...portable,
+  ...[
+    'cua-testkit/test/model-a',
+    'cua-testkit/test/provider',
+    'cua-testkit/test/replay',
+    'cua/test/action-schema',
+    'cua/test/operations',
+    'cua/test/receipts',
+    'cua/test/runtime',
+    'cua/test/targets',
+    'computer-use/test/body-review',
+    'computer-use/test/catalog',
+    'computer-use/test/interaction-review',
+    'computer-use/test/receipt-chain',
+    'computer-use/test/state-page-delivery',
+    'computer-use/test/runtime/element-review',
+    'computer-use/test/runtime/input',
+    'computer-use/test/runtime/pointer',
+    'computer-use/test/runtime/recovery',
+    'computer-use/test/runtime/vision',
+    'computer-use/test/platforms/macos/device',
+    'computer-use/test/platforms/macos/launch',
+    'computer-use/test/platforms/macos/review',
+    'computer-use/test/platforms/macos/selection',
+  ].map((name) => `packages/computer-use/${name}.test.ts`),
+]
+
+function verifyChain(files, report) {
+  const { testResults } = JSON.parse(readFileSync(report, 'utf8'))
+  const expected = new Set(files)
+  for (const { name, status, assertionResults } of testResults) {
+    assert(expected.delete(name), `47C unexpected suite: ${name}`)
+    assert(status === 'passed' && assertionResults.length > 0, `47C incomplete suite: ${name}`)
+    for (const result of assertionResults)
+      assert.equal(result.status, 'passed', `47C incomplete test in ${name}: ${result.fullName}`)
+  }
+  assert(!expected.size, `47C missing suites: ${[...expected].join(', ')}`)
+}
+
 const actions = {
   '--26m-c': [
     'packages/cli/test/mac-native-chat.e2e.test.ts',
@@ -141,10 +183,13 @@ export async function acceptance(args, env, platform) {
   const [mode] = args
   assert(
     args.length <= 1 &&
-      [undefined, '--26m', '--26m-b', '--26m-a', '--26m-c', '--document', '--actions'].includes(mode),
+      [undefined, '--26m', '--26m-b', '--26m-a', '--26m-c', '--document', '--actions', '--47c'].includes(
+        mode,
+      ),
     'Unknown Computer Use acceptance mode',
   )
-  const simulated = mode === '--26m' || mode === '--26m-b'
+  const extended = mode === '--47c'
+  const simulated = extended || mode === '--26m' || mode === '--26m-b'
   if (!simulated) {
     if (mode !== '--26m-a')
       assert(env.AGH_CUA_MACOS_ACTIONS === '1', 'Native actions require AGH_CUA_MACOS_ACTIONS=1')
@@ -175,8 +220,10 @@ export async function acceptance(args, env, platform) {
     if (simulated) {
       // The repository's default global setup builds native/plugin payloads.
       // Use only the explicit mock suites and fail if even one file is missing.
-      const files = portable.map((path) => join(root, path))
-      for (const file of files) assert(lstatSync(file).isFile(), 'Missing 26M-B test')
+      const report = join(home, '47c.json')
+      const files = (extended ? chain : portable).map((path) => join(root, path))
+      for (const file of files)
+        assert(lstatSync(file).isFile(), extended ? 'Missing 47C test' : 'Missing 26M-B test')
       run(
         'exec',
         'vitest',
@@ -185,11 +232,13 @@ export async function acceptance(args, env, platform) {
         '--root',
         'packages',
         '--reporter=default',
+        ...(extended ? ['--reporter=json', `--outputFile.json=${report}`] : []),
         `--reporter=${join(root, 'tools/guards/src/zero-test-reporter.mjs')}`,
         '--testTimeout=15000',
         '--retry=0',
         '--maxWorkers=1',
       )
+      if (extended) verifyChain(files, report)
       return
     }
 

@@ -5,6 +5,7 @@ import { acceptance } from '../scripts/acceptance.mjs'
 // Exercise argument and environment dispatch without any CLI, native tool,
 // real registration, signing key, or permission probe.
 const fake = vi.hoisted(() => ({
+  report: vi.fn(),
   exec: vi.fn<(bin: string, argv: string[], options: { env: NodeJS.ProcessEnv; cwd: string }) => string>(),
   verify: vi.fn(() => ({ archive: 'YQ==', debugIdentity: 'signer' })),
   registry: vi.fn(),
@@ -18,14 +19,16 @@ vi.mock('node:fs', () => ({
   rmSync: fake.remove,
   lstatSync: () => ({ isFile: fake.file }),
   readFileSync: (file: string) =>
-    file.endsWith('helper.zip')
-      ? Buffer.from('a')
-      : JSON.stringify({
-          platform: 'darwin',
-          arch: process.arch,
-          nodeVersion: process.version,
-          runtimeId: 'id',
-        }),
+    file.endsWith('47c.json')
+      ? JSON.stringify(fake.report())
+      : file.endsWith('helper.zip')
+        ? Buffer.from('a')
+        : JSON.stringify({
+            platform: 'darwin',
+            arch: process.arch,
+            nodeVersion: process.version,
+            runtimeId: 'id',
+          }),
 }))
 vi.mock('../scripts/artifact.mjs', () => ({
   verifyDebug: fake.verify,
@@ -108,6 +111,42 @@ it('routes both portable flags only to the approved mock suites even with ambien
   fake.file.mockReturnValueOnce(false)
   await expect(acceptance(['--26m-b'], env, 'darwin')).rejects.toThrow('Missing 26M-B test')
   expect(fake.exec).toHaveBeenCalledTimes(2)
+})
+
+it('runs 47C only with offline fixtures and rejects skipped, missing or empty results', async () => {
+  const run = () => acceptance(['--47c'], env, 'darwin')
+  const rows = () =>
+    lastCommand()[1]
+      .filter((file) => file.endsWith('.test.ts'))
+      .map((name) => ({ name, status: 'passed', assertionResults: [{ status: 'passed' }] }))
+  fake.report.mockImplementation(() => ({ testResults: rows() }))
+  await run()
+  const [, args, { env: child }] = lastCommand()
+  expect(args).toContain('--retry=0')
+  expect(args).toContain('--reporter=json')
+  for (const suite of [
+    'connection',
+    'launch',
+    'targets',
+    'state-page-delivery',
+    'receipt-chain',
+    'receipts',
+    'native-client',
+    'action-matrix',
+  ])
+    expect(args.some((file) => file.endsWith(`/${suite}.test.ts`))).toBe(true)
+  expect(Object.keys(child).filter((key) => /^AGH_CUA?_/i.test(key))).toEqual([])
+  expect(fake.verify).not.toHaveBeenCalled()
+  for (const fault of ['missing', 'empty', 'skipped', 'failed']) {
+    const testResults = rows()
+    const first = testResults[0]
+    if (!first) throw new Error('missing fixture')
+    if (fault === 'missing') testResults.pop()
+    else if (fault === 'empty') first.assertionResults = []
+    else first.assertionResults = [{ status: fault }]
+    fake.report.mockReturnValueOnce({ testResults })
+    await expect(run()).rejects.toThrow('47C')
+  }
 })
 
 it('blocks implicit native actions and ambiguous flags before any subprocess or verification', async () => {
