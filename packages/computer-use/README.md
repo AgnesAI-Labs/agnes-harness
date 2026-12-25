@@ -7,8 +7,10 @@ Screen Recording to AGH Computer Use.app.
 Both checks must pass. Desktop authenticates its helper automatically. Review the
 app card in chat. Choose app or step mode and revoke session or persistent
 permissions in settings. Discovery needs no app decision. Pass a current discovery reference to `getApp` as `selector`. Opening an app still requires authorization.
-An app grant covers ordinary opening and single-window reads. Step mode
-adds a confirmation for each change. Pasting, closing a window and creating
+An app grant covers ordinary opening, single-window reads and ordinary
+`typeText` and textual `setValue` edits. Both modes require exact text from the
+current direct input or a complete visible draft from this turn. Step mode
+previews each edit for approval. Pasting, closing a window and creating
 an independent instance each require one confirmation in either mode.
 Dedicated checks for sensitive actions still apply. Only the separate terminal diagnostics use manual pairing.
 
@@ -76,7 +78,12 @@ The [05A experiment](cua-testkit/MODEL-A.md) has a separate freeze and evidence 
   connection. The shared assembly selects the macOS or Windows adapter via `createRuntimeFor`.
   Windows currently ships diagnostics only. Linux is outside the active rollout.
 - `cua` prepares and rechecks a request, consumes a single invocation and verifies
-  the result. An outward action requires separate acceptance evidence. A local echo
+  the result. The [protocol bindings](cua/src/tool/actions.ts) associate each
+  request method with its result schema, operation kind and route. The
+  [approval policies](cua/src/policy.ts) select coverage after mandatory checks.
+  A dispatch receipt cannot establish that a task succeeded. The model can
+  request a fresh observation with `getState`, `screenshot` or `wait`.
+  An outward action requires separate acceptance evidence. A local echo
   or missing receipt cannot confirm business success. Recovery never repeats input.
 - The Host passes a private invocation only to the admitted plugin instance.
   The plugin owns its provider and review bindings in [its runtime](computer-use/src/runtime).
