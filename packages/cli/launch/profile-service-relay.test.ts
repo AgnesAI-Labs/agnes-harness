@@ -281,7 +281,10 @@ it('rejects arbitrary fields, page-chosen references and credential-bearing endp
     const { post, call } = fixture(dataDir)
     for (const input of [
       { ...settings, extra: 'unexpected' },
-      { ...settings, manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['deepseek-flash'] }] },
+      {
+        ...settings,
+        manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['deepseek-flash'] }],
+      },
       { ...settings, manual: { ...manual, wire: 'deepseek' } },
       { ...settings, manual: { ...manual, provider: 'aliyun', reasoningEffort: 'off' } },
       {

@@ -142,7 +142,11 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
   const needManualModel = !!(manual.apiKey ?? (execution?.hasKey && !changedManual)) && !manual.model.trim()
   const selected = models?.find((item) => item.route === reuse.route && item.id === reuse.model)
   const choice = reuse.route ? JSON.stringify([reuse.route, reuse.model]) : ''
-  const invalidReuseThinking = !!(selected && reuse.thinking && !selected.thinkingLevels.includes(reuse.thinking))
+  const invalidReuseThinking = !!(
+    selected &&
+    reuse.thinking &&
+    !selected.thinkingLevels.includes(reuse.thinking)
+  )
   const trimmedManualUrl = manual.baseUrl.replace(/\/+$/, '')
   const trimmedManualModel = manual.model.trim()
   const validManualUrl =

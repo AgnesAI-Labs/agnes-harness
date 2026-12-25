@@ -756,7 +756,9 @@ it('offers manual off only for an advertised endpoint and model pair', async () 
   expect(detail()?.textContent).toContain('Bailian requests already try to disable thinking by default')
   change('provider', 'gemini')
   expect(reasoningOptions().map((o) => o.value)).toEqual(['low', 'medium', 'high'])
-  expect(detail()?.textContent).toContain('The current Gemini execution endpoint does not use this effort setting.')
+  expect(detail()?.textContent).toContain(
+    'The current Gemini execution endpoint does not use this effort setting.',
+  )
 
   change('provider', 'openai')
   change('manual-url', 'https://api.deepseek.com')

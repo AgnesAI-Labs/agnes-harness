@@ -609,32 +609,33 @@ it('admits signed companion updates under the same publisher and capabilities, i
   }
 
   // Reviewed contract evolution: pinned 0.1.0 remains strict, while signedUpdate admits only reviewed new capability digests.
-  const newCapabilities = {
-    ...release.capabilityHash ? installed.entry.declaredCapabilities : installed.entry.declaredCapabilities,
-    services: [
-      {
-        name: 'skypilot.config.get',
-        scope: 'profile' as const,
-        kind: 'query' as const,
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            manualOffTargets: { type: 'array' },
-            reasoningEffort: { enum: ['low', 'medium', 'high', 'off'] },
-          },
-          additionalProperties: false,
-        },
-        timeoutMs: 30000,
-        maxResultBytes: 65536,
+  type Capabilities = NonNullable<InstalledPackage['entry']['declaredCapabilities']>
+  type ServiceCapability = NonNullable<Capabilities['services']>[number]
+  const configGetService: ServiceCapability = {
+    name: 'skypilot.config.get',
+    scope: 'profile',
+    kind: 'query',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        manualOffTargets: { type: 'array' },
+        reasoningEffort: { enum: ['low', 'medium', 'high', 'off'] },
       },
-    ],
+      additionalProperties: false,
+    },
+    timeoutMs: 30000,
+    maxResultBytes: 65536,
   }
-  const intermediateCapabilities = {
+  const newCapabilities: Capabilities = {
+    ...installed.entry.declaredCapabilities,
+    services: [configGetService],
+  }
+  const intermediateCapabilities: Capabilities = {
     ...installed.entry.declaredCapabilities,
     services: [
       {
-        ...newCapabilities.services[0]!,
+        ...configGetService,
         outputSchema: {
           type: 'object',
           properties: { reasoningEffort: { enum: ['low', 'medium', 'high', 'off'] } },
@@ -660,7 +661,7 @@ it('admits signed companion updates under the same publisher and capabilities, i
   const buildSigned = (
     version: string,
     commitChar: string,
-    declaredCapabilities: typeof newCapabilities,
+    declaredCapabilities: Capabilities,
     capHash: string,
     signer = privateKey,
     repo = release.repository,
@@ -722,9 +723,15 @@ it('admits signed companion updates under the same publisher and capabilities, i
   const wrongRepo = buildSigned('0.1.4', '1', newCapabilities, reviewedHash, privateKey, 'other/fork')
   expect(installedCompanionRelease(wrongRepo, [upgradedPolicy])).toBeUndefined()
   const validAgain = buildSigned('0.1.4', '1', newCapabilities, reviewedHash)
+  const otherPublisherKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
+  assert.isDefined(otherPublisherKey)
   expect(
     installedCompanionRelease(validAgain, [
-      { ...upgradedPolicy, packageId: '@other/companion', publisherKey: generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x },
+      {
+        ...upgradedPolicy,
+        packageId: '@other/companion',
+        publisherKey: otherPublisherKey,
+      },
     ]),
   ).toBeUndefined()
   expect(

@@ -348,13 +348,27 @@ it('validates manualOffTargets and manual off provider boundaries across reads a
     manual: { ...manual, reasoningEffort: 'off' as const, hasKey: true },
     profiles: {
       live: [],
-      manual: [{ provider: 'aliyun' as const, baseUrl: 'https://example.org/v1', model: 'qwen', reasoningEffort: 'low' as const, hasKey: false }],
+      manual: [
+        {
+          provider: 'aliyun' as const,
+          baseUrl: 'https://example.org/v1',
+          model: 'qwen',
+          reasoningEffort: 'low' as const,
+          hasKey: false,
+        },
+      ],
     },
     manualOffTargets,
   }
   const validInactiveOffRead = {
     ...validRead,
-    manual: { provider: 'gemini' as const, baseUrl: 'https://generativelanguage.googleapis.com', model: 'gem', reasoningEffort: 'low' as const, hasKey: true },
+    manual: {
+      provider: 'gemini' as const,
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      model: 'gem',
+      reasoningEffort: 'low' as const,
+      hasKey: true,
+    },
     profiles: {
       live: [],
       manual: [{ ...manual, reasoningEffort: 'off' as const, hasKey: true }],
@@ -362,10 +376,21 @@ it('validates manualOffTargets and manual off provider boundaries across reads a
   }
   const invalidReads = [
     { ...validRead, manual: { ...validRead.manual, provider: 'aliyun', reasoningEffort: 'off' } },
-    { ...validRead, manual: { ...validRead.manual, provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', reasoningEffort: 'off' } },
+    {
+      ...validRead,
+      manual: {
+        ...validRead.manual,
+        provider: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        reasoningEffort: 'off',
+      },
+    },
     { ...validRead, manualOffTargets: [{ ...manualOffTargets[0], wire: 'deepseek' }] },
     { ...validRead, manualOffTargets: [{ baseUrls: ['x'.repeat(2049)], models: ['deepseek-flash'] }] },
-    { ...validRead, manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['m'.repeat(257)] }] },
+    {
+      ...validRead,
+      manualOffTargets: [{ baseUrls: ['https://api.deepseek.com'], models: ['m'.repeat(257)] }],
+    },
     { ...validRead, manualOffTargets: 'invalid' },
   ]
   const sent = receipts(
