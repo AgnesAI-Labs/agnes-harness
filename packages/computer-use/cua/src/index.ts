@@ -21,7 +21,7 @@ import { snapshotCandidate } from './tool/actions.js'
 export { desktopVerified, readsPixels, summarizeCapabilities } from './capabilities.js'
 export { type NativeAuthority, type NativeChannel, openNativeChannel } from './channel.js'
 export { MethodError } from './dispatch.js'
-export { interactionLevel, interactionLimits, interactionPlan } from './interaction.js'
+export { type InteractionConstraints, interactionLevel, interactionPlan } from './interaction.js'
 export { createCuaApi } from './operations/api.js'
 export * from './policy.js'
 export {

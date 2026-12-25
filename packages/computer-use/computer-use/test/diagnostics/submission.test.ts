@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { sampleReview } from '../../src/diagnostics/sample.js'
 import { element, session, window } from '../fixtures/windows.js'
 
-const intent = '账号「sender」向个人「recipient-42」发送「Hello」版本1'
+const intent = 'Review Hello in the sample'
 it.each([
   ['invoke', element],
   ['click', element],
@@ -15,8 +15,15 @@ it.each([
   ['activate', { appHandle: window.appHandle }],
 ] as const)('prevents bypassing verified submission through %s', async (method, params) => {
   for (const mode of ['app', 'step'] as const) {
-    const { prepare, invoke } = session(mode)
-    for (const text of [intent, intent + '，引用旧消息', intent.replace('个人', '群聊')]) {
+    const { prepare, invoke, device } = session(mode)
+    device.sample = sampleReview({
+      current: () => true,
+      presentSample: async () => {
+        throw Error('unexpected approval')
+      },
+      takeSampleClick: async () => false,
+    })
+    for (const text of [intent, intent + '，引用旧消息', 'Hello，测试正文']) {
       expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'UNVERIFIED' })
     }
     expect((await prepare('handoff', { ...window, reason: 'verification' }, intent)).ready).toMatchObject({
@@ -68,12 +75,22 @@ it.each([
     device.sample = sampleReview({ current: () => true, presentSample, takeSampleClick })
     const blocked = { kind: 'deny', code: 'UNVERIFIED' }
     expect((await prepare(method, params, intent)).ready).toEqual(blocked)
+    for (const [message, draft] of [
+      ['inspect', undefined],
+      ['inspect', { seq: 2, text: 'Hello' }],
+      ['Hello secret', undefined],
+    ] as const) {
+      await (await prepare('getState', window, message, 1, draft)).run()
+      expect((await prepare(method, params, message, 1, draft)).ready).toEqual(blocked)
+      expect(presentSample).not.toHaveBeenCalled()
+    }
     await (await prepare('getState', window, intent)).run()
-    expect((await prepare(method, params, intent, 2)).ready).toEqual(blocked)
     expect((await prepare(method, { ...params, elementId: 'other' }, intent)).ready).toEqual(blocked)
     expect((await prepare(method, params, intent.replace('Hello', 'Edited'))).ready).toEqual(blocked)
     expect((await prepare('click', { ...element, clickCount: 2 }, intent)).ready).toEqual(blocked)
-    const { ready, call, issue, op } = await prepare(method, params, intent)
+    expect((await prepare(method, params, intent, 2)).ready).toEqual(blocked)
+    await (await prepare('getState', window, intent, 2)).run()
+    const { ready, call, issue, op } = await prepare(method, params, intent, 2)
     if (ready.kind !== 'write' || !review.present) throw Error('Missing review')
     expect(ready).toMatchObject({ approval: 'outward_once', risk: 'outward' })
     expect(JSON.stringify(ready)).not.toMatch(/recipient-42|sender|Hello/)
@@ -99,10 +116,10 @@ it.each([
     )
     expect(invoke).not.toHaveBeenCalled()
     const consumed = { kind: 'deny', code: 'VERIFY_REQUIRED' }
-    expect((await prepare(method, params, intent)).ready).toEqual(consumed)
+    expect((await prepare(method, params, intent, 2)).ready).toEqual(consumed)
     expect((await prepare('pressKey', { ...window, key: 'enter' }, 'try again', 2)).ready).toEqual(consumed)
     expect((await prepare('invoke', { ...element, snapshotId: 'new' }, 'click', 3)).ready).toEqual(consumed)
     expect(presentSample).toHaveBeenCalledTimes(1)
-    expect(operate.mock.calls.map(([op]) => op.method)).toEqual(['getState', method])
+    expect(operate.mock.calls.map(([op]) => op.method)).toEqual([...Array(5).fill('getState'), method])
   },
 )

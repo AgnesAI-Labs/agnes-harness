@@ -7,7 +7,7 @@ import {
   type Ref,
   type Way,
 } from '@agnes/cua-contract'
-import type { CuaOperation } from './protocol.js'
+import type { CuaMethod, CuaOperation } from './protocol.js'
 
 export type Risk = 'ordinary' | 'outward' | 'critical' | 'unknown' | 'blocked'
 export type Approval = 'covered' | 'human_once' | 'outward_once'
@@ -74,36 +74,53 @@ export function defaultMaxWay(systemEnabled: boolean): Way {
   return systemEnabled === true ? 'system_input' : 'focus'
 }
 
+type MethodAccess = {
+  allowClipboard: boolean
+  allowActivation?: boolean
+  allowWindowRestore?: boolean
+  allowUnhide?: boolean
+  deniedEffects?: readonly string[]
+}
+export function permitsMethod(method: CuaMethod, facts: MethodAccess) {
+  if (facts.deniedEffects?.includes(method)) return false
+  if (method === 'activate') return facts.allowActivation === true
+  if (method === 'paste') return facts.allowClipboard === true
+  if (method === 'show' || method === 'restoreWindow')
+    return (
+      facts.allowWindowRestore === true &&
+      !facts.deniedEffects?.includes('restoreWindow') &&
+      (method !== 'show' || facts.allowUnhide === true)
+    )
+  return true
+}
+
 export function permitsInteraction(
   op: CuaOperation,
-  facts: {
+  facts: MethodAccess & {
     way: Way
     maxWay: Way
     allowSystemInput: boolean
-    allowClipboard: boolean
-    allowActivation?: boolean
-    allowWindowRestore?: boolean
-    allowUnhide?: boolean
     allowReopen?: boolean
     existingWindowOnly?: boolean
   },
 ) {
+  if (!permitsMethod(op.method, facts)) return false
   const system = 'useSystemInput' in op.params && op.params.useSystemInput === true
-  if (op.method === 'activate' && (facts.way !== 'focus' || facts.allowActivation !== true)) return false
+  if (op.method === 'activate' && facts.way !== 'focus') return false
   if (op.method === 'restoreWindow' || op.method === 'show') {
-    if ((facts.way !== 'restore' && facts.way !== 'focus') || facts.allowWindowRestore !== true) return false
+    if (facts.way !== 'restore' && facts.way !== 'focus') return false
     if (
       op.method === 'show' &&
-      (facts.allowUnhide !== true ||
-        (!('windowId' in op.params) && facts.existingWindowOnly !== true && facts.allowReopen !== true))
+      !('windowId' in op.params) &&
+      facts.existingWindowOnly !== true &&
+      facts.allowReopen !== true
     )
       return false
   }
   return (
     impact[facts.way] <= impact[facts.maxWay] &&
     system === (facts.way === 'system_input') &&
-    (!system || facts.allowSystemInput === true) &&
-    (op.method !== 'paste' || facts.allowClipboard === true)
+    (!system || facts.allowSystemInput === true)
   )
 }
 

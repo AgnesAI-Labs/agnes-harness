@@ -32,7 +32,12 @@ type Observations = {
   authority: string
   windows?: Baseline & { members: Map<string, WindowStamp>; complete: boolean }
   pixels?: Baseline & { stamp: WindowStamp }
-  tree?: Baseline & { stamp: WindowStamp | undefined; pages?: Pages; incomplete: boolean }
+  tree?: Baseline & {
+    stamp: WindowStamp | undefined
+    pages?: Pages
+    incomplete: boolean
+    pressable?: Set<string>
+  }
 }
 
 function stamp(row: CuaWindowInfo): WindowStamp {
@@ -112,6 +117,7 @@ function pageCoverage(
   state: CuaResult<'getState'>,
   params: CuaOperation<'getState'>['params'],
   previous?: Coverage,
+  pressable?: Set<string>,
 ): Coverage | undefined {
   // Plain text trees have no native coverage fields. Never interpret their
   // labels as metadata, or allow a structured sequence to drop its header.
@@ -119,7 +125,14 @@ function pageCoverage(
   const lines = state.tree.split('\n')
   function row(line: string) {
     try {
-      return JSON.parse(line) as { coverage?: unknown; position: number; summarized?: boolean } | null
+      return JSON.parse(line) as {
+        coverage?: unknown
+        position: number
+        summarized?: boolean
+        enabled?: boolean
+        elementId?: string
+        actions?: unknown
+      } | null
     } catch {
       return null
     }
@@ -152,6 +165,15 @@ function pageCoverage(
     check(!(bits & mask), 'INVALID_RESULT')
     seen[byte] = bits | mask
     if (item.summarized) incomplete = true
+    else if (
+      pressable &&
+      item.enabled === true &&
+      typeof item.elementId === 'string' &&
+      Array.isArray(item.actions) &&
+      item.actions.length === 1 &&
+      item.actions[0] === 'AXPress'
+    )
+      pressable.add(item.elementId)
   }
   return { version, through, seen, incomplete }
 }
@@ -159,7 +181,7 @@ function pageCoverage(
 function publishPage(
   refs: Observations,
   cursor: string | undefined,
-  surface: Omit<Baseline, 'id'>,
+  surface: Omit<Baseline, 'id'> & { pressable?: Set<string> },
   state: CuaResult<'getState'>,
   params: CuaOperation<'getState'>['params'],
 ) {
@@ -172,8 +194,9 @@ function publishPage(
       id: state.snapshotId,
       incomplete: !!state.hasUnreadableElements || (state.truncated && !next),
     }
+    const coverage =
+      next || surface.pressable ? pageCoverage(state, params, undefined, surface.pressable) : undefined
     if (next) {
-      const coverage = pageCoverage(state, params)
       if (coverage?.incomplete) refs.tree.incomplete = true
       refs.tree.pages = {
         coverage,
@@ -208,7 +231,7 @@ function publishPage(
   check(!next || (next !== cursor && !pages.delivered.has(next)), 'INVALID_RESULT')
   // The same payload under a fresh cursor is a replay even if the envelope changed.
   check(!pages.treeDigests.has(treeDigest), 'INVALID_RESULT')
-  const coverage = pageCoverage(state, params, pages.coverage)
+  const coverage = pageCoverage(state, params, pages.coverage, tree.pressable)
   check(!!coverage === !!pages.coverage, 'INVALID_RESULT')
   pages.coverage = coverage
   pages.treeDigests.add(treeDigest)
@@ -223,8 +246,37 @@ export function createObservations(now: () => number) {
   const observations = new WeakMap<Lease, Observations>()
   return (lease: Lease, pending: Pending) => {
     const { call, op, facts, grantRevision, device } = pending
+    const active = observations.get(lease)
+    // A request digest includes the cursor, so bind authority independently of the page.
+    const bound = () =>
+      digest({
+        owner: { ...call, toolUseId: null },
+        identity: facts.identity,
+        grantRevision,
+        view: facts.view,
+        readModes: facts.readModes,
+        destinations: facts.destinations,
+        device,
+      })
+    const requireAXPress = 'requireAXPress' in device && device.requireAXPress
     if (operationKind(op.method) === 'write') {
       observations.delete(lease)
+      if (requireAXPress && op.method === 'click') {
+        const tree = active?.tree
+        const p = op.params
+        check(
+          'elementId' in p &&
+            typeof p.elementId === 'string' &&
+            active?.authority === bound() &&
+            tree &&
+            tree.expires > now() &&
+            tree.id === p.snapshotId &&
+            tree.app === p.appHandle &&
+            tree.window === p.windowId &&
+            tree.pressable?.has(p.elementId),
+          'STALE_TARGET',
+        )
+      }
       if (op.method === 'show' && facts.platform === 'darwin') {
         // The Mac helper returns a null ID only for a separately approved reopen.
         const reopen =
@@ -243,17 +295,7 @@ export function createObservations(now: () => number) {
       }
       return
     }
-    const active = observations.get(lease)
-    // A request digest includes the cursor, so bind authority independently of the page.
-    const authority = digest({
-      owner: { ...call, toolUseId: null },
-      identity: facts.identity,
-      grantRevision,
-      view: facts.view,
-      readModes: facts.readModes,
-      destinations: facts.destinations,
-      device,
-    })
+    const authority = bound()
     // Reject a bad or concurrent cursor without displacing the read already in flight.
     // A change of authority, however, must also invalidate its pending completion.
     if (active && active.authority !== authority) observations.delete(lease)
@@ -362,7 +404,13 @@ export function createObservations(now: () => number) {
           check(!result.nextCursor, 'INVALID_RESULT')
           return
         }
-        publishPage(refs, cursor, { app, window, expires }, result, op.params)
+        publishPage(
+          refs,
+          cursor,
+          { app, window, expires, ...(requireAXPress && !cursor && { pressable: new Set<string>() }) },
+          result,
+          op.params,
+        )
       }
       observations.set(lease, refs)
     }

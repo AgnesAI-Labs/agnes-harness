@@ -2,13 +2,13 @@ import { digest } from '@agnes/cua'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import { connectDesktop } from './connection.js'
-import { methodReview } from './method-review.js'
+import { type Constraints, methodReview } from './method-review.js'
 import { type RowOrigin, validOrigin } from './origin.js'
 import { type BindingOptions, desktopOwners } from './owners.js'
 import type { DesktopPlatform, DesktopSession, SessionScope } from './platform.js'
 import { schemaReview } from './schema-review.js'
 
-type Authority = { integrity: string; current(): boolean }
+type Authority = { integrity: string; current(): boolean; constraints?: Constraints }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error('NATIVE_UNAVAILABLE')
@@ -159,6 +159,7 @@ function createRow(
     current,
     platform.platform,
     platform.actionCatalog?.bind(platform),
+    authority.constraints,
   )
   return {
     review: {

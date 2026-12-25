@@ -6,7 +6,7 @@ import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/ac
 import type { Candidate } from './catalog.js'
 import { ownerEndpoint } from './desktop-owner.js'
 import type { HandoffViewer } from './handoff-control.js'
-import type { TextBody } from './input.js'
+import type { EditPreview } from './input.js'
 
 export interface ApprovalPreview {
   id: string
@@ -30,7 +30,7 @@ export interface Outbox {
     call: Call,
     review: { reviewId: string; subjectRevision: string; planRevision: string; summary: string },
     decision: Pick<ApprovalPreview, 'id' | 'revision' | 'expires'>,
-  ): ApprovalPreview | (Omit<ApprovalPreview, 'fields'> & Pick<TextBody, 'fields'>)
+  ): ApprovalPreview | (Omit<ApprovalPreview, 'fields'> & Pick<EditPreview, 'fields'>)
 }
 
 function line(stream: Duplex, signal: AbortSignal, onWaiting?: () => Promise<void>): Promise<string> {

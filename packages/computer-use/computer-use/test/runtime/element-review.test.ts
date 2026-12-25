@@ -166,15 +166,17 @@ it.each(['typeText', 'paste', 'setValue'])('requires exact approved content for 
     expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
   const text = method === 'paste' ? '请粘贴「hello」' : 'type "hello"'
   const valid = await prepare(method, params, text)
-  expect(valid.ready).toMatchObject({ approval: method === 'paste' ? 'human_once' : 'covered' })
-  if (method === 'paste') {
-    const view = await valid.present()
+  expect(valid.ready).toMatchObject({ approval: 'human_once', localPreview: true })
+  await expect(valid.issue()).rejects.toThrow()
+  const confirmed = await prepare(method, params, text)
+  {
+    const view = await confirmed.present()
     expect(view.displayed).toMatchObject({ source: 'user', action: method, content: 'hello' })
     expect(await view.verify()).toBe(false)
     view.click()
     expect(await view.verify()).toBe(true)
   }
-  await expect(valid.run()).resolves.toEqual({ dispatched: true })
+  await expect(confirmed.run()).resolves.toEqual({ dispatched: true })
   expect(invoke).toHaveBeenCalledOnce()
 })
 it.each(['app', 'step'] as const)(
@@ -182,11 +184,11 @@ it.each(['app', 'step'] as const)(
   async (mode) => {
     const { prepare, invoke, review } = session(mode)
     const instruction = 'type "hello"'
-    const approval = mode === 'app' ? 'covered' : 'human_once'
+    const approval = 'human_once'
     try {
       const replacement = await prepare('setValue', { ...element, value: 'hello' }, instruction)
       expect(replacement.ready).toMatchObject({ kind: 'write', approval })
-      if (mode === 'step') {
+      {
         const view = await replacement.present()
         expect(view.displayed).toMatchObject({ action: 'setValue', content: 'hello' })
         view.click()
@@ -208,7 +210,7 @@ it.each(['app', 'step'] as const)(
       await expect(observation.run()).resolves.toMatchObject({ snapshotId: 'new' })
       const insertion = await prepare('typeText', { ...window, text: 'hello' }, instruction)
       expect(insertion.ready).toMatchObject({ kind: 'write', approval })
-      if (mode === 'step') {
+      {
         const view = await insertion.present()
         expect(view.displayed).toMatchObject({ action: 'typeText', content: 'hello' })
         expect(await view.verify()).toBe(false)

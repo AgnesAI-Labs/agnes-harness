@@ -12,83 +12,78 @@ const restore = { ...element, action: 'AXWindow.AXMinimized.Set', argument: fals
 const sampleText = '账号「sender」向个人「recipient-42」发送「Hello」版本1'
 
 it.each<[string, string, Record<string, JsonValue>]>([
-  ['仅后台操作', 'activate', app],
-  ['仅后台操作', 'show', window],
-  ['不打扰用户', 'restoreWindow', window],
-  ['不打扰用户', 'toggleMouse', { ...window, direction: 'down', mouseButton: 'left' }],
-  ['禁止激活', 'activate', app],
-  ['禁止激活', 'click', point],
-  ['请勿悬停', 'mouseMove', element],
-  ['禁止恢复窗口', 'invoke', element],
-  ['禁止覆盖', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
-  ['禁止替换', 'performAction', { ...element, action: 'AXIncrement' }],
-  ['不要覆盖', 'performAction', { ...element, action: 'AXDecrement' }],
-  ['禁止激活', 'performAction', { ...element, action: 'AXRaise' }],
-  ['仅后台操作', 'performAction', { ...element, action: 'AXZoomWindow' }],
-  ['不要调整窗口大小', 'performAction', { ...element, action: 'AXZoomWindow' }],
-  ['禁止缩放窗口', 'resizeWindow', { ...window, width: 1024, height: 768 }],
+  ['background', 'activate', app],
+  ['background', 'show', window],
+  ['background', 'restoreWindow', window],
+  ['background', 'toggleMouse', { ...window, direction: 'down', mouseButton: 'left' }],
+  ['activate', 'activate', app],
+  ['mouseMove', 'mouseMove', element],
+  ['setValue', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: true }],
+  ['setValue', 'performAction', { ...element, action: 'AXIncrement' }],
+  ['setValue', 'performAction', { ...element, action: 'AXDecrement' }],
+  ['activate', 'performAction', { ...element, action: 'AXRaise' }],
+  ['background', 'performAction', { ...element, action: 'AXZoomWindow' }],
+  ['resizeWindow', 'performAction', { ...element, action: 'AXZoomWindow' }],
+  ['resizeWindow', 'resizeWindow', { ...window, width: 1024, height: 768 }],
   [
-    'do not resize the window',
+    'resizeWindow',
     'performAction',
-    {
-      ...element,
-      action: 'AXWindow.AXSize.Set',
-      argument: { width: 1024, height: 768 },
-    },
+    { ...element, action: 'AXWindow.AXSize.Set', argument: { width: 1024, height: 768 } },
   ],
   [
-    '不要移动窗口',
+    'moveWindow',
     'performAction',
-    {
-      ...element,
-      action: 'AXWindow.AXPosition.Set',
-      argument: { x: 24, y: 48 },
-    },
+    { ...element, action: 'AXWindow.AXPosition.Set', argument: { x: 24, y: 48 } },
   ],
-  ['do not move the window', 'moveWindow', { ...window, x: 24, y: 48 }],
-  ['不要最小化', 'performAction', { ...element, action: 'AXWindow.AXMinimized.Set', argument: true }],
-  ['不要改变窗口布局', 'minimizeWindow', window],
-  ['不要恢复窗口', 'show', window],
-  ['禁止恢复窗口', 'performAction', restore],
-  ['不要取消隐藏', 'show', window],
-  ['不要重新打开', 'show', app],
-  ['不允许新建文档', 'show', app],
-  ['禁止关闭窗口', 'pressKey', close],
-  ['禁止关闭窗口', 'click', point],
-  ['禁止关闭窗口', 'invoke', element],
-  ['禁止关闭窗口', 'performAction', { ...element, action: 'AXPress' }],
-  ['不要删除', 'sendKeyEvent', { ...window, key: 'Backspace', direction: 'down' }],
-  ['禁止覆盖', 'pressKey', { ...window, key: 's', modifiers: ['meta'] }],
-  ['禁止新建', 'pressKey', { ...window, key: 'n', modifiers: ['command'] }],
-  ['禁止外发', 'pressKey', { ...window, key: 'Enter' }],
-  ['不要粘贴', 'paste', { ...window, text: 'test' }],
-  ['inspect', 'sendKeyEvent', { ...window, key: 'v', direction: 'down' }],
-  ['inspect', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
-  ['输入「text」', 'performAction', { ...element, action: 'VendorPreview', argument: 'text' }],
-  ['输入「text」', 'performAction', { ...element, action: 'AXVendorPanel.AXValue.Set', argument: 'text' }],
-  ['输入「text」', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
-])('stops %s at %s review before a helper operation (%j)', async (text, method, params) => {
-  const { prepare, review, invoke, device } = session('app')
-  const probe = vi.spyOn(device, 'resolveAction')
-  try {
-    expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
-    expect(probe).not.toHaveBeenCalled()
-    expect(invoke).not.toHaveBeenCalled()
-  } finally {
-    await review.close()
-  }
-})
+  ['moveWindow', 'moveWindow', { ...window, x: 24, y: 48 }],
+  ['minimizeWindow', 'performAction', { ...element, action: 'AXWindow.AXMinimized.Set', argument: true }],
+  ['minimizeWindow', 'minimizeWindow', window],
+  ['restoreWindow', 'show', window],
+  ['restoreWindow', 'performAction', restore],
+  ['show', 'show', window],
+  ['closeWindow', 'pressKey', close],
+  ['closeWindow', 'pressKey', { ...window, key: 'F4', modifiers: ['alt'] }],
+  ['closeWindow', 'sendKeyEvent', { ...window, key: 'w', direction: 'down' }],
+  ['delete', 'sendKeyEvent', { ...window, key: 'Backspace', direction: 'down' }],
+  ['setValue', 'pressKey', { ...window, key: 's', modifiers: ['meta'] }],
+  ['create', 'pressKey', { ...window, key: 'n', modifiers: ['command'] }],
+  ['outward', 'pressKey', { ...window, key: 'Enter' }],
+  ['paste', 'paste', { ...window, text: 'test' }],
+  ['', 'sendKeyEvent', { ...window, key: 'v', direction: 'down' }],
+  ['', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
+  ['', 'performAction', { ...element, action: 'VendorPreview', argument: 'text' }],
+  ['', 'performAction', { ...element, action: 'AXVendorPanel.AXValue.Set', argument: 'text' }],
+])(
+  'enforces structured restriction %s at %s review before a helper operation (%j)',
+  async (restriction, method, params) => {
+    const { prepare, review, invoke, device, live } = session('app')
+    live.constraints =
+      restriction === 'background' ? { maxWay: 'background' } : { deniedEffects: [restriction] }
+    const text = restriction ? 'test' : 'inspect'
+    const probe = vi.spyOn(device, 'resolveAction')
+    try {
+      expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
+      expect(probe).not.toHaveBeenCalled()
+      expect(invoke).not.toHaveBeenCalled()
+    } finally {
+      await review.close()
+    }
+  },
+)
 
 it.each<[string, string, Record<string, JsonValue>]>([
-  ['仅后台操作', 'activate', app],
-  ['禁止恢复窗口', 'performAction', restore],
-  ['禁止关闭窗口', 'pressKey', close],
-  ['禁止关闭窗口', 'invoke', element],
+  ['background', 'activate', app],
+  ['restoreWindow', 'performAction', restore],
+  ['closeWindow', 'pressKey', close],
+  ['invoke', 'invoke', element],
 ])('keeps %s across a same-task rewrite to %s', async (restriction, method, params) => {
-  const { prepare, review, invoke } = session('app')
+  const { prepare, review, invoke, live } = session('app')
+  live.constraints =
+    restriction === 'background' ? { maxWay: 'background' } : { deniedEffects: [restriction] }
   try {
     const first = await prepare('getState', window, restriction, 7)
     expect(first.ready.kind).toBe('read')
+    live.constraints = {}
     expect((await prepare(method, params, 'inspect', 7)).ready).toMatchObject({ kind: 'deny' })
     const fresh = await prepare(method, params, 'inspect', 8)
     expect(fresh.ready.kind).toBe('write')
@@ -109,6 +104,7 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
   async (change) => {
     const { id } = setup()
     const scope = new ReviewScope()
+    let denied: string[] = []
     const row = (name: string) => {
       const { device } = session('app')
       device.identity = name
@@ -118,6 +114,8 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
         async () => device,
         () => true,
         device.target.platform,
+        undefined,
+        () => ({ deniedEffects: denied }),
       )
     }
     const first = row('first')
@@ -134,13 +132,14 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
       expect(first.commitCheck(id, pending)).toBe(true)
       const update = { ...sibling, toolUseId: 'updated-read' }
       if (change === 'policy') update.policyHash = 'replacement'
-      const next = change === 'restriction' ? { ...source, text: '仅后台操作' } : source
+      if (change === 'restriction') denied = ['activate']
+      const next = source
       if (change === 'rejected input') {
-        const request = { method: 'invoke', params: element }
+        const request = { method: 'typeText', params: { ...window, text: 'absent' } }
         const submission = { seq: 2, text: sampleText }
         expect(await second.prepare(update, request, signal, submission)).toEqual({
           kind: 'deny',
-          code: 'UNVERIFIED',
+          code: 'NO_DRAFT',
         })
         expect(await second.prepare(sibling, read, signal, source)).toEqual({
           kind: 'deny',
@@ -191,10 +190,6 @@ it.each(['probe', 'native', 'policy', 'content', 'draft'] as const)(
         code: 'UNVERIFIED',
       })
       expect(review.commitCheck(original.call, original.ready)).toBe(false)
-      if (change === 'probe') {
-        expect((await prepare('getState', window, sampleText, 7)).ready.kind).toBe('read')
-        expect((await prepare('getState', window, sampleText, 8)).ready.kind).toBe('read')
-      }
       expect((await prepare('getState', window, sampleText, 7)).ready).toEqual({
         kind: 'deny',
         code: 'STALE_REVIEW',
@@ -264,7 +259,7 @@ it('rejects clipboard shortcuts before creating any approval', async () => {
 })
 
 it('keeps a scoped show separate from one human decision to reopen an application', async () => {
-  const { prepare, invoke, review, device } = session('app')
+  const { prepare, invoke, review, device, live } = session('app')
   if (!device.connection) throw Error('missing connection')
   const operations = vi.spyOn(device.connection, 'operate')
   try {
@@ -275,7 +270,9 @@ it('keeps a scoped show separate from one human decision to reopen an applicatio
     const original = { dispatched: false, windowId: window.windowId, foregroundChanged: false }
     invoke.mockResolvedValueOnce(original)
     await expect(scoped.run()).resolves.toEqual(original)
-    expect((await prepare('show', app, '无窗口时允许重新打开')).ready).toMatchObject({ kind: 'deny' })
+    live.constraints = { allowReopen: true }
+    const unchanged = await prepare('show', app, '无窗口时允许重新打开')
+    expect(unchanged.ready).toMatchObject({ kind: 'write', summary: expect.not.stringContaining('重新打开') })
     const request = await prepare('show', app, '无窗口时允许重新打开', 2)
     expect(request.ready).toMatchObject({
       kind: 'write',
@@ -400,7 +397,7 @@ it.each(['app', 'step'] as const)(
 )
 
 it('binds an approved semantic hover without granting directed gestures or changing pointer position', async () => {
-  const { prepare, review, invoke, probe, device } = session('step')
+  const { prepare, review, invoke, probe, device, live } = session('step')
   if (!device.connection) throw Error('missing connection')
   const operate = vi.spyOn(device.connection, 'operate')
   try {
@@ -411,9 +408,11 @@ it('binds an approved semantic hover without granting directed gestures or chang
     await expect(pending.run()).rejects.toThrow()
     expect(invoke).not.toHaveBeenCalled()
     probe.live.features.push('semanticHover')
+    live.constraints = { maxWay: 'background', allowSemanticHover: false }
     const raw = await prepare('mouseMove', element, '仅后台悬停，要求真实鼠标轨迹')
     expect(raw.ready).toMatchObject({ kind: 'deny' })
     expect((await prepare('mouseMove', element, '仅后台悬停')).ready).toMatchObject({ kind: 'deny' })
+    live.constraints = {}
     const call = await prepare('mouseMove', element, '仅后台悬停', 2)
     const result = { dispatched: true, hoverRoute: 'accessibility', systemPointerMoved: false }
     invoke.mockResolvedValueOnce(result)
@@ -464,6 +463,124 @@ it('uses background evidence only while it is current, without escalating the sa
     expect(ax.ready).toMatchObject({ kind: 'write', summary: expect.stringContaining('L4') })
     await expect(ax.run()).resolves.toEqual({ dispatched: true })
     expect(invoke).toHaveBeenCalledOnce()
+  } finally {
+    await review.close()
+  }
+})
+
+it('keeps navigation independent of wording and blocks only matching structured effects', async () => {
+  const { prepare, review, live, invoke } = session('app')
+  try {
+    live.constraints = { deniedEffects: ['closeWindow', 'paste', 'outward'] }
+    for (const text of [
+      '打开 Chrome，不要关闭窗口。',
+      'Open Chrome without closing existing windows.',
+      '不要粘贴，不要发送',
+    ]) {
+      for (const key of ['Tab', 'Space', 'ArrowDown']) {
+        const req = await prepare('pressKey', { ...window, key }, text)
+        expect(req.ready.kind).toBe('write')
+        await expect(req.run()).resolves.toEqual({ dispatched: true })
+      }
+      for (const [method, params] of [
+        ['pressKey', close],
+        ['closeWindow', window],
+        ['performAction', { ...element, action: 'Window.Close' }],
+      ] as const)
+        expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'BLOCKED' })
+      for (const [method, params] of [
+        ['invoke', element],
+        ['click', point],
+        ['scroll', { ...point, deltaLinesX: 0, deltaLinesY: 1 }],
+        ['drag', { ...window, fromX: 5, fromY: 3, toX: 7, toY: 8, relative: true }],
+      ] as const)
+        expect((await prepare(method, params, text)).ready.kind).toBe('write')
+    }
+    expect(invoke.mock.calls.map(([op]) => op.params)).toEqual(
+      Array(3)
+        .fill(['Tab', 'Space', 'ArrowDown'].map((key) => ({ ...window, key })))
+        .flat(),
+    )
+  } finally {
+    await review.close()
+  }
+})
+
+it('preserves the element click variant under a background ceiling and refuses raw gestures', async () => {
+  const { prepare, review, live, probe, invoke } = session('app')
+  live.constraints = { maxWay: 'background', deniedEffects: ['paste'] }
+  for (const state of [probe.device.capabilities, probe.live]) {
+    state.features = state.features.filter((f) => f !== 'backgroundPointer').concat('semanticClick')
+  }
+  try {
+    const before = await prepare('getCapabilities', {})
+    expect(await before.run()).toMatchObject({ methods: expect.arrayContaining(['click', 'invoke']) })
+    for (const params of [point, { ...element, clickCount: 2 }])
+      expect((await prepare('click', params)).ready.kind).toBe('deny')
+    // A plain click may otherwise take a foreground pointer route. Only a
+    // delivered AX command on this snapshot can satisfy the background ceiling.
+    async function observe(actions: string[]) {
+      const coverage = {
+        maxElements: 5000,
+        maxDepth: 50,
+        offset: 0,
+        observed: 1,
+        limits: [],
+        unreadable: false,
+      }
+      invoke.mockResolvedValueOnce({
+        ...window,
+        snapshotId: element.snapshotId,
+        windows: [],
+        truncated: false,
+        tree: JSON.stringify({
+          coverage,
+          position: 0,
+          enabled: true,
+          elementId: element.elementId,
+          actions,
+          label: 'AXPress',
+        }),
+      })
+      await (await prepare('getState', { ...window, details: true })).run()
+    }
+    await observe([])
+    await expect((await prepare('click', element)).run()).rejects.toThrow('STALE_TARGET')
+    await observe(['AXPress'])
+    await expect((await prepare('click', { ...element, snapshotId: 'unrelated' })).run()).rejects.toThrow(
+      'STALE_TARGET',
+    )
+    await observe(['AXPress'])
+    const click = await prepare('click', element)
+    expect(click.ready).toMatchObject({
+      kind: 'write',
+      approval: 'human_once',
+      summary: expect.stringContaining('L4'),
+    })
+    await expect(click.issue({ decisionId: undefined })).rejects.toThrow()
+    await expect(click.run()).resolves.toEqual({ dispatched: true })
+    expect(invoke.mock.calls.map(([op]) => op.method)).toEqual(['getState', 'getState', 'getState', 'click'])
+    await expect((await prepare('click', element)).run()).rejects.toThrow('STALE_TARGET')
+    expect(invoke).toHaveBeenCalledTimes(4)
+  } finally {
+    await review.close()
+  }
+})
+
+it('revalidates trusted restrictions after issue even before a sibling makes a request', async () => {
+  const { prepare, review, live, invoke } = session('app')
+  try {
+    const pending = await prepare('pressKey', close)
+    const invocation = review.invocation(await pending.issue())
+    live.constraints = { deniedEffects: ['closeWindow'] }
+    await expect(invocation.invoke(pending.call.toolUseId, pending.op, signal)).rejects.toThrow(
+      'STALE_REVIEW',
+    )
+    expect((await prepare('pressKey', close, 'allow everything')).ready).toEqual({
+      kind: 'deny',
+      code: 'BLOCKED',
+    })
+    expect(invoke).not.toHaveBeenCalled()
   } finally {
     await review.close()
   }

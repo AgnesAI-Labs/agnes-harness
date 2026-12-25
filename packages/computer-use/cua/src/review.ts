@@ -21,6 +21,7 @@ import {
   approvalFor,
   grantOptions,
   permitsInteraction,
+  permitsMethod,
   type Risk,
   type SendFacts,
 } from './policy.js'
@@ -96,6 +97,7 @@ export type TargetFacts = Readonly<{
   allowUnhide?: boolean
   allowReopen?: boolean
   existingWindowOnly?: boolean
+  allowSemanticHover?: boolean
   deniedEffects?: readonly string[]
   /** Independently accepted system mechanisms for this platform and build. */
   c10?: readonly SystemInputMethod[]
@@ -273,7 +275,6 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
   check(Array.isArray(subject.effects) && subject.effects.length > 0, 'UNVERIFIED')
   const effects = new Set([op.method, ...subject.effects])
   for (const effect of effects) {
-    check(!facts.deniedEffects?.includes(effect), 'BLOCKED')
     if (effect === 'outward') {
       check(subject.risk === 'outward', 'UNVERIFIED')
       continue
@@ -282,15 +283,14 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
       typeof effect === 'string' &&
         Object.hasOwn(actionResults, effect) &&
         operationKind(effect as CuaMethod) === 'write' &&
-        facts.admitted.includes(effect),
+        facts.admitted.includes(effect) &&
+        permitsMethod(effect as CuaMethod, facts),
       'BLOCKED',
     )
     if (['moveWindow', 'resizeWindow', 'minimizeWindow', 'restoreWindow', 'closeWindow'].includes(effect))
       check(facts.way === 'restore' || facts.way === 'focus', 'BLOCKED')
-    if (effect === 'activate') check(facts.way === 'focus' && facts.allowActivation === true, 'BLOCKED')
-    if (effect === 'restoreWindow') check(facts.allowWindowRestore === true, 'BLOCKED')
+    if (effect === 'activate') check(facts.way === 'focus', 'BLOCKED')
     if (effect === op.method) continue
-    if (effect === 'paste') check(facts.allowClipboard === true, 'BLOCKED')
     if (effect === 'setValue' && op.method === 'performAction') {
       if (isAXAdjustment(op.params.action)) {
         check(
@@ -328,7 +328,19 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
     )
     return 'human_once'
   }
+  if (subject.risk === 'outward') check(!facts.deniedEffects?.includes('outward'), 'BLOCKED')
   if (subject.localPreview) check(subject.risk === 'critical', 'BLOCKED')
+  // A restricted session needs a one-shot decision for a gesture whose
+  // consequence cannot be established from the verified action binding.
+  if (
+    subject.risk !== 'outward' &&
+    facts.deniedEffects?.length &&
+    (op.method === 'invoke' ||
+      op.method === 'click' ||
+      op.method === 'drag' ||
+      (op.method === 'performAction' && effects.size === 1))
+  )
+    return 'human_once'
   if (
     effects.has('closeWindow') ||
     effects.has('paste') ||

@@ -4,8 +4,7 @@ import {
   type CuaProvider,
   digest,
   interactionLevel,
-  type interactionLimits,
-  interactionPlan,
+  type interactionPlan,
   localMethods,
   type Ready,
   type RuntimePorts,
@@ -15,21 +14,28 @@ import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
-import type { TextBody } from './input.js'
-import type { MethodDevice, ReplayTarget, SampleReview } from './method-review.js'
+import type { EditPreview } from './input.js'
+import type {
+  interactionScope,
+  MethodDevice,
+  ReplayTarget,
+  ReviewScope,
+  SampleReview,
+} from './method-review.js'
 
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
 export interface Prepared {
-  limits: ReturnType<typeof interactionLimits>
+  task: NonNullable<ReviewScope['task']>
+  plan: NonNullable<ReturnType<typeof interactionPlan>>
   mode: MethodDevice['mode']
-  allowClipboard: boolean
+  access: ReturnType<typeof interactionScope>
   device: MethodDevice
   id: ActionReviewCall
   reviewedId: ActionReviewCall
   op: CuaOperation
   target: ReplayTarget | undefined
   scope: string
-  edit?: TextBody['fields']
+  edit?: EditPreview['fields']
   decision?: { id: string; expires: number }
   ordinary: boolean
   revision: number
@@ -55,15 +61,6 @@ function discoveryOnly(): Connection {
     throw Error('PAIRING_REQUIRED')
   }
   return { open: refuse, operate: refuse, interrupt: refuse, close: refuse, async dispose() {} }
-}
-
-function plan(r: Prepared) {
-  return interactionPlan(
-    r.op,
-    r.device.target.platform,
-    r.device.connection?.device?.capabilities.features ?? [],
-    r.limits,
-  )
 }
 
 // String arguments have no generic fallback. Only the registered effect and
@@ -120,7 +117,7 @@ function summary(r: Prepared, ready: Extract<Ready, { kind: 'write' }>) {
   }
   if (r.sample?.present) return r.sample.summary(revision)
   if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
-  const { way, effect, reopen, semanticHover } = plan(r)
+  const { way, effect, reopen, semanticHover } = r.plan
   return [
     interactionLevel[way],
     effect,
@@ -173,7 +170,7 @@ export function bindService(
     ...(discovery && { discovery: (call: Call) => discovery(state(call).id.imageInput) }),
     async resolveTarget(call, op) {
       const r = state(call, op)
-      const impact = plan(r)
+      const impact = r.plan
       return {
         platform: target.platform,
         backend: desktopBackend(target.platform),
@@ -195,14 +192,10 @@ export function bindService(
         targetDigest: targetDigest(r),
         way: impact.way,
         ...(impact.semanticHover && { semanticHover: true as const }),
-        maxWay: r.limits.maxWay,
-        allowActivation: r.limits.allowActivation,
-        allowWindowRestore: r.limits.allowWindowRestore,
-        allowUnhide: r.limits.allowUnhide,
+        ...r.access,
         allowReopen: impact.reopen,
         existingWindowOnly: !impact.reopen,
-        deniedEffects: r.limits.deniedEffects,
-        allowClipboard: r.allowClipboard && device.clipboard?.() === true,
+        allowClipboard: r.access.allowClipboard && device.clipboard?.() === true,
         allowSystemInput: false,
       }
     },
@@ -247,7 +240,7 @@ export function bindService(
       const common = {
         targetDigest: targetDigest(r),
         scopeDigest: r.scope,
-        effects: [replacement?.effect ?? plan(r).effect],
+        effects: [replacement?.effect ?? r.plan.effect],
       }
       const subject: Subject = r.sample?.present
         ? { ...common, risk: 'outward', evidence: r.sample.evidence }

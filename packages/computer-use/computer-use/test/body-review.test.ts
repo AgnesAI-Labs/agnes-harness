@@ -31,6 +31,7 @@ async function exercise(
   draft?: string,
   reject = false,
   replacement?: Replacement,
+  deniedEffects: string[] = [],
 ) {
   const profile =
     mode === 'app' || replacement
@@ -124,7 +125,11 @@ async function exercise(
       }
     },
   }
-  const row = createDesktopMount('test', platform)(setup().origin, { integrity: 'test', current: () => true })
+  const row = createDesktopMount('test', platform)(setup().origin, {
+    integrity: 'test',
+    current: () => true,
+    constraints: () => ({ deniedEffects }),
+  })
   if (!row) throw Error('missing desktop')
   const registry = new ToolRegistry()
   const tool = createToolDefinition('vision')
@@ -241,19 +246,25 @@ it.each([
   ['只查看当前文档', 'app'],
   ['请勿实际输入', 'step'],
   ['输入「别的正文」', 'app'],
-] as const)('refuses %s before preview, permit or dispatch (%s)', async (instruction, mode) => {
-  const attempt = await exercise(instruction, mode, text)
-  expect(attempt.writes).toEqual([])
-  expect(attempt).toMatchObject({
-    previews: [],
-    approvals: [],
-    issued: false,
-    outcome: { code: 'ACTION_REVIEW_DENIED', isError: true },
-  })
-})
+] as const)(
+  'enforces an independent typing restriction before preview, permit or dispatch for %s (%s)',
+  async (instruction, mode) => {
+    const attempt = await exercise(instruction, mode, text, false, undefined, ['typeText'])
+    expect(attempt.writes).toEqual([])
+    expect(attempt).toMatchObject({
+      previews: [],
+      approvals: [],
+      issued: false,
+      outcome: { code: 'ACTION_PREPARE_FAILED', isError: true, structured: { code: 'BLOCKED' } },
+    })
+  },
+)
 
 it.each([
-  ['输入「你好」', 'app', undefined],
+  ['输入「你好」', 'app', 'user'],
+  ['帮我记录以下内容：你好', 'app', 'user'],
+  ['请在备忘录中写一段文字。', 'app', 'proposal'],
+  ['将指定内容填入当前编辑区域。', 'step', 'proposal'],
   ['打开文本编辑，创建空白文档并输入「你好」', 'step', 'user'],
   ['写一首诗', 'app', 'proposal'],
   ['write', 'step', 'proposal'],
@@ -262,22 +273,18 @@ it.each([
   expect(attempt.result).toEqual({ dispatched: true })
   expect(attempt.issued).toBe(true)
   expect(attempt.writes).toEqual([edit])
-  expect(attempt.approvals).toHaveLength(source ? 1 : 0)
-  expect(attempt.previews).toEqual(
-    source
-      ? [
-          {
-            kind: 'edit',
-            app: target.appHandle,
-            window: target.windowId,
-            content: text,
-            action: 'typeText',
-            source,
-            format: 'text',
-          },
-        ]
-      : [],
-  )
+  expect(attempt.approvals).toHaveLength(1)
+  expect(attempt.previews).toEqual([
+    {
+      kind: 'edit',
+      app: target.appHandle,
+      window: target.windowId,
+      content: text,
+      action: 'typeText',
+      source,
+      format: 'text',
+    },
+  ])
 })
 
 it('does not issue a permit after rejection of a visible proposal', async () => {
@@ -381,9 +388,9 @@ it('does not dispatch a rejected whole-field proposal', async () => {
 })
 
 it.each(['输入「别的正文」', '请粘贴「你好」', '禁止覆盖，输入「你好」', 'inspect'])(
-  'rejects a mismatched replacement purpose or source for %s',
+  'refuses a restricted replacement even with matching bytes for %s',
   async (instruction) => {
-    const attempt = await exercise(instruction, 'app', text, false, { action: setter })
+    const attempt = await exercise(instruction, 'app', text, false, { action: setter }, ['setValue'])
     expect(attempt).toMatchObject({ approvals: [], previews: [], writes: [], reads: [], issued: false })
   },
 )
@@ -397,4 +404,15 @@ it.each([4096, 4097])('enforces the replacement limit at %i UTF-8 bytes', async 
       { method: 'performAction', params: { ...field, action: setter, argument } },
     ])
   } else expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], reads: [], issued: false })
+})
+
+it.each([
+  '不要在备忘录中输入「你好」',
+  '请勿实际输入',
+  '禁止向当前文档写入「你好」',
+  '这只是一个示例，请勿实际输入「你好」',
+])('never treats matching text or draft as consent for %s', async (instruction) => {
+  const attempt = await exercise(instruction, 'app', text, true)
+  expect(attempt.previews).toMatchObject([{ content: text }])
+  expect(attempt).toMatchObject({ writes: [], issued: false })
 })

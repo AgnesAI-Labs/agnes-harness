@@ -3,7 +3,7 @@ import { digest } from '@agnes/cua'
 import type { CuaMethod, CuaOperation, CuaResult } from '@agnes/cua/protocol'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { desktopApproval } from '../runtime/desktop-approval.js'
-import { submissionIntent } from '../runtime/input.js'
+import { contentSource } from '../runtime/input.js'
 import type { SampleReview } from '../runtime/method-review.js'
 
 type Route = Pick<ReturnType<typeof desktopApproval>, 'presentSample' | 'takeSampleClick' | 'current'>
@@ -21,10 +21,10 @@ const fixture = {
 } as const
 
 export function sampleReview(route: Route) {
-  let observed: { seq: number; windowId: string; snapshotId: string; elementId: string } | undefined
+  let observed: { sourceHash: string; windowId: string; snapshotId: string; elementId: string } | undefined
   function prepare(op: CuaOperation, source: Source) {
-    if (!route.current() || !equal(submissionIntent(source), fixture)) return
-    const { seq } = source
+    if (!route.current()) return
+    const sourceHash = digest(source)
     if (op.method === 'getState' && op.params.windowId) {
       const windowId = op.params.windowId
       return {
@@ -44,7 +44,7 @@ export function sampleReview(route: Route) {
                 equal(node.actions, ['AXPress']),
             )
           if (buttons.length !== 1 || typeof buttons[0].elementId !== 'string') throw Error('UNVERIFIED')
-          observed = { seq, windowId, snapshotId: result.snapshotId, elementId: buttons[0].elementId }
+          observed = { sourceHash, windowId, snapshotId: result.snapshotId, elementId: buttons[0].elementId }
           return result
         },
       }
@@ -52,7 +52,9 @@ export function sampleReview(route: Route) {
     const snapshot = observed
     if (
       !snapshot ||
-      snapshot.seq !== seq ||
+      source.draft ||
+      contentSource(source, fixture.content) !== source.seq ||
+      snapshot.sourceHash !== sourceHash ||
       !('elementId' in op.params) ||
       snapshot.windowId !== op.params.windowId ||
       snapshot.snapshotId !== op.params.snapshotId ||
@@ -142,16 +144,5 @@ export function sampleReview(route: Route) {
       },
     }
   }
-  return {
-    prepare,
-    isStandaloneProbe(id, source) {
-      return (
-        Number.isSafeInteger(source.seq) &&
-        !source.draft &&
-        id.approvalDecisionId === undefined &&
-        id.approvalRevision === undefined &&
-        id.approvalExpiresAt === undefined
-      )
-    },
-  } satisfies SampleReview
+  return { prepare } satisfies SampleReview
 }

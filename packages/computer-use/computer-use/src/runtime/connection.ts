@@ -13,6 +13,7 @@ import { applicationMethods } from './application.js'
 import { desktopBackend } from './execution.js'
 import { handoffReferences, parkSession, waitForExit } from './handoff-control.js'
 import { type SessionHistory, samePrincipal } from './history.js'
+import { interactionScope } from './method-review.js'
 import type {
   DesktopPlatform,
   DesktopSession,
@@ -116,10 +117,8 @@ export async function connectDesktop(
             : diagnostics
               ? ['getCapabilities', 'getActionSchema']
               : [...localMethods, ...capabilities.methods],
-          limits,
-          allowClipboard: limits?.allowClipboard ?? true,
+          ...interactionScope(limits),
           allowSystemInput: false,
-          maxWay: limits?.maxWay ?? 'focus',
         },
         rules?.providerBuild === identity.integrity ? rules : undefined,
       )
@@ -176,7 +175,7 @@ export async function connectDesktop(
         {
           owner,
           current,
-          deviceReady: () => ready(device.inspect()),
+          deviceReady: requireReadable,
           revision,
           target,
           capabilities,

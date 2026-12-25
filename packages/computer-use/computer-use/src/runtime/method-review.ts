@@ -2,7 +2,8 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import {
   type CuaProvider,
   digest,
-  interactionLimits,
+  type InteractionConstraints,
+  interactionPlan,
   MethodError,
   type NativeChannel,
   type RuntimePorts,
@@ -20,7 +21,7 @@ import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
-import { submissionRequest, textBody } from './input.js'
+import { editPreview } from './input.js'
 import { bindService, type Prepared } from './service-binding.js'
 
 type Report = Parameters<ActionReviewPort['prepare']>[4]
@@ -31,10 +32,6 @@ type SampleOperation = { invoke(send: () => ReturnType<Send>): ReturnType<Send> 
 // The optional fixture owns its evidence, display text and local confirmation.
 // An observation alone cannot present or approve an outward action.
 export interface SampleReview {
-  isStandaloneProbe(
-    id: ActionReviewCall,
-    source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
-  ): boolean
   prepare(
     op: CuaOperation,
     source: NonNullable<Parameters<ActionReviewPort['prepare']>[3]>,
@@ -83,8 +80,21 @@ function check(value: unknown): asserts value {
   if (!value) throw Error('STALE_REVIEW')
 }
 
-type Limits = ReturnType<typeof interactionLimits>
-type Task = { seq: number; policy: string; sourceDigest: string; limits: Limits }
+export type Constraints = (id: ActionReviewCall) => InteractionConstraints
+type Task = { seq: number; policy: string; current: InteractionConstraints; limits: InteractionConstraints }
+
+export function interactionScope(limits: InteractionConstraints = {}) {
+  const deniedEffects = limits.deniedEffects ?? []
+  return {
+    maxWay: limits.maxWay ?? 'focus',
+    deniedEffects,
+    allowActivation: !deniedEffects.includes('activate'),
+    allowWindowRestore: !deniedEffects.includes('restoreWindow'),
+    allowUnhide: !deniedEffects.includes('show'),
+    allowClipboard: limits.maxWay !== 'background' && !deniedEffects.includes('paste'),
+    allowSemanticHover: limits.allowSemanticHover !== false,
+  }
+}
 export type ReplayTarget = Pick<MethodDevice, 'identity' | 'bundle'> & Pick<LaunchSpec, 'device' | 'desktop'>
 
 // Window IDs, handles and selectors can change across observations and reconnects.
@@ -172,30 +182,24 @@ function unsent(error: unknown, r: Prepared) {
   )
 }
 
-function taskLimits(scope: ReviewScope, seq: number, policy: string, text: string) {
+// Rewording the same input cannot grant a wider policy. A fresh input can
+// replace it. Replacing the scope invalidates pending sibling reviews.
+function bindTask(scope: ReviewScope, seq: number, policy: string, current: InteractionConstraints) {
   const previous = scope.task
   if (!Number.isSafeInteger(seq) || seq <= 0 || !policy || (previous && seq < previous.seq)) return
-  const sourceDigest = digest(text)
-  if (previous?.seq === seq && previous.policy === policy && previous.sourceDigest === sourceDigest)
-    return previous.limits
-  const next = interactionLimits(text)
-  if (previous?.seq === seq) {
-    const prior = previous.limits
-    if (prior.maxWay === 'background') next.maxWay = 'background'
-    next.allowActivation &&= prior.allowActivation
-    next.allowWindowRestore &&= prior.allowWindowRestore
-    next.allowUnhide &&= prior.allowUnhide
-    next.allowReopen &&= prior.allowReopen
-    next.refuseReopen ||= prior.refuseReopen
-    next.allowClipboard &&= prior.allowClipboard
-    next.allowSemanticHover &&= prior.allowSemanticHover
-    next.deniedEffects = [...new Set([...prior.deniedEffects, ...next.deniedEffects])]
-    if (policy === previous.policy && equal(prior, next)) return prior
-  }
-  // Replacing the snapshot also invalidates reviews on sibling application rows.
-  Object.freeze(next.deniedEffects)
-  scope.task = { seq, policy, sourceDigest, limits: Object.freeze(next) }
-  return next
+  if (previous?.seq === seq && previous.policy === policy && equal(previous.current, current)) return previous
+  const prior = previous?.seq === seq ? previous.limits : undefined
+  const deniedEffects = Object.freeze([
+    ...new Set([...(prior?.deniedEffects ?? []), ...(current.deniedEffects ?? [])]),
+  ])
+  const limits: InteractionConstraints = Object.freeze({
+    maxWay: prior?.maxWay === 'background' || current.maxWay === 'background' ? 'background' : 'focus',
+    allowReopen: current.allowReopen === true && prior?.allowReopen !== false,
+    allowSemanticHover: current.allowSemanticHover !== false && prior?.allowSemanticHover !== false,
+    deniedEffects,
+  })
+  scope.task = { seq, policy, current: structuredClone(current), limits }
+  return scope.task
 }
 
 export function methodReview(
@@ -211,6 +215,7 @@ export function methodReview(
   current: () => boolean,
   platform: LaunchSpec['platform'],
   actionCatalog?: CuaProvider['actionCatalog'],
+  constraints?: Constraints,
 ): ActionReviewPort & { close(): Promise<void> } {
   const viewOptions = readOptions(platform)
   let active: Prepared | undefined
@@ -218,7 +223,12 @@ export function methodReview(
   let busy = false
   function live() {
     const r = active
-    check(r && equal(r.id, r.reviewedId) && scope.task?.limits === r.limits)
+    check(
+      r &&
+        equal(r.id, r.reviewedId) &&
+        scope.task === r.task &&
+        (!constraints || equal(r.task.current, constraints(r.id))),
+    )
     check(equal(r.target, replayTarget(r.device)))
     check(r.mode === r.device.mode && r.mode === r.device.owner.permissionMode)
     if (r.decision) check(r.decision.expires > Date.now())
@@ -256,66 +266,48 @@ export function methodReview(
         const op = snapshotOperation(input, id.imageInput ? 'vision' : 'text', viewOptions)
         const reviewedId = { ...id }
         const seq = source.seq
-        const instruction = source.text
-        const submission =
-          submissionRequest(source) &&
-          !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
-        const submit = submission && ['invoke', 'performAction', 'click'].includes(op.method)
-        // Unbound probes of an existing diagnostic sample cannot advance
-        // its observation sequence. Native decisions always update task scope.
-        const prior = scope.task
-        if (
-          submit &&
-          prior &&
-          seq > prior.seq &&
-          prior.policy === reviewedId.policyHash &&
-          prior.sourceDigest === digest(instruction) &&
-          runtime?.device.mode === 'step' &&
-          runtime.device.sample?.isStandaloneProbe(reviewedId, source)
-        )
-          return { kind: 'deny', code: 'UNVERIFIED' }
-        const limits = taskLimits(scope, seq, reviewedId.policyHash, instruction)
-        if (!limits) return { kind: 'deny', code: 'STALE_REVIEW' }
-        if (submission && !submit && op.method !== 'getApp' && op.method !== 'getState')
-          return { kind: 'deny', code: 'UNVERIFIED' }
-        if (submission && op.method === 'getApp' && op.params.selector !== 'selected')
-          return { kind: 'deny', code: 'UNVERIFIED' }
+        const task = bindTask(scope, seq, reviewedId.policyHash, constraints?.(id) ?? {})
+        if (!task) return { kind: 'deny', code: 'STALE_REVIEW' }
+        const { limits } = task
         const kind = operationKind(op.method)
         if (kind === 'write' && scope.isolated) return { kind: 'deny', code: 'INPUT_ISOLATED' }
         if (kind === 'write' && scope.inFlight) return { kind: 'deny', code: 'RESOURCE_BUSY' }
-        const body = textBody(op, source)
+        const body = editPreview(op, source)
         if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
+        const sourceHash = digest(source)
         const request = digest(op)
         const device = await open(id, op, signal, report, seq)
         const mode = device.mode
-        check(scope.task?.limits === limits && device.target.platform === platform)
+        check(scope.task === task && device.target.platform === platform)
         check((mode === 'app' || mode === 'step') && mode === device.owner.permissionMode)
         const target = replayTarget(device)
         const refusal = kind === 'write' && blocked(scope, op, target, !!device.sample)
         if (refusal) return { kind: 'deny', code: refusal }
-        const sample = submission && mode === 'step' ? device.sample?.prepare(op, source) : undefined
-        if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
+        const sample = mode === 'step' ? device.sample?.prepare(op, source) : undefined
+        if (
+          device.sample &&
+          kind === 'write' &&
+          !sample?.present &&
+          !(op.method === 'getApp' && device.selected && op.params.selector === 'selected')
+        )
           return { kind: 'deny', code: 'UNVERIFIED' }
+        const plan = interactionPlan(
+          op,
+          platform,
+          device.connection?.device?.capabilities.features ?? [],
+          limits,
+        )
+        if (!plan) return { kind: 'deny', code: 'BLOCKED' }
         if (op.method === 'launchApp') await report?.('waiting', device.label, true)
         const revision = device.revision()
-        const allowClipboard = limits.allowClipboard && device.clipboard?.() === true
+        const access = interactionScope(limits)
+        access.allowClipboard &&= device.clipboard?.() === true
         await device.authorize(op, id, signal)
         signal.throwIfAborted()
         check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
-        check(scope.task?.limits === limits && device.mode === mode)
-        check(
-          seq === source.seq &&
-            instruction === source.text &&
-            equal(body, textBody(op, source)) &&
-            digest(input) === request,
-        )
+        check(scope.task === task && device.mode === mode)
+        check(sourceHash === digest(source) && digest(input) === request)
         const deadline = performance.now() + 12000
-        const preview =
-          body &&
-          (body.fields.source === 'proposal' ||
-            mode === 'step' ||
-            op.method === 'paste' ||
-            op.method === 'performAction')
         active = {
           id,
           reviewedId,
@@ -324,13 +316,15 @@ export function methodReview(
           device,
           sample,
           target,
-          limits,
+          task,
+          plan,
           mode,
-          allowClipboard,
+          access,
           scope: digest({
             limits,
+            plan,
             mode,
-            allowClipboard,
+            access,
             id,
             request,
             revision,
@@ -340,7 +334,7 @@ export function methodReview(
             epoch: device.epoch,
             deadline,
           }),
-          ...(preview && { edit: Object.freeze(body.fields) }),
+          ...(body && { edit: Object.freeze(body.fields) }),
           ordinary: releasing(op) || (op.method === 'getApp' && device.selected === true),
           deadline,
         }

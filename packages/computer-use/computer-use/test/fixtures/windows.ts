@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { InteractionConstraints } from '@agnes/cua'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import type { JsonValue } from '@agnes/protocol'
 import { vi } from 'vitest'
@@ -10,7 +11,7 @@ export const element = { ...window, snapshotId: 'obs', elementId: 'button' }
 export const signal = new AbortController().signal
 export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<typeof syntheticDesktop>[1]) {
   const { id } = setup()
-  const live = { revision: 1, current: true }
+  const live = { revision: 1, current: true, constraints: {} as InteractionConstraints }
   const owner = {
     ...syntheticCall,
     actor: id.actor,
@@ -48,6 +49,8 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
     async () => device,
     () => live.current,
     device.target.platform,
+    undefined,
+    () => live.constraints,
   )
   const prepare = async (
     method: string,

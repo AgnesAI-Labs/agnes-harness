@@ -5,7 +5,8 @@ import type {
   DeviceFeature,
   DeviceInspection,
 } from '@agnes/cua-contract'
-import { type interactionLimits, menuPasteSupported, requestable } from './interaction.js'
+import { menuPasteSupported, semanticClick, withinScope } from './interaction.js'
+import { permitsMethod } from './policy.js'
 import {
   type CuaCapabilities,
   type CuaMethod,
@@ -68,7 +69,12 @@ type CapabilityPolicy = Pick<
   | 'allowSystemInput'
   | 'c10'
   | 'maxWay'
-> & { limits?: ReturnType<typeof interactionLimits> | undefined }
+  | 'deniedEffects'
+  | 'allowSemanticHover'
+  | 'allowActivation'
+  | 'allowWindowRestore'
+  | 'allowUnhide'
+>
 type DeviceSnapshot = Pick<
   Extract<DeviceInspection, { kind: 'execution' }>,
   'permissions' | 'sessionLocked' | 'inputIsolated' | 'windows' | 'capabilities'
@@ -117,6 +123,13 @@ function available(
   const readable = sessionLocked === false && permissions.accessibility
   const canWrite = readable && live?.inputIsolated === false
   const has = (feature: DeviceFeature) => supported?.features.includes(feature) === true
+  // A plain Mac element click can also mean a foreground pointer event.
+  // With no such permission, require an AX command from the delivered tree.
+  const requireAXPress =
+    facts.platform === 'darwin' &&
+    facts.maxWay === 'background' &&
+    has('semanticClick') &&
+    !has('backgroundPointer')
   const targets = (['app', 'window'] as const).filter((key) => supported?.keyboard.includes(key))
   const pixels =
     permissions.screenRecording &&
@@ -137,10 +150,18 @@ function available(
       if ((!request || request.method === 'getCapabilities') && live?.inputIsolated === null)
         throw Error('DESKTOP_UNAVAILABLE')
       if (!canWrite) return false
-      if (facts.limits && !requestable(method, platform, supported.features, facts.limits)) return false
+      if (
+        method === 'click' &&
+        requireAXPress &&
+        (!has('statePages') ||
+          !facts.admitted.includes('getState') ||
+          !supported.methods.includes('getState'))
+      )
+        return false
+      if (!permitsMethod(method, facts) || !withinScope(method, platform, supported.features, facts))
+        return false
     }
     if (method === 'screenshot' && !pixels) return false
-    if (method === 'paste' && facts.allowClipboard !== true) return false
     if (dynamic(method) && !has('dynamicActions')) return false
     if ((method === 'sendKeyEvent' || method === 'toggleMouse') && !has('heldInput')) {
       // Losing monitoring blocks new holds. A retained method may still
@@ -183,7 +204,7 @@ function available(
     expandedState: platform === 'darwin' && has('expandedState'),
     statePages: platform === 'darwin' && has('statePages'),
   }
-  return { summary, has, options }
+  return { summary, has, options, requireAXPress }
 }
 
 // Target-dependent variants are checked on the original request, never by
@@ -197,6 +218,7 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
     (method !== 'mouseMove' ||
       facts.platform !== 'darwin' ||
       facts.way !== 'background' ||
+      facts.allowSemanticHover === false ||
       !has('semanticHover'))
   )
     return false
@@ -220,15 +242,7 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
     if (readsPixels(op) && !has('backgroundScreenshot')) return false
     if (keyboard(method) && !has('backgroundKeyboard')) return false
     if (pointer(method) && !facts.semanticHover && !has('backgroundPointer')) {
-      return (
-        method === 'click' &&
-        has('semanticClick') &&
-        'elementId' in params &&
-        (params.mouseButton ?? 'left') === 'left' &&
-        (params.clickCount ?? 1) === 1 &&
-        params.holdMs === undefined &&
-        !params.modifiers?.length
-      )
+      return has('semanticClick') && semanticClick(op)
     }
   }
   return true
@@ -287,7 +301,12 @@ export async function inspectCapabilities(
       throw Error(refusal(op, status))
     throw Error('UNSUPPORTED')
   }
-  return { status: evidence, summary: scope.summary, options: scope.options }
+  return {
+    status: evidence,
+    summary: scope.summary,
+    options: scope.options,
+    requireAXPress: scope.requireAXPress,
+  }
 }
 
 function refusal(op: CuaOperation, status: DeviceSnapshot) {

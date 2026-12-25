@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createNativeProvider } from '@agnes/cua'
+import { createNativeProvider, type InteractionConstraints } from '@agnes/cua'
 import { macActionCatalog } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop, virtualClock } from '@agnes/cua-testkit'
 import { windowsCapabilities } from '@agnes/cua-windows'
@@ -80,6 +80,7 @@ function mount(profile: (typeof platforms)[number]) {
     accessibility: true,
     vision: false,
     instruction: 'Inspect Editor and copy the draft',
+    restrictions: {} as InteractionConstraints,
     resources: 0,
     lost: new Map<string, () => void>(),
     exited: new Map<string, () => void>(),
@@ -227,7 +228,11 @@ function mount(profile: (typeof platforms)[number]) {
       }
     },
   }
-  const row = createDesktopMount('test', platform)(origin, { integrity: 'trusted', current: () => true })
+  const row = createDesktopMount('test', platform)(origin, {
+    integrity: 'trusted',
+    current: () => true,
+    constraints: (call) => (call.session === id.session ? live.restrictions : {}),
+  })
   if (!row) throw Error('missing mount')
   // The host owns review and issues a one-shot invocation. Exercise the
   // registered plugin and its managed resource, including result validation.
@@ -776,6 +781,29 @@ it.each(platforms)('never publishes a late target after revocation on $platform'
   expect(live.resources).toBe(0)
 })
 
+it.each(['locked', 'accessibility'] as const)(
+  'retains the %s failure when desktop access changes during pairing',
+  async (fault) => {
+    const { lifecycle, run, discover, signal, state, live } = mount(platforms[0])
+    await lifecycle.open(signal)
+    try {
+      const selector = await discover()
+      live.preflight = async () => {
+        live[fault] = fault === 'locked'
+      }
+      expect(await run('getApp', { selector })).toEqual({
+        kind: 'deny',
+        code: fault === 'locked' ? 'SESSION_LOCKED' : 'PERMISSION_REQUIRED',
+      })
+      expect(state.opens).toBe(0)
+      expect(state.operations).toEqual([])
+      expect(live.resources).toBe(0)
+    } finally {
+      await lifecycle.close('exit')
+    }
+  },
+)
+
 it.each(platforms)('rejects a selection replaced during approval on $platform', async (profile) => {
   const { lifecycle, run, discover, signal, state, live } = mount(profile)
   await lifecycle.open(signal)
@@ -862,32 +890,40 @@ it('applies the active task limits to discovery without carrying them across ses
   await lifecycle.open(signal)
   try {
     const cold = await run('getCapabilities', {})
-    live.instruction = 'Inspect Editor. Never paste or close a window.'
+    for (const instruction of [
+      '打开 Chrome，不要关闭窗口。',
+      '打开浏览器，保留现有窗口。',
+      'Open Chrome without closing existing windows.',
+      '请在备忘录中写一段文字。',
+      '帮我记录以下内容。',
+      '将指定内容填入当前编辑区域。',
+      '正文包含“不要关闭窗口”“删除”“发送”以及 "do not disturb".',
+    ]) {
+      live.instruction = instruction
+      expect(await run('getCapabilities', {})).toEqual(cold)
+    }
+    live.restrictions = { deniedEffects: ['paste', 'closeWindow', 'outward'] }
     const limited = await run('getCapabilities', {})
     expect(limited.methods).toEqual(
-      cold.methods.filter(
-        (method: string) => !['paste', 'closeWindow', 'invoke', 'click', 'drag'].includes(method),
-      ),
+      cold.methods.filter((name: string) => !['paste', 'closeWindow'].includes(name)),
     )
     live.instruction = 'Inspect Editor'
     expect(await run('getCapabilities', {}, 'other')).toEqual(cold)
     expect(await run('getCapabilities', {})).toEqual(limited)
-    live.instruction = 'Background only'
-    const quiet = await run('getCapabilities', {}, 'quiet')
+    live.restrictions = { maxWay: 'background' }
+    const quiet = await run('getCapabilities', {})
     expect(quiet.methods).toEqual(
-      cold.methods.filter(
+      limited.methods.filter(
         (method: string) =>
           ![
             'activate',
             'show',
             'toggleMouse',
             'drag',
-            'paste',
             'moveWindow',
             'resizeWindow',
             'minimizeWindow',
             'restoreWindow',
-            'closeWindow',
           ].includes(method),
       ),
     )

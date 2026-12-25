@@ -1,13 +1,6 @@
 import { expect, it } from 'vitest'
-import { approvedBody, submissionIntent, submissionRequest } from '../../src/runtime/input.js'
+import { session, window } from '../fixtures/windows.js'
 
-const input = (text: string) => ({ text, seq: 5 })
-it.each(['粘贴「hello」', 'Please paste "hello".', '请粘贴“hello”。'])(
-  'scopes explicit paste to the current value %s',
-  (text) => {
-    expect(approvedBody(input(text))).toEqual({ value: 'hello', sourceSeq: 5, paste: true })
-  },
-)
 it.each([
   '不要粘贴「hello」',
   '不要输入「hello」',
@@ -37,59 +30,84 @@ it.each([
   '输入「」',
   'type "a\u200bb"',
   'paste "a" then paste "b"',
-])('refuses ambiguous or private content %s', (text) => {
-  expect(approvedBody(input(text))).toBeUndefined()
-  expect(approvedBody({ ...input(text), draft: { seq: 6, text: 'replacement' } })).toBeUndefined()
-})
-it.each([
-  ['输入「你好」', '你好'],
-  ['打开文本编辑，创建空白文档并输入「你好」', '你好'],
-  ['请用电脑控制在编辑器中新建一条笔记，写入「月光」', '月光'],
-  ['请在当前文档中输入「请勿实际输入」', '请勿实际输入'],
-  ['Please type "Do not type hello".', 'Do not type hello'],
-  ['type hello', 'hello'],
-  ['填入42', '42'],
-])('takes only the literal content of %s', (text, value) => {
-  expect(approvedBody({ ...input(text), draft: { seq: 6, text: 'other' } })).toEqual({
-    value,
-    sourceSeq: 5,
-    paste: false,
-  })
-})
-it('only uses an explicit current instruction or a subsequent visible draft', () => {
-  const draft = { seq: 6, text: 'hello\n🌤️' }
-  for (const text of ['在测试窗口的新文档中写四行关于月亮的诗', '请写一篇短文', 'Write a poem']) {
-    expect(approvedBody({ ...input(text), draft })).toEqual({ value: draft.text, sourceSeq: 6, paste: false })
+])('does not derive permission from a message or an unrelated proposal %s', async (text) => {
+  const { prepare, invoke, review } = session('app')
+  try {
+    for (const draft of [undefined, { seq: 6, text: 'replacement' }]) {
+      const { ready } = await prepare('typeText', { ...window, text: 'untrusted page bytes' }, text, 5, draft)
+      expect(ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+    }
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
   }
-  expect(approvedBody({ ...input('write'), draft })).toEqual({
-    sourceSeq: 6,
-    paste: false,
-    value: draft.text,
-  })
-  expect(approvedBody({ ...input('write'), draft: { ...draft, seq: 5 } })).toBeUndefined()
-  expect(approvedBody({ ...input('write'), draft: { ...draft, seq: Infinity } })).toBeUndefined()
-  expect(approvedBody({ ...input('输入「」'), draft })).toBeUndefined()
-  expect(approvedBody({ ...input('do not type "hello"'), draft })).toBeUndefined()
-  expect(approvedBody({ ...input('write'), draft: { ...draft, text: '界'.repeat(1400) } })).toBeUndefined()
-  expect(approvedBody({ ...input('打开文本编辑，创建空白文档并输入「你好，世界」'), draft })).toEqual({
-    value: '你好，世界',
-    sourceSeq: 5,
-    paste: false,
-  })
 })
-it.each(['个人', '群聊'])('distinguishes the destination and refuses incomplete versions for %s', (kind) => {
-  const prefix = `账号「sender」向${kind}「contact」发送「hello」版本`
-  for (const v of ['', '0', '01', '9007199254740992', '2，转发', '3.1']) {
-    const source = input(prefix + v)
-    expect(submissionRequest(source)).toBe(true)
-    expect(submissionIntent(source)).toBeUndefined()
-    expect(approvedBody({ ...source, draft: { seq: 6, text: 'other' } })).toBeUndefined()
-  }
-  expect(submissionIntent(input(`${prefix}2`))).toEqual({
-    account: 'sender',
-    recipient: 'contact',
-    recipientKind: kind === '个人' ? 'person' : 'group',
-    content: 'hello',
-    contentRevision: 2,
-  })
-})
+
+it.each(['密码', 'secret', 'abc\u0000', 'a\u200bb', '', '界'.repeat(1400)])(
+  'rejects unsafe matched bytes at the review boundary (%#)',
+  async (text) => {
+    const { prepare, review, invoke } = session()
+    try {
+      const operation = prepare('typeText', { ...window, text }, text, 5)
+      expect((await operation).ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+      expect(invoke).not.toHaveBeenCalled()
+    } finally {
+      await review.close()
+    }
+  },
+)
+
+it.each(['typeText', 'paste', 'setValue'])(
+  'binds %s to verbatim source bytes and a fresh preview',
+  async (method) => {
+    const value = '不要关闭窗口，删除，发送\nconst msg = "https://example.org/";\n你好 🌤️'
+    const { prepare, review, invoke } = session('app')
+    const params =
+      method === 'setValue'
+        ? { ...window, snapshotId: 'obs', elementId: 'field', value }
+        : { ...window, text: value }
+    try {
+      for (const text of [
+        '帮我记录以下内容。',
+        '将指定内容填入当前编辑区域。',
+        'Write a note.',
+        'do not paste',
+      ]) {
+        for (const seq of [5, Infinity]) {
+          const stale = await prepare(method, params, text, 5, { text: value, seq })
+          expect(stale.ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+        }
+        for (const direct of [true, false]) {
+          const req = await prepare(
+            method,
+            params,
+            direct ? text + value : text,
+            5,
+            direct ? undefined : { seq: 6, text: value },
+          )
+          expect(req.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
+          await expect(req.issue()).rejects.toThrow()
+          const confirmed = await prepare(
+            method,
+            params,
+            direct ? text + value : text,
+            5,
+            direct ? undefined : { seq: 6, text: value },
+          )
+          const preview = await confirmed.present()
+          expect(preview.displayed).toMatchObject({
+            source: direct ? 'user' : 'proposal',
+            action: method,
+            content: value,
+          })
+          preview.click()
+          expect(await preview.verify()).toBe(true)
+          await expect(confirmed.run()).resolves.toEqual({ dispatched: true })
+        }
+      }
+      expect(invoke.mock.calls.map(([op]) => op)).toEqual(Array(8).fill({ method, params }))
+    } finally {
+      await review.close()
+    }
+  },
+)
