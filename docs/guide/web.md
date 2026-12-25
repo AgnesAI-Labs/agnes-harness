@@ -97,7 +97,9 @@ The thin ticks along the left edge of the conversation are the prompt navigator:
 
 On the new-session home, an empty composer types sample tasks from the agent catalog. When **Tab Adopt** appears, Tab fills the draft and puts the caret at the end; it does not send the task. Typing, pasting or attaching pauses the examples until the composer is empty and unfocused again. Otherwise Tab follows normal focus navigation. Reduced motion keeps the normal static placeholder without Tab adoption. Find the examples themselves on the sidebar's **Agents** page.
 
-The first message proceeds once the new session is ready; refreshing the sidebar does not block sending. A sidebar refresh failure is reported separately and does not restore an already submitted message as a draft.
+When you send the first text message in a new conversation, it appears immediately and the Send button shows a spinner. If the message is still pending after two seconds, **Sending…** appears at the bottom of the composer. The workbench sends the message once the session is ready. If session creation fails, the text returns to the composer so you can try again.
+
+Refreshing the sidebar does not block sending. A sidebar refresh failure is reported separately and does not restore an already submitted message as a draft.
 Resource updates discovered during startup are prepared while the worker is idle. Updates discovered during a running turn remain deferred until before the next turn. Repeated Skill scans with unchanged resources do not trigger another worker reload.
 
 A failed turn shows a localized explanation and any safe HTTP status/request ID. Transient failures offer **Retry**; rejected credentials or missing models offer account/model settings instead. Retry submits that turn's original user content through the normal send path, without replacing the current draft. It is unavailable while offline, opening, stopping or already running. Context, workspace, budget and step-limit failures require the indicated correction. Expand **Technical details** to copy the recorded code, reason, message and turn/session identifiers.

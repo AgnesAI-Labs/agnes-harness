@@ -4,7 +4,7 @@ import { Context } from '@agnes/cordis'
 import type { UINode, UITurn } from '@agnes/protocol'
 import { applicationIdentity, conversationCards, SlotRegistry } from '@agnes/web-client'
 import { costDetails } from '@agnes/web-conversation/usage'
-import { unmountApplication } from '@agnes/web-ui'
+import { createExternalStore, type SnapshotSource, unmountApplication } from '@agnes/web-ui'
 import { act, createElement, type ReactNode, useEffect, useState } from 'react'
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest'
 import { mountTranscriptRegion } from '../src/region-slots.js'
@@ -14,7 +14,12 @@ import { withReactActEnvironment } from './helpers/react-act.js'
 const contexts: Context[] = []
 const mounts: Array<ReturnType<typeof mountTranscriptRegion>> = []
 
-const setup = (options: { onFork?: (turn: UITurn) => Promise<void> } = {}) =>
+const setup = (
+  options: {
+    onFork?: (turn: UITurn) => Promise<void>
+    pendingPrompt?: SnapshotSource<string | undefined>
+  } = {},
+) =>
   act(async () => {
     const ctx = new Context()
     contexts.push(ctx)
@@ -31,7 +36,7 @@ const setup = (options: { onFork?: (turn: UITurn) => Promise<void> } = {}) =>
       newContentButton: button,
       claim: (entry, extId) => entry.owner === extId,
       locale,
-      ...(options.onFork ? { onFork: options.onFork } : {}),
+      ...options,
     })
     mounts.push(mount)
     return { registry, transcript, button, mount, locale }
@@ -118,13 +123,19 @@ afterEach(async () => {
 
 describe('W4a opt-in transcript node host', () => {
   it('owns creation, in-place update, order, deletion and reset in one React tree', async () => {
-    const { transcript, mount } = await setup()
+    const pendingPrompt = createExternalStore<string | undefined>('hello')
+    const { transcript, mount } = await setup({ pendingPrompt })
+    const preview = () => transcript.querySelector('[data-testid="pending-first-prompt"]')
+    expect(preview()?.textContent).toBe('hello')
+    expect(item(transcript, 'user')).toBeNull()
     await act(async () => mount.render([slot(1), tool('running')]))
     const content = transcript.querySelector('#transcript-content')
     expect(content?.querySelector('[data-agnes-conversation-messages]')).toBeTruthy()
     const original = item(transcript, 'slot')
     expect(original?.querySelector('[data-slot-node="tool.card.inline"]')).toBeTruthy()
     await act(async () => mount.render([user, slot(2), tool('failed')]))
+    expect(preview()).toBeNull()
+    await act(async () => pendingPrompt.set(undefined))
     expect(item(transcript, 'slot')).toBe(original)
     expect(
       Array.from(content?.querySelectorAll('[data-node-id]') ?? []).map((el) =>

@@ -123,7 +123,7 @@ export class SubmissionOwner {
   private queued: Submission | undefined
   private recovered = new Map<string, Submission>()
   private recoveryRequest = 0
-  private prompt: Submission | undefined
+  private prompt: { submission: Submission; preview: string | undefined } | undefined
 
   constructor(private readonly binding: BindingReader) {}
   get controlPending(): boolean {
@@ -161,12 +161,15 @@ export class SubmissionOwner {
       submission.belongsTo(this.binding, session)
     )
   }
-  beginComposer(awaitPrompt: boolean): Submission | undefined {
+  get firstPrompt(): string | undefined {
+    return this.sending ? this.prompt?.preview : undefined
+  }
+  beginComposer(awaitPrompt: boolean, preview?: string): Submission | undefined {
     if (this.sending) return undefined
     const submission = new Submission(this.binding.capture())
     submission.start()
     this.composer = submission
-    this.prompt = awaitPrompt ? submission : undefined
+    this.prompt = awaitPrompt ? { submission, preview } : undefined
     return submission
   }
   beginQueue(queue: QueueSubmission): Submission | undefined {
@@ -177,7 +180,8 @@ export class SubmissionOwner {
     return submission
   }
   promptStarted(): void {
-    if (this.prompt && this.isCurrent(this.prompt) && this.prompt.pending) this.prompt.accept()
+    const submission = this.prompt?.submission
+    if (submission && this.isCurrent(submission) && submission.pending) submission.accept()
     this.prompt = undefined
   }
   /** Reconstruct after reload, and reject a read that raced a session switch or newer refresh. */

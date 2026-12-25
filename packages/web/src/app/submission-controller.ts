@@ -515,7 +515,9 @@ export function createSubmissionController(
     const submittedReturns = returnPrefix
       ? [...context.recoveredReturns].filter((key) => key.startsWith(returnPrefix))
       : []
-    const submission = context.submissions.beginComposer(!busy)
+    const deferClear = composer && !session && context.fusion?.active
+    const preview = !session && !deferClear ? composer?.draft.trim() : undefined
+    const submission = context.submissions.beginComposer(!busy, preview)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
     const runtime = context.composerRuntime
@@ -531,7 +533,6 @@ export function createSubmissionController(
       context.references.clear()
       updateDraftStorage(context.composerDraftKey, null)
     }
-    const deferClear = composer && !session && context.fusion?.active
     if (composer && !deferClear) clearComposer()
     context.renderer.pinToBottom()
     context.renderControls()

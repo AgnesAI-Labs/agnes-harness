@@ -7,13 +7,23 @@ import type {
   VoicePort,
 } from '@agnes/web-client'
 import { isConversationNode } from '@agnes/web-conversation/conversation-visibility'
+import type { SnapshotSource } from '@agnes/web-ui'
 import {
   createConversationProjectionStore,
   TurnNav,
   useConversationProjection,
 } from '@agnes/web-ui/conversation'
+import { Bubble } from '@agnes/web-ui/x'
 import type { TranscriptHandle, TranscriptMeta } from '@agnes/web-units/shell'
-import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { flushSync } from 'react-dom'
 import type { ClaimResolver } from './client-modules/boot.js'
 import { WebConversationMessages } from './conversation-message-adapter.js'
@@ -23,6 +33,7 @@ const nearBottom = (element: HTMLElement) =>
 
 export interface TimelineNodeHostProps {
   registry: SlotRegistry
+  pendingPrompt?: SnapshotSource<string | undefined>
   claim?: ClaimResolver
   newContentButton?: HTMLButtonElement
   session?: SessionService
@@ -44,10 +55,38 @@ export interface TimelineNodeHostProps {
   voice?: VoicePort
 }
 
+/** A local draft has no turn, history actions or markdown until the daemon admits it. */
+function PendingFirstPrompt({
+  source,
+  nodes,
+}: {
+  source: SnapshotSource<string | undefined>
+  nodes: readonly UINode[]
+}) {
+  const text = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  // A projection may include the user node before its turn or the busy signal arrives.
+  if (!text || nodes.some((node) => node.kind === 'user')) return null
+  return (
+    <div className="turn-user" data-testid="pending-first-prompt">
+      <Bubble
+        rootClassName="agh-bubble agh-bubble-user"
+        placement="end"
+        variant="filled"
+        content={
+          <div className="node-body" dir="auto">
+            {text}
+          </div>
+        }
+      />
+    </div>
+  )
+}
+
 /** The transcript root is the sole owner of every node article and history control. */
 export const TimelineNodeHost = forwardRef<TranscriptHandle, TimelineNodeHostProps>(function TimelineNodeHost(
   {
     registry,
+    pendingPrompt,
     claim,
     newContentButton,
     session,
@@ -229,6 +268,9 @@ export const TimelineNodeHost = forwardRef<TranscriptHandle, TimelineNodeHostPro
         </button>
       </div>
       <div id="transcript-content" ref={content}>
+        {pendingPrompt && !projection.turns?.length && (
+          <PendingFirstPrompt source={pendingPrompt} nodes={projection.nodes} />
+        )}
         <WebConversationMessages
           nodes={projection.nodes}
           registry={registry}

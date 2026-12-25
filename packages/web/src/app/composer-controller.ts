@@ -28,8 +28,12 @@ import { renderWorkbench, unmountWorkbenchSoon } from '../workbench/dock.js'
 import { currentChats } from '../workspace-picker.js'
 import type { FusionView } from './fusion-composer.js'
 import { FUSION_BUNDLE, FUSION_PRESET } from './fusion-selection.js'
+import { onPageHide } from './global-events.js'
 import { isolationNoteKey } from './isolation-note.js'
 import { createSideQuestions, parseSideQuestion } from './side-question.js'
+import type { Submission } from './submission-owner.js'
+
+const FIRST_SEND_HINT_DELAY_MS = 2_000
 
 /** Ends the progress of the session being opened, while one is. */
 let endSessionRead: (() => void) | undefined
@@ -160,21 +164,41 @@ export function createComposerController(
     renderControlState('all')
   }
 
+  // The same submission moves from the draft to the new session. Keep its original
+  // deadline across that handoff, but start a fresh delay even for a retry of identical text.
+  let firstSend: Submission | undefined
+  let hintTimer: ReturnType<typeof setTimeout> | undefined
+  onPageHide(() => clearTimeout(hintTimer))
+  function syncFirstSend(): void {
+    const next = context.submissions.firstPrompt ? context.submissions.currentComposer : undefined
+    if (next === firstSend) return
+    clearTimeout(hintTimer)
+    firstSend = next
+    if (!next) return
+    hintTimer = setTimeout(() => {
+      if (next !== context.submissions.currentComposer || !context.submissions.firstPrompt) return
+      hintTimer = undefined
+      renderControlState('draft')
+    }, FIRST_SEND_HINT_DELAY_MS)
+  }
+
   function renderControlState(scope: 'all' | 'draft'): void {
-    renderSessionChrome()
+    syncFirstSend()
+    const openingSession = context.sessionPending && !firstSend
+    renderSessionChrome(openingSession)
     const view = readComposerView()
     updateDraftComposition()
     context.composerRuntime.render(view)
     // Draft edits refresh composer affordances without rebuilding sidebar snapshots.
     if (scope === 'all') context.updateSidebar()
-    if (context.sessionPending) {
+    if (openingSession) {
       context.topbarRuntime.setStatus(context.t('topbar.preparing'), 'loading')
     }
-    context.conversationRuntime.setEmptyStateVisible(shouldShowEmptyState(context.projection))
+    context.conversationRuntime.setEmptyStateVisible(!firstSend && shouldShowEmptyState(context.projection))
     context.renderNewSessionControls()
   }
 
-  function renderSessionChrome(): void {
+  function renderSessionChrome(openingSession: boolean): void {
     const remoteOrigin = selectedRemoteOrigin()
     const workbench: WorkbenchContext = {
       terminalBackend: {
@@ -247,16 +271,16 @@ export function createComposerController(
     const displayedSession = context.current?.id ?? context.readOnly?.id
     document.body.classList.toggle(
       'session-switching',
-      context.sessionPending && (!displayedSession || context.projection?.sessionId !== displayedSession),
+      openingSession && (!displayedSession || context.projection?.sessionId !== displayedSession),
     )
     // Opening a session is a page-level read: the top progress bar runs until it is ready.
-    if (context.sessionPending && !endSessionRead)
+    if (openingSession && !endSessionRead)
       void trackPageRequest(
         new Promise<void>((resolve) => {
           endSessionRead = resolve
         }),
       )
-    else if (!context.sessionPending && endSessionRead) {
+    else if (!openingSession && endSessionRead) {
       endSessionRead()
       endSessionRead = undefined
     }
@@ -271,7 +295,7 @@ export function createComposerController(
       context.references.getSnapshot().length > 0
     const initialSubmissionPending = context.submissions.sending && context.pendingSessionKey !== undefined
     const action = composerActionPresentation(
-      { busy, loading: context.sessionPending, sending: context.submissions.sending },
+      { busy, loading: context.sessionPending && !firstSend, sending: context.submissions.sending },
       context.t,
     )
     context.notice.disableRecovery(context.recoveryDisabled())
@@ -441,6 +465,8 @@ export function createComposerController(
     model: ReturnType<typeof composerModel>,
     imageUnsupported: boolean,
   ): ComposerView['hint'] {
+    if (firstSend && context.connected)
+      return { kind: 'state', text: hintTimer === undefined ? context.t('composer.hint.sending') : '' }
     if (context.sessionPending) return { kind: 'state', text: context.t('composer.action.preparing') }
     if (context.readOnly) return { kind: 'state', text: context.t('composer.hint.readOnly') }
     if (turn.busy && !turn.controlsMatch)

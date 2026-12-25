@@ -264,6 +264,7 @@ export interface AppSessionContext {
 }
 const sessionBinding = new SessionBindingOwner()
 const submissions = new SubmissionOwner(sessionBinding)
+const pendingPrompt = createExternalStore<string | undefined>(undefined)
 const sessionActivity = new SessionActivityView()
 const fusion = new FusionComposer({ persist: true })
 let runtimePlatform: string | undefined
@@ -843,6 +844,7 @@ const clientModules = await startClientModules({
     },
   },
   transcript: {
+    pendingPrompt,
     onFork: forkTurn,
     turnErrorActions: { onRetry: retryTurn, onOpenSettings: openErrorSettings },
   },
@@ -1601,6 +1603,7 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
 }
 const dockControlsHost = hosts.dockControls
 function renderControls(): void {
+  pendingPrompt.set(submissions.firstPrompt)
   updateSkillsWorkspace()
   composerController.renderControls()
 }
@@ -1634,13 +1637,7 @@ let tracePending:
 function render(): void {
   turnController.render()
 }
-function transcriptMeta(): {
-  hasEarlier: boolean
-  loadEarlier?: () => Promise<unknown>
-  sessionId?: string
-  loop?: { id: string; version: string }
-  controlFacts?: NonNullable<SessionControlStateResult['facts']>
-} {
+function transcriptMeta(): ReturnType<typeof turnController.transcriptMeta> {
   return turnController.transcriptMeta()
 }
 /** Loads earlier pages, `limit` at most, until the parked approval's node is loaded. */
