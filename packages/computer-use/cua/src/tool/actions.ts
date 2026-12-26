@@ -327,8 +327,8 @@ export function actionDescription(view: View, options?: ActionOptions) {
           'For more rows, pass nextCursor as cursor to getState with only the same appHandle and windowId if present.',
         ]
       : []),
-    'Keep background tasks in the background. Restoration (show) and focus changes (activate) need permission. Confirm closeWindow separately and preserve save dialogs.',
-    'For pressKey and sendKeyEvent use only scopes in getCapabilities.keyboard (appHandle alone for app, include windowId for window). Verify the receiver. Text needs a verified field and approved content. paste needs separate approval. Never enter secrets. Use handoff for login or identity verification.',
+    'Prefer background operations. getApp, listWindows, getState, invoke, setValue and app-scoped pressKey/typeText do not require activate. To create or edit content, use invoke on the target control or setValue on an observed element when background access is available. Call activate only when a specific operation cannot complete in the background (for example foreground pointer input), and explain why before requesting focus. Restoration (show) and focus changes (activate) need permission. Confirm closeWindow separately and preserve save dialogs.',
+    'For pressKey and sendKeyEvent use only scopes in getCapabilities.keyboard (appHandle alone for app, include windowId for window). Verify the receiver. Text writes need a verified field. paste needs separate approval. Never enter secrets. Use handoff for login or identity verification.',
     'Relative coordinates use relative=true and integers 0–999. toggleMouse needs a verified pointer position. Never escalate failed directed input.',
     ...(optionalSystemInput || systemOnlyScroll
       ? ['useSystemInput=true needs separate approval and is valid only where the method schema exposes it.']

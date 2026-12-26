@@ -98,6 +98,7 @@ export function approvalFor(
     (verified?.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||
     effects.has('paste') ||
     effects.has('closeWindow') ||
+    op.method === 'activate' ||
     (op.method === 'launchApp' && !target?.signedLaunch) ||
     ('useSystemInput' in op.params && op.params.useSystemInput)
   )
