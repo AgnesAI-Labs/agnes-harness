@@ -57,7 +57,9 @@ jobs:
         run: |
           ./.github/scripts/prepare-windows-native.ps1 -CacheRoot "$env:RUNNER_TEMP/agnes-node-headers"
           ./.github/scripts/prepare-windows-msvc.ps1
-          choco install innosetup --version=6.4.3 --yes --no-progress
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.7.1 --yes --no-progress
+          }
       - name: Build self-signed macOS app and verify mounted DMG
         if: runner.os == 'macOS'
         env:
