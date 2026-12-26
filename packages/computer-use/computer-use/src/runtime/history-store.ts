@@ -11,7 +11,8 @@ import { pixelWaitSamples } from './vision.js'
 
 type Charge = 'screenshot' | 'wait' | 'history' | 'reuse'
 const hourlyLimit = 120
-// Only the trusted owner can tighten the compatibility limits. No fields
+const maxCaptures = 1200
+// Only the trusted owner can configure the device limits. No fields
 // from the tool, receipt or captured page participate in quota selection.
 type HistoryLimits = Readonly<{
   captures?: number
@@ -46,11 +47,11 @@ function captureBudget(
   visible: (owner: Principal) => boolean,
   limits: HistoryLimits,
 ) {
-  const total = limit(limits.captures, hourlyLimit)
+  const total = limit(limits.captures ?? hourlyLimit, maxCaptures)
   // Preserve one explicit baseline per two wait samples, even when
   // optional history recaptures compete for the remaining capacity.
   const backgroundShare = (n: number) => n - Math.ceil(n / (1 + pixelWaitSamples))
-  const background = backgroundShare(total)
+  const background = backgroundShare(Math.min(total, hourlyLimit))
   const screenshots = limit(limits.screenshots, total)
   const recaptures = backgroundShare(screenshots)
   const samples = limit(limits.waitSamples, background)
@@ -95,8 +96,8 @@ function captureBudget(
   const classify = untyped
     ? db.prepare('INSERT INTO capture_kinds(debit,session,at,kind) VALUES (?,?,?,?)')
     : undefined
-  return (owner: Principal, maximum = hourlyLimit, kind: Charge = 'screenshot') => {
-    requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= hourlyLimit)
+  return (owner: Principal, maximum = maxCaptures, kind: Charge = 'screenshot') => {
+    requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= maxCaptures)
     requireSafe(['screenshot', 'wait', 'history', 'reuse'].includes(kind))
     const scope = createHmac('sha256', key)
       .update(JSON.stringify([owner.actor, owner.profile, owner.session]))
@@ -118,7 +119,7 @@ function captureBudget(
         ((kind === 'wait' || kind === 'history') && Number(counts.background) + frames > background) ||
         ((kind === 'reuse' || kind === 'history') && Number(counts.writes) >= writes)
       )
-        throw Error('RESOURCE_BUSY')
+        throw Error('CAPTURE_LIMIT')
       for (let i = 0; i < Math.max(1, frames); i++) {
         if (classify) classify.run(add.run(scope, now).lastInsertRowid, scope, now, kind)
         else add.run(scope, now, kind)
@@ -237,7 +238,7 @@ export function desktopHistoryPorts(
   }
   function reserve(owner: Principal, kind: Charge = 'screenshot') {
     if (kind === 'history' || kind === 'reuse') requireSafe(current(owner))
-    open().reserve(owner, hourlyLimit, kind)
+    open().reserve(owner, maxCaptures, kind)
   }
   async function record(
     owner: Principal,

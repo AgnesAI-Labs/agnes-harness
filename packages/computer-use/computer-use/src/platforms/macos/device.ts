@@ -112,6 +112,7 @@ export async function acquireMacPlatform(
           () => approval?.history?.(),
           allowed,
           () => approval?.historyApp?.(),
+          { captures: Number(process.env.AGH_CUA_HOURLY_CAPTURES ?? 120) },
         ),
       handoffs: (revision, seq) => createSessionHandoffs(home, revision, Date.now, { org: id.org, seq }),
       control(toolUseId, retired, readable) {

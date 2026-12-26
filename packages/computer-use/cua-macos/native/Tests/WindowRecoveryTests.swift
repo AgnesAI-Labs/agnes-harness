@@ -10,6 +10,16 @@ final class WindowRecoveryTests: XCTestCase {
       DiagnosticSession.failureCode(BackgroundRestoreUnavailable()),
       "BACKGROUND_RESTORE_UNAVAILABLE"
     )
+    let error = NSError(domain: "SCStreamErrorDomain", code: -3801)
+    let capture = CaptureProviderFailure(.image, error)
+    XCTAssertEqual(capture.domain, error.domain)
+    XCTAssertEqual(capture.code, error.code)
+    XCTAssertEqual(DiagnosticSession.failureCode(capture), "CAPTURE_FAILED")
+    XCTAssertEqual(DiagnosticSession.failureCode(CaptureProviderFailure(.enumeration, error)),
+      "CAPTURE_ENUMERATION_FAILED")
+    XCTAssertEqual(DiagnosticSession.failureCode(CaptureEncodingFailure()), "ENCODE_FAILED")
+    XCTAssertEqual(DiagnosticSession.failureCode(CaptureTimeout()), "TIMEOUT")
+    XCTAssertEqual(DiagnosticSession.failureCode(CaptureBusy()), "RESOURCE_BUSY")
     XCTAssertEqual(DiagnosticSession.failureCode(WindowUnavailable()), "WINDOW_UNAVAILABLE")
     XCTAssertEqual(DiagnosticSession.failureCode(WindowChanged()), "WINDOW_CHANGED")
     XCTAssertEqual(DiagnosticSession.failureCode(SnapshotStale()), "STALE_SNAPSHOT")

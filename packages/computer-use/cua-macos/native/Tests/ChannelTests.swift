@@ -37,6 +37,34 @@ final class ChannelTests: XCTestCase {
     let packet = try work.seal(Data("{}".utf8))
     let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: packet.dropFirst(4)) as? [String: Any])
     XCTAssertEqual(envelope["seq"] as? Int, 1)
+
+    for count in [128 * 1024, 2 * 1024 * 1024] {
+      let data = Data(repeating: 251, count: count).base64EncodedString()
+      let result = ["data": data, "mimeType": "image/png"]
+      let reply: [String: Any] = ["kind": "response", "ok": true, "seq": 7,
+        "requestId": "capture", "payload": ["result": result]]
+      var joined = ""
+      var parts = 0
+      try DiagnosticSession.sendReply(reply) { plain in
+        let packet = try work.seal(plain)
+        XCTAssertLessThanOrEqual(packet.count - 4, 256 * 1024)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        XCTAssertEqual(frame["seq"] as? Int, 7)
+        XCTAssertEqual(frame["requestId"] as? String, "capture")
+        let payload = try XCTUnwrap(frame["payload"] as? [String: Any])
+        let chunk = try XCTUnwrap(payload["result"] as? [String: Any])
+        if let part = chunk["screenshotPart"] as? String {
+          XCTAssertEqual(chunk["index"] as? Int, parts)
+          parts += 1
+          joined += part
+        } else {
+          XCTAssertEqual(chunk["mimeType"] as? String, "image/png")
+          joined += try XCTUnwrap(chunk["data"] as? String)
+        }
+      }
+      XCTAssertEqual(parts == 0, count == 128 * 1024)
+      XCTAssertTrue(joined == data)
+    }
   }
 
   func testResultByteLimitFitsWorkPayloadAndSealedResponseExactly() throws {

@@ -83,18 +83,18 @@ it('separates history from publishing, protects the hourly budget and retires in
     // are requested. A duplicate slot must not spend another write.
     for (let i = 2; i < 120; i++) await record(owner, { ...step, toolUseId: `history-${i}` }, take, signal)
     await expect(record(owner, { ...step, toolUseId: 'overflow' }, take, signal)).rejects.toThrow(
-      'RESOURCE_BUSY',
+      'CAPTURE_LIMIT',
     )
     expect(take).toHaveBeenCalledTimes(119)
-    expect(() => store.reserve(owner, 'history')).toThrow('RESOURCE_BUSY')
+    expect(() => store.reserve(owner, 'history')).toThrow('CAPTURE_LIMIT')
     for (let i = 1; i < 120; i++) store.reserve(owner)
   } finally {
     store.close()
   }
   const reader = openDesktopHistory(dir, () => true)
   try {
-    expect(() => reader.reserve({ ...owner, lane: 'new' })).toThrow('RESOURCE_BUSY')
-    expect(() => reader.reserve({ ...owner, session: 'other', profile: 'another' })).toThrow('RESOURCE_BUSY')
+    expect(() => reader.reserve({ ...owner, lane: 'new' })).toThrow('CAPTURE_LIMIT')
+    expect(() => reader.reserve({ ...owner, session: 'other', profile: 'another' })).toThrow('CAPTURE_LIMIT')
     const [shot] = await reader.list(owner, 'tool')
     expect(await reader.fetch(owner, shot.id, 'detail', signal)).toEqual(png())
     const pending = reader.issue(owner, shot.id, 'thumb')
@@ -128,17 +128,24 @@ it('shares a rolling device allowance and reserves both wait samples or neither'
       first.reserve(a, 'wait')
       second.reserve(b, 'wait')
     }
-    expect(() => first.reserve(a, 'wait')).toThrow('RESOURCE_BUSY')
+    expect(() => first.reserve(a, 'wait')).toThrow('CAPTURE_LIMIT')
     now.mockReturnValue(start + 1000)
     for (let i = 0; i < 40; i++) second.reserve(b)
-    expect(() => first.reserve(a)).toThrow('RESOURCE_BUSY')
+    expect(() => first.reserve(a)).toThrow('CAPTURE_LIMIT')
     now.mockReturnValue(start + 3599999)
-    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+    expect(() => second.reserve(b)).toThrow('CAPTURE_LIMIT')
     now.mockReturnValue(start + 3600000)
     for (let i = 0; i < 79; i++) first.reserve(a)
-    expect(() => second.reserve(b, 'wait')).toThrow('RESOURCE_BUSY')
+    expect(() => second.reserve(b, 'wait')).toThrow('CAPTURE_LIMIT')
     first.reserve(a)
-    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+    expect(() => second.reserve(b)).toThrow('CAPTURE_LIMIT')
+    const extended = openDesktopHistory(dir, () => true, { captures: 121 })
+    try {
+      extended.reserve(a)
+      expect(() => extended.reserve(b)).toThrow('CAPTURE_LIMIT')
+    } finally {
+      extended.close()
+    }
     now.mockReturnValue(start + 3601000)
     second.reserve(b, 'wait')
   } finally {
@@ -161,7 +168,7 @@ it('retains old capture debt and refuses a competing SQLite writer without a par
     expect(() => store.reserve(syntheticCall)).toThrow('RESOURCE_BUSY')
     db.exec('ROLLBACK')
     store.reserve(syntheticCall)
-    expect(() => store.reserve({ ...syntheticCall, session: 'other' })).toThrow('RESOURCE_BUSY')
+    expect(() => store.reserve({ ...syntheticCall, session: 'other' })).toThrow('CAPTURE_LIMIT')
     expect(
       db
         .prepare("SELECT name FROM pragma_table_info('captures')")
@@ -171,10 +178,10 @@ it('retains old capture debt and refuses a competing SQLite writer without a par
     expect(db.prepare('SELECT count(*) AS n FROM captures').get()).toMatchObject({ n: 120 })
     const reopened = openDesktopHistory(dir, () => true)
     try {
-      expect(() => reopened.reserve(syntheticCall)).toThrow('RESOURCE_BUSY')
+      expect(() => reopened.reserve(syntheticCall)).toThrow('CAPTURE_LIMIT')
       db.exec("UPDATE captures SET at = 0 WHERE session='old-scope'")
       reopened.reserve(syntheticCall, 2)
-      expect(() => store.reserve(syntheticCall, 2)).toThrow('RESOURCE_BUSY')
+      expect(() => store.reserve(syntheticCall, 2)).toThrow('CAPTURE_LIMIT')
     } finally {
       reopened.close()
     }
@@ -199,22 +206,22 @@ it('keeps screenshot, wait and write limits independent inside the shared captur
   try {
     first.reserve(a, 120, 'history')
     second.reserve(b, 120, 'wait')
-    expect(() => first.reserve(a, 120, 'wait')).toThrow('RESOURCE_BUSY')
+    expect(() => first.reserve(a, 120, 'wait')).toThrow('CAPTURE_LIMIT')
     second.reserve(b, 120, 'reuse')
-    expect(() => first.reserve(a, 120, 'history')).toThrow('RESOURCE_BUSY')
+    expect(() => first.reserve(a, 120, 'history')).toThrow('CAPTURE_LIMIT')
     first.reserve(a)
     second.reserve(b)
-    expect(() => first.reserve(a)).toThrow('RESOURCE_BUSY')
+    expect(() => first.reserve(a)).toThrow('CAPTURE_LIMIT')
     tighter.reserve(a, 120, 'reuse')
     now.mockReturnValue(start + 3599999)
-    expect(() => second.reserve(b, 120, 'reuse')).toThrow('RESOURCE_BUSY')
+    expect(() => second.reserve(b, 120, 'reuse')).toThrow('CAPTURE_LIMIT')
     now.mockReturnValue(start + 3600000)
     first.reserve(a, 120, 'history')
     tighter.reserve(b, 120, 'history')
-    expect(() => tighter.reserve(a, 120, 'history')).toThrow('RESOURCE_BUSY')
+    expect(() => tighter.reserve(a, 120, 'history')).toThrow('CAPTURE_LIMIT')
     tighter.reserve(a)
     second.reserve(b, 120, 'wait')
-    expect(() => tighter.reserve(a)).toThrow('RESOURCE_BUSY')
+    expect(() => tighter.reserve(a)).toThrow('CAPTURE_LIMIT')
   } finally {
     now.mockRestore()
     tighter.close()
@@ -283,7 +290,7 @@ it('bounds sealed history across chats, rechecks concurrent saves and frees only
     await second.record(b, { ...step, toolUseId: 'again' }, take, signal)
     expect(await second.evidence.list(b, 'again')).toMatchObject([{ state: 'available' }])
     for (let i = 0; i < 120; i++) second.reserve(b)
-    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+    expect(() => second.reserve(b)).toThrow('CAPTURE_LIMIT')
   } finally {
     short.close()
     first.close()

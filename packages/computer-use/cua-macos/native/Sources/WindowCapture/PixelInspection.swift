@@ -15,9 +15,11 @@ enum PixelAccess {
 
 // All Desktop sessions in this device owner share one rolling hour.
 final class PixelBudget: Sendable {
-  static let shared = PixelBudget()
+  // Host persists the configured rolling limit. The shared Helper enforces
+  // the device ceiling independently, even across Host connections.
+  static let shared = PixelBudget(hourlyLimit: 1200)
   enum Kind: Sendable { case screenshot, wait }
-  private static let hourlyLimit = 120
+  private let hourlyLimit: Int
   private struct Hour {
     var screenshots = [ContinuousClock.Instant]()
     var samples = [ContinuousClock.Instant]()
@@ -27,9 +29,10 @@ final class PixelBudget: Sendable {
 
   // One explicit baseline per two samples allowed by WindowWait.run.
   // Only the native owner can tune this split. Screenshots can use idle capacity.
-  init(screenshotReserve: Int = PixelBudget.hourlyLimit / 3) {
-    sampleLimit = (1...Self.hourlyLimit).contains(screenshotReserve)
-      ? Self.hourlyLimit - screenshotReserve : 0
+  init(hourlyLimit: Int = 120, screenshotReserve: Int = 40) {
+    self.hourlyLimit = min(1200, max(0, hourlyLimit))
+    sampleLimit = (1...120).contains(screenshotReserve)
+      ? min(self.hourlyLimit, 120 - screenshotReserve) : 0
   }
 
   func reserve(_ kind: Kind = .screenshot, now: ContinuousClock.Instant? = nil) throws {
@@ -39,12 +42,12 @@ final class PixelBudget: Sendable {
       let cutoff = instant - .seconds(3600)
       entries.screenshots.removeAll { $0 <= cutoff }
       entries.samples.removeAll { $0 <= cutoff }
-      try demand(entries.screenshots.count + entries.samples.count < Self.hourlyLimit)
+      guard entries.screenshots.count + entries.samples.count < hourlyLimit else { throw CaptureLimit() }
       switch kind {
       case .screenshot:
         entries.screenshots.append(instant)
       case .wait:
-        try demand(entries.samples.count < sampleLimit)
+        guard entries.samples.count < sampleLimit else { throw CaptureLimit() }
         entries.samples.append(instant)
       }
     }
@@ -79,13 +82,13 @@ extension Desktop {
     try validate()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
     return try pixelBudget.capture(kind, check: validate) {
-      try inspectedFrame(identity, nodes: nodes, maxEdge: maxEdge, access: access,
+      try inspectedFrame(identity, nodes: nodes, maxEdge: maxEdge, access: access, kind: kind,
         deadline: deadline, check: validate)
     }
   }
 
   private func inspectedFrame(
-    _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int, access: PixelAccess,
+    _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int, access: PixelAccess, kind: PixelBudget.Kind,
     deadline: DispatchTime, check: @escaping () throws -> Void
   ) throws -> (Frame, PixelInspection?) {
     let source: CaptureSource
@@ -109,10 +112,12 @@ extension Desktop {
       source = .sample(reveal: rect)
     }
     try check()
-    // Both the PNG and the authenticated envelope use Base64 in a 256 KiB frame.
+    // Pixel waits compare a local digest with the delivered screenshot. Using the
+    // smaller history budget here would resize an unchanged frame and reject it.
+    let maxBytes = kind == .wait ? WindowScreenshotTarget.pngLimit : 128 * 1024
     var frame = try identity.window.captureBlocking(
       maxEdge: maxEdge, policy: source, numbered: false, thumbnail: false,
-      maxBytes: 128 * 1024, deadline: deadline, check: check)
+      maxBytes: maxBytes, deadline: deadline, check: check)
     try identity.check()
     for node in nodes {
       try check()

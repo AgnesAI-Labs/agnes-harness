@@ -144,7 +144,8 @@
         try call.validateReply(value)
         let payload = try invocation?.payload(value) ?? ["result": value]
         let size = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]).count
-        guard size < 190 * 1024 else { throw Refusal.unavailable }
+        let largeScreenshot = authorizedDesktop && call.kind == .screenshot && !call.history && !call.sample
+        guard size < (largeScreenshot ? 3 * 1024 * 1024 : 190 * 1024) else { throw Refusal.unavailable }
         // App and metadata-only results have no tree rows to split across pages.
         if let stateBytes {
           guard try StatePages.Size(value).fits(wireLimit: stateBytes, textLimit: call.stateBytes)

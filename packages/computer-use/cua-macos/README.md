@@ -396,7 +396,10 @@ Host 用例使用模拟设备。Swift 的 SubmissionActivityTests 在进程内�
 
 - Helper 只从 ScreenCaptureKit 的单个窗口采集，按 AX 检查结果仅显示可核实的标准控件内部。密码、登录、未知控件、区域冲突、遮挡、最小化、跨屏或身份不唯一时拒绝采集。无全屏回退。
 - `som` 还需 AX 授权，按 `marks` 将图上编号对应到本次观察的元素。窗口、几何、帧和焦点在本机核验。仅当可确认当前编辑焦点时提供 `focusRef`。编号和焦点引用本身不授予输入权限。
-- PNG 最长边 1456 像素，最多 4 MiB。模型限制更严时，Helper 按较小的尺寸和字节上限缩图，坐标以最终图像为准。每个会话每小时最多 120 次采集尝试，重连不重置。取消、超时、黑帧或窗口变化时不补拍。
+- 普通 Desktop `screenshot` 根据窗口 ID 和 PID 选择单窗，枚举一次 ScreenCaptureKit 内容。编码后复核进程、窗口、标题策略、尺寸和权限。PNG 最长边 1456 像素，超过 2 MiB 才逐级缩小。模型交付仍受独立的尺寸和字节预算限制。像素坐标使用最终图片。历史缩略图仍限制为 128 KiB。像素等待按普通截图的编码上限计算本地摘要，避免相同画面因缩放而失配。
+- 仅普通大截图使用分片回复。Base64 超过 176 KiB 时，Helper 按 160 KiB 发送 `payload.result = { screenshotPart, index }`，从 0 开始，最后一帧保留普通结果结构，`data` 为非空剩余部分。各帧复用请求 ID 与 RPC 序号，各自使用独立递增的认证通道序号。单帧上限仍为 256 KiB。Host 仅为待处理的 macOS 截图组装连续分片，超限或乱序会断开连接。
+- 启动 Host 前可设置 `AGH_CUA_SCREENSHOT_TIMEOUT_MS`（5000–8000，默认 8000），RPC 另留 2 秒传输。超时返回 `TIMEOUT`，系统回调尚未退出时返回 `RESOURCE_BUSY`，不自动重拍。枚举、取图、编码失败分别返回 `CAPTURE_ENUMERATION_FAILED`、`CAPTURE_FAILED`、`ENCODE_FAILED`。在 macOS 统一日志筛选子系统 `ai.agnes.computer-use`、类别 `screenshot`，开启调试级别查看分阶段耗时。系统错误只记录域和数值代码。
+- 同一设备的会话共享滚动小时采集预算，Host 默认 120 次，长任务可在启动 Host 前设置 `AGH_CUA_HOURLY_CAPTURES`（0–1200，0 禁用采集）。Helper 另有每小时 1200 次硬上限。提高总量不会提高后台等待和历史写入上限。重连不重置 Host 计数，已扣费的失败尝试不返还，额度耗尽返回 `CAPTURE_LIMIT`。
 - 新截图不写入会话附件、图证库或缩略图。旧版记录仍受原有留存与撤销规则约束。
 - 契约变更后须成套重建 Host、插件和 Helper。以下命令从仓库根目录运行，使用隔离的 `AGH_HOME`。拒绝测试适用于缺少权限的调试构建。授权测试只在已有权限的隔离桌面运行，使用临时双窗样例，缺少权限时跳过。
 

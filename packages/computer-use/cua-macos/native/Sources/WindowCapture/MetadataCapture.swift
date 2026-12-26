@@ -1,9 +1,31 @@
 import AppKit
 import ScreenCaptureKit
+import os
+
+private let captureLog = Logger(subsystem: "ai.agnes.computer-use", category: "screenshot")
+
+private func measured<T>(_ stage: String, _ work: () async throws -> T) async throws -> T {
+  let start = ContinuousClock.now
+  defer {
+    let elapsed = start.duration(to: .now)
+    captureLog.debug("stage=\(stage, privacy: .public) elapsed=\(String(describing: elapsed), privacy: .public)")
+  }
+  do { return try await work() }
+  catch {
+    if let failure = error as? CaptureProviderFailure {
+      captureLog.error("stage=\(stage, privacy: .public) domain=\(failure.domain, privacy: .public) code=\(failure.code)")
+    } else {
+      captureLog.error("stage=\(stage, privacy: .public) error=\(String(describing: type(of: error)), privacy: .public)")
+    }
+    throw error
+  }
+}
 
 // A screenshot target bound to the owner process and exact WindowServer ID.
 // Geometry is read around the capture; Space/AX exposure is not required.
 struct WindowScreenshotTarget {
+  static let timeout: Double = 8
+  static let pngLimit = 2 * 1024 * 1024
   let owner: ProcessRef
   let id: CGWindowID
   let bounds: CGRect
@@ -31,13 +53,15 @@ struct WindowScreenshotTarget {
 
   private func resolve(_ check: () throws -> Void) async throws -> SCWindow {
     try check()
-    guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
+    guard CGPreflightScreenCaptureAccess() else { throw AXPermissionDenied() }
     let content: SCShareableContent
     do {
       content = try await SCShareableContent.excludingDesktopWindows(
         false, onScreenWindowsOnly: false)
     } catch {
-      throw WindowUnavailable()
+      try check()
+      guard CGPreflightScreenCaptureAccess() else { throw AXPermissionDenied() }
+      throw CaptureProviderFailure(.enumeration, error)
     }
     try check()
     try validate()
@@ -53,11 +77,11 @@ struct WindowScreenshotTarget {
   }
 
   private func capture(
-    maxEdge: Int, deadline: DispatchTime, check: @escaping () throws -> Void
+    maxEdge: Int, check: @escaping () throws -> Void
   ) async throws -> Frame {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
     guard #available(macOS 14.2, *) else { throw WindowUnavailable() }
-    let source = try await resolve(check)
+    let source = try await measured("shareable-content") { try await resolve(check) }
     guard source.windowID != kCGNullWindowID, owner.pid != getpid() else {
       throw Refusal.forbidden
     }
@@ -75,48 +99,49 @@ struct WindowScreenshotTarget {
     config.ignoreGlobalClipSingleWindow = false
     try Task.checkCancellation()
     try check()
-    let start = ContinuousClock.now
-    let image: CGImage
-    do {
-      image = try await SCScreenshotManager.captureImage(
-        contentFilter: filter, configuration: config)
-    } catch {
-      throw WindowUnavailable()
+    let captured = ContinuousClock.now
+    let image = try await measured("capture-image") {
+      do {
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+      } catch {
+        try check()
+        guard CGPreflightScreenCaptureAccess() else { throw AXPermissionDenied() }
+        throw CaptureProviderFailure(.image, error)
+      }
     }
-    func live() throws {
+    try check()
+    guard image.width == geometry.width, image.height == geometry.height else { throw WindowChanged() }
+    let frame = try await measured("png-encode") {
+      do {
+        return try Frame.encode(
+          image, window: surface.window, bounds: geometry.bounds, captured: captured,
+          reveals: [geometry.bounds], numbered: false, thumbnail: false,
+          maxBytes: Self.pngLimit, masked: false, lifetime: .seconds(Self.timeout), check: check)
+      } catch Refusal.unavailable {
+        try check()
+        throw CaptureEncodingFailure()
+      }
+    }
+    try await measured("postflight") {
       try check()
-      guard Frame.fresh(start) else { throw WindowChanged() }
-    }
-    func revalidate() async throws {
-      let after = try await resolve(live)
-      let latest = SCContentFilter(desktopIndependentWindow: after)
-      try surface.verify(CaptureSurface(window: after.windowID, bounds: after.frame,
-        content: latest.contentRect, scale: CGFloat(latest.pointPixelScale)),
-        geometry: geometry, width: image.width, height: image.height)
+      guard CGPreflightScreenCaptureAccess() else { throw AXPermissionDenied() }
       try validate()
-      try live()
+      try check()
     }
-    try live()
-    guard image.width == geometry.width, image.height == geometry.height else {
-      throw WindowChanged()
-    }
-    try await revalidate()
-    let frame = try Frame.encode(
-      image, window: surface.window, bounds: geometry.bounds, captured: start,
-      reveals: [geometry.bounds], numbered: false, thumbnail: false,
-      maxBytes: 128 * 1024, masked: false, check: live)
-    try await revalidate()
-    try live()
-    _ = deadline
+    captureLog.debug("pngBytes=\(frame.png.count) width=\(frame.width) height=\(frame.height)")
     return frame
   }
 
   func captureBlocking(
-    maxEdge: Int = 1456, deadline: DispatchTime, check: @escaping () throws -> Void
+    maxEdge: Int = 1456, check: @escaping () throws -> Void
   ) throws -> Frame {
-    let end = min(deadline, DispatchTime.now() + CaptureGate.limit)
-    return try CaptureGate.shared.run(deadline: end, check: check) {
-      try await self.capture(maxEdge: maxEdge, deadline: end, check: check)
+    let end = DispatchTime.now() + Self.timeout
+    return try CaptureGate.shared.run(timeout: Self.timeout, deadline: end, check: check) {
+      try await self.capture(maxEdge: maxEdge) {
+        try Task.checkCancellation()
+        try check()
+        guard DispatchTime.now() < end else { throw CaptureTimeout() }
+      }
     }
   }
 }

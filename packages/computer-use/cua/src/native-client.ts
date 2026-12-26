@@ -102,7 +102,53 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
   }
 }
 
+// A 160 KiB Base64 slice leaves room for the authenticated 256 KiB envelope.
+const partSize = 160 * 1024
+const maxImageChars = Math.ceil((2 * 1024 * 1024) / 3) * 4
+
+function screenshotTimeout() {
+  const ms = Number(process.env.AGH_CUA_SCREENSHOT_TIMEOUT_MS ?? 8000)
+  requireWire(Number.isInteger(ms) && ms >= 5000 && ms <= 8000)
+  return ms
+}
+
+class ScreenshotParts {
+  private readonly parts: string[] = []
+
+  append(result: unknown) {
+    requireWire(result && typeof result === 'object')
+    if ('screenshotPart' in result) {
+      const part = result.screenshotPart
+      requireWire(
+        Object.keys(result).length === 2 &&
+          'index' in result &&
+          result.index === this.parts.length &&
+          typeof part === 'string' &&
+          part.length === partSize &&
+          /^[a-zA-Z0-9+/]+$/.test(part) &&
+          (this.parts.length + 1) * partSize < maxImageChars,
+      )
+      this.parts.push(part)
+      return true
+    }
+    if (this.parts.length) {
+      requireWire(
+        'data' in result &&
+          typeof result.data === 'string' &&
+          result.data.length > 0 &&
+          result.data.length <= partSize &&
+          this.parts.length * partSize + result.data.length <= maxImageChars,
+      )
+      const data = this.parts.join('') + result.data
+      requireWire(Buffer.byteLength(data, 'base64') <= 2 * 1024 * 1024)
+      result.data = data
+    }
+    return false
+  }
+}
+
 type Pending = {
+  screenshot?: ScreenshotParts
   writeId?: string
   refusalFor?: 'semanticHover' | 'selectText' | 'explicitShow'
   onAX?: (code: number, ok: boolean) => void
@@ -243,6 +289,13 @@ function session(
         if (x.kind === 'response' && p.method === 'operate') {
           // Wire validates the envelope and AXError domain. Only this pending
           // request knows which operation the authenticated peer answered.
+          if (x.ok && p.screenshot) {
+            const payload = x.payload
+            requireWire(
+              payload && typeof payload === 'object' && 'result' in payload && !('axCode' in payload),
+            )
+            if (p.screenshot.append(payload.result)) continue
+          }
           const body = x.ok ? x.payload : x
           if (body && typeof body === 'object' && 'axCode' in body && Object.hasOwn(body, 'axCode')) {
             requireWire(p.onAX && typeof body.axCode === 'number')
@@ -297,6 +350,7 @@ function session(
       actionId?: string
       writeId?: string
       refusalFor?: Pending['refusalFor']
+      screenshot?: boolean
       onAX?: Pending['onAX']
       onSend?: () => void
       decode?: (data: unknown) => T
@@ -368,6 +422,7 @@ function session(
         channel,
         ...(writeId !== undefined ? { writeId } : {}),
         ...(options.refusalFor && { refusalFor: options.refusalFor }),
+        ...(options.screenshot && { screenshot: new ScreenshotParts() }),
         ...(options.onAX && { onAX: options.onAX }),
         sequence: header.seq,
         deadline,
@@ -610,12 +665,16 @@ function session(
           )
         if (reopenFocus !== undefined)
           requireWire(reopenFocus === true && op.allowReopen === true && !!pendingWrite)
+        const screenshot = spec.platform === 'darwin' && operation.method === 'screenshot' && !op.destination
         const reply = await rpc<{ result: unknown }>('operate', payload, {
           signal,
           leaseId: lease.id,
+          screenshot,
           // Mac installation verification precedes the bounded 10 s workspace launch.
-          timeoutMs:
-            spec.platform === 'darwin' && (operation.method === 'getApp' || operation.method === 'launchApp')
+          timeoutMs: screenshot
+            ? screenshotTimeout() + 2000
+            : spec.platform === 'darwin' &&
+                (operation.method === 'getApp' || operation.method === 'launchApp')
               ? 20000
               : 10000,
           ...(write ? { writeId: op.operationId } : {}),

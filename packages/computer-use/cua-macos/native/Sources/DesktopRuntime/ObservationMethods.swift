@@ -135,7 +135,7 @@ extension Desktop {
     try access.check(lease, call.epoch)
     try check()
     let params = call.params
-    let deadline = min(limit, .now + .seconds(4))
+    let deadline = call.kind == .screenshot ? limit : min(limit, .now + .seconds(4))
     if let cursor = params["cursor"] as? String {
       guard call.kind == .getState, let target = params["windowId"] as? String,
         let stateBytes else { throw Refusal.stale }
@@ -207,15 +207,16 @@ extension Desktop {
         throw WindowUnavailable()
       }
       let captureTarget = try WindowScreenshotTarget.live(owner: process, id: id)
-      let captureDeadline = DispatchTime.now() + .seconds(5)
+      // The Host reserves two seconds of the RPC deadline for transferring the PNG.
+      let captureDeadline = limit - .seconds(2)
       let checkCapture = { [access] in
         try Task.checkCancellation()
         try check()
         try access.check(lease, call.epoch)
-        guard DispatchTime.now() < captureDeadline else { throw WindowUnavailable() }
+        guard ContinuousClock.now < captureDeadline else { throw CaptureTimeout() }
       }
       let frame = try pixelBudget.capture(.screenshot, check: checkCapture) {
-        try captureTarget.captureBlocking(deadline: captureDeadline, check: checkCapture)
+        try captureTarget.captureBlocking(check: checkCapture)
       }
       try captureTarget.validate()
       try check()
@@ -383,7 +384,7 @@ extension Desktop {
       try identity.checkTree(budget: budget)
     }
     if let frame {
-      try demand(frame.captured + .seconds(3) > .now)
+      try demand(frame.captured + frame.lifetime > .now)
       if !ownedSample {
         if let genericShotTarget {
           try frame.checkDelivery(

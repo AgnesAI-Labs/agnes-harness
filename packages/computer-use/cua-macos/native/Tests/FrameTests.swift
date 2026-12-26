@@ -82,7 +82,9 @@ extension FrameTests {
     let budget = PixelBudget()
     let start = ContinuousClock.now
     for _ in 0..<120 { XCTAssertNoThrow(try budget.reserve(now: start)) }
-    XCTAssertThrowsError(try budget.reserve(now: start + .seconds(3599)))
+    XCTAssertThrowsError(try budget.reserve(now: start + .seconds(3599))) {
+      XCTAssertEqual(DiagnosticSession.failureCode($0), "CAPTURE_LIMIT")
+    }
     XCTAssertNoThrow(try budget.reserve(now: start + .seconds(3600)))
 
     // Giving the same device budget to a second session must not fork the counter.
@@ -139,7 +141,7 @@ extension FrameTests {
     }
     XCTAssertEqual(result["matched"] as? Bool, true)
     XCTAssertEqual(reads, 81)
-    XCTAssertThrowsError(try sample()) { XCTAssertEqual($0 as? Refusal, .forbidden) }
+    XCTAssertThrowsError(try sample()) { XCTAssertTrue($0 is CaptureLimit) }
     XCTAssertEqual(reads, 82)
     for _ in 0..<38 { _ = try budget.capture(.screenshot, check: {}) { read() } }
     XCTAssertThrowsError(try budget.capture(.screenshot, check: {}) { read() })
@@ -171,7 +173,7 @@ extension FrameTests {
       } catch is CancellationError {
         XCTAssertTrue(i.isMultiple(of: 2))
       } catch {
-        XCTAssertEqual(error as? Refusal, .forbidden)
+        XCTAssertTrue(error is CaptureLimit)
       }
     }
     XCTAssertEqual(admitted.withLock { $0 }, 80)
@@ -185,7 +187,7 @@ extension FrameTests {
       do {
         try budget.reserve()
         admitted.withLock { $0 += 1 }
-      } catch { XCTAssertEqual(error as? Refusal, .forbidden) }
+      } catch { XCTAssertTrue(error is CaptureLimit) }
     }
     XCTAssertEqual(admitted.withLock { $0 }, 119)
   }
@@ -249,6 +251,12 @@ extension FrameTests {
       now: frame.captured - .nanoseconds(1)))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: true,
       now: frame.captured + .seconds(3)))
+    var desktop = frame
+    desktop.lifetime = .seconds(8)
+    XCTAssertNoThrow(try desktop.checkDelivery(id: 6, bounds: bounds, current: true,
+      now: frame.captured + .seconds(4)))
+    XCTAssertThrowsError(try desktop.checkDelivery(id: 6, bounds: bounds, current: true,
+      now: frame.captured + .seconds(8)))
     for percent in [10, 50, 90, 100] {
       let overlay = WindowLayer(id: 9, pid: 10, bounds: CGRect(x: -600, y: 10,
         width: 4 * percent, height: 300), layer: 0, alpha: 1)
@@ -473,7 +481,7 @@ extension FrameTests {
     XCTAssertThrowsError(try CaptureGate().run(deadline: .now(), check: {}) {
       XCTFail("an expired frame deadline must override the capture allowance")
       return ready
-    }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
+    }) { XCTAssertTrue($0 is CaptureTimeout) }
     var firstCheck = true
     XCTAssertThrowsError(try CaptureGate().run(timeout: 0.05, check: {
       if firstCheck { Thread.sleep(forTimeInterval: 0.06) }
@@ -481,12 +489,12 @@ extension FrameTests {
     }) {
       XCTFail("expired preflight started a capture")
       return ready
-    }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
+    }) { XCTAssertTrue($0 is CaptureTimeout) }
     var checkingResult = false
     XCTAssertThrowsError(try CaptureGate().run(timeout: 0.1, check: {
       if checkingResult { Thread.sleep(forTimeInterval: 0.12) }
       checkingResult = true
-    }) { ready }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
+    }) { ready }) { XCTAssertTrue($0 is CaptureTimeout) }
     let gate = CaptureGate()
     let (stream, release) = AsyncStream<Void>.makeStream()
     let finished = expectation(description: "late capture returned")
@@ -506,7 +514,7 @@ extension FrameTests {
       try gate.run(check: {}) {
         XCTFail("overlapping capture")
         throw Refusal.forbidden
-      })
+      }) { XCTAssertTrue($0 is CaptureBusy) }
     let fence = SessionFence(activity: { 0 })
     try fence.open("next", 2)
     try fence.check("next", 2)

@@ -80,6 +80,42 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
+  it.each(['valid', 'out-of-order', 'oversized'] as const)(
+    'binds screenshot parts to the pending Mac request (%s)',
+    async (scenario) => {
+      const data = Buffer.alloc(2 * 1024 * 1024 + Number(scenario === 'oversized'), 0).toString('base64')
+      const index = Number(scenario === 'out-of-order')
+      const part = 'A'.repeat(160 * 1024)
+      const peer = nativePeer(mac, (_, reply) => {
+        for (let i = 0; i < 17; i++) reply({ result: { screenshotPart: part, index: i + index } })
+        reply({
+          result: {
+            windowId: '7',
+            data: data.slice(17 * part.length),
+            mimeType: 'image/png',
+            pixelWidth: 10,
+            pixelHeight: 10,
+            coordinateSpace: 'screenshot-pixels',
+            bounds: { x: 0, y: 0, width: 10, height: 10 },
+          },
+        })
+      })
+      const conn = await peer.dial(mac, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const request = JSON.stringify({ method: 'screenshot', params: { appHandle: 'a', windowId: '7' } })
+        const result = conn.operate(lease, { ...op, request }, signal)
+        if (scenario !== 'valid') await expect(result).rejects.toThrow('CONTROL_LOST')
+        else {
+          const image = await result
+          expect(image).toHaveProperty('data', data)
+        }
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
+
   it('budgets Mac installation verification before the workspace launch without resending', async () => {
     const peer = nativePeer(mac, (_, reply) =>
       reply({ result: { appHandle: 'a', name: 'Editor', running: true } }),

@@ -64,10 +64,44 @@
       let arch, device, desktop, helperBuild, manifestDigest, contractSha256: String
     }
 
+    // Each slice has its own authenticated lane sequence. The RPC sequence
+    // stays constant until the ordinary result containing the final suffix.
+    static func sendReply(_ reply: [String: Any], send: (Data) throws -> Void) throws {
+      func emit(_ object: Object) throws {
+        try send(JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]))
+      }
+      // A 128 KiB history PNG still fits as one reply after Base64 encoding.
+      let size = 160 * 1024
+      guard var payload = reply["payload"] as? Object,
+        var result = payload["result"] as? Object, result["mimeType"] as? String == "image/png",
+        let data = result["data"] as? String, data.utf8.count > 176 * 1024
+      else { return try emit(reply) }
+      var response = reply
+      var bytes = data.utf8[...]
+      var index = 0
+      while bytes.count > size {
+        let slice = String(decoding: bytes.prefix(size), as: UTF8.self)
+        response["payload"] = ["result": ["screenshotPart": slice, "index": index] as Object]
+        try emit(response)
+        bytes = bytes.dropFirst(size)
+        index += 1
+      }
+      result["data"] = String(decoding: bytes, as: UTF8.self)
+      payload["result"] = result
+      response["payload"] = payload
+      try emit(response)
+    }
+
     static func failureCode(_ error: Error) -> String {
       switch error {
       case let hover as AXHoverUnavailable: return hover.code
       case is WindowDiscovery.NoExposedWindow: return "WINDOW_NOT_EXPOSED"
+      case is CaptureLimit: return "CAPTURE_LIMIT"
+      case is CaptureTimeout: return "TIMEOUT"
+      case is CaptureBusy: return "RESOURCE_BUSY"
+      case is CaptureEncodingFailure: return "ENCODE_FAILED"
+      case let failure as CaptureProviderFailure:
+        return failure.stage == .enumeration ? "CAPTURE_ENUMERATION_FAILED" : "CAPTURE_FAILED"
       case is WindowUnavailable: return "WINDOW_UNAVAILABLE"
       case is WindowChanged: return "WINDOW_CHANGED"
       case is SnapshotStale: return "STALE_SNAPSHOT"
@@ -414,8 +448,7 @@
           result.merge(fields) { _, value in value }
         }
         result["seq"] = seq
-        let data = try JSONSerialization.data(withJSONObject: result, options: [.withoutEscapingSlashes])
-        try workWriter.send(data)
+        try sendReply(result, send: workWriter.send)
       }
     }
   }

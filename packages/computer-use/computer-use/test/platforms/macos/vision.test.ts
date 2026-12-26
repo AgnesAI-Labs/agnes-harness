@@ -531,8 +531,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       // One metadata screenshot plus the final capture leave room for the
       // remaining rolling-hour entries. The reused observation costs no capture.
       for (let i = 0; i < 112; i++) store.reserve({ ...principal, session: 'other' })
-      expect(() => store.reserve(principal)).toThrow('RESOURCE_BUSY')
-      await expect(run('wait', wait)).rejects.toThrow('RESOURCE_BUSY')
+      expect(() => store.reserve(principal)).toThrow('CAPTURE_LIMIT')
+      await expect(run('wait', wait)).rejects.toThrow('CAPTURE_LIMIT')
     } finally {
       store.close()
       fake.history.mockReset()

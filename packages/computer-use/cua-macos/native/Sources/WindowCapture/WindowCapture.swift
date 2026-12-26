@@ -9,12 +9,15 @@ struct Frame {
   let width, height: Int
   let regions: [CGRect]
   let thumbnail: ObservationThumbnail?
+  var lifetime: Duration = .seconds(3)
   // Only the transient frame retains the independent AX proof and call deadline.
   // Neither the serialized result nor a wait digest can carry this closure.
   var verifyPrivacy: (() throws -> Void)? = nil
 
-  static func fresh(_ start: ContinuousClock.Instant, now: ContinuousClock.Instant = .now) -> Bool {
-    start <= now && start > now - .seconds(3)
+  static func fresh(_ start: ContinuousClock.Instant, now: ContinuousClock.Instant = .now,
+    lifetime: Duration = .seconds(3)) -> Bool
+  {
+    start <= now && start > now - lifetime
   }
 
   // The image came from a desktop-independent filter. Recheck its binding
@@ -23,7 +26,7 @@ struct Frame {
     now: ContinuousClock.Instant = .now) throws
   {
     guard window != kCGNullWindowID, window == id, self.bounds == bounds, current,
-      Self.fresh(captured, now: now) else { throw Refusal.stale }
+      Self.fresh(captured, now: now, lifetime: lifetime) else { throw Refusal.stale }
     try verifyPrivacy?()
     try Task.checkCancellation()
   }
@@ -179,7 +182,7 @@ extension Frame {
   static func encode(
     _ image: CGImage, window: CGWindowID, bounds: CGRect, captured start: ContinuousClock.Instant,
     reveals: [CGRect], numbered: Bool, thumbnail: Bool, maxBytes: Int = FrameStorage.maxPNGBytes,
-    masked: Bool = true, check: () throws -> Void
+    masked: Bool = true, lifetime: Duration = .seconds(3), check: () throws -> Void
   ) throws -> Frame {
     let originalEdge = max(image.width, image.height)
     guard originalEdge <= 1456, (1...FrameStorage.maxPNGBytes).contains(maxBytes) else {
@@ -193,7 +196,7 @@ extension Frame {
       try Task.checkCancellation()
       try check()
       try Task.checkCancellation()
-      guard fresh(start) else { throw Refusal.stale }
+      guard fresh(start, lifetime: lifetime) else { throw Refusal.stale }
     }
 
     // Only the first draw may touch raw pixels. Resampling must never blend
@@ -230,7 +233,8 @@ extension Frame {
         let frameRegions = masked ? regions : [CGRect(x: 0, y: 0, width: width, height: height)]
         return Frame(
           window: window, bounds: bounds, captured: start, png: png, width: width, height: height,
-          regions: frameRegions, thumbnail: thumbnail ? ObservationThumbnail(base) : nil)
+          regions: frameRegions, thumbnail: thumbnail ? ObservationThumbnail(base) : nil,
+          lifetime: lifetime)
       }
       try validate()
       if let frame { return frame }
@@ -270,15 +274,15 @@ final class CaptureGate {
     work: @escaping () async throws -> Frame
   ) throws -> Frame {
     guard timeout.isFinite, timeout > 0 else { throw Refusal.unavailable }
-    let end = min(deadline, DispatchTime.now() + min(timeout, Self.limit))
+    let end = min(deadline, DispatchTime.now() + min(timeout, WindowScreenshotTarget.timeout))
     func validate() throws {
       try Task.checkCancellation()
       try check()
       try Task.checkCancellation()
-      guard DispatchTime.now() < end else { throw Refusal.unavailable }
+      guard DispatchTime.now() < end else { throw CaptureTimeout() }
     }
     try validate()
-    guard slot.wait(timeout: .now()) == .success else { throw Refusal.unavailable }
+    guard slot.wait(timeout: .now()) == .success else { throw CaptureBusy() }
     let box = ResultBox()
     let task = Task.detached { [slot, weak box] in
       defer {
@@ -287,12 +291,12 @@ final class CaptureGate {
       }
       do {
         try Task.checkCancellation()
-        guard DispatchTime.now() < end else { throw Refusal.unavailable }
+        guard DispatchTime.now() < end else { throw CaptureTimeout() }
         let frame = try await work()
         // An SDK callback can succeed after its caller stopped waiting. Never
         // keep that frame in the mailbox or release the slot before it returns.
         try Task.checkCancellation()
-        guard DispatchTime.now() < end else { throw Refusal.unavailable }
+        guard DispatchTime.now() < end else { throw CaptureTimeout() }
         box?.result = .success(frame)
       } catch {
         box?.result = .failure(error)
