@@ -472,8 +472,24 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   await openWorkspace(page, runtime)
   await settings(page)
   await section(page, 'plugins')
+  // The form opens while the list refreshes; only checking a source waits for the finished list.
+  const overview = '**/admin/plugins/api/overview*'
+  let finishRefresh = () => {}
+  const refreshed = new Promise<void>((resolve) => {
+    finishRefresh = resolve
+  })
+  await page.route(overview, async (route) => {
+    await refreshed
+    await route.continue()
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
+  const check = source.getByRole('button', { name: 'Check source', exact: true })
+  await expect(check).toBeDisabled()
+  finishRefresh()
+  await expect(check).toBeEnabled()
+  await page.unroute(overview)
   await info.attach('source-dialog.txt', { body: await source.ariaSnapshot(), contentType: 'text/plain' })
   await selectValue(page, 'source-type', 'file')
   await source

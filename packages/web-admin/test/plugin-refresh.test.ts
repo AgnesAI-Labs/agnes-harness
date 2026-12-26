@@ -325,6 +325,74 @@ it.each([
   },
 )
 
+it.each([
+  ['a refresh is in flight', {}, true],
+  ['the account may not install', { permissions: ['packages.read'] }, false],
+  ['administration is read-only', { readOnly: true }, false],
+  ['the service is offline', undefined, false],
+] as const)('opens the source form only when it may be used: %s', async (_state, change, opens) => {
+  const context = {
+    profile: 'source-form',
+    clientId: 'web',
+    permissions: ['packages.read', 'packages.install'] as const,
+    readOnly: false,
+  }
+  const row = { id: 'community', desired: 'enabled', actual: 'running' } as PackageInstalledDescriptor
+  const inventory = { packages: [row] }
+  const overview = vi.spyOn(PluginAdminApi, 'overview').mockResolvedValue({ context, inventory })
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+  const inspect = vi.spyOn(PluginAdminApi.prototype, 'inspect').mockRejectedValue(new Error('unexpected'))
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const page = new PluginAdminPage({
+    surface: { host: document.body.appendChild(document.createElement('div')), render: () => null },
+  })
+  const dialog = document.querySelector<HTMLDialogElement>('#source-dialog')!
+  const submit = () => document.querySelector<HTMLButtonElement>('#source-form button.agh-btn--primary')
+  let finish: (() => void) | undefined
+  try {
+    await page.start()
+    if (opens)
+      overview.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve({ context, inventory }))),
+      )
+    else if (change) overview.mockResolvedValue({ context: { ...context, ...change }, inventory })
+    else overview.mockRejectedValue(new Error('offline'))
+    const refreshing = page.refresh({ settled: true })
+    if (opens) await vi.waitFor(() => expect(finish).toBeDefined())
+    else await refreshing
+    for (const [mode, item] of [['install'], ['update', row]] as const) {
+      page.openSourceDialog(mode, item)
+      expect(dialog.open).toBe(opens)
+      expect(page.viewContext().canPrepare('packages.install')).toBe(opens)
+      if (!opens) expect(page.viewContext().state.error).toBeDefined()
+      else {
+        // The form decides from the finished inventory, so only its submission waits.
+        expect(page.viewContext().state.error).toBeUndefined()
+        expect(submit()?.disabled).toBe(true)
+        page.closeSourceDialog()
+      }
+    }
+    if (!opens) return
+    page.openSourceDialog('install')
+    finish?.()
+    await refreshing
+    expect(dialog.open).toBe(true)
+    expect(submit()?.disabled).toBe(false)
+    expect(inspect).not.toHaveBeenCalled()
+  } finally {
+    finish?.()
+    page.dispose()
+  }
+})
+
 it('reads the plugin tree on mount, real changes and one explicit refresh, and rests when idle or hidden', async () => {
   vi.useFakeTimers()
   let hidden = false

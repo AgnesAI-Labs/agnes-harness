@@ -196,16 +196,12 @@ export async function installPluginFromSource(page: Page) {
   // The toolbar confirms the active list has rendered. The menu item reflects install readiness
   // even when cached rows remain visible during an inventory refresh.
   await expect(page.getByTestId('plugin-toolbar').filter({ visible: true })).toBeVisible()
+  await page.getByTestId('plugin-add-more').click()
   const install = page.getByTestId('plugin-install-source')
-  const dialog = page.locator('#source-dialog[open]')
-  // A refresh that starts under the click refuses it and leaves the dialog closed: choose again.
-  await expect(async () => {
-    if (!(await dialog.isVisible())) {
-      if (!(await install.isVisible())) await page.getByTestId('plugin-add-more').click({ timeout: 2_000 })
-      await install.click({ timeout: 2_000 })
-    }
-    await expect(dialog).toBeVisible({ timeout: 2_000 })
-  }).toPass({ timeout: 60_000 })
+  await expect(install).toBeVisible()
+  await expect(install).toBeEnabled()
+  await install.click()
+  await expect(page.locator('#source-dialog[open]')).toBeVisible()
 }
 
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
