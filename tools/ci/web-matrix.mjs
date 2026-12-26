@@ -19,8 +19,6 @@ const linuxTimeouts = {
   'main-13': 20,
   'main-16': 15,
 }
-// All 25 cases of this batch passed, and the step was cancelled at ten minutes.
-const macosTimeouts = { 'main-10': 15 }
 function validateBatch(batch, platform) {
   if (
     !batch ||
@@ -31,9 +29,9 @@ function validateBatch(batch, platform) {
     fail('invalid batch identity')
   const nightly = platform === 'nightly'
   const expectedWidths = nightly ? '' : ({ 'narrow-phone': '375', 'narrow-tablet': '768' }[batch.id] ?? '')
-  let expectedTimeout = nightly ? 20 : 10
+  // Hosted macOS runners passed every case of two batches and were cancelled at ten minutes.
+  let expectedTimeout = nightly ? 20 : platform === 'macos' ? 15 : 10
   if (platform === 'linux') expectedTimeout = linuxTimeouts[batch.id] ?? expectedTimeout
-  if (platform === 'macos') expectedTimeout = macosTimeouts[batch.id] ?? expectedTimeout
   if (batch.widths !== expectedWidths || batch.timeoutMinutes !== expectedTimeout)
     fail('invalid batch widths or timeout')
   if (

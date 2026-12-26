@@ -6,37 +6,37 @@
         "id": "main-1",
         "args": ["fact-chain.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-24",
         "args": ["diagnostics.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-2",
         "args": ["first-run.spec.ts", "--grep", "first-run en|first run Demo"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-3",
         "args": ["first-run.spec.ts", "--grep", "first-run zh-CN"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-4",
         "args": ["memory.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-5",
         "args": ["prompt-trace.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-6",
@@ -46,7 +46,7 @@
           "consented role takeover|session admission keeps|bundled deliverables survive|streaming follows the bottom|fresh first run, keyless demo"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-20",
@@ -56,13 +56,13 @@
           "consented role takeover|session admission keeps|bundled deliverables survive|streaming follows the bottom|fresh first run, keyless demo"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-7",
         "args": ["ui-flows.spec.ts", "--grep", "UI first run|UI MCP stdio|UI ask, plan|UI background jobs"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-13",
@@ -72,7 +72,7 @@
           "UI folder install|Playwright MCP preset|Checking a source with no plugin manifest"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-21",
@@ -82,43 +82,43 @@
           "UI first run|UI MCP stdio|UI ask, plan|UI background jobs|UI folder install|Playwright MCP preset|Checking a source with no plugin manifest"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-8",
         "args": ["ui-gate.spec.ts", "--grep", " en/light$"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-25",
         "args": ["ui-gate.spec.ts", "v3-navigation.spec.ts", "--grep", " en/dark$"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-14",
         "args": ["ui-gate.spec.ts", "--grep", "zh-CN/light$|live language switching"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-19",
         "args": ["ui-gate.spec.ts", "--grep", "zh-CN/dark$"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-9",
         "args": ["workbench.spec.ts", "--grep", "workspace dock|file tabs open|session terminal"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-15",
         "args": ["workbench.spec.ts", "--grep-invert", "workspace dock|file tabs open|session terminal"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-10",
@@ -138,13 +138,13 @@
         "id": "main-11",
         "args": ["auto-review.spec.ts", "webhooks.spec.ts", "business-agents.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-22",
         "args": ["feedback.spec.ts", "plugin-purpose.spec.ts", "community-market-metadata.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-16",
@@ -154,7 +154,7 @@
           "forking a recovered|v3 account dialog|v3 plugin tabs|v3 local package|v3 MCP two-step|v3 MCP method cards"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-23",
@@ -165,7 +165,7 @@
           "v3-apple-polish.spec.ts"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-17",
@@ -175,7 +175,7 @@
           "forking a recovered|v3 account dialog|v3 plugin tabs|v3 local package|v3 MCP two-step|v3 MCP method cards"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-12",
@@ -185,7 +185,7 @@
           "permissions never flash|v3 home entries|v3 command-K|v3 archive filter|smoke en/light$"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-18",
@@ -195,7 +195,7 @@
           "permissions never flash|v3 home entries|v3 command-K|v3 archive filter|smoke en/"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-26",
@@ -206,7 +206,7 @@
           "operations#desk|data-report#|finance-reconcile#|builtin:general|knowledge-qa#|Answer tables"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-27",
@@ -221,7 +221,7 @@
           "operations#desk|data-report#|finance-reconcile#|builtin:general|knowledge-qa#"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-28",
@@ -232,31 +232,31 @@
           "fusion-picker.spec.ts"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "candidate-review",
         "args": ["candidate-review.spec.ts", "--grep", "refuses edited approval"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "candidate-review-2",
         "args": ["candidate-review.spec.ts", "--grep-invert", "refuses edited approval"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "narrow-phone",
         "args": ["narrow.spec.ts", "--grep", "375 en/light$"],
         "widths": "375",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "narrow-tablet",
         "args": ["narrow.spec.ts", "--grep", "768 en/light$"],
         "widths": "768",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       }
     ],
     "groups": [
