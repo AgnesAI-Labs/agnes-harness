@@ -140,7 +140,6 @@ export function applicationMethods(context: Application): MethodDevice {
       }
       if (op.method === 'paste') check(clipboard() && (op.params.format ?? 'text') === 'text')
       if (readsPixels(op)) {
-        feedback?.end()
         const allow = op.method === 'screenshot' ? vision.allowImage : vision.allowPixelWait
         if (!id.imageInput || !(await allow(id.toolUseId, signal))) throw Error('ACCESS_CANCELLED')
       }

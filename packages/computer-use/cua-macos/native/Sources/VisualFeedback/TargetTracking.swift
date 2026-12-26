@@ -1,38 +1,23 @@
 import AppKit
 
 extension VisualSlot {
-  // Re-read only the bound process/window and focus metadata. A heartbeat
-  // never enumerates AX content or captures pixels.
+  // Re-read only the bound process/window and permissions. Background
+  // applications have no foreground focus, so visibility does not require
+  // the target application to be frontmost.
   @discardableResult
   func follow(_ identity: WindowIdentity, revision: Int, activity: Int) -> VisualStream? {
     let window = identity.window
     let owner = window.owner
-    guard owner.pid != getpid(), let id = identity.screenID, let display = identity.pointerDisplay,
+    guard owner.pid != getpid(), let id = identity.screenID, id != kCGNullWindowID,
       !PixelControl.sensitive(identity.title) else { return nil }
     let target = VisualTarget(pid: owner.pid, window: id, revision: revision,
-      rect: identity.rect, display: display.id)
+      rect: identity.rect, display: identity.pointerDisplay?.id ?? 0)
     return VisualCoordinator.shared.track(self, target: target) { [self] in
       do {
         try fence.check(lease, epoch)
         try fence.requireControl()
         guard fence.activity == activity, desktopAvailable(), Permissions.probe().ready,
-          let app = try? owner.validate(), app.isActive, !app.isHidden,
-          NSWorkspace.shared.frontmostApplication == app,
-          PointerDisplay(identity.rect) == display else { return false }
-        try identity.check()
-        let context = AXContext(window)
-        guard context.window == window.ax, let focus = context.focus,
-          focus.belongs(to: owner.pid), focus == window.ax || focus.same(kAXWindowAttribute, window.ax),
-          try focus.subrole() != kAXSecureTextFieldSubrole,
-          try window.ax.checkedRead(kAXModalAttribute) as? Bool == false
-        else { return false }
-        for field in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
-          if let value = try focus.checkedRead(field) {
-            guard let text = value as? String, text.utf8.count <= 512,
-              !PixelControl.sensitive(text) else { return false }
-          }
-        }
-        try WindowLayer.requireVisible(id: id, pid: owner.pid, bounds: identity.rect)
+          owner.isCurrent, !PixelControl.sensitive(identity.title) else { return false }
         try fence.check(lease, epoch)
         return fence.activity == activity
       } catch { return false }
@@ -43,8 +28,8 @@ extension VisualSlot {
   func follow(_ observation: Observation, activity: Int) -> VisualStream? {
     guard observation.revision["controlEpoch"] == epoch,
       let revision = observation.revision["geometryRevision"],
-      observation.complete || observation.visual?.inspection != nil,
-      !observation.elements.contains(where: { PixelControl.sensitive($0.rawLabel ?? "") })
+      !observation.elements.contains(where: { PixelControl.sensitive($0.rawLabel ?? "") }),
+      observation.window.window.owner.isCurrent
     else { return nil }
     return follow(observation.window, revision: revision, activity: activity)
   }
@@ -54,13 +39,13 @@ extension VisualSlot {
       let frame = element.frame, frame.isFiniteRect, !frame.isEmpty, stream.target.rect.contains(frame)
     else { return }
     let point = CGPoint(x: frame.midX, y: frame.midY)
-    VisualCoordinator.shared.post(stream, seq: 1, point: point, event: .click)
+    VisualCoordinator.shared.post(stream, seq: nil, point: point, event: .click(count: 1, holdMs: 0))
   }
 }
 
 extension VisualCoordinator {
-  // NSWindow can include a mouse-transparent panel in a window-number
-  // query. Skip only that exact helper window, never another application's.
+  // NSWindow can include a mouse-transparent feedback panel in a window-number
+  // query. Skip only the helper's registered panels, never another application's.
   static func topWindow(at point: CGPoint) -> Int {
     var ids = [CGDirectDisplayID](repeating: 0, count: 2)
     var count: UInt32 = 0
@@ -71,8 +56,12 @@ extension VisualCoordinator {
       }),
       let cocoa = VisualTarget.cocoaPoint(point, display: CGDisplayBounds(ids[0]), screen: screen.frame)
     else { return 0 }
-    let top = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
-    guard let panel = shared.panelID, top == Int(panel) else { return top }
-    return NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: top)
+    var top = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
+    var guardCount = 0
+    while top > 0, shared.isFeedbackWindow(CGWindowID(top)), guardCount < 8 {
+      top = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: top)
+      guardCount += 1
+    }
+    return top
   }
 }

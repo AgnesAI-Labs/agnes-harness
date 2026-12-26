@@ -197,7 +197,7 @@ extension PointerPlan {
         guard confirmed else { return .interrupted }
         delivered = true
         if let stream, let box = start.element.frame, observation.window.rect.contains(box) {
-          feedback.post(stream, point: CGPoint(x: box.midX, y: box.midY), event: .click)
+          feedback.post(stream, point: CGPoint(x: box.midX, y: box.midY), event: .click(count: 1, holdMs: 0))
         }
       } else if let press = input.press {
         let identity = observation.window
@@ -249,7 +249,15 @@ extension PointerPlan {
                   && .now + .milliseconds(remaining) < plan.deadline
               }
               // Position only. A down alone is never click evidence.
-              if let stream { feedback.post(stream, point: self.start.point, event: .drag) }
+              if let stream {
+                if let destination = end?.point {
+                  feedback.post(stream, point: self.start.point,
+                    event: .drag(to: destination, durationMs: press.drag?.duration ?? 400))
+                } else {
+                  feedback.post(stream, point: self.start.point,
+                    event: .click(count: press.count, holdMs: press.extended ? press.duration : 0))
+                }
+              }
             },
             heartbeat: {
               let pulse = motion.advance { point, current in
@@ -258,8 +266,8 @@ extension PointerPlan {
                 }
               }
               switch pulse {
-              case .moved(let point):
-                if let stream { feedback.post(stream, point: point, event: .drag) }
+              case .moved:
+                break
               case .waiting: watch.heartbeat()
               case .interrupted: plan.fence.keys.cancel(action)
               }
@@ -270,9 +278,6 @@ extension PointerPlan {
             })
           guard result == .completed else { return (result, nil) }
           guard motion.complete, motion.ack == .completed else { return (.interrupted, nil) }
-          if let stream {
-            feedback.post(stream, point: end?.point ?? start.point, event: end == nil ? .click : .release)
-          }
           return (.completed, motion.began)
         }
         guard outcome == .completed else { return outcome }

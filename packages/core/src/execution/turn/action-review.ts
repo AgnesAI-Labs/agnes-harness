@@ -287,7 +287,7 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
   const request = nativeRequest(call)
 
   if (nativeComputer && !request) throw new ReviewRefusal('INVALID_REQUEST')
-  const feedback = nativeComputer && request?.params.windowId && request.method !== 'handoff'
+  const feedback = nativeComputer && request?.method !== 'handoff'
   if (nativeComputer && !feedback) computerFrames(s).stopFeedback()
   const capture = nativeComputer && request?.method === 'screenshot'
   const route = capture ? computerFrameRoute(s) : undefined

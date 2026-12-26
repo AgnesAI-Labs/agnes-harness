@@ -13,6 +13,8 @@ following material retains its original notices and license terms:
   (native/windows-acl*.h, native/process-restricted.h, src/windows-acl.ts):
   Copyright (c) 2026 DeepSeek. MIT License. See the local
   DEEPSEEK-LICENSE.txt files and source-file notices.
+- Computer Use animation engine in packages/computer-use/cua-macos/native/Sources/VisualFeedback/Animation:
+  Copyright (c) 2026 DeepSeek, MIT License. See packages/computer-use/cua-macos/native/ANIMATION-NOTICE.txt.
 - Computer Use adaptation in packages/base/extensions/computer-use:
   Copyright (c) 2025 Nous Research. MIT License. See the local NOTICE for
   provenance, changes, and the full license text.

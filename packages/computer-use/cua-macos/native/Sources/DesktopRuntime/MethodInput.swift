@@ -1,4 +1,5 @@
 import AppKit
+import MacPrivateAPI
 
 func methodKey(_ key: String) -> String {
   switch key {
@@ -188,7 +189,17 @@ extension Desktop {
 }
 
 extension Desktop {
+  private func lightFocusedWindow(_ call: MethodCall, lease: String) {
+    guard let slot = VisualCoordinator.shared.slot(access, lease: lease, epoch: call.epoch,
+      actionID: call.operation),
+      let focused = AXUIElementCreateApplication(process.pid).element(kAXFocusedWindowAttribute),
+      let id = WindowServerAPI().windowID(focused, accepted: nativeAcceptance), id != 0
+    else { return }
+    VisualCoordinator.shared.light(slot, window: id, pid: process.pid, activity: access.activity)
+  }
+
   // Application-scoped text dispatch follows the current focused text control.
+
   // The exact bytes are carried on process-directed Unicode key events.
   func typeApplicationText(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
@@ -246,6 +257,7 @@ extension Desktop {
     }
     let parts = try UnicodeInsertion.chunks(text)
     let stroke = KeyStroke(code: CGKeyCode(49), flags: [])
+    lightFocusedWindow(call, lease: lease)
     try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
       try check()
       let alive = { .now < deadline && fence.holding(owner, activity: activity) && target.isCurrent }
@@ -307,6 +319,7 @@ extension Desktop {
       throw Refusal.unavailable
     }
     let pair = try stroke.events(source: source)
+    lightFocusedWindow(call, lease: lease)
     try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
       try check()
       let alive = { .now < deadline && fence.holding(owner, activity: activity) }

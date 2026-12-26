@@ -46,7 +46,7 @@ extension WindowLayer {
   }
 
   func isFeedback(_ panel: CGWindowID?) -> Bool {
-    pid == getpid() && id != kCGNullWindowID && id == panel
+    pid == getpid() && id != kCGNullWindowID && (id == panel || OverlayPanelRegistry.contains(id))
   }
 
   // Only a scoped, authorized inventory may request names. Geometry and
@@ -66,7 +66,6 @@ extension WindowLayer {
   {
     guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [Object]
     else { throw Refusal.unavailable }
-    let panel = VisualCoordinator.shared.panelID
     return try list.compactMap { info in
       guard let pid = info[kCGWindowOwnerPID as String] as? pid_t else { throw Refusal.unavailable }
       let shown = owner == nil || info[kCGWindowIsOnscreen as String] as? Bool == true
@@ -79,7 +78,7 @@ extension WindowLayer {
         bounds.isFiniteRect
       else { throw Refusal.unavailable }
       let row = WindowLayer(id: id, pid: pid, bounds: bounds, layer: layer, alpha: alpha, onScreen: shown)
-      return row.isFeedback(panel) ? nil : project(row, info)
+      return OverlayPanelRegistry.contains(row.id) ? nil : project(row, info)
     }
   }
 

@@ -535,22 +535,33 @@ extension FrameTests {
 }
 
 extension FrameTests {
-  func testFeedbackTracksTarget() throws {
-    var now = ContinuousClock.now
-    let coordinator = VisualCoordinator(now: { now })
+  final class OverlayRecorder: OverlayPresenting {
+    var lights: [(window: CGWindowID, owner: String)] = []
+    var points: [(window: CGWindowID, point: CGPoint, gesture: OverlayGesture, owner: String, seq: Int)] = []
+    var clears: [String] = []
+    var clearsAll = 0
+    func light(window: CGWindowID, owner: String) { lights.append((window, owner)) }
+    func point(window: CGWindowID, at point: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int) {
+      points.append((window, point, gesture, owner, sequence))
+    }
+    func clear(owner: String) { clears.append(owner) }
+    func clearAll() { clearsAll += 1 }
+  }
+
+  func testFeedbackTracksAndPresentsAuthorizedOperations() throws {
+    let now = ContinuousClock.now
+    let presenter = OverlayRecorder()
+    let coordinator = VisualCoordinator(now: { now }, presenter: presenter)
     let a = SessionFence(activity: { 0 })
     let b = SessionFence(activity: { 0 })
     let rect = CGRect(x: -600, y: -50, width: 400, height: 300)
     let target = VisualTarget(pid: 5, window: 6, revision: 4, rect: rect, display: 8)
     let point = CGPoint(x: -570, y: 45)
-    func acquire(_ name: String, _ fence: SessionFence) throws -> VisualSlot {
+    func acquire(_ name: String, _ fence: SessionFence, action: String = "action") throws -> VisualSlot {
       coordinator.beginTurn(connection: name, turn: "one")
       coordinator.acquire(connection: name, turn: "one", fence: fence, lease: "lease",
-        epoch: 1, actionID: "action")
+        epoch: 1, actionID: action)
       return try XCTUnwrap(coordinator.slot(fence, lease: "lease", epoch: 1))
-    }
-    func frame(_ reduced: Bool = false) -> VisualFrame? {
-      coordinator.frame(reducedMotion: reduced)
     }
     let first = try acquire("a", a)
     XCTAssertNil(coordinator.slot(b, lease: "lease", epoch: 1))
@@ -559,104 +570,79 @@ extension FrameTests {
     XCTAssertNil(coordinator.slot(a, lease: "lease", epoch: 1, actionID: "other"))
     var visible = true
     let stream = try XCTUnwrap(coordinator.track(first, target: target) { visible })
-    XCTAssertNil(frame())
+    XCTAssertEqual(presenter.lights.count, 0)
     coordinator.verify(stream)
-    XCTAssertEqual(frame()?.target, target)
-    XCTAssertNil(frame()?.pointer)
-    coordinator.post(stream, seq: 2, point: point, event: .click)
+    XCTAssertEqual(presenter.lights.map(\.window), [6])
+    XCTAssertEqual(presenter.lights.last?.owner, "one")
+    // Visual feedback does not require the app to remain frontmost.
+    coordinator.post(stream, seq: 2, point: point, event: .click(count: 2, holdMs: 0))
+    XCTAssertEqual(presenter.points.count, 1)
+    guard case .click(let count, let hold) = presenter.points[0].gesture else {
+      return XCTFail("Expected click gesture")
+    }
+    XCTAssertEqual(count, 2)
+    XCTAssertEqual(hold, 0)
+    XCTAssertEqual(presenter.points[0].point, point)
+    XCTAssertEqual(presenter.points[0].owner, "one")
+    // Older sequence numbers and points outside the target are ignored.
     coordinator.post(stream, seq: 1, point: rect.origin, event: .move)
-    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
-    XCTAssertEqual(frame()?.target, target)
-    XCTAssertEqual(frame(true)?.rings, [14])
-    XCTAssertEqual(frame(true)?.opacity, 1)
-    // read() revalidates with a probe after observe. The wire probe has a
-    // lease but no cancelEpoch and must not erase or renew the observation.
+    coordinator.post(stream, seq: 3, point: CGPoint(x: 10, y: 10), event: .move)
+    XCTAssertEqual(presenter.points.count, 1)
+    coordinator.post(stream, seq: 4, point: point, event: .drag(to: CGPoint(x: -500, y: 80), durationMs: 300))
+    XCTAssertEqual(presenter.points.count, 2)
+    guard case .drag(let end, let ms) = presenter.points[1].gesture else {
+      return XCTFail("Expected drag gesture")
+    }
+    XCTAssertEqual(end, CGPoint(x: -500, y: 80))
+    XCTAssertEqual(ms, 300)
+    // A lease probe with no cancelEpoch does not erase or renew the observation.
     coordinator.acquire(connection: "a", turn: "one", fence: a, lease: "lease",
       epoch: -1, actionID: "post-read-probe")
-    XCTAssertEqual(frame()?.target, target)
-    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
-    now += .milliseconds(50)
-    // The second button-down must not erase the first acknowledged ring.
-    coordinator.post(stream, seq: 3, point: point, event: .drag)
-    coordinator.post(stream, seq: 4, point: point, event: .click)
-    XCTAssertEqual(frame()?.rings.count, 2)
-    now += .milliseconds(201)
+    XCTAssertEqual(coordinator.slot(a, lease: "lease", epoch: 1)?.actionID, "action")
     coordinator.verify(stream)
-    XCTAssertEqual(frame()?.rings, [])
-    XCTAssertNotNil(frame()?.pointer)
-    now += .milliseconds(150)
-    coordinator.verify(stream)
-    XCTAssertNil(frame()?.pointer)
-    coordinator.post(stream, seq: 5, point: point, event: .drag)
-    XCTAssertEqual(frame()?.pointer, CGPoint(x: 30, y: 95))
+    XCTAssertEqual(presenter.lights.count, 1)
+    // Lost visibility revokes the drawings and blocks late pointer posts.
     visible = false
     coordinator.verify(stream)
-    XCTAssertNil(frame())
-    coordinator.post(stream, seq: 6, point: point, event: .click)
+    XCTAssertEqual(presenter.clears, ["one"])
+    coordinator.post(stream, seq: 5, point: point, event: .move)
+    XCTAssertEqual(presenter.points.count, 2)
     visible = true
     coordinator.verify(stream)
-    XCTAssertEqual(frame()?.target, target)
-    XCTAssertNil(frame()?.pointer)
-    coordinator.post(stream, seq: 7, point: point, event: .move)
-    let repeated = try acquire("a", a)
+    XCTAssertEqual(presenter.lights.count, 2)
+    // A new action takes over the slot; its predecessor can no longer post.
+    let repeated = try acquire("a", a, action: "action-2")
+    coordinator.post(stream, seq: 6, point: point, event: .move)
+    XCTAssertEqual(presenter.points.count, 2)
     let repositioned = try XCTUnwrap(coordinator.track(repeated, target: target) { true })
     coordinator.verify(repositioned)
-    XCTAssertNil(frame()?.pointer)
     coordinator.post(repositioned, seq: 1, point: CGPoint(x: -470, y: 45), event: .move)
-    now += .milliseconds(50)
-    XCTAssertEqual(frame()?.pointer, CGPoint(x: 80, y: 95))
-    XCTAssertEqual(frame(true)?.pointer, CGPoint(x: 130, y: 95))
-    coordinator.keepAlive(connection: "a", turn: "one")
-    let second = try acquire("b", b)
-    XCTAssertNil(frame())
-    let other = try XCTUnwrap(coordinator.track(second, target: target) { true })
-    coordinator.verify(other)
-    coordinator.setEnabled(false, connection: "a", turn: "one")
-    coordinator.setEnabled(false, connection: "b", turn: "stale")
-    coordinator.clear(repeated)
-    coordinator.endTurn(connection: "a", turn: "one")
-    coordinator.disconnect(connection: "a")
-    coordinator.post(stream, seq: 5, point: point, event: .click)
-    XCTAssertEqual(frame()?.target, target)
-    XCTAssertNil(frame()?.pointer)
-    coordinator.setEnabled(false, connection: "b", turn: "one")
-    XCTAssertNil(frame())
+    XCTAssertEqual(presenter.points.last?.point, CGPoint(x: -470, y: 45))
+    // A second connection takes ownership and clears the first connection's drawing.
     coordinator.beginTurn(connection: "b", turn: "one")
     coordinator.acquire(connection: "b", turn: "one", fence: b, lease: "lease",
-      epoch: 1, actionID: "still-disabled")
-    XCTAssertNil(coordinator.slot(b, lease: "lease", epoch: 1))
-    coordinator.setEnabled(true, connection: "b", turn: "one")
-    coordinator.keepAlive(connection: "b", turn: "one")
+      epoch: 1, actionID: "action")
+    XCTAssertNil(coordinator.slot(a, lease: "lease", epoch: 1))
+    XCTAssertEqual(presenter.clears, ["one", "one"])
+    let second = try XCTUnwrap(coordinator.slot(b, lease: "lease", epoch: 1))
+    let other = try XCTUnwrap(coordinator.track(second, target: target) { true })
     coordinator.verify(other)
-    XCTAssertNil(frame())
-    let next = try acquire("b", b)
-    let renewed = try XCTUnwrap(coordinator.track(next, target: target) { true })
-    now += .milliseconds(500)
-    coordinator.keepAlive(connection: "b", turn: "one")
-    coordinator.verify(renewed)
-    now += .milliseconds(200)
-    coordinator.verify(renewed)
-    XCTAssertNotNil(frame())
-    now += .milliseconds(450)
-    coordinator.keepAlive(connection: "b", turn: "one")
-    coordinator.verify(renewed)
-    XCTAssertNil(frame())
-    let last = try acquire("a", a)
-    let final = try XCTUnwrap(coordinator.track(last, target: target) { true })
+    XCTAssertEqual(presenter.lights.last?.window, 6)
+    // Per-connection disable clears only that connection; global disable clears all.
+    coordinator.setEnabled(false, connection: "b", turn: "one")
+    XCTAssertEqual(presenter.clears.last, "one")
+    coordinator.setEnabled(false, connection: "b", turn: "stale")
+    XCTAssertEqual(presenter.clears.count, 3)
+    coordinator.setEnabled(false)
+    XCTAssertEqual(presenter.clearsAll, 1)
+    coordinator.setEnabled(true)
+    let final = try XCTUnwrap(coordinator.track(try acquire("a", a, action: "action-3"), target: target) { true })
     coordinator.verify(final)
-    XCTAssertNotNil(frame())
-    coordinator.acquire(connection: "b", turn: "one", fence: b, lease: "lease",
-      epoch: -1, actionID: "other-probe")
-    XCTAssertNil(frame())
-    let returned = try acquire("a", a)
-    let resumed = try XCTUnwrap(coordinator.track(returned, target: target) { true })
-    coordinator.verify(resumed)
-    XCTAssertNotNil(frame())
-    coordinator.disconnect(connection: "a")
-    XCTAssertNil(frame())
+    coordinator.endTurn(connection: "a", turn: "one")
+    XCTAssertEqual(presenter.clears.last, "one")
   }
 
-  func testFeedbackMapsLogicalPointsAndExcludesOnlyItsOwnPanel() {
+  func testFeedbackMapsLogicalPointsAndExcludesItsPanels() {
     let display = CGRect(x: -1440, y: -120, width: 1440, height: 900)
     let cocoa = CGRect(x: -1440, y: 100, width: 1440, height: 900)
     let rect = CGRect(x: -700, y: -60, width: 600, height: 400)
@@ -679,7 +665,8 @@ extension FrameTests {
 
   func testFeedbackCannotOutliveItsLastHostSignalBeforeFirstObservation() throws {
     var now = ContinuousClock.now
-    let coordinator = VisualCoordinator(now: { now })
+    let presenter = OverlayRecorder()
+    let coordinator = VisualCoordinator(now: { now }, presenter: presenter)
     let fence = SessionFence(appMode: true, activity: { 0 })
     let target = VisualTarget(pid: 2, window: 3, revision: 1,
       rect: CGRect(x: 0, y: 0, width: 100, height: 100), display: 1)
@@ -695,15 +682,57 @@ extension FrameTests {
     coordinator.keepAlive(connection: "c", turn: "t")
     XCTAssertNil(coordinator.track(late, target: target) { true })
     let current = try acquire()
-    now += .milliseconds(450)
-    coordinator.keepAlive(connection: "c", turn: "t")
-    now += .milliseconds(500)
     let live = try XCTUnwrap(coordinator.track(current, target: target) { true })
     coordinator.verify(live)
-    XCTAssertNotNil(coordinator.frame(reducedMotion: true))
-    now += .milliseconds(150)
+    XCTAssertEqual(presenter.lights.count, 1)
+    now += .milliseconds(700)
     coordinator.verify(live)
-    XCTAssertNil(coordinator.frame(reducedMotion: true))
+    XCTAssertEqual(presenter.clears, ["t"])
+  }
+}
+
+extension FrameTests {
+  func testOverlayPresenceHoldsAcrossOwnersAndFades() {
+    var now = ContinuousClock.now
+    var presence = OverlayPresence()
+    presence.hold("a", until: now.advanced(by: .seconds(1)))
+    presence.hold("b", until: now.advanced(by: .seconds(2)))
+    XCTAssertEqual(presence.phase(at: now, fades: true), .shown)
+    now += .seconds(1.5)
+    XCTAssertEqual(presence.phase(at: now, fades: true), .shown)
+    now += .seconds(0.75)
+    guard case .fading(let first) = presence.phase(at: now, fades: true) else {
+      return XCTFail("Expected a fade after the last owner leaves")
+    }
+    XCTAssertLessThanOrEqual(first, 1)
+    XCTAssertGreaterThan(first, 0)
+    now += .seconds(0.5)
+    guard case .fading(let middle) = presence.phase(at: now, fades: true) else {
+      return XCTFail("Expected a continuing fade")
+    }
+    XCTAssertLessThan(middle, first)
+    now += .seconds(0.6)
+    XCTAssertEqual(presence.phase(at: now, fades: true), .gone)
+    presence.hold("c", until: now.advanced(by: .seconds(1)))
+    now += .seconds(1.1)
+    XCTAssertEqual(presence.phase(at: now, fades: false), .gone)
+  }
+
+  func testOverlayPointerMotionTimingAndRipple() {
+    XCTAssertEqual(OverlayPointerMotion.grip, 0.2)
+    XCTAssertEqual(OverlayPointerMotion.duration(distance: 0.3), 0)
+    XCTAssertGreaterThan(OverlayPointerMotion.duration(distance: 320), 0)
+    XCTAssertEqual(OverlayPointerMotion.duration(distance: 100, drag: 250), 0.25)
+    XCTAssertEqual(OverlayPointerMotion.contacts(count: 1).map(\.at), [0.075])
+    XCTAssertEqual(OverlayPointerMotion.contacts(count: 2).count, 2)
+    XCTAssertEqual(OverlayPointerMotion.hold(count: 1, drag: true), 0.275)
+    XCTAssertEqual(OverlayPointerMotion.cooldown(elapsed: 0, pressed: false), 0)
+    XCTAssertGreaterThan(OverlayPointerMotion.cooldown(elapsed: 0, pressed: true, releaseDelay: 0.3), 0)
+    let ripple = OverlayPointerMotion.ripple(0.5, size: 1)
+    XCTAssertGreaterThan(ripple.radius, 3)
+    XCTAssertGreaterThan(ripple.fade, 0)
+    XCTAssertGreaterThan(ripple.fill, 0)
+    XCTAssertLessThan(ripple.fill, 1)
   }
 }
 

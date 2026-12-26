@@ -1,5 +1,19 @@
 import AppKit
 
+
+extension InputDispatch {
+  func presentElementVisual(_ element: ElementState) {
+    guard let frame = element.frame, frame.isFiniteRect, !frame.isEmpty,
+      let slot = VisualCoordinator.shared.slot(access, lease: lease, epoch: call.epoch,
+        actionID: call.operation),
+      let stream = slot.follow(observation, activity: activity)
+    else { return }
+    let point = CGPoint(x: frame.midX, y: frame.midY)
+    VisualCoordinator.shared.post(stream, seq: nil, point: point,
+      event: .click(count: 1, holdMs: 0))
+  }
+}
+
 extension MethodCall {
   func replacementText(_ binding: AXActionCatalog.Entry?, role: String, expected: String?,
     edit: String?, caret: Int?
@@ -63,6 +77,22 @@ extension MethodCall {
 }
 
 extension Desktop {
+  private func presentStateVisual(_ call: MethodCall, lease: String, element: AXUIElement) {
+    guard let snapshotId = call.params["snapshotId"] as? String,
+      let snapshot = elementSnapshot(snapshotId),
+      let publicID = snapshot.windowID ?? (call.params["windowId"] as? String),
+      let windowID = CGWindowID(publicID), windowID > 0, String(windowID) == publicID,
+      let token = windowStore.internalID(for: publicID), let identity = windows[token],
+      identity.screenID == windowID, !PixelControl.sensitive(identity.title),
+      let frame = element.bounds, frame.isFiniteRect, !frame.isEmpty,
+      let slot = VisualCoordinator.shared.slot(access, lease: lease, epoch: call.epoch,
+        actionID: call.operation)
+    else { return }
+    guard (try? identity.window.validate()) != nil else { return }
+    VisualCoordinator.shared.present(slot, window: windowID, pid: identity.window.owner.pid,
+      at: CGPoint(x: frame.midX, y: frame.midY), gesture: .click(count: 1, hold: 0),
+      activity: access.activity)
+  }
   private func stateWindowIsOwned(_ text: String) throws -> CGWindowID {
     guard let id = CGWindowID(text), id > 0, String(id) == text else { throw Refusal.invalidRequest }
     let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [Object] ?? []
@@ -115,6 +145,7 @@ extension Desktop {
     try stateEnabled(element, reader: reader, check: check)
     try check()
     try reader.prepare(element)
+    presentStateVisual(call, lease: lease, element: element)
     let status = AXUIElementPerformAction(element, action as CFString)
     if status == .apiDisabled { throw AXPermissionDenied() }
     guard status == .success else { throw Refusal.unconfirmed }
@@ -173,6 +204,7 @@ extension Desktop {
     }
     try check()
     try reader.prepare(element)
+    presentStateVisual(call, lease: lease, element: element)
     let write = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, converted)
     if write == .apiDisabled { throw AXPermissionDenied() }
     guard write == .success else { throw Refusal.unconfirmed }
@@ -345,6 +377,11 @@ extension Desktop {
     }
     try input.send {
       try verify()
+      switch method {
+      case .invoke, .setValue, .performAction, .click, .selectText:
+        input.presentElementVisual(el)
+      default: break
+      }
       return try perform()
     }
   }

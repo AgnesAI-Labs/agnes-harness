@@ -135,7 +135,7 @@ struct HeldRoute {
       // Do not query the held-input queue from its bounded posting worker.
       guard (try? self.check()) != nil, plan.deadline > .now,
         fence.holding(press, activity: plan.activity), watch.postHeld() else { return false }
-      if let stream, let pair { feedback.post(stream, point: pair.start, event: .drag) }
+      if let stream, let pair { feedback.post(stream, point: pair.start, event: .click(count: 1, holdMs: 0)) }
       return true
     }, alive: {
       guard watch.alive, NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
