@@ -10,6 +10,22 @@ import {
   NONE_BACKEND,
 } from '../src/backends.js'
 
+// A nodev mount can reject opens of a bound /dev/null. Verify the actual mask
+// before accepting EACCES, so a broken command or a missing file still fails.
+const checkFileMask = `
+  const assert = require('node:assert/strict')
+  const { lstatSync, readFileSync, statSync } = require('node:fs')
+  const file = process.argv[1]
+  const mask = lstatSync(file)
+  assert.ok(mask.isCharacterDevice())
+  assert.equal(mask.rdev, statSync('/dev/null').rdev)
+  try {
+    assert.equal(readFileSync(file).length, 0)
+  } catch (error) {
+    if (error.code !== 'EACCES') throw error
+  }
+`
+
 it.skipIf(process.platform !== 'linux')(
   'either confines the actual Linux command or refuses an unavailable boundary',
   async () => {
@@ -84,7 +100,10 @@ it.skipIf(process.platform !== 'linux')(
           await access(join(cwd, 'workspace-output'))
           expect((await execute(['/bin/cat', join(directory, 'HEAD')], policy)).code).not.toBe(0)
           expect((await execute(['/usr/bin/touch', join(directory, 'blocked')], policy)).code).not.toBe(0)
-          expect(await execute(['/bin/cat', file], policy)).toMatchObject({ code: 0, stdout: '' })
+          expect(await execute([process.execPath, '-e', checkFileMask, file], policy)).toMatchObject({
+            code: 0,
+            stdout: '',
+          })
           expect((await execute(['/usr/bin/touch', outside], policy)).code).not.toBe(0)
         }
         expect(await readFile(file, 'utf8')).toBe(pointer)
