@@ -966,4 +966,81 @@
     padding-block-start: 0;
     border-block-start: 0;
   }
+  .desktop-update-chip-slot {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+  }
+  .desktop-update-chip.agh-btn {
+    height: 1.75rem;
+    min-height: 1.75rem;
+    padding: 0 var(--s8);
+    gap: 5px;
+    color: var(--agnes-text-tertiary);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .desktop-update-chip.agh-btn:is(:hover, :focus-visible):not(:disabled) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+  }
+  .desktop-update-chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--agnes-status-success-solid);
+  }
+  .desktop-update-chip-dot[data-tone="warn"] {
+    background: var(--agnes-status-warning-solid);
+  }
+  .desktop-update-chip-progress {
+    color: var(--agnes-text-secondary);
+  }
+  .desktop-update-ready-card {
+    flex: none;
+    display: grid;
+    gap: var(--s8);
+    margin: var(--s8) var(--s8) 0;
+    padding: var(--s8) 10px;
+    border: var(--hairline) solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-surface);
+  }
+  .desktop-update-ready-card[data-update-state="blocked-busy"] {
+    border-color: var(--agnes-danger-border);
+    background: var(--agnes-status-danger-bg);
+  }
+  .desktop-update-ready-card[data-update-state="manual-required"] {
+    background: var(--agnes-status-warning-bg);
+  }
+  .desktop-update-ready-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s4);
+  }
+  .desktop-update-ready-card-title {
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--agnes-text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .desktop-update-ready-card-dismiss.agh-btn--icon {
+    width: 1.5rem;
+    min-width: 1.5rem;
+    height: 1.5rem;
+    min-height: 1.5rem;
+    padding: 0;
+    color: var(--agnes-text-tertiary);
+  }
+  .desktop-update-ready-card-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+  }
 }

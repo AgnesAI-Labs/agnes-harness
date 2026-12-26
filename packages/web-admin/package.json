@@ -30,6 +30,7 @@
     "./settings/choices": "./src/settings/choices.tsx",
     "./settings/config-schemas": "./src/settings/config-schemas.ts",
     "./settings/context": "./src/settings/context.tsx",
+    "./settings/desktop-updater-types": "./src/settings/desktop-updater-types.ts",
     "./settings/examples": "./src/settings/examples.tsx",
     "./settings/feedback": "./src/settings/feedback.tsx",
     "./settings/hub": "./src/settings/hub.tsx",
@@ -57,6 +58,8 @@
     "./settings/terminal-screen": "./src/settings/terminal-screen.ts",
     "./settings/triggers-api": "./src/settings/triggers-api.ts",
     "./settings/triggers": "./src/settings/triggers.tsx",
+    "./settings/use-desktop-updater": "./src/settings/use-desktop-updater.ts",
+    "./settings/version-locale": "./src/settings/version-locale.ts",
     "./first-run": "./src/first-run.ts"
   },
   "scripts": {

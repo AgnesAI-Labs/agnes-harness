@@ -175,6 +175,12 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 
 也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
 
+打包发布的 macOS 与 Windows 桌面端（`0.1.1` 及之后版本）会自动从 GitHub Releases 检查经过 Ed25519 签名的 `desktop-update.json` 更新清单，在后台下载对应平台的安装包并校验字节数与 SHA-256，完成后在侧边栏、**设置 → 诊断**和原生应用菜单中提供**安装并重启**入口：
+
+- 安装前桌面端会查询本地 daemon 是否存在运行中或等待审批/回答的活跃任务。若有活跃任务，更新会被拦截直至任务完成或手动停止；确认空闲后，桌面端会优雅停止本地 daemon，绝不改动 `<userData>/harness` 和 `<userData>/workspace`。
+- 在 macOS 上，若应用运行在只读卷或系统 App Translocation 隔离路径，更新器会打开已校验的 `.dmg` 提示你手动将 `Agnes Harness.app` 拖入“应用程序”文件夹。在尚未配置 Apple Developer ID 签名证书的阶段，替换 `.app` 后 macOS 可能会重置隐私权限（如麦克风授权），需重新允许。
+- 此前安装过 `v0.1.0-desktop-preview.033863d38` 预览版的用户需先手动安装一次 `0.1.1`，从 `0.1.1` 起即可进入自动更新闭环。
+
 ## 独立试用目录
 
 开始文档实验时用独立绝对路径，避免连接已有实例。POSIX shell：

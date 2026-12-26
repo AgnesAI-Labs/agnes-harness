@@ -8,9 +8,12 @@ import {
   initializeHome,
   resolveComposition,
 } from '@agnes/host'
+import type { SessionActivityResult } from '@agnes/protocol'
+import { createClient, memoryJournal } from '@agnes/sdk'
 import { createWebServer, DEFAULT_WEB_PORT, type WebServer } from '@agnes/web/server'
 import { parseArgs } from '../src/args.js'
 import { ensureDesktopLocalBackend } from '../src/boot/backend.js'
+import type { DesktopActiveTasksChecker, DesktopActiveTasksResult } from '../src/boot/desktop-ipc.js'
 import { resolveDoctorProfile } from '../src/commands/doctor-profile.js'
 import { firstRunText, startupFailure } from '../src/commands/first-run-locales.js'
 import { type EnsureLocalBackendOptions, ensureLocalBackend, type LocalBackend } from './backend.js'
@@ -32,6 +35,9 @@ export type WebCommandIO = {
   onWebServerReady?: (web: WebServer) => void
   desktopShutdown?: AbortSignal
   desktopRuntimeKey?: string
+  setDesktopActiveTasksChecker?: (checker: DesktopActiveTasksChecker | undefined) => void
+  querySessionActivity?: () => Promise<SessionActivityResult>
+  activeTasksTimeoutMs?: number
   createServer?: typeof createWebServer
   ensureBackend?: (options: EnsureLocalBackendOptions & { desktopMcpBoot?: true }) => Promise<LocalBackend>
   signals?: NodeJS.EventEmitter
@@ -105,6 +111,78 @@ export function parseWebCommand(
 
 function exactOrigin(port: number): string {
   return `http://127.0.0.1:${port}`
+}
+
+const ACTIVE_TASKS_QUERY_TIMEOUT_MS = 5_000
+
+export function summarizeSessionActivity(result: unknown): DesktopActiveTasksResult {
+  if (!result || typeof result !== 'object' || !Array.isArray((result as { items?: unknown }).items)) {
+    return { ok: false, reason: 'invalid-session-activity-response' }
+  }
+  let runningCount = 0
+  let waitingCount = 0
+  for (const item of (result as { items: unknown[] }).items) {
+    if (!item || typeof item !== 'object') {
+      return { ok: false, reason: 'invalid-session-activity-item' }
+    }
+    const state = (item as { state?: unknown }).state
+    if (state === 'running') runningCount += 1
+    else if (state === 'waiting') waitingCount += 1
+    else if (state !== 'idle') {
+      return { ok: false, reason: 'unknown-session-activity-state' }
+    }
+  }
+  return {
+    ok: true,
+    activeCount: runningCount + waitingCount,
+    runningCount,
+    waitingCount,
+  }
+}
+
+async function queryDaemonActiveTasks(
+  daemonLink: DaemonLink,
+  timeoutMs: number,
+  queryOverride?: () => Promise<SessionActivityResult>,
+): Promise<DesktopActiveTasksResult> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let client: ReturnType<typeof createClient> | undefined
+  try {
+    const queryPromise = queryOverride
+      ? queryOverride()
+      : (async () => {
+          const current = daemonLink.backend()
+          client = createClient({
+            transport: { kind: 'unix', path: current.socketPath },
+            transportFactories: daemonLink.transportFactories(),
+            auth: { kind: 'local' },
+            journal: memoryJournal(`desktop-active-tasks-${current.scope.scopeID}`),
+          })
+          return await client.call<SessionActivityResult>(
+            '_agnes/v1/session.activity',
+            {},
+            { timeoutMs, signal: controller.signal },
+          )
+        })()
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        void client?.close().catch(() => undefined)
+        reject(new Error('active-tasks-query-timeout'))
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return summarizeSessionActivity(await Promise.race([queryPromise, timeoutPromise]))
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error && error.message ? error.message : 'active-tasks-query-failed',
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    await client?.close().catch(() => undefined)
+  }
 }
 
 /** Loopback readiness for `agh web` / `agh start`. The listener exists only after the daemon is up. */
@@ -328,6 +406,10 @@ export async function runWebCommand(
       surfaceMountsReady: mounts.ready,
     })
     if (desktopShutdown?.aborted) return
+    const activeTasksTimeoutMs = io.activeTasksTimeoutMs ?? ACTIVE_TASKS_QUERY_TIMEOUT_MS
+    io.setDesktopActiveTasksChecker?.(() =>
+      queryDaemonActiveTasks(daemonLink, activeTasksTimeoutMs, io.querySessionActivity),
+    )
     io.onWebServerReady?.(web)
     // Desktop owns only the local workbench. Explicit CLI launches can publish an external frontend.
     if (desktopShutdown) {
@@ -354,6 +436,7 @@ export async function runWebCommand(
     }
     throw error
   } finally {
+    io.setDesktopActiveTasksChecker?.(undefined)
     await publication?.close().catch(() => undefined)
     // First, so a reconnect in flight is cancelled and cannot hold shutdown open.
     await link?.close().catch(() => undefined)

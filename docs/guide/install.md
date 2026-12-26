@@ -183,6 +183,12 @@ Open the `.app` on macOS or run the `Agnes Harness.exe` (Windows) or `Agnes Harn
 
 To run the daemon stop command with the bundled CLI, enter the app's `Contents/Resources` folder on macOS or `resources` folder on Windows and Linux. Replace `agh` in the command above with `./node/node ./runtime/agnes.mjs` on macOS and Linux, or `.\node\node.exe .\runtime\agnes.mjs` in Windows PowerShell.
 
+Packaged macOS and Windows desktop builds (`0.1.1` and later) check GitHub Releases for a signed `desktop-update.json` manifest (Ed25519), download matching installers in the background, and verify byte size and SHA-256 before offering **Install and restart** in the sidebar, **Settings → Diagnostics**, and native application menus:
+
+- Before installing, the app checks the local daemon for active running or waiting tasks. If any task is active, installation is blocked until those tasks finish or are stopped; when idle, the app stops the local daemon cleanly without touching `<userData>/harness` or `<userData>/workspace`.
+- On macOS, if the app runs from a read-only volume or App Translocation path, the updater opens the verified `.dmg` so you can drag `Agnes Harness.app` into `Applications`. While builds are unsigned without an Apple Developer ID certificate, macOS may reset privacy permissions (such as microphone access) after replacing the `.app` bundle.
+- Users on the earlier `v0.1.0-desktop-preview.033863d38` preview build must install `0.1.1` manually once; automatic updates take over from `0.1.1` onward.
+
 <a id="独立试用目录"></a>
 
 ## Use an isolated trial directory
