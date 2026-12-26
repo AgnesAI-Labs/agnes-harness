@@ -31,7 +31,6 @@ it.skipIf(process.platform !== 'darwin')(
     let active = 'one'
     const access = computerAccess(
       dir,
-      {},
       () => {},
       async () => ({ index: 0, term: 'session' }),
       (session: string) => active === session,

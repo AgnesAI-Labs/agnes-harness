@@ -25,7 +25,6 @@ import { platformInput, preload } from './computer-preload.js'
 // device boundary are substitutes. No Desktop runtime or live app is started.
 vi.mock('electron', () => ({
   app: { setName() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => false, quit() {} },
-  safeStorage: { isEncryptionAvailable: () => false },
 }))
 vi.mock('../../computer-use/cua-macos/src/index.js', async (load) => ({
   ...(await load<typeof import('../../computer-use/cua-macos/src/index.js')>()),
@@ -91,7 +90,7 @@ async function desktop(home: string, mode: Mode) {
   const forward = (name: string, value: unknown) => ipc.emit(name, event, value)
   send.mockImplementation(forward)
   for (const [name, value] of send.mock.calls) forward(name, value)
-  const access = computerAccess(home, {}, () => {}, cards.ask, visible)
+  const access = computerAccess(home, () => {}, cards.ask, visible)
   access.mode(mode)
   const handle = vi.fn<(name: string, read: (source: unknown, ref: unknown) => unknown) => void>()
   const stop = bindSubmissionReview({ macRelease: true }, Object.assign(ipc, { handle }), access, {

@@ -182,11 +182,6 @@ it
   )
   const access = computerAccess(
     home,
-    {
-      isEncryptionAvailable: () => true,
-      encryptString: (data: string) => Buffer.from(data),
-      decryptString: (data: Buffer) => data.toString(),
-    },
     () => {},
     async (card: { reason?: string }) => {
       cards.push(card.reason ?? 'unexpected')

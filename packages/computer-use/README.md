@@ -14,6 +14,16 @@ previews each edit for approval. Pasting, closing a window and creating
 an independent instance each require one confirmation in either mode.
 Dedicated checks for sensitive actions still apply. Only the separate terminal diagnostics use manual pairing.
 
+Desktop saves persistent grants only for verified app identities. It uses
+`desktop-access-v4.bin` (AES-256-GCM) and a separate random key in
+`desktop-access-v4.key` under the Desktop harness directory. Both files are
+owner-only on macOS and inherit the user profile's ACL on Windows. Protect
+both files. A process with access to the key and write access to the grants
+can forge approvals. Missing keys and damaged records fail closed.
+Desktop leaves old `desktop-access-v3.bin` files untouched to avoid accessing
+the system key store. Confirm each previously remembered app once after upgrading.
+Existing OS permissions are independent of these grants.
+
 The macOS debug helper also supports isolated AppKit tests. Enabling the plugin does not grant access to applications, enable system input or authorize screenshots. New local development
 profiles start with no desktop access. The builtin driver, tool factory and management RPCs have been removed. Existing profiles keep their restrictions. Historical records remain readable under their original access and retention rules. Legacy approvals never authorize native actions.
 

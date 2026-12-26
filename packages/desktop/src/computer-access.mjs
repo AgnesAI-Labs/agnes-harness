@@ -13,8 +13,8 @@ const isOwnerEndpoint = (endpoint) => ownerEndpoints.has(endpoint?.kind)
 
 // Decisions stay in the local owner profile. App names are display only.
 // The daemon and the web page never get the key that signs a helper challenge.
-export function computerAccess(home, storage, settings, ask, visible, changed = () => {}, showHandoff) {
-  const grants = computerGrants(home, storage)
+export function computerAccess(home, settings, ask, visible, changed = () => {}, showHandoff) {
+  const grants = computerGrants(home)
   // A running Desktop can endorse a selection only while its socket is live.
   const { privateKey, publicKey: verificationKey } = generateKeyPairSync('ed25519')
   const publicKey = verificationKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64')

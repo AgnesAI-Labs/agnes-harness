@@ -165,7 +165,6 @@ it('treats hostile labels as text and never upgrades weak identity', () => {
 // Import the real IPC binding without starting an Electron application.
 vi.mock('electron', () => ({
   app: { setName() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => false, quit() {} },
-  safeStorage: { isEncryptionAvailable: () => true },
 }))
 
 it('binds replies to one visible session, frame, revision and mount through switches, reload and abort', async () => {

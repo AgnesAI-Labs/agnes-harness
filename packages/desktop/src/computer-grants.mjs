@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, normalize } from 'node:path'
 
@@ -19,20 +19,62 @@ export function save(file, data) {
   }
 }
 
-function read(file, decode = (bytes) => bytes.toString()) {
+function privateBytes(file) {
   const info = lstatSync(file, { throwIfNoEntry: false })
   if (!info) return
   const privateInfo =
     typeof process.getuid === 'function' ? info.uid === process.getuid() && !(info.mode & 0o7077) : true
   check(info.isFile() && info.nlink === 1 && privateInfo)
-  return JSON.parse(decode(readFileSync(file)))
+  return readFileSync(file)
+}
+
+function read(file, decode = (bytes) => bytes.toString()) {
+  const bytes = privateBytes(file)
+  if (bytes) return JSON.parse(decode(bytes))
+}
+
+// Both files live in the user's private Desktop home. Authentication detects
+// changes to the grant file alone, not an attacker with access to both files.
+function grantStore(home) {
+  const file = join(home, 'desktop-access-v4.bin')
+  const keyFile = join(home, 'desktop-access-v4.key')
+  function key(create) {
+    const bytes = privateBytes(keyFile)
+    if (bytes) {
+      check(bytes.length === 32)
+      return bytes
+    }
+    check(create && !lstatSync(file, { throwIfNoEntry: false }))
+    const fresh = randomBytes(32)
+    writeFileSync(keyFile, fresh, { mode: 0o600, flag: 'wx' })
+    return fresh
+  }
+  return {
+    load() {
+      return read(file, (bytes) => {
+        check(bytes.length > 28)
+        const decipher = createDecipheriv('aes-256-gcm', key(false), bytes.subarray(0, 12))
+        decipher.setAuthTag(bytes.subarray(12, 28))
+        return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()
+      })
+    },
+    write(state) {
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', key(true), iv)
+      const data = Buffer.concat([cipher.update(JSON.stringify(state)), cipher.final()])
+      save(file, Buffer.concat([iv, cipher.getAuthTag(), data]))
+    },
+    clear() {
+      rmSync(file, { force: true })
+    },
+  }
 }
 
 // One scope version covers ordinary open, operation and transient single-window
 // pixels. It never conveys clipboard, retention or independent action approval.
 const scopeVersion = 1
-export function computerGrants(home, storage) {
-  const file = join(home, 'desktop-access-v3.bin')
+export function computerGrants(home) {
+  const store = grantStore(home)
   const preferences = join(home, 'desktop-control-prefs.json')
   let prefs = read(preferences) ?? { mode: 'app', generation: 1, animations: true }
   check(
@@ -40,7 +82,6 @@ export function computerGrants(home, storage) {
       positive(prefs.generation) &&
       typeof prefs.animations === 'boolean',
   )
-  const available = () => storage.isEncryptionAvailable?.() === true
   let saved
   let revision = Date.now()
   const sessions = new Map()
@@ -103,12 +144,11 @@ export function computerGrants(home, storage) {
     return { id, record, term, local, chat: scope?.chat, lifetime: new AbortController() }
   }
   function persistent() {
-    if (!available()) return new Map()
     if (saved) return saved
-    const state = read(file, (bytes) => storage.decryptString(bytes))
+    const state = store.load()
     const rows = new Map()
     if (state !== undefined) {
-      check(state?.version === 3 && positive(state.generation) && Array.isArray(state.grants))
+      check(state?.version === 4 && positive(state.generation) && Array.isArray(state.grants))
       if (state.generation === prefs.generation) {
         for (const row of state.grants) {
           check(
@@ -131,9 +171,8 @@ export function computerGrants(home, storage) {
     return rows
   }
   function write(rows) {
-    check(available())
     const grants = Array.from(rows.values(), (g) => g.record)
-    save(file, storage.encryptString(JSON.stringify({ version: 3, generation: prefs.generation, grants })))
+    store.write({ version: 4, generation: prefs.generation, grants })
     saved = rows
   }
   function scope({ actor, historyOwner, profile, session, lane }, { identity, strong, binding }) {
@@ -186,7 +225,7 @@ export function computerGrants(home, storage) {
     if (!group) {
       const card = new AbortController()
       const ready = Promise.withResolvers()
-      const canPersist = scope.strong && available()
+      const canPersist = scope.strong
       const answer = ask(canPersist, card.signal)
       group = { scope, card, ready, count: 0, waiting: true }
       pending.set(scope.local, group)
@@ -195,7 +234,7 @@ export function computerGrants(home, storage) {
           group.waiting = false
           if (card.signal.aborted) return
           if (!term || term === 'cancel') return ready.resolve()
-          check(term === 'session' || (term === 'persistent' && canPersist && available()))
+          check(term === 'session' || (term === 'persistent' && canPersist))
           const record = {
             key: scope.key,
             name: app.name,
@@ -290,11 +329,11 @@ export function computerGrants(home, storage) {
   function mode(mode) {
     check(['app', 'step'].includes(mode))
     const next = { ...prefs, mode, generation: prefs.generation + 1 }
-    // Invalidate the old file even when safeStorage is temporarily locked.
+    // Invalidate saved grants even if removing the old file fails.
     save(preferences, JSON.stringify(next))
     prefs = next
     saved = new Map()
-    rmSync(file, { force: true })
+    store.clear()
   }
   return {
     scope,

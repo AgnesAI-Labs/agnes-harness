@@ -73,13 +73,12 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     const cancelling = scenario === 'cancel' || scenario === 'cancelInstance'
     const access = computerAccess(
       home,
-      {},
       () => {},
       async (card: { reason: string }) => {
         cards.push(card.reason)
         expect(card).toMatchObject({
           app: { name: 'Editor', bundle: 'org.editor', publisher: 'Fixture Signer', strong: true },
-          allowedTerms: card.reason === 'app' ? ['cancel', 'session'] : ['cancel', 'once'],
+          allowedTerms: card.reason === 'app' ? ['cancel', 'session', 'persistent'] : ['cancel', 'once'],
         })
         if (scenario === 'cancel' || (scenario === 'cancelInstance' && card.reason === 'newInstance'))
           return { term: 'cancel' }

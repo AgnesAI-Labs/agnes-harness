@@ -18,7 +18,6 @@ it('binds legacy Desktop history to the original app, actor and chat across revo
   const owner = syntheticCall
   const access = computerAccess(
     home,
-    {},
     () => {},
     async () => {
       throw Error('Unexpected new approval')
@@ -104,7 +103,6 @@ it.each(['session', 'persistent'])(
     let session = 'one'
     const access = computerAccess(
       dir,
-      { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(value) },
       () => {},
       async () => ({ term, index: 0, readPixels: true, historyHours: 1 }),
       (id: string) => id === session,

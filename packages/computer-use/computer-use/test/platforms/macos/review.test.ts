@@ -25,7 +25,6 @@ it.skipIf(process.platform !== 'darwin').each(['click', 'revoke', 'hidden', 'dis
     let visible = true
     const access = computerAccess(
       home,
-      {},
       () => {},
       ask,
       (session: string) => visible && session === id.session,
@@ -166,13 +165,8 @@ it
   })
   const visible = (session: string) => session === id.session
   const changed = vi.fn()
-  const storage = {
-    isEncryptionAvailable: () => true,
-    encryptString: (value: string) => Buffer.from(value),
-  }
   const access = computerAccess(
     home,
-    storage,
     () => {},
     async () => ({ index: 0, term: scenario === 'weak' ? 'session' : 'persistent' }),
     visible,

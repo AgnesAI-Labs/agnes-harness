@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -416,7 +416,6 @@ it('only forwards a bounded signing identity from a strong offer', async () => {
   const ask = vi.fn(async () => null)
   const access = computerAccess(
     home,
-    {},
     () => {},
     ask,
     () => true,
@@ -456,22 +455,20 @@ it('only forwards a bounded signing identity from a strong offer', async () => {
   const cards = ask.mock.calls.map((call) => Reflect.get(call, 0))
   expect(cards.map((card) => card.app.publisher)).toEqual(['Signer', undefined, undefined, undefined])
   expect(cards[1].app.strong).toBe(false)
-  for (const card of cards) expect(card.allowedTerms).toEqual(['cancel', 'session'])
+  for (const card of cards) {
+    expect(card.allowedTerms).toEqual(
+      card.app.strong ? ['cancel', 'session', 'persistent'] : ['cancel', 'session'],
+    )
+  }
 })
 it('binds saved approvals to verified identities, mode and actor, and rejects late or cancelled choices', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-control-grant-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-  const storage = {
-    isEncryptionAvailable: () => true,
-    encryptString: (s: string) => Buffer.from(s),
-    decryptString: (b: Buffer) => b.toString(),
-  }
   const cards: string[] = []
   let term = 'session'
   const open = () =>
     computerAccess(
       dir,
-      storage,
       () => {},
       async (card: { reason: string }) => {
         cards.push(card.reason)
@@ -507,7 +504,10 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     store,
     JSON.stringify({ version: 1, mode: 'app', key: 'obsolete', grants: [{ id: 'existing' }] }),
   )
+  const legacy = join(dir, 'desktop-access-v3.bin')
+  writeFileSync(legacy, 'opaque legacy ciphertext', { mode: 0o600 })
   const first = open()
+  expect(readFileSync(legacy, 'utf8')).toBe('opaque legacy ciphertext')
   expect(first.snapshot().grants).toEqual([])
   expect(JSON.parse(readFileSync(store, 'utf8'))).toMatchObject({ version: 1, key: 'obsolete' })
   const paste = request('local document')
@@ -641,26 +641,29 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   term = 'cancel'
   first.stop()
   expect(first.snapshot().grants).toMatchObject([{ term: 'persistent' }])
-  const file = join(dir, 'desktop-access-v3.bin')
-  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
-  const savedData = JSON.parse(readFileSync(file, 'utf8'))
-  expect(savedData).toMatchObject({
-    version: 3,
-    grants: [
-      {
-        key: expect.stringMatching(/^[a-f0-9]{64}$/),
-        scopeVersion: 1,
-        revision: saved.grantRevision,
-        grantedAt: expect.any(Number),
-      },
-    ],
-  })
+  const file = join(dir, 'desktop-access-v4.bin')
+  const keyPath = join(dir, 'desktop-access-v4.key')
+  if (process.platform !== 'win32') {
+    for (const path of [file, keyPath]) expect(statSync(path).mode & 0o777).toBe(0o600)
+  }
+  const savedData = readFileSync(file)
+  expect(savedData.includes('org.example')).toBe(false)
+  const damaged = Buffer.from(savedData)
+  damaged[damaged.length - 1] ^= 1
+  writeFileSync(file, damaged)
+  expect(() => open().snapshot()).toThrow()
+  writeFileSync(file, savedData)
+  const originalKey = readFileSync(keyPath)
+  rmSync(keyPath)
+  expect(() => open().snapshot()).toThrow()
+  expect(existsSync(keyPath)).toBe(false)
+  writeFileSync(keyPath, originalKey, { mode: 0o600 })
   expect(first.snapshot().animation).toBe(true)
   expect(() => first.animation('false')).toThrow()
   first.animation(false)
   const reopened = open()
   expect(reopened.snapshot()).toMatchObject({ animation: false, grants: first.snapshot().grants })
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(savedData)
+  expect(readFileSync(file)).toEqual(savedData)
   expect(await reopened.authorize({ ...request(), historyOwner: 'e'.repeat(64) }, signal)).toHaveProperty(
     'error',
   )
@@ -806,7 +809,6 @@ it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
     })
     const access = computerAccess(
       dir,
-      {},
       () => {},
       ask,
       () => visible,
@@ -854,7 +856,6 @@ it.skipIf(process.platform !== 'darwin')(
     const prompts: AbortSignal[] = []
     const access = computerAccess(
       dir,
-      { isEncryptionAvailable: () => true, encryptString: Buffer.from },
       () => {},
       async (card: object, until: AbortSignal) => {
         prompts.push(until)
@@ -1092,16 +1093,6 @@ it.skipIf(process.platform !== 'darwin')(
 it('shares only pending app consent and verifies each surviving challenge before use', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-grant-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-  let available = false
-  let fail = false
-  const storage = {
-    isEncryptionAvailable: () => available,
-    encryptString: (value: string) => {
-      if (fail) throw Error('write failed')
-      return Buffer.from(value)
-    },
-    decryptString: (bytes: Buffer) => bytes.toString(),
-  }
   const cards: {
     session: string
     allowedTerms: string[]
@@ -1110,7 +1101,6 @@ it('shares only pending app consent and verifies each surviving challenge before
   }[] = []
   const access = computerAccess(
     dir,
-    storage,
     () => {},
     (card: { session: string; allowedTerms: string[] }, signal: AbortSignal) =>
       new Promise((resolve) => {
@@ -1149,7 +1139,7 @@ it('shares only pending app consent and verifies each surviving challenge before
   const staying = begin('one')
   const another = begin('one')
   expect(cards).toHaveLength(1)
-  expect(cardAt(0).allowedTerms).toEqual(['cancel', 'session'])
+  expect(cardAt(0).allowedTerms).toEqual(['cancel', 'session', 'persistent'])
   first.abort()
   await expect(leaving).rejects.toThrow()
   expect(cardAt(0).signal.aborted).toBe(false)
@@ -1183,16 +1173,16 @@ it('shares only pending app consent and verifies each surviving challenge before
     now.mockRestore()
   }
   const forged = begin('two')
-  cardAt(-1).answer('persistent')
+  cardAt(-1).answer('once')
   await expect(forged).rejects.toThrow()
-  available = true
   const failing = begin('two')
   cardAt(-1).answer('persistent')
   const failed = await failing
-  fail = true
+  const blocked = join(dir, 'desktop-access-v4.bin')
+  mkdirSync(blocked)
   expect(() => failed.commit()).toThrow()
   await expect(failed.confirm('pixels')).rejects.toThrow()
-  fail = false
+  rmSync(blocked, { recursive: true })
   expect(() => failed.commit()).toThrow()
   expect(access.snapshot().grants).toHaveLength(1)
   const left = begin('two')
@@ -1227,15 +1217,12 @@ it('shares only pending app consent and verifies each surviving challenge before
   cardAt(-1).answer('persistent')
   const grant = await persist
   grant.commit()
-  available = false
   access.mode('step')
   access.mode('app')
-  available = true
   expect(access.snapshot().grants).toEqual([])
   expect(
     computerAccess(
       dir,
-      storage,
       () => {},
       () => null,
       () => true,
@@ -1278,7 +1265,6 @@ it.skipIf(process.platform !== 'darwin')(
     let pending: ReturnType<typeof Promise.withResolvers<string>> | undefined
     const access = computerAccess(
       home,
-      {},
       () => {},
       (card: { reason: string }) => {
         if (!available) throw Error('APP_APPROVAL_UNAVAILABLE')

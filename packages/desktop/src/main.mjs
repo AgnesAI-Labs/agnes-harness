@@ -9,7 +9,6 @@ import {
   session as electronSession,
   ipcMain,
   Menu,
-  safeStorage,
   shell,
   systemPreferences,
 } from 'electron'
@@ -416,12 +415,7 @@ export function bindComputerCards(ipc, window, local, visible) {
     const win = window()
     const { term } = answer
     if (!item.card.allowedTerms.includes(term)) return
-    if (
-      !win.isVisible() ||
-      win.isMinimized() ||
-      !win.isFocused() ||
-      (term === 'persistent' && !safeStorage.isEncryptionAvailable())
-    ) {
+    if (!win.isVisible() || win.isMinimized() || !win.isFocused()) {
       return item.cancel()
     }
     item.answer(term)
@@ -475,7 +469,7 @@ export function bindComputerCards(ipc, window, local, visible) {
     const strong = candidate.strong === true
     const app = { name, bundle, publisher, strong, running }
     const terms = reason === 'app' ? ['cancel', 'session'] : ['cancel', 'once']
-    if (reason === 'app' && strong && safeStorage.isEncryptionAvailable()) terms.push('persistent')
+    if (reason === 'app' && strong) terms.push('persistent')
     const allowedTerms = terms.filter((term) => request.allowedTerms.includes(term))
     if (allowedTerms.length < 2) throw Error('APP_APPROVAL_UNAVAILABLE')
     const card = { id, revision, session, toolUseId, reason, mode, verb, app, deadline, allowedTerms }
@@ -557,7 +551,6 @@ async function installComputerAccess(paths, origin, transport) {
   const cards = bindComputerCards(ipcMain, () => mainWindow, local, visible)
   const access = computerAccess(
     paths.home,
-    safeStorage,
     (pane) => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_' + pane),
     cards.ask,
     visible,
