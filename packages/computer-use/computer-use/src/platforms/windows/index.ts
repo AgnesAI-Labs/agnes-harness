@@ -1,12 +1,14 @@
 import { windowsActionCatalog } from '@agnes/cua-windows'
 import type { WindowsPayload } from '@agnes/cua-windows/install'
 import { matchesWindowsCapabilities } from '@agnes/cua-windows/pair'
+import { systemInputEnabled } from '../../runtime/feedback.js'
 import { createDesktopMount } from '../../runtime/session.js'
 import { type Command, type IO, runWindowsCommand } from './commands.js'
 import { acquireWindowsPlatform } from './device.js'
 
 export function windowsNativeAction(payload: WindowsPayload, profile: string, home: string) {
   return createDesktopMount(profile, {
+    systemInput: () => systemInputEnabled(home),
     platform: 'win32',
     actionCatalog: windowsActionCatalog,
     afterHandoff: () => true,

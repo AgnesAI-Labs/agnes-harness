@@ -18,7 +18,11 @@ final class ParentPixelTests: XCTestCase {
   func testExistingProtectedLabel() { checkWindow("Password") }
   func testCredentialButton() { checkWindow("API Key: FAKE-TEST-ONLY") }
   func testLocalizedCredentialButton() { checkWindow("密钥：仅供测试") }
-  func testLocalizedSignInButton() { checkWindow("Log on") }
+  func testNavigationLabelsDoNotClassifyTheWindow() {
+    for label in ["Log on", "Log–On", "MFA", "Sign on", "Sign in", "Login", "登录", "授权", "权限", "Verification", "Permission"] {
+      XCTAssertFalse(PixelControl.sensitive(label), label)
+    }
+  }
 }
 
 extension ParentPixelTests {
@@ -111,8 +115,8 @@ extension ParentPixelTests {
     let atLimit = [root, button] + Array(repeating: caption, count: 498)
     XCTAssertEqual(try PixelControl.regions(atLimit, in: bounds).count, 1)
     XCTAssertThrowsError(try PixelControl.regions(atLimit + [caption], in: bounds))
-    for text in ["ＡＰＩ＿ＫＥＹ", "Log–On", "Recovery phrase", "Enter PIN", "private.key",
-                 "安全码", "密鑰", "助记词", "MFA", "Sign on", "Passphrase", "凭据"] {
+    for text in ["ＡＰＩ＿ＫＥＹ", "Access key", "Recovery phrase", "Enter PIN", "private.key",
+                 "安全码", "密鑰", "助记词", "TOTP", "Session Cookie", "Passphrase", "凭据"] {
       var hinted = button
       for index in 0..<4 {
         hinted.metadata = [nil, nil, nil, nil]

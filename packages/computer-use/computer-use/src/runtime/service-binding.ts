@@ -1,3 +1,4 @@
+import { readOptions } from '../read-options.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import {
@@ -201,7 +202,9 @@ export function bindService(
         allowReopen: impact.reopen,
         existingWindowOnly: !impact.reopen,
         allowClipboard: r.access.allowClipboard && device.clipboard?.() === true,
-        allowSystemInput: false,
+        ...(device.systemInput?.() && !r.task.limits.maxWay
+          ? { allowSystemInput: true, desktopInputPreference: true, maxWay: 'system_input', c10: readOptions(target.platform)?.systemInput ?? [] }
+          : { allowSystemInput: false }),
       }
     },
     async readGrant(call, app) {

@@ -67,7 +67,7 @@ extension Desktop {
         return try typeApplicationText(call, lease: lease, deadline: deadline, check: check)
       }
       if [.click, .mouseMove, .drag, .scroll].contains(method), p["elementId"] == nil,
-        p["useSystemInput"] as? Bool != true, !call.semanticHover, let window,
+        !call.semanticHover, let window,
         evidence.pixelObservation(window) != nil
       {
         return try operatePixelInput(
@@ -323,7 +323,7 @@ extension Desktop {
   ) throws -> Object {
     let p = call.params
     guard p["windowId"] == nil else { throw Refusal.invalidRequest }
-    guard p["useSystemInput"] as? Bool != true else { throw Refusal.forbidden }
+    let system = p["useSystemInput"] as? Bool == true
     try access.requireControl()
     guard let key = p["key"] as? String else { throw Refusal.invalidRequest }
     let modifiers = p["modifiers"] as? [String] ?? []
@@ -339,6 +339,11 @@ extension Desktop {
       throw Refusal.unavailable
     }
     let pair = try stroke.events(source: source)
+    if system {
+      try InputAdmission.system.wait(until: min(deadline, .now + .seconds(1)),
+        ready: { InputAdmission.system.ready }, check: check,
+        pause: { Thread.sleep(forTimeInterval: 0.02) })
+    }
     lightFocusedWindow(call, lease: lease)
     try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
       try check()
@@ -346,22 +351,24 @@ extension Desktop {
       let ready = {
         desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
           && CGPreflightPostEventAccess()
+          && (!system || (InputAdmission.system.ready &&
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid))
           && (try? KeyboardPlan.released(stroke.code)) != nil
       }
       let result = KeyStroke.send(pair, in: fence, owner: owner, marker: marker,
         alive: alive, ready: ready,
         down: { event in
           event.timestamp = DispatchTime.now().uptimeNanoseconds
-          event.postToPid(target.pid)
+          if system { event.post(tap: .cghidEventTap) } else { event.postToPid(target.pid) }
           Thread.sleep(forTimeInterval: 0.008)
         },
         release: { event in
           guard CGPreflightPostEventAccess(),
-            !CGEventSource.keyState(.hidSystemState, key: stroke.code), target.isCurrent else {
+            !CGEventSource.keyState(.hidSystemState, key: stroke.code), system || target.isCurrent else {
             return false
           }
           event.timestamp = DispatchTime.now().uptimeNanoseconds
-          event.postToPid(target.pid)
+          if system { event.post(tap: .cghidEventTap) } else { event.postToPid(target.pid) }
           guard target.isCurrent else { return false }
           return (try? KeyboardPlan.released(stroke.code)) != nil
         })

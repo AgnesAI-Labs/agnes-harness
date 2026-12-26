@@ -66,12 +66,20 @@ final class FrameEncodingTests: XCTestCase {
 
   func testFullWindowEncodingKeepsCompleteFrameWithoutMasking() throws {
     let bounds = CGRect(x: -10, y: 20, width: 400, height: 240)
-    let original = try image(400, 240)
+    let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+    let original = try XCTUnwrap(image(400, 240).copy(colorSpace: p3))
     let frame = try Frame.encode(
       original, window: 75, bounds: bounds, captured: .now, reveals: [], numbered: false,
       thumbnail: false, maxBytes: FrameStorage.maxPNGBytes, masked: false, check: {})
     let decoded = try XCTUnwrap(NSBitmapImageRep(data: frame.png))
     XCTAssertEqual([decoded.pixelsWide, decoded.pixelsHigh], [400, 240])
+    XCTAssertEqual(decoded.cgImage?.colorSpace?.name, CGColorSpace.sRGB)
+    var offset = 8
+    while offset + 12 <= frame.png.count {
+      let size = frame.png[offset..<(offset + 4)].reduce(0) { $0 * 256 + Int($1) }
+      XCTAssertNotEqual(String(decoding: frame.png[(offset + 4)..<(offset + 8)], as: UTF8.self), "iCCP")
+      offset += 12 + size
+    }
     XCTAssertEqual(frame.regions, [CGRect(x: 0, y: 0, width: 400, height: 240)])
   }
 

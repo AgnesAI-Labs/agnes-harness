@@ -1,10 +1,13 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { Request } from '../../cua/src/tool/protocol.ts'
+import { Request, SystemInputRequest } from '../../cua/src/tool/protocol.ts'
 
-// This is the portable request surface. Host-only resources and system-input
-// opt-ins must never become ordinary Helper parameters.
+// Only the two explicitly supported foreground routes accept the opt-in.
+const system = new Map(SystemInputRequest.anyOf.map(({ properties }) => [properties.method.const, properties.params]))
 const path = new URL('../native/Sources/CUAProtocol/Methods.swift', import.meta.url)
-const methods = Request.anyOf.map(({ properties }) => [properties.method.const, properties.params])
+const methods = Request.anyOf.map(({ properties }) => {
+  const name = properties.method.const
+  return [name, ['mouseMove', 'pressKey'].includes(name) ? system.get(name) : properties.params]
+})
 function rule(schema) {
   if (schema.$id === 'CuaArgument' || schema.$id === 'CuaValue') return '.json'
   if (schema.anyOf) return '.oneOf([' + schema.anyOf.map(rule).join(', ') + '])'

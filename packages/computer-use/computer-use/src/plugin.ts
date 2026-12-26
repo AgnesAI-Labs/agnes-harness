@@ -34,7 +34,7 @@ function publicActionResult(op: { method: string }, value: unknown): unknown {
       permissions: caps.permissions,
       sessionLocked: caps.sessionLocked,
       platform: caps.platform,
-      systemInput: true,
+      systemInput: caps.systemInput === true,
       methods: publicMethods.filter(
         (method) => Array.isArray(caps.methods) && (caps.methods as unknown[]).includes(method),
       ),

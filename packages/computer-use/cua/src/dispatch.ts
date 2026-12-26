@@ -33,6 +33,8 @@ const recovery = {
   CAPTURE_ENUMERATION_FAILED: 'stop',
   CAPTURE_FAILED: 'stop',
   ENCODE_FAILED: 'stop',
+  IMAGE_VALIDATION_FAILED: 'stop',
+  IMAGE_DELIVERY_FAILED: 'stop',
   DESKTOP_QUEUE_TIMEOUT: 'wait_user',
   USER_BUSY: 'wait_user',
   AMBIGUOUS: 'handoff',

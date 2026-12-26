@@ -15,7 +15,7 @@ import {
 import { check, digest, type Pending } from './review.js'
 
 type Baseline = { app: string; window: string | undefined; id: string; expires: number }
-type WindowScope = 'metadata' | 'displayed' | 'shown' | 'pixel' | 'window'
+type WindowScope = 'metadata' | 'displayed' | 'shown' | 'shownPixel' | 'pixel' | 'window'
 type ShowReview = Readonly<{ appHandle: string; toolUseId: string }>
 type WindowStamp = { bounds: string; version?: string }
 type Coverage = { version: string; through: number; seen: Uint8Array; incomplete: boolean }
@@ -472,7 +472,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     const scope = known.get(id)
     if (!scope) throw Error('STALE_TARGET')
     if (scope === 'window') return
-    if (scope === 'pixel') {
+    if (scope === 'pixel' || scope === 'shownPixel') {
       if (!pixelMethods.has(method)) throw Error('WINDOW_NOT_EXPOSED')
       return
     }
@@ -568,7 +568,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     if (op.method === 'show' && op.params.windowId) require(op.params.windowId, 'show')
     const target = op.method === 'getState' && op.params.windowId
     if (target) require(target, 'getState')
-    const limited = !!target && prior.get(target) !== 'window' && prior.get(target) !== 'shown'
+    const limited = !!target && prior.get(target) !== 'window' && prior.get(target) !== 'shown' && prior.get(target) !== 'shownPixel'
     // A limited read replaces the CG inventory even when the reply is lost.
     // Retire its read references before sending. Keep independent AX siblings.
     if (limited) {
@@ -612,9 +612,11 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
         check(shot.windowId === id, 'INVALID_RESULT')
         const scope = current.get(id)
         check(scope, 'STALE_TARGET')
-        if (scope !== 'window' && scope !== 'pixel') {
+        if (scope !== 'window' && scope !== 'pixel' && scope !== 'shownPixel') {
           const next = new Map(current)
-          next.set(id, 'pixel')
+          // Keep the verified shown window's ability to return an AX tree.
+          // Metadata-only screenshots remain limited to a CG refresh.
+          next.set(id, scope === 'shown' ? 'shownPixel' : 'pixel')
           known = next
           remember(id)
         }

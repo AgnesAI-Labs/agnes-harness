@@ -18,6 +18,7 @@ it.each(['darwin', 'win32', 'linux'])('scopes registered read options to %s', (p
   } as never)
   const tool = tools[0]
   if (!tool?.modelParameters) throw Error('Missing Computer Use model parameters')
+  expect(tool.description.length).toBeLessThanOrEqual(4096)
   expect(tool.description.includes('nextCursor')).toBe(platform === 'darwin')
   expect(tool.description.includes('coverage.limits')).toBe(platform === 'darwin')
   if (platform === 'darwin') {

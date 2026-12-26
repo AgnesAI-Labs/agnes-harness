@@ -303,7 +303,7 @@ extension FrameTests {
     XCTAssertThrowsError(try PixelControl.regions([root, slider, sensitive], in: bounds))
     for (role, subrole, label) in [
       ("AXTextField", "AXSecureTextField", ""), ("AXWebArea", nil, ""),
-      ("AXUnknown", nil, ""), ("AXStaticText", nil, "验证码"), ("AXButton", nil, "Sign in"),
+      ("AXUnknown", nil, ""), ("AXStaticText", nil, "验证码"), ("AXButton", nil, "Security code"),
       ("AXGroup", "AXSecureTextField", ""), ("AXSheet", nil, ""),
     ] {
       let node = PixelControl(role: role, subrole: subrole, frame: bounds, label: label, value: nil)

@@ -133,6 +133,7 @@ package enum Method: String, CaseIterable, Sendable {
         "windowId": .optional(.nonempty),
         "snapshotId": .nonempty,
         "elementId": .nonempty,
+        "useSystemInput": .optional(.boolean),
       ]) { return true }
       if matches(params, [
         "appHandle": .nonempty,
@@ -141,6 +142,7 @@ package enum Method: String, CaseIterable, Sendable {
         "x": .number(0, nil, false),
         "y": .number(0, nil, false),
         "relative": .optional(.flag(false)),
+        "useSystemInput": .optional(.boolean),
       ]) { return true }
       if matches(params, [
         "appHandle": .nonempty,
@@ -149,6 +151,7 @@ package enum Method: String, CaseIterable, Sendable {
         "x": .number(0, 999, true),
         "y": .number(0, 999, true),
         "relative": .flag(true),
+        "useSystemInput": .optional(.boolean),
       ]) { return true }
       return false
     case .click:
@@ -227,6 +230,7 @@ package enum Method: String, CaseIterable, Sendable {
       if matches(params, [
         "appHandle": .nonempty,
         "windowId": .optional(.nonempty),
+        "useSystemInput": .optional(.boolean),
         "key": .nonempty,
         "modifiers": .optional(.array(.string)),
       ]) { return true }

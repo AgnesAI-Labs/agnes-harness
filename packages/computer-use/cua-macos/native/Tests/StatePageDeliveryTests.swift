@@ -20,8 +20,9 @@ final class StatePageDeliveryTests: XCTestCase {
   }
 
   func testSensitiveModelLabelsAreRedactedWithoutHidingAddressableRows() {
-    XCTAssertEqual(Observation.stateLabel("Sign in"), "")
-    XCTAssertEqual(Observation.stateLabel("登录 Chrome？"), "")
+    XCTAssertEqual(Observation.stateLabel("Sign in"), "Sign in")
+    XCTAssertEqual(Observation.stateLabel("登录 Chrome？"), "登录 Chrome？")
+    XCTAssertEqual(Observation.stateLabel("Password"), "")
     XCTAssertEqual(Observation.stateLabel("地址和搜索栏"), "地址和搜索栏")
   }
 

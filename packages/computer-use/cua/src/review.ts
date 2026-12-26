@@ -103,6 +103,7 @@ export type TargetFacts = Readonly<{
   allowSemanticHover?: boolean
   deniedEffects?: readonly string[]
   /** Independently accepted system mechanisms for this platform and build. */
+  desktopInputPreference?: boolean
   c10?: readonly SystemInputMethod[]
   validUntilTick?: number
 }>
@@ -340,6 +341,7 @@ function verifyEffects(op: CuaOperation, facts: TargetFacts, subject: Subject) {
   return {
     effects,
     native: !!binding?.native,
+    systemInputEnabled: facts.desktopInputPreference === true && facts.allowSystemInput && facts.way === 'system_input',
     fieldConfirmation: !!facts.fieldWrite,
     localPreview: !!subject.localPreview,
     reopen,

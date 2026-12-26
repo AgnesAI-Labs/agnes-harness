@@ -10,6 +10,8 @@ export type ComputerFrame = Readonly<{
   height: number
   grantRevision: number
   until: number
+  /** Optional deadline for the inference receipt only. Never extends image access. */
+  receiptUntil?: number
   current(): boolean
   settle(delivered: boolean): void
 }>

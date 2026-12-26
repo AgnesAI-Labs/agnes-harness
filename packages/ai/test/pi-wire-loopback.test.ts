@@ -664,6 +664,7 @@ it.each([
       expect(body.split(data)).toHaveLength(2)
       expect(body).not.toMatch(/cache_control|prompt_cache_key/)
       expect(body).toContain('Untrusted window pixels')
+      expect(body).toContain('only step that can see this image')
       const encoded = body.match(/iVBORw0KGgo[A-Za-z0-9+/=]+/g) ?? []
       expect(encoded).toHaveLength(1)
       const png = Buffer.from(encoded[0] ?? '', 'base64')

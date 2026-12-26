@@ -70,6 +70,7 @@ type Entry = {
   candidate: FrameCandidate
   bytes: Uint8Array
   current: () => boolean
+  receipt?: { until: number; current(): boolean }
   settle: ComputerFrame['settle']
   timer: ReturnType<typeof setTimeout>
   callSeq: number
@@ -163,7 +164,17 @@ class TransientComputerFrames {
     const key = frame.frame
     const timer = setTimeout(
       () => {
-        if (this.#pending.get(id)?.timer === timer) this.drop(id)
+        const pending = this.#pending.get(id)
+        if (pending?.timer === timer) {
+          // Consumed bytes are already wiped. Only a single inference
+          // receipt can outlive the image transport deadline.
+          if (pending.consumed && pending.receipt && pending.receipt.until > performance.now()) {
+            pending.timer = setTimeout(() => {
+              if (this.#pending.get(id) === pending) this.drop(id)
+            }, pending.receipt.until - performance.now())
+            pending.timer.unref()
+          } else this.drop(id)
+        }
         if (this.#delivered.get(key)?.timer === timer) this.#delivered.delete(key)
       },
       Math.max(0, until - performance.now()),
@@ -177,6 +188,12 @@ class TransientComputerFrames {
       timer,
       consumed: false,
       current: valid,
+      ...(frame.receiptUntil !== undefined && frame.receiptUntil > until && {
+        receipt: {
+          until: Math.min(frame.receiptUntil, performance.now() + 30_000),
+          current,
+        },
+      }),
       candidate: { toolUseId: id, seq: 0, bytes: image.bytes.length, pixels: image.pixels, selected: false },
     })
   }
@@ -260,6 +277,7 @@ class TransientComputerFrames {
             )
           } finally {
             entry.bytes.fill(0)
+            entry.bytes = new Uint8Array()
           }
         },
       })),
@@ -271,9 +289,15 @@ class TransientComputerFrames {
     this.#pending.delete(id)
     entry.bytes.fill(0)
     try {
-      const delivered = success && entry.consumed && entry.current()
+      const receipt = entry.receipt
+      const delivered =
+        success &&
+        entry.consumed &&
+        (receipt
+          ? performance.now() < receipt.until && receipt.current() === true && performance.now() < receipt.until
+          : entry.current())
       entry.settle(delivered)
-      if (delivered) {
+      if (delivered && (!receipt || entry.current())) {
         this.#delivered.set(entry.frame, { timer: entry.timer, current: entry.current })
         return
       }

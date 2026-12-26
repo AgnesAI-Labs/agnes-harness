@@ -241,7 +241,7 @@ it('rotates metadata independently of AX siblings and retires delivered coordina
     expect(await run(list)).toEqual(rows())
     expect(frames[0]?.current()).toBe(false)
     await expect(run({ method: 'click', params: { ...target, x: 0, y: 0 } })).rejects.toThrow(
-      'NATIVE_UNAVAILABLE',
+      'STALE_SNAPSHOT',
     )
     await expect(
       run({ method: 'wait', params: { ...target, condition: 'pixels', after, timeoutMs: 100 } }),

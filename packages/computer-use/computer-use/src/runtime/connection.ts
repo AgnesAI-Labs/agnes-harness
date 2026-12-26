@@ -118,7 +118,9 @@ export async function connectDesktop(
               ? ['getCapabilities', 'getActionSchema']
               : [...localMethods, ...capabilities.methods],
           ...interactionScope(limits),
-          allowSystemInput: false,
+          ...(platform.systemInput?.() && !limits?.maxWay
+            ? { allowSystemInput: true, maxWay: 'system_input', c10: capabilities.systemInput }
+            : { allowSystemInput: false }),
         },
         rules?.providerBuild === identity.integrity ? rules : undefined,
       )
@@ -198,6 +200,7 @@ export async function connectDesktop(
       return handoffs
     }
     const methods = applicationMethods({
+      ...(platform.systemInput && { systemInput: platform.systemInput }),
       scope,
       device,
       owner,

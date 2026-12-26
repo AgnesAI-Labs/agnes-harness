@@ -225,7 +225,8 @@ extension Frame {
           base = try edge == originalEdge ? protected :
             maskedWindow(protected, geometry: geometry, regions: regions)
         } else {
-          base = try edge == originalEdge ? protected : resizedWindow(protected, geometry: geometry)
+          // Even at native size, convert display profiles before ImageIO can embed iCCP.
+          base = try sRGBWindow(protected, geometry: geometry)
         }
         let safe = numbered ? try numberedWindow(base, geometry: geometry, boxes: regions) : base
         try validate()
@@ -333,14 +334,15 @@ extension WindowRef {
   }
 }
 
-private func resizedWindow(_ image: CGImage, geometry: FrameGeometry) throws -> CGImage {
+private func sRGBWindow(_ image: CGImage, geometry: FrameGeometry) throws -> CGImage {
   guard FrameStorage.fits(image), let stride = FrameStorage.rgbaStride(geometry.width),
+    let space = CGColorSpace(name: CGColorSpace.sRGB),
     let canvas = CGContext(
       data: nil, width: geometry.width, height: geometry.height,
-      bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+      bitsPerComponent: 8, bytesPerRow: stride, space: space,
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
   else { throw Refusal.unavailable }
-  canvas.interpolationQuality = .low
+  canvas.interpolationQuality = image.width == geometry.width && image.height == geometry.height ? .none : .low
   canvas.draw(image, in: CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height))
   guard let scaled = canvas.makeImage() else { throw Refusal.unavailable }
   return scaled
@@ -355,9 +357,10 @@ private func maskedWindow(_ image: CGImage, geometry: FrameGeometry, regions: [C
   -> CGImage
 {
   guard !regions.isEmpty, FrameStorage.fits(image), let stride = FrameStorage.rgbaStride(geometry.width),
+    let space = CGColorSpace(name: CGColorSpace.sRGB),
     let canvas = CGContext(
       data: nil, width: geometry.width, height: geometry.height,
-      bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+      bitsPerComponent: 8, bytesPerRow: stride, space: space,
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
   else { throw Refusal.forbidden }
   let extent = CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height)

@@ -15,6 +15,7 @@ import type { DesktopDevice, SessionScope } from './platform.js'
 import type { createVision } from './vision.js'
 
 interface Application {
+  systemInput?(): boolean
   scope: SessionScope
   device: DesktopDevice
   owner: Call
@@ -86,7 +87,7 @@ export function applicationMethods(context: Application): MethodDevice {
       op.method !== 'moveWindow' &&
       !('relative' in op.params && op.params.relative)
     )
-      check(op.params.windowId && vision.delivered(op.params.windowId))
+      if (!op.params.windowId || !vision.delivered(op.params.windowId)) throw Error('STALE_SNAPSHOT')
   }
 
   return {
@@ -95,6 +96,7 @@ export function applicationMethods(context: Application): MethodDevice {
     identity: candidate?.identity ?? owner.rootId,
     ...(channel ? { connection: channel.connection } : { discovery }),
     clipboard,
+    ...(context.systemInput && { systemInput: context.systemInput }),
     mode: owner.permissionMode,
     selected: !!candidate,
     ...(candidate && { bundle: candidate.bundle }),
@@ -180,7 +182,7 @@ export function applicationMethods(context: Application): MethodDevice {
         validate()
         checkCoordinates(op)
         const write = operationKind(op.method) === 'write'
-        if (write || ['getState', 'listWindows', 'screenshot', 'wait'].includes(op.method)) vision.retire()
+        if (write || ['screenshot', 'wait'].includes(op.method)) vision.retire()
         const windowId = 'windowId' in op.params ? op.params.windowId : undefined
         const recordWrite =
           write && !['sendKeyEvent', 'toggleMouse', 'paste', 'mouseMove'].includes(op.method)
@@ -198,9 +200,12 @@ export function applicationMethods(context: Application): MethodDevice {
         if (recordWrite) await record?.('before')
         const started = performance.now()
         check(send)
+        if ('useSystemInput' in op.params && op.params.useSystemInput && !context.systemInput?.())
+          throw Error('BLOCKED')
         if (op.method === 'getApp') requireSelection()
         if (readsPixels(op)) {
-          check((op.method !== 'screenshot' || stage) && vision.pixels(call))
+          check(vision.pixels(call))
+          if (op.method === 'screenshot' && !stage) throw Error('IMAGE_DELIVERY_FAILED')
           history.reserve(owner, op.method === 'wait' ? 'wait' : 'screenshot')
         }
         const commit = windows.begin(op, id.toolUseId)
@@ -221,6 +226,8 @@ export function applicationMethods(context: Application): MethodDevice {
         )
           validate()
         commit(result)
+        // commit validates the full list against this operation's schema.
+        if (op.method === 'listWindows') vision.reconcile(result as CuaResult<'listWindows'>)
         if (op.method === 'screenshot' && 'pixelWidth' in result) {
           check(result.windowId === windowId)
           const sameFrame = await vision.publish(result, stage, grantRevision, started, signal)
@@ -231,6 +238,7 @@ export function applicationMethods(context: Application): MethodDevice {
           history.settle(call, operationId, op.method, 'dispatched' in result ? result.dispatched : undefined)
         return result
       } catch (error) {
+        if (op.method === 'listWindows') vision.retire()
         end()
         if (error instanceof Error && error.message === 'CLEANUP_FAILED') scope.stop()
         throw error

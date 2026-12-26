@@ -38,6 +38,7 @@ export interface DesktopSession {
 }
 
 export interface DesktopPlatform {
+  systemInput?(): boolean
   platform: 'darwin' | 'win32'
   actionCatalog?: NonNullable<CuaProvider['actionCatalog']>
   afterHandoff(profile: string, id: ActionReviewCall, seq: number): boolean

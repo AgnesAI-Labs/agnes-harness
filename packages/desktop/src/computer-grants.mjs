@@ -347,6 +347,12 @@ export function computerGrants(home) {
     forget,
     stop,
     mode,
+    systemInput(value) {
+      check(typeof value === 'boolean')
+      const next = { ...prefs, systemInput: value }
+      save(preferences, JSON.stringify(next))
+      prefs = next
+    },
     animation(value) {
       check(typeof value === 'boolean')
       if (prefs.animations === value) return
@@ -362,6 +368,7 @@ export function computerGrants(home) {
       return {
         mode: prefs.mode,
         animation: prefs.animations,
+        systemInput: prefs.systemInput === true,
         grants: all().map(({ id, term, record: { name, bundle, revision } }) => ({
           id,
           term,

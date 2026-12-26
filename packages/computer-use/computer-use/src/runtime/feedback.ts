@@ -9,15 +9,21 @@ const preference = 'desktop-control-prefs.json'
 
 // Read only the Desktop-owned preference. An invalid file cannot turn on
 // feedback. It has no bearing on application grants or lease validity.
+export function systemInputEnabled(home: string) {
+  return preferenceEnabled(home, 'systemInput')
+}
 function animation(home: string) {
+  return preferenceEnabled(home, 'animations')
+}
+function preferenceEnabled(home: string, key: 'animations' | 'systemInput') {
   let fd: number | undefined
   try {
     const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
     fd = openSync(join(home, preference), flags)
     if (ownerFile(fd).size > 1024) return false
-    return JSON.parse(readFileSync(fd, 'utf8'))?.animations === true
+    return JSON.parse(readFileSync(fd, 'utf8'))?.[key] === true
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    return key === 'animations' && (error as NodeJS.ErrnoException).code === 'ENOENT'
   } finally {
     if (fd !== undefined) closeSync(fd)
   }

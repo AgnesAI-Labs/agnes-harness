@@ -50,6 +50,7 @@ export interface SampleReview {
 }
 
 export interface MethodDevice {
+  systemInput?(): boolean
   owner: Call
   target: LaunchSpec
   identity: string
@@ -198,7 +199,9 @@ function bindTask(scope: ReviewScope, seq: number, policy: string, current: Inte
     ...new Set([...(prior?.deniedEffects ?? []), ...(current.deniedEffects ?? [])]),
   ])
   const limits: InteractionConstraints = Object.freeze({
-    maxWay: prior?.maxWay === 'background' || current.maxWay === 'background' ? 'background' : 'focus',
+    ...(prior?.maxWay || current.maxWay
+      ? { maxWay: prior?.maxWay === 'background' || current.maxWay === 'background' ? 'background' : 'focus' }
+      : {}),
     allowReopen: current.allowReopen === true && prior?.allowReopen !== false,
     allowSemanticHover: current.allowSemanticHover !== false && prior?.allowSemanticHover !== false,
     deniedEffects,
@@ -312,6 +315,8 @@ export function methodReview(
         const sourceHash = digest(source)
         const request = digest(op)
         const device = await open(id, op, signal, report, seq)
+        if ('useSystemInput' in op.params && (!device.systemInput?.() || limits.maxWay))
+          throw Error('INVALID_REQUEST')
         const mode = device.mode
         check(scope.task === task && device.target.platform === platform)
         check(isMode(mode) && mode === device.owner.permissionMode)
@@ -357,7 +362,10 @@ export function methodReview(
         check(sourceHash === digest(source) && digest(input) === request)
         // Keep the review live through a single signed launch and its process receipt.
         const opening = platform === 'darwin' && (op.method === 'getApp' || op.method === 'launchApp')
-        const deadline = performance.now() + (opening || plan.reopen ? 30000 : 12000)
+        // A consumed screenshot is acknowledged at inference completion.
+        // Keep its review alive for that receipt, not the image bytes.
+        const longReview = opening || plan.reopen || op.method === 'screenshot'
+        const deadline = performance.now() + (longReview ? 30_000 : 12_000)
         active = {
           id,
           reviewedId,

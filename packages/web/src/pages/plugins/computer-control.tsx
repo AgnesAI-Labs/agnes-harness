@@ -457,6 +457,21 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             />
           </SettingsItem>
           <SettingsItem
+            label={t('允许请求使用系统鼠标和键盘', 'Allow system mouse and keyboard requests')}
+            description={t(
+              '允许在已授权的前台应用中移动真实鼠标或发送系统按键。按应用授权时不再逐次询问。切换会断开当前控制连接。',
+              'Allow real pointer movement and system keystrokes in approved foreground apps. App mode does not prompt per action. Changing this disconnects active controls.',
+            )}
+          >
+            <StateSwitch
+              label={t('允许请求使用系统鼠标和键盘', 'Allow system mouse and keyboard requests')}
+              checked={state?.systemInput === true}
+              busy={busy === 'systemInput'}
+              disabled={disabled || !state || errors.preferences}
+              onToggle={(next) => void run('systemInput', next)}
+            />
+          </SettingsItem>
+          <SettingsItem
             label={t('授权模式', 'Permission mode')}
             description={
               state?.mode === 'step'

@@ -148,7 +148,7 @@ it('only a native resume notification can wait beyond ordinary pairing, never be
 
 it('covers the full method contract and rejects malformed requests before native dispatch', () => {
   const { capabilities } = createProvider()
-  expect(capabilities.systemInput).toEqual([])
+  expect(capabilities.systemInput).toEqual(['mouseMove', 'pressKey'])
   const directed = ['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag', 'scroll']
   expect(capabilities.methods).toEqual(expect.arrayContaining(directed))
   const vectors: ['allow' | 'deny', { method: string; params: object }][] = JSON.parse(

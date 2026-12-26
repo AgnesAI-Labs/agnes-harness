@@ -217,7 +217,7 @@ final class KeyboardTests: XCTestCase {
   }
 
   func testProtectedLabelsBlockKeyboardOperations() throws {
-    for label in ["API Key", "login", "验证码", "Token", "密钥", "pass-code", "授权"] {
+    for label in ["API Key", "verification code", "验证码", "Token", "密钥", "pass-code", "驗證碼"] {
       XCTAssertTrue(KeyboardPlan.sensitive(label))
     }
     XCTAssertFalse(KeyboardPlan.sensitive("Body"))
@@ -266,7 +266,8 @@ final class KeyboardTests: XCTestCase {
 
   func testSignedApplicationCommandWithWindowFocusAndNoEditor() throws {
     let chord: Object = ["appHandle": "editor", "key": "n", "modifiers": ["command"]]
-    for extra: Object in [["elementId": "button"], ["useSystemInput": true], ["key": "v"]] {
+    XCTAssertNoThrow(try signedCall("pressKey", chord.merging(["useSystemInput": true]) { $1 }))
+    for extra: Object in [["elementId": "button"], ["useSystemInput": "yes"], ["key": "v"]] {
       XCTAssertThrowsError(try signedCall("pressKey", chord.merging(extra) { $1 }))
     }
     let call = try signedCall("pressKey", chord)

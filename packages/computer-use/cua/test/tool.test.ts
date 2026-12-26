@@ -21,15 +21,21 @@ it.each(['text', 'vision'] as const)('leaves method choice to the model in the %
   )
   expect(guide).toMatch(/keyboard[^.]*app[^.]*windowId/i)
   expect(guide).not.toMatch(/never submit[.,]/i)
-  expect(guide).toMatch(/submit without[^.]*explicit authorization[^.]*separate human confirmation/i)
+  expect(guide).not.toMatch(/separate human confirmation|confirm closeWindow separately/i)
   expect(guide).toMatch(/independent evidence[^.]*accept/i)
-  expect(guide).toMatch(/handoff for login or identity verification/i)
+  expect(guide).not.toMatch(/handoff for login or identity verification/i)
   expect(guide).toMatch(/dispatched is absent[^.]*unknown/i)
   expect(guide).toMatch(/never ask the user[^.]*handoff[^.]*past action/i)
   expect(guide).toMatch(/nextCursor[^.]*cursor/)
   expect(guide).toContain('coverage.limits')
   if (view === 'text') expect(guide).not.toMatch(/screenshot|pixel|image|frame/i)
-  else expect(guide).toMatch(/screenshot[^.]*wait\.after/)
+  else {
+    expect(guide).toMatch(/screenshot\. Use its call ID as wait\.after/)
+    expect(guide).toContain('only for the next inference')
+    expect(actionDescription(view, {
+      platform: 'darwin', expandedState: true, statePages: true, systemInput: ['pressKey', 'mouseMove'],
+    }).length).toBeLessThanOrEqual(4096)
+  }
 })
 
 it('distinguishes recoverable failures from refusals and uncertain writes', () => {

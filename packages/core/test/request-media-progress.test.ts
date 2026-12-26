@@ -85,6 +85,7 @@ async function capture(scenario: string) {
   let duringCheck: (() => void) | undefined
   const delivered: boolean[] = []
   const received: string[] = []
+  let restoreClock: (() => void) | undefined
   provider.models = () => [model]
   provider.describeRoute = () => ({
     adapter: { id: 'pi', version: '0' },
@@ -139,6 +140,12 @@ async function capture(scenario: string) {
       if (scenario === 'revoked on send') active = false
       if (scenario === 'invalid grant on send') active = '[]' as never
       for (const frame of frames) received.push(frame.consume())
+      if (scenario.startsWith('slow ')) {
+        const now = performance.now()
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 12000)
+        restoreClock = () => clock.mockRestore()
+        if (scenario === 'slow revoked') active = false
+      }
     },
   })
   const registry = new ToolRegistry()
@@ -189,6 +196,7 @@ async function capture(scenario: string) {
             frame: 'f',
             grantRevision: 1,
             until: performance.now() + 9000,
+            ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 29000 }),
             current: () => {
               duringCheck?.()
               return active
@@ -286,9 +294,16 @@ async function capture(scenario: string) {
     const progress = rows.filter((r) => r.type === 'x/core/computer-action')
     return { received, delivered, progress, rows, key: session.key }
   } finally {
+    restoreClock?.()
     await session.close()
   }
 }
+
+it.each(['slow success', 'slow revoked'])('settles consumed frames after slow inference (%s)', async scenario => {
+  const { received, delivered } = await capture(scenario)
+  expect(received).toEqual([pixels])
+  expect(delivered).toEqual([scenario === 'slow success'])
+})
 
 it.each([
   'changed model',

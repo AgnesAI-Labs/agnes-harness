@@ -162,26 +162,27 @@ struct PixelControl: Equatable {
   }
 
   static func sensitive(_ text: String) -> Bool {
+    // Guard credential-bearing fields, not navigation labels or business actions.
     let folded = text.precomposedStringWithCompatibilityMapping
       .folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive],
                locale: Locale(identifier: "en_US_POSIX")).lowercased()
     let words = folded.split { !$0.isLetter && !$0.isNumber }
-    if words.contains(where: { ["pin", "mfa", "sso", "totp", "oauth", "bearer", "cvv", "cvc", "pwd"].contains($0) }) {
+    if words.contains(where: { ["pin", "totp", "bearer", "cvv", "cvc", "pwd"].contains($0) }) {
       return true
     }
     let normalized = words.joined()
     return [
-      "password", "passcode", "login", "signin", "verification", "onetime", "authentication",
-      "securitycode", "qrcode", "keychain", "systemsettings", "permission", "authorize",
-      "passkey", "secret", "token", "otp", "2fa", "captcha", "creditcard", "securitykey",
-      "logon", "signon", "passphrase", "credential", "authenticate", "authenticator",
-      "authorization", "authorisation", "multifactor", "twofactor", "twostep", "securitypin",
+      "password", "passcode", "verificationcode", "onetimecode",
+      "securitycode", "keychain",
+      "passkey", "secret", "token", "otp", "creditcard", "securitykey",
+      "passphrase", "credential",
+      "securitypin",
       "pincode", "authcode", "accesscode", "recoverycode", "backupcode", "recoveryphrase",
       "seedphrase", "privatekey", "apikey", "accesskey", "signingkey", "encryptionkey",
-      "recoverykey", "keypair", "sshkey", "secretkey", "sessioncookie", "systempreferences",
+      "recoverykey", "keypair", "sshkey", "secretkey", "sessioncookie",
       "密钥", "密鑰", "秘钥", "私钥", "私鑰", "口令", "凭据", "憑證", "通行码", "通行密钥",
-      "助记词", "恢复码", "备份码", "动态码", "安全码", "令牌", "双重验证", "身份验证",
-      "密碼", "登入", "驗證", "認證", "系統設定", "二維碼", "密码", "登录", "验证码", "验证", "认证", "二维码", "扫码", "授权", "系统设置",
+      "助记词", "恢复码", "备份码", "动态码", "安全码", "令牌",
+      "密碼", "驗證碼", "密码", "验证码",
     ].contains { normalized.contains($0) }
   }
 

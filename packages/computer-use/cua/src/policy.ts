@@ -61,6 +61,7 @@ export function accessFor(mode: Mode, identity: Ref, grant: GrantState, session:
 type VerifiedEffects = Readonly<{
   effects: ReadonlySet<string>
   native: boolean
+  systemInputEnabled?: boolean
   fieldConfirmation?: boolean
   localPreview: boolean
   reopen: boolean
@@ -98,9 +99,8 @@ export function approvalFor(
     (verified?.localPreview && op.method !== 'typeText' && op.method !== 'setValue') ||
     effects.has('paste') ||
     effects.has('closeWindow') ||
-    op.method === 'activate' ||
     (op.method === 'launchApp' && !target?.signedLaunch) ||
-    ('useSystemInput' in op.params && op.params.useSystemInput)
+    ('useSystemInput' in op.params && op.params.useSystemInput && !verified?.systemInputEnabled)
   )
     return 'human_once'
   const selected = op.method === 'getApp' && target?.alreadySelected === true && risk === 'ordinary'

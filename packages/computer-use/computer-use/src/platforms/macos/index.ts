@@ -7,6 +7,7 @@ import { actionConsole } from '../../diagnostics/actions.js'
 import { connectLocal } from '../../diagnostics/local.js'
 import type { HandoffViewer } from '../../runtime/handoff-control.js'
 import { afterHandoff } from '../../runtime/handoff-store.js'
+import { systemInputEnabled } from '../../runtime/feedback.js'
 import { createDesktopMount } from '../../runtime/session.js'
 import { desktopLocator } from './approval.js'
 import { type Command, type IO, interactive, runMacCommand } from './commands.js'
@@ -19,6 +20,7 @@ export function macNativeAction(
   viewer?: HandoffViewer | 'session',
 ) {
   return createDesktopMount(profile, {
+    systemInput: () => systemInputEnabled(home),
     platform: 'darwin',
     actionCatalog: macActionCatalog,
     afterHandoff: (profile, id, seq) => afterHandoff(home, profile, id, seq),

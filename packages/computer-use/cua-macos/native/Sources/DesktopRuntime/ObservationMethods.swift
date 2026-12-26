@@ -232,7 +232,7 @@ extension Desktop {
             bounds: captureTarget.bounds,
             geometry: FrameGeometry(bounds: frame.bounds, width: frame.width, height: frame.height),
             regions: frame.regions, snapshotId: call.toolUseId,
-            expires: .now + .seconds(15), revision: revision,
+            expires: .now + .seconds(30), revision: revision,
             identity: identity))
         lightWindow(call, lease: lease, window: captureTarget.id)
         return frame.result(publicTarget)
@@ -325,7 +325,9 @@ extension Desktop {
     let verified = editor.map { candidate in
       tree.controls.filter { candidate.matches($0, revision) }.count == 1
     } ?? false
-    let duration = screenshot ? 15000 : (model ? 30000 : 15000)
+    // Match the coordinate lifetime of CG-only Desktop screenshots.
+    // A shorter AX-backed lease could expire during model inference.
+    let duration = genericScreenshot || (!screenshot && model) ? 30000 : 15000
     var observation = Observation(
       target: target, window: identity, elements: screenshot ? SnapshotRows() : tree.controls,
       depth: options.depth, limit: options.limit, revision: revision,

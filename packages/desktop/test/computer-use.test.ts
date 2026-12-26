@@ -77,13 +77,17 @@ it.each([
   const closed = Promise.withResolvers<void>()
   let screenRecording = false
   let animation = true
+  let systemInput = false
   let disconnected = false
   const controller = computerUseController(
     paths,
     dialog,
     true,
     {
-      snapshot: () => ({ mode: 'app', grants: [], animation }),
+      snapshot: () => ({ mode: 'app', grants: [], animation, systemInput }),
+      systemInput: (value: boolean) => {
+        systemInput = value
+      },
       animation: (value: boolean) => {
         animation = value
       },
@@ -257,6 +261,8 @@ it.each([
     return
   }
   if (mode === 'screen-missing') {
+    await expect(controller.handle('systemInput', 'true')).rejects.toThrow()
+    expect(await controller.handle('systemInput', true)).toMatchObject({ systemInput: true })
     await expect(controller.handle('animation', 'false')).rejects.toThrow()
     expect(await controller.handle('animation', false)).toMatchObject({ animation: false })
     expect(disconnected).toBe(false)
@@ -662,7 +668,11 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(() => first.animation('false')).toThrow()
   first.animation(false)
   const reopened = open()
-  expect(reopened.snapshot()).toMatchObject({ animation: false, grants: first.snapshot().grants })
+  expect(reopened.snapshot()).toMatchObject({ animation: false, systemInput: false, grants: first.snapshot().grants })
+  reopened.systemInput(true)
+  expect(open().snapshot().systemInput).toBe(true)
+  reopened.systemInput(false)
+  expect(open().snapshot().systemInput).toBe(false)
   expect(readFileSync(file)).toEqual(savedData)
   expect(await reopened.authorize({ ...request(), historyOwner: 'e'.repeat(64) }, signal)).toHaveProperty(
     'error',

@@ -868,6 +868,13 @@ export function computerAccess(home, settings, ask, visible, changed = () => {},
       return snapshot
     },
     animation: grants.animation,
+    systemInput(value) {
+      check(typeof value === 'boolean')
+      if (value === grants.snapshot().systemInput) return
+      disable()
+      grants.systemInput(value)
+      publish()
+    },
     mode(mode) {
       check(mode === 'app' || mode === 'step')
       if (mode === grants.modeName) return

@@ -489,6 +489,8 @@ it.each([
 )
 
 it.each([
+  ['read', 'IMAGE_VALIDATION_FAILED', 'failed', 'IMAGE_VALIDATION_FAILED'],
+  ['read', 'IMAGE_DELIVERY_FAILED', 'failed', 'IMAGE_DELIVERY_FAILED'],
   ['read', 'CATALOG_TIMEOUT', 'failed', 'CATALOG_TIMEOUT'],
   ['read', 'private-failure-detail', 'failed', 'READ_FAILED'],
   ['read', 'CONTROL_LOST', 'failed', 'CONTROL_LOST'],

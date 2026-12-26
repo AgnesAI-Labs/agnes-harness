@@ -202,6 +202,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         throw Error('Still active')
       return
     }
+    if (action === 'systemInput' && typeof value === 'boolean') return access.systemInput(value)
     if (action === 'animation' && typeof value === 'boolean') return access.animation(value)
     if (action === 'revoke') return access.revoke(value)
     if (action === 'mode' && (value === 'app' || value === 'step')) {

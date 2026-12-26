@@ -23,10 +23,13 @@ it('clears stale grants, refreshes visible settings and checks again after retur
   let accessibility = true
   let inputIsolated = false
   let animation = true
+  let systemInput = false
   const settings = vi.fn(async (operation: string, value?: boolean) => {
+    if (operation === 'systemInput' && typeof value === 'boolean') systemInput = value
     if (operation === 'animation' && typeof value === 'boolean') animation = value
     return {
       animation,
+      systemInput,
       enabled: true,
       requested: true,
       installed: true,
@@ -141,6 +144,13 @@ it('clears stale grants, refreshes visible settings and checks again after retur
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
     await act(async () => toggle?.click())
     expect(settings).toHaveBeenCalledWith('animation', false)
+    const input = Array.from(panel.querySelectorAll<HTMLButtonElement>('[role=switch]')).find((button) =>
+      /允许请求使用系统鼠标和键盘|Allow system mouse/.test(button.getAttribute('aria-label') ?? ''),
+    )
+    expect(input?.getAttribute('aria-checked')).toBe('false')
+    await act(async () => input?.click())
+    expect(settings).toHaveBeenCalledWith('systemInput', true)
+    expect(input?.getAttribute('aria-checked')).toBe('true')
     expect(toggle?.getAttribute('aria-checked')).toBe('false')
     expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(0)
   } finally {

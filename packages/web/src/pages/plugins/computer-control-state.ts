@@ -12,6 +12,7 @@ export type Operation =
   | 'mode'
   | 'revoke'
   | 'animation'
+  | 'systemInput'
 
 export type State = {
   enabled: boolean
@@ -30,6 +31,7 @@ export type State = {
   inputIsolated: boolean
   guiding?: Permission
   animation: boolean
+  systemInput?: boolean
   mode: 'app' | 'step'
   history?: { id: string; until: number }[]
   grants: { id: string; name: string; bundle: string; term: 'session' | 'persistent' }[]
@@ -54,7 +56,7 @@ type DeviceValue = Pick<
   | 'inputIsolated'
   | 'guiding'
 >
-type PreferenceValue = Pick<State, 'animation' | 'mode' | 'history' | 'grants' | 'platform'>
+type PreferenceValue = Pick<State, 'systemInput' | 'animation' | 'mode' | 'history' | 'grants' | 'platform'>
 
 export type Query<T> = Readonly<{ value: T | null; busy: boolean; error: boolean }>
 export type ControlSnapshot = Readonly<{
@@ -95,6 +97,7 @@ function preferencesOf(state: State): PreferenceValue {
       : undefined
   return {
     animation: state.animation !== false,
+    systemInput: state.systemInput === true,
     mode: state.mode === 'step' ? 'step' : 'app',
     ...(state.history ? { history: state.history } : {}),
     grants: Array.isArray(state.grants) ? state.grants : [],

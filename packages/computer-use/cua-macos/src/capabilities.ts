@@ -45,7 +45,7 @@ export const macCapabilities = declareCapabilities({
   appLevelAccessibility: true,
   keyboard: ['app'],
   directedScroll: true,
-  systemInput: [],
+  systemInput: ['mouseMove', 'pressKey'],
   features: [
     'backgroundScreenshot',
     'semanticClick',

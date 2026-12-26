@@ -652,6 +652,9 @@ describe('connection window targets', () => {
     const read = refs.begin({ method: 'screenshot', params: { ...app, windowId: 'activated' } })
     read(screenshot('activated'))
     refs.require('activated', 'click')
+    const refresh = refs.begin({ method: 'getState', params: { ...app, windowId: 'activated' } })
+    refresh({ ...observed('activated', [row('activated')]), tree: 'AXWindow' })
+    refs.require('activated', 'invoke')
   })
 
   it('cannot resurrect a cleared or replaced window set through pending completions', () => {

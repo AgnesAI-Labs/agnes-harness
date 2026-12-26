@@ -613,7 +613,9 @@ async function installComputerAccess(paths, origin, transport) {
     if (
       !local(event) ||
       typeof action !== 'string' ||
-      (action === 'animation' ? typeof value !== 'boolean' : value !== undefined && typeof value !== 'string')
+      (action === 'animation' || action === 'systemInput'
+        ? typeof value !== 'boolean'
+        : value !== undefined && typeof value !== 'string')
     )
       throw Error('Not available')
     if (

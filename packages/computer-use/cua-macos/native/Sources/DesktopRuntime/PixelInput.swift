@@ -171,7 +171,7 @@ extension Desktop {
       guard [.click, .mouseMove, .drag, .scroll].contains(call.kind) else {
         throw Refusal.forbidden
       }
-      guard p["elementId"] == nil, p["useSystemInput"] as? Bool != true, !call.semanticHover,
+      guard p["elementId"] == nil, !call.semanticHover,
         call.kind != .click || (p["windowId"] as? String) != nil
       else { throw Refusal.forbidden }
       try access.requireControl()
@@ -239,6 +239,13 @@ extension Desktop {
     check: @escaping () throws -> Void
   ) throws -> Object {
     let preflight = try preparePixelOperation(call, target: target, check: check)
+    let system = call.params["useSystemInput"] as? Bool == true
+    if system {
+      guard call.kind == .mouseMove else { throw Refusal.forbidden }
+      try InputAdmission.system.wait(until: min(deadline, .now + .seconds(1)),
+        ready: { InputAdmission.system.ready }, check: check,
+        pause: { Thread.sleep(forTimeInterval: 0.02) })
+    }
     let observation = preflight.observation
     let layer = preflight.layer
     let handles = preflight.handles
@@ -267,6 +274,23 @@ extension Desktop {
         for (index, step) in steps.enumerated() {
           try validate()
           switch step {
+          case .move(let point) where system:
+            guard let source = CGEventSource(stateID: .combinedSessionState) else {
+              throw Refusal.unavailable
+            }
+            let event = try pixelMouseEvent(source, type: .mouseMoved, point: point,
+              button: .left, flags: CGEventSource.flagsState(.combinedSessionState), clicks: 0)
+            event.setIntegerValueField(.mouseEventNumber, value: 0)
+            // Only the destination must be unobstructed. A panel covering a
+            // different part of the window cannot receive this mouse move.
+            let top = { VisualCoordinator.topWindow(at: point) }
+            let hit = Thread.isMainThread ? top() : DispatchQueue.main.sync(execute: top)
+            guard hit == Int(layer.id) else { throw WindowUnavailable() }
+            try validate()
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == observation.pid,
+              CGPreflightPostEventAccess() else { throw Refusal.forbidden }
+            guard InputAdmission.system.ready else { throw InputYield() }
+            event.post(tap: .cghidEventTap)
           case .move:
             guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
@@ -302,7 +326,9 @@ extension Desktop {
         }
         try validate()
         access.windowActivity?.didDispatch(target)
-        if let slot = VisualCoordinator.shared.slot(
+        // The real pointer already provides feedback. Do not introduce a
+        // tracking panel while AppKit is measuring tooltip dwell.
+        if !system, let slot = VisualCoordinator.shared.slot(
           access, lease: lease, epoch: call.epoch, actionID: call.operation),
           let start = preflight.startPoint
         {
@@ -319,7 +345,8 @@ extension Desktop {
     if call.kind != .mouseMove { evidence.retire(target) }
     switch call.kind {
     case .mouseMove:
-      return ["dispatched": true, "hoverRoute": "window-message", "systemPointerMoved": false]
+      return ["dispatched": true, "hoverRoute": system ? "system-pointer" : "window-message",
+        "systemPointerMoved": system]
     default:
       return ["dispatched": true]
     }

@@ -7,8 +7,8 @@ import type { desktopApproval } from './desktop-approval.js'
 type Stage = Parameters<ReturnType<ActionReviewPort['invocation']>['invoke']>[3]
 // WindowWait.run accepts at most two masked samples per pixel wait.
 export const pixelWaitSamples = 2
-function check(ok: unknown): asserts ok {
-  if (!ok) throw Error('STALE_TARGET')
+function check(ok: unknown, code = 'STALE_TARGET'): asserts ok {
+  if (!ok) throw Error(code)
 }
 
 // A screenshot may authorize pixel coordinates only after the exact frame
@@ -20,7 +20,7 @@ export function createVision(
   revision: () => number,
 ) {
   let imageOwner: string | undefined
-  let active: { windowId: string; valid(): boolean; delivered: boolean } | undefined
+  let active: { windowId: string; bounds: CuaResult<'screenshot'>['bounds']; valid(): boolean; delivered: boolean } | undefined
   function clearImage() {
     imageOwner = undefined
   }
@@ -39,7 +39,8 @@ export function createVision(
     started: number,
     signal: AbortSignal,
   ) {
-    check(stage && result.mimeType === 'image/png')
+    check(stage, 'IMAGE_DELIVERY_FAILED')
+    check(result.mimeType === 'image/png', 'IMAGE_VALIDATION_FAILED')
     const bytes = Buffer.from(result.data, 'base64')
     const { pixelWidth: width, pixelHeight: height, windowId } = result
     check(
@@ -49,14 +50,20 @@ export function createVision(
         bytes.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
         bytes.readUInt32BE(16) === width &&
         bytes.readUInt32BE(20) === height,
+      'IMAGE_VALIDATION_FAILED',
     )
-    // The model normally spends several seconds generating the next step after
-    // a capture. Keep the frame alive for the full bounded transient window so
-    // it can still reach that next request and authorize frame coordinates.
+    // Image bytes expire independently. Only a delivered frame can leave
+    // a coordinate reference, which never renews on an AX read.
     const until = Math.max(started + 7000, performance.now() + 9900)
-    const valid = (): boolean =>
-      active === entry && performance.now() < until && current() && revision() === grantRevision && readable()
-    const entry = { windowId, valid, delivered: false }
+    const coordinateUntil = started + 30_000
+    const valid = (): boolean => performance.now() < until && entry.valid()
+    const entry = {
+      windowId,
+      bounds: { ...result.bounds },
+      delivered: false,
+      valid: (): boolean =>
+        active === entry && performance.now() < coordinateUntil && current() && revision() === grantRevision && readable(),
+    }
     active = entry
     try {
       check(valid())
@@ -68,9 +75,10 @@ export function createVision(
           height,
           grantRevision,
           until,
-          current: valid,
+          receiptUntil: coordinateUntil,
+          current: entry.valid,
           settle(ok) {
-            if (!valid()) return
+            if (!entry.valid()) return
             if (ok) entry.delivered = true
             else retire()
           },
@@ -89,7 +97,11 @@ export function createVision(
         }
     } catch (error) {
       retire()
-      throw error
+      signal.throwIfAborted()
+      if (error instanceof Error && error.message === 'STALE_TARGET') throw error
+      // Report the failing boundary without forwarding decoder or sink details.
+      if (error instanceof Error && error.name === 'SafeImageError') throw Error('IMAGE_VALIDATION_FAILED')
+      throw Error('IMAGE_DELIVERY_FAILED')
     }
   }
   function requirePixels() {
@@ -99,6 +111,16 @@ export function createVision(
 
   return {
     retire,
+    reconcile(rows: CuaResult<'listWindows'>) {
+      if (!active) return
+      const { windowId, bounds } = active
+      const row = rows.find((item) => item.windowId === windowId)
+      if (
+        !row || row.metadataOnly || !active.valid() ||
+        row.bounds.x !== bounds.x || row.bounds.y !== bounds.y ||
+        row.bounds.width !== bounds.width || row.bounds.height !== bounds.height
+      ) retire()
+    },
     delivered,
     publish,
     pixels,
