@@ -625,6 +625,7 @@ async function installComputerAccess(paths, origin, transport) {
       throw Error('Not available')
     if (
       action !== 'status' &&
+      action !== 'summary' &&
       (!mainWindow.isFocused() ||
         new URL(event.senderFrame.url).searchParams.has('remote') ||
         new URL(event.senderFrame.url).searchParams.get('page') !== 'plugins')

@@ -72,10 +72,35 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     const upgrade = row.trusted === true && row.desired === 'enabled' && row.integrity !== digest
     if (staged || upgrade) await enable()
   }
-  async function status() {
+  async function packageState() {
     const row = await plugin()
-    const enabled = active(row)
-    const update = !!row && (!bundled(row) || row.integrity !== digest)
+    return {
+      row,
+      enabled: active(row),
+      update: !!row && (!bundled(row) || row.integrity !== digest),
+    }
+  }
+  async function summary() {
+    const { row, enabled, update } = await packageState()
+    return {
+      enabled,
+      update,
+      installed: !!row,
+      requested: row?.desired === 'enabled',
+      helper: false,
+      ready: false,
+      desktopPeer: 'unavailable',
+      connection: 'unavailable',
+      available: false,
+      permissions: { accessibility: null, screenRecording: null },
+      probeFailed: false,
+      helperUnverified: false,
+      inputIsolated: false,
+      ...access.snapshot(),
+    }
+  }
+  async function status() {
+    const { row, enabled, update } = await packageState()
     let device
     let helperUnverified = false
     if (enabled) {
@@ -222,9 +247,11 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     defaults,
     cancelGuide: () => guide?.cancel(),
     status,
+    summary,
     enabled: async () => active(await plugin()),
     async handle(action, value) {
       if (action === 'status') return status()
+      if (action === 'summary') return summary()
       if (busy) throw Error('Busy')
       busy = true
       try {
