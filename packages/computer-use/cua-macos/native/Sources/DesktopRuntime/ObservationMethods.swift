@@ -94,11 +94,28 @@ extension Desktop {
     } else {
       publicTarget = nil
     }
+    let windows = observedWindowRows(target: publicTarget)
+    if let publicTarget,
+      windowStore.isMetadataTarget(publicTarget) ||
+        windows.contains(where: {
+          ($0["windowId"] as? String) == publicTarget && $0["metadataOnly"] as? Bool == true
+        })
+    {
+      let snapshot = recordElementSnapshot(windowID: publicTarget, elements: [:])
+      let focused = focusedWindowIDValue() as? String
+      let focusedValue: Any = focused.flatMap { id in
+        windows.contains { ($0["windowId"] as? String) == id } ? id : nil
+      } ?? NSNull()
+      return [
+        "appHandle": instance, "windowId": publicTarget,
+        "focusedWindowId": focusedValue, "snapshotId": snapshot, "tree": "",
+        "windows": windows, "truncated": false, "hasUnreadableElements": true,
+      ] as Object
+    }
     let projection = try projectStateText(
       requestedWindow: publicTarget, includeMenus: includeMenus, details: details,
       maxElements: maxElements, maxDepth: maxDepth, check: check)
     let snapshot = recordElementSnapshot(windowID: publicTarget, elements: projection.indexed)
-    let windows = observedWindowRows(target: publicTarget)
     var state: Object = [
       "appHandle": instance,
       "windowId": publicTarget.map { $0 as Any } ?? NSNull(),
@@ -170,11 +187,65 @@ extension Desktop {
       let (frame, _) = try screenshotFrame(identity, nodes: [], maxEdge: 320, check: check)
       try check()
       try identity.check()
-      try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.screenCurrent)
+      try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.captureCurrent)
       return frame.result(publicTarget)
     }
     // A failed recapture must not leave the previous write reference usable.
     evidence.discard(target)
+    if call.kind == .screenshot {
+      var captureTarget: MetadataScreenshotTarget?
+      var screenshotIdentity: WindowIdentity?
+      if let layer = windowStore.metadataLayer(for: target),
+        windowStore.identities[target] == nil
+      {
+        if let live = try? MetadataScreenshotTarget.live(owner: process, id: layer.id),
+          live.bounds == layer.bounds
+        {
+          captureTarget = live
+        }
+      } else if let identity = windowStore.identities[target],
+        identity.window.readOnly || identity.screenID == nil,
+        let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
+        let live = try? MetadataScreenshotTarget.live(owner: process, id: id),
+        live.bounds == identity.rect, !PixelControl.sensitive(identity.title)
+      {
+        captureTarget = live
+        screenshotIdentity = identity
+      }
+      if let captureTarget {
+        try demand(authorizedDesktop && !ownedSample)
+        guard params["cursor"] == nil else { throw Refusal.stale }
+        try access.check(lease, call.epoch)
+        let required = MethodAccess(.screenshot, params)
+        try demand(desktopAvailable() && required.permits(
+          accessibility: Permissions.accessibilityGranted, screen: CGPreflightScreenCaptureAccess()))
+        _ = try process.validate()
+        let deadline = DispatchTime.now() + .seconds(5)
+        let checkCapture = { [access] in
+          try Task.checkCancellation()
+          try check()
+          try access.check(lease, call.epoch)
+          guard DispatchTime.now() < deadline else { throw Refusal.unavailable }
+        }
+        let frame = try pixelBudget.capture(.screenshot, check: checkCapture) {
+          try captureTarget.captureBlocking(deadline: deadline, check: checkCapture)
+        }
+        try captureTarget.validate()
+        try check()
+        try frame.checkDelivery(id: captureTarget.id, bounds: captureTarget.bounds, current: true)
+        let revision = evidence.nextRevision(grant: call.grant, epoch: call.epoch)
+        evidence.recordPixel(
+          PixelObservation(
+            target: target, window: captureTarget.id, pid: process.pid,
+            bounds: captureTarget.bounds,
+            geometry: FrameGeometry(bounds: frame.bounds, width: frame.width, height: frame.height),
+            regions: frame.regions, snapshotId: call.toolUseId,
+            expires: .now + .seconds(15), revision: revision,
+            identity: screenshotIdentity))
+        lightWindow(call, lease: lease, window: captureTarget.id)
+        return frame.result(publicTarget)
+      }
+    }
     if call.kind == .getState, windowStore.catalog.values.contains(target) {
       // Refresh ownership and discard vanished references. A metadata-only
       // window is still a valid observation with an empty tree.
@@ -247,7 +318,7 @@ extension Desktop {
     let verified = editor.map { candidate in
       tree.controls.filter { candidate.matches($0, revision) }.count == 1
     } ?? false
-    let duration = screenshot ? 8000 : (model ? 30000 : 15000)
+    let duration = screenshot ? 15000 : (model ? 30000 : 15000)
     var observation = Observation(
       target: target, window: identity, elements: screenshot ? SnapshotRows() : tree.controls,
       depth: options.depth, limit: options.limit, revision: revision,
@@ -300,7 +371,7 @@ extension Desktop {
     if let frame {
       try demand(frame.captured + .seconds(3) > .now)
       if !ownedSample {
-        try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.screenCurrent)
+        try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.captureCurrent)
       }
     }
     if let focus = observation.visual?.focus {

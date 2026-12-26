@@ -43,6 +43,20 @@ extension VisualSlot {
   }
 }
 
+extension Desktop {
+  // Emit a window border cue for an authorized operation that is not tied to
+  // an Observation/WindowIdentity stream (app activation, off-screen capture,
+  // or metadata-only restoration).
+  func lightWindow(_ call: MethodCall, lease: String, window: CGWindowID, activity: Int? = nil) {
+    guard window != kCGNullWindowID,
+      let slot = VisualCoordinator.shared.slot(
+        access, lease: lease, epoch: call.epoch, actionID: call.operation)
+    else { return }
+    VisualCoordinator.shared.light(
+      slot, window: window, pid: process.pid, activity: activity ?? access.activity)
+  }
+}
+
 extension VisualCoordinator {
   private static func isAnimatorWindow(_ number: Int) -> Bool {
     guard number > 0,

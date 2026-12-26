@@ -15,7 +15,7 @@ import {
 import { check, digest, type Pending } from './review.js'
 
 type Baseline = { app: string; window: string | undefined; id: string; expires: number }
-type WindowScope = 'metadata' | 'displayed' | 'shown' | 'window'
+type WindowScope = 'metadata' | 'displayed' | 'shown' | 'pixel' | 'window'
 type ShowReview = Readonly<{ appHandle: string; toolUseId: string }>
 type WindowStamp = { bounds: string; version?: string }
 type Coverage = { version: string; through: number; seen: Uint8Array; incomplete: boolean }
@@ -289,9 +289,11 @@ export function createObservations(now: () => number) {
           const { dispatched, foregroundChanged, windowId } = validateActionResult<'show'>(op, result)
           check(
             (foregroundChanged === false && windowId !== null) ||
-              (dispatched && reopen && windowId === null &&
-                (foregroundChanged === false || (foregroundChanged === true &&
-                  facts.way === 'focus' && facts.allowActivation === true))),
+              (dispatched &&
+                reopen &&
+                windowId === null &&
+                (foregroundChanged === false ||
+                  (foregroundChanged === true && facts.way === 'focus' && facts.allowActivation === true))),
             dispatched ? 'READBACK_FAILED' : 'STALE_TARGET',
           )
         }
@@ -421,9 +423,10 @@ export function createObservations(now: () => number) {
 
 function windowScope(row: CuaWindowInfo, metadata?: ReadonlySet<string>): WindowScope {
   if (row.metadataOnly) return row.displayedOnSpace ? 'displayed' : 'metadata'
-  // A CG-only token cannot become writable. A show receipt can name an
-  // AX window before its first public listWindows or getState observation.
-  check(!metadata?.has(digest(row.windowId)), 'INVALID_RESULT')
+  // A CG-only opaque token cannot become writable. Public CG window numbers
+  // are stable decimal IDs and may gain an AX binding after background show
+  // or app restoration; a fresh full listing must still supply the new row.
+  check(!metadata?.has(digest(row.windowId)) || /^[1-9]\d*$/u.test(row.windowId), 'INVALID_RESULT')
   return 'window'
 }
 
@@ -445,17 +448,38 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
   // Keep negative evidence for this connection, even across an empty list,
   // a lost refresh or clear(). A retired CG token can never name an AX window.
   const metadata = new Set<string>()
-  let showPreflight: { candidates: 'displayed' | ReadonlySet<string>; review?: ShowReview } | undefined
+  let showPreflight:
+    | {
+        candidates: 'displayed' | ReadonlySet<string>
+        metadata?: boolean
+        review?: ShowReview
+      }
+    | undefined
   function clear() {
     showPreflight = undefined
     known = new Map()
   }
 
+  const pixelMethods: ReadonlySet<CuaMethod> = new Set([
+    'getState',
+    'screenshot',
+    'click',
+    'mouseMove',
+    'drag',
+    'scroll',
+  ])
   function require(id: string, method: CuaMethod) {
     const scope = known.get(id)
     if (!scope) throw Error('STALE_TARGET')
+    if (scope === 'window') return
+    if (scope === 'pixel') {
+      if (!pixelMethods.has(method)) throw Error('WINDOW_NOT_EXPOSED')
+      return
+    }
     // Display evidence alone cannot distinguish a recycled window number.
-    if (scope !== 'window' && method !== 'getState') throw Error('WINDOW_NOT_EXPOSED')
+    // Screenshots are read-only and may promote a metadata/displayed window
+    // to pixel input only after the frame is delivered back to the model.
+    if (method !== 'getState' && method !== 'screenshot') throw Error('WINDOW_NOT_EXPOSED')
   }
 
   /** Resolve a signed app-only preflight read without publishing its private references. */
@@ -472,8 +496,27 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     }
     const scopes = new Set(found.values())
     const displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
-    if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight))
-      throw Error('WINDOW_NOT_EXPOSED')
+    const allMetadata =
+      found.size > 0 && [...found.values()].every((scope) => scope === 'metadata' || scope === 'displayed')
+    const windowRows = [...found.entries()].filter(([, scope]) => scope === 'window')
+    const singleWindowWithMetadata =
+      method === 'show' &&
+      !displayedPreflight &&
+      windowRows.length === 1 &&
+      (scopes.has('metadata') || scopes.has('displayed')) &&
+      [...found.values()].every(
+        (scope) => scope === 'window' || scope === 'metadata' || scope === 'displayed',
+      )
+    const metadataKnown = rows.some(
+      (row) =>
+        found.has(row.windowId) &&
+        (row.displayedOnSpace === true || row.onCurrentSpace === true || row.isOnScreen),
+    )
+    const metadataPreflight =
+      method === 'show' && !displayedPreflight && ((allMetadata && metadataKnown) || singleWindowWithMetadata)
+    if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight && !metadataPreflight)) {
+      if (!metadataPreflight) throw Error('WINDOW_NOT_EXPOSED')
+    }
     // Only a signed Mac show can consume the helper's focus sample for this
     // review. The runtime never picks the first window or infers focus.
     const bound = method === 'show' && options?.platform === 'darwin' && review?.toolUseId && review.appHandle
@@ -484,6 +527,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     }
     showPreflight = {
       candidates: displayedPreflight ? 'displayed' : new Set(found.keys()),
+      ...(metadataPreflight && { metadata: true }),
       ...(bound && { review: { ...review } }),
     }
     // A private read can withdraw a public reference, never create or upgrade one.
@@ -493,6 +537,9 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       else if (fresh !== 'window') known.set(id, fresh)
     }
     if (displayedPreflight && rows[0]) metadata.add(digest(rows[0].windowId))
+    if (metadataPreflight) {
+      for (const [id, scope] of found) if (scope !== 'window') metadata.add(digest(id))
+    }
   }
 
   /** Call immediately before sending. Commit once, only after validating the live connection and grant. */
@@ -521,7 +568,13 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       known = new Map([...prior].filter(([, scope]) => scope === 'window'))
     }
     if (invalidating.has(op.method)) clear()
-    if (op.method !== 'show' && op.method !== 'listWindows' && op.method !== 'getState') return () => {}
+    if (
+      op.method !== 'show' &&
+      op.method !== 'listWindows' &&
+      op.method !== 'getState' &&
+      op.method !== 'screenshot'
+    )
+      return () => {}
 
     const request = structuredClone(op)
     const current = known
@@ -529,15 +582,46 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     return (result) => {
       if (consumed || current !== known) throw Error('STALE_TARGET')
       consumed = true
+      if (request.method === 'screenshot') {
+        const shot = validateActionResult<'screenshot'>(request, result, options)
+        const id = request.params.windowId
+        check(shot.windowId === id, 'INVALID_RESULT')
+        const scope = current.get(id)
+        check(scope, 'STALE_TARGET')
+        if (scope !== 'window' && scope !== 'pixel') {
+          const next = new Map(current)
+          next.set(id, 'pixel')
+          known = next
+          remember(id)
+        }
+        return
+      }
       const updates = new Map<string, WindowScope>()
       if (request.method === 'show') {
         const { dispatched, windowId, foregroundChanged } = validateActionResult<'show'>(request, result)
         // Authorization is checked against the reviewed facts above. Only an
         // empty Mac preflight can return a focus change without a window token.
-        check(foregroundChanged === false || (foregroundChanged === true &&
-          options?.platform === 'darwin' && candidates !== 'displayed' && candidates?.size === 0 &&
-          !!sample?.review && dispatched && windowId === null), 'STALE_TARGET')
-        if (candidates === 'displayed') {
+        check(
+          foregroundChanged === false ||
+            (foregroundChanged === true &&
+              options?.platform === 'darwin' &&
+              candidates !== 'displayed' &&
+              candidates?.size === 0 &&
+              !!sample?.review &&
+              dispatched &&
+              windowId === null),
+          'STALE_TARGET',
+        )
+        if (sample?.metadata) {
+          check(foregroundChanged === false, 'STALE_TARGET')
+          check(
+            windowId !== null && candidates !== 'displayed' && !!candidates && candidates.has(windowId),
+            'STALE_TARGET',
+          )
+          // The helper restored or disclosed a real window in the background.
+          // It becomes a read/screenshot target until a frame authorizes pixels.
+          updates.set(windowId, 'shown')
+        } else if (candidates === 'displayed') {
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.
           check(!dispatched && windowId !== null, 'STALE_TARGET')

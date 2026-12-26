@@ -33,6 +33,8 @@ import QuartzCore
         var lastSize: CGSize?
         var radius: CGFloat = 0
         var pointerTask: Task<Void, Never>?
+        /// A pointer instruction that arrived while its window was off-screen or on another Space.
+        var pendingPoint: CGPoint?
 
         @MainActor init(pid: Int32) {
             self.pid = pid
@@ -256,7 +258,15 @@ import QuartzCore
                     animated: animated)
             }
             e.border.layer.play(lit)
-            if pointed != .gone { e.pointer.prepare(size: frame.size, scale: screen.backingScaleFactor) }
+            if pointed != .gone {
+                e.pointer.prepare(size: frame.size, scale: screen.backingScaleFactor)
+                if let pending = e.pendingPoint {
+                    _ = e.pointer.move(to: pending)
+                    e.pendingPoint = nil
+                }
+            } else {
+                e.pendingPoint = nil
+            }
             e.pointer.show(pointed != .gone, animated: animated)
             e.pointer.layer.play(pointed)
             let level = NSWindow.Level(rawValue: rows?[i][kCGWindowLayer as String] as? Int ?? 0)
@@ -351,7 +361,10 @@ import QuartzCore
         // A pointer that is fading out stays and plays this action from where it rests.
         e.pointed.hold(owner, until: deadline.advanced(by: .seconds(Self.stay)))
         refresh()
-        guard e.panel.isVisible else { return }
+        guard e.panel.isVisible else {
+            e.pendingPoint = pt
+            return
+        }
         var taps = 0
         var hold: Double?
         var drag: (end: CGPoint, milliseconds: Int)?

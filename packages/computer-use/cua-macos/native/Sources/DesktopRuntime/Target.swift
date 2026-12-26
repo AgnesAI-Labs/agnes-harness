@@ -88,6 +88,22 @@ struct WindowIdentity {
   }
 }
 
+// A screenshot-authorized pixel target. Metadata windows have no AX identity;
+// identity-backed screenshots retain the same observation metadata for the
+// window-directed pointer route.
+struct PixelObservation {
+  let target: String
+  let window: CGWindowID
+  let pid: pid_t
+  let bounds: CGRect
+  let geometry: FrameGeometry
+  let regions: [CGRect]
+  let snapshotId: String
+  let expires: ContinuousClock.Instant
+  let revision: [String: Int]
+  var identity: WindowIdentity? = nil
+}
+
 struct ElementState {
   let id = ref()
   let control: Control

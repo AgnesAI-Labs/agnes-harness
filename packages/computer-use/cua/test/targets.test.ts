@@ -25,6 +25,17 @@ function row(windowId: string): CuaResult<'listWindows'>[number] {
 }
 const metadata = { ...row('m'), metadataOnly: true } as const
 const displayed = { ...metadata, windowId: 'd', displayedOnSpace: true, isOnScreen: false } as const
+function screenshot(windowId: string) {
+  return {
+    windowId,
+    pixelWidth: 1,
+    pixelHeight: 1,
+    bounds: { x: 1, y: 2, width: 30, height: 40 },
+    coordinateSpace: 'screenshot-pixels',
+    mimeType: 'image/png',
+    data: 'AAAA',
+  } as const
+}
 function observed(windowId: string | null, windows: CuaResult<'listWindows'>, appHandle = app.appHandle) {
   return parseResult(StateResult, {
     appHandle,
@@ -141,7 +152,14 @@ describe('connection window targets', () => {
     expect(() => refs.require('fresh', 'getState')).toThrow('STALE_TARGET')
     expect(() => refs.begin(read)).toThrow('STALE_TARGET')
     refs.require('new', 'getState')
-    for (const method of ['show', 'invoke', 'click', 'pressKey', 'closeWindow', 'screenshot'] as const)
+    expect(() => refs.require('new', 'screenshot')).not.toThrow()
+    for (const method of ['show', 'invoke', 'click', 'pressKey', 'closeWindow', 'typeText'] as const)
+      expect(() => refs.require('new', method)).toThrow('WINDOW_NOT_EXPOSED')
+    const shot = refs.begin({ method: 'screenshot', params: { ...app, windowId: 'new' } })
+    shot(screenshot('new'))
+    for (const method of ['click', 'mouseMove', 'drag', 'scroll', 'getState'] as const)
+      expect(() => refs.require('new', method)).not.toThrow()
+    for (const method of ['show', 'invoke', 'pressKey', 'closeWindow', 'typeText', 'handoff'] as const)
       expect(() => refs.require('new', method)).toThrow('WINDOW_NOT_EXPOSED')
   })
 
@@ -182,12 +200,12 @@ describe('connection window targets', () => {
         expect(refs.has('w')).toBe(false)
       }
     }
+    expect(() => refs.resolve('show', [row('w'), displayed])).toThrow('AMBIGUOUS')
     for (const rows of [
-      [row('w'), displayed],
       [displayed, metadata],
       [displayed, { ...displayed, windowId: 'x' }],
     ])
-      expect(() => refs.resolve('show', rows)).toThrow('WINDOW_NOT_EXPOSED')
+      expect(() => refs.resolve('show', rows)).toThrow('AMBIGUOUS')
     for (const foregroundChanged of [true, null]) {
       refs.resolve('show', [displayed])
       expect(() => refs.begin(appShow)({ ...changed, foregroundChanged })).toThrow()
@@ -249,7 +267,9 @@ describe('connection window targets', () => {
     expect(refs.has('twin')).toBe(false)
     refs.require('w', 'getState')
     expect(() => refs.require('w', 'click')).toThrow('WINDOW_NOT_EXPOSED')
-    expect(() => refs.resolve('show', [row('w'), displayed], review)).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [row('w'), row('twin'), displayed], review)).toThrow(
+      'WINDOW_NOT_EXPOSED',
+    )
     expect(() => refs.resolve('activate', twins, review)).toThrow('AMBIGUOUS')
     expect(() => fixture().refs.resolve('show', twins, review)).toThrow('AMBIGUOUS')
   })
@@ -260,10 +280,10 @@ describe('connection window targets', () => {
     refs.resolve('show', [row('w')])
     expect(() => refs.resolve('show', twins)).toThrow('AMBIGUOUS')
     expect(() => refs.begin(appShow)).toThrow('STALE_TARGET')
-    for (const method of ['activate', 'show'] as const) {
+    for (const method of ['activate', 'show'] as const)
       expect(() => refs.resolve(method, twins)).toThrow('AMBIGUOUS')
-      expect(() => refs.resolve(method, [row('w'), displayed])).toThrow('WINDOW_NOT_EXPOSED')
-    }
+    expect(() => refs.resolve('activate', [row('w'), displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [row('w'), displayed])).toThrow('AMBIGUOUS')
     for (const dispatched of [false, true]) {
       refs.resolve('show', [row('w')])
       const late = refs.begin(appShow)
@@ -424,9 +444,15 @@ describe('connection window targets', () => {
     for (const id of ['m', 'd']) {
       expect(refs.has(id)).toBe(true)
       refs.require(id, 'getState')
-      for (const method of ['typeText', 'screenshot', 'handoff', 'activate'] as const)
+      for (const method of ['typeText', 'handoff', 'activate', 'click', 'invoke'] as const)
         expect(() => refs.require(id, method)).toThrow('WINDOW_NOT_EXPOSED')
+      expect(() => refs.require(id, 'screenshot')).not.toThrow()
     }
+    const shot = refs.begin({ method: 'screenshot', params: { ...app, windowId: 'm' } })
+    shot(screenshot('m'))
+    expect(() => refs.require('m', 'click')).not.toThrow()
+    expect(() => refs.require('m', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.require('m', 'show')).toThrow('WINDOW_NOT_EXPOSED')
     refs.require('w', 'typeText')
     expect(() => refs.require('d', 'show')).toThrow('WINDOW_NOT_EXPOSED')
     expect(() => refs.begin({ method: 'show', params: { ...app, windowId: 'd' } })).toThrow(
@@ -455,16 +481,16 @@ describe('connection window targets', () => {
   it('resolves app-only targets without publishing discovery reads or weakening ambiguity checks', () => {
     const { refs, remembered } = fixture()
     refs.resolve('activate', [row('w')])
-    for (const method of ['show', 'activate'] as const) {
+    for (const method of ['show', 'activate'] as const)
       expect(() => refs.resolve(method, [row('x'), row('y')])).toThrow('AMBIGUOUS')
-      expect(() => refs.resolve(method, [row('x'), metadata])).toThrow('WINDOW_NOT_EXPOSED')
-    }
+    expect(() => refs.resolve('activate', [row('x'), metadata])).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [row('x'), metadata])).toThrow('AMBIGUOUS')
     expect(() => refs.resolve('activate', [])).toThrow('AMBIGUOUS')
     expect(() => refs.resolve('activate', [displayed])).toThrow('WINDOW_NOT_EXPOSED')
     expect(refs.has('w')).toBe(true)
     refs.resolve('show', [])
     expect(refs.has('w')).toBe(false)
-    expect(() => refs.resolve('show', [row('other'), metadata, displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [row('other'), metadata, displayed])).toThrow('AMBIGUOUS')
     refs.resolve('show', [displayed])
     expect(remembered).toEqual([])
     refs.begin({ method: 'show', params: app })({ ...shown, windowId: 'd' })
@@ -474,7 +500,7 @@ describe('connection window targets', () => {
     refs.require('d', 'getState')
     expect(() => refs.require('d', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
     expect(() => refs.require('d', 'show')).toThrow('WINDOW_NOT_EXPOSED')
-    expect(() => refs.require('d', 'screenshot')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.require('d', 'screenshot')).not.toThrow()
   })
 
   it('invalidates before every window change, including failed sends, and leaves ordinary operations alone', () => {
@@ -513,7 +539,7 @@ describe('connection window targets', () => {
     expect(() => refs.begin(show)({ ...shown, windowId: 'other' })).toThrow()
     expect(refs.has('w')).toBe(false)
     expect(() => refs.begin({ method: 'show', params: app })(shown)).toThrow()
-    expect(() => refs.resolve('show', [metadata, displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [metadata, displayed])).toThrow('AMBIGUOUS')
     refs.begin(list)([row('replacement')])
     expect(() => refs.begin(show)).toThrow('STALE_TARGET')
     refs.require('replacement', 'show')
@@ -534,6 +560,55 @@ describe('connection window targets', () => {
     expect(refs.has('x')).toBe(false)
     expect(remembered).toEqual([])
     refs.require('w', 'click')
+  })
+
+  it('promotes an app-scoped metadata show and numeric graduation only after fresh observations', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin' })
+    const review = { appHandle: 'a', toolUseId: 'review' }
+    const metadataRow = (windowId: string) => ({
+      ...row(windowId),
+      metadataOnly: true as const,
+      isOnScreen: false,
+      onCurrentSpace: true,
+    })
+    const rows = [metadataRow('182257'), metadataRow('182249')]
+    refs.resolve('show', rows, review)
+    const finish = refs.begin(appShow, 'review')
+    expect(() => finish({ windowId: '182257', dispatched: true, foregroundChanged: true })).toThrow(
+      'STALE_TARGET',
+    )
+    refs.resolve('show', rows, review)
+    const rejected = refs.begin(appShow, 'review')
+    expect(() => rejected({ windowId: 'unknown', dispatched: true, foregroundChanged: false })).toThrow(
+      'STALE_TARGET',
+    )
+    refs.resolve('show', rows, review)
+    refs.begin(
+      appShow,
+      'review',
+    )({
+      windowId: '182257',
+      dispatched: true,
+      foregroundChanged: false,
+    })
+    expect(refs.has('182249')).toBe(false)
+    expect(() => refs.require('182257', 'screenshot')).not.toThrow()
+    expect(() => refs.require('182257', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
+    const shot = refs.begin({ method: 'screenshot', params: { ...app, windowId: '182257' } })
+    shot({
+      windowId: '182257',
+      pixelWidth: 1,
+      pixelHeight: 1,
+      bounds: row('182257').bounds,
+      coordinateSpace: 'screenshot-pixels',
+      mimeType: 'image/png',
+      data: 'AAAA',
+    })
+    refs.require('182257', 'click')
+    // A fresh full listing can resolve the same public CG number to an AX window.
+    refs.begin(list)([row('182257')])
+    refs.require('182257', 'click')
+    expect(() => refs.require('182257', 'screenshot')).not.toThrow()
   })
 
   it('cannot resurrect a cleared or replaced window set through pending completions', () => {

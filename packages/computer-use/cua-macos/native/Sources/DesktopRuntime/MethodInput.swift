@@ -13,13 +13,16 @@ func methodKey(_ key: String) -> String {
 extension MethodCall {
   // An application scope permits the app's internal focus to choose the
   // receiver, never an arbitrary observed window or a matching button.
-  func keyboardTarget<Window: Equatable>(focused: Window?, windows: [String: Window]) throws -> String {
+  func keyboardTarget<Window: Equatable>(
+    focused: Window?, windows: [String: Window], windowId requestedWindowId: String? = nil
+  ) throws -> String {
     guard kind == .pressKey || kind == .sendKeyEvent, !releasesInput,
       let focused else { throw Refusal.stale }
     let matches = windows.filter { $0.value == focused }
     guard matches.count <= 1 else { throw Refusal.ambiguous }
+    let requested = requestedWindowId ?? params["windowId"] as? String
     guard let target = matches.first?.key,
-      params["windowId"] == nil || params["windowId"] as? String == target else { throw Refusal.stale }
+      requested == nil || requested == target else { throw Refusal.stale }
     return target
   }
 
@@ -48,6 +51,8 @@ extension Desktop {
   ) throws -> Any {
     let p = call.params
     let method = call.kind
+    let rawWindow = p["windowId"] as? String
+    let window = rawWindow.map { windowStore.internalID(for: $0) ?? $0 }
     if authorizedDesktop && !ownedSample {
       if method == .invoke, let snapshot = p["snapshotId"] as? String, elementSnapshot(snapshot) != nil {
         return try invokeElement(call, lease: lease, deadline: deadline, check: check)
@@ -61,11 +66,17 @@ extension Desktop {
       if method == .typeText {
         return try typeApplicationText(call, lease: lease, deadline: deadline, check: check)
       }
+      if [.click, .mouseMove, .drag, .scroll].contains(method), p["elementId"] == nil,
+        p["useSystemInput"] as? Bool != true, !call.semanticHover, let window,
+        evidence.pixelObservation(window) != nil
+      {
+        return try operatePixelInput(
+          call, lease: lease, deadline: deadline, target: window, check: check)
+      }
     }
     let prior = fieldWrite
     fieldWrite = nil
     let snapshot = p["snapshotId"] as? String
-    let window = p["windowId"] as? String
     let held: HeldInputs.Input?
     switch method {
     case .sendKeyEvent: held = .key(methodKey(try p.string("key")))
@@ -88,7 +99,8 @@ extension Desktop {
       let app = AXUIElementCreateApplication(process.pid)
       let focus = try app.checkedElement(kAXFocusedWindowAttribute)
       guard process.isCurrent, focus?.belongs(to: process.pid) == true else { throw Refusal.stale }
-      target = try call.keyboardTarget(focused: focus, windows: windows.mapValues { $0.window.ax })
+      target = try call.keyboardTarget(
+        focused: focus, windows: windows.mapValues { $0.window.ax }, windowId: window)
     } else {
       target = try evidence.target(window: window, snapshot: snapshot)
     }
@@ -213,22 +225,27 @@ extension Desktop {
     try check()
     _ = try process.validate()
     let app = AXUIElementCreateApplication(process.pid)
-    guard let focus = try app.checkedElement(kAXFocusedUIElementAttribute),
-      focus.belongs(to: process.pid) else { throw Refusal.stale }
-    let role = try focus.checkedRead(kAXRoleAttribute) as? String ?? ""
-    let subrole = try focus.subrole()
-    guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
-      subrole == nil || subrole != kAXSecureTextFieldSubrole else { throw Refusal.forbidden }
-    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
-      kAXHelpAttribute] {
-      if let value = focus.read(attr) as? String, KeyboardPlan.sensitive(value) {
+    // AX-less apps still maintain an internal keyboard focus for process-
+    // directed events. When AX exposes a focused control, never type into a
+    // secure or sensitive one; otherwise follow the application's own focus.
+    let focus = app.element(kAXFocusedUIElementAttribute)
+    if let focus, !focus.belongs(to: process.pid) { throw Refusal.stale }
+    if let focus {
+      let role = try focus.checkedRead(kAXRoleAttribute) as? String ?? ""
+      let subrole = try focus.subrole()
+      guard role != "AXSecureTextField",
+        subrole == nil || subrole != kAXSecureTextFieldSubrole else { throw Refusal.forbidden }
+      for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
+        kAXHelpAttribute] {
+        if let value = focus.read(attr) as? String, KeyboardPlan.sensitive(value) {
+          throw Refusal.forbidden
+        }
+      }
+      if let identifier = focus.read(kAXIdentifierAttribute) as? String,
+        KeyboardPlan.sensitive(identifier)
+      {
         throw Refusal.forbidden
       }
-    }
-    if let identifier = focus.read(kAXIdentifierAttribute) as? String,
-      KeyboardPlan.sensitive(identifier)
-    {
-      throw Refusal.forbidden
     }
     if let requested = p["windowId"] as? String {
       guard let token = windowStore.internalID(for: requested),
@@ -243,7 +260,10 @@ extension Desktop {
       throw Refusal.forbidden
     }
     if p["snapshotId"] != nil || p["elementId"] != nil {
-      guard p["snapshotId"] != nil, p["elementId"] != nil else { throw Refusal.invalidRequest }
+      guard p["snapshotId"] != nil, p["elementId"] != nil, let focus else {
+        throw p["snapshotId"] != nil && p["elementId"] != nil
+          ? Refusal.stale : Refusal.invalidRequest
+      }
       let element = try stateElement(call, check: check)
       guard CFEqual(element, focus) else { throw Refusal.stale }
     }

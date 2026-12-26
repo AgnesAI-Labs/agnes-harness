@@ -92,7 +92,7 @@ extension Desktop {
     let inspection: PixelInspection?
     switch access {
     case .desktop:
-      guard identity.screenCurrent else { throw Refusal.stale }
+      guard identity.captureCurrent else { throw Refusal.stale }
       inspection = nil
       source = .full(identity)
     case .sample:

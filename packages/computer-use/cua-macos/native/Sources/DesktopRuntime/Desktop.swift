@@ -7,6 +7,7 @@ final class EvidenceStore {
   private(set) var active = [String: Observation]()
   private var comparisons = [String: Observation]()
   private var pixels = [String: PixelBaseline]()
+  private var screenshots = [String: PixelObservation]()
   private var sequence = 0
   var hover: PointerHover?
   let semanticHover = AXHover<AXUIElement>()
@@ -31,6 +32,22 @@ final class EvidenceStore {
     discard(target)
     active[target] = observation
     pixels[target] = baseline
+    if let visual = observation.visual {
+      screenshots[target] = PixelObservation(
+        target: target, window: visual.window, pid: observation.window.window.owner.pid,
+        bounds: observation.window.rect, geometry: visual.geometry, regions: visual.regions,
+        snapshotId: observation.id, expires: observation.expires,
+        revision: observation.revision, identity: observation.window)
+    }
+  }
+
+  func recordPixel(_ observation: PixelObservation) {
+    discard(observation.target)
+    screenshots[observation.target] = observation
+  }
+
+  func pixelObservation(_ target: String) -> PixelObservation? {
+    screenshots[target]
   }
 
   func baseline(_ target: String) -> Observation? {
@@ -51,6 +68,7 @@ final class EvidenceStore {
 
   func retire(_ target: String) {
     clearInput(target)
+    screenshots.removeValue(forKey: target)
     if let current = active.removeValue(forKey: target) { comparisons[target] = current }
   }
 
@@ -59,18 +77,31 @@ final class EvidenceStore {
     active[target] = nil
     comparisons[target] = nil
     pixels[target] = nil
+    screenshots[target] = nil
   }
 
   func retain(_ windows: WindowStore) {
-    let previous = Set(active.keys).union(comparisons.keys)
-    for target in previous where windows.identities[target] == nil { discard(target) }
+    let catalog = Set(windows.catalog.values)
+    let previous = Set(active.keys).union(comparisons.keys).union(screenshots.keys)
+    for target in previous
+    where windows.identities[target] == nil && !catalog.contains(target) {
+      discard(target)
+    }
   }
 
   func evictExpired(grant: Int, epoch: Int, now: ContinuousClock.Instant = .now) {
-    for target in Set(active.keys).union(comparisons.keys) {
-      guard let entry = baseline(target) else { continue }
-      if entry.expires <= now || entry.revision["grantRevision"] != grant
-        || entry.revision["controlEpoch"] != epoch {
+    for target in Set(active.keys).union(comparisons.keys).union(screenshots.keys) {
+      if let shot = screenshots[target],
+        shot.expires <= now || shot.revision["grantRevision"] != grant
+          || shot.revision["controlEpoch"] != epoch
+      {
+        discard(target)
+        continue
+      }
+      if let entry = baseline(target),
+        entry.expires <= now || entry.revision["grantRevision"] != grant
+          || entry.revision["controlEpoch"] != epoch
+      {
         discard(target)
       }
     }
@@ -182,9 +213,13 @@ final class Desktop {
       (identity.screenID ?? identity.catalogID ?? identity.window.binding.number).map(String.init)
     }).union(next.catalog.keys.map(String.init))
     pruneElementSnapshots(liveWindows: livePublic)
-    access.windowActivity?.publish(windows.mapValues {
-      .init(pid: $0.window.owner.pid, id: $0.screenID, ax: $0.window.ax)
-    })
+    var recipients = windows.mapValues {
+      WindowActivity.Recipient(pid: $0.window.owner.pid, id: $0.screenID, ax: $0.window.ax)
+    }
+    for (token, layer) in next.metadataTargets {
+      recipients[token] = WindowActivity.Recipient(pid: layer.pid, id: layer.id, ax: nil)
+    }
+    access.windowActivity?.publish(recipients)
   }
 
   func invalidateWindows() {

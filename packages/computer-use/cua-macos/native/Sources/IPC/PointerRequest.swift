@@ -93,9 +93,11 @@ struct PointerRequest {
     }
   }
 
-  init(method: String, params p: Object, drag: DragTiming = .standard) throws {
+  init(method: String, params p: Object, drag: DragTiming = .standard,
+    resolvingWindowId: String? = nil) throws
+  {
     guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(p) else { throw Refusal.forbidden }
-    windowId = p["windowId"] as? String
+    windowId = resolvingWindowId ?? p["windowId"] as? String
     snapshotId = p["snapshotId"] as? String
     let plane: Space = p["relative"] as? Bool == true ? .relative : .pixel
     func point(_ x: String, _ y: String) throws -> Endpoint {

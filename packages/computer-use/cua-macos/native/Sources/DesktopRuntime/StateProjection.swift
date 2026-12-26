@@ -97,11 +97,10 @@ extension Desktop {
         }
       }
       if requestedMatches.isEmpty {
-        // A known window on another Space reports that fact; a metadata-only
-        // or otherwise unexposed window yields an empty tree.
-        if let wanted, WindowSpace.read(wanted).current == false {
-          throw Refusal.unavailable
-        }
+        // Accessibility has no root for this window (AX-less apps, another
+        // Space or a transient omission). Return an empty window tree rather
+        // than the unrelated application roots or a generic UNAVAILABLE.
+        return ("", [:], false, true, nil)
       } else {
         let dialog = requestedMatches.contains { root in
           let role = (try? reader.attribute(root, "AXRole") as? String) ?? ""

@@ -26,8 +26,13 @@ extension Desktop {
     #else
       try demand(!call.sample)
     #endif
-    if call.kind != .getState, call.kind != .show, let token = p["windowId"] as? String,
-      windowStore.isMetadataTarget(token) { throw WindowDiscovery.NoExposedWindow() }
+    let pixelInput: Set<CUAProtocol.Method> = [.click, .mouseMove, .drag, .scroll]
+    if call.kind != .getState, call.kind != .show, call.kind != .screenshot,
+      !pixelInput.contains(call.kind), let token = p["windowId"] as? String,
+      windowStore.isMetadataTarget(token)
+    {
+      throw WindowDiscovery.NoExposedWindow()
+    }
     switch call.kind {
     case .getCapabilities, .listApps, .findApps, .handoff, .launchApp:
       throw Refusal.forbidden
@@ -42,7 +47,9 @@ extension Desktop {
     case .listWindows:
       let before = access.activity
       let rows = try publicListWindows(baseline: call.toolUseId, deadline: deadline, check: check)
-      if authorizedDesktop && !ownedSample && rows.count > 1 {
+      if authorizedDesktop && !ownedSample && rows.count > 1,
+        !(windows.count <= 1 && !windowStore.catalog.isEmpty)
+      {
         // An incomplete sample can still be listed, but cannot authorize show.
         let sample = try? showSample(showContext())
         showPreflights.record(call, lease: lease, sample: sample?.activity == before ? sample : nil)
@@ -52,7 +59,7 @@ extension Desktop {
       return try observe(call, lease: lease, deadline: deadline, stateBytes: stateBytes, check: check)
     case .activate:
       guard authorizedDesktop, !ownedSample else { throw Refusal.forbidden }
-      return try activateApplication(call, deadline: deadline, check: check)
+      return try activateApplication(call, lease: lease, deadline: deadline, check: check)
     case .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
       return try operateWindow(call, lease: lease, deadline: deadline, admission: admission,
         showReview: showReview, check: check)

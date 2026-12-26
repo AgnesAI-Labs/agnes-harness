@@ -239,6 +239,23 @@ extension WindowIdentity {
     return WindowLayer.canCapture(layers, pid: window.owner.pid, bounds: rect, id: screenID,
       space: WindowSpace.read(screenID), stageManager: WindowSpace.stageManager)
   }
+
+  // A full-window desktop capture may target a window that is ordered out or
+  // on another Space. Bind only the owner, exact CG number, geometry and
+  // normal layer; this never grants pointer/input access on its own.
+  var captureCurrent: Bool {
+    guard let id = catalogID ?? screenID ?? window.binding.number, id != kCGNullWindowID,
+      let app = try? window.owner.validate(),
+      let records = try? WindowLayer.catalog(pid: window.owner.pid)
+    else { return false }
+    let matches = records.filter { $0.0.id == id }
+    guard matches.count == 1, let layer = matches.first?.0,
+      layer.pid == window.owner.pid, layer.layer == 0, layer.alpha == 1,
+      layer.bounds == rect, !PixelControl.sensitive(matches.first?.1 ?? ""),
+      app.processIdentifier == window.owner.pid
+    else { return false }
+    return true
+  }
 }
 
 // One short-lived, unnumbered derivative of the masked frame. It can only

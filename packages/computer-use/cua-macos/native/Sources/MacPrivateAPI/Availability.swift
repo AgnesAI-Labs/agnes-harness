@@ -87,6 +87,19 @@ package struct PrivateAcceptance {
     guard host.supportedABI else { return nil }
     return PrivateAcceptance(host: host, mechanisms: [.axIdentity])
   }
+
+  // Window-directed pointer input selected only after a screenshot-authorized
+  // CG window check, owner process validation and geometry revalidation.
+  // The availability layer still requires the resolved symbols and post
+  // permission; the caller must retain the exact window and lease checks.
+  package static func windowTargetedInput() -> PrivateAcceptance? {
+    let host = PrivateAPIHost.running()
+    guard host.supportedABI else { return nil }
+    let route: PrivateAvailability.Delivery = .skyLight
+    return PrivateAcceptance(
+      host: host, mechanisms: [.axIdentity, .privatePID, .windowPointer],
+      receipts: [.process(route), .window(route)])
+  }
 }
 
 package struct PrivateAvailability {

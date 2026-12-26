@@ -5,7 +5,9 @@ extension InputDispatch {
     let scope = AXHoverScope(lease: lease, target: observation.target, snapshot: observation.id,
       revision: observation.revision, activity: activity)
     do {
-      let request = try PointerRequest(method: call.method, params: call.params)
+      let request = try PointerRequest(
+        method: call.method, params: call.params,
+        resolvingWindowId: call.params["windowId"] == nil ? nil : observation.target)
       try scope.admit(request, grant: call.grant, epoch: call.epoch,
         authorized: authorized && !call.sample && !call.history && !observation.requiresCreatedEditor
           && !observation.window.window.readOnly,

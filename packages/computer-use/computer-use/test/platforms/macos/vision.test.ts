@@ -164,7 +164,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         expect(method.operationId).not.toBe(preflight?.operationId)
         preflight = undefined
         if (remote && rotate) token = 'parked-B'
-        return { dispatched: false, windowId: remote ? token : 'w', foregroundChanged: false }
+        return { dispatched: false, windowId: metadataOnly ? token : 'w', foregroundChanged: false }
       }
       const metadata = () =>
         windows.map((row) => ({
@@ -213,7 +213,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         return { ...op.params, snapshotId: 'new', tree: '', truncated: false, windows: [] }
       if (op.method === 'screenshot')
         return {
-          windowId: 'w',
+          windowId: op.params.windowId,
           mimeType: 'image/png',
           coordinateSpace: 'screenshot-pixels',
           data: png().toString('base64'),
@@ -383,14 +383,27 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     fake.fault = ''
     expect(await summary()).toEqual(cold)
     const noWindow = { kind: 'deny', code: 'WINDOW_NOT_EXPOSED' }
-    expect(await run('show', { appHandle: 'a' })).toMatchObject(noWindow)
+    // An app-level show can restore a metadata-only window without foreground focus.
+    expect(await run('show', { appHandle: 'a' })).toMatchObject({
+      dispatched: false,
+      windowId: 'parked',
+      foregroundChanged: false,
+    })
     expect(await run('listWindows', { appHandle: 'a' })).toMatchObject([{ metadataOnly: true }])
     expect(await run('show', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
     expect(await run('getState', { appHandle: 'a', windowId: 'parked' })).toMatchObject({ snapshotId: 'new' })
     remote = true
     token = 'parked'
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'parked' })
-    expect(await run('screenshot', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
+    fake.confirm.mockResolvedValue(true)
+    expect(await run('screenshot', { appHandle: 'a', windowId: 'parked' })).toMatchObject({
+      windowId: 'parked',
+      pixelWidth: 1,
+      pixelHeight: 1,
+    })
+    expect(fake.confirm.mock.calls.map(([reason]) => reason)).toEqual(['readPixels', 'pixels'])
+    fake.confirm.mockReset()
+    stage.mockClear()
     rotate = true
     token = 'parked-A'
     expect(await run('show', { appHandle: 'a' })).toEqual({
@@ -400,7 +413,6 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     })
     const at = (windowId: string) => ({ appHandle: 'a', windowId })
     expect(await run('getState', at('parked-A'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
-    expect(await run('screenshot', at('parked-B'))).toMatchObject(noWindow)
     expect(await run('show', at('parked-B'))).toMatchObject(noWindow)
     expect(await run('getState', at('parked-B'))).toMatchObject({
       windowId: 'parked-B',
@@ -411,7 +423,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     })
     expect(await run('getState', at('parked-B'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     expect(await run('click', { ...at('parked-C'), x: 1, y: 2 })).toMatchObject(noWindow)
-    expect(await run('screenshot', at('parked-C'))).toMatchObject(noWindow)
+    expect(await run('screenshot', at('parked-C'))).toMatchObject({
+      kind: 'deny',
+      code: 'ACCESS_CANCELLED',
+    })
+    fake.confirm.mockReset()
     remote = false
     metadataOnly = false
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'w' })
@@ -512,9 +528,9 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       expect(stage).toHaveBeenCalledTimes(3)
       const wait = { ...window, condition: 'pixels', after: screenshotId, timeoutMs: 100 }
       expect(await run('wait', wait)).toMatchObject({ matched: false, timedOut: true })
-      // Three screenshots, two distinct click thumbnails, one wait with no
-      // sample count in the receipt. The reused observation costs no capture.
-      for (let i = 0; i < 113; i++) store.reserve({ ...principal, session: 'other' })
+      // One metadata screenshot plus the final capture leave room for the
+      // remaining rolling-hour entries. The reused observation costs no capture.
+      for (let i = 0; i < 112; i++) store.reserve({ ...principal, session: 'other' })
       expect(() => store.reserve(principal)).toThrow('RESOURCE_BUSY')
       await expect(run('wait', wait)).rejects.toThrow('RESOURCE_BUSY')
     } finally {
@@ -544,10 +560,12 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'getApp', params: { selector } },
       { method: 'getApp', params: { selector: viewer } },
       { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'show', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'getState', params: { appHandle: 'a', windowId: 'parked' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
+      { method: 'screenshot', params: { appHandle: 'a', windowId: 'parked' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'getState', params: at('parked-B') },

@@ -47,7 +47,7 @@ enum WindowRecovery: String {
   // Never fall back to opening a bundle by URL if the selected process exits.
   struct AutomationRequired: Error {}
 
-  private static func event(_ pid: pid_t, requestPermission: Bool) throws -> NSAppleEventDescriptor {
+  static func event(_ pid: pid_t, requestPermission: Bool) throws -> NSAppleEventDescriptor {
     let target = NSAppleEventDescriptor(processIdentifier: pid)
     let suite = AEEventClass(kCoreEventClass)
     let reopen = AEEventID(kAEReopenApplication)

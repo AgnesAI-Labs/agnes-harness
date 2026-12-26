@@ -30,7 +30,9 @@ extension Desktop {
     try demand((authorizedDesktop || ownedSample) && !needsCreatedEditor &&
       access.pressMarker != nil && CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
     let call = input.call
-    let request = try PointerRequest(method: call.method, params: call.params, drag: dragTiming)
+    let request = try PointerRequest(
+      method: call.method, params: call.params, drag: dragTiming,
+      resolvingWindowId: call.params["windowId"] == nil ? nil : input.observation.target)
     let pointer = try PointerPlan(request, input.observation)
     let device = input.plan(pointer.mechanism)
     let scope = PointerHover.scope(device)

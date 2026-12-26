@@ -200,7 +200,7 @@ it('rotates metadata independently of AX siblings and retires delivered coordina
     }
     if (op.method === 'screenshot')
       return {
-        windowId: ax.windowId,
+        windowId: op.params.windowId,
         pixelWidth: 1,
         pixelHeight: 1,
         bounds: ax.bounds,
@@ -216,12 +216,18 @@ it('rotates metadata independently of AX siblings and retires delivered coordina
     const limited = { method: 'getState', params: { ...app, windowId: token } } as const
     expect(await run(limited)).toMatchObject({ windowId: 'cg-1', windows: rows(), tree: '' })
     expect(await run(limited)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
-    for (const windowId of ['cg-1', 'cg-2']) {
-      const code = windowId === 'cg-1' ? 'STALE_TARGET' : 'WINDOW_NOT_EXPOSED'
-      const denied = { kind: 'deny', code }
-      expect(await run({ method: 'invoke', params: { ...button, windowId } })).toMatchObject(denied)
-      expect(await run({ method: 'screenshot', params: { ...app, windowId } })).toMatchObject(denied)
-    }
+    expect(await run({ method: 'invoke', params: { ...button, windowId: 'cg-1' } })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
+    expect(await run({ method: 'screenshot', params: { ...app, windowId: 'cg-1' } })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
+    expect(await run({ method: 'invoke', params: { ...button, windowId: 'cg-2' } })).toMatchObject({
+      kind: 'deny',
+      code: 'WINDOW_NOT_EXPOSED',
+    })
     expect(confirmations).toEqual([])
     await run({ method: 'screenshot', params: target })
     expect(confirmations).toEqual(['readPixels', 'pixels'])

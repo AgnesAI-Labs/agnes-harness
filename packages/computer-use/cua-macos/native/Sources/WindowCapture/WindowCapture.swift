@@ -56,7 +56,7 @@ enum CaptureSource {
       try inspection.verify(PixelInspection(identity, check: check))
       guard identity.screenCurrent else { throw Refusal.stale }
     case .full(let identity):
-      guard identity.screenCurrent else { throw Refusal.stale }
+      guard identity.captureCurrent else { throw Refusal.stale }
     case .sample:
       break
     }
@@ -85,8 +85,16 @@ extension WindowRef {
     else { throw Refusal.unavailable }
     let match: SCWindow
     switch source {
-    case .authorized(let identity, _), .full(let identity):
+    case .authorized(let identity, _):
       guard let id = identity.screenID, identity.window.binding == binding, identity.rect == bounds
+      else { throw Refusal.stale }
+      match = try CaptureSource.select(content.windows, id: id, pid: owner.pid) {
+        ($0.windowID, $0.owningApplication?.processID)
+      }
+      guard match.owningApplication?.bundleIdentifier == owner.bundle else { throw Refusal.stale }
+    case .full(let identity):
+      guard let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
+        identity.window.binding == binding, identity.rect == bounds
       else { throw Refusal.stale }
       match = try CaptureSource.select(content.windows, id: id, pid: owner.pid) {
         ($0.windowID, $0.owningApplication?.processID)
@@ -102,7 +110,12 @@ extension WindowRef {
       else { throw Refusal.ambiguous }
       match = only
     }
-    guard match.windowLayer == 0, match.frame == bounds, match.isOnScreen else { throw Refusal.stale }
+    let onScreen: Bool
+    switch source {
+    case .full: onScreen = true
+    case .authorized, .sample: onScreen = match.isOnScreen
+    }
+    guard match.windowLayer == 0, match.frame == bounds, onScreen else { throw Refusal.stale }
     try check()
     return match
   }

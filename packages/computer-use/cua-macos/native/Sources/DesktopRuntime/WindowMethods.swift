@@ -51,7 +51,8 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
 
 extension WindowStore {
   func showTarget(_ show: ShowContext<NSRunningApplication, AXUIElement>, reviewed: String?) throws -> String {
-    guard catalog.isEmpty, identities.values.allSatisfy({ !$0.window.readOnly })
+    guard identities.count == 1
+      || (catalog.isEmpty && identities.values.allSatisfy({ !$0.window.readOnly }))
     else { throw WindowDiscovery.NoExposedWindow() }
     return try show.target(in: identities.mapValues { $0.window.ax }, reviewed: reviewed)
   }
@@ -124,7 +125,7 @@ extension Desktop {
   ) throws -> String {
     // A stale explicit target must never fall back to another document or reopen.
     if let id = call.params["windowId"] as? String {
-      return try windowStore.explicitTarget(id)
+      return try windowStore.explicitTarget(windowStore.internalID(for: id) ?? id)
     }
     guard authorizedDesktop, !ownedSample, call.kind == .show || call.kind == .activate
     else { throw Refusal.forbidden }
@@ -185,6 +186,21 @@ extension Desktop {
   ) throws -> Object {
     guard (call.kind == .performAction) == (named != nil) else { throw Refusal.forbidden }
     let p = call.params
+    if call.kind == .show, p["windowId"] == nil, named == nil {
+      if windows.isEmpty, !windowStore.catalog.isEmpty {
+        return try showMetadataApplication(
+          call, lease: lease, deadline: deadline, admission: admission, check: check)
+      }
+      if windows.count == 1, let (target, identity) = windows.first,
+        !minimizedTargets.contains(target),
+        identity.screenID == nil
+          || identity.placement?.state == "unknown" || identity.placement?.state == "hidden"
+      {
+        return try showOffscreenAXWindow(
+          call, target: target, identity: identity, lease: lease, deadline: deadline,
+          admission: admission, check: check)
+      }
+    }
     let layout = named?.layout ?? WindowLayout(rawValue: call.kind.rawValue)
     let initialActivity = call.kind == .show ? access.activity : nil
     if let initialActivity {
@@ -194,7 +210,8 @@ extension Desktop {
     let initial = call.kind == .show ? try ShowPreflightStale.inspect(call) { try showContext() } : nil
     let target: String
     if let named {
-      target = try windowStore.explicitTarget(named.target)
+      let token = windowStore.internalID(for: named.target) ?? named.target
+      target = try windowStore.explicitTarget(token)
       guard let current = windows[target], named.identity.sameWindow(as: current),
         named.identity.screenID == current.screenID, named.identity.rect == current.rect,
         named.identity.title == current.title else { throw Refusal.stale }
@@ -204,6 +221,7 @@ extension Desktop {
       }
     }
     let expectedID = initial == nil ? nil : windows[target]?.catalogID
+    let targetPublicID = windowStore.publicID(for: target).map(String.init)
     let selected = initial == nil ? nil : windows[target]?.window.ax
     var baseline = initial
     var receiver = initial?.receiver
@@ -246,7 +264,9 @@ extension Desktop {
       try check()
       try access.check(lease, call.epoch)
       try access.checkInput(initialActivity)
-      return try windowStore.metadataShow(target)
+      var shown = try windowStore.metadataShow(target)
+      if let id = windowStore.publicID(for: target) { shown["windowId"] = String(id) }
+      return shown
     }
     try ShowPreflightStale.inspect(call) {
       try access.windowActivity?.select(target == instance ? nil : target)
@@ -303,10 +323,11 @@ extension Desktop {
     var result: Object = ["dispatched": sent]
     if named != nil { return result }
     if call.kind == .show {
-      result["windowId"] = target == instance ? NSNull() as Any : target
+      result["windowId"] = target == instance
+        ? NSNull() as Any : (targetPublicID ?? target)
       result["foregroundChanged"] = attempt.focusChanged == true
     } else if let layout {
-      result["windowId"] = target
+      result["windowId"] = targetPublicID ?? target
       result["onCurrentSpace"] = (attempt.onCurrentSpace as Any?) ?? NSNull()
       result["focusChanged"] = attempt.focusChanged
       if layout != .close && layout != .minimize {
@@ -317,6 +338,295 @@ extension Desktop {
       result["foregroundChanged"] = sent && mechanism == .activate
     }
     return result
+  }
+}
+
+extension Desktop {
+  // Background restoration for a sole AX window that is hidden or parked off
+  // screen alongside metadata-only panels. Reopen or unhide once and require
+  // the original public window number, bounds and current Space on landing.
+  private func showOffscreenAXWindow(
+    _ call: MethodCall, target: String, identity: WindowIdentity, lease: String,
+    deadline: ContinuousClock.Instant, admission: WindowAdmission?,
+    check: () throws -> Void
+  ) throws -> Object {
+    guard authorizedDesktop, !ownedSample, desktopAvailable(),
+      Permissions.accessibilityGranted
+    else { throw Refusal.forbidden }
+    guard !WindowSpace.stageManager else { throw Refusal.unavailable }
+    try access.requireControl()
+    try check()
+    let app = try process.validate()
+    guard !app.isTerminated, process.isCurrent, windows.count == 1,
+      windows[target] != nil, !minimizedTargets.contains(target)
+    else { throw Refusal.stale }
+    if identity.window.readOnly {
+      guard identity.captureCurrent else { throw Refusal.stale }
+    } else {
+      try identity.check()
+    }
+    guard let publicID = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
+      publicID != kCGNullWindowID,
+      identity.placement?.state == "hidden" || identity.placement?.state == "unknown"
+    else { throw Refusal.stale }
+    guard WindowSpace.read(publicID).current == true else { throw Refusal.unavailable }
+    guard let front = NSWorkspace.shared.frontmostApplication,
+      let frontWindow = topOnScreenWindow(),
+      let spaces = try? WindowSpace.currentDisplays()
+    else { throw Refusal.unavailable }
+    let before = foregroundObservation(pid: process.pid)
+    let canRaise = !app.isHidden && identity.window.ax.actions().contains(kAXRaiseAction)
+    let mechanism: WindowOperation = app.isHidden ? .unhide : .reopen
+    try access.windowActivity?.select(nil)
+    let plan = WindowCommand(
+      lease: lease, operation: call.operation, action: call.kind.rawValue,
+      target: target, epoch: call.epoch, mechanism: mechanism, deadline: deadline)
+    try admission?.admit(plan, access: access, activity: access.activity)
+    let activity = access.activity
+    let pid = process.pid
+    let visibleOnCurrentSpace = {
+      try WindowLayer.catalog(pid: pid).first(where: { row, title in
+        row.id == publicID && row.pid == pid && row.layer == 0 && row.alpha == 1
+          && row.onScreen && row.bounds == identity.rect && !PixelControl.sensitive(title)
+      }).map { row, _ in
+        WindowSpace.read(row.id).current == true ? row.id : nil
+      } ?? nil
+    }
+    var visibleID: CGWindowID?
+    let attempt = try plan.run(access: access, activity: activity, resolve: { mechanism }) { attempt in
+      func checkLease() throws {
+        try Task.checkCancellation()
+        try check()
+        try access.checkDispatch(
+          lease, epoch: call.epoch, action: call.operation, activity: activity)
+        _ = try process.validate()
+        guard .now < deadline else { throw Refusal.stale }
+      }
+      func restoreFront(_ until: ContinuousClock.Instant) throws {
+        if NSWorkspace.shared.frontmostApplication == front { return }
+        guard NSWorkspace.shared.frontmostApplication == app else {
+          throw Refusal.unconfirmed
+        }
+        guard !front.isTerminated, front.activate(options: []) else {
+          throw Refusal.unconfirmed
+        }
+        while NSWorkspace.shared.frontmostApplication != front {
+          try checkLease()
+          guard .now < until else { throw Refusal.unconfirmed }
+          usleep(30_000)
+        }
+      }
+      try checkLease()
+      guard NSWorkspace.shared.frontmostApplication == front,
+        let currentFrontWindow = topOnScreenWindow(),
+        currentFrontWindow.pid == frontWindow.pid,
+        currentFrontWindow.id == frontWindow.id,
+        try WindowSpace.currentDisplays() == spaces
+      else { throw Refusal.stale }
+      try access.requireControl()
+      if mechanism == .unhide {
+        guard app.unhide() else { throw Refusal.unconfirmed }
+        attempt.dispatched = true
+      } else if canRaise {
+        attempt.dispatched = nil
+        guard AXUIElementPerformAction(identity.window.ax, kAXRaiseAction as CFString) == .success
+        else { throw Refusal.unconfirmed }
+        attempt.dispatched = true
+      } else {
+        let event = try WindowRecovery.event(process.pid, requestPermission: true)
+        attempt.dispatched = nil
+        _ = try event.sendEvent(options: [.neverInteract, .noReply], timeout: 0)
+        attempt.dispatched = true
+      }
+      let until = min(deadline, .now + .seconds(1))
+      var pinned: CGWindowID?
+      var stable = 0
+      while .now < until {
+        try checkLease()
+        guard try WindowSpace.currentDisplays() == spaces else {
+          throw Refusal.unconfirmed
+        }
+        try restoreFront(until)
+        if let visible = try visibleOnCurrentSpace() {
+          if pinned == visible { stable += 1 } else { pinned = visible; stable = 1 }
+          if stable >= 2 { break }
+        } else {
+          pinned = nil
+          stable = 0
+        }
+        usleep(30_000)
+      }
+      guard let id = pinned, stable >= 2 else { throw Refusal.unconfirmed }
+      try checkLease()
+      guard NSWorkspace.shared.frontmostApplication == front,
+        let afterWindow = topOnScreenWindow(),
+        afterWindow.pid == frontWindow.pid, afterWindow.id == frontWindow.id,
+        try WindowSpace.currentDisplays() == spaces
+      else { throw Refusal.unconfirmed }
+      let after = foregroundObservation(pid: process.pid)
+      let changed = ForegroundObservation.change(before: before, after: after)
+      guard changed as? Bool == false else { throw Refusal.unconfirmed }
+      attempt.onCurrentSpace = true
+      attempt.focusChanged = false
+      visibleID = id
+    }
+    guard let id = visibleID else { throw Refusal.unconfirmed }
+    lightWindow(call, lease: lease, window: id, activity: activity)
+    _ = try? listWindows(baseline: ref(), deadline: min(deadline, .now + .seconds(2)),
+      check: check)
+    return [
+      "dispatched": attempt.dispatched == true, "windowId": String(id),
+      "foregroundChanged": false,
+    ] as Object
+  }
+
+  // Background restoration for an application whose windows have no exposed
+  // AX identity. Reopen or unhide once, preserve the user's foreground app and
+  // Space, then publish the visible window ID as a normal public reference.
+  private func showMetadataApplication(
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    admission: WindowAdmission?, check: () throws -> Void
+  ) throws -> Object {
+    guard authorizedDesktop, !ownedSample, desktopAvailable(),
+      Permissions.accessibilityGranted
+    else { throw Refusal.forbidden }
+    guard !WindowSpace.stageManager else { throw Refusal.unavailable }
+    try access.requireControl()
+    try check()
+    let app = try process.validate()
+    guard !app.isTerminated, process.isCurrent, windows.isEmpty,
+      !windowStore.catalog.isEmpty
+    else { throw Refusal.stale }
+    let prior = windowStore.metadataTargets
+    guard !prior.isEmpty else { throw Refusal.unavailable }
+    let liveRows = try WindowLayer.catalog(pid: process.pid)
+    for (_, layer) in prior {
+      guard let current = liveRows.first(where: { $0.0.id == layer.id })?.0,
+        current.pid == process.pid, current.layer == layer.layer,
+        current.bounds == layer.bounds, current.alpha == layer.alpha
+      else { throw Refusal.stale }
+    }
+    let previousIDs = Set(prior.map { $0.layer.id })
+    let previousBounds = prior.map { $0.layer.bounds }
+    func visibleDocument() throws -> CGWindowID? {
+      let rows = try WindowLayer.catalog(pid: process.pid)
+      for (layer, title) in rows {
+        guard layer.pid == process.pid, layer.layer == 0, layer.alpha == 1,
+          layer.onScreen, layer.id != kCGNullWindowID,
+          !PixelControl.sensitive(title),
+          previousIDs.contains(layer.id) || previousBounds.contains(layer.bounds)
+        else { continue }
+        guard WindowSpace.read(layer.id).current == true else { continue }
+        return layer.id
+      }
+      return nil
+    }
+    // An already visible, current-Space document needs no event.
+    if let visible = try visibleDocument() {
+      try check()
+      lightWindow(call, lease: lease, window: visible)
+      return [
+        "dispatched": false, "windowId": String(visible),
+        "foregroundChanged": false,
+      ] as Object
+    }
+    guard prior.contains(where: { _, layer in
+      layer.pid == process.pid && layer.layer == 0
+        && (layer.onScreen || WindowSpace.read(layer.id).current == true)
+    }) else { throw Refusal.unavailable }
+    guard let front = NSWorkspace.shared.frontmostApplication,
+      let frontWindow = topOnScreenWindow(),
+      let spaces = try? WindowSpace.currentDisplays()
+    else { throw Refusal.unavailable }
+    let before = foregroundObservation(pid: process.pid)
+    let mechanism: WindowOperation = app.isHidden ? .unhide : .reopen
+    try access.windowActivity?.select(nil)
+    let plan = WindowCommand(
+      lease: lease, operation: call.operation, action: call.kind.rawValue,
+      target: instance, epoch: call.epoch, mechanism: mechanism, deadline: deadline)
+    try admission?.admit(plan, access: access, activity: access.activity)
+    let activity = access.activity
+    var visibleID: CGWindowID?
+    let attempt = try plan.run(access: access, activity: activity, resolve: { mechanism }) { attempt in
+      func checkLease() throws {
+        try Task.checkCancellation()
+        try check()
+        try access.checkDispatch(
+          lease, epoch: call.epoch, action: call.operation, activity: activity)
+        _ = try process.validate()
+        guard .now < deadline else { throw Refusal.stale }
+      }
+      func restoreFront(_ until: ContinuousClock.Instant) throws {
+        if NSWorkspace.shared.frontmostApplication == front { return }
+        guard NSWorkspace.shared.frontmostApplication == app else {
+          throw Refusal.unconfirmed
+        }
+        guard !front.isTerminated, front.activate(options: []) else {
+          throw Refusal.unconfirmed
+        }
+        while NSWorkspace.shared.frontmostApplication != front {
+          try checkLease()
+          guard .now < until else { throw Refusal.unconfirmed }
+          usleep(30_000)
+        }
+      }
+      try checkLease()
+      guard NSWorkspace.shared.frontmostApplication == front,
+        let currentFrontWindow = topOnScreenWindow(),
+        currentFrontWindow.pid == frontWindow.pid,
+        currentFrontWindow.id == frontWindow.id,
+        try WindowSpace.currentDisplays() == spaces
+      else { throw Refusal.stale }
+      try access.requireControl()
+      if mechanism == .unhide {
+        guard app.unhide() else { throw Refusal.unconfirmed }
+        attempt.dispatched = true
+      } else {
+        let event = try WindowRecovery.event(process.pid, requestPermission: true)
+        attempt.dispatched = nil
+        _ = try event.sendEvent(options: [.neverInteract, .noReply], timeout: 0)
+        attempt.dispatched = true
+      }
+      let until = min(deadline, .now + .seconds(1))
+      var pinned: CGWindowID?
+      var stable = 0
+      while .now < until {
+        try checkLease()
+        guard try WindowSpace.currentDisplays() == spaces else {
+          throw Refusal.unconfirmed
+        }
+        try restoreFront(until)
+        if let visible = try visibleDocument() {
+          if pinned == visible { stable += 1 } else { pinned = visible; stable = 1 }
+          if stable >= 2 { break }
+        } else {
+          pinned = nil
+          stable = 0
+        }
+        usleep(30_000)
+      }
+      guard let id = pinned, stable >= 2 else { throw Refusal.unconfirmed }
+      try checkLease()
+      guard NSWorkspace.shared.frontmostApplication == front,
+        let afterWindow = topOnScreenWindow(),
+        afterWindow.pid == frontWindow.pid, afterWindow.id == frontWindow.id,
+        try WindowSpace.currentDisplays() == spaces
+      else { throw Refusal.unconfirmed }
+      let after = foregroundObservation(pid: process.pid)
+      let changed = ForegroundObservation.change(before: before, after: after)
+      guard changed as? Bool == false else { throw Refusal.unconfirmed }
+      attempt.onCurrentSpace = true
+      attempt.focusChanged = false
+      visibleID = id
+    }
+    guard let id = visibleID else { throw Refusal.unconfirmed }
+    lightWindow(call, lease: lease, window: id, activity: activity)
+    _ = try? listWindows(baseline: ref(), deadline: min(deadline, .now + .seconds(2)),
+      check: check)
+    return [
+      "dispatched": attempt.dispatched == true, "windowId": String(id),
+      "foregroundChanged": false,
+    ] as Object
   }
 }
 
@@ -379,7 +689,8 @@ extension Desktop {
   // Application activation reports the foreground before and after the
   // request, including a no-op when the application is already frontmost.
   func activateApplication(
-    _ call: MethodCall, deadline: ContinuousClock.Instant, check: @escaping () throws -> Void
+    _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
+    check: @escaping () throws -> Void
   ) throws -> Object {
     guard call.params["windowId"] == nil else { throw Refusal.forbidden }
     try access.requireControl()
@@ -427,6 +738,9 @@ extension Desktop {
     let after = foregroundObservation(pid: pid)
     let changed = ForegroundObservation.change(before: before, after: after)
     try check()
+    if let window = after.frontWindowID, after.frontWindowPid == pid {
+      lightWindow(call, lease: lease, window: window)
+    }
     return [
       "dispatched": activationRequested,
       "foregroundChanged": changed,

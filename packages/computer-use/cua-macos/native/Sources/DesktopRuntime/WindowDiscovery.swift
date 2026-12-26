@@ -242,6 +242,14 @@ struct WindowStore {
     return identity
   }
 
+  func metadataLayer(for token: String) -> WindowLayer? {
+    metadataRows.values.first { $0.token == token }?.layer
+  }
+
+  var metadataTargets: [(token: String, layer: WindowLayer)] {
+    metadataRows.values.map { ($0.token, $0.layer) }
+  }
+
   // Public window ids are the WindowServer numbers when one is verified.
   // Internal tokens remain the lookup keys for identities and metadata rows.
   func publicID(for token: String) -> CGWindowID? {
