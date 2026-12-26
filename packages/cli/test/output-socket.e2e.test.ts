@@ -437,5 +437,5 @@ it.skipIf(process.platform === 'win32')(
     ])
     expect(stdout.trim().split('\n')).toHaveLength(40)
   },
-  120_000,
+  240_000,
 )

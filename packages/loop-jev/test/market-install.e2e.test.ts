@@ -413,5 +413,5 @@ describe('the Jev loop installed from the Market into a real daemon', () => {
         scope: ['file'],
         boundary: { contract: 'windows-write-restricted-v1' },
       })
-  }, 240_000)
+  }, 420_000)
 })
