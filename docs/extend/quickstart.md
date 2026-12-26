@@ -99,7 +99,7 @@ To compile a starter or run its author tests, build the preview SDK declarations
 ```sh
 AGH_PLUGIN="$PWD/.agh/plugins/hello-tool"
 cd "$AGH_SOURCE"
-mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/resource-control-runtime
+mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/web-client
 node templates/link-local.mjs "$AGH_PLUGIN"
 npm --prefix "$AGH_PLUGIN" run build
 npm --prefix "$AGH_PLUGIN" test

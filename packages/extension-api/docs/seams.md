@@ -1,72 +1,33 @@
-# 插座消费合同（哪些插座、什么时刻、经哪道门）
+# 扩展如何使用运行时能力
 
 <!-- Handwritten contract reference; not managed by gen-docs. -->
 
-> 提供与选择方式已统一：七个 seam 是 provider 种类，用 `ctx.providers.register` 注册、在配置档唯一的选择表里用 `providers.<kind>: { provider, version? }` 选择，见 [Seam](../../../docs/extend/seams.zh-CN.md)。下文的「换实现」列沿用旧称（ledger 现为 billing，harness 已不是 seam），只讨论扩展代码能否在运行时调到它们。
+插件可以提供运行时能力，也可以在执行工具、钩子或服务时使用宿主授予的能力。这两种操作的入口和授权范围不同。提供者的公开类型见 [`@agnes/extension-api/seams`](../src/seams.ts)，注册示例见[运行时能力提供方](../../../docs/extend/seams.zh-CN.md)。
 
-本文回答一个访问控制问题：**只用公开 `@agnes/extension-api` 的扩展，在运行时能亲手调哪些插座。**
-它不回答「插座由谁实现」——那是配置档 `providers.<kind>` 选 provider 的事，见 spec §1.3。
+## 提供与选择
 
-## 两组插座
+在清单的 `agnes.plugins[]` 条目中声明 `inject: ["providers"]`，通过 `ctx.providers.register(kind, provider)` 注册实现。Profile 在 `providers.<kind>` 中按 `provider` 和可选的 `version` 选择实现。注册实现不会给插件的工具或服务增加调用权限。
 
-11 个插座全部已落地、全部在被内核调用；除 `platform` 外，其余 10 个全部可经配置档的 `providers.<kind>` 换实现。
-`sandbox` 和其他种类一样写在这张表里（`providers.sandbox: { provider }`），顶层 `sandbox` 只放该提供者的 `options`，
-Host 自己构造外壳；`platform` 是宿主专属（authority `host`），目录里只读展示，任何包都不能注册或选择；
-`providers.platform` 写入即配置错误（见下表第 9 行）。「开放 / 不开放」是另一个
-维度，与「换不换实现」无关：**第三方扩展代码在运行时有没有函数能调到它。**
+| 类型 | 内核调用的合同 | 会话固定选择 | 普通扩展如何使用 |
+| --- | --- | --- | --- |
+| `approval` | `ApprovalSeam` | 是 | 工具用 `meta.requiresApproval` 声明审批要求。宿主负责发起请求和处理答复。 |
+| `principals` | `PrincipalsSeam` | 是 | 工具和服务用 `ctx.authorize(action, target)` 查询授权决定。调用者身份由宿主解析。 |
+| `billing` | `BillingSeam` | 是 | 由内核估算和记录费用。插件只能通过获准的模型接口发起请求。 |
+| `checkpoint` | `CheckpointSeam` | 是 | 通过宿主提供的文件接口写入。快照与撤销由宿主管理。 |
+| `artifacts` | `ArtifactsSeam` | 是 | 工具和服务通过 `ctx.artifacts` 读写产物或提交、查询和取消作业。实际操作受当前上下文授权约束。 |
+| `verifier` | `VerifierSeam` | 否 | 内核在执行边界调用验证器。工具不能自行判定回合通过验证。 |
+| `repair` | `RepairSeam` | 否 | 内核结合验证结果、历史和可用的计划快照决定后续操作。 |
 
-| | 换实现（包提供 + profile 点名，装配期，§1.3） | 运行时被扩展代码调（§4 放行表） |
-|---|---|---|
-| **7 个**：sandbox、artifacts、principals、ledger、checkpoint、harness、Provider | 能 | **能**（经内核转手的窄口，不是整个交出去；7 个里仍有 5 个成员不给，见 §4） |
-| **1 个**：platform | **不能**——固定是 `@agnes/host` 自带后端，profile 点名其它包被静默忽略 | **能**（`PlatformView` / `PlatformFacts`，只读，不设门） |
-| **3 个**：approval、verifier、repair | 能（今天的实现：`base/extensions/approval-policy/src/seam.ts`、`base/extensions/loop-hygiene/src/{verifier,repair}.ts`） | **不能**——任何上下文上都没有对应的函数 |
+上述类型以 `SEAM_KINDS` 为准。会话固定范围见 `PINNED_SEAM_KINDS`。读取扩展自己的投影可使用 `ctx.projections.readOwn`。需要向会话账本追加扩展事件时，声明 `eventLog` 并使用 `ctx.eventLog.append`，事件写入插件自己的命名空间。账本和工作流改进工具都不属于这七个类型。
 
-为什么是这三个：它们是内核自己的**决定**（何时问用户、何时验输出、失败怎么处置），让扩展代码能触发它们
-等于让扩展替内核做决定；其余 8 个是**能力**，能力可以借给扩展用，决定权不行。
+## 不同上下文的调用范围
 
-三个角色：**包**用 `ctx.providers.register` 注册实现 → **profile** 在 `providers.<kind>` 点名选用
-（未点名的实现不会被使用）→ **扩展**运行时按本表消费。改源码是 fork，与这三者无关。
+- [插件上下文](../src/plugin-context.ts)的 `apply` 阶段用于注册能力。通过 `ctx.self.platform` 读取装配时的平台快照。钩子的 `platform` 也是只读的 `PlatformFacts`，终端宽度等信息可能已经变化。
+- [工具](../src/tool.ts)与[服务](../src/services.ts)的 `platform` 是 `PlatformView`，支持 `capability(id)` 探测。平台实现由宿主选择，配置 `providers.platform` 会被拒绝。
+- `sandbox` 是单独的提供者类型。工具可以用 `ctx.sandbox.enforcement()` 查看当前隔离状态，用 `ctx.sandbox.confine(argv)` 获取受约束的参数。宿主负责选择策略。可选的 `openProcess` 取决于宿主和授权。服务只有在获准且由日志记录的副作用调用中才可能取得该端口，查询服务不能启动进程。
+- 使用 `ctx.exec` 时遵守当前调用的 `timeoutMs` 和 `signal`。`ExecResult.timedOut` 为真表示执行器因超时停止了命令。字段缺失时不能据此推断命令是否超时。
+- 模型访问需要单独声明和授权。参阅[工具和钩子的模型调用](../../../docs/extend/tool-models.zh-CN.md)和[后台模型调用](../../../docs/extend/background-models.zh-CN.md)。
 
-## 放行表
+## 版本兼容
 
-**先说清一件事：11 个插座全部已落地、全部在被内核调用；除 `platform`（固定 `@agnes/host` 自带后端，
-不能被选择）外，其余 10 个全部可经配置档的 `providers.<kind>` 换实现——本表不动这件事。
-本表只回答一个访问控制问题：「第三方扩展能不能亲手调它」。表里写「不给」的插座（approval / verifier / repair），
-内核照样每天在调，扩展照样享受它们的效果（工具被问授权、输出被验、失败被修），只是扩展自己没有调用它们的函数。**
-
-「今天」列写的是本文动手前的事实；「本文后」是合同。「不给」的成员，**任何**上下文上都不出现同名键。
-
-| # | 插座 · 成员 | 今天 | 本文后 | 为什么 |
-|---|---|---|---|---|
-| 1 | **sandbox** `exec` / `confine` / `fsPolicy` / `enforcement` | `ctx.exec`（tool + service）、`ctx.sandbox.confine`（仅 tool，Q1） | 不动前两者；**新增** `ctx.sandbox.enforcement()`（仅 tool）；`fsPolicy` 不给 | 工具该知道自己有没有被关住（对应 `preset.sandbox.onUnavailable`）。路径规则与 digest 是 host 内部物，扩展经 `ctx.fs.*` 已被它管着。`confine` 是远程沙箱唯一可能改口径的成员，本文按 Q1 原样保留 |
-| 2 | **artifacts** `put / get / submitJob / poll / cancel` | tool 全部，门 `caps.artifacts`；service 只有 `get` | 不动 | 已是完整通道；service 侧的 put/submitJob 由 S5 jobs 适配器另管，不在本文 |
-| 3 | **principals** `resolve` / `authorize` | `ctx.authorize`（tool + service） | 不动；`resolve` 不给 | 凭据 → actor 是 host 的事；能 resolve 就能造 actor |
-| 4 | **ledger** `record` / `projected` | 读：`ctx.projections.readOwn`（tool + hook，门 `caps.projections`）；写：`agnes.events.append` 落 `x/<extId>/<name>`（门 `caps.events`），内核替扩展记 | 不动；`record` 直写不给 | 账本每一笔必须经内核的 effect sandwich；扩展只能「请内核记」 |
-| 5 | **checkpoint** `snapshot / rewind / list` | 隐式：每次 `ctx.fs.write` 内核先 `checkpointSnapshot`（`tool-context.ts:133`） | 不动；三个成员都不给 | `rewind` 等于从工具里绕过步进记账改用户的树；`list` 没人要；`snapshot` 已由内核在唯一需要的地方做了 |
-| 6 | **approval** `ask` / `resume` | 无；工具声明 `meta.requiresApproval`，内核去问 | 不给 | 让扩展自己措辞弹窗 = 骗授权的面；内核问，账本才记得住「谁为什么问」。用户 2026-09-15 拍板维持不给 |
-| 7 | **verifier** `verify` | 无 | 不给 | 按 tier 烧模型预算；内核只在 tool / step / turn / task 边界叫它；扩展经钩子看结论。用户 2026-09-15 拍板维持不给 |
-| 8 | **repair** `decide` | 无 | 不给 | 内核对失败工具的处置决策，扩展没有可用语义。用户 2026-09-15 拍板维持不给 |
-| 9 | **platform** `shell / fs / terminal / capability` | 无 | **开放，只读，不设门，四个时刻都给**：tool / service 拿 `PlatformView`（事实 + `capability(id)` 探测）；hook / factory 拿 `PlatformFacts`（纯数据） | 纯事实、可 JSON 化，所以 isolated 扩展也拿得到快照。这是本文唯一真正的「新通道」。换实现方面 `platform` 是 11 个插座里唯一不能被选择的：它归宿主所有，固定用 `@agnes/host` 自己的后端；配置档里写 `providers.platform` 是配置错误，会被拒绝并给出改法 |
-| 10 | **harness** `propose` | 无；Q2：`tools.invoke('harness_propose')` | 不动 | 已拍板 |
-| 11 | **Provider** `infer / models / count` | 无；门是 `ctx.subagent.fork / spawn`（`caps.subagent`） | 不动；`infer / models / count` 直连都不给 | 直连绕过账本、契约戳、计费；`ModelRecord.headers` 里有密钥，`models()` 也不能裸给 |
-
-`ctx.exec` 的结果可带可选字段 `timedOut`：执行器自己的截止时间是**第一个**切断命令的原因时为真（此时进程已被杀、输出是已捕获的部分，与调用方取消互斥）；缺省表示实现没有说，调用方不得把缺省当作"未超时"的证明。`ctx.timeoutMs` 是软截止：内核在其后一小段宽限（`min(2000, 硬上限/10)` 毫秒）再强制截止，所以一个遵守 `ctx.timeoutMs` 的工具能在被强制截止前自己返回。
-
-## 关闭项与不给的成员
-
-**数一下：** 11 个里 8 个第三方有路可走（1、2、3、4、5、9、10、11），3 个完全不给（6、7、8）。
-另有 5 个成员即使插座开着也不给：`principals.resolve`、`ledger.record`、`checkpoint.*`、
-`sandbox.fsPolicy`、`provider.*` 直连。
-
-**内置专属路径（G5）：** `packages/base/src/ecosystem.ts` 的闭包注入是 base 9 个内置包拿完整 seam 对象
-的批准路径，只对 base 开放，不是待补的临时方案；第三方按本表。
-
-## 时刻承诺
-
-- 工厂 / 钩子的 `platform` 是装配时刻（`Kernel` 构造 / host 装配）算好的冻结快照，`terminal.width` 不承诺实时。
-- 工具 / 服务的 `platform` 在每次构造上下文时取；`capability(id)` 每次都真的探测。
-- `sandbox.enforcement()` 是沙箱插座当下的答案，不缓存。
-
-## 版本
-
-`platform` / `sandbox.enforcement` 自 1.1.0 起提供。当前扩展 manifest 的 `apiRange` 统一声明 `^1.4.0`，包含这些能力。
+在每个 `agnes.plugins[]` 条目中填写经过验证的 `apiRange`。例如，只依赖 5.0.0 已有接口并支持后续 5.x 的插件可以声明 `"^5.0.0"`。依赖后续新增能力时，应将下限提高到实际需要的版本，并检查可选端口是否存在。当前版本见 [API_VERSION](../src/version.ts)，各版本的行为变化见[变更记录](CHANGELOG.md)。
