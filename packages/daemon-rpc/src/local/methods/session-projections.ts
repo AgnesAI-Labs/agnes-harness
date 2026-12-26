@@ -72,6 +72,17 @@ function rememberProjection(
 
 const projectionResyncRequired = () => rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })
 
+function requireProjectionEntry(registry: AgnesContext['registry'], sessionId: string) {
+  try {
+    return registry.require(sessionId)
+  } catch (error) {
+    // The caller has already checked the durable owner. Its runtime may be between admissions.
+    if ((error as Partial<RpcError> | undefined)?.code === AGNES_ERRORS.SESSION_NOT_FOUND)
+      throw rpcError('OVERLOADED')
+    throw error
+  }
+}
+
 type ProjectionRequests = { active: number; next: number; latestOpening: number; published: number }
 const pendingProjections = new WeakMap<object, Map<string, ProjectionRequests>>()
 
@@ -177,35 +188,42 @@ export function registerSessionProjections(
     const registerResponse = c.openingResponse
     if (!registerResponse) throw rpcError('INTERNAL_ERROR')
     const requestId = workspaceReadRequestId(p.sessionId, c)
-    const entry = cx.registry.require(p.sessionId)
-    const { generation, session } = entry
+    const entry = requireProjectionEntry(cx.registry, p.sessionId)
+    const { generation, session, ac } = entry
     const principalId = c.conn.principalId
+    const denied = () =>
+      rpcError('CAPABILITY_DENIED', { method: uiOpeningReadMethod, sessionId: p.sessionId })
     const authorize = () => {
       requireOwner(uiOpeningReadMethod, p.sessionId, c)
+      if (c.conn !== ep.conn || c.conn.principalId !== principalId || c.signal.aborted) throw denied()
+    }
+    const requireCurrentEntry = () => {
       const current = cx.registry.get(p.sessionId)
+      if (current?.fenced) throw denied()
       if (
-        c.conn !== ep.conn ||
-        c.conn.principalId !== principalId ||
-        c.signal.aborted ||
         !current ||
         current.session !== session ||
         current.generation !== generation ||
-        current.ac !== entry.ac ||
-        current.fenced ||
-        entry.ac.signal.aborted ||
+        current.ac !== ac ||
+        ac.signal.aborted ||
         !(entry.sameEntry?.(current) ?? entry === current)
       )
-        throw rpcError('CAPABILITY_DENIED', { method: uiOpeningReadMethod, sessionId: p.sessionId })
+        throw rpcError('OVERLOADED')
     }
+    requireCurrentEntry()
     const cancellation =
       requestId === undefined
         ? undefined
-        : beginProjectionRead(uiOpeningReadMethod, session, p.sessionId, requestId, c, authorize)
+        : beginProjectionRead(uiOpeningReadMethod, session, p.sessionId, requestId, c, () => {
+            authorize()
+            requireCurrentEntry()
+          })
     const projection = beginProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), 'windowed')
     const verifyAccess = () => {
       authorize()
-      cancellation?.verifyBinding()
       cancellation?.access.signal.throwIfAborted()
+      requireCurrentEntry()
+      cancellation?.verifyBinding()
     }
     let timeline: UITimeline | undefined
     let failed = false
@@ -245,16 +263,21 @@ export function registerSessionProjections(
         ? openWithCancellation.call(session, options, cancellation.access)
         : session.projectUIOpening(options))
     } catch (error) {
-      // An early worker rejection is still subject to the same current authority checks.
-      verifyAccess()
       const rejection = error as Partial<RpcError> | undefined
       if (
-        rejection?.code === AGNES_ERRORS.SEMANTIC_REJECTED &&
-        rejection.data?.code === 'SESSION_READ_CANCELLED'
-      )
-        throw rpcError('CAPABILITY_DENIED')
+        rejection?.code === AGNES_ERRORS.CAPABILITY_DENIED ||
+        (rejection?.code === AGNES_ERRORS.SEMANTIC_REJECTED &&
+          rejection.data?.code === 'SESSION_READ_CANCELLED')
+      ) {
+        authorize()
+        cancellation?.access.signal.throwIfAborted()
+        throw denied()
+      }
+      // An early worker rejection is still subject to the same current authority checks.
+      verifyAccess()
       throw error
     }
+    verifyAccess()
     let nodes = core.timeline.nodes
     let startIndex = core.startIndex
     for (;;) {
@@ -301,28 +324,26 @@ export function registerSessionProjections(
     const registerResponse = c.openingResponse
     if (!registerResponse) throw rpcError('INTERNAL_ERROR')
     const requestId = workspaceReadRequestId(p.sessionId, c)
-    const entry = cx.registry.require(p.sessionId)
+    const entry = requireProjectionEntry(cx.registry, p.sessionId)
     const { session, generation, ac } = entry
     const principalId = c.conn.principalId
     const denied = () => rpcError('CAPABILITY_DENIED', { method: uiPatchReadMethod, sessionId: p.sessionId })
     let ownerRevoked = false
     const requireCurrentEntry = () => {
       const current = cx.registry.get(p.sessionId)
+      if (current?.fenced) throw denied()
       if (
-        c.conn !== ep.conn ||
-        c.conn.principalId !== principalId ||
-        c.signal.aborted ||
         !current ||
         current.session !== session ||
         current.generation !== generation ||
         current.ac !== ac ||
-        current.fenced ||
         ac.signal.aborted ||
         !(entry.sameEntry?.(current) ?? entry === current)
       )
-        throw denied()
+        throw projectionResyncRequired()
     }
-    const authorize = () => {
+    const authorizeOwner = () => {
+      if (c.conn !== ep.conn || c.conn.principalId !== principalId || c.signal.aborted) throw denied()
       if (ownerRevoked) throw denied()
       try {
         requireOwner(uiPatchReadMethod, p.sessionId, c)
@@ -330,23 +351,27 @@ export function registerSessionProjections(
         ownerRevoked = true
         throw error
       }
-      requireCurrentEntry()
     }
     // Ownership was checked at the request boundary. No asynchronous work has run yet.
+    if (c.conn !== ep.conn || c.conn.principalId !== principalId || c.signal.aborted) throw denied()
     requireCurrentEntry()
     const cancellation =
       requestId === undefined
         ? undefined
-        : beginProjectionRead(uiPatchReadMethod, session, p.sessionId, requestId, c, authorize)
+        : beginProjectionRead(uiPatchReadMethod, session, p.sessionId, requestId, c, () => {
+            authorizeOwner()
+            requireCurrentEntry()
+          })
     const access = cancellation?.access
     const key = uiProjectionKey(p.sessionId, p.surface)
     const baselines = projectionBaselinesFor(c.conn)
     const previous = baselines.get(key)
     const projection = beginProjection(c.conn, key, 'patch')
     const verifyAccess = () => {
-      authorize()
-      cancellation?.verifyBinding()
+      authorizeOwner()
       access?.signal.throwIfAborted()
+      requireCurrentEntry()
+      cancellation?.verifyBinding()
     }
     const verify = () => {
       verifyAccess()
@@ -383,9 +408,19 @@ export function registerSessionProjections(
       try {
         result = await dispatch()
       } catch (error) {
+        const rejection = error as Partial<RpcError> | undefined
+        if (
+          rejection?.code === AGNES_ERRORS.CAPABILITY_DENIED ||
+          (rejection?.code === AGNES_ERRORS.SEMANTIC_REJECTED &&
+            rejection.data?.code === 'SESSION_READ_CANCELLED')
+        ) {
+          authorizeOwner()
+          access?.signal.throwIfAborted()
+          if (rejection.code === AGNES_ERRORS.CAPABILITY_DENIED) throw denied()
+          throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
+        }
         verifyAccess()
         // A worker failure cannot establish a connection's projection baseline mismatch.
-        const rejection = error as Partial<RpcError> | undefined
         if (rejection?.data?.code === UI_PROJECTION_RESYNC_REQUIRED) throw rpcError('INTERNAL_ERROR')
         throw error
       }

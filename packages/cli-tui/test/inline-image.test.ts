@@ -116,8 +116,50 @@ describe('image bytes', () => {
     expect(imageSize(png(30, 20), 'png')).toEqual({ width: 30, height: 20 })
     expect(imageKind(gif(5, 6))).toBe('gif')
     expect(imageSize(gif(5, 6), 'gif')).toEqual({ width: 5, height: 6 })
-    expect(imageKind(jpeg(64, 48))).toBe('jpeg')
-    expect(imageSize(jpeg(64, 48), 'jpeg')).toEqual({ width: 64, height: 48 })
+    const sample = jpeg(64, 48)
+    expect(imageKind(sample)).toBe('jpeg')
+    expect(imageSize(sample, 'jpeg')).toEqual({ width: 64, height: 48 })
+    const app = sample.subarray(2, 20)
+    const frame = sample.subarray(20, 29)
+    for (const [beforeApp, beforeFrame] of [
+      [0, 1],
+      [0, 3],
+      [2, 0],
+      [1, 2],
+    ] as const) {
+      const header = Buffer.concat([
+        Buffer.from([0, 0xff, 0xd8]),
+        Buffer.alloc(beforeApp, 0xff),
+        app,
+        Buffer.alloc(beforeFrame, 0xff),
+        frame,
+      ]).subarray(1)
+      expect(imageSize(header, 'jpeg')).toEqual({ width: 64, height: 48 })
+      for (let end = 0; end < header.length; end++) {
+        expect(imageSize(header.subarray(0, end), 'jpeg')).toBeUndefined()
+      }
+    }
+    for (const marker of [0xc2, 0xc3, 0xcf]) {
+      const header = Buffer.from([0xff, 0xd8, 0xff, 0xff, marker, ...frame.subarray(2)])
+      expect(imageSize(header, 'jpeg')).toEqual({ width: 64, height: 48 })
+    }
+    for (const marker of [0xc4, 0xc8, 0xcc]) {
+      const header = Buffer.from([0xff, 0xd8, 0xff, marker, 0, 7, 8, 0, 1, 0, 2, ...frame])
+      expect(imageSize(header, 'jpeg')).toEqual({ width: 64, height: 48 })
+    }
+    expect(imageSize(Buffer.from([0xff, 0xd9, ...frame]), 'jpeg')).toBeUndefined()
+    for (const invalid of [
+      [0x12],
+      [0xff, 0x00, 0, 2],
+      [0xff, 0xd9, 0, 2],
+      [0xff, 0xff, 0xda, 0, 2],
+      [0xff, 0xe0, 0, 0],
+      [0xff, 0xe0, 0, 1],
+      [0xff, 0xe0, 0, 32],
+      [0xff, 0xc0, 0, 6, 8, 0, 48, 0, 64],
+    ]) {
+      expect(imageSize(Buffer.from([0xff, 0xd8, ...invalid, ...frame]), 'jpeg')).toBeUndefined()
+    }
     expect(imageKind(Buffer.from('<svg></svg>'))).toBeUndefined()
     expect(imageSize(png(0, 0), 'png')).toBeUndefined()
   })

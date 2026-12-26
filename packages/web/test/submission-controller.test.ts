@@ -1,17 +1,34 @@
 /** @vitest-environment happy-dom */
-import { type ContentBlock, USER_MESSAGE_ATTACHMENT_LIMITS } from '@agnes/protocol'
-import type { Session } from '@agnes/sdk/browser'
+import {
+  AGNES_ERRORS,
+  attachmentLink,
+  type ContentBlock,
+  type ReferenceCandidate,
+  USER_MESSAGE_ATTACHMENT_LIMITS,
+} from '@agnes/protocol'
+import { JsonRpcError, type Session } from '@agnes/sdk/browser'
 import { homeNavigation } from '@agnes/web-client'
 import { attachmentErrorMessage } from '@agnes/web-units'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
 import { Submission, SubmissionOwner } from '../src/app/submission-owner.js'
-import { ComposerDrafts } from '../src/composer-drafts.js'
+import {
+  type ComposerDraft,
+  type ComposerDraftReferences,
+  ComposerDrafts,
+  switchComposerDraft,
+} from '../src/composer-drafts.js'
 import { type DraftPermissionInput, newSessionRequest } from '../src/session-permission.js'
 import { enT, zhT } from './helpers/locale.js'
 
-const mockDrafts = () => ({ setReferences: vi.fn() })
+const mockDrafts = () => ({
+  key: 'synthetic-draft',
+  readWithReferences: () => ({ text: '', references: { files: [], skills: [] } }),
+  save: vi.fn(),
+  clear: vi.fn(),
+  setReferences: vi.fn(),
+})
 
 describe('composer submission validation', () => {
   it.each([
@@ -509,6 +526,225 @@ it('records a definitive refusal when checking clears the SDK journal', async ()
   } as unknown as import('@agnes/sdk/browser').Session
   await submission.check(session)
   expect(submission.snapshot).toEqual({ phase: 'refused', error: refusal })
+})
+
+it.each([
+  ['returned', '', 'refused'],
+  ['returned', 'New edit @next.md', 'refused'],
+  ['returned', '/btw private', 'refused'],
+  ['other session', 'New edit @next.md', 'refused'],
+  ['loading return', '', 'refused'],
+  ['loading return', 'New edit @next.md', 'refused'],
+  ['unattached without loading', 'New edit @next.md', 'refused'],
+  ['switching away with old key', 'New edit @next.md', 'refused'],
+  ['loading return after reconnect', 'New edit @next.md', 'refused'],
+  ['offline', 'New edit @next.md', 'refused'],
+  ['blank draft', 'New edit @next.md', 'refused'],
+  ['other profile', 'New edit @next.md', 'refused'],
+  ['returned', 'New edit @next.md', 'unknown'],
+  ['returned', 'New edit @next.md', 'tracked'],
+  ['returned', 'New edit @next.md', 'closed'],
+] as const)('recovers late sends in the correct draft (%s, %j, %s)', async (target, edit, outcome) => {
+  const binding = new SessionBindingOwner()
+  const submissions = new SubmissionOwner(binding)
+  const drafts = new ComposerDrafts(new Storage(), location.origin)
+  const empty = { files: [], skills: [] }
+  const original: ComposerDraft = {
+    text: '  Original @first.md $review  ',
+    references: {
+      files: [{ path: '/synthetic/first.md', name: 'first.md', directory: false }],
+      skills: [{ name: 'review' }],
+    },
+  }
+  const editedLocators: ComposerDraftReferences = {
+    files: [{ path: '/synthetic/next.md', name: 'next.md', directory: false }],
+    skills: [],
+  }
+  let visible: ComposerDraft = { text: '', references: empty }
+  let attachments: ContentBlock[] = []
+  let serverReferences: readonly ReferenceCandidate[] = []
+  const runtime = {
+    getDraft: () => visible.text,
+    getDraftReferences: () => visible.references,
+    setDraft: (text: string) => {
+      visible = { ...visible, text }
+    },
+    restoreDraftReferences: (references: ComposerDraftReferences) => {
+      visible = { ...visible, references }
+    },
+    getAttachmentBlocks: () => attachments,
+    clearImageBlocks: () => {
+      attachments = []
+    },
+    restoreAttachmentBlocks: (blocks: ContentBlock[]) => {
+      attachments = blocks
+    },
+    hasPendingImages: () => false,
+  }
+  const references = {
+    getSnapshot: () => serverReferences,
+    clear: () => {
+      serverReferences = []
+    },
+    restore: (value: ReferenceCandidate[]) => {
+      serverReferences = value
+    },
+  }
+  let rejectResponse!: (error: Error) => void
+  const response = new Promise<never>((_, reject) => {
+    rejectResponse = reject
+  })
+  const prompt = vi.fn(() => response)
+  const context = {
+    get composerDraftKey() {
+      return drafts.key
+    },
+    get current() {
+      return binding.session
+    },
+    sessionBinding: binding,
+    submissions,
+    composerRuntime: runtime,
+    references,
+    projection: { opState: null },
+    configured: true,
+    connected: true,
+    intentionalClose: false,
+    draftingNew: false,
+    selectedModelAvailable: () => true,
+    sessionYoloEnabled: false as boolean | undefined,
+    sessionPending: false,
+    permissionConnectionEpoch: 0,
+    runtimeModels: [],
+    recoveredReturns: new Set<string>(),
+    notice: { setText: vi.fn(), setKind: vi.fn() },
+    renderer: { pinToBottom: vi.fn() },
+    renderControls: vi.fn(),
+    showError: vi.fn(),
+    clientModules: { locale: { getSnapshot: () => 'en' } },
+  }
+  const attach = (id: string, selected: ReturnType<SessionBindingOwner['capture']>) =>
+    binding.attach(selected, {
+      session: { id, prompt, pendingCommands: async () => [] } as unknown as Session,
+    })
+  const open = (id: string, profile = 'fixture') => {
+    switchComposerDraft(drafts, runtime, profile, id)
+    attach(id, binding.begin(id).binding)
+  }
+  const { submitComposer } = createSubmissionController(
+    context as unknown as Parameters<typeof createSubmissionController>[0],
+    () => drafts,
+  )
+  open('a')
+  const originalKey = drafts.key
+  const originalBinding = binding.capture()
+  visible = original
+  attachments = [
+    attachmentLink({ sha256: 'a'.repeat(64), size: 1, mime: 'text/plain' }, 'fixture.txt', {
+      receiptId: '00000000-0000-4000-8000-000000000000',
+    }),
+  ]
+  serverReferences = [{ source: 'session', id: 'prior', label: 'Earlier discussion' }]
+  drafts.save(original)
+  submitComposer()
+  const sending = submissions.currentComposer
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+  expect(visible.text).toBe('')
+  expect(drafts.read()).toBe('')
+  const loadingReturn = target === 'loading return' || target === 'loading return after reconnect'
+  const switchingAway = target === 'switching away with old key'
+  if (switchingAway) {
+    context.sessionPending = true
+    binding.begin('b')
+  } else open('b')
+  if (target === 'returned' || target === 'offline') open('a')
+  if (target === 'offline') context.connected = false
+  if (loadingReturn || target === 'unattached without loading') {
+    switchComposerDraft(drafts, runtime, 'fixture', 'a')
+    context.sessionPending = loadingReturn
+    binding.begin('a')
+    expect(binding.targetId).toBe('a')
+    expect(context.current).toBeUndefined()
+  }
+  if (loadingReturn) context.sessionYoloEnabled = undefined
+  if (target === 'loading return after reconnect') context.permissionConnectionEpoch++
+  const selected = binding.capture()
+  if (target === 'blank draft') {
+    switchComposerDraft(drafts, runtime, 'fixture', undefined)
+    binding.begin()
+    context.draftingNew = true
+  }
+  if (target === 'other profile') open('a', 'another-profile')
+  const sameKey =
+    target === 'returned' ||
+    target === 'unattached without loading' ||
+    target === 'offline' ||
+    loadingReturn ||
+    switchingAway
+  expect(binding.isCurrent(originalBinding)).toBe(false)
+  expect(drafts.key === originalKey).toBe(sameKey)
+
+  const aside = edit.startsWith('/btw')
+  const later = { text: edit, references: edit && !aside ? editedLocators : empty }
+  const sideMain = { text: 'Kept while asking', references: empty }
+  if (aside) drafts.save(sideMain)
+  if (!sameKey) drafts.save(later)
+  visible = later
+  const latest =
+    binding.session && context.connected && edit && !aside
+      ? submissions.beginComposer(true, 'new submission')
+      : undefined
+  const newAttachments: ContentBlock[] = latest
+    ? [{ type: 'file', name: 'next.txt', mimeType: 'text/plain', data: 'eA==' }]
+    : []
+  const newServerReferences: ReferenceCandidate[] = latest
+    ? [{ source: 'session', id: 'new', label: 'New reference' }]
+    : []
+  attachments = newAttachments
+  serverReferences = newServerReferences
+  context.intentionalClose = outcome === 'closed'
+  const error = new JsonRpcError({
+    code: outcome === 'unknown' ? AGNES_ERRORS.OUTCOME_UNKNOWN : AGNES_ERRORS.SEMANTIC_REJECTED,
+    message: 'synthetic failure',
+    data: { code: outcome === 'unknown' ? 'OUTCOME_UNKNOWN' : 'SESSION_NOT_RUNNING' },
+  })
+  if (outcome === 'tracked')
+    Object.assign(error, {
+      submission: { sessionId: 'a', commandId: 'tracked', state: 'needs-confirmation' },
+    })
+  rejectResponse(error)
+  await vi.waitFor(() =>
+    expect(sending?.snapshot.phase).toBe(outcome === 'tracked' ? 'needs-confirmation' : 'refused'),
+  )
+
+  const showRecoveredMain = target === 'returned' || target === 'loading return'
+  const restored = outcome === 'refused' && (!sameKey || showRecoveredMain)
+  const append = showRecoveredMain && edit && !aside
+  const recovered = {
+    text: [original.text, aside ? sideMain.text : append ? edit : ''].filter(Boolean).join('\n'),
+    references: {
+      files: [...original.references.files, ...(append ? editedLocators.files : [])],
+      skills: original.references.skills,
+    },
+  }
+  const expectedVisible = restored && showRecoveredMain && !aside ? recovered : later
+  expect(visible).toEqual(expectedVisible)
+  expect(drafts.readWithReferences(originalKey)).toEqual(
+    restored ? recovered : { text: '', references: empty },
+  )
+  if (loadingReturn) {
+    expect(context.sessionYoloEnabled).toBeUndefined()
+    expect(attach('a', selected)).toBe(true)
+    context.sessionPending = false
+    expect(visible).toEqual(expectedVisible)
+  }
+  if (!sameKey) expect(drafts.readWithReferences()).toEqual(later)
+  expect(attachments).toEqual(newAttachments)
+  expect(serverReferences).toEqual(newServerReferences)
+  expect(context.showError).not.toHaveBeenCalled()
+  expect(submissions.currentComposer).toBe(latest)
+  expect(submissions.sending).toBe(Boolean(latest))
+  expect(prompt).toHaveBeenCalledTimes(1)
 })
 
 describe('retry of a failed turn', () => {

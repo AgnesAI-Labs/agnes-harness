@@ -701,5 +701,5 @@ it.each([1, 20, 200])(
       await t.close()
     }
   },
-  30_000,
+  90_000, // Two hundred folders start about a thousand Git processes.
 )

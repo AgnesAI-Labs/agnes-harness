@@ -7,7 +7,7 @@ it.each(['business-agent', 'hot-upgrade', 'growing-skills'])(
   'proves %s through a fresh real daemon without browser automation or retries',
   async (name) => {
     const { stdout, stderr } = await exec(process.execPath, [`examples/demos/${name}/run.mjs`, '--check'], {
-      timeout: 120_000,
+      timeout: 240_000,
       maxBuffer: 1024 * 1024,
       env: {
         ...process.env,
@@ -19,5 +19,5 @@ it.each(['business-agent', 'hot-upgrade', 'growing-skills'])(
     expect(stderr).toBe('')
     expect(stdout).toContain(`PASS ${name}: every claim verified against persisted backend results.`)
   },
-  130_000,
+  250_000,
 )

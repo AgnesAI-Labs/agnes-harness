@@ -175,6 +175,63 @@ test('mounts the macOS caption when preload runs before the document root exists
   }
 })
 
+test('sends referrer-free links and programmatic link buttons through the main-frame preload', () => {
+  const preload = readFileSync(new URL('../src/titlebar.cjs', import.meta.url), 'utf8')
+  const listeners = new EventEmitter()
+  const send = vi.fn()
+  const userActivation = { isActive: true }
+  const window = {
+    agnesDesktopOpenLink: undefined as ((href: string) => void) | undefined,
+    addEventListener: listeners.on.bind(listeners),
+    navigator: { userActivation },
+  }
+  class Link {
+    href = 'https://example.test/docs'
+    target = '_blank'
+    rel = 'noopener noreferrer'
+    hasAttribute(name: string) {
+      return name === 'href' || name === 'rel'
+    }
+  }
+  const run = (isMainFrame: boolean) =>
+    runInNewContext(preload, {
+      require: () => ({
+        contextBridge: {
+          exposeInMainWorld: (key: string, value: unknown) => Object.assign(window, { [key]: value }),
+        },
+        ipcRenderer: { send },
+      }),
+      process: { isMainFrame, platform: 'darwin', argv: [`--agh-desktop-origin=${workbenchOrigin}`] },
+      location: new URL(workbenchUrl),
+      window,
+      document: { baseURI: workbenchUrl, readyState: 'loading', addEventListener() {} },
+      URL,
+      HTMLAnchorElement: Link,
+    })
+  run(false)
+  expect(listeners.listenerCount('click')).toBe(0)
+  expect(window.agnesDesktopOpenLink).toBeUndefined()
+  run(true)
+  const event = {
+    type: 'click',
+    button: 0,
+    isTrusted: true,
+    preventDefault: vi.fn(),
+    composedPath: () => [new Link()],
+  }
+  listeners.emit('click', { ...event, isTrusted: false })
+  expect(send).not.toHaveBeenCalled()
+  listeners.emit('click', event)
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenLastCalledWith('agh:desktop:open-link', 'https://example.test/docs')
+
+  window.agnesDesktopOpenLink?.('https://example.test/package')
+  expect(send).toHaveBeenLastCalledWith('agh:desktop:open-link', 'https://example.test/package')
+  userActivation.isActive = false
+  window.agnesDesktopOpenLink?.('https://example.test/no-gesture')
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
 test('reveals only the retained MHS frame on trusted readiness or the load fallback', () => {
   const preload = readFileSync(new URL('../src/titlebar.cjs', import.meta.url), 'utf8')
   const listeners = new EventEmitter()

@@ -282,7 +282,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       current = false
     }
   }, [selectTab, listed, wanted])
-  const canInstall = view?.canEffect('packages.install') ?? false
+  const canInstall = view?.canPrepare('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
   const actionLabel = actionText('install')
   const action = (

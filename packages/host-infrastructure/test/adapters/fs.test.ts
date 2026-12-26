@@ -292,6 +292,12 @@ describe('fs adapter', () => {
       },
     )
     expect(readFileSync(join(root, '.git', 'synthetic-state'), 'utf8')).toBe('keep')
+    const preset = createFs(() => bindingFor(root, ['notes/private']))
+    mkdirSync(join(root, 'notes'))
+    await expect(preset.authorizeRemove!('notes', { recursive: true })).rejects.toMatchObject({
+      code: 'E_FS_DENIED',
+    })
+    await expect(preset.authorizeRemove!('notes', { recursive: false })).resolves.toBeUndefined()
   })
   it('says which of the two rules refused, and refuses every one of the eight methods', async () => {
     const f = fs()

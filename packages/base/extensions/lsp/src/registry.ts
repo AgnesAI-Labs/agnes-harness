@@ -31,6 +31,17 @@ const ownerOf = (ctx: Pick<Ctx, 'session'>) => `${ctx.session.key}\0${ctx.sessio
 const SPAWN_WAIT_MS = 5000
 const closedInvocation = (e: unknown) => /E_WORKSPACE_CLOSED|invocation is closed/.test(errorText(e))
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const cacheRequirement = `gopls needs a writable isolated cache in ${CACHE_DIR}`
+const cacheReadOnly = `${cacheRequirement}. The workspace is not writable`
+const cacheErrorCode = (e: unknown) =>
+  e && typeof e === 'object' && 'code' in e && typeof e.code === 'string'
+    ? e.code
+    : errorText(e).match(/^\w+/)?.[0]
+const cacheInterrupted = (ctx: Ctx, e: unknown) =>
+  ctx.signal.aborted ||
+  closedInvocation(e) ||
+  ['E_WORKSPACE_CLOSED', 'ABORT_ERR'].includes(cacheErrorCode(e) ?? '') ||
+  (e instanceof Error && e.name === 'AbortError')
 
 /**
  * Language servers for every session of one worker. Each server runs in the session's sandbox (the
@@ -203,11 +214,15 @@ export class LspSessions {
     env: Record<string, string> = {},
   ): Promise<string | undefined> {
     const refuse = `${CACHE_DIR} in the workspace holds something other than plain directories; remove it to enable this server`
-    const kindOf = (path: string) =>
-      ctx.fs.stat(path).then(
-        (s) => s.kind,
-        () => undefined,
-      )
+    const kindOf = async (path: string) => {
+      ctx.signal.throwIfAborted()
+      try {
+        return (await ctx.fs.stat(path)).kind
+      } catch (e) {
+        if (cacheErrorCode(e) !== 'ENOENT') throw e
+        return undefined
+      }
+    }
     for (const path of [dir, ...Object.values(env).filter((value) => value.startsWith(`${dir}${sep}`))]) {
       const kind = await kindOf(path)
       if (kind !== undefined && kind !== 'dir') return refuse
@@ -215,12 +230,17 @@ export class LspSessions {
     const ignore = join(dir, '.gitignore')
     const ignoreKind = await kindOf(ignore)
     if (ignoreKind === 'file') return undefined
-    if (ignoreKind !== undefined || !ctx.fs.create) return refuse
+    if (ignoreKind !== undefined) return refuse
+    if (!ctx.fs.create) return cacheReadOnly
+    ctx.signal.throwIfAborted()
     try {
       await ctx.fs.create(ignore, new TextEncoder().encode('*\n'))
     } catch (e) {
+      if (cacheInterrupted(ctx, e)) throw e
       // Another start made it first; anything else is a real failure.
-      if ((await kindOf(ignore)) !== 'file') throw e
+      const raced = await kindOf(ignore)
+      if (raced === undefined) throw e
+      if (raced !== 'file') return refuse
     }
     return undefined
   }
@@ -257,15 +277,28 @@ export class LspSessions {
       // starting a server must not be a way around command approval. See servers.ts.
       const settings = entry.def.settings?.({ workspaceRoot, binary: bin.path })
       if (settings && 'unavailable' in settings) return this.fail(entry, settings.unavailable)
+      if (settings?.cacheDir) {
+        let refused: string | undefined
+        try {
+          refused = await this.prepareCache(ctx, settings.cacheDir, settings.env)
+          ctx.signal.throwIfAborted()
+        } catch (e) {
+          if (cacheInterrupted(ctx, e)) {
+            if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+            return
+          }
+          refused = ['EROFS', 'EACCES', 'EPERM', 'E_FS_DENIED'].includes(cacheErrorCode(e) ?? '')
+            ? cacheReadOnly
+            : `${cacheRequirement}. Agnes could not prepare the workspace cache`
+        }
+        if (entry.closing) return
+        if (refused) return this.fail(entry, refused)
+      }
       let client: LspClient | undefined
       try {
         // No `signal`: the handle belongs to the session and outlives this call.
         let proc: Awaited<ReturnType<NonNullable<Ctx['sandbox']['openProcess']>>> | undefined
         try {
-          if (settings?.cacheDir) {
-            const refused = await this.prepareCache(ctx, settings.cacheDir, settings.env)
-            if (refused) return this.fail(entry, refused)
-          }
           proc = await ctx.sandbox.openProcess?.({
             argv: run.argv,
             cwd: entry.root,

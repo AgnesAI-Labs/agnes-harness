@@ -64,6 +64,34 @@ it('reads only the issued span across the real SQLite fork, ledger and restricte
     expect(await reader.first(artifact, 'snapshot')).toEqual(error('UNAVAILABLE'))
     await f.projection.catchUp('child')
     expect(await reader.first(artifact, 'snapshot', 6)).toMatchObject({ text: '😀e', pageBounds: [0, 5] })
+    const freshness: Array<() => boolean> = []
+    let commits = 1
+    const interleaved = createContextRefReaders({
+      ...f.pages,
+      async readPage(...args) {
+        if (!f.pages.readPage) throw new Error('missing readPage')
+        const page = await f.pages.readPage(...args)
+        if ('code' in page || !page.current?.()) return page
+        freshness.push(page.current)
+        if (commits > 0) {
+          commits--
+          await sibling.log.append([ev('user/message', { content: [{ type: 'text', text: 'unrelated' }] })])
+        }
+        return page
+      },
+    }).bind(child)
+    const recovered = await interleaved.first(artifact, 'snapshot', 6)
+    expect(freshness.map((current) => current())).toEqual([false, true])
+    expect(recovered).toMatchObject({ ok: true, text: text.slice(0, 3), pageBounds: [0, 5] })
+    if (!recovered.ok || !recovered.cursor) throw new Error('missing artifact cursor')
+    commits = 2
+    expect(await interleaved.next(recovered.cursor)).toEqual(error('UNAVAILABLE'))
+    expect(await interleaved.next(recovered.cursor)).toMatchObject({
+      ok: true,
+      text: text.slice(3),
+      pageBounds: [5, 10],
+      lastPage: true,
+    })
     expect(
       await f.projection.read(
         'child',

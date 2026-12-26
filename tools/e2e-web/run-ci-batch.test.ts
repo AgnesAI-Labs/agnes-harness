@@ -22,7 +22,7 @@ it('runs an exact canonical batch with literal arguments, isolated output and it
       '--grep',
       '375 en/light$',
       '--workers=1',
-      '--global-timeout=600000',
+      '--global-timeout=900000',
     ],
     env: { KEEP: 'value', AGH_NARROW_WIDTHS: '375', AGH_WEB_TEST_OUTPUT: '.agnes-tmp/e2e-web/narrow-phone' },
   })

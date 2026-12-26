@@ -22,7 +22,8 @@ if (held.length > 0) process.stderr.write(`AGNES_TEST_EXCLUDE holds out: ${held.
 const ensureJevPayload = fileURLToPath(
   new URL('./packages/package-manager/tools/ensure-jev-payload.mjs', import.meta.url),
 )
-const exclude = [...defaultExclude, '**/dist/**', ...held]
+// A nested Git worktree has its own checkout, configuration and test suite.
+const exclude = [...defaultExclude, '**/dist/**', '**/.worktrees/**', ...held]
 
 // Test tiers are chosen by file name. `*.e2e.test.*` starts real daemons, workers or CLI processes
 // and exercises real signals and exit cleanup; `*.slow.test.*` builds large ledgers or waits on

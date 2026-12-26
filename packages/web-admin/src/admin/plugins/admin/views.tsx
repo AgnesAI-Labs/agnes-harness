@@ -230,7 +230,7 @@ export function renderPluginView(this: PluginAdminViewContext): void {
                     id: 'source',
                     testId: 'plugin-install-source',
                     label: this.t('shell.install'),
-                    disabled: !this.canEffect('packages.install'),
+                    disabled: !this.canPrepare('packages.install'),
                     disabledReason: this.t('connection.forbidden'),
                     onSelect: () => this.openSourceDialog('install'),
                   },

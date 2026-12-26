@@ -113,6 +113,13 @@ declare `capabilities.programmatic: true` and implement the JSON request/reply
 pipe. Unsupported providers refuse execution. Windows and remote sandbox
 deployments currently do not support PTC. A custom preset may set
 `code_runtime.language: python` for experimental stateless CPython cells;
-Python 3 must be installed, and `raw_io: true` is required; Python `raw_io: false`
-is refused until its I/O bridge is available. Python supports top-level await/return and the same
-tool bindings, without persistent kernel or snapshot/restore support.
+install Python 3 and set `raw_io: true`. Python `raw_io: false` is
+refused until its I/O bridge is available. Python supports top-level `await` and
+`return` and the same tool bindings, without a persistent kernel or snapshot/restore.
+Use normal Python indentation. Triple-quoted strings keep their original whitespace.
+Empty, whitespace-only and comment-only cells succeed without output.
+
+Each Python bridge request and reply is limited to 1 MiB of UTF-8 JSON, including
+the terminating newline. A tool error affects only its call. If the connection
+fails or a reply is oversized or invalid, all pending and subsequent calls in
+that cell fail immediately.

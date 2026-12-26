@@ -293,73 +293,79 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       const offset = previous?.offset ?? 0
       if (previous && (previous.pageNumber > 2 || previous.intent.delivered >= 16384))
         return failed('UNAVAILABLE')
-      let result: Page
-      try {
-        if (entry.objectKind === 'artifact') {
-          const head = snapshotHead(snap)
-          if (!storage.readPage || !head) return failed('UNAVAILABLE')
-          result = await storage.readPage(
-            snap.ctx.viewSession,
-            lane,
-            requested,
-            entry.version,
-            offset,
-            pageBytes,
-            (more) => check([...deps, ...more]).allow,
-            reserve,
-            { ...head, issuance: (previous?.entry ?? entry).issuance },
-            signal,
-          )
-        } else {
-          result = ledgerPage(storage, entry, offset, pageBytes, reserve)
-        }
-      } catch {
-        result = { code: 'UNAVAILABLE' }
-      }
-      signal?.throwIfAborted()
-      let final = check(deps)
-      if (!final.allow && !snap.current() && !peer) {
-        // A binding changed during the physical read. Decide against fresh evidence before
-        // distinguishing a revoked grant from a still-authorized reader on a different epoch.
-        try {
-          snap = renewHistorySnapshot(historyAuthorizer, snap, confirm, reserve, reserveStatus, incarnation)
-        } catch (err) {
-          return failed(authorityError(err))
-        }
-        if (
-          snap.ctx.principal !== ctx.principal ||
-          snap.ctx.workspace !== ctx.workspace ||
-          snap.ctx.lane !== lane ||
-          snap.ctx.purpose !== ctx.purpose ||
-          snap.ctx.viewSession !== log.key ||
-          snap.ctx.viewIncarnation !== incarnation
+      let readArtifact: (() => Promise<Page>) | undefined
+      if (entry.objectKind === 'artifact') {
+        const head = snapshotHead(snap)
+        if (!storage.readPage || !head) return failed('UNAVAILABLE')
+        readArtifact = storage.readPage.bind(
+          storage,
+          snap.ctx.viewSession,
+          lane,
+          requested,
+          entry.version,
+          offset,
+          pageBytes,
+          (more: readonly AuthDep[]) => check([...deps, ...more]).allow,
+          reserve,
+          { ...head, issuance: (previous?.entry ?? entry).issuance },
+          signal,
         )
-          return failed('DENIED')
-        final = check(deps)
       }
-      if (!final.allow) return failed('DENIED')
-      if (final.authEpoch !== decision.authEpoch) return failed('VERSION_MISMATCH')
-      if (
-        'code' in result &&
-        ['INVALID_REF', 'DENIED', 'UNAVAILABLE', 'NOT_FOUND', 'VERSION_MISMATCH'].includes(result.code)
-      )
-        return failed(result.code)
-      if (entry.expiresAt !== null && Date.parse(entry.expiresAt) <= clock()) return failed('EXPIRED')
-      if ('code' in result) return failed(result.code)
-      if (result.current?.() === false) return failed('UNAVAILABLE')
-      if (mode === 'current' || !entry.version || !entry.spanSha) return failed('UNVERIFIED')
-      if (previous && intent.expires <= clock()) return failed('INVALID_REF')
-      const end = result.end
       const spanBytes = entry.byteBounds[1] - entry.byteBounds[0]
-      if (
-        end < offset ||
-        end > spanBytes ||
-        end - offset > pageBytes ||
-        Buffer.byteLength(result.text) !== end - offset ||
-        (end === offset && end < spanBytes)
-      )
-        return failed('UNAVAILABLE')
-      if (intent.delivered + end - offset > 16384) return failed('UNAVAILABLE')
+      let result: Page
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = readArtifact
+            ? await readArtifact()
+            : ledgerPage(storage, entry, offset, pageBytes, reserve)
+        } catch {
+          result = { code: 'UNAVAILABLE' }
+        }
+        signal?.throwIfAborted()
+        let final = check(deps)
+        if (!final.allow && !snap.current() && !peer) {
+          // Distinguish a revoked grant from a still-authorized reader on a different epoch.
+          try {
+            snap = renewHistorySnapshot(historyAuthorizer, snap, confirm, reserve, reserveStatus, incarnation)
+          } catch (err) {
+            return failed(authorityError(err))
+          }
+          if (
+            snap.ctx.principal !== ctx.principal ||
+            snap.ctx.workspace !== ctx.workspace ||
+            snap.ctx.lane !== lane ||
+            snap.ctx.purpose !== ctx.purpose ||
+            snap.ctx.viewSession !== log.key ||
+            snap.ctx.viewIncarnation !== incarnation
+          )
+            return failed('DENIED')
+          final = check(deps)
+        }
+        if (!final.allow) return failed('DENIED')
+        if (final.authEpoch !== decision.authEpoch) return failed('VERSION_MISMATCH')
+        if (
+          'code' in result &&
+          ['INVALID_REF', 'DENIED', 'UNAVAILABLE', 'NOT_FOUND', 'VERSION_MISMATCH'].includes(result.code)
+        )
+          return failed(result.code)
+        if (entry.expiresAt !== null && Date.parse(entry.expiresAt) <= clock()) return failed('EXPIRED')
+        if ('code' in result) return failed(result.code)
+        if (mode === 'current' || !entry.version || !entry.spanSha) return failed('UNVERIFIED')
+        if ((previous || readArtifact) && intent.expires <= clock()) return failed('INVALID_REF')
+        const { end } = result
+        if (
+          end < offset ||
+          end > spanBytes ||
+          end - offset > pageBytes ||
+          Buffer.byteLength(result.text) !== end - offset ||
+          (end === offset && end < spanBytes)
+        )
+          return failed('UNAVAILABLE')
+        if (intent.delivered + end - offset > 16384) return failed('UNAVAILABLE')
+        if (result.current?.() !== false) break
+        if (!readArtifact || attempt !== 0) return failed('UNAVAILABLE')
+      }
+      const { end } = result
       const lastPage = end === spanBytes
       const cursor = lastPage ? null : randomUUID()
       if (cursor) {

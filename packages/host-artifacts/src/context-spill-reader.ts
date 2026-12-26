@@ -122,7 +122,7 @@ export function createSpillProjection(
   let monitor: DatabaseSync | undefined
   let fileId = ''
   let closed = false
-  const builds = new Map<string, symbol>()
+  const builds = new Map<string, { active: number }>()
   function revision() {
     if (closed) throw new Error('UNAVAILABLE')
     const file = statSync(ledgerPath, { bigint: true })
@@ -131,6 +131,7 @@ export function createSpillProjection(
       monitor?.close()
       monitor = new DatabaseSync(ledgerPath, { readOnly: true })
       fileId = id
+      builds.clear()
       views.clear()
     }
     return id + '/' + monitor.prepare('PRAGMA data_version').get()?.data_version
@@ -156,20 +157,9 @@ export function createSpillProjection(
   }
   const same = (a: ProjectionHead, b: ProjectionHead) =>
     a.cut === b.cut && a.digest === b.digest && a.incarnation === b.incarnation
-  async function rebuild(session: string, signal?: AbortSignal, reserve = (_bytes: number) => true) {
-    const version = revision()
-    const build = Symbol()
-    builds.set(session, build)
-    try {
-      await replay(session, version, build, reserve, signal)
-    } finally {
-      if (builds.get(session) === build) builds.delete(session)
-    }
-  }
   async function replay(
     session: string,
     version: string,
-    build: symbol,
     reserve: (bytes: number) => boolean,
     signal?: AbortSignal,
   ) {
@@ -202,12 +192,7 @@ export function createSpillProjection(
     })
     const prefix = await Kernel.contextHistory.readContextPrefix(reader, session, cut.cut, signal)
     db.exec('ROLLBACK')
-    if (
-      prefix.identity.incarnation !== cut.incarnation ||
-      prefix.digest !== cut.digest ||
-      version !== revision() ||
-      builds.get(session) !== build
-    )
+    if (prefix.identity.incarnation !== cut.incarnation || prefix.digest !== cut.digest)
       throw new Error('UNAVAILABLE')
     for (const roots of entries.values()) {
       for (const root of roots) {
@@ -217,32 +202,53 @@ export function createSpillProjection(
         root.deps = [...root.deps, { origin: { session, incarnation, lane }, requiredSeq: seq }, ...deps]
       }
     }
-    views.set(session, {
+    return {
       head: cut,
       revision: version,
       entries,
       ref: prefix.ref,
       physicalEvent: prefix.physicalEvent,
       eventApproval: prefix.eventApproval,
-    })
+    }
   }
   async function verifiedView(
     session: string,
     reserve: (bytes: number) => boolean,
-    refresh = false,
     signal?: AbortSignal,
+    force = false,
   ) {
     signal?.throwIfAborted()
-    const version = revision()
-    const prior = views.get(session)
-    if (!monitor) return
+    let version = revision()
+    const prior = force ? undefined : views.get(session)
+    if (!monitor) throw new Error('UNAVAILABLE')
     const current = head(monitor, session)
-    if (!prior || !same(prior.head, current)) {
-      if (!refresh) return
-      await rebuild(session, signal, reserve)
-    } else if (prior.revision !== version) await rebuild(session, signal, reserve)
-    const view = views.get(session)
-    return view && view.revision === revision() && same(view.head, current) ? view : undefined
+    const cached = prior && same(prior.head, current) ? prior : undefined
+    if (!cached && !force && !options.refreshPages) return
+    const build = builds.get(session) ?? { active: 0 }
+    builds.set(session, build)
+    build.active++
+    try {
+      let view = cached?.revision === version ? cached : undefined
+      for (let attempt = 0; attempt < 2; attempt++) {
+        view ??= await replay(session, version, reserve, signal)
+        signal?.throwIfAborted()
+        const latest = revision()
+        if (builds.get(session) !== build || !same(view.head, current)) break
+        if (latest === version) {
+          // Equivalent concurrent replays must not invalidate each other's freshness closures.
+          const published = views.get(session)
+          if (published?.revision === version && same(published.head, current)) return published
+          views.set(session, view)
+          return view
+        }
+        if (force || attempt === 1 || !same(head(monitor, session), current)) break
+        version = latest
+        view = undefined
+      }
+      throw new Error('UNAVAILABLE')
+    } finally {
+      if (--build.active === 0 && builds.get(session) === build) builds.delete(session)
+    }
   }
   /** Bytes are reachable only through a fresh approval and a caller-bound authorization closure. */
   async function read(
@@ -251,20 +257,23 @@ export function createSpillProjection(
     sha: string,
     authorize: (head: ProjectionHead, deps: AuthDep[]) => Promise<() => boolean>,
     maxBytes: number,
+    signal?: AbortSignal,
   ) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return { code: 'UNAVAILABLE' } as const
     let remaining = 16 * 1024 ** 2
-    const view = await verifiedView(session, (bytes) => {
+    const reserve = (bytes: number) => {
       if (bytes > remaining) return false
       remaining -= bytes
       return true
-    }).catch(() => undefined)
-    if (!view) return { code: 'UNAVAILABLE' } as const
+    }
+    const view = await verifiedView(session, reserve, signal).catch(() => undefined)
+    if (!view || signal?.aborted) return { code: 'UNAVAILABLE' } as const
     const roots = view.entries.get(JSON.stringify([lane, sha])) ?? []
     const caughtUp = () => views.get(session) === view && view.revision === revision()
     let payloadBudget = maxBytes
     for (const root of roots) {
       const current = await authorize(view.head, root.deps)
+      if (signal?.aborted) return { code: 'UNAVAILABLE' } as const
       if (!current()) continue
       if (root.artifact.size > maxBytes) return { code: 'UNAVAILABLE' } as const
       try {
@@ -314,7 +323,7 @@ export function createSpillProjection(
     )
       return { code: 'INVALID_REF' }
     if (!authorize([])) return { code: 'DENIED' }
-    const view = await verifiedView(session, reserve, options.refreshPages, signal).catch(() => undefined)
+    const view = await verifiedView(session, reserve, signal).catch(() => undefined)
     if (!view) return { code: 'UNAVAILABLE' }
     if (
       view.head.incarnation !== expected.incarnation ||
@@ -358,7 +367,9 @@ export function createSpillProjection(
   }
   return {
     readPage,
-    catchUp: (session: string, signal?: AbortSignal) => rebuild(session, signal),
+    async catchUp(session: string, signal?: AbortSignal) {
+      await verifiedView(session, () => true, signal, true)
+    },
     read,
     clear(session: string) {
       builds.delete(session)

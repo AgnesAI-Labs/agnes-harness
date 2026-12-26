@@ -21,6 +21,9 @@ import {
 
 export const REPROJECT_DEBOUNCE_MS = 50
 export const OPENING_RETRY_MS = 500
+const MAX_PROJECTION_RETRY_DELAY_MS = 8000
+const MAX_PROJECTION_RETRIES = 4
+const MAX_WORKER_ADMISSION_RETRIES = 16
 export const MAX_DEFERRED_UI_OVERLAYS = 512
 
 export type UIProjectionWindow = {
@@ -320,7 +323,7 @@ export class UIProjectionSync {
   private previewOff: Disposer | undefined
   private starting = false
   private patchRetry: ReturnType<typeof setTimeout> | undefined
-  private retryDelay = OPENING_RETRY_MS
+  private projectionRetries = 0
 
   constructor(
     private readonly session: Pick<
@@ -371,7 +374,7 @@ export class UIProjectionSync {
   /** Asks for one patch; requests made while one is in flight fold into at most one more. */
   refresh(): void {
     if (this.stopped) return
-    this.retryDelay = OPENING_RETRY_MS
+    this.projectionRetries = 0
     this.forced = true
     this.schedule()
   }
@@ -463,13 +466,18 @@ export class UIProjectionSync {
       failure?.code === JSONRPC_ERRORS.METHOD_NOT_FOUND ||
       failure?.code === JSONRPC_ERRORS.INVALID_PARAMS ||
       failure?.data?.code === 'SESSION_READ_CANCELLED' ||
-      failure?.data?.code === 'SESSION_READ_CANCELLATION_UNAVAILABLE' ||
       failure?.data?.code === 'UI_PROJECTION_NODE_TOO_LARGE'
-    )
-      this.retryDelay = 0
-    // Before the first opening there is no event subscription to wake a temporary failure.
-    const delay = this.retryDelay
-    this.retryDelay = Math.min(8000, delay * 2)
+    ) {
+      this.projectionRetries = MAX_WORKER_ADMISSION_RETRIES
+      return 0
+    }
+    // An authenticated session may wait for the next Worker admission. Give that explicit
+    // server signal a longer budget than an unclassified failure or an expired wire offer.
+    const limit =
+      failure?.code === AGNES_ERRORS.OVERLOADED ? MAX_WORKER_ADMISSION_RETRIES : MAX_PROJECTION_RETRIES
+    if (this.projectionRetries >= limit) return 0
+    const delay = Math.min(MAX_PROJECTION_RETRY_DELAY_MS, OPENING_RETRY_MS * 2 ** this.projectionRetries)
+    this.projectionRetries += 1
     return delay
   }
 
@@ -491,7 +499,7 @@ export class UIProjectionSync {
   private handle(event: LedgerEvent): void {
     if (event.seq > this.lastEventSeq) {
       this.lastEventSeq = event.seq
-      this.retryDelay = OPENING_RETRY_MS
+      this.projectionRetries = 0
       this.sink.event?.(event)
     }
     if (event.seq <= this.appliedUpto) return
@@ -557,7 +565,9 @@ export class UIProjectionSync {
   }
 
   private install(timeline: UITimeline, reason: UIProjectionWindow['reason']): void {
-    this.retryDelay = OPENING_RETRY_MS
+    this.projectionRetries = 0
+    clearTimeout(this.patchRetry)
+    this.patchRetry = undefined
     this.current = this.options.isolate === 'share' ? timeline : structuredClone(timeline)
     this.appliedUpto = timeline.upto
     if (this.pendingUpto !== undefined && this.pendingUpto <= timeline.upto) {
@@ -705,8 +715,11 @@ export class UIProjectionSync {
       else {
         this.sink.error(error)
         // The changes the failed request was for are still unseen; ask again after a pause.
-        const delay = !signal.aborted && !this.patchRetry && this.nextRetryDelay(error)
-        if (delay)
+        const delay = signal.aborted ? 0 : this.nextRetryDelay(error)
+        if (!delay) {
+          clearTimeout(this.patchRetry)
+          this.patchRetry = undefined
+        } else if (!this.patchRetry)
           this.patchRetry = setTimeout(() => {
             this.patchRetry = undefined
             this.forced = true
@@ -824,7 +837,7 @@ export class UIProjectionSync {
   /** Re-establishes both the local baseline and daemon connection cache after a gap/reconnect. */
   async resync(): Promise<void> {
     if (this.stopped) return
-    this.retryDelay = OPENING_RETRY_MS
+    this.projectionRetries = 0
     // A reconnect reopens on its own once the connection is back.
     if (this.gated) {
       this.invalidateBaseline()

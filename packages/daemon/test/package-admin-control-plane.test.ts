@@ -1286,11 +1286,14 @@ it.each(['normal', 'cancelled', 'legacy'] as const)(
     const path = join(root, 'daemon', 'package-operations')
     const operations = new FilePackageOperationStore(path)
     const update = operations.update.bind(operations)
+    let stopped = false
     vi.spyOn(operations, 'update').mockImplementation((operationId, mutate) =>
       update(operationId, (current) => {
         const next = mutate(current)
-        if (next.operation.state === 'switching' || next.operation.state === 'failed')
+        if (next.operation.state === 'switching' || next.operation.state === 'failed') {
+          stopped = true
           throw new Error('process stopped before reporting update')
+        }
         return next
       }),
     )
@@ -1300,9 +1303,10 @@ it.each(['normal', 'cancelled', 'legacy'] as const)(
       { ...command('crash-update-git-tag'), id: first.id, source: tag, expectedIntegrity: first.integrity },
       authority,
     )) as { operationId: string }
-    await expect
-      .poll(async () => (await manager.inventory(profileDir)).packages[0]?.entry.source)
-      .toEqual(pinned)
+    // The inventory changes before the last progress write, so wait for the refused report: a later write
+    // from the stopped process would replace what recovery records.
+    await expect.poll(() => stopped, { timeout: 10_000 }).toBe(true)
+    expect((await manager.inventory(profileDir)).packages[0]?.entry.source).toEqual(pinned)
 
     offline = true
     const recoveredOperations = new FilePackageOperationStore(path)

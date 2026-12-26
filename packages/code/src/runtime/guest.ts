@@ -51,46 +51,87 @@ process.stdin.on('end', async () => {
 
 /** Experimental stateless CPython, with top-level await and return inside an async cell. */
 export const PYTHON_GUEST = String.raw`
-import asyncio, json, socket, sys, traceback
+import ast, asyncio, json, socket, sys, traceback
 from types import SimpleNamespace
+FRAME_BYTES = 1048576
 request = json.loads(sys.stdin.read())
+def invalid_reply(*_):
+    raise ValueError('invalid bridge reply')
 async def main():
-    reader, writer = await asyncio.open_connection(sock=socket.socket(fileno=3))
-    pending, serial = {}, 0
+    program = ast.parse(request['program'], '<cell>')
+    if not program.body: return
+    wrapper = ast.parse('async def cell(): pass')
+    wrapper.body[0].body = program.body
+    code = compile(wrapper, '<cell>', 'exec')
+    # readuntil excludes the separator from its limit; the bridge counts it.
+    reader, writer = await asyncio.open_connection(sock=socket.socket(fileno=3), limit=FRAME_BYTES - 1)
+    pending, serial, failure = {}, 0, None
+    def fail(message):
+        nonlocal failure
+        if failure is not None: return
+        failure = message
+        for future in pending.values():
+            if not future.done(): future.set_exception(RuntimeError(message))
+        pending.clear()
+        writer.transport.abort()
     async def receive():
-        while True:
-            line = await reader.readline()
-            if not line: break
-            reply = json.loads(line)
-            future = pending.pop(reply['id'], None)
-            if future is not None:
-                if 'error' in reply: future.set_exception(RuntimeError(reply['error']['message']))
-                else: future.set_result(reply.get('result'))
+        try:
+            while True:
+                line = await reader.readuntil(b'\n')
+                reply = json.loads(line.decode('utf-8'), parse_constant=invalid_reply)
+                if (not isinstance(reply, dict) or reply.get('jsonrpc') != '2.0' or len(reply) != 3
+                        or type(reply.get('id')) is not int or reply['id'] not in pending):
+                    invalid_reply()
+                if 'result' not in reply:
+                    error = reply.get('error')
+                    if (not isinstance(error, dict) or type(error.get('code')) is not int
+                            or not isinstance(error.get('message'), str)):
+                        invalid_reply()
+                future = pending.pop(reply['id'])
+                if future.done(): continue
+                if 'result' in reply: future.set_result(reply['result'])
+                else: future.set_exception(RuntimeError(error['message']))
+        except asyncio.IncompleteReadError:
+            fail('bridge closed before reply')
+        except asyncio.LimitOverrunError:
+            fail('bridge frame too large')
+        except Exception as error:
+            fail(str(error))
     receiver = asyncio.create_task(receive())
     async def call(name, args):
         nonlocal serial
+        if failure is not None: raise RuntimeError(failure)
         serial += 1
+        frame = json.dumps({'jsonrpc': '2.0', 'id': serial, 'method': 'bridge.tools.invoke', 'params': {'name': name, 'args': args}}, allow_nan=False).encode() + b'\n'
+        if len(frame) > FRAME_BYTES: raise RuntimeError('bridge frame too large')
         future = asyncio.get_running_loop().create_future()
         pending[serial] = future
-        frame = json.dumps({'jsonrpc': '2.0', 'id': serial, 'method': 'bridge.tools.invoke', 'params': {'name': name, 'args': args}}, allow_nan=False).encode() + b'\n'
-        if len(frame) > 1048576: raise RuntimeError('bridge frame too large')
-        writer.write(frame)
-        await writer.drain()
+        try:
+            writer.write(frame)
+            await writer.drain()
+        except asyncio.CancelledError:
+            future.cancel()
+            raise
+        except Exception as error:
+            fail(str(error))
         return await future
     def binding(name):
         async def invoke(args=None, **kwargs): return await call(name, args if args is not None else kwargs)
         return invoke
     tools = SimpleNamespace(**{name: binding(name) for name in request['names']})
     scope = {'tools': tools, 'asyncio': asyncio}
-    exec('async def cell():\n' + '\n'.join('    ' + line for line in request['program'].splitlines()), scope)
     try:
+        exec(code, scope)
         value = await scope['cell']()
         if value is not None: print(json.dumps(value, allow_nan=False))
         if pending: raise RuntimeError('All tool calls must be awaited')
     finally:
         receiver.cancel()
         writer.close()
-        await writer.wait_closed()
+        await asyncio.gather(receiver, return_exceptions=True)
+        try: await writer.wait_closed()
+        except OSError:
+            if failure is None: raise
 try: asyncio.run(main())
 except BaseException:
     traceback.print_exc()

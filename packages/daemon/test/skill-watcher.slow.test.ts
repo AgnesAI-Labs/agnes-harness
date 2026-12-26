@@ -29,7 +29,8 @@ const contextIo = vi.hoisted(() => ({
   opens: 0,
   probes: 0,
   watchPaths: new Set<string>(),
-  afterOpen: undefined as (() => void) | undefined,
+  reading: undefined as number | undefined,
+  duringRead: undefined as (() => void) | undefined,
   probe: undefined as ((read: () => BigIntStats) => BigIntStats | Promise<BigIntStats>) | undefined,
 }))
 
@@ -45,9 +46,18 @@ vi.mock('node:fs', async (original) => {
       const fd = fs.openSync(...args)
       if (args[0] === contextIo.file) {
         contextIo.opens++
-        contextIo.afterOpen?.()
+        contextIo.reading = fd
+        // Windows refuses to replace a file while it is open; there the replacement lands right after
+        // the read closes, which is still before the watcher confirms what it read.
+        if (process.platform !== 'win32') contextIo.duringRead?.()
       }
       return fd
+    },
+    closeSync: (fd: number) => {
+      fs.closeSync(fd)
+      if (fd !== contextIo.reading) return
+      contextIo.reading = undefined
+      if (process.platform === 'win32') contextIo.duringRead?.()
     },
     watch: (...args: Parameters<typeof fs.watch>) => {
       if (typeof args[0] === 'string' && contextIo.watchPaths.has(args[0]))
@@ -782,7 +792,7 @@ describe('startSkillWatcher context configuration polling', () => {
     await watcher?.close()
     watcher = undefined
     vi.useRealTimers()
-    Object.assign(contextIo, { file: '', afterOpen: undefined, probe: undefined })
+    Object.assign(contextIo, { file: '', reading: undefined, duringRead: undefined, probe: undefined })
     contextIo.watchPaths.clear()
     if (directory) await rm(directory, { recursive: true, force: true })
     directory = ''
@@ -899,8 +909,8 @@ describe('startSkillWatcher context configuration polling', () => {
     await writeFile(file, config(rootA))
     const replacement = `${file}.new`
     await writeFile(replacement, config(rootB))
-    contextIo.afterOpen = () => {
-      contextIo.afterOpen = undefined
+    contextIo.duringRead = () => {
+      contextIo.duringRead = undefined
       renameSync(replacement, file)
     }
     await start()
@@ -918,14 +928,18 @@ describe('startSkillWatcher context configuration polling', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     const replacement = `${file}.new`
     await writeFile(replacement, config(rootA))
-    await writeFile(file, config(rootB))
-    contextIo.afterOpen = () => {
-      contextIo.afterOpen = undefined
+    // Windows file times advance in steps of about 15 ms. A write of the same size within one step looks
+    // unchanged until the watcher's periodic re-read, so these writes also change the size.
+    const changed = `${config(rootB)}\n`
+    await writeFile(file, changed)
+    contextIo.duringRead = () => {
+      contextIo.duringRead = undefined
       renameSync(replacement, file)
     }
     await vi.advanceTimersByTimeAsync(2_000)
+    expect(contextIo.duringRead).toBeUndefined()
     expect(refresh).toHaveBeenCalledTimes(1)
-    await writeFile(file, config(rootB))
+    await writeFile(file, changed)
     await vi.advanceTimersByTimeAsync(configRefreshMs)
     expect(refresh).toHaveBeenCalledTimes(2)
   })

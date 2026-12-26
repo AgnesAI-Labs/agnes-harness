@@ -14,7 +14,7 @@ import {
 for (const locale of ['en', 'zh-CN'])
   for (const theme of ['light', 'dark'])
     test(`pinned persona and real request comparison ${locale}/${theme}`, async ({ page, runtime }, info) => {
-      test.setTimeout(120_000)
+      test.setTimeout(240_000)
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)

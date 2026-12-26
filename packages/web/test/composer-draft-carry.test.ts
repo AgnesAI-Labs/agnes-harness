@@ -175,8 +175,8 @@ it('restores saved file and skill references with their draft', () => {
   expect(openDraft().readReferences()).toEqual(references)
 
   const editing = openDraft()
-  editing.setReferences(references, ` /btw ${text}`)
-  expect(openDraft().readReferences()).toEqual(empty)
+  editing.setReferences({ files: [], skills: [{ name: 'private' }] }, ` /btw ${text}`)
+  expect(openDraft().readReferences()).toEqual(references)
   editing.setReferences(references, text)
   expect(openDraft().readWithReferences()).toEqual({ text: '', references: empty })
   for (const [stored, restored] of [
@@ -189,6 +189,11 @@ it('restores saved file and skill references with their draft', () => {
   }
   storage.set(drafts.key, text)
   expect(openDraft().readWithReferences()).toEqual({ text, references })
+  editing.save({ text, references })
+  // The queue-return handler writes the main draft directly to local storage.
+  storage.set(drafts.key, `${text}\nreturned queue item`)
+  editing.save({ text: '/btw private question', references: empty })
+  expect(editing.readWithReferences()).toEqual({ text: `${text}\nreturned queue item`, references })
   const denied = new ComposerDrafts(
     {
       ...persistent,
@@ -275,8 +280,8 @@ it('switches drafts with their references, carries them on request and drops a l
   const aside = { text: '/btw question', references: source.references }
   expect(drafts.selectWithReferences('profile', 'one', aside, { preserve: true })).toEqual(current)
   expect(drafts.selectWithReferences('profile', 'four', aside, { carry: true })).toEqual(empty)
-  expect(reloaded.read()).toBe('')
-  expect(reloaded.readReferences()).toEqual(empty.references)
+  expect(reloaded.read()).toBe(current.text)
+  expect(reloaded.readReferences()).toEqual(brief)
   expect(
     drafts.selectWithReferences('profile', 'five', { text: '@', references: brief }, { carry: true }),
   ).toEqual(empty)
@@ -381,7 +386,8 @@ it('shares attachment and composer session creation and carries the draft', asyn
     t: (key: string) => key,
     settingsText: (key: string) => key,
   } as unknown as Parameters<typeof createSubmissionController>[0]
-  const controller = createSubmissionController(context, () => ({ setReferences: vi.fn() }))
+  const drafts = new ComposerDrafts(sessionStorage, 'synthetic')
+  const controller = createSubmissionController(context, () => drafts)
   const attachment = controller.prepareAttachmentSession()
   const composer = controller.prepareComposerSession()
   await expect(attachment).resolves.toBe('created')
@@ -421,9 +427,10 @@ it('ignores a stale session opening after a different draft creates its session'
     t: (key: string) => key,
     settingsText: (key: string) => key,
   }
+  const drafts = new ComposerDrafts(sessionStorage, 'synthetic')
   const controller = createSubmissionController(
     context as unknown as Parameters<typeof createSubmissionController>[0],
-    () => ({ setReferences: vi.fn() }),
+    () => drafts,
   )
   const previous = controller.prepareComposerSession()
   binding.begin()

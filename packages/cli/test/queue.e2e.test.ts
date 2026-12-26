@@ -3,12 +3,27 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { createInterface, type Interface } from 'node:readline'
 import { promisify } from 'node:util'
 import { createConfigurationService, initializeHome } from '@agnes/host'
 import { expect, it, vi } from 'vitest'
 
 const exec = promisify(execFile)
+
+/** Names the step that stalled; without it only the case's own limit fires and says nothing. */
+async function within<T>(step: string, work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error(`${step} did not finish within ${ms} ms`)), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 // A real built `agh`, a real daemon in an isolated home and a loopback provider. The provider holds
 // the first model request open, so `agh queue` from a separate process lands while a turn is running.
@@ -66,6 +81,7 @@ it('agh queue from another process runs after the current turn ends', async () =
   const cli = (args: string[]) =>
     exec(process.execPath, [entry, ...args], { env, cwd, timeout: 30_000, maxBuffer: 2 * 1024 * 1024 })
   let bridge: ChildProcessWithoutNullStreams | undefined
+  let lines: Interface | undefined
   try {
     await exec(
       process.execPath,
@@ -94,17 +110,18 @@ it('agh queue from another process runs after the current turn ends', async () =
     })
     bridge = child
     const replies = new Map<number, (message: { result?: unknown; error?: unknown }) => void>()
-    createInterface({ input: child.stdout }).on('line', (line) => {
+    lines = createInterface({ input: child.stdout }).on('line', (line) => {
       const message = JSON.parse(line)
       if (message.method === undefined) replies.get(message.id)?.(message)
     })
     let serial = 0
-    const call = (method: string, params: unknown) =>
+    const send = (method: string, params: unknown) =>
       new Promise<unknown>((done, fail) => {
         const id = ++serial
         replies.set(id, (m) => (m.error ? fail(m.error) : done(m.result)))
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
       })
+    const call = (method: string, params: unknown) => within(method, send(method, params), 60_000)
     await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: {
@@ -114,7 +131,7 @@ it('agh queue from another process runs after the current turn ends', async () =
     })
     await call('_agnes/v1/workspace.add', { path: cwd })
     const session = (await call('session/new', { cwd, mcpServers: [] })) as { sessionId: string }
-    const turn = call('session/prompt', {
+    const turn = send('session/prompt', {
       sessionId: session.sessionId,
       prompt: [{ type: 'text', text: 'first message' }],
     })
@@ -126,13 +143,15 @@ it('agh queue from another process runs after the current turn ends', async () =
     expect(prompts).toHaveLength(1)
 
     release()
-    await turn
+    await within('the first turn', turn, 30_000)
     await vi.waitFor(
       () => expect(prompts.some((p) => p.includes('second message from another shell'))).toBe(true),
       { timeout: 30_000 },
     )
   } finally {
     release()
+    // Killing the bridge can cut its last line short.
+    lines?.close()
     const child = bridge
     if (child && child.exitCode === null && child.signalCode === null)
       await new Promise<void>((resolve) => {
@@ -144,4 +163,5 @@ it('agh queue from another process runs after the current turn ends', async () =
     await new Promise<void>((done) => provider.close(() => done()))
     await rm(root, { recursive: true, force: true })
   }
-}, 240_000)
+  // Above the sum of the step limits, so a stall is reported by its step.
+}, 540_000)

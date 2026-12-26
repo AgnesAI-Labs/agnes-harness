@@ -44,6 +44,8 @@ let rootFailureCode: string | undefined
 let failReload: boolean
 let failPolling: boolean
 let failSkillGet: boolean
+/** When set, a list read answers with what the server held when it was asked, once this settles. */
+let heldList: { promise: Promise<void>; resolve: () => void; fail?: boolean } | undefined
 let pendingPage: { promise: Promise<Response>; resolve: (response: Response) => void } | undefined
 let resourceMount: {
   ready: Promise<void>
@@ -108,6 +110,7 @@ beforeEach(async () => {
   failReload = false
   failPolling = false
   failSkillGet = false
+  heldList = undefined
   pendingPage = undefined
   document.documentElement.lang = 'en'
   vi.stubGlobal(
@@ -116,6 +119,13 @@ beforeEach(async () => {
       const path = input.replace('/admin/resources/api/', '')
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
       requests.push({ path, body })
+      if (heldList && (path === 'skills/list' || path === 'mcp/list')) {
+        const held = heldList
+        const answer = Response.json({ items: path === 'mcp/list' ? [current] : skillsFixture })
+        await held.promise
+        if (held.fail) throw new Error('private list detail')
+        return answer
+      }
       if (offline) throw new Error('private network detail')
       if (path === '/api/triggers')
         return Response.json({
@@ -1394,3 +1404,105 @@ feedbackBeforeEach(async () => {
   })
 })
 feedbackAfterEach(() => releaseFeedback?.())
+
+/** A resource change re-reads the list behind the page; the answer waits until released. */
+const refreshBehind = async (path: 'skills/list' | 'mcp/list' = 'skills/list') => {
+  const reads = submitted(path).length
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  const held = { promise, resolve, fail: false }
+  heldList = held
+  const settled = resourceMount.reload()
+  await vi.waitFor(() => expect(submitted(path)).toHaveLength(reads + 1))
+  return async (result: { fail: boolean } = { fail: false }) => {
+    heldList = undefined
+    held.fail = result.fail
+    held.resolve()
+    await settled
+  }
+}
+const exampleSkill = (trust: 'trusted' | 'untrusted') => ({
+  kind: 'skill',
+  resourceId: 'skill/user/user-agnes/example',
+  name: 'Example skill',
+  revision,
+  sourceIdentity: { scope: 'user', rootKey: 'user-agnes', sourceId: revision },
+  priority: 400,
+  resolution: { winner: true, shadowed: [] },
+  trust,
+  desired: 'disabled',
+  actual: 'disabled',
+  stale: false,
+})
+const rowSwitch = () => byId('resource-list').querySelector<HTMLButtonElement>('.switch')
+const showSkills = async (trust: 'trusted' | 'untrusted') => {
+  skillsFixture = [exampleSkill(trust)]
+  await resourceMount.sync({ tab: 'skills' }, { refresh: true })
+}
+
+it('asks for confirmation when a skill switch is used while the list is read again', async () => {
+  await showSkills('trusted')
+  const release = await refreshBehind()
+  rowSwitch()?.click()
+  expect(byId<HTMLDialogElement>('admin-confirm').open).toBe(true)
+  byId<HTMLButtonElement>('admin-confirm-action').click()
+  await vi.waitFor(() => expect(submitted('skills/desired')).toHaveLength(1))
+  // The held answer still says "disabled"; it must not undo the result.
+  await release()
+  await vi.waitFor(() => expect(rowSwitch()?.disabled).toBe(false))
+  expect(rowSwitch()?.getAttribute('aria-checked')).toBe('true')
+})
+
+it('asks for confirmation when an MCP switch is used while the list is read again', async () => {
+  action('Close details')
+  const release = await refreshBehind('mcp/list')
+  rowSwitch()?.click()
+  expect(byId<HTMLDialogElement>('admin-confirm').open).toBe(true)
+  byId<HTMLButtonElement>('admin-confirm-action').click()
+  await vi.waitFor(() => expect(submitted('mcp/trust')).toHaveLength(1))
+  await release()
+  await vi.waitFor(() => expect(submitted('mcp/enable')).toHaveLength(1))
+  await vi.waitFor(() => expect(rowSwitch()?.getAttribute('aria-checked')).toBe('true'))
+})
+
+it.each([
+  ['finishes before the operation', false],
+  ['finishes after the operation', false],
+  ['fails', true],
+])('enables an untrusted skill although a list read that %s overlaps', async (when, fail) => {
+  await showSkills('untrusted')
+  operationState = 'running'
+  rowSwitch()?.click()
+  byId<HTMLButtonElement>('admin-confirm-action').click()
+  await vi.waitFor(() => expect(submitted('operations/get').length).toBeGreaterThan(0))
+  const release = await refreshBehind()
+  if (when !== 'finishes after the operation') await release({ fail })
+  operationState = 'succeeded'
+  if (when === 'finishes after the operation') {
+    await settle()
+    await release()
+  }
+  await vi.waitFor(() => expect(submitted('skills/desired')).toHaveLength(1))
+  await vi.waitFor(() => expect(rowSwitch()?.getAttribute('aria-checked')).toBe('true'))
+  await vi.waitFor(() => expect(rowSwitch()?.disabled).toBe(false))
+  expect(byId('resource-notice').textContent?.trim()).toBe('')
+})
+
+it('does not go on enabling a skill after leaving its list and coming back', async () => {
+  await showSkills('untrusted')
+  operationState = 'running'
+  rowSwitch()?.click()
+  byId<HTMLButtonElement>('admin-confirm-action').click()
+  await vi.waitFor(() => expect(submitted('operations/get').length).toBeGreaterThan(0))
+  await resourceMount.sync({ tab: 'mcp' })
+  await resourceMount.sync({ tab: 'skills' })
+  // The list now belongs to the new visit; what the old operation reads must not replace its row.
+  skillsFixture = [{ ...exampleSkill('trusted'), name: 'Late answer' }]
+  operationState = 'succeeded'
+  await vi.waitFor(() => expect(submitted('skills/get')).toHaveLength(1))
+  await settle()
+  expect(submitted('skills/desired')).toHaveLength(0)
+  expect(byId('resource-list').textContent).toContain('Example skill')
+})

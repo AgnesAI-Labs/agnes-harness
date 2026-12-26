@@ -276,6 +276,40 @@ describe('file chips in the draft', () => {
     expect(mentionTokens('@3-report.md.bak', [one])).toEqual([])
   })
 
+  it.each(['𠮷.ts', '\u0301.ts', '[id].tsx', '+1.ts', '2'])(
+    'does not link a filename prefix ending before %s',
+    (suffix) => {
+      const prefix = { ...report, name: 'page', label: 'page' }
+      expect(mentionTokens(`@page${suffix} @page，`, [prefix]).map(({ start }) => start)).toEqual([
+        suffix.length + 6,
+      ])
+    },
+  )
+
+  it.each([
+    [b, a],
+    [a, b],
+  ])('leaves the ambiguous short label unlinked regardless of saved order', (...files) => {
+    const { host, handle } = mount({
+      initialDraft: '@demo.md',
+      initialDraftReferences: { files, skills: [] },
+    })
+    expect(handle.getDraft()).toBe('@demo.md')
+    expect(handle.getAttachmentBlocks()).toEqual([])
+    expect(host.querySelector('[data-testid="composer-reselect-files"]')?.textContent).toContain('重新选择')
+  })
+
+  it('restores a partial legacy draft by an unambiguous path suffix', () => {
+    const nested = { ...b, path: '/nested/b/demo.md' }
+    const { handle } = mount({
+      initialDraft: '@b/demo.md',
+      initialDraftReferences: { files: [b, a], skills: [] },
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
+    act(() => handle.restoreDraftReferences({ files: [nested, b], skills: [] }))
+    expect(handle.getAttachmentBlocks()).toEqual([])
+  })
+
   it.each([
     ['@b/demo.md', [labeledB], [linkB], '@b/demo.md', linkB],
     ['@b/demo.md @demo.md @b/demo.md', [labeledB, a], [linkB, linkA], '@demo.md', linkA],

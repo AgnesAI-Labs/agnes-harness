@@ -175,7 +175,10 @@ it('characterizes every guarded route across origin, fetch-site, method and raw 
         reached.push('picker')
         return true
       },
-      pick: async () => ({ status: 'cancelled' }),
+      pick: async () => {
+        reached.push('pick')
+        return { status: 'cancelled' }
+      },
     },
     planCommand: async () => {
       reached.push('plan')
@@ -237,7 +240,8 @@ it('characterizes every guarded route across origin, fetch-site, method and raw 
               let status: number
               let invoked = false
               let allow: string | undefined
-              if (route === 'picker' || route === 'plan') {
+              if (variant === 'absolute' || variant === 'foreign-absolute') status = 400
+              else if (route === 'picker' || route === 'plan') {
                 if (variant !== 'exact' || !optionalOrigin || !optionalSite) status = 403
                 else if (method !== 'POST' && !(route === 'picker' && method === 'GET')) {
                   status = 405
@@ -330,8 +334,9 @@ it('characterizes every guarded route across origin, fetch-site, method and raw 
               )
               const context = JSON.stringify({ route, origin, site, method, variant })
               expect({ status: result.status, allow: result.allow }, context).toEqual({ status, allow })
-              expect(reached.length > 0, context).toBe(invoked)
-              if (method === 'HEAD') expect(result.body, context).toBe('')
+              if (invoked) expect(reached.length, context).toBeGreaterThan(0)
+              else expect(reached, context).toHaveLength(0)
+              if (status === 400 || method === 'HEAD') expect(result.body, context).toBe('')
               else if (status === 403)
                 expect(JSON.parse(result.body), context).toMatchObject({
                   error:

@@ -7,6 +7,8 @@ import { oneShotOverflow, recoveryUnit, spentOverflowResend } from '../../loop/o
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import type { ModelExecution } from '../model-execution.js'
 
+const MAX_PROVIDER_RETRY_WAIT_MS = 60_000
+
 /** Retry feedback contains no discarded model text or executable tool calls. */
 export function interruptedRequestNote(s: SessionImpl, code: string): EventInput {
   return s.ev('user/message', {
@@ -124,7 +126,11 @@ export async function settleInferenceFailure(
   const retryAt = Math.ceil(now + delay)
   // The per-request timeout ends with the request. The turn clock governs waiting between requests.
   const waitSupported =
-    Number.isFinite(delay) && delay >= 0 && delay <= 2_147_483_647 && Math.abs(retryAt) <= 8.64e15
+    Number.isFinite(delay) &&
+    delay >= 0 &&
+    delay <= 2_147_483_647 &&
+    retryAfterMs <= MAX_PROVIDER_RETRY_WAIT_MS &&
+    Math.abs(retryAt) <= 8.64e15
   const canRetry =
     error.retryable &&
     attempt + 1 < s.preset.model.retry.maxAttempts &&

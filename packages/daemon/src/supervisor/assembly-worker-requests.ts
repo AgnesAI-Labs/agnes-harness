@@ -106,7 +106,7 @@ async function handleArtifactMediaRead(
   const channel = worker?.channel?.(rootKey)
   const generation = worker?.generation
   // Take the native proof before admission. A queued read must still belong to this cut.
-  const history =
+  const sampleChildHistory = () =>
     sessionKey !== rootKey &&
     sessionFactRead &&
     worker &&
@@ -127,6 +127,7 @@ async function handleArtifactMediaRead(
           ownerStamp,
         })
       : undefined
+  let history = sampleChildHistory()
   let activeSignal = workerSignal
   const stillAuthorized = () => {
     if (
@@ -153,8 +154,7 @@ async function handleArtifactMediaRead(
         (!worker.exited.aborted &&
           worker.generation === generation &&
           worker.hosts(rootKey) &&
-          worker.channel?.(rootKey) === channel)) &&
-      (history?.isCurrent() ?? true)
+          worker.channel?.(rootKey) === channel))
     )
   }
   const read = async (signal: AbortSignal) => {
@@ -176,20 +176,30 @@ async function handleArtifactMediaRead(
       return stillAuthorized() ? artifactMediaReadReply(result, sha256) : undefined
     }
     if (!sessionFactRead) return undefined
-    return readChildSessionArtifactMedia({
-      dataDir,
-      maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
-      ...(original ? { maxBytes } : {}),
-      sessionKey,
-      rootKey,
-      lane,
-      nodeSeq,
-      sha256,
-      signal,
-      sessionFactRead,
-      stillAuthorized,
-      ...(history ? { history } : {}),
-    })
+    for (let attempt = 0; attempt < 2 && stillAuthorized(); attempt++) {
+      const cut = history
+      const reply = await readChildSessionArtifactMedia({
+        dataDir,
+        maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
+        ...(original ? { maxBytes } : {}),
+        sessionKey,
+        rootKey,
+        lane,
+        nodeSeq,
+        sha256,
+        signal,
+        sessionFactRead,
+        stillAuthorized: () => stillAuthorized() && (cut?.isCurrent() ?? true),
+        ...(cut ? { history: cut } : {}),
+      })
+      if (!cut || cut.isCurrent()) return reply
+      if (attempt !== 0 || !stillAuthorized()) return undefined
+      // A new cut must re-read the exact event and registration as well as the artifact bytes.
+      // Loss of the native proof or of the caller's authority cannot enter this retry path.
+      history = sampleChildHistory()
+      if (!history) return undefined
+    }
+    return undefined
   }
   const permitOwner = original && worker ? { ...worker, sessionKey } : undefined
   const reply = await (permitOwner
@@ -199,7 +209,7 @@ async function handleArtifactMediaRead(
   const hasMedia = typeof reply.data === 'string'
   let deliver = false
   try {
-    if (!stillAuthorized()) return undefined
+    if (!stillAuthorized() || history?.isCurrent() === false) return undefined
     if (hasMedia) history?.publish()
     deliver = true
     return reply
