@@ -213,8 +213,23 @@ for (const locale of ['en', 'zh-CN'] as const) {
     const folders = page.getByTestId('skill-folders')
     await page.getByTestId('skill-folders-toggle').click()
     await folders.getByTestId('context-skill-roots').fill(`${team}\n${missing}`)
-    await folders.getByTestId('skill-folders-save').click()
+    // A resource change re-reads the skill list behind the page; a save made meanwhile must still scan.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const list = '**/admin/resources/api/skills/list'
+    await page.route(list, async (route) => {
+      await held
+      await route.continue()
+    })
+    const reading = page.waitForRequest(list)
+    await page.evaluate(() => window.dispatchEvent(new Event('agnes:resources-changed')))
+    await reading
     const feedback = folders.getByTestId('skill-scan-feedback')
+    await folders.getByTestId('skill-folders-save').click()
+    await expect(feedback).toContainText(locale === 'en' ? 'Scanning folders' : '正在扫描')
+    release()
     await expect(feedback).toContainText(
       locale === 'en' ? 'Found 1 valid skill files; skipped 1.' : '发现 1 项有效技能文件，跳过 1 项。',
     )

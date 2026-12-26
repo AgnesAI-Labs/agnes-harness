@@ -455,7 +455,11 @@ class ResourceAdminPage {
         this.setNotice(undefined)
       } else if (op.lastSafeError?.message) this.setNotice(resourceFailureKey(op.lastSafeError.code), 'error')
       else this.setNotice('notice.failed', 'error')
-      if (!skillId) await this.reload(true)
+      if (!skillId) {
+        // A read that began before the operation finished cannot show its result.
+        await this.#reloadPromise
+        await this.reload(true)
+      }
       return this.#loadState !== 'error' && op.state === 'succeeded'
     } finally {
       if (this.#activeOperation === receipt.operationId) {
@@ -475,15 +479,14 @@ class ResourceAdminPage {
   }
   scanSkills(): Promise<SkillScanReport | undefined> {
     return this.#scan.run({
-      allowed:
+      reading: () => this.#reloadPromise ?? this.#loadMorePromise,
+      allowed: () =>
         activePage === this &&
         this.#tab === 'skills' &&
         this.writable() &&
         this.#loadedTab === 'skills' &&
         this.#loadedWorkspace === this.#workspaceId &&
-        ['ready', 'empty'].includes(this.#loadState) &&
-        !this.#reloadPromise &&
-        !this.#loadMorePromise &&
+        (['ready', 'empty'].includes(this.#loadState) || !!this.#reloadPromise) &&
         !this.#activeOperation,
       refresh: () => this.api().refresh(),
       cancelled: (id) => this.#operations.get(id)?.state === 'cancelled',
