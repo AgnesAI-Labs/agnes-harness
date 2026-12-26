@@ -12,6 +12,6 @@ This business workflow starts from `defineWorkflowLoop`: add named stages with `
 AGNES_PROFILE=local-dev agh --loop __PACKAGE_NAME__@0.1.0 -p "hello"
 ```
 
-No API key is required; the reply is labeled as a local demo reply. For zero-build development, scaffold with `--local` into the daemon workspace's `.agh/plugins` folder and activate it with `agh dev .agh/plugins/__SKILL_NAME__` before creating a new session. See the [extension quickstart](https://github.com/AgnesAI-Labs/agnes-harness/blob/feat/agh-plugin-core/docs/extend/quickstart.md).
+No API key is required; the reply is labeled as a local demo reply. For zero-build development, scaffold with `--local` into the daemon workspace's `.agh/plugins` folder and activate it with `agh dev .agh/plugins/__SKILL_NAME__` before creating a new session. See the [extension quickstart](https://github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/extend/quickstart.md).
 
 For real reasoning, select a configured model in the profile. Core owns request route, contract and hashes. Loop selection is bound at session creation. Completed checkpoints resume without another model request. Add `confirm` to an action stage for a Proceed/Cancel decision, `deliverables` for official file publication, or `inputStage` for generic system notifications. Tool authorization stays separate; uncertain pending stages refuse replay. See the [workflow author guide](https://github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/extend/workflow-loops.md) for a worked example and the advanced custom-driver path.

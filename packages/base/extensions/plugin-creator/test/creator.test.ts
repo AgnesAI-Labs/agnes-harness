@@ -2,7 +2,8 @@ import { runInNewContext } from 'node:vm'
 import { THEME_TOKEN_NAMES, type ToolContext } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
-import type { AuthoringCandidate } from '@agnes/protocol'
+import { checkProvidedExternals } from '@agnes/plugin-runtime/provided-externals'
+import { type AuthoringCandidate, validatePackageAdminData } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import pluginCreator, { pluginCreatorTools } from '../src/index.js'
 
@@ -137,6 +138,11 @@ it('scaffolds complete inert text through the host rather than reading virtual a
     pluginManage: { request },
     exec,
   } as unknown as ToolContext
+  function manifestOf(files: { path: string; content: string }[]) {
+    const manifest = files.find((file) => file.path === 'package.json')
+    if (!manifest) throw new Error('Missing scaffold manifest')
+    return JSON.parse(manifest.content)
+  }
   for (const template of [
     'tool',
     'tool-with-panel',
@@ -155,14 +161,22 @@ it('scaffolds complete inert text through the host rather than reading virtual a
     }
     expect(input.action).toBe('candidate.create')
     expect(input.files.some((f) => /\.test\.mjs$/.test(f.path))).toBe(true)
-    const pkg = JSON.parse(input.files.find((f) => f.path === 'package.json')!.content)
+    const pkg = manifestOf(input.files)
     expect(pkg.name).toBe('review-demo')
+    expect(() => checkProvidedExternals(pkg.agnes.hostProvidedExternals)).not.toThrow()
     if (template === 'skill') {
+      expect(pkg.agnes).not.toHaveProperty('kinds')
       expect(pkg.agnes.plugins).toBeUndefined()
       expect(pkg.agnes.contributions).toEqual([
         { kind: 'skill', id: 'review-demo/main', path: './skills/review-demo/SKILL.md' },
       ])
       expect(input.files.some((file) => file.path === 'index.mjs')).toBe(false)
+      await pluginCreatorTools[1].execute({ template, name: '@acme/hello.world' }, ctx)
+      const scoped = request.mock.calls.at(-1)?.[0] as typeof input
+      const manifest = manifestOf(scoped.files)
+      expect(manifest.name).toBe('@acme/hello.world')
+      const [contribution] = manifest.agnes.contributions
+      expect(validatePackageAdminData('PackageContributionSummary', contribution).ok).toBe(true)
       continue
     }
     expect(pkg.agnes.plugins[0].apiRange).toBe('^5.0.0')

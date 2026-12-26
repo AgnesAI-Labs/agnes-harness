@@ -6,6 +6,7 @@ import {
   verification,
 } from './src/authoring.mjs'
 import { panelFiles } from './src/panel.generated.mjs'
+import { authorContract } from './src/reference.generated.mjs'
 import { array, enumeration, object, optional, string } from './src/schema.mjs'
 import { skinFiles, skinGuidance } from './src/skin.mjs'
 import { skinTest } from './src/skin-test.mjs'
@@ -147,7 +148,7 @@ export const pluginHelper = {
         if (kind === 'tool-with-panel') {
           const guide = {
             host: 'Agnes Harness',
-            apiVersion: '5.0.0',
+            apiVersion: authorContract.apiVersion,
             authoringCapability,
             authoringPath: authoringGuidance,
             guidance:
@@ -191,7 +192,7 @@ export const pluginHelper = {
         if (kind === 'skin')
           return template({
             host: 'Agnes Harness',
-            apiVersion: '5.0.0',
+            apiVersion: authorContract.apiVersion,
             authoringCapability,
             authoringPath: authoringGuidance,
             guidance: skinGuidance,
@@ -225,10 +226,10 @@ export const pluginHelper = {
         const source =
           kind === 'tool'
             ? toolSource
-            : "export const main = { inject: ['skills'], apply(ctx) { ctx.skills.register({ name: 'my-workflow', description: 'Use when the user requests this workflow.', body: 'Describe the concrete workflow here.' }) } }\n"
+            : "export const main = { apply(ctx) { ctx.skills.register({ name: 'my-workflow', description: 'Use when the user requests this workflow.', body: 'Describe the concrete workflow here.' }) } }\n"
         return template({
           host: 'Agnes Harness',
-          apiVersion: '5.0.0',
+          apiVersion: authorContract.apiVersion,
           authoringCapability,
           authoringPath: authoringGuidance,
           guidance:
