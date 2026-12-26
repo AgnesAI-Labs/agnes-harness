@@ -5,7 +5,7 @@ $env:AGH_CU_MANIFEST_KEY = Join-Path $env:RUNNER_TEMP 'manifest.pem'
 $env:AGH_CU_PUBLIC_KEY = Join-Path $env:RUNNER_TEMP 'manifest.pub'
 $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
 $dist = Join-Path $PWD 'packages/desktop/dist'
-$setup = Join-Path $dist 'Agnes-Harness-CU-windows-x64-setup.exe'
+$setup = Join-Path $dist 'Agnes-Harness-windows-x64-setup.exe'
 $destination = Join-Path $env:RUNNER_TEMP 'Installed AGH'
 $certificate = $null
 try {

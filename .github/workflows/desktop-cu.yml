@@ -63,6 +63,7 @@ jobs:
       - name: Build self-signed macOS app and verify mounted DMG
         if: runner.os == 'macOS'
         env:
+          CU_RUNNER: ${{ runner.environment }}
           CU_CODE: ${{ inputs.sequence && secrets.CU_MAC_CODE_PEM_B64 || '' }}
           CU_CERT: ${{ inputs.sequence && secrets.CU_MAC_CERT_PEM_B64 || '' }}
           CU_MANIFEST: ${{ inputs.sequence && secrets.CU_MANIFEST_PEM_B64 || '' }}
@@ -94,7 +95,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ inputs.sequence && 'signed' || 'test' }}-${{ matrix.target }}
-          path: packages/desktop/dist/Agnes-Harness-CU-${{ matrix.asset }}*
+          path: packages/desktop/dist/Agnes-Harness-${{ matrix.asset }}*
           if-no-files-found: error
           retention-days: 7
   draft:
@@ -113,10 +114,10 @@ jobs:
           SEQUENCE: ${{ inputs.sequence }}
         run: |
           set -euo pipefail
-          assets=(Agnes-Harness-CU-{macos-arm64.dmg,macos-x64.dmg,windows-x64-setup.exe})
+          assets=(Agnes-Harness-{macos-arm64.dmg,macos-x64.dmg,windows-x64-setup.exe})
           for asset in "${assets[@]}"; do
             sha256sum "$asset" | diff - "$asset.sha256"
           done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
-          gh release create "desktop-cu-$SEQUENCE" --target "$GITHUB_SHA" --draft \
+          gh release create "desktop-$SEQUENCE" --target "$GITHUB_SHA" --draft \
             --title "Agnes Harness Desktop $SEQUENCE" --generate-notes "${assets[@]}" SHA256SUMS.txt

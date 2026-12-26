@@ -9,7 +9,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Agnes Harness.exe
 OutputDir=..\dist
-OutputBaseFilename=Agnes-Harness-CU-windows-x64-setup
+OutputBaseFilename=Agnes-Harness-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 [Files]

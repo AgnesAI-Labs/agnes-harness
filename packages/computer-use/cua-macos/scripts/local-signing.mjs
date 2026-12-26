@@ -43,8 +43,9 @@ export function signLocalCode(path, options = []) {
       '--force',
       '--sign',
       publisher,
-      '--keychain',
-      keyFile('AGH_CU_LOCAL_KEYCHAIN'),
+      ...(process.env.GITHUB_ACTIONS === 'true' && process.env.CU_RUNNER === 'github-hosted'
+        ? []
+        : ['--keychain', keyFile('AGH_CU_LOCAL_KEYCHAIN')]),
       '--timestamp=none',
       ...options,
       path,

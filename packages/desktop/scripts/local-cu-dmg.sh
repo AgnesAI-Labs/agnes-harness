@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../dist"
 arch=$(uname -m)
 if [[ "$arch" == x86_64 ]]; then arch=x64; fi
 bundle="bundles/Agnes Harness-darwin-$arch/Agnes Harness.app"
-name="Agnes-Harness-CU-macos-$arch.dmg"
+name="Agnes-Harness-macos-$arch.dmg"
 runtime=Contents/Resources/runtime
 payload=bundled-plugins/computer-use/native/agh-cu/darwin-$arch
 work=$(mktemp -d)

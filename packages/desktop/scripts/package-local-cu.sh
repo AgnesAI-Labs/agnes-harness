@@ -32,21 +32,47 @@ run() (
     mise exec -- node tools/toolchain/run.mjs "$@"
   fi
 )
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+export AGH_CU_LOCAL_KEYCHAIN="$work/sign.keychain-db"
+previous=()
+cleanup() {
+  if [[ -n "${previous[0]:-}" ]]; then
+    security list-keychains -d user -s "${previous[@]}" || true
+  fi
+  security delete-keychain "$AGH_CU_LOCAL_KEYCHAIN" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+# On hosted macOS the user search list may exclude newly created keychains.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${CU_RUNNER:-}" == github-hosted ]]; then
+  while IFS= read -r path; do
+    [[ -n "$path" ]] && previous+=("$path")
+  done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//;s/"$//')
+  [[ -n "${previous[0]:-}" ]]
+fi
+password=$(openssl rand -hex 24)
+openssl pkcs12 -export -legacy -inkey "$keys/code.pem" -in "$keys/cert.pem" -out "$work/code.p12" -passout "pass:$password"
+security create-keychain -p "$password" "$AGH_CU_LOCAL_KEYCHAIN"
+if [[ -n "${previous[0]:-}" ]]; then
+  security list-keychains -d user -s "$AGH_CU_LOCAL_KEYCHAIN" "${previous[@]}"
+fi
+security set-keychain-settings -lut 7200 "$AGH_CU_LOCAL_KEYCHAIN"
+security unlock-keychain -p "$password" "$AGH_CU_LOCAL_KEYCHAIN"
+security import "$work/code.p12" -k "$AGH_CU_LOCAL_KEYCHAIN" -P "$password" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$AGH_CU_LOCAL_KEYCHAIN" >/dev/null
+unset password
+security find-identity -p codesigning "$AGH_CU_LOCAL_KEYCHAIN" | grep -F "$fingerprint" >/dev/null
+if [[ -n "${previous[0]:-}" ]]; then
+  # Check private-key access before spending time on the Swift build.
+  echo "int main(void) { return 0; }" | /usr/bin/clang -x c - -o "$work/probe"
+  codesign --force --sign "$fingerprint" --timestamp=none "$work/probe"
+fi
 case ${1:-build} in
   build) run --filter @agnes/cua-macos build:native --configuration local ;;
   restage|repack) ;;
   *) exit 1 ;;
 esac
-work=$(mktemp -d)
-export AGH_CU_LOCAL_KEYCHAIN="$work/sign.keychain-db"
-trap 'security delete-keychain "$AGH_CU_LOCAL_KEYCHAIN" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
-password=$(openssl rand -hex 24)
-openssl pkcs12 -export -legacy -inkey "$keys/code.pem" -in "$keys/cert.pem" -out "$work/code.p12" -passout "pass:$password"
-security create-keychain -p "$password" "$AGH_CU_LOCAL_KEYCHAIN"
-security unlock-keychain -p "$password" "$AGH_CU_LOCAL_KEYCHAIN"
-security import "$work/code.p12" -k "$AGH_CU_LOCAL_KEYCHAIN" -P "$password" -T /usr/bin/codesign
-security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$AGH_CU_LOCAL_KEYCHAIN" >/dev/null
-unset password
 if [[ ${1:-build} != repack ]]; then
   run --filter @agnes/cua-macos stage --configuration local
   run --filter @agnes/cua-macos verify --configuration local
