@@ -75,7 +75,12 @@ async function approveSelection(
   pluginPipe.once('close', cleanup)
   helperPipe.once('end', cleanup)
   const { app: _app, expires: _expires, pid: _pid, ...record } = candidate
-  const verified = Promise.withResolvers<void>()
+  let resolveVerified!: () => void
+  let rejectVerified!: (error: unknown) => void
+  const verified = new Promise<void>((resolve, reject) => {
+    resolveVerified = resolve
+    rejectVerified = reject
+  })
   let buffer = ''
   let offered = false
   helperPipe.on('data', (chunk: Buffer) => {
@@ -100,20 +105,17 @@ async function approveSelection(
       try {
         const reply = JSON.parse(line) as { signature?: unknown }
         if (typeof reply.signature === 'string' && approval.desktopSocket)
-          verifyDesktop(approval.desktopSocket, reply.signature, signal).then(
-            verified.resolve,
-            verified.reject,
-          )
+          verifyDesktop(approval.desktopSocket, reply.signature, signal).then(resolveVerified, rejectVerified)
       } catch {
-        verified.reject(Error('PAIRING_INCOMPLETE'))
+        rejectVerified(Error('PAIRING_INCOMPLETE'))
       }
     }
   })
   try {
     const commit = await approval.approve(pluginPipe, signal)
-    const timer = setTimeout(() => verified.reject(Error('PAIRING_INCOMPLETE')), 5000)
+    const timer = setTimeout(() => rejectVerified(Error('PAIRING_INCOMPLETE')), 5000)
     timer.unref()
-    await verified.promise.finally(() => clearTimeout(timer))
+    await verified.finally(() => clearTimeout(timer))
     await commit()
   } catch (error) {
     cleanup()
