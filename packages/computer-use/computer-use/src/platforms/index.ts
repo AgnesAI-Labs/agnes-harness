@@ -1,14 +1,14 @@
 import type { Manifest } from '@agnes/cua-contract/manifest'
 import type { createDesktopMount } from '../runtime/session.js'
 import { macOS } from './macos/index.js'
+import { windows } from './windows/index.js'
 
-// Only execution-ready adapters belong here. The Windows capability declaration
-// remains available for diagnostics without authorizing a device.
-const adapters = [macOS]
-type Adapter = (typeof adapters)[number]
-export type Artifact = Parameters<Adapter['load']>[0]
+const adapters = [macOS, windows]
+export type Artifact = Parameters<typeof macOS.load>[0] | Parameters<typeof windows.load>[0]
 export type Mount = ReturnType<typeof createDesktopMount>
-export type ManagementCommand = ReturnType<Adapter['load']>['command']
+export type ManagementCommand =
+  | ReturnType<typeof macOS.load>['command']
+  | ReturnType<typeof windows.load>['command']
 
 export function supportsTarget(triple: string) {
   return adapters.some((candidate) => candidate.targets.includes(triple))
@@ -31,5 +31,7 @@ export function selectPlatform(artifact: Artifact, pin: Manifest, archive: () =>
     pin.contractSha256 !== artifact.contractSha256
   )
     throw Error('UNVERIFIED_HELPER')
-  return adapter.load(artifact, archive())
+  return adapter === macOS
+    ? macOS.load(artifact as Parameters<typeof macOS.load>[0], archive())
+    : windows.load(artifact as Parameters<typeof windows.load>[0], archive())
 }

@@ -41,3 +41,18 @@ export function privateFile(path: string | number, error = 'UNVERIFIED_HELPER') 
   )
   return file
 }
+
+// Windows has no POSIX owner/mode bits. Require a regular single-link file;
+// the AGH home directory is already restricted to the current Windows user.
+export function ownerFile(path: string | number, error = 'INVALID_DESKTOP') {
+  const file = typeof path === 'number' ? fstatSync(path) : lstatSync(path)
+  requireSafe(
+    file.isFile() &&
+      file.nlink === 1 &&
+      (desktopFilesAvailable()
+        ? file.uid === process.getuid?.() && !(file.mode & 0o7077)
+        : typeof process.getuid !== 'function'),
+    error,
+  )
+  return file
+}

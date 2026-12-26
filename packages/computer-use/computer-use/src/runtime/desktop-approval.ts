@@ -4,7 +4,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { Candidate } from './catalog.js'
-import { ownerEndpoint } from './desktop-owner.js'
+import { isOwnerEndpoint } from './desktop-owner.js'
 import type { HandoffViewer } from './handoff-control.js'
 import type { EditPreview } from './input.js'
 
@@ -158,7 +158,7 @@ export function desktopApproval(
 ) {
   const { endpoint, mode, token } = route
   const candidate = route.candidate
-  const usesOwner = endpoint.kind === ownerEndpoint
+  const usesOwner = isOwnerEndpoint(endpoint.kind)
   const { approvalDecisionId, approvalRevision } = id
   const selection = {
     approvalDecisionId,

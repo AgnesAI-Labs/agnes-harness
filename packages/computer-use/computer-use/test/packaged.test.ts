@@ -98,7 +98,6 @@ it('rejects mismatched pins before reading an archive or selecting an execution 
 })
 
 it.each([
-  ['win32', 'x64'],
   ['linux', 'arm64'],
   ['darwin', 'ia32'],
 ])('does not enable an execution adapter on %s/%s even with a pinned artifact', (platform, arch) => {
@@ -108,6 +107,15 @@ it.each([
   const bind = packagedNativeAction('test', '/unused')
   expect(bind(origin, { integrity: 'test', current: () => true })).toBeUndefined()
   expect(() => runPackagedCommand('status', {} as never, true)).toThrow('UNSUPPORTED_PLATFORM')
+})
+
+it('requires verified Windows build metadata before enabling the win32 adapter', () => {
+  host('win32', 'x64')
+  vi.stubGlobal('__AGH_NATIVE_ARTIFACTS__', { '@agnes/computer-use': artifact })
+  const { origin } = setup()
+  const bind = packagedNativeAction('test', '/unused')
+  expect(bind(origin, { integrity: 'test', current: () => true })).toBeUndefined()
+  expect(() => runPackagedCommand('status', {} as never, true)).toThrow('UNVERIFIED_HELPER')
 })
 
 it('keeps the plugin unavailable with absent or corrupt build metadata', () => {
