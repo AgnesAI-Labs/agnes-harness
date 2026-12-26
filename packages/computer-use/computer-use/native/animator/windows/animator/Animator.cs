@@ -1,5 +1,6 @@
 // Draws the operated-window border and the virtual pointer for a Host that writes one JSON instruction per line to
 // standard input and reads one answer per line from standard output. Closing standard input ends the process.
+using System.IO;
 using System.Text;
 using System.Windows.Threading;
 

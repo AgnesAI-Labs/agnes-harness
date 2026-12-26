@@ -5,6 +5,10 @@ export function desktopFilesAvailable() {
   return typeof process.getuid === 'function' && Number.isInteger(constants.O_NOFOLLOW)
 }
 
+export function ownerFilesAvailable() {
+  return desktopFilesAvailable() || typeof process.getuid !== 'function'
+}
+
 export function requireSafe(ok: unknown, error = 'UNVERIFIED_HELPER'): asserts ok {
   if (!ok) throw new Error(error)
 }

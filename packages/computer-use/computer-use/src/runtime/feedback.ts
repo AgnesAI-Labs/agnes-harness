@@ -3,7 +3,7 @@ import { closeSync, constants, type FSWatcher, openSync, readFileSync, watch } f
 import { join } from 'node:path'
 import type { Connection, FeedbackControl, Lease, VisualFeedbackAction } from '@agnes/cua-contract'
 import { type Animator, type AnimatorRequest, sharedAnimator } from './animator.js'
-import { desktopFilesAvailable, privateFile } from './desktop-files.js'
+import { ownerFile, ownerFilesAvailable } from './desktop-files.js'
 
 const preference = 'desktop-control-prefs.json'
 
@@ -12,8 +12,9 @@ const preference = 'desktop-control-prefs.json'
 function animation(home: string) {
   let fd: number | undefined
   try {
-    fd = openSync(join(home, preference), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    if (privateFile(fd).size > 1024) return false
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    fd = openSync(join(home, preference), flags)
+    if (ownerFile(fd).size > 1024) return false
     return JSON.parse(readFileSync(fd, 'utf8'))?.animations === true
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -42,7 +43,7 @@ export function desktopFeedback(
   }
   async function begin(lease: Lease, signal: AbortSignal) {
     // A cancelled caller can arrive after a new turn has taken ownership.
-    if (!connection.feedback || signal.aborted || !desktopFilesAvailable()) return
+    if (!connection.feedback || signal.aborted || !ownerFilesAvailable()) return
     if (
       active?.signal === signal &&
       active.lease.connection === lease.connection &&

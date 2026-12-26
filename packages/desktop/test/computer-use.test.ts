@@ -319,6 +319,65 @@ it.each([
   }
 })
 
+it('summarizes plugin activation without probing the native helper', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-control-summary-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const digest = 'sha256-' + 'a'.repeat(64)
+  writeFileSync(
+    join(dir, 'bundled-plugin-digests.json'),
+    JSON.stringify({ 'bundled-plugins/computer-use': digest }),
+  )
+  const commands: string[] = []
+  const controller = computerUseController(
+    {
+      entry: join(dir, 'agnes.mjs'),
+      node: process.execPath,
+      macDevelopment: true,
+      home: dir,
+      workspace: dir,
+    },
+    {
+      async showMessageBox() {
+        return { response: 1 }
+      },
+    },
+    true,
+    {
+      snapshot: () => ({ mode: 'app', grants: [], animation: true }),
+      animation: () => {},
+      stop: () => {},
+      settings: () => {},
+    },
+    async (_node: string, [_entry, ...args]: string[]) => {
+      commands.push(args.join(' '))
+      return {
+        stdout: JSON.stringify({
+          packages: [
+            {
+              id: '@agnes/computer-use',
+              source: { type: 'file', ref: 'file:./bundled-plugins/computer-use' },
+              actual: 'running',
+              desired: 'enabled',
+              trusted: true,
+              integrity: digest,
+            },
+          ],
+        }),
+      }
+    },
+  )
+  expect(await controller.handle('summary')).toMatchObject({
+    enabled: true,
+    installed: true,
+    requested: true,
+    update: false,
+    animation: true,
+    mode: 'app',
+    grants: [],
+  })
+  expect(commands).toEqual(['package status --json'])
+})
+
 const principal = JSON.stringify(['org', 'owner', 'integrity'])
 const historyOwner = 'd'.repeat(64)
 
