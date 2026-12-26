@@ -239,11 +239,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
           const signed = JSON.parse(String((await approval)[0]))
           expect(signed).toMatchObject({ launch: true, operation: hash(op.operationId) })
           await redeem(
-            (explicit
-              ? 'agh-desktop-instance-v1|'
-              : scenario === 'foreground'
-                ? 'agh-desktop-launch-v3|'
-                : 'agh-desktop-launch-focus-v1|') +
+            (explicit ? 'agh-desktop-instance-v1|' : 'agh-desktop-launch-v3|') +
               selection.signature +
               '|' +
               hash(op.operationId),
@@ -408,7 +404,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
         expect(await run(get)).toEqual({ kind: 'deny', code: 'NOT_CURRENT' })
         expect(received).toEqual(['getApp'])
         expect(launches).toBe(1)
-        expect(cards).toEqual(['app', 'launch'])
+        expect(cards).toEqual(['app'])
         return
       }
       expect(await run(get)).toEqual({ kind: 'deny', code: 'VERIFY_REQUIRED' })
@@ -457,9 +453,6 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       'app',
       ...(scenario === 'resume' ? ['resume'] : []),
       ...(explicit && scenario !== 'unsupported' ? ['newInstance'] : []),
-      ...(!explicit && !['foreground', 'running', 'replacement', 'cancel'].includes(scenario)
-        ? ['launch']
-        : []),
     ])
   },
 )

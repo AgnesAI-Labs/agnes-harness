@@ -286,12 +286,7 @@ export function bindService(
         if (r.sample.present) r.submitted = operationId
       } else {
         const dispatch = send
-        const offerFocus =
-          target.platform === 'darwin' &&
-          op.method === 'getApp' &&
-          r.access.maxWay === 'focus' &&
-          r.access.allowActivation
-        await device.invoke(op, r.id, operationId, signal, dispatch, r.stage, r.turnSignal, offerFocus)
+        await device.invoke(op, r.id, operationId, signal, dispatch, r.stage, r.turnSignal, false)
       }
       signal.throwIfAborted()
       state(call, op)
