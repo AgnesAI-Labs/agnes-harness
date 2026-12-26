@@ -76,7 +76,7 @@ export interface ActionReviewPort {
     call: ActionReviewCall,
     input: JsonValue,
     signal: AbortSignal,
-    directInput?: Readonly<{ seq: number; text: string; draft?: Readonly<{ seq: number; text: string }> }>,
+    directInput?: Readonly<{ seq: number; text: string }>,
     report?: (
       state: 'target' | 'waiting' | 'verifying',
       appLabel?: string,

@@ -135,11 +135,11 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
       if (change === 'restriction') denied = ['activate']
       const next = source
       if (change === 'rejected input') {
-        const request = { method: 'typeText', params: { ...window, text: 'absent' } }
+        const request = { method: 'typeText', params: { ...window, text: '密码' } }
         const submission = { seq: 2, text: sampleText }
         expect(await second.prepare(update, request, signal, submission)).toEqual({
           kind: 'deny',
-          code: 'NO_DRAFT',
+          code: 'INVALID_REQUEST',
         })
         expect(await second.prepare(sibling, read, signal, source)).toEqual({
           kind: 'deny',
@@ -155,7 +155,7 @@ it.each(['restriction', 'policy', 'rejected input'] as const)(
   },
 )
 
-it.each(['probe', 'native', 'policy', 'content', 'draft'] as const)(
+it.each(['probe', 'native', 'policy', 'content'] as const)(
   'distinguishes a rejected sample probe from a new review input (%s)',
   async (change) => {
     const { prepare, device, review, invoke } = session()
@@ -182,7 +182,6 @@ it.each(['probe', 'native', 'policy', 'content', 'draft'] as const)(
       const source = {
         seq: 8,
         text: change === 'content' ? sampleText.replace('Hello', 'Edited') : sampleText,
-        ...(change === 'draft' && { draft: { seq: 9, text: 'replacement' } }),
       }
       const request = { method: 'invoke', params: element }
       expect(await review.prepare(call, request, signal, source)).toEqual({

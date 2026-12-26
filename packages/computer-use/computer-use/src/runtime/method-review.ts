@@ -304,7 +304,7 @@ export function methodReview(
         if (kind === 'write' && scope.isolated) return { kind: 'deny', code: 'INPUT_ISOLATED' }
         if (kind === 'write' && scope.inFlight) return { kind: 'deny', code: 'RESOURCE_BUSY' }
         const body = editContent(op, source)
-        if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
+        if (body === false) return { kind: 'deny', code: 'INVALID_REQUEST' }
         const sourceHash = digest(source)
         const request = digest(op)
         const device = await open(id, op, signal, report, seq)

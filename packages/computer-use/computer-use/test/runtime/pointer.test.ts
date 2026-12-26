@@ -40,6 +40,7 @@ it.each([
   const stage = Object.assign(
     vi.fn(async (frame) => {
       expect(vision.delivered('front')).toBe(false)
+      if (scenario === 'expired') vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10000)
       frame.settle(scenario !== 'denied')
       if (scenario === 'cancelled') controller.abort()
     }),
@@ -55,16 +56,14 @@ it.each([
     mimeType: 'image/png',
   } as const
   expect(await vision.allowImage('tool', signal)).toBe(true)
-  const publish = vision.publish(
-    result,
-    stage,
-    revision,
-    performance.now() - (scenario === 'expired' ? 8000 : 0),
-    controller.signal,
-  )
-  if (['cancelled', 'oversize', 'expired', 'denied'].includes(scenario))
-    await expect(publish).rejects.toThrow()
-  else await publish
+  const publish = vision.publish(result, stage, revision, performance.now(), controller.signal)
+  try {
+    if (['cancelled', 'oversize', 'expired', 'denied'].includes(scenario))
+      await expect(publish).rejects.toThrow()
+    else await publish
+  } finally {
+    if (scenario === 'expired') vi.restoreAllMocks()
+  }
   if (scenario === 'retire') vision.retire()
   if (scenario === 'revision') revision++
   if (scenario === 'unreadable') current = false

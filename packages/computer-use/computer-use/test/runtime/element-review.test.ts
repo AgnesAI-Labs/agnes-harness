@@ -160,12 +160,10 @@ it.each([
   expect(invoke).not.toHaveBeenCalled()
 })
 it.each(['typeText', 'paste', 'setValue'])(
-  'requires exact approved content in step mode for %s',
+  'accepts direct input in step mode without a draft for %s',
   async (method) => {
     const { prepare, invoke } = session('step')
     const params = method === 'setValue' ? { ...element, value: 'hello' } : { ...window, text: 'hello' }
-    for (const text of ['inspect', 'type "other"', '请粘贴「other」', '输入「password」'])
-      expect((await prepare(method, params, text)).ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
     const text = method === 'paste' ? '请粘贴「hello」' : 'type "hello"'
     const valid = await prepare(method, params, text)
     expect(valid.ready).toMatchObject({ approval: 'human_once', localPreview: true })
@@ -232,14 +230,13 @@ it.each(['app', 'step'] as const)(
     }
   },
 )
-it('retires the previous content approval even when a changed body is rejected', async () => {
-  const { prepare, invoke, review } = session('app')
+it('retires the previous content approval when a changed body arrives', async () => {
+  const { prepare, review } = session('app')
   const previous = await prepare('typeText', { ...window, text: 'original' }, 'type "original"')
   expect(previous.ready).toMatchObject({ kind: 'write' })
   const changed = await prepare('typeText', { ...window, text: 'different' }, 'type "original"')
-  expect(changed.ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+  expect(changed.ready).toMatchObject({ kind: 'write' })
   await expect(previous.run()).rejects.toThrow()
-  expect(invoke).not.toHaveBeenCalled()
   await review.close()
 })
 
@@ -277,22 +274,6 @@ it('does not outlive the shorter preview deadline after the original click', asy
   }
 })
 
-it('rejects a draft replaced during device authorization even if its text is unchanged', async () => {
-  const { prepare, invoke, review, device } = session('step')
-  const draft = { seq: 6, text: 'local draft' }
-  device.authorize = async () => {
-    draft.seq++
-  }
-  try {
-    await expect(prepare('typeText', { ...window, text: draft.text }, 'write', 5, draft)).rejects.toThrow(
-      'STALE_REVIEW',
-    )
-    expect(invoke).not.toHaveBeenCalled()
-  } finally {
-    await review.close()
-  }
-})
-
 const editCases = ['write', 'window', 'purpose', 'text', 'revision', 'policy during dispatch']
 it.each([
   ...editCases.map((change) => ['app', change] as const),
@@ -308,7 +289,7 @@ it.each([
   } else {
     const view = await task.present()
     expect(view.displayed).toMatchObject({
-      source: 'proposal',
+      source: 'user',
       content: draft.text,
       action: 'typeText',
       window: window.windowId,

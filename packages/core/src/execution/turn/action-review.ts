@@ -2,7 +2,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { outwardApprover } from '@agnes/core-effects/effects/approval-answer'
 import type { ToolContext, ToolPolicyDecision } from '@agnes/extension-api'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
-import type { AssistantMessage, JsonValue, UserMessage } from '@agnes/protocol'
+import type { JsonValue, UserMessage } from '@agnes/protocol'
 import { actionReviewFor } from '../../registry/tools.js'
 import {
   type ComputerFrame,
@@ -124,10 +124,6 @@ const reviewHints = new Map([
   ['APP_NOT_RUNNING', 'No matching selectable app. Ask the user to open the target application.'],
   ['ACCESS_CANCELLED', 'The user cancelled app access. Stop and do not retry.'],
   ['PAIRING_REQUIRED', 'Start with findApps or listApps to request application access.'],
-  [
-    'NO_DRAFT',
-    'Match the exact content in the current direct input or visible agh-draft. A local preview requires approval.',
-  ],
 ])
 class ReviewRefusal extends Error {}
 export class NativePreparationFailure extends ReviewRefusal {}
@@ -235,35 +231,7 @@ async function directInput(s: SessionImpl, call: PlannedCall) {
     part.text.length > 8192
   )
     return
-  const direct = { seq: row.seq, text: part.text }
-  if (op.phase.kind !== 'tools') return Object.freeze(direct)
-  const { assistantSeq, calls } = op.phase.batch
-  if (assistantSeq <= row.seq || calls.length !== 1 || calls[0]?.toolUseId !== call.toolUseId)
-    return Object.freeze(direct)
-  // Only committed, visible assistant text from this direct-input turn can be
-  // a draft. Never look through historical turns, reasoning blocks or tool output.
-  const events =
-    call.argsSeq > row.seq + 1
-      ? await s.d.log.scan({
-          fromSeq: row.seq + 1,
-          toSeq: call.argsSeq - 1,
-          lane: s.lane,
-          type: 'assistant/message',
-          order: 'desc',
-          limit: 128,
-        })
-      : []
-  for (const event of events) {
-    if (event.origin !== 'model' || (event.lane ?? 'main') !== s.lane) continue
-    const parts = (event.data as AssistantMessage).content.filter((p) => p.type === 'text')
-    const body = parts.length === 1 ? parts[0]?.text : undefined
-    const fence = body && body.length <= 8192 ? /```agh-draft\r?\n([\s\S]+?)\r?\n```/u.exec(body) : undefined
-    const text = fence?.[1]
-    const fences = body?.match(/```/gu)?.length ?? 0
-    if (text && !text.includes('```') && fences === 2)
-      return Object.freeze({ ...direct, draft: Object.freeze({ seq: event.seq, text }) })
-  }
-  return Object.freeze(direct)
+  return Object.freeze({ seq: row.seq, text: part.text })
 }
 
 function reviewIdentity(
@@ -358,7 +326,6 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     if (nativeComputer && request?.method && result.code !== 'ACCESS_CANCELLED') {
       const code = reviewHints.has(result.code) ? result.code : 'PREPARE_FAILED'
       await progress?.deny(code)
-      if (code === 'NO_DRAFT') throw new ReviewRefusal(code)
       throw new NativePreparationFailure(code)
     }
     await progress?.deny(result.code)

@@ -3,7 +3,6 @@ import { digest } from '@agnes/cua'
 import type { CuaMethod, CuaOperation, CuaResult } from '@agnes/cua/protocol'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { desktopApproval } from '../runtime/desktop-approval.js'
-import { contentSource } from '../runtime/input.js'
 import type { SampleReview } from '../runtime/method-review.js'
 
 type Route = Pick<ReturnType<typeof desktopApproval>, 'presentSample' | 'takeSampleClick' | 'current'>
@@ -12,6 +11,7 @@ type Source = NonNullable<Parameters<ActionReviewPort['prepare']>[3]>
 type Present = NonNullable<ActionReviewPort['present']>
 // The isolated AppKit fixture has one immutable message. The Helper independently
 // verifies the exact envelope, original AX object, event count and inbox sequence.
+const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|api.?key/i
 const fixture = {
   account: 'sender',
   recipient: 'recipient-42',
@@ -52,8 +52,9 @@ export function sampleReview(route: Route) {
     const snapshot = observed
     if (
       !snapshot ||
-      source.draft ||
-      contentSource(source, fixture.content) !== source.seq ||
+      !source.text.includes(fixture.content) ||
+      secret.test(source.text) ||
+      secret.test(fixture.content) ||
       snapshot.sourceHash !== sourceHash ||
       !('elementId' in op.params) ||
       snapshot.windowId !== op.params.windowId ||

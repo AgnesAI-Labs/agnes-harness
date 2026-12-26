@@ -275,11 +275,11 @@ it.each([
 it.each([
   ['输入「你好」', 'app', 'user'],
   ['帮我记录以下内容：你好', 'app', 'user'],
-  ['请在备忘录中写一段文字。', 'app', 'proposal'],
-  ['将指定内容填入当前编辑区域。', 'step', 'proposal'],
+  ['请在备忘录中写一段文字。', 'app', 'user'],
+  ['将指定内容填入当前编辑区域。', 'step', 'user'],
   ['打开文本编辑，创建空白文档并输入「你好」', 'step', 'user'],
-  ['写一首诗', 'app', 'proposal'],
-  ['write', 'step', 'proposal'],
+  ['写一首诗', 'app', 'user'],
+  ['write', 'step', 'user'],
 ] as const)('dispatches only the reviewed text once for %s (%s)', async (instruction, mode, source) => {
   const attempt = await exercise(instruction, mode, source === 'user' ? 'other' : text)
   expect(attempt.result).toEqual({ dispatched: true })
@@ -328,16 +328,16 @@ it.each(['app', 'step'] as const)(
 
 it('does not issue a permit after rejection of a visible proposal', async () => {
   const attempt = await exercise('write', 'step', text, true)
-  expect(attempt.previews).toMatchObject([{ source: 'proposal', content: text }])
+  expect(attempt.previews).toMatchObject([{ source: 'user', content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
 })
 
 it.each([
   ['app', setter, 'user'],
-  ['step', 'AXTextArea.AXValue.Set', 'proposal'],
+  ['step', 'AXTextArea.AXValue.Set', 'user'],
 ] as const)('reviews %s mode %s as a private whole-field replacement', async (mode, action, source) => {
-  const instruction = source === 'user' ? '输入「你好」' : '写一首诗'
-  const attempt = await exercise(instruction, mode, source === 'user' ? 'other' : text, false, { action })
+  const instruction = '写一首诗'
+  const attempt = await exercise(instruction, mode, text, false, { action })
   expect(attempt.previews).toEqual([
     {
       kind: 'edit',
@@ -422,7 +422,7 @@ it.each(['initial', 'afterApproval'] as const)(
 
 it('does not dispatch a rejected whole-field proposal', async () => {
   const attempt = await exercise('write', 'app', text, true, { action: setter })
-  expect(attempt.previews).toMatchObject([{ action: 'setValue', source: 'proposal', content: text }])
+  expect(attempt.previews).toMatchObject([{ action: 'setValue', source: 'user', content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
 })
 

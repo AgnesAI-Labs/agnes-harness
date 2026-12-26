@@ -663,9 +663,9 @@ it.each([
   },
 )
 
-it('binds a visible draft from the same assistant message to the current direct input', async () => {
+it('does not derive an input draft from assistant text', async () => {
   const { sources } = await run('draft')
-  expect(sources).toMatchObject([{ text: 'go', draft: { text: 'Moon\nLight', seq: expect.any(Number) } }])
+  expect(sources).toEqual([{ seq: expect.any(Number), text: 'go' }])
 })
 
 it.each([
