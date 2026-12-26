@@ -667,7 +667,7 @@ async function launch() {
     port,
   }
   const transport = computerTransport(process.platform) // guards-allow-platform: select a supported native control transport.
-  if (transport && (paths.macDevelopment || paths.macRelease)) {
+  if (transport && (paths.macDevelopment || paths.macRelease || paths.windowsDevelopment)) {
     windowConfig.control = true
     windowConfig.review = reviewArgument(paths)
     await installComputerAccess(paths, origin, transport)

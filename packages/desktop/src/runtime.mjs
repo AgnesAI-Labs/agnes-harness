@@ -65,6 +65,7 @@ export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env
     macRelease,
     entry: join(runtime, 'agnes.mjs'),
     macDevelopment: !packaged && existsSync(join(runtime, 'mac-development-runtime.json')),
+    windowsDevelopment: !packaged && existsSync(join(runtime, 'windows-development-runtime.json')),
     icon: join(runtime, 'web', 'favicon.png'),
     node: packaged
       ? join(resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node') // guards-allow-platform: bundled Node executable name.
@@ -80,7 +81,11 @@ function runtimeKey(paths) {
   const node = realpathSync(paths.node)
   const manifestPath = join(
     dirname(entry),
-    paths.macDevelopment ? 'mac-development-runtime.json' : 'desktop-runtime.json',
+    paths.macDevelopment
+      ? 'mac-development-runtime.json'
+      : paths.windowsDevelopment
+        ? 'windows-development-runtime.json'
+        : 'desktop-runtime.json',
   )
   let manifest
   try {

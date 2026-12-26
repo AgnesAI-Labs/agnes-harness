@@ -554,7 +554,7 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   first.stop()
   expect(first.snapshot().grants).toMatchObject([{ term: 'persistent' }])
   const file = join(dir, 'desktop-access-v3.bin')
-  expect(statSync(file).mode & 0o777).toBe(0o600)
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   const savedData = JSON.parse(readFileSync(file, 'utf8'))
   expect(savedData).toMatchObject({
     version: 3,
@@ -753,7 +753,8 @@ it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
 )
 
 it('leaves unregistered transports disabled', () => {
-  for (const platform of ['linux', 'win32', 'unknown']) expect(computerTransport(platform)).toBeUndefined()
+  for (const platform of ['linux', 'unknown']) expect(computerTransport(platform)).toBeUndefined()
+  expect(computerTransport('win32')?.bind).toBeTypeOf('function')
 })
 it.skipIf(process.platform !== 'darwin')(
   'confirms a live selection once, before ready, and drops stale, unrelated and legacy requests',

@@ -22,7 +22,9 @@ export function save(file, data) {
 function read(file, decode = (bytes) => bytes.toString()) {
   const info = lstatSync(file, { throwIfNoEntry: false })
   if (!info) return
-  check(info.isFile() && info.nlink === 1 && info.uid === process.getuid() && !(info.mode & 0o7077))
+  const privateInfo =
+    typeof process.getuid === 'function' ? info.uid === process.getuid() && !(info.mode & 0o7077) : true
+  check(info.isFile() && info.nlink === 1 && privateInfo)
   return JSON.parse(decode(readFileSync(file)))
 }
 

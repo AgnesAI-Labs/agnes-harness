@@ -8,6 +8,8 @@ function check(ok) {
   if (!ok) throw Error('Invalid desktop authorization')
 }
 const hash = (data) => createHash('sha256').update(data).digest('hex')
+const ownerEndpoints = new Set(['macos-unix', 'windows-pipe'])
+const isOwnerEndpoint = (endpoint) => ownerEndpoints.has(endpoint?.kind)
 
 // Decisions stay in the local owner profile. App names are display only.
 // The daemon and the web page never get the key that signs a helper challenge.
@@ -26,13 +28,9 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     const path = join(home, 'desktop-history-' + owner + '.epoch')
     if (!existsSync(path)) return
     const file = lstatSync(path)
-    check(
-      file.isFile() &&
-        file.size === 32 &&
-        file.nlink === 1 &&
-        file.uid === process.getuid() &&
-        !(file.mode & 0o7077),
-    )
+    const privateInfo =
+      typeof process.getuid === 'function' ? file.uid === process.getuid() && !(file.mode & 0o7077) : true
+    check(file.isFile() && file.size === 32 && file.nlink === 1 && privateInfo)
     return readFileSync(path).toString('hex')
   }
   function activeReceipts() {
@@ -663,7 +661,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             return
           }
           check(req.token === token)
-          if (releaseEnabled && req.previewWatch === true && endpoint.kind === 'macos-unix') {
+          if (releaseEnabled && req.previewWatch === true && isOwnerEndpoint(endpoint)) {
             client.off('data', receive)
             watches.register(client)
             return
@@ -754,7 +752,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             phase = 'authorized'
             client.setTimeout(15000)
           })
-          if (releaseEnabled && endpoint.kind === 'macos-unix') {
+          if (releaseEnabled && isOwnerEndpoint(endpoint)) {
             const viewer = handoffViews.get(client)
             openReview = () => {
               check(viewer && handoffViews.get(client) === viewer)
@@ -807,7 +805,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
           save(
             locator,
             JSON.stringify({
-              protocol: endpoint.kind === 'macos-unix' ? 4 : 3,
+              protocol: isOwnerEndpoint(endpoint) ? 4 : 3,
               endpoint,
               token,
               mode: grants.modeName,
