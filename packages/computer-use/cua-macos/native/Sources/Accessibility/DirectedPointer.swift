@@ -26,7 +26,7 @@ extension InputDispatch {
             guard .now < deadline else { throw Refusal.stale }
           }, perform: { node, name in
             attempted = true
-            return AXUIElementPerformAction(node, name as CFString) == .success
+            return try node.sendAXAction(name) == .success
           })
       }
     } catch {

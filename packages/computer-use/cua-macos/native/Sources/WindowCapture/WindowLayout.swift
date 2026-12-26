@@ -101,7 +101,7 @@ enum WindowLayout: String, CaseIterable {
     case .zoom:
       guard case .zoom(let node) = argument else { throw Refusal.forbidden }
       try check()
-      try AXInvocation.zoom { AXUIElementPerformAction(node, rawValue as CFString) }
+      try AXInvocation.zoom { try node.sendAXAction(rawValue) }
     case .move:
       guard case .position(var point) = argument, let value = AXValueCreate(.cgPoint, &point)
       else { throw Refusal.forbidden }
@@ -116,7 +116,7 @@ enum WindowLayout: String, CaseIterable {
     case .close:
       let button = try closeButton(window)
       try check()
-      guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+      guard try button.sendAXAction(kAXPressAction) == .success
       else { throw Refusal.unconfirmed }
     }
   }

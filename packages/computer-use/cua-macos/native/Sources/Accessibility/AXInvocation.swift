@@ -91,6 +91,15 @@ final class AXInvocation: Sendable {
     guard status == .success else { throw Refusal.unconfirmed }
   }
 
+  // Snapshot buttons have no toggle readback. Keep the original AX failure
+  // on the signed request without manufacturing evidence of a verified effect.
+  static func checkSnapshotAction(_ call: MethodCall, _ status: AXError) throws {
+    if status == .success { return }
+    if status == .apiDisabled { throw AXPermissionDenied() }
+    guard call.kind == .invoke, let current, current.matches(call) else { throw Refusal.unconfirmed }
+    throw Failure(binding: current.binding, status: status, error: Refusal.unconfirmed)
+  }
+
   func recordDefaultReadback(_ mechanism: String, matches: Bool) throws {
     guard binding.action == nil else { return }
     try state.withLock { state in
@@ -100,7 +109,7 @@ final class AXInvocation: Sendable {
     }
   }
 
-  static func zoom(_ send: () -> AXError) throws {
+  static func zoom(_ send: () throws -> AXError) throws {
     guard let current, current.binding.action == "AXZoomWindow" else { throw Refusal.forbidden }
     let status = try current.dispatch("AXZoomWindow", send)
     guard status == .success || status == .attributeUnsupported else { throw Refusal.unconfirmed }

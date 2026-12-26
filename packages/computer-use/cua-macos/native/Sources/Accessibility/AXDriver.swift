@@ -7,7 +7,10 @@ struct AXReadPending: Error {}
 extension AXUIElement {
   func applicationWindows(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> [AXUIElement] {
     try WindowDiscovery.applicationWindows(deadline: deadline, check: check) {
-      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
+      let remaining = ContinuousClock.now.duration(to: deadline)
+      guard remaining > .zero else { throw Refusal.unavailable }
+      let limit = min(AXMessaging.defaultTimeout, Float(remaining / .seconds(1)))
+      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, AXMessaging.timeout(limit: limit)))
       var out: CFTypeRef?
       let status = AXUIElementCopyAttributeValue(self, kAXWindowsAttribute as CFString, &out)
       return (status, out as? [AXUIElement])
@@ -25,7 +28,7 @@ extension AXUIElement {
   static func checkedRead<T>(budget: AXReadBudget?, allowPending: Bool = false, setTimeout: (Float) -> AXError,
     copy: () -> (AXError, T?)) throws -> T?
   {
-    let timeout = try budget?.timeout(cost: 2) ?? 0.25
+    let timeout = try budget?.timeout(cost: 2) ?? AXMessaging.timeout()
     try requireAXSuccess(setTimeout(timeout))
     try budget?.spend(0)
     let response = copy()
@@ -73,7 +76,8 @@ extension AXUIElement {
       writable.boolValue
     else { throw Refusal.forbidden }
     try beforeSend()
-    guard AXUIElementSetAttributeValue(self, attr as CFString, value) == .success else {
+    let status = try performAXWrite { AXUIElementSetAttributeValue(self, attr as CFString, value) }
+    guard status == .success else {
       throw Refusal.unconfirmed
     }
   }
@@ -350,7 +354,9 @@ struct Control {
     try validate()
     guard node.actions().contains(kAXPressAction) else { throw Refusal.forbidden }
     try beforeSend()
-    try AXInvocation.perform { AXUIElementPerformAction(node, kAXPressAction as CFString) }
+    try AXInvocation.perform {
+      try node.sendAXAction(kAXPressAction)
+    }
     // AX acceptance is delivery only. The caller must independently observe the effect.
   }
 
@@ -358,7 +364,8 @@ struct Control {
   // character and focus evidence before treating that specific reply as empty.
   var textAreaValue: String? {
     guard role == kAXTextAreaRole,
-      AXUIElementSetMessagingTimeout(node, 0.25) == .success
+      let timeout = try? AXMessaging.timeout(),
+      AXUIElementSetMessagingTimeout(node, timeout) == .success
     else { return nil }
     var raw: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(node, kAXValueAttribute as CFString, &raw)

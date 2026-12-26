@@ -151,10 +151,10 @@ struct AXAdjustment {
     self.value = value
   }
 
-  func execute(beforeSend: () throws -> Void, send: (String) -> AXError,
+  func execute(beforeSend: () throws -> Void, send: (String) throws -> AXError,
     read: () throws -> AXSetting?) throws -> Bool {
     try beforeSend()
-    try AXInvocation.perform { send(name) }
+    try AXInvocation.perform { try send(name) }
     guard case .range(let min, let max, let after) = try read(),
       min == low, max == high, (low...high).contains(after) else { return false }
     return name == kAXIncrementAction ? after > value : after < value
@@ -196,7 +196,7 @@ final class AXNativeAction {
 
   func execute(_ call: MethodCall, lease: String, pid: pid_t, launched: UInt64,
     catalog: () throws -> AXActionCatalog, beforeSend: () throws -> Void,
-    send: (String) -> AXError
+    send: (String) throws -> AXError
   ) throws -> Bool {
     guard !consumed else { throw Refusal.forbidden }
     consumed = true
@@ -207,7 +207,7 @@ final class AXNativeAction {
     guard entry.route == .native else { throw Refusal.forbidden }
     try beforeSend()
     guard try current() == scope, expires > .now else { throw Refusal.stale }
-    try AXInvocation.perform { send(entry.name) }
+    try AXInvocation.perform { try send(entry.name) }
     guard try current() == scope, try readBack() else { throw Refusal.unconfirmed }
     return true
   }
@@ -324,7 +324,9 @@ extension ElementState {
         try validate()
         guard try AXCatalog.live(self).defaultCommand() == command else { throw Refusal.stale }
         try beforeSend()
-        try AXInvocation.perform(kAXPickAction) { AXUIElementPerformAction(control.node, kAXPickAction as CFString) }
+        try AXInvocation.perform(kAXPickAction) {
+          try control.node.sendAXAction(kAXPickAction)
+        }
       },
       write: { try control.node.write($0, NSNumber(value: $1), beforeSend: beforeSend) },
       readBack: {
@@ -335,8 +337,8 @@ extension ElementState {
   }
 
   func adjust(_ change: AXAdjustment, beforeSend: () throws -> Void) throws -> Bool {
-    try change.execute(beforeSend: beforeSend, send: {
-      AXUIElementPerformAction(control.node, $0 as CFString)
+    try change.execute(beforeSend: beforeSend, send: { action in
+      try control.node.sendAXAction(action)
     }, read: {
       let current = try verifyReceiver()
       guard current.enabled, current.catalog.path == catalog.path

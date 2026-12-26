@@ -109,8 +109,8 @@ struct NewDocument {
 
   // A successful AX call attests only to dispatch. Never retry an ambiguous
   // return or turn a later UI change into a successful receipt.
-  static func press(_ send: () -> AXError) throws {
-    guard send() == .success else { throw Refusal.unconfirmed }
+  static func press(_ send: () throws -> AXError) throws {
+    guard try send() == .success else { throw Refusal.unconfirmed }
   }
 }
 

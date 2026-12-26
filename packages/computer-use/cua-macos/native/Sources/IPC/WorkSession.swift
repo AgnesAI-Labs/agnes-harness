@@ -122,8 +122,10 @@
         } else { stateBytes = nil }
         let value = try AXInvocation.$current.withValue(invocation) {
           try StatePages.$textByteLimit.withValue(call.stateBytes) {
-            try execute(call, lease: lease, deadline: limit, launch: launch, tracker: arbiter.tracker,
-              admission: admission, stateBytes: stateBytes, check: check)
+            try AXMessaging.$deadline.withValue(limit) {
+              try execute(call, lease: lease, deadline: limit, launch: launch, tracker: arbiter.tracker,
+                admission: admission, stateBytes: stateBytes, check: check)
+            }
           }
         }
         // A projected page only grants references if the final delivery checks succeed.

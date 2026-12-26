@@ -472,7 +472,7 @@ extension Desktop {
         attempt.dispatched = true
       } else if canRaise {
         attempt.dispatched = nil
-        guard AXUIElementPerformAction(identity.window.ax, kAXRaiseAction as CFString) == .success
+        guard try identity.window.ax.sendAXAction(kAXRaiseAction) == .success
         else { throw Refusal.unconfirmed }
         attempt.dispatched = true
       } else {

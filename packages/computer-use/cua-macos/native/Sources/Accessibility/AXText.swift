@@ -183,14 +183,14 @@ struct AXNodeReader {
   let check: () throws -> Void
   let timeout: Float
 
-  init(check: @escaping () throws -> Void = {}, timeout: Float = 0.25) {
+  init(check: @escaping () throws -> Void = {}, timeout: Float = AXMessaging.defaultTimeout) {
     self.check = check
     self.timeout = timeout
   }
 
   func prepare(_ element: AXUIElement) throws {
     try check()
-    let status = AXUIElementSetMessagingTimeout(element, timeout)
+    let status = try AXUIElementSetMessagingTimeout(element, AXMessaging.timeout(limit: timeout))
     if status == .apiDisabled { throw AXPermissionDenied() }
     guard status == .success else { throw Refusal.unavailable }
   }

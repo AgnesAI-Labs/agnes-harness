@@ -58,7 +58,7 @@ final class AXHover<Node: Hashable> {
 
   func move(
     in scope: AXHoverScope, path: () throws -> [Node], inspect: (Node) throws -> AXHoverInfo,
-    validate: (Node) throws -> Void, check: () throws -> Void, perform: (Node, String) -> Bool
+    validate: (Node) throws -> Void, check: () throws -> Void, perform: (Node, String) throws -> Bool
   ) throws -> Object {
     let old = revealed?.scope == scope ? revealed?.node : nil
     revealed = nil
@@ -66,7 +66,7 @@ final class AXHover<Node: Hashable> {
     func send(_ node: Node, _ name: String) throws {
       try check()
       attempted = true
-      guard perform(node, name) else { throw Refusal.unconfirmed }
+      guard try perform(node, name) else { throw Refusal.unconfirmed }
       try check()
     }
     do {

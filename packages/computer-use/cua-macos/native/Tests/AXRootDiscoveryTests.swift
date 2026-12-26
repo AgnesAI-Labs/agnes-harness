@@ -218,7 +218,15 @@ final class AXRootDiscoveryTests: XCTestCase {
     XCTAssertThrowsError(try scope(menu: nil))
   }
 
-  func testDiscoveryDoesNotTurnLostAccessOrCancellationIntoAbsence() {
+  func testDiscoveryDoesNotTurnLostAccessOrCancellationIntoAbsence() throws {
+    XCTAssertEqual(AXNodeReader().timeout, 3)
+    for budget in [nil, AXReadBudget(deadline: .now + .seconds(5))] {
+      let result = try AXUIElement.checkedRead(budget: budget, setTimeout: {
+        XCTAssertEqual($0, 3)
+        return .success
+      }) { (.success, 1) }
+      XCTAssertEqual(result, 1)
+    }
     var now = ContinuousClock.now
     let budget = AXReadBudget(deadline: now + .milliseconds(20), now: { now })
     XCTAssertThrowsError(try AXUIElement.checkedRead(budget: budget, setTimeout: {

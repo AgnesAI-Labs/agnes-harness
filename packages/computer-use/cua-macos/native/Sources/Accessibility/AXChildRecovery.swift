@@ -126,7 +126,7 @@ final class AXReadBudget {
   func timeout(cost: Int = 0) throws -> Float {
     let parts = try remaining(charging: cost).components
     let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-    return min(0.25, Float(seconds).nextDown)
+    return try AXMessaging.timeout(limit: min(AXMessaging.defaultTimeout, Float(seconds).nextDown))
   }
 
   struct Exhausted: Error {}

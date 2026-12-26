@@ -214,7 +214,7 @@ extension Desktop {
       try identity.window.ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
     case .raise:
       try beforeSend()
-      guard AXUIElementPerformAction(identity.window.ax, kAXRaiseAction as CFString) == .success
+      guard try identity.window.ax.sendAXAction(kAXRaiseAction) == .success
       else { throw Refusal.unconfirmed }
     case .activate:
       try beforeSend()

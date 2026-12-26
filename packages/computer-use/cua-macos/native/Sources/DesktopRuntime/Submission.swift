@@ -193,7 +193,7 @@ struct SubmissionActivity {
         try access.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity.count) {
           try validate()
           try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity.count)
-          guard AXUIElementPerformAction(draft.element.control.node, kAXPressAction as CFString) == .success
+          guard try draft.element.control.node.sendAXAction(kAXPressAction) == .success
           else { throw Refusal.unconfirmed }
         }
         do {

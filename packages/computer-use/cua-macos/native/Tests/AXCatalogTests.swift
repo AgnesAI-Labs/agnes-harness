@@ -85,6 +85,40 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertThrowsError(try AXInvocation.zoom { XCTFail("No scoped review"); return .success })
   }
 
+  func testSnapshotWriteDeadlineAndFailureEvidence() throws {
+    let params: Object = ["appHandle": "app", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    let call = try signedCall("invoke", params)
+    let other = try signedCall("invoke", params)
+    var timeouts = [Float]()
+    var sends = 0
+    let configure: (Float) -> AXError = { timeouts.append($0); return .success }
+    try AXInvocation.$current.withValue(AXInvocation(call)) {
+      let status = try AXMessaging.send(setTimeout: configure) { sends += 1; return .cannotComplete }
+      XCTAssertThrowsError(try AXInvocation.checkSnapshotAction(call, status)) { error in
+        let reply = DiagnosticSession.failureFields(error, method: "operate") { call }
+        XCTAssertEqual(reply["code"] as? String, "UNKNOWN_OUTCOME")
+        XCTAssertEqual(reply["axCode"] as? Int32, AXError.cannotComplete.rawValue)
+        XCTAssertNil(DiagnosticSession.failureFields(error, method: "operate") { other }["axCode"])
+      }
+      XCTAssertThrowsError(try AXInvocation.checkSnapshotAction(call, .apiDisabled)) {
+        XCTAssertTrue($0 is AXPermissionDenied)
+      }
+      XCTAssertNoThrow(try AXInvocation.checkSnapshotAction(call, .success))
+    }
+    XCTAssertEqual(timeouts, [3, 3])
+    XCTAssertEqual(sends, 1)
+    try AXMessaging.$deadline.withValue(.now + .seconds(1)) {
+      _ = try AXMessaging.send(setTimeout: configure) { .success }
+    }
+    XCTAssertEqual(timeouts[3], 3)
+    XCTAssertTrue(timeouts[2] > 0 && timeouts[2] <= 1)
+    XCTAssertThrowsError(try AXMessaging.$deadline.withValue(.now) {
+      try AXMessaging.send(setTimeout: configure) { sends += 1; return .success }
+    })
+    XCTAssertThrowsError(try AXMessaging.send(setTimeout: { _ in .failure }) { sends += 1; return .success })
+    XCTAssertEqual(sends, 1)
+  }
+
   func testNativeCallEvidenceStaysWithOneSignedActionAcrossReadbackFailure() throws {
     let params: Object = ["appHandle": "app", "windowId": "w", "snapshotId": "s",
       "elementId": "e", "action": "AXPress"]

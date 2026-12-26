@@ -161,7 +161,9 @@ extension InputContext {
           if state != front { fence.takeover() }
           return live() && .now < until ? state : nil
         }, ready: ready, owned: { clipboard.owned() && live() && .now < until },
-          press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
+          press: { item in
+            AXMessaging.$deadline.withValue(until) { (try? item.sendAXAction(kAXPressAction)) ?? .failure }
+          })
       }
       guard case .key(let code) = route else { return .refused }
       return try KeyStroke(code: code, flags: .maskCommand).send(

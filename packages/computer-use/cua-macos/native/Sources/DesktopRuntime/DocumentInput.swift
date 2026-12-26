@@ -125,7 +125,7 @@ extension Desktop {
         try command.check(resolve())
         try verify()
         retire(protection)
-        try NewDocument.press { AXUIElementPerformAction(command.node, kAXPressAction as CFString) }
+        try NewDocument.press { try command.node.sendAXAction(kAXPressAction) }
       } else {
         let input = InputDispatch(call: call, lease: lease, observation: obs, deadline: min(deadline, obs.expires),
           activity: activity, access: access, check: verify)

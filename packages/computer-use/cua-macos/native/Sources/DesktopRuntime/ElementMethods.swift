@@ -146,9 +146,8 @@ extension Desktop {
     try check()
     try reader.prepare(element)
     presentStateVisual(call, lease: lease, element: element)
-    let status = AXUIElementPerformAction(element, action as CFString)
-    if status == .apiDisabled { throw AXPermissionDenied() }
-    guard status == .success else { throw Refusal.unconfirmed }
+    let status = try element.sendAXAction(action)
+    try AXInvocation.checkSnapshotAction(call, status)
     return ["dispatched": true]
   }
 
@@ -205,7 +204,9 @@ extension Desktop {
     try check()
     try reader.prepare(element)
     presentStateVisual(call, lease: lease, element: element)
-    let write = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, converted)
+    let write = try element.performAXWrite {
+      AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, converted)
+    }
     if write == .apiDisabled { throw AXPermissionDenied() }
     guard write == .success else { throw Refusal.unconfirmed }
     return ["dispatched": true]
@@ -281,7 +282,9 @@ extension Desktop {
         perform = {
           try nativeApproval.execute(input.call, lease: input.lease, pid: owner.pid,
             launched: owner.launched, catalog: { try AXCatalog.live(el) }, beforeSend: verify,
-            send: { AXUIElementPerformAction(el.control.node, $0 as CFString) })
+            send: { action in
+              try el.control.node.sendAXAction(action)
+            })
         }
       case .known where binding.name == kAXIncrementAction || binding.name == kAXDecrementAction:
         let change = try AXAdjustment(binding, range: el.catalog.adjustmentRange)

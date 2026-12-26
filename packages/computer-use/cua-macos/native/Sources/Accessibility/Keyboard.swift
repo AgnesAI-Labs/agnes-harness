@@ -191,7 +191,7 @@ extension AXUIElement {
   func safeKeyboardLabels() throws -> Bool {
     for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
       kAXHelpAttribute] {
-      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
+      try requireAXSuccess(AXUIElementSetMessagingTimeout(self, AXMessaging.timeout()))
       var result: CFTypeRef?
       let status = AXUIElementCopyAttributeValue(self, attr as CFString, &result)
       if let raw = try axValue((status, result)) {
