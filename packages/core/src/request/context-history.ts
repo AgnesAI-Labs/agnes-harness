@@ -20,6 +20,7 @@ import { modelVisibleTool } from '../step/model-tools.js'
 import type { SessionImpl } from '../step/session.js'
 import { receiptFreshness } from './context-freshness.js'
 import { selectRenderEpoch } from './context-send.js'
+import { historyArtifacts } from './history-artifacts.js'
 
 type Send = NonNullable<Parameters<Provider['infer']>[1]['beforePhysicalSend']>
 type Purpose = 'model-read' | 'send' | 'search'
@@ -319,6 +320,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     assembly: identity?.metadata.contextPipeline.assembly,
     rows,
     summaries,
+    toolArtifacts: historyArtifacts(rows, prefix, recall, s.d.clock()),
     searchLocations,
     deps,
     recall,
