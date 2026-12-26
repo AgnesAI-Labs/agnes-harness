@@ -111,20 +111,30 @@ vi.mock('electron', () => ({
     getAppPath: () => '/synthetic/desktop',
     getPath: () => '/synthetic/user-data',
     getLocale,
+    getVersion: () => '0.1.1',
   },
   BrowserWindow: TestWindow,
   dialog,
-  ipcMain: { on: vi.fn() },
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
-  shell: { openExternal },
+  shell: { openExternal, openPath: vi.fn().mockResolvedValue('') },
   systemPreferences: {},
 }))
 
 vi.mock('../src/runtime.mjs', () => ({
+  checkDesktopDaemonStatus: vi.fn().mockResolvedValue({ ok: true, running: false }),
   prepareWorkbench,
+  readDesktopRuntimeInfo: () => ({
+    version: '0.1.1',
+    commit: null,
+    platform: process.platform,
+    arch: process.arch,
+    runtimeId: null,
+  }),
   rememberPort,
   startWorkbench,
+  stopDesktopDaemon: vi.fn().mockResolvedValue({ ok: true, outcome: 'stopped' }),
   workbenchPaths: () => ({ icon, portFile }),
   workbenchPort: () => 4183,
 }))
