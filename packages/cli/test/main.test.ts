@@ -519,6 +519,7 @@ describe('main', () => {
       shutdown: new AbortController().signal,
       reportReady,
       reportFailure: (message) => failures.push(message),
+      setActiveTasksChecker: () => undefined,
     }
 
     expect(await main(['serve', '--port', '0'], h.io, h.boot)).toBe(1)

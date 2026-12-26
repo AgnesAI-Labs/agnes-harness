@@ -130,7 +130,11 @@ async function textMap(directory: string, extension: string): Promise<Record<str
 const extensionManifests = async (packageDirectory: string): Promise<readonly unknown[]> =>
   bundledManifests(packageDirectory)
 
-async function runtimeDefines(version: string, distribution: string): Promise<Record<string, string>> {
+async function runtimeDefines(
+  version: string,
+  distribution: string,
+  info = buildInfo(join(repoPackages, '..'), version, distribution),
+): Promise<Record<string, string>> {
   const base = join(repoPackages, 'base')
   const code = join(repoPackages, 'code')
   const ai = join(repoPackages, 'ai')
@@ -154,7 +158,7 @@ async function runtimeDefines(version: string, distribution: string): Promise<Re
     readFile(join(code, 'presets', 'minimal-rl.sha256'), 'utf8'),
   ])
   return {
-    AGNES_BUILD_INFO: JSON.stringify(buildInfo(join(repoPackages, '..'), version, distribution)),
+    AGNES_BUILD_INFO: JSON.stringify(info),
     AGNES_VERSION: JSON.stringify(version),
     AGNES_DISTRIBUTION: JSON.stringify(distribution),
     AGNES_BUNDLED_RIPGREP_PATH: JSON.stringify(`./ripgrep/${process.platform === 'win32' ? 'rg.exe' : 'rg'}`), // guards-allow-platform: target native executable
@@ -367,13 +371,14 @@ async function buildLocal(
   out: string,
   { version, payloadVersion, distribution }: ReturnType<typeof resolveBuildMetadata>,
   nativeOutput?: string,
+  info = buildInfo(join(repoPackages, '..'), version, distribution),
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
   await copyRipgrep(out)
   await copyBundledPlugins(out, payloadVersion)
   await copyBundledExamples(out, payloadVersion)
-  const defines = await runtimeDefines(version, distribution)
+  const defines = await runtimeDefines(version, distribution, info)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })
 
   // This is the normal package executable. SEA keeps its own build path and embedded-manifest
@@ -512,7 +517,11 @@ export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, env
   }
 }
 
-export async function writeDesktopRuntimeManifest(directory: string, version: string): Promise<void> {
+export async function writeDesktopRuntimeManifest(
+  directory: string,
+  version: string,
+  commit: string | null = null,
+): Promise<void> {
   const hash = createHash('sha256')
   for (const entry of [
     'agnes.mjs',
@@ -526,7 +535,15 @@ export async function writeDesktopRuntimeManifest(directory: string, version: st
     hash.update(createHash('sha256').update(bytes).digest())
   }
   const { platform, arch } = process // guards-allow-platform: record native desktop build target.
-  const manifest = { version, nodeVersion: process.version, platform, arch, runtimeId: hash.digest('hex') }
+  const normalizedCommit = typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit) ? commit : null
+  const manifest = {
+    version,
+    commit: normalizedCommit,
+    nodeVersion: process.version,
+    platform,
+    arch,
+    runtimeId: hash.digest('hex'),
+  }
   await writeFile(join(directory, 'desktop-runtime.json'), `${JSON.stringify(manifest)}\n`)
 }
 
@@ -539,12 +556,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     declaredVersion,
     process.env.AGNES_BUILD_DISTRIBUTION,
   )
+  const info = buildInfo(join(repoPackages, '..'), metadata.version, metadata.distribution)
   const transaction = await beginRuntimeDirectory(out)
   try {
-    await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
+    await withBuiltSystemRuntime(repoPackages, (native) =>
+      buildLocal(transaction.staging, metadata, native, info),
+    )
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
     if (metadata.distribution === 'desktop')
-      await writeDesktopRuntimeManifest(transaction.staging, metadata.version)
+      await writeDesktopRuntimeManifest(transaction.staging, metadata.version, info.commit)
     await transaction.commit()
     process.stdout.write(`built local launch output at ${out}\n`)
   } finally {

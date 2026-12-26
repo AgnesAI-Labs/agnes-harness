@@ -34,6 +34,7 @@ import { createReadOnlyController } from './app/read-only-controller.js'
 import { SessionActivityView } from './app/session-activity.js'
 import { createSessionController, type OpenSessionOptions } from './app/session-controller.js'
 import { SessionBindingOwner } from './app/session-owner.js'
+import { bindSettingsNavigation } from './app/settings-navigation.js'
 import {
   beginStartupSession,
   linkedStartupSessionId,
@@ -967,13 +968,9 @@ const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
-// The sidebar's application switch asks for the settings page in place; its href stays the fallback.
-const stopSurfaceSettings = onSurfaceEvent('agnes:open-settings', (event) => {
-  const section = (event as CustomEvent<{ section?: string }>).detail?.section
-  if (!section) return
-  event.preventDefault()
-  run(() => openSettingsSection(section))
-})
+const stopSettingsNavigation = bindSettingsNavigation((section, fromWorkbench) =>
+  run(() => openSettingsSection(section, fromWorkbench)),
+)
 // Home entries open full pages in the main area; the built-in three register like any plugin's.
 const skillsWorkspace = createExternalStore<string | undefined | null | false>(null)
 const initialSkillsBinding = sessionBinding.capture()
@@ -2268,7 +2265,7 @@ onPageHide(() => {
   stopSessionInventory()
   stopConnectionEvents()
   stopTerminalNavigation()
-  stopSurfaceSettings()
+  stopSettingsNavigation()
   stopSettingsRouting()
   statusCheck.dispose()
   stopHomeRouting()

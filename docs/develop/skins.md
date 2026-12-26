@@ -311,7 +311,7 @@ Status surfaces and elevation levels added to the theme contract:
 | `--agnes-line-hairline` | Dividers and control outlines; a tint of the text colour, drawn one device pixel wide on dense screens. |
 | `--agnes-bg-popover-material` | Surface of menus and option lists: the popover colour at 94% over a backdrop blur. Keep it at least 94% opaque so text contrast holds. |
 | `--agnes-menu-active-bg`, `--agnes-menu-active-text` | Fill and content colour of the pointed or keyboard-current row of a menu or picker; the pair must keep 4.5:1. |
-| `--agnes-switch-track`, `--agnes-switch-knob` | Track and knob of a switch that is off; the on state uses `--agnes-brand-primary` and `--agnes-button-primary-content`. |
+| `--agnes-switch-track`, `--agnes-switch-knob` | Track and knob when off. The checked track defaults to green (`#15803D`) and the knob still uses `--agnes-switch-knob`. |
 | `--agnes-segment-track` | Track of a segmented control. |
 | `--agnes-bg-control` | Raised control surface: secondary buttons, popup buttons and the picked segment. |
 | `--shadow-control`, `--shadow-control-primary` | Hairline ring and 1px lift of a raised control; lit top edge of a primary button. |

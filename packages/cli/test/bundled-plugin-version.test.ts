@@ -77,14 +77,22 @@ it('changes the desktop runtime identity when the daemon bundle changes in place
       await writeFile(join(root, `${name}-main.mjs`), 'export const revision = 1')
     }
     const manifest = join(root, 'desktop-runtime.json')
-    await writeDesktopRuntimeManifest(root, '0.1.0')
+    const commit = '0123456789abcdef0123456789abcdef01234567'
+    await writeDesktopRuntimeManifest(root, '0.1.1', commit)
     const original = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(original.version).toBe('0.1.1')
+    expect(original.commit).toBe(commit)
 
     await writeFile(join(root, 'daemon-main.mjs'), 'export const revision = 2')
-    await writeDesktopRuntimeManifest(root, '0.1.0')
+    await writeDesktopRuntimeManifest(root, '0.1.1')
     const replacement = JSON.parse(await readFile(manifest, 'utf8'))
     expect(replacement.version).toBe(original.version)
+    expect(replacement.commit).toBeNull()
     expect(replacement.runtimeId).not.toBe(original.runtimeId)
+
+    await writeDesktopRuntimeManifest(root, '0.1.1', 'not-a-sha')
+    const invalidCommit = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(invalidCommit.commit).toBeNull()
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -105,14 +113,21 @@ it.each([...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES])(
       const original = await readFile(join(source.root, source.path, 'package.json'), 'utf8')
       await mkdir(root, { recursive: true })
       const file = join(root, 'package.json')
-      const preserved = ['0.0.0', '0.1.0-alpha.0', PUBLIC_PACKAGE_VERSION]
-      for (const version of [...preserved, '1.2.3', '1.2.4-alpha.1']) {
+      const preserved = ['0.0.0', '0.1.0-alpha.0', helper.version]
+      const expectedVersion = (version: string): string => {
+        if (preserved.includes(version)) return helper.version
+        if (version === PUBLIC_PACKAGE_VERSION) {
+          return helper.version === '0.1.0' ? PUBLIC_PACKAGE_VERSION : helper.version
+        }
+        return version
+      }
+      for (const version of [...preserved, PUBLIC_PACKAGE_VERSION, '1.2.3', '1.2.4-alpha.1']) {
         await copyFile(join(source.root, source.path, 'package.json'), file)
         await stampBundledPackageVersion(root, version)
         const stamped = JSON.parse(await readFile(file, 'utf8'))
         expect(stamped).toEqual({
           ...JSON.parse(original),
-          version: preserved.includes(version) ? helper.version : version,
+          version: expectedVersion(version),
         })
         expect(stamped.version).not.toBe('0.0.0')
       }

@@ -4,7 +4,7 @@ English | [简体中文](getting-started.zh-CN.md)
 
 [Documentation](../README.md) · [Build and install](install.md) · [Run your first task](quickstart.md)
 
-Previous-version users: follow the [upgrade guide](upgrade-from-previous.md) to back up and clean up first. The fresh-environment steps below do not migrate old data.
+Already using AGH? Check [upgrade and data format guidance](install.md#data-format-and-upgrade) first. An isolated trial home is for a fresh setup.
 
 ## Start an isolated instance
 
@@ -12,6 +12,7 @@ Complete the source build first. From the repository root:
 
 ```sh
 export AGH_HOME="$(mktemp -d /tmp/agh-home-XXXXXX)"
+export AGH_HOME="$(cd "$AGH_HOME" && pwd -P)"
 export AGNES_PROFILE=local-dev
 node agnes.mjs serve
 ```
@@ -50,7 +51,7 @@ The runtime creates missing housekeeping directories; PackageManager alone creat
 
 A fresh home must be absent or empty. A non-empty directory without the version marker, or an unsupported marker version, is rejected with a localized message. Select a new empty private directory with AGH_HOME. Inspection and refusal leave existing files untouched.
 
-SQLite has its own data-format gate, independent of the home marker. `E_DATA_DIR_STALE` requires stopping AGH, backing up and resetting only the named ledger files and `tables/`, preserving `profiles/`; `E_DATA_DIR_NEWER` requires upgrading AGH. Nothing is migrated. Follow [data-format recovery](install.md#data-format-and-upgrade) before deleting anything.
+For `E_DATA_DIR_STALE` or `E_DATA_DIR_NEWER`, leave the directory in place and follow the matching [data-format recovery procedure](install.md#data-format-and-upgrade).
 
 ## Read diagnostics
 

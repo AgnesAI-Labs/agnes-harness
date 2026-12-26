@@ -70,7 +70,6 @@ This is the example's own identity, not a package address available from npm. It
 
 ```js
 export const example = {
-  inject: ['skills'],
   apply(ctx) {
     ctx.skills.register({
       name: 'review-notes',
@@ -130,7 +129,7 @@ When fitted, `LoopContext.children` is the parent-bound `ChildAgentSessionServic
 
 The [full-stack tutorial](fullstack.md) uses `ctx.services.register()` and `agnes.clientDescriptors` on the same trusted Cordis row. It does not turn `ctx.provide()` into a remote method.
 
-Official and third-party packages share one plugin form: `defineAgnesPlugin({ inject, apply })`, with the facets listed above injected by name. Bundled packages are mounted by the Host over its backend API and installed packages as Cordis rows, but `apply` is the same code. Check current source, package preview, and actual row state for registration and authorization.
+Official and third-party packages share one plugin form: `defineAgnesPlugin({ apply })`, with dependencies declared by name in `agnes.plugins[].inject`. Bundled packages are mounted by the Host over its backend API and installed packages as Cordis rows, but `apply` is the same code. Check current source, package preview, and actual row state for registration and authorization.
 
 <a id="前后端生命周期"></a>
 

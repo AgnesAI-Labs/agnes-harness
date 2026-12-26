@@ -4,7 +4,7 @@ English | [简体中文](sidebar-action-menu-ui.zh-CN.md)
 
 <a id="侧栏操作菜单-ui-规格"></a>
 
-The ellipsis menus on project and session rows and the project section's **View options** menu share the same component and sidebar styles. Measurements use CSS pixels. The project menu design provides the visual reference. [Sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) · [Shared Menu component](../../packages/web-ui/src/ui/menu.tsx) · [Project menu design](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
+The ellipsis menus on project and session rows and the project section's **View options** menu share the same component and sidebar styles. Measurements use CSS pixels. [Sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) · [Shared Menu component](../../packages/web-ui/src/ui/menu.tsx)
 
 | Element | Specification |
 | --- | --- |

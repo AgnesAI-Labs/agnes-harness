@@ -36,7 +36,7 @@ Register en and zh-CN translations before rendering, and bind the returned dispo
 
 ## Settings groups
 
-Register `SettingsSection` through `settingsSections`, with a stable `id`, `titleKey`, `groupTitleKey`, `group`, `icon`, finite `order` and `component`. Use `general`, `accounts`, `security` or `application` to add a tab to the corresponding everyday group. Use `advanced` for technical controls visible while Show advanced settings is on. Other group IDs appear as individually named sections under Extensions; supply localized titles. Plugins, Skills, MCP and Automation have their own product pages, rather than settings groups. Do not set the built-in `nativePane` or `navigationId` fields for a plugin panel. Set `runtimeCatalog: false` when the panel owns its loading and failure states.
+Register `SettingsSection` through `settingsSections`, with a stable `id`, `titleKey`, `groupTitleKey`, `group`, `icon`, finite `order` and `component`. Use `general`, `accounts`, `run-configuration`, `security`, `cloud-connection` and `application` for the six everyday groups. Technical sections in `advanced` appear under Advanced & diagnostics. Other group IDs appear as individually named sections under Extensions; supply localized titles. Plugins, Skills, MCP and Automation have their own product pages, rather than settings groups. Do not set the built-in `nativePane` or `navigationId` fields for a plugin panel. Set `runtimeCatalog: false` when the panel owns its loading and failure states.
 
 ## Intelligent UI summaries
 
