@@ -228,11 +228,28 @@ describe('storage-sqlite', () => {
     const db = new DatabaseSync(':memory:')
     try {
       const failed = retireConnection(db, file, Object.assign(new Error('corrupt'), { errcode: 11 }))
-      await expect(failed).rejects.toThrow()
+      const concurrent = new DatabaseSync(':memory:')
+      try {
+        await Promise.all([
+          expect(failed).rejects.toThrow(),
+          expect(retireConnection(concurrent, file, { errcode: 11 })).rejects.toThrow(),
+        ])
+        expect(concurrent.isOpen).toBe(false)
+      } finally {
+        if (concurrent.isOpen) concurrent.close()
+      }
       expect(() => assertCaptureComplete(file)).toThrow('offline recovery required')
       expect(() => createSqliteStorage({ file })).toThrow('offline recovery required')
+      expect(db.isOpen).toBe(false)
+      const peer = new DatabaseSync(':memory:')
+      try {
+        await expect(retireConnection(peer, file, { errcode: 11 })).rejects.toThrow()
+        expect(peer.isOpen).toBe(false)
+      } finally {
+        if (peer.isOpen) peer.close()
+      }
     } finally {
-      db.close()
+      if (db.isOpen) db.close()
     }
   })
 

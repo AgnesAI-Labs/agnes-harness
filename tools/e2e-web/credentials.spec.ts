@@ -226,8 +226,17 @@ test('credentials create inline, replace in place, rename and protect referenced
     await workbench.getByTestId('credential-save').click()
     const renamed = workbench.getByTestId('credential-row').filter({ hasText: 'Renamed integration key' })
     await expect(renamed).toBeVisible()
-    await renamed.getByRole('button', { name: 'Actions for Renamed integration key' }).click()
-    await workbench.getByTestId('credential-delete').click()
+    // The list reads again after a change, and new rows close an open menu. Open it again then.
+    const chooseDelete = () =>
+      expect(async () => {
+        const remove = workbench.getByTestId('credential-delete')
+        if (!(await remove.isVisible()))
+          await renamed
+            .getByRole('button', { name: 'Actions for Renamed integration key' })
+            .click({ timeout: 5_000 })
+        await remove.click({ timeout: 2_000 })
+      }).toPass({ timeout: 30_000 })
+    await chooseDelete()
     const referencedDelete = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/admin/api/credentials/delete',
     )
@@ -285,8 +294,7 @@ test('credentials create inline, replace in place, rename and protect referenced
     await workbench.getByTestId('credentials-refresh').click()
     await expect(renamed.getByTestId('credential-references')).toContainText('Not used')
     await expect(workbench.getByTestId('credentials-refresh')).toBeEnabled()
-    await renamed.getByRole('button', { name: 'Actions for Renamed integration key' }).click()
-    await workbench.getByTestId('credential-delete').click()
+    await chooseDelete()
     let recordDeletion!: (status: number) => void
     let releaseDeletion!: () => void
     const deleted = new Promise<number>((resolve) => {

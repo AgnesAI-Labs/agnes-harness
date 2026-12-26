@@ -738,22 +738,77 @@ it('revalidates a prepared patch against Owner, session instance, channel and wo
   const { ep, remoteSession: remote } = f
   try {
     await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
-    const entry = f.sessions.get('one')
+    const entry: Pick<SessionEntry, 'session' | 'generation' | 'ac' | 'fenced'> | undefined =
+      f.sessions.get('one')
     assert(entry)
+    const { session, generation, ac } = entry
     const otherProxy = { ...remote, uiPatchCancellationBinding: Symbol() } as unknown as HostSession
-    for (const [retire, restore] of [
-      [() => f.owned.delete('one'), () => f.owned.set('one', 'owner')],
-      [() => f.sessions.set('one', { ...entry }), () => f.sessions.set('one', entry)],
-      [() => f.sessions.set('one', { ...entry, session: otherProxy }), () => f.sessions.set('one', entry)],
+    for (const [expected, retire, restore] of [
+      [deniedRead, () => f.owned.delete('one'), () => f.owned.set('one', 'owner')],
       [
+        deniedRead,
+        () => {
+          entry.fenced = true
+        },
+        () => delete entry.fenced,
+      ],
+      [
+        deniedRead,
+        () => {
+          f.owned.delete('one')
+          entry.generation += 1
+        },
+        () => {
+          f.owned.set('one', 'owner')
+          entry.generation = generation
+        },
+      ],
+      [
+        deniedRead,
+        () => {
+          entry.fenced = true
+          entry.generation += 1
+        },
+        () => {
+          delete entry.fenced
+          entry.generation = generation
+        },
+      ],
+      [resync, () => f.sessions.set('one', { ...entry }), () => f.sessions.set('one', entry)],
+      [
+        resync,
+        () => {
+          entry.session = otherProxy
+        },
+        () => {
+          entry.session = session
+        },
+      ],
+      [
+        resync,
+        () => f.sessions.set('one', { ...entry, session: otherProxy }),
+        () => f.sessions.set('one', entry),
+      ],
+      [
+        resync,
         () => {
           entry.generation += 1
         },
         () => {
-          entry.generation -= 1
+          entry.generation = generation
         },
       ],
       [
+        resync,
+        () => {
+          entry.ac = new AbortController()
+        },
+        () => {
+          entry.ac = ac
+        },
+      ],
+      [
+        deniedRead,
         () => {
           remote.uiPatchCancellationBinding = Symbol()
         },
@@ -762,6 +817,7 @@ it('revalidates a prepared patch against Owner, session instance, channel and wo
         },
       ],
       [
+        deniedRead,
         () => {
           f.worker.binding = Symbol()
         },
@@ -770,6 +826,7 @@ it('revalidates a prepared patch against Owner, session instance, channel and wo
         },
       ],
       [
+        deniedRead,
         () => {
           f.worker.methods = workspaceMethods
         },
@@ -782,7 +839,9 @@ it('revalidates a prepared patch against Owner, session instance, channel and wo
       assert(response)
       expect(response).toHaveProperty('result.patch.upto', 2)
       retire()
-      expect(ep.beforeSend(response)).toMatchObject(deniedRead)
+      const checked = ep.beforeSend(response)
+      expect(checked).toMatchObject(expected)
+      expect(checked).not.toHaveProperty('result')
       restore()
       ep.finishSend(response, true)
     }
@@ -793,7 +852,9 @@ it('revalidates a prepared patch against Owner, session instance, channel and wo
     const access = remote.projectUIPatch.mock.lastCall?.[3]
     await ep.close()
     expect(access?.signal.aborted).toBe(true)
-    expect(ep.beforeSend(pending)).toMatchObject(deniedRead)
+    const disconnected = ep.beforeSend(pending)
+    expect(disconnected).toMatchObject(deniedRead)
+    expect(disconnected).not.toHaveProperty('result')
     expect(remote.projectUI).not.toHaveBeenCalled()
   } finally {
     await f.close()

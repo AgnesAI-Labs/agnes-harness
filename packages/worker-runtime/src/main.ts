@@ -484,12 +484,11 @@ export async function runWorker(
   }, !!mcpObservation)
   let mountedMcp: McpRowApplyResult | undefined
   let sentMcpProof: ReturnType<typeof encodeMcpWorkerHello>['proof']
-  // Mount the snapshot's MCP servers as rows before anything can open a session. A failed first apply
-  // leaves Host without them and is owed exactly like a missed `resource.stale`: the next turn's
-  // reload re-derives the rows and applies them again.
+  // Mount MCP rows before sessions open. A failed mount leaves the snapshot stale for the next turn.
   if (workerKind === 'session' && host && bootResources) {
-    const mcpRows = createMcpRowRuntime({
+    resourceSlot.mcpRows = createMcpRowRuntime({
       host,
+      env,
       opener: sharedMcpOpener,
       initialCatalogs: initialMcpCatalogs,
       beforeApply: mcpBootAllowlist(env, managedAllowed),
@@ -497,9 +496,8 @@ export async function runWorker(
       // daemon's journal and admin page now show, in place of a resident management-plane worker's.
       onStatus: statusFrames.report,
     })
-    resourceSlot.mcpRows = mcpRows
     try {
-      mountedMcp = await mcpRows.apply(bootResources.mcpEntries, {
+      mountedMcp = await resourceSlot.mcpRows.apply(bootResources.mcpEntries, {
         settleCatalogs: false,
         ...(mcpObservation ? { bootObservation: mcpObservation } : {}),
       })

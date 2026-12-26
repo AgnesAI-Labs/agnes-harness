@@ -687,6 +687,7 @@ const commandController = createCommandController(appSessionContext)
 const composerController = createComposerController(
   appSessionContext,
   commandController.resumeDeferredReturns,
+  () => composerDrafts,
   () => runtimePlatform,
 )
 const submissionController = createSubmissionController(appSessionContext, () => composerDrafts)
@@ -1377,10 +1378,8 @@ const sessionActions = createSessionActions({
   },
   renamed: (id, title) => {
     const row = sessionRows.find((item) => item.sessionId === id)
-    if (row) {
-      sidebarPages.patch({ ...row, title, titleSource: 'user' })
-      sessionInventory.patch({ ...row, title, titleSource: 'user' })
-    }
+    if (row) sidebarPages.patch({ ...row, title, titleSource: 'user' })
+    sessionInventory.rename(id, title)
     updateTitle(id, title)
   },
   fork: (id, title) => {
@@ -2114,7 +2113,7 @@ function readSessionControls(session: Session): Promise<ApplySessionControls> {
   return commandController.readSessionControls(session)
 }
 function handleComposerDraftChange(value: string): void {
-  composerDrafts.setReferences(composerRuntime.getDraftReferences(), value)
+  composerDrafts.save({ text: value, references: composerRuntime.getDraftReferences() })
   composerController.handleComposerDraftChange(value)
 }
 function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {

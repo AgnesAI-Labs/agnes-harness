@@ -20,6 +20,7 @@ import {
   nextRetryDelay,
   permanentClientError,
   type RetryAttemptLedger,
+  type RetryCooldownCode,
   retryAttemptFresh,
 } from '../../retry.js'
 import {
@@ -30,7 +31,7 @@ import {
   withTransportFailure,
 } from './attempt-events.js'
 import { attemptTransport } from './attempt-fetch.js'
-import { accumulateUsage } from './attempt-usage.js'
+import { accumulateUsage, emptyAdmissionError } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
 import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
@@ -373,35 +374,40 @@ export class PiAdapter extends WireAdapter {
     const ledgerKey = `${opts.sessionKey}\0${route}\0${req.model}`
     let preservePending = true
     let cooldownFailure: string | undefined
-    const captureMinimum = (attempt: number, minimum: number) => {
+    const captureMinimum = (attempt: number, resumeAt: number, code: RetryCooldownCode) => {
       watchdog.pauseFirst()
       preservePending = true
       try {
-        this.ledger.commit(
-          ledgerKey,
-          opts.retry === false ? 0 : attempt + 1,
-          Date.now() + Math.max(0, Math.ceil(minimum - performance.now())),
-        )
+        this.ledger.commit(ledgerKey, opts.retry === false ? 0 : attempt + 1, resumeAt, code)
       } catch (error) {
         cooldownFailure = error instanceof Error ? error.message : 'commit failed'
       }
     }
-    const { missingUsage, finishing, failures, retryPolicies, badRequests, physicalIds, refused, fetchBody } =
-      attemptTransport(
-        opts,
-        transforms,
-        (bytes) => {
-          checkPayloadBytes(bytes)
-          if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit) {
-            payloadError = 'Request exceeded its local transport bound'
-            throw new Error(payloadError)
-          }
-        },
-        network.fetch,
-        isOpenAIStream ? idleMs : undefined,
-        captureMinimum,
-        { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
-      )
+    const {
+      missingUsage,
+      finishing,
+      failures,
+      retryPolicies,
+      badRequests,
+      admissionRefusals,
+      physicalIds,
+      refused,
+      fetchBody,
+    } = attemptTransport(
+      opts,
+      transforms,
+      (bytes) => {
+        checkPayloadBytes(bytes)
+        if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit) {
+          payloadError = 'Request exceeded its local transport bound'
+          throw new Error(payloadError)
+        }
+      },
+      network.fetch,
+      isOpenAIStream ? idleMs : undefined,
+      captureMinimum,
+      { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+    )
     try {
       const pending = this.ledger.read(ledgerKey)
       const pendingFresh = pending !== undefined && retryAttemptFresh(pending, Date.now())
@@ -415,12 +421,18 @@ export class PiAdapter extends WireAdapter {
         const budgetExceeded = retryBudgetExceeded(remaining)
         if (!budgetExceeded && !inner.signal.aborted)
           await Promise.race([this.sleep(remaining, inner.signal), stopped])
-        if (budgetExceeded || inner.signal.aborted) {
-          const aborted = opts.signal.aborted
-          yield {
-            ...deadlineError(aborted, 'persisted retry wait exceeds retry budget', false),
-            ...(!aborted ? { retryAfterMs: Math.max(0, (pending?.resumeAt ?? 0) - Date.now()) } : {}),
-          }
+        if (inner.signal.aborted || budgetExceeded) {
+          yield opts.signal.aborted
+            ? { ...deadlineError(true, '', false), dispatched: false }
+            : {
+                type: 'error',
+                reason: 'error',
+                code: pending?.code ?? 'TRANSPORT',
+                message: 'Provider retry cooldown is active',
+                retryable: true,
+                retryAfterMs: Math.max(0, (pending?.resumeAt ?? 0) - Date.now()),
+                dispatched: false,
+              }
           return
         }
         preservePending = false
@@ -682,8 +694,9 @@ export class PiAdapter extends WireAdapter {
                 if (!Number.isSafeInteger(Math.ceil(retryAt)) || w.retryAfterMs > 8.64e15 - Date.now()) {
                   w = { ...w, retryable: false }
                 } else {
-                  retryPolicies.set(wire, { refused: false, retryAt })
-                  captureMinimum(attempt, retryAt)
+                  const resumeAt = Date.now() + w.retryAfterMs
+                  retryPolicies.set(wire, { refused: false, retryAt, resumeAt })
+                  captureMinimum(attempt, resumeAt, 'RATE_LIMIT')
                 }
               }
               if (w.type === 'error' && cooldownFailure !== undefined)
@@ -758,6 +771,23 @@ export class PiAdapter extends WireAdapter {
               if (w.type !== 'error') yield* provisional.splice(0)
               if (w.type === 'error' && w.retryable && (spentBeforeContent() || opts.signal.aborted))
                 w = { ...w, retryable: false }
+              if (
+                w.type === 'error' &&
+                w.reason === 'error' &&
+                ((wire.status === 429 && w.code === 'RATE_LIMIT') ||
+                  (wire.status === 400 && w.code === 'FORMAT')) &&
+                admissionRefusals.has(wire) &&
+                !contentSeen &&
+                !emitted &&
+                emptyAdmissionError(event)
+              )
+                yield {
+                  type: 'usage',
+                  tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  credits: 0,
+                  creditSource: 'estimated',
+                  ...withResponse(wire),
+                }
               emitted = true
               yield w
               if (w.type === 'done' || w.type === 'error') return

@@ -100,6 +100,31 @@ describe('MediaAdapter image', () => {
   // treat that return value as a failure and throw, so `stream()`'s try/catch turns it into the
   // adapter's terminal `error` WireEvent instead of a `done` reporting zero images. The plan's own
   // sample had no test covering this path; it is a real gap this closes.
+  it('reports provider cancellation and failed submission as terminal events', async () => {
+    const adapter = new MediaAdapter({
+      imageRoute: { baseUrl: 'https://media.invalid', models: [imgModel] },
+      imagesImpl: async () => {
+        throw new DOMException('cancelled', 'AbortError')
+      },
+      videoRoute: { baseUrl: 'https://media.invalid', models: [videoModel] },
+      videoClient: {
+        submit: async () => {
+          throw new Error('unavailable')
+        },
+        poll: async () => ({ status: 'running' }),
+        cancel: async () => {},
+      },
+    })
+    for (const slot of ['image', 'video'] as const) {
+      const route = `agnes-media-${slot}`
+      const model = slot === 'image' ? imgModel.id : videoModel.id
+      const events = await collect(adapter.stream(route, fakeRequest({ slot, route, model }), opts()))
+      expect(events).toMatchObject([
+        { type: 'error', code: slot === 'image' ? 'ABORTED' : 'TRANSPORT', retryable: false },
+      ])
+    }
+  })
+
   it('reports a provider stopReason:"error" result as a terminal error, not a silent empty done', async () => {
     const a = new MediaAdapter({
       imageRoute: { baseUrl: 'https://media.invalid', models: [imgModel] },

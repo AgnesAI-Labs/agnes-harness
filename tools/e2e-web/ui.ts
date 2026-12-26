@@ -28,8 +28,14 @@ export async function selectValue(page: Page, id: string, value: string) {
     if (!label) throw new Error(`Select ${id} does not offer ${value}`)
     const controlId = await native.getAttribute('id')
     if (!controlId) throw new Error(`Custom select ${id} has no control id`)
-    await page.locator(`[id="${controlId}-trigger"]`).click()
-    await page.getByRole('option', { name: label, exact: true }).click()
+    const option = page.getByRole('option', { name: label, exact: true })
+    // A panel that reads again, as when its save permission arrives late, disables the control for
+    // that long and so closes an open list. Open it again then, as a person would.
+    await expect(async () => {
+      if (!(await option.isVisible()))
+        await page.locator(`[id="${controlId}-trigger"]`).click({ timeout: 5_000 })
+      await option.click({ timeout: 2_000 })
+    }).toPass({ timeout: 30_000 })
   }
   await expect(native).toHaveValue(value)
 }
@@ -376,8 +382,12 @@ async function dismissWorkbench(page: Page) {
 export async function openGoal(page: Page) {
   // The first Enter completes the slash suggestion; the second submits that command.
   const input = page.locator('#prompt')
-  await input.fill('/goal')
-  await expect(input).toHaveAttribute('role', 'combobox')
+  // A dock that has just opened moves the focus to its tab a frame later. That closes the list, which
+  // stays closed until the text box is used again.
+  await expect(async () => {
+    await input.fill('/goal')
+    await expect(input).toHaveAttribute('role', 'combobox', { timeout: 2_000 })
+  }).toPass()
   await input.press('Enter')
   await expect(input).toHaveValue('/goal ')
   await input.press('Enter')

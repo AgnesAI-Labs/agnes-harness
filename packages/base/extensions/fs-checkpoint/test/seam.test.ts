@@ -390,13 +390,18 @@ describe('filesystem checkpoint seam', () => {
     await fs.writeFile(join(h.workspace, 'large.txt'), '12345')
     await expect(seam.snapshot(['large.txt'], 'large')).rejects.toMatchObject({
       code: 'E_CHECKPOINT_UNRESTORABLE',
+      message: 'E_CHECKPOINT_UNRESTORABLE: large.txt',
+      checkpointReason: 'size',
       size: 5,
       sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     })
     await fs.writeFile(join(h.workspace, 'binary'), new Uint8Array([1, 0, 2]))
     await expect(seam.snapshot(['binary'], 'binary')).rejects.toMatchObject({
       code: 'E_CHECKPOINT_UNRESTORABLE',
+      message: 'E_CHECKPOINT_UNRESTORABLE: binary',
+      checkpointReason: 'binary',
       size: 3,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     })
     expect(await seam.list()).toEqual([])
   })

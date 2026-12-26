@@ -338,8 +338,8 @@ it('pages only until a new match, keeping server order and patched rows across f
   await inventory.ensurePage?.()
   expect(inventory.getSnapshot().rows).toEqual([row('c', true)])
   expect(list).toHaveBeenCalledTimes(3)
-  const patched = { ...row('c', true), title: 'renamed' }
-  inventory.patch(patched)
+  const patched = { ...row('c', true), title: 'renamed', titleSource: 'user' }
+  inventory.rename('c', 'renamed')
   await Promise.all([inventory.loadMore?.(), inventory.loadMore?.(), inventory.ensurePage?.()])
   expect(inventory.getSnapshot()).toMatchObject({
     rows: [patched, row('e', true)],

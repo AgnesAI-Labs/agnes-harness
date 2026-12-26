@@ -27,6 +27,7 @@ Agnes 不会自动下载语言服务器。请自行安装需要的服务器并�
 
 - 服务器通过会话沙箱运行，和 shell 命令受同一份策略约束：只能访问工作区和已准入的额外目录，`.git` 和密钥目录被拒绝，网络按会话策略。它们只拿到白名单环境变量（`PATH`、`HOME`、`LANG`/`LC_*`、`TMPDIR` 以及 Go、Rust、Python 的位置变量），拿不到任何模型或提供方凭据。
 - **只做静态分析。** 启动语言服务器不能成为绕过命令审批、执行工作区代码的途径，所以每个服务器都以不执行代码的模式启动；工具上下文里也没有工作区受信任的信号，因此不使用工作区内的可执行文件（`node_modules/.bin`、`.venv/bin`）。TypeScript 使用 `PATH` 上 `typescript-language-server` 旁边安装的 `tsserver`，且不加载任何插件、不做自动类型获取（不运行 `npm`），所以项目自己的 TypeScript 版本和 tsserver 插件不生效；找不到这样的 `tsserver` 时，TypeScript 报告为不可用。rust-analyzer 会运行 Cargo，而工作区里的 `.cargo/config.toml`（rustc wrapper、构建覆盖）、`rust-analyzer.toml`、`rust-toolchain.toml` 都可能执行或选择代码，所以除非工作区受信任，否则根本不启动；目前工具拿不到信任信号，因此会提示“Rust analysis needs a trusted workspace (it runs Cargo)”。可用时它也不会运行 build script、过程宏、`cargo check` 或 `RUSTC_WRAPPER`。gopls 以 `GOTOOLCHAIN=local`、`GOPROXY=off`、`GOFLAGS=-mod=readonly` 运行：不下载任何东西，也不改写 `go.mod`。Pyright 本身就是静态的。不受信任的工作区不提供完整的项目插件；受信任工作区模式需要 Host 提供目前尚不存在的信任信号。
+- `gopls` 需要工作区内可写的 `.agnes-lsp` 目录来存放隔离缓存。Agnes 会复用已有的缓存标记，没有备用缓存位置。如果工作区只读导致无法准备缓存，`lsp_diagnostics` 会报告缓存错误，`gopls` 不会启动。
 - Go 和 Rust 的服务器要读取工作区外的模块缓存（`~/go/pkg/mod`、`~/.cargo`）。沙箱拒绝时它们会报不出或报不全错误，我们不会为此放宽沙箱。尚未缓存的依赖不会被下载。
 - 远程沙箱没有长驻进程，因此该功能不可用：工具会如实说明，`write`/`edit` 不附加任何内容。
 

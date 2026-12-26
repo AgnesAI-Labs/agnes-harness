@@ -272,6 +272,13 @@ If the default is unavailable, permission is denied or the server cannot confirm
 correct the configuration or update the server, then save the role settings again to retry. New messages wait for a
 successful refresh.
 
+After an upgrade from a version that did not save switch receipts, Superagent cannot tell whether a model switch
+already in a session was its own or a manual one. A session created before the upgrade that has already switched
+model or preset therefore keeps its current model and stops following the **Eval** or **Executor** model setting. The
+log records a warning. Sessions created after the upgrade are not affected. To make an older session follow its role
+again, confirm it session by session as described in
+[Restore role model following in Superagent](../reference/configuration.md#restore-role-model-following-in-superagent).
+
 ## Disable
 
 Disable the plugin under **Plugins**, or use **Pause processing** in the panel to stop new work while it keeps running.

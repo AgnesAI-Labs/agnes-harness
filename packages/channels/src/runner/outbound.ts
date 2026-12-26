@@ -91,6 +91,7 @@ export class Outbound {
   private readonly detachedPumps = new Set<Promise<void>>()
   private readonly accountBucket: TokenBucket
   private readonly chatBuckets = new Map<string, TokenBucket>()
+  private readonly posts = new Map<string, Promise<MessageRef>>()
   private readonly direct = new AbortController()
   private stopped = false
   private halted = false
@@ -216,14 +217,25 @@ export class Outbound {
       degrade(message, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
       this.dependencies.limits,
     )
-    let first: MessageRef | undefined
-    for (const [index, piece] of pieces.entries()) {
-      const key = deliveryKey === undefined || index === 0 ? deliveryKey : `${deliveryKey}:${index}`
-      const ref = await this.sendThrottled(chat, piece, key, beforeSend)
-      first ??= ref
+    const deliver = async () => {
+      let first: MessageRef | undefined
+      for (const [index, piece] of pieces.entries()) {
+        const key = deliveryKey === undefined || index === 0 ? deliveryKey : `${deliveryKey}:${index}`
+        const ref = await this.sendThrottled(chat, piece, key, beforeSend)
+        first ??= ref
+      }
+      if (first === undefined) throw new Error('channel outbound message has no blocks')
+      return first
     }
-    if (first === undefined) throw new Error('channel outbound message has no blocks')
-    return first
+    // Wait for every piece of this chat's previous post, including a failed last piece.
+    const previous = this.posts.get(chat.chatId)
+    const post = previous ? previous.then(deliver, deliver) : deliver()
+    this.posts.set(chat.chatId, post)
+    try {
+      return await post
+    } finally {
+      if (this.posts.get(chat.chatId) === post) this.posts.delete(chat.chatId)
+    }
   }
 
   private async sendThrottled(
@@ -236,7 +248,10 @@ export class Outbound {
     if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     let bucket = this.chatBuckets.get(chat.chatId)
     if (bucket === undefined) {
-      if (this.chatBuckets.size >= 1024) this.chatBuckets.clear()
+      if (this.chatBuckets.size >= 1024) {
+        const oldest = this.chatBuckets.keys().next()
+        if (!oldest.done) this.chatBuckets.delete(oldest.value)
+      }
       bucket = new TokenBucket({ tokensPerSecond: this.dependencies.rates?.sessionPerSec ?? 1, capacity: 1 })
       this.chatBuckets.set(chat.chatId, bucket)
     }

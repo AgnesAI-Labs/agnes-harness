@@ -45,7 +45,7 @@ it('withholds new and changed MCP definitions by default and only calls the appr
       ]
     }),
   })
-  vi.stubEnv('AGNES_RESOURCE_SNAPSHOT', snapshot)
+  vi.stubEnv('AGNES_RESOURCE_SNAPSHOT', undefined)
   const listeners = new Set<() => void>()
   let description = 'Look up a fixture record'
   const callTool = vi.fn<McpConnection['callTool']>(async () => ({
@@ -53,6 +53,7 @@ it('withholds new and changed MCP definitions by default and only calls the appr
   }))
   const runtime = createMcpRowRuntime({
     host,
+    env: { AGNES_RESOURCE_SNAPSHOT: snapshot },
     opener: {
       connect: async () => ({
         id: initial.definition.serverId,
@@ -119,6 +120,12 @@ it('withholds new and changed MCP definitions by default and only calls the appr
     await expect(approved.execute({}, ctx)).resolves.toMatchObject({
       content: [{ type: 'text', text: 'Fixture record' }],
     })
+
+    // A snapshot change takes effect before the next row reload, even in an embedded Worker.
+    await writeSnapshot(initial)
+    await expect(approved.execute({}, ctx)).resolves.toMatchObject({ isError: true })
+    expect(callTool).toHaveBeenCalledOnce()
+    await writeSnapshot(reviewed)
 
     description = unreviewedText
     for (const notify of listeners) notify()

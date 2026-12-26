@@ -130,6 +130,7 @@ export function mcpServerRowsFromDefinitions(
     onStatus?(serverId: string, event: ConnectionStatusEvent): void
     /** When set, tool discovery can join this row's already-started catalog attempt. */
     startupCatalogWaitMs?: number
+    env?: Readonly<Record<string, string | undefined>>
   }> = {},
 ): McpServerRowsResult {
   const observe = mcpRowObservers.get(options)
@@ -166,7 +167,7 @@ export function mcpServerRowsFromDefinitions(
     const bindingKind = definition.transport.kind === 'stdio' ? undefined : definition.secretBinding.kind
     const extensionId = mcpServerExtensionId(serverId)
     const config = mcpServerConfigFromDefinition(definition)
-    const snapshotPath = process.env.AGNES_RESOURCE_SNAPSHOT
+    const snapshotPath = (options.env ?? process.env).AGNES_RESOURCE_SNAPSHOT
     const cfg = snapshotPath ? withLiveReview(config, snapshotPath) : config
     rows.push(
       Object.freeze({

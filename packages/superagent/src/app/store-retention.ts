@@ -258,6 +258,13 @@ function moveCandidates({ db }: Store, selection: Selection, archivedAt: string)
  */
 export function retiredTickets(store: Store, now: number): Ticket[] {
   const cutoff = new Date(now - ARCHIVE_AFTER_MS).toISOString()
+  // Delivery and assignment activity can outlive the conversation and its subscriptions.
+  const active = new Set(
+    store.db
+      .prepare('SELECT id FROM ticket WHERE active = 1')
+      .all()
+      .map((row) => String(row.id)),
+  )
   const subscribed = new Set<string>()
   const threads = new Set<string>()
   for (const thread of store.threads.list()) {
@@ -270,6 +277,7 @@ export function retiredTickets(store: Store, now: number): Ticket[] {
       (ticket) =>
         !!ticket.ended &&
         ticket.ended.at < cutoff &&
+        !active.has(ticket.id) &&
         !subscribed.has(ticket.id) &&
         !(ticket.follows ?? []).some((follow) => threads.has(follow.thread)),
     )

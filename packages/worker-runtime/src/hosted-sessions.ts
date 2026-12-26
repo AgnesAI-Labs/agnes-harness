@@ -17,6 +17,7 @@ import {
   type SessionOpenFrame,
   type SessionOpenResult,
 } from './frames.js'
+import { hasSessionActivity, hasTurnWork } from './session-activity.js'
 import { SessionReadCancellation } from './session-read-cancellation.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 import { type TailHandle, tailSession } from './tail.js'
@@ -113,14 +114,6 @@ type HibernatedStub = {
   /** The ledger head read from storage: another writer may append while the session sleeps. */
   head(): Promise<number>
   tailFrom?: number
-}
-
-function hasTurnWork(session: HostSession): boolean {
-  return (
-    session.turn !== null ||
-    session.op() !== null ||
-    ((session.latest('inbox') as { items?: unknown[] } | undefined)?.items?.length ?? 0) > 0
-  )
 }
 
 /**
@@ -561,22 +554,26 @@ export class HostedSessions {
     const now = this.clock()
     const started: Promise<void>[] = []
     for (const [key, hosted] of this.sessions)
-      if (now - hosted.lastActivityAt >= idleMs && this.quiet(key, hosted))
+      if (now - hosted.lastActivityAt >= idleMs && this.quiet(hosted.session))
         started.push(this.hibernate(key, hosted))
     await Promise.allSettled(started)
   }
 
-  private quiet(key: string, hosted: HostedSession): boolean {
-    const { session } = hosted
-    if (this.singleTurn.has(session) || session.hasActiveProcesses?.()) return false
-    if (hosted.inflight > 0 || hosted.aborts.size > 0 || this.options.channel.hasPending(key)) return false
-    if (session.d.log.faulted || hasTurnWork(session)) return false
-    for (const { value } of session.state.registers.decisionStates.values())
-      if (!value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered'))
-        return false
-    // A child still open keeps its parent open; children hibernate first.
-    for (const other of this.options.host.kernel.sessions.values())
-      if (other !== session && other.d.log.parent?.key === key) return false
+  private busy(session: HostSession): boolean {
+    const hosted = this.sessions.get(session.key)
+    if (hosted && (hosted.inflight > 0 || hosted.aborts.size > 0)) return true
+    return this.options.channel.hasPending(session.key) || hasSessionActivity(session)
+  }
+
+  private quiet(session: HostSession): boolean {
+    if (this.singleTurn.has(session) || session.d.log.faulted || this.busy(session)) return false
+    for (const child of this.options.host.kernel.sessions.values()) {
+      if (child === session) continue
+      if (child.d.log.parent?.key === session.key) return false
+      // Roles have independent ledgers; an idle resident handle alone must not pin its owner.
+      if (child.closingOrClosed || session.d.children.get?.(child.key)?.key !== child.key) continue
+      if (this.busy(child)) return false
+    }
     return true
   }
 

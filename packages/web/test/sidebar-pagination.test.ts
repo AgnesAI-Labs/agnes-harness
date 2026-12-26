@@ -172,36 +172,67 @@ it.each(['success', 'failure'] as const)('keeps a rename during refresh after a 
   expect(s.ui.rows()[0]).toEqual(renamed)
 })
 
-it.each([1, 5])('keeps fresh membership when a title changes during a %i-row reread', async (count) => {
-  const s = setup()
-  const first = Array.from({ length: count }, (_, index) => row(index))
-  const summary = await s.groups()
-  const group = summary.items[0]
-  if (!group) throw new Error('Expected a workspace')
-  s.groups.mockResolvedValueOnce({ ready: true, items: [{ ...group, total: count }] })
-  s.list.mockResolvedValueOnce({ items: first, revision: 'v1', total: count })
-  await s.ui.refresh()
+it.each([
+  [1, 1, 1],
+  [5, 1, 1],
+  [6, 1, 1],
+  [10, 1, 1],
+  [10, 0, 1],
+  [10, 0, 2],
+] as const)(
+  'commits a %i-row replacement (growth %i) when a title changes during page %i',
+  async (count, growth, heldPage) => {
+    const s = setup()
+    const first = Array.from({ length: count }, (_, index) => row(index))
+    const summary = await s.groups()
+    const group = summary.items[0]
+    if (!group) throw new Error('Expected a workspace')
+    s.groups.mockResolvedValueOnce({ ready: true, items: [{ ...group, total: count }] })
+    s.list.mockResolvedValueOnce({
+      items: first.slice(0, 5),
+      revision: 'v1',
+      total: count,
+      ...(count > 5 ? { next: '5' } : {}),
+    })
+    await s.ui.refresh()
+    if (count > 5) {
+      s.list.mockResolvedValueOnce({ items: first.slice(5), revision: 'v1', total: count })
+      await s.ui.action('a', 'more')
+    }
+    expect(s.ui.rows()).toEqual(first)
 
-  const entered = deferred<void>()
-  const page = deferred<PageSessionMeta>()
-  s.groups.mockResolvedValue({ ready: true, items: [{ ...group, total: count + 1, revision: 'v2' }] })
-  s.list.mockImplementationOnce(() => {
-    entered.resolve()
-    return page.promise
-  })
-  const created = s.ui.created('a')
-  await entered.promise
-  s.ui.patch({ ...row(0), title: 'Renamed', titleSource: 'user' })
-  const items = [row(9), { ...row(0), lastSeq: 3 }, ...first.slice(1)].slice(0, 5)
-  page.resolve({ items, total: count + 1, revision: 'v2', ...(count === 5 ? { next: '5' } : {}) })
-  await created
-  expect(s.ui.rows()).toEqual([
-    row(9),
-    { ...row(0), lastSeq: 3, title: 'Renamed', titleSource: 'user' },
-    ...items.slice(2),
-  ])
-  expect(s.ui.snapshot().groups[0]).toMatchObject({ total: count + 1, revision: 'v2', stale: false })
-})
+    const entered = deferred<void>()
+    const page = deferred<PageSessionMeta>()
+    const total = count + growth
+    const reordered = { ...row(0), lastSeq: 3 }
+    const items = growth ? [row(100), reordered, ...first.slice(1)] : [...first.slice(1), reordered]
+    const fresh = (start: number): PageSessionMeta => ({
+      items: items.slice(start, start + 5),
+      total,
+      revision: 'v2',
+      ...(start + 5 < total ? { next: `fresh-${start + 5}` } : {}),
+    })
+    s.groups.mockResolvedValue({ ready: true, items: [{ ...group, total, revision: 'v2' }] })
+    s.list.mockImplementation(async ({ cursor }) => {
+      if (cursor === (heldPage === 1 ? undefined : 'fresh-5')) {
+        entered.resolve()
+        return page.promise
+      }
+      return fresh(cursor === undefined ? 0 : 5)
+    })
+    const created = s.ui.created('a')
+    await entered.promise
+    expect(s.ui.rows()).toEqual(first)
+    const title = { title: 'Renamed', titleSource: 'user' as const }
+    s.ui.patch({ ...row(0), ...title })
+    page.resolve(fresh((heldPage - 1) * 5))
+    await created
+    expect(s.ui.rows()).toEqual(
+      items.slice(0, count > 5 ? 10 : 5).map((item) => (item === reordered ? { ...item, ...title } : item)),
+    )
+    expect(s.ui.snapshot().groups[0]).toMatchObject({ total, revision: 'v2', stale: false, loading: false })
+  },
+)
 
 it.each(['more', 'reload'] as const)(
   'retains expanded pages and cursors when renamed during %s',
@@ -523,12 +554,11 @@ it.each([
   [1, 100],
   [2, 100],
 ] as const)(
-  'retains a patched row when staged page %i with offset %i is invalidated',
+  'fences page %i from an unchanged summary when a rename arrives (offset %i)',
   async (heldPage, offset) => {
     const s = setup()
     await s.ui.refresh()
     await s.ui.action('a', 'more')
-    s.revision('v2')
     s.list.mockImplementation(async (input) => {
       const start = Number(input.cursor ?? 0)
       return {
@@ -685,10 +715,12 @@ it.each(['first page', 'continuation', 'stale cursor'] as const)(
     const retry = s.ui.action('a', 'retry')
     await vi.waitFor(() => expect(s.ui.snapshot().groups[0]?.loading).toBe(true))
     expect(s.ui.rows()).toEqual(before)
+    const renamed = { ...row(7), title: 'Renamed during retry', titleSource: 'user' as const }
+    s.ui.patch(renamed)
     pending.resolve({ items: before.slice(0, 5), total: 17, revision: 'v2', next: '5' })
     await retry
     expect(s.list.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, '5'])
-    expect(s.ui.rows()).toEqual(before)
+    expect(s.ui.rows()).toEqual([...before.slice(0, 7), renamed, ...before.slice(8)])
     expect(s.ui.snapshot().groups[0]).toMatchObject({ next: '10', revision: 'v2', stale: false })
     expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
   },
@@ -836,11 +868,13 @@ it.each(['revision', 'metadata', 'reset', 'message'] as const)(
     slow.resolve()
     await Promise.all([refresh, expand])
     expect(peak).toBeLessThanOrEqual(8)
-    for (const id of [closed, renamed, reopened, collapsed]) expect(reads).not.toContain(id)
+    for (const id of [closed, reopened, collapsed]) expect(reads).not.toContain(id)
+    if (action === 'metadata') expect(reads).not.toContain(renamed)
     expect(view(closed)).toMatchObject({ opened: false, items: [] })
     for (const id of [reopened, collapsed]) expect(view(id)?.items).toHaveLength(5)
     for (const id of [renamed, inFlight]) {
-      expect(view(id)).toMatchObject({ stale: false, loading: false, next: String(shown) })
+      const revision = action === 'revision' ? 'v2' : 'v1'
+      expect(view(id)).toMatchObject({ stale: false, loading: false, next: String(shown), revision })
       expect(view(id)?.items[index]?.title).toBe('Saved')
       expect(view(id)?.error).toBeUndefined()
     }

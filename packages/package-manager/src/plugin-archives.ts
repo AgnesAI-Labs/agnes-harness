@@ -26,6 +26,44 @@ function safePath(value: string): string {
   return path
 }
 
+/** Use the same path identity on case-sensitive and normalizing filesystems. */
+export function archivePaths() {
+  type Entry = { name: string; explicit: boolean; children?: Map<string, Entry> }
+  const root = new Map<string, Entry>()
+  return (name: string) => {
+    const path = safePath(name)
+    const parts = path.split('/')
+    let level = root
+    for (const [index, part] of parts.entries()) {
+      const last = index === parts.length - 1
+      const directory = !last || name.endsWith('/')
+      const key = part.normalize('NFC').toUpperCase()
+      let entry = level.get(key)
+      if (!entry) {
+        entry = { name: part, explicit: last, ...(directory ? { children: new Map() } : {}) }
+        level.set(key, entry)
+      } else {
+        if (entry.name !== part || !!entry.children !== directory || (last && entry.explicit)) invalid()
+        if (last) entry.explicit = true
+      }
+      if (entry.children) level = entry.children
+    }
+    return path
+  }
+}
+
+/** Both listings use numeric owners. GNU tar combines uid/gid, bsdtar adds the link count. */
+export function checkTarSize(lines: string[], count: number): void {
+  if (lines.length !== count || count > 10_000) invalid()
+  let total = 0
+  for (const line of lines) {
+    const match = /^[-d]\S+\s+(?:\d+\/\d+|\d+\s+\d+\s+\d+)\s+(\d+)\s/.exec(line)
+    if (!match) invalid()
+    total += Number(match[1])
+    if (total > MAX_BYTES) invalid()
+  }
+}
+
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff
   for (const byte of bytes) {
@@ -51,7 +89,7 @@ function unzip(archive: string, into: string): void {
     invalid()
   let cursor = offset,
     total = 0
-  const seen = new Set<string>()
+  const reserve = archivePaths()
   for (let i = 0; i < count; i++) {
     if (cursor + 46 > end || bytes.readUInt32LE(cursor) !== 0x02014b50) invalid()
     const flags = bytes.readUInt16LE(cursor + 8),
@@ -73,17 +111,15 @@ function unzip(archive: string, into: string): void {
     )
       invalid()
     const name = bytes.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8')
-    const path = safePath(name),
+    const path = reserve(name),
       directory = name.endsWith('/'),
       mode = (attrs >>> 16) & 0xf000
     if (
       (mode && mode !== 0x8000 && mode !== 0x4000) ||
       (mode === 0x4000 && !directory) ||
-      (directory && size) ||
-      seen.has(path)
+      (directory && size)
     )
       invalid()
-    seen.add(path)
     total += size
     if (total > MAX_BYTES || local + 30 > offset || bytes.readUInt32LE(local) !== 0x04034b50) invalid()
     const localName = bytes.readUInt16LE(local + 26),
@@ -133,20 +169,14 @@ export async function extractPluginArchive(
       const names = (await exec('tar', ['-tf', archive], opts)).stdout.split(/\r?\n/).filter(Boolean)
       hostIo = false
       if (!names.length || names.length > 10000) invalid()
-      for (const name of names) if (name !== './') safePath(name)
+      const reserve = archivePaths()
+      for (const name of names) if (name !== './') reserve(name)
       hostIo = true
-      const listing = (await exec('tar', ['-tvf', archive], opts)).stdout.split(/\r?\n/).filter(Boolean)
+      const listing = (await exec('tar', ['--numeric-owner', '-tvf', archive], opts)).stdout
+        .split(/\r?\n/)
+        .filter(Boolean)
       hostIo = false
-      let size = 0
-      for (const line of listing) {
-        if (line[0] !== '-' && line[0] !== 'd') invalid()
-        const fields = line.trim().split(/\s+/)
-        // GNU tar has owner/group in one column; bsdtar has separate link/owner/group columns.
-        const value = Number(fields[1]?.includes('/') ? fields[2] : fields[4])
-        if (!Number.isFinite(value) || value < 0) invalid()
-        size += value
-      }
-      if (size > MAX_BYTES) invalid()
+      checkTarSize(listing, names.length)
       hostIo = true
       await exec('tar', ['-xf', archive, '-C', temp, '--no-same-owner', '--no-same-permissions'], opts)
       hostIo = false

@@ -49,6 +49,28 @@ export async function install(client: NodeClient, directory: string) {
   await complete(client, await client.packages.enable({ ...(await command(client)), id: preview.id }))
   return preview
 }
+/**
+ * An install restarts the plugin runtime. A plugin file read meanwhile is retried only a few times,
+ * and on a slow machine then answers "not found", which a page that is just opening logs as an error.
+ */
+export async function pluginFilesReady(client: NodeClient) {
+  await expect
+    .poll(
+      async () => {
+        const { rows } = await client.clientModules.list('local-dev')
+        const files = rows.flatMap((row) => [
+          ...(row.entryUrl ? [row.entryUrl] : []),
+          ...(row.styleUrls ?? []),
+        ])
+        const reads = await Promise.all(
+          files.map((path) => client.clientModules.read('local-dev', path, 'document')),
+        )
+        return reads.length > 0 && reads.every((read) => read.found)
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true)
+}
 export async function toolResult(session: Session, name: string) {
   const timeline = await session.projectUI(undefined, { surface: 'web' })
   const node = timeline.nodes.findLast((node) => node.kind === 'tool' && node.name === name)

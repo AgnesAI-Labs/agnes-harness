@@ -43,7 +43,7 @@ import { type ComposerSkill, SkillPicker } from './skill-picker.js'
 const INPUT_ATTRIBUTES: SenderInputAttributes = {
   id: 'prompt',
   'data-agnes-region': 'composer-input',
-  'aria-describedby': 'composer-hint composer-suggestion',
+  'aria-describedby': 'composer-hint composer-suggestion composer-reselect-files',
 }
 const AUTO_SIZE = { minRows: 2, maxRows: 8 }
 // Native content sizing follows CSS font/viewport changes without stale pixel measurements.
@@ -641,6 +641,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   onRemove={removeImage}
                   t={t}
                 />
+                <p
+                  id="composer-reselect-files"
+                  role="status"
+                  data-testid="composer-reselect-files"
+                  hidden={!mentions.reselect || !draft || view.readOnly}
+                >
+                  {mentions.reselect && draft && !view.readOnly ? t('composer.mention.reselect') : ''}
+                </p>
                 {slots?.attachments}
               </div>
             }

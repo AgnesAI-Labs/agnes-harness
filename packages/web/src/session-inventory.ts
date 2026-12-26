@@ -242,6 +242,24 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
     if (version === epoch && shouldAutoRead()) void read(paged ? 'page' : 'full')
   }
 
+  function updateRow(id: string, update: (row: Row) => Row): void {
+    let changed = false
+    for (const target of [ordinary, archive]) {
+      const index = target.rows.findIndex((entry) => entry.sessionId === id)
+      const previous = target.rows[index]
+      if (!previous) continue
+      const row = update(previous)
+      const rows = target.rows.slice()
+      if (target === archive && !row.archived) rows.splice(index, 1)
+      else rows[index] = row
+      target.rows = rows
+      changed = true
+    }
+    if (!changed) return
+    visible = select(cache.rows)
+    publish()
+  }
+
   return {
     bind(next: InventorySource | undefined): void {
       const replacing = api !== undefined && api !== next
@@ -300,21 +318,13 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
       }
       publish()
     },
-    /** Replace one row after a rename or another single-row change. */
+    /** Update a title in each loaded inventory without depending on the grouped sidebar. */
+    rename(id: string, title: string): void {
+      updateRow(id, (row) => ({ ...row, title, titleSource: 'user' }))
+    },
+    /** Replace one row after a single-row change. */
     patch(row: Row): void {
-      let changed = false
-      for (const target of [ordinary, archive]) {
-        const index = target.rows.findIndex((entry) => entry.sessionId === row.sessionId)
-        if (index === -1) continue
-        const rows = target.rows.slice()
-        if (target === archive && !row.archived) rows.splice(index, 1)
-        else rows[index] = row
-        target.rows = rows
-        changed = true
-      }
-      if (!changed) return
-      visible = select(cache.rows)
-      publish()
+      updateRow(row.sessionId, () => row)
     },
     async restore(sessionId: string): Promise<void> {
       if (!api || restoring.includes(sessionId)) return

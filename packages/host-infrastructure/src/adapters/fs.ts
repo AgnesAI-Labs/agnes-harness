@@ -275,10 +275,12 @@ export function createFs(
     if (
       opts.recursive &&
       policy.rules.some(
-        (rule) => rule.hard && decideFsPath(overlay(real), rule.path, { caseSensitive }).effect === 'allow',
+        (rule) =>
+          rule.effect === 'deny' &&
+          decideFsPath(overlay(real), rule.path, { caseSensitive }).effect === 'allow',
       )
     )
-      refuse(p, 'contains a hard-denied descendant')
+      refuse(p, 'contains a denied descendant')
     const parent = decideFsPath(policy, dirname(real), { caseSensitive })
     if (parent.effect !== 'allow' && !(parent.reason === 'no-match' && sessionHasFullFileAccess(fs)))
       refuse(p, 'is denied by policy at its parent')

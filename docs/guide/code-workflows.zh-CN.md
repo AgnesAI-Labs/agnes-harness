@@ -93,5 +93,9 @@ Web 运行卡按阶段分组。展开阶段可查看成员状态和子会话链�
 不支持的 provider 会拒绝执行。Windows 和远程 sandbox 当前不支持 PTC。
 自定义 preset 可设置 `code_runtime.language: python` 使用实验性的独立
 CPython cell，需要安装 Python 3 并设置 `raw_io: true`；Python 的
-`raw_io: false` 在 I/O 桥完成前会明确拒绝。它支持顶层 await/return 和相同的工具桥，
-不提供持久 kernel、snapshot 或 restore。
+`raw_io: false` 在 I/O 桥完成前会明确拒绝。它支持顶层 `await` 和 `return` 及相同的工具绑定，
+不提供持久 kernel、snapshot 或 restore。请使用标准 Python 缩进。三引号字符串中的空白原样保留。
+空 cell、仅含空白或注释的 cell 均成功执行且无输出。
+
+Python 工具桥的每条请求和回包均以 UTF-8 JSON 编码，含末尾换行最多 1 MiB。
+工具报错只影响对应调用。连接中断、回包过长或无效时，该 cell 内所有未完成的调用和后续调用都会立即失败。

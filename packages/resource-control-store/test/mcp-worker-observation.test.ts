@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { jcs, type McpServerDefinitionInput, type McpStatus } from '@agnes/protocol'
@@ -181,7 +181,7 @@ it('discards a staged observation when its link retires before journal replaceme
   }
 })
 
-it.each(['startup', 'update'])(
+it.each(['startup', 'update', 'update with a slow rollback', 'update with failed rollback publication'])(
   'fences the staged %s reply when the shared generation exits',
   async (kind) => {
     const directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-command-fence-'))
@@ -210,19 +210,35 @@ it.each(['startup', 'update'])(
       observedAt: '2026-01-01T00:00:00.000Z',
     }
     let generation = 1
+    const worker = { invitation: '1'.repeat(32), bootIsCurrent: store.workerObservations.boot(profile) }
+    let restoredTicket: { id: string; revision: string } | undefined
     const adapter: McpLifecycleAdapter = {
       reconcile: async ({ definition: input, signal }) => {
         const started = generation
-        store.workerObservations.command(signal, () => generation === started)
+        const ticket = store.workerObservations.command(signal, () => generation === started, worker)
+        if (ticket) store.workerObservations.reply(signal, { ...ticket, sequence: started })
         if (started === 1)
           staging.afterSync = async () => {
             generation = 2
           }
+        if (kind === 'update with a slow rollback' && started === 2 && ticket) {
+          restoredTicket = ticket
+          return {
+            status: {
+              ...status,
+              connectionState: 'connecting',
+              catalogRevision: null,
+              observedRevision: null,
+              toolCount: 0,
+            },
+            error: { code: 'MCP_CANDIDATE_UNAVAILABLE', message: 'Still connecting' },
+          }
+        }
         return {
           status: {
             ...status,
             observedRevision: createHash('sha256').update(jcs(input)).digest('hex'),
-            catalogRevision: 'b'.repeat(64),
+            catalogRevision: (started === 1 ? 'b' : 'c').repeat(64),
           },
         }
       },
@@ -243,7 +259,7 @@ it.each(['startup', 'update'])(
         await store.recover()
         expect(await store.observedStatus(profile, serverId)).toEqual({
           ...status,
-          catalogRevision: 'b'.repeat(64),
+          catalogRevision: 'c'.repeat(64),
         })
       } else {
         const { operationId } = (await store.call(
@@ -256,11 +272,108 @@ it.each(['startup', 'update'])(
           },
           authority,
         )) as { operationId: string }
-        await store.driveOperation(profile, operationId)
-        expect(
-          await store.call('_agnes/v1/resources.operation.get', { profile, operationId }, authority),
-        ).toMatchObject({ state: 'failed' })
-        expect(await store.observedStatus(profile, serverId)).toEqual(status)
+        const operation = (source: McpResourceStore) =>
+          source.call('_agnes/v1/resources.operation.get', { profile, operationId }, authority)
+        if (kind === 'update with failed rollback publication') {
+          const fault = new Error('rollback snapshot could not be written')
+          const interruptedDirectory = await mkdtemp(join(directory, 'interrupted-'))
+          const journal = `${profile}.mcp.json`
+          await expect(
+            store.driveOperation(profile, operationId, async () => {
+              // Copy the committed rollback before the publisher completes or records a terminal receipt.
+              await copyFile(join(directory, journal), join(interruptedDirectory, journal))
+              throw fault
+            }),
+          ).rejects.toBe(fault)
+          expect(await store.workerManaged(profile)).toMatchObject([{ definition }])
+          expect(await store.observedStatus(profile, serverId)).toMatchObject({
+            connectionState: 'unavailable',
+            catalogRevision: null,
+            toolCount: 0,
+          })
+          await expect(
+            store.call('_agnes/v1/mcp.servers.tools.list', { profile, serverId }, authority),
+          ).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+          const afterPublication = await operation(store)
+          const reopen = (path: string) =>
+            new McpResourceStore(
+              path,
+              { allowedProfiles: [profile] },
+              {
+                ...adapter,
+                reconcile: async ({ definition: restored }) => {
+                  expect(restored).toEqual(definition)
+                  return { status }
+                },
+              },
+            )
+          const interrupted = reopen(interruptedDirectory)
+          expect(await operation(interrupted)).toMatchObject({ state: 'running' })
+          await interrupted.recover()
+          const restarted = reopen(directory)
+          await restarted.recover()
+          const failed = {
+            state: 'failed',
+            progress: 100,
+            lastSafeError: { code: 'MCP_RECONCILE_FAILED', message: 'MCP lifecycle adapter failed safely' },
+          }
+          expect({
+            afterPublication,
+            afterRecovery: await operation(restarted),
+            afterInterruption: await operation(interrupted),
+          }).toMatchObject({
+            afterPublication: failed,
+            afterRecovery: failed,
+            afterInterruption: failed,
+          })
+          for (const recovered of [restarted, interrupted]) {
+            expect(await recovered.workerManaged(profile)).toMatchObject([{ definition }])
+            expect(await recovered.observedStatus(profile, serverId)).toEqual(status)
+          }
+          return
+        }
+        const publishing = recoveryLatch<void>()
+        const published = recoveryLatch<void>()
+        const driving = store.driveOperation(profile, operationId, () => {
+          publishing.open()
+          return published.wait
+        })
+        try {
+          await Promise.race([
+            publishing.wait,
+            driving.then(() => {
+              throw new Error('MCP update finished before publishing the rollback')
+            }),
+          ])
+          expect(await operation(store)).toMatchObject({ state: 'running' })
+          expect(await store.observedStatus(profile, serverId)).toMatchObject({
+            connectionState: 'unavailable',
+            catalogRevision: null,
+          })
+        } finally {
+          published.open()
+          await driving
+        }
+        expect(await operation(store)).toMatchObject({ state: 'failed' })
+        if (kind === 'update with a slow rollback') {
+          expect(await store.observedStatus(profile, serverId)).toMatchObject({
+            connectionState: 'connecting',
+          })
+          if (!restoredTicket) throw new Error('missing restored MCP ticket')
+          await store.observeWorker(
+            profile,
+            [{ ...status, catalogRevision: 'c'.repeat(64) }],
+            () => generation === 2,
+            {
+              ...worker,
+              observation: { ...restoredTicket, sequence: 3 },
+            },
+          )
+        }
+        expect(await store.observedStatus(profile, serverId)).toEqual({
+          ...status,
+          catalogRevision: 'c'.repeat(64),
+        })
         expect(await store.workerManaged(profile)).toMatchObject([{ definition }])
       }
       expect(generation).toBe(2)
@@ -271,6 +384,88 @@ it.each(['startup', 'update'])(
     }
   },
 )
+
+it('reports a superseded running update as succeeded on recovery', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-superseded-update-'))
+  const profile = 'local-dev'
+  const serverId = 'example'
+  const definition = {
+    serverId,
+    displayName: 'Example',
+    transport: { kind: 'http' as const, url: 'https://mcp.example.test/api' },
+    secretBinding: { kind: 'none' as const },
+  }
+  const newest = { ...definition, displayName: 'Newest' }
+  const authority: ResourceAuthority = {
+    audience: 'admin',
+    principalId: 'owner',
+    clientId: 'client',
+    permissions: RESOURCE_ALL_PERMISSIONS,
+  }
+  const waiting = recoveryLatch<void>()
+  const release = recoveryLatch<void>()
+  const status: McpStatus = {
+    serverId,
+    connectionState: 'disabled',
+    observedRevision: null,
+    catalogRevision: null,
+    toolCount: 0,
+    observedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const scope = { allowedProfiles: [profile] }
+  const adapter: McpLifecycleAdapter = {
+    reconcile: async () => {
+      waiting.open()
+      await release.wait
+      return { status }
+    },
+    reconnect: async () => ({ status }),
+    test: async () => ({ toolCount: 0, catalogRevision: 'a'.repeat(64) }),
+    tools: async () => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+  }
+  const store = new McpResourceStore(directory, scope, adapter)
+  store.setDeferredDrive(true)
+  const update = (definition: McpServerDefinitionInput, commandId: string) =>
+    store.call(
+      '_agnes/v1/mcp.servers.update',
+      { profile, serverId, definition, commandId },
+      authority,
+    ) as Promise<{ operationId: string }>
+  let driving: Promise<void> | undefined
+  try {
+    await store.seedLegacyPreset(profile, [definition])
+    const first = await update({ ...definition, displayName: 'Earlier' }, 'earlier')
+    driving = store.driveOperation(profile, first.operationId)
+    await Promise.race([
+      waiting.wait,
+      driving.then(() => {
+        throw new Error('MCP update finished before reconcile')
+      }),
+    ])
+    const next = await update(newest, 'newest')
+    const reopened = new McpResourceStore(directory, scope, {
+      ...adapter,
+      reconcile: async ({ definition: applied }) => {
+        expect(applied).toEqual(newest)
+        return { status }
+      },
+    })
+    await reopened.recover()
+    release.open()
+    await driving
+    for (const { operationId } of [first, next]) {
+      expect(
+        await reopened.call('_agnes/v1/resources.operation.get', { profile, operationId }, authority),
+      ).toMatchObject({ state: 'succeeded' })
+    }
+    expect(await reopened.workerManaged(profile)).toMatchObject([{ definition: newest }])
+    expect(await update(newest, 'newest')).toEqual(next)
+  } finally {
+    release.open()
+    await driving
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 const recoveryCases = [
   { boot: false, transport: 'stdio', outcome: 'ready' },

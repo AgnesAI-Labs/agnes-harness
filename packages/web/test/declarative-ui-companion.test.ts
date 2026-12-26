@@ -665,7 +665,7 @@ it('offers reuse thinking off only from the selected catalog entry and surfaces 
 it('offers manual off only for an advertised endpoint and model pair', async () => {
   const manualOffTargets = [
     {
-      baseUrls: ['https://api.deepseek.com', 'https://api.deepseek.com/v1'],
+      baseUrls: ['https://api.deepseek.com/', 'https://api.deepseek.com/v1'],
       models: ['deepseek-flash'],
     },
     {

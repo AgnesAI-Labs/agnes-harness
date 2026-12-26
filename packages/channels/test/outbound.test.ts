@@ -734,6 +734,32 @@ describe('Outbound', () => {
     expect(deliveryKeys).toEqual(['stable-notice', 'stable-notice'])
   })
 
+  it('keeps multipart posts together in a chat while other chats can progress', async () => {
+    const { adapter, outbound, refs } = await setup({ textChars: 2 })
+    const blocked = Promise.withResolvers<void>()
+    const send = adapter.send.bind(adapter)
+    adapter.send = async (target, message) => {
+      if (target.deliveryKey === 'first') await blocked.promise
+      return send(target, message)
+    }
+    const post = (key: string, chatId = 'a') =>
+      outbound.sendMessage({ chatId }, { blocks: [{ kind: 'text', markdown: 'abcd' }] }, key)
+    try {
+      const first = post('first')
+      const second = post('second')
+      await post('third', 'b')
+      const keys = () => adapter.sent.map(({ target }) => target.deliveryKey)
+      expect(keys()).toEqual(['third', 'third:1'])
+      blocked.resolve()
+      await Promise.all([first, second])
+      expect(keys().slice(2)).toEqual(['first', 'first:1', 'second', 'second:1'])
+    } finally {
+      blocked.resolve()
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
   it('checks current authorization after throttling a direct post', async () => {
     vi.useFakeTimers()
     const { adapter, outbound, refs } = await setup({ sessionPerSec: 1 })
@@ -948,7 +974,7 @@ describe('Outbound', () => {
   it.each(['text', 'approval'] as const)(
     'rejects an impossible %s limit before sending and retries intact',
     async (kind) => {
-      const { adapter, outbound, refs } = await setup({ textChars: kind === 'text' ? 1 : 4 })
+      const { adapter, outbound, refs } = await setup({ textChars: 1 })
       const limits = adapter.manifest.limits
       const first: ChannelMessage['blocks'] = [
         { kind: 'text', markdown: '中' },
@@ -1015,8 +1041,6 @@ describe('Outbound', () => {
       expect(adapter.updates.at(-1)?.msg.blocks).toEqual([{ kind: 'text', markdown: '�😀' }])
       expect(block.markdown).toBe('C\ud800D')
 
-      adapter.manifest.limits.cardBytes = 1048
-      const priorParts = adapter.sent.length
       const approval: ApprovalBlock = {
         kind: 'approval',
         title: 'Review',
@@ -1024,12 +1048,16 @@ describe('Outbound', () => {
         risk: 'always',
         options: ['allow_once'],
       }
-      await outbound.sendMessage(chat, { blocks: [{ kind: 'text', markdown: '\ud800😀' }, approval] })
-      expect(adapter.sent.slice(priorParts).map(({ msg }) => msg.blocks)).toEqual([
-        [{ kind: 'text', markdown: '�' }],
-        [{ kind: 'text', markdown: '😀' }],
-        [approval],
-      ])
+      for (const bytes of [1024, 1036, 1047, 1048]) {
+        adapter.manifest.limits.cardBytes = bytes
+        const priorParts = adapter.sent.length
+        await outbound.sendMessage(chat, { blocks: [{ kind: 'text', markdown: '\ud800😀' }, approval] })
+        expect(adapter.sent.slice(priorParts).map(({ msg }) => msg.blocks)).toEqual([
+          [{ kind: 'text', markdown: '�' }],
+          [{ kind: 'text', markdown: '😀' }],
+          [approval],
+        ])
+      }
     } finally {
       await outbound.stop()
       refs.close()

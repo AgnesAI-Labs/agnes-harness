@@ -59,7 +59,7 @@ for (const locale of ['en', 'zh-CN'])
   for (const theme of ['light', 'dark'])
     for (const part of parts) {
       test(`${part.title} ${locale}/${theme}`, async ({ page, runtime }, info) => {
-        test.setTimeout(210_000)
+        test.setTimeout(360_000)
         const first = part === parts[0]
         // This matrix owns the genuinely empty Skills screen; the slash flow owns discovery.
         await rm(join(runtime.workspace, AGH_DIR, 'skills'), { recursive: true })

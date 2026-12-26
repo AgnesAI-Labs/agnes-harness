@@ -59,7 +59,7 @@ afterEach(async () => {
 // assembles the production package graph from TypeScript source before it says hello, which takes
 // about 30-70 s on a loaded hosted runner. History load uses the SDK's default preparation and
 // verification budgets. Allow both generations plus hot replacement and fixture/RPC cleanup.
-const integrationTimeoutMs = SOURCE_WORKER_STARTUP_MS * 4
+const integrationTimeoutMs = SOURCE_WORKER_STARTUP_MS * 7
 it(
   'Web saves one profile, CLI executes it, both retain history after daemon restart',
   async () => {

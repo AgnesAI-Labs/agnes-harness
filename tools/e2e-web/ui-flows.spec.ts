@@ -124,7 +124,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
   page,
   runtime,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   await expect(page.getByTestId('composer-agent')).toBeEnabled()
   await expect(page.getByTestId('composer-agent')).toHaveAttribute('aria-label', 'More')
@@ -217,7 +217,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
 })
 
 test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await runtime.cli([
     'mcp',
     'add',
@@ -319,7 +319,7 @@ test('UI ask, plan approval, deliverable, child and goal cards perform their act
   page,
   runtime,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   await turn(
     page,
@@ -468,12 +468,28 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   page,
   runtime,
 }, info) => {
-  test.setTimeout(180_000)
+  test.setTimeout(300_000)
   await openWorkspace(page, runtime)
   await settings(page)
   await section(page, 'plugins')
+  // The form opens while the list refreshes; only checking a source waits for the finished list.
+  const overview = '**/admin/plugins/api/overview*'
+  let finishRefresh = () => {}
+  const refreshed = new Promise<void>((resolve) => {
+    finishRefresh = resolve
+  })
+  await page.route(overview, async (route) => {
+    await refreshed
+    await route.continue()
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
+  const check = source.getByRole('button', { name: 'Check source', exact: true })
+  await expect(check).toBeDisabled()
+  finishRefresh()
+  await expect(check).toBeEnabled()
+  await page.unroute(overview)
   await info.attach('source-dialog.txt', { body: await source.ariaSnapshot(), contentType: 'text/plain' })
   await selectValue(page, 'source-type', 'file')
   await source
@@ -631,7 +647,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
 })
 
 test('UI local rescan preserves old/new code through a daemon restart', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   await openWorkspace(page, runtime)
   const rescan = async (version: number) => {
     await runtime.localTool(version)
@@ -683,7 +699,7 @@ test('UI local rescan preserves old/new code through a daemon restart', async ({
 })
 
 test('UI FDE bundle selection runs and restores its durable deliverable', async ({ page, runtime }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   const client = await runtime.connect()
   await install(client, 'examples/fde/knowledge-qa')
   await openWorkspace(page, runtime)

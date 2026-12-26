@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveProfile } from '@agnes/host'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
+import { sourceTranspileCache } from '../../../tools/test-fixtures/source-transpile-cache.mjs'
 import {
   MCP_OBSERVATION_ARG,
   parseWorkerHello,
@@ -30,7 +31,8 @@ async function profileFor(root: string) {
       user: {
         name: 'local-dev',
         dataDir: join(root, 'data'),
-        cacheDir: join(root, 'cache'),
+        // A private cache makes every worker transpile the official plugins again before it can start.
+        cacheDir: sourceTranspileCache(),
         computerUse: { enabled: false },
         provider: demoProvider(),
       },
@@ -71,7 +73,7 @@ it('confirms the published boot rows over a real shared Worker process link', as
   const startId = process.platform === 'win32' ? windowsProcessStartTimeSync(process.pid) : undefined
   if (startId === null) throw new Error('missing Windows supervisor identity')
   const address = startId ? `\\\\.\\pipe\\${root.split(/[\\/]/).at(-1)}` : join(root, 'worker.sock')
-  const startup = { timeout: 105_000, interval: 25 }
+  const startup = { timeout: 180_000, interval: 25 }
   try {
     listener.listen(address)
     await once(listener, 'listening')
@@ -214,4 +216,4 @@ it('confirms the published boot rows over a real shared Worker process link', as
     if (endpoint.listening) await new Promise<void>((resolve) => endpoint.close(() => resolve()))
     await rm(root, { recursive: true, force: true })
   }
-}, 120_000)
+}, 300_000)

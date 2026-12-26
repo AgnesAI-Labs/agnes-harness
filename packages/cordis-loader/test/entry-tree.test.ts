@@ -8,6 +8,7 @@ import {
   type EntryRow,
   EntryTree,
   EntryTreeError,
+  EntryTreeTransactionError,
   type InstallationUpdateResult,
   type MountIdentityInput,
 } from '../src/index.js'
@@ -289,8 +290,14 @@ describe('EntryTree last-good state machine', () => {
     base.setUpdateResult({ status: 'restored', cause: new Error('new config rejected') })
     const transaction = createEntryTreeHostTransaction(base.tree)
     const prepared = await transaction.prepare([row('a', 2), second])
+    base.events.length = 0
 
-    await expect(transaction.apply(prepared)).rejects.toMatchObject({ code: 'E_ROW_TRANSACTION' })
+    await expect(transaction.apply(prepared)).rejects.toMatchObject({
+      code: 'E_ROW_TRANSACTION',
+      cause: { code: 'E_ROW_UPDATE' },
+      journal: { status: 'compensated', steps: [{ kind: 'update', id: 'a', status: 'failed' }] },
+    })
+    expect(base.events).toEqual(['update:a:2'])
     expect(base.tree.currentRows()).toEqual([first, second])
     expect(base.tree.fiber('b')).toBe(unaffected)
   })
@@ -323,7 +330,6 @@ describe('EntryTree last-good state machine', () => {
   it('reports compensation failure with a recovery handoff without publishing a partial row set', async () => {
     const base = harness()
     const first = row('a')
-    await base.tree.apply([first])
     const adapter: EntryMountAdapter<Imported, Installation> = {
       ...base.adapter,
       async unmount(current) {
@@ -340,32 +346,49 @@ describe('EntryTree last-good state machine', () => {
       code: 'E_ROW_TRANSACTION_RECOVERY_REQUIRED',
     })
     expect(tree.currentRows()).toEqual([first])
+    expect(base.events.filter((event) => event.startsWith('mount:a'))).toHaveLength(1)
   })
 })
 
 describe('EntryTree host transaction on a live tree', () => {
-  function transactionHarness(options: { hangMountOf?: string; failMountOf?: string } = {}) {
+  function transactionHarness(
+    options: { hangMountOf?: string; failMountOf?: string; restoreUpdate?: string } = {},
+  ) {
     const parent = new Context()
     const events: string[] = []
+    const active = new Set<Installation>()
+    const failOnce = new Set<string>()
+    function record(event: string) {
+      events.push(event)
+      if (failOnce.delete(event)) throw new Error(`failed ${event}`)
+    }
     let finishMount: (() => void) | undefined
     let mountSignal: AbortSignal | undefined
     const importer: EntryImporter<Imported> = async (entry) => ({ plugin: entry.plugin })
     const adapter: EntryMountAdapter<Imported, Installation> = {
       async mount(_parent, entry, _imported, signal) {
         if (entry.mountRevision === options.hangMountOf) mountSignal = signal
-        events.push(`mount:${entry.id}:${entry.mountRevision}`)
+        record(`mount:${entry.id}:${entry.mountRevision}`)
         if (entry.mountRevision === options.hangMountOf)
           await new Promise<void>((resolve) => {
             finishMount = resolve
           })
         if (entry.mountRevision === options.failMountOf) throw new Error('start failed')
-        return { id: `${entry.id}:${entry.mountRevision}`, fiber: parent.fiber }
+        const installation = { id: `${entry.id}:${entry.mountRevision}`, fiber: parent.fiber }
+        active.add(installation)
+        return installation
       },
-      async update() {
+      async update(current, entry) {
+        const event = `update:${current.id}:${String(entry.config)}`
+        record(event)
+        if (!active.has(current)) throw new Error('update of inactive installation')
+        if (event === options.restoreUpdate)
+          return { status: 'restored', cause: new Error('config rejected') }
         return { status: 'updated' }
       },
       async unmount(current) {
-        events.push(`unmount:${current.id}`)
+        record(`unmount:${current.id}`)
+        if (!active.delete(current)) throw new Error('duplicate unmount')
       },
       fiber(current) {
         return current.fiber
@@ -374,6 +397,8 @@ describe('EntryTree host transaction on a live tree', () => {
     const tree = new EntryTree(parent, importer, adapter)
     return {
       events,
+      failOnce,
+      activeIds: () => [...active].map(({ id }) => id).sort(),
       tree,
       transaction: createEntryTreeHostTransaction(tree),
       finishMount: () => finishMount?.(),
@@ -398,6 +423,88 @@ describe('EntryTree host transaction on a live tree', () => {
     })
     expect(events).toEqual(['unmount:a:v1', 'mount:a:v2', 'mount:a:v1'])
     expect(tree.currentRows().map((r) => r.mountRevision)).toEqual(['v1'])
+  })
+
+  const recoveryCases = [
+    {
+      scenario: 'failed old generation remount',
+      failures: ['mount:c:v2', 'mount:b:v1'],
+      remaining: ['a:v1', 'c:v1'],
+      retry: ['mount:b:v1'],
+    },
+    {
+      scenario: 'failed new generation unmount',
+      failures: ['mount:c:v2', 'unmount:b:v2'],
+      remaining: ['a:v1', 'b:v2', 'c:v1'],
+      retry: ['unmount:b:v2', 'mount:b:v1'],
+    },
+    {
+      scenario: 'failed remount after retrying an old generation unmount',
+      failures: ['unmount:b:v1', 'mount:b:v1'],
+      remaining: ['a:v1', 'c:v1'],
+      retry: ['mount:b:v1'],
+    },
+    {
+      scenario: 'failed update fallback remount',
+      failures: ['update:c:v1:2', 'update:b:v1:1', 'mount:b:v1'],
+      remaining: ['a:v1', 'c:v1'],
+      retry: ['mount:b:v1'],
+    },
+    {
+      scenario: 'failed remount after a rollback update restored the newer config',
+      options: { restoreUpdate: 'update:b:v1:1' },
+      failures: ['update:c:v1:2', 'mount:b:v1'],
+      remaining: ['a:v1', 'c:v1'],
+      retry: ['mount:b:v1'],
+    },
+  ].flatMap((scenario) => ['sequential', 'concurrent'].map((mode) => ({ ...scenario, mode })))
+
+  it.each(recoveryCases)('$mode retries only unfinished compensation after a $scenario', async (test) => {
+    const { failures, remaining, retry } = test
+    const { activeIds, events, failOnce, tree, transaction } = transactionHarness(test.options)
+    const ids = ['a', 'b', 'c']
+    const previous = ids.map((id) => row(id, 1, 'v1'))
+    await tree.apply(previous)
+    for (const event of failures) failOnce.add(event)
+    const update = failures.some((event) => event.startsWith('update:'))
+    const target = ids.map((id) => (update ? row(id, 2, 'v1') : row(id, 1, 'v2')))
+    const prepared = await transaction.prepare(target)
+    const failure = await transaction.apply(prepared).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(EntryTreeTransactionError)
+    expect(failure).toMatchObject({
+      code: 'E_ROW_TRANSACTION_RECOVERY_REQUIRED',
+      journal: { status: 'recovery-required', compensationError: expect.any(AggregateError) },
+    })
+    expect(tree.currentRows()).toEqual(previous)
+    expect(activeIds()).toEqual(remaining)
+
+    const { journal } = failure as EntryTreeTransactionError
+    events.length = 0
+    if (test.mode === 'concurrent') {
+      const firstStep = retry[0]
+      if (firstStep === undefined) throw new Error('Expected at least one retry step')
+      failOnce.add(firstStep)
+      await Promise.all([
+        expect(transaction.compensate(journal)).rejects.toBeInstanceOf(AggregateError),
+        expect(transaction.compensate(journal)).rejects.toBeInstanceOf(AggregateError),
+      ])
+      expect(events).toEqual([firstStep])
+      expect(activeIds()).toEqual(remaining)
+      expect(tree.currentRows()).toEqual(previous)
+      events.length = 0
+      await Promise.all([transaction.compensate(journal), transaction.compensate(journal)])
+    } else {
+      await transaction.compensate(journal)
+    }
+    expect(events).toEqual(retry)
+    expect(tree.currentRows()).toEqual(previous)
+    expect(activeIds()).toEqual(['a:v1', 'b:v1', 'c:v1'])
+    events.length = 0
+    await transaction.compensate(journal)
+    expect(events).toEqual([])
+    await tree.apply([])
+    expect(activeIds()).toEqual([])
+    expect(tree.currentRows()).toEqual([])
   })
 
   it.each(['never', 'late'] as const)(
