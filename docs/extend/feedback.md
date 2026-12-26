@@ -2,7 +2,7 @@
 
 English | [简体中文](feedback.zh-CN.md)
 
-Feedback is a workspace-scoped, request-instanced, single-selected profile provider (`agh.feedback`) installed by the daemon. `@agnes/host` exports `feedbackKind`, `FEEDBACK_DESCRIPTOR`, `createFeedbackOwner`, `createFeedbackService` and `FeedbackAuthority`. Wire DTOs `FeedbackRequest`, `FeedbackResult`, `FeedbackItem`, `FeedbackTarget` and `FeedbackGrowth` come from `@agnes/protocol` and `@agnes/protocol/gen/app-server`. The reserved facts stay `x/feedback/item` and `x/feedback/growth`.
+The daemon selects one `agh.feedback` provider per profile. Feedback is workspace-scoped and each request gets its own instance. The type below illustrates the internal execution contract. Clients use the App Server method below without importing `@agnes/host`.
 
 ```ts
 interface FeedbackInstance {
@@ -29,5 +29,3 @@ The append port enforces the fixed event family for every caller. It binds write
 See [the user flow](../guide/feedback.md) and [candidate review](agent-built-plugins.md). The default drafts a new Skill, while memory continues through its existing explicit diff approval flow.
 
 Growth retries recover the candidate by a server-bound profile/principal/session/feedback revision command key before drafting. Candidate persistence followed by a failed ledger link is repaired by linking that same integrity-checked candidate, including after reconnect; draft content is not regenerated. `FeedbackAuthority.recoverCandidate` runs before inference.
-
-Tool-policy providers may implement `ToolPolicy.settings(context, signal)` to select a policy and interpret provider-owned JSON settings. Host supplies deployment context and forwards the selection without naming official policy IDs. The official approval provider owns `AutoReviewSettingsStore` at `@agnes/base/approval-policy`.

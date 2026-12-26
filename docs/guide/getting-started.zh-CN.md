@@ -4,7 +4,7 @@
 
 [文档导航](../README.zh-CN.md) · [构建与安装](install.zh-CN.md) · [第一个任务](quickstart.zh-CN.md)
 
-旧版用户请先按[旧版升级指南](upgrade-from-previous.zh-CN.md)备份并清理环境；本页的新环境步骤不迁移旧数据。
+已有 AGH 环境？先查看[升级与数据格式](install.zh-CN.md#数据格式与升级)。下方的独立试用目录仅用于新环境。
 
 ## 启动独立实例
 
@@ -12,6 +12,7 @@
 
 ```sh
 export AGH_HOME="$(mktemp -d /tmp/agh-home-XXXXXX)"
+export AGH_HOME="$(cd "$AGH_HOME" && pwd -P)"
 export AGNES_PROFILE=local-dev
 node agnes.mjs serve
 ```
@@ -50,7 +51,7 @@ node agnes.mjs serve
 
 首次启动的运行目录必须不存在或为空。非空目录缺少版本标记，或标记版本不受支持时，会显示本地化提示并拒绝启动。请通过 AGH_HOME 选择新的私有空目录。检查及拒绝操作不会修改已有文件。
 
-SQLite 另有独立于 home 标记的数据格式闸门。`E_DATA_DIR_STALE` 需要先停止 AGH、备份，再仅重置错误指定的账本文件与 `tables/`，保留 `profiles/`；`E_DATA_DIR_NEWER` 需要升级 AGH。不迁移任何数据。删除前按[数据格式恢复](install.zh-CN.md#数据格式与升级)处理。
+若遇到 `E_DATA_DIR_STALE` 或 `E_DATA_DIR_NEWER`，先保留原目录，按[数据格式恢复](install.zh-CN.md#数据格式与升级)区分处理。
 
 ## 查看诊断
 

@@ -21,7 +21,7 @@ For deployments with cloud connection support, see the [cloud workbench integrat
 
 <a href="https://trendshift.io/repositories/280995" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/280995" alt="AgnesAI-Labs%2Fagnes-harness | Trendshift" style="width: 250px; height: 55px;" width="250" height="55" /></a>
 
-[Quickstart](docs/guide/quickstart.md) · [Installation](docs/guide/install.md) · [Architecture](#architecture) · [Write a plugin](#write-a-plugin) · [Try the examples](docs/guide/demo.md) · [Hackathon projects](docs/community/hackathons/README.md) · [Documentation](docs/README.md)
+[Quickstart](docs/guide/quickstart.md) · [Installation](docs/guide/install.md) · [Architecture](#architecture) · [Write a plugin](#write-a-plugin) · [Try the examples](docs/guide/demos.md) · [Hackathon projects](docs/community/hackathons/README.md) · [Documentation](docs/README.md)
 
 Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0](LICENSE)
 
@@ -33,7 +33,7 @@ Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0
 
 </div>
 
-> **Upgrading from the previous version?** This is a new release with no data migration. Read the [upgrade guide](docs/guide/upgrade-from-previous.md) first: back up and clean up the old environment, then start fresh.
+> **Upgrading from desktop 0.1.0?** Back up your data, [install 0.1.1 manually](docs/guide/install.md#data-format-and-upgrade) and keep the existing data directory. The [clean-home procedure](docs/guide/upgrade-from-previous.md) is for installations that predate the plugin kernel.
 
 <p align="center">
   <img src="docs/assets/readme/trailer.webp" alt="Animated introduction to Agnes Harness, with LLM reasoning, Agnes Sys1 judgment, Harness memory, and MHS device integration through AgnesHub." width="100%" />
@@ -191,7 +191,7 @@ The same template also starts a tool with a panel, an agent loop, a model adapte
 | [A panel](docs/develop/frontend.md) | Load your own sidebar panel and update its version | Task information and business state for one role |
 | [A full-stack plugin](docs/develop/fullstack.md) | Read a backend result from a panel, then inspect updates and rollback | A business service packaged with its interface |
 
-[Plugin quickstart](docs/extend/quickstart.md) · [Plugin development](docs/develop/plugins.md) · [Try without a model account](docs/guide/demo.md#run-locally-without-a-model-account)
+[Plugin quickstart](docs/extend/quickstart.md) · [Plugin development](docs/develop/plugins.md) · [Try without a model account](docs/guide/demos.md#run-from-a-clone)
 
 **Share your plugin.** Put it in its own GitHub repository with `package.json` at the root, release it with `vX.Y.Z` tags, and add the GitHub topic `agh-plugin` so it appears on [github.com/topics/agh-plugin](https://github.com/topics/agh-plugin). Anyone can then install a release with `agh plugins add git:https://github.com/<owner>/<repo>#vX.Y.Z`. Official plugins are also listed in the [AGH plugin market index](https://github.com/AgnesAI-Labs/agh-plugin-market).
 
@@ -245,7 +245,7 @@ Keep `serve` running. Another terminal with the same `AGH_HOME` and `AGNES_PROFI
 
 ## New product and old environments
 
-Sessions, plugins, settings and accounts from the previous product do not carry over. Follow the [upgrade guide](docs/guide/upgrade-from-previous.md) to stop the old daemon, back up and move the old home and any applicable external directories, then configure a fresh environment. It covers macOS, Linux and Windows paths and the exact refusal messages. Startup never deletes or converts the old environment.
+Check which version you have. Keep your runtime directory when updating desktop 0.1.0 to 0.1.1. If your installation predates the plugin kernel, follow the [upgrade guide](docs/guide/upgrade-from-previous.md) to stop the old daemon, back up and set up a separate home. Sessions, accounts and plugins from that architecture do not migrate.
 
 `E_HOME_VERSION` is a home-layout refusal; `E_DATA_DIR_STALE` / `E_DATA_DIR_NEWER` within a supported home use the separate [data-format recovery](docs/guide/install.md#data-format-and-upgrade) procedure.
 
@@ -276,7 +276,7 @@ External effects are never promised exactly once, and ordinary plugin JavaScript
 Not yet. AGH is a developer preview with macOS and Windows desktop installers, without a production or upgrade commitment. Validate deployment, audit and isolation requirements in your own environment.
 
 **Will my old sessions and settings carry over?**
-No. This release starts from a fresh home; see [New product and old environments](#new-product-and-old-environments).
+Desktop 0.1.0 and 0.1.1 can use the same home. For earlier installations, check [version and data format](docs/guide/install.md#data-format-and-upgrade) before making changes.
 
 **Are plugins sandboxed?**
 Ordinary backend plugins run as trusted in-process code, so install only packages you trust. Approvals and the command sandbox apply to the supported execution paths; they do not isolate arbitrary plugin code.

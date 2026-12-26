@@ -6,9 +6,9 @@ English | [简体中文](install.zh-CN.md)
 
 [Documentation](../README.md) · Next: [Model configuration and first run](quickstart.md)
 
-Previous-version users: follow the [upgrade guide](upgrade-from-previous.md) to back up and clean up first. The fresh-environment steps below do not migrate old data.
+Already using AGH? Check [upgrade and data format guidance](install.md#data-format-and-upgrade) first. An isolated trial home is for a fresh setup.
 
-A source build produces a local runtime directory containing the CLI, background services, and Web workbench. Prepare your environment, build the runtime, then follow the [quickstart](quickstart.md). For a preview of the expected results, see the [demo guide](demo.md).
+A source build produces a local runtime directory containing the CLI, background services, and Web workbench. Prepare your environment, build the runtime, then follow the [quickstart](quickstart.md). For a preview of the expected results, see the [demo guide](demos.md).
 
 Source builds remain the way to install from this repository. A release-candidate npm package is described below. It is not published to the registry yet.
 
@@ -20,7 +20,7 @@ Source builds remain the way to install from this repository. A release-candidat
 | --- | --- |
 | Public package | `@agnes/harness` |
 | Command | `agh` |
-| Version scheme | Semantic Versioning (current candidate is `0.1.0`) |
+| Version scheme | Semantic Versioning (current candidate is `0.1.1`) |
 | Node.js | `>=24.10` |
 | Platforms | macOS arm64 and x64, Linux arm64 and x64, Windows x64 |
 
@@ -183,11 +183,11 @@ Open the `.app` on macOS or run the `Agnes Harness.exe` (Windows) or `Agnes Harn
 
 To run the daemon stop command with the bundled CLI, enter the app's `Contents/Resources` folder on macOS or `resources` folder on Windows and Linux. Replace `agh` in the command above with `./node/node ./runtime/agnes.mjs` on macOS and Linux, or `.\node\node.exe .\runtime\agnes.mjs` in Windows PowerShell.
 
-Packaged macOS and Windows desktop builds (`0.1.1` and later) check GitHub Releases for a signed `desktop-update.json` manifest (Ed25519), download matching installers in the background, and verify byte size and SHA-256 before offering **Install and restart** in the sidebar, **Settings → Diagnostics**, and native application menus:
+Packaged macOS and Windows desktop builds (`0.1.1` and later) check GitHub Releases for a signed `desktop-update.json` manifest (Ed25519), download matching installers in the background, and verify byte size and SHA-256 before offering **Install and restart** in the sidebar, **Settings → Advanced & diagnostics**, and native application menus:
 
 - Before installing, the app checks the local daemon for active running or waiting tasks. If any task is active, installation is blocked until those tasks finish or are stopped; when idle, the app stops the local daemon cleanly without touching `<userData>/harness` or `<userData>/workspace`.
 - On macOS, if the app runs from a read-only volume or App Translocation path, the updater opens the verified `.dmg` so you can drag `Agnes Harness.app` into `Applications`. While builds are unsigned without an Apple Developer ID certificate, macOS may reset privacy permissions (such as microphone access) after replacing the `.app` bundle.
-- Users on the earlier `v0.1.0-desktop-preview.033863d38` preview build must install `0.1.1` manually once; automatic updates take over from `0.1.1` onward.
+- For `v0.1.0-desktop-preview.033863d38` and `v0.1.0-desktop.60c09e60b`, follow the [manual upgrade steps](install.md#data-format-and-upgrade).
 
 <a id="独立试用目录"></a>
 
@@ -219,7 +219,11 @@ For regular use, you may leave `AGH_HOME` unset; the default is `~/.agh`. A cano
 
 ## Data format and upgrade
 
-AGH does not migrate runtime data. The home-layout gate (`E_HOME_VERSION`) and SQLite data-directory gate are separate. An unsupported home layout requires a new empty private `AGH_HOME`; do not add a marker to an old folder.
+**Desktop 0.1.0 → 0.1.1** (preview and regular installers). Let tasks finish, quit the app and stop the old daemon as described above. Back up your data and install 0.1.1 manually once. Both versions use home layout 1 and data format 2. Keep the existing directory and check sessions, accounts and plugins after installation. Packaged macOS and Windows builds can check for and download updates from 0.1.1 onward. Update Linux and source builds manually.
+
+**Installations predating the plugin kernel** need a separate home. Follow the [upgrade guide](upgrade-from-previous.md) to back up and start fresh.
+
+The home-layout gate (`E_HOME_VERSION`) and SQLite data-directory gate are separate. An unsupported home layout requires a new empty private `AGH_HOME`; do not add a marker to an old folder.
 
 For a supported home layout, SQLite checks the data format before opening storage:
 
@@ -253,6 +257,6 @@ node (Join-Path $aghBuildOutput 'agnes.mjs') --help
 
 The POSIX build flow has versioned runtime evidence. The PowerShell example has only had its arguments and path construction reviewed. See [verification](../maintainers/verification.md) for environments and results.
 
-After tasks finish in the old instance, run `daemon stop` through the old distribution, stop its Web service, and then launch the new distribution. Build locks, failed staging directories, and owner records are recovery evidence; deleting them is not a fix for build or daemon errors. Automatic installation, updates, and startup registration are not promised.
+After tasks finish in the old instance, run `daemon stop` through the old distribution, stop its Web service, and then launch the new distribution. Build locks, failed staging directories, and owner records are recovery evidence; deleting them is not a fix for build or daemon errors. Source builds require manual updates. AGH does not register itself to start at login.
 
 Implementation: [toolchain](../../package.json), [local build](../../packages/cli/tools/build-local.ts), [npx package](../../tools/release/pack-npx.ts), [Windows headers](../../.github/scripts/prepare-windows-native.ps1).

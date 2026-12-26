@@ -2,7 +2,7 @@
 
 [English](sidebar-action-menu-ui.md) | 简体中文
 
-工作台侧栏项目行和会话行的「…」菜单，以及项目区的**视图选项**菜单，复用同一组件和侧栏样式。尺寸以 CSS 像素为单位，视觉以项目菜单设计为参考。[侧栏样式](../../packages/web/public/styles/41-sidebar-appearance.css) · [共享 Menu 组件](../../packages/web-ui/src/ui/menu.tsx) · [项目菜单设计](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
+工作台侧栏项目行和会话行的「…」菜单，以及项目区的**视图选项**菜单，复用同一组件和侧栏样式。尺寸以 CSS 像素为单位。[侧栏样式](../../packages/web/public/styles/41-sidebar-appearance.css) · [共享 Menu 组件](../../packages/web-ui/src/ui/menu.tsx)
 
 | 部位 | 规格 |
 | --- | --- |

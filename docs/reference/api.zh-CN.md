@@ -25,6 +25,8 @@ Union 诊断使用兼容分支的字段错误，或所有兼容分支共有的�
 | 后端 Cordis 插件行 | `@agnes/plugin-runtime` / Cordis Context | Config、inject/provide、effect，以及 `tools`/`hooks`/`projections`/`services`/`slots`/`resources`/`eventLog`/`providers`/`profileRuntime`/`sessionWork`/`self` facet（含仅声明的 `sideCall`） |
 | 插件 context facet | `@agnes/extension-api` 的 `PluginContextFacets` | 工具、hooks（17 类全部）、投影、服务、槽位、资源、账本事件（`eventLog`）、providers、`profileRuntime`、`sessionWork`、插件自身身份（`self`）与仅声明的 `sideCall` |
 
+清单行的 `inject` 还可请求宿主提供的 Cordis 服务，例如注册技能的 `skills` 和订阅循环事件的 `loopEvents`。请分别声明实际使用的服务。`PluginContextFacets` 列出的是通用上下文接口，其他服务还取决于宿主装配。
+
 SDK 的现行 Node 出口：[index.node.ts](../../packages/sdk/src/index.node.ts)；浏览器出口：[index.browser.ts](../../packages/sdk/src/index.browser.ts)。应用只能使用各包 exports 暴露的入口；源码深链接用于解释，不是鼓励消费者深导入。
 
 ## SDK 调用顺序
@@ -45,7 +47,7 @@ async function listSessions(options: CreateClientOptions) {
 }
 ```
 
-新会话为 `client.session.new({ cwd, preset?, sessionKey? })`，恢复用 `client.session.load(id, { cwd? })`；执行是 `session.prompt(text)`，取消是 `session.cancel()`。`session.prompt(input, { creditLimit?, maxSteps?, timeLimitMs? })` 可调低这一轮的额度上限和模型步数上限，并告诉模型墙钟时间上限（到期仍由调用方取消）；每一项都需要服务端声明对应能力，否则被拒绝（见[应用服务器](app-server.zh-CN.md)）。业务使用前按当前服务端要求登记工作区、处理权限请求。关闭 client 是连接清理，不等价于取消后台任务。
+新会话为 `client.session.new({ cwd, preset?, sessionKey? })`，恢复用 `client.session.load(id, { cwd? })`；执行是 `session.prompt(text)`，取消是 `session.cancel()`。`session.prompt(input, { creditLimit?, maxSteps?, timeLimitMs? })` 可调低这一轮的额度上限和模型步数上限，并设置服务端跟踪的截止时间，服务端可在到期时中断执行；每一项都需要服务端声明对应能力，否则被拒绝（见[应用服务器](app-server.zh-CN.md)）。业务使用前按当前服务端要求登记工作区、处理权限请求。关闭 client 是连接清理，不等价于取消后台任务。
 
 同一 SDK `Session` 上的其他视图需要使用事件订阅时，可调用 `await session.joinEventStream()`。该方法无参数，返回 `Promise<void>`。它复用已生效的订阅，或与待完成的附加调用共享成功或失败结果。如果两者都没有，它使用默认过滤器及 journal 中保存的游标（如有）发起附加。如果 `events(options)` 在 SDK 确定起始位置时开始迭代，可以由它指定首订的游标和过滤器。需要选择游标或过滤器的调用方仍使用 `attach(options)` 或 `events(options)`。
 

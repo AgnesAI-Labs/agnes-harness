@@ -11,7 +11,7 @@
 | 层 | 文件 | 内容 |
 | --- | --- | --- |
 | `tokens` | [`packages/web/public/styles/01-tokens.css`](../../packages/web/public/styles/01-tokens.css) | 基础色、语义色回退值和尺寸。 |
-| `ui` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | 最终的浅色和深色值，以及 Ant Design 和 Ant Design X 变量映射。 |
+| `tokens` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | 最终的浅色和深色值，以及 Ant Design 和 Ant Design X 变量映射。 |
 | `ui` | [`packages/web-ui/src/components.css`](../../packages/web-ui/src/components.css) | 共享组件契约（`.agh-*`）。 |
 
 组件和插件只读取语义 token。具体色值只写在基础色一处；样式测试会拒绝其他位置出现的裸色值和对基础色的直接引用。
@@ -26,23 +26,25 @@
 
 ## 颜色角色
 
+以下为默认主题的运行时色值。皮肤只能覆盖[公开令牌](skins.zh-CN.md)中的项目。例如 `--agnes-bg-canvas` 是内部画布色。
+
 | 角色 | Token | 浅色 | 深色 |
 | --- | --- | --- | --- |
 | 页面 | `--agnes-bg-page` | `#FAFAFA` | `#191A19` |
-| 对话画布 | `--agnes-bg-canvas` | `#FFFFFF` | `#191A19` |
-| 侧栏 | `--agnes-bg-app-sidebar` | `#FAFAFA` | `#171817` |
-| 柔和填充 | `--agnes-bg-subtle` | `#F5F5F5` | `#1E201E` |
+| 对话画布 | `--agnes-bg-canvas` | `#FAFAFA` | `#191A19` |
+| 侧栏 | `--agnes-bg-app-sidebar` | `#F0F0F0` | `#171817` |
+| 柔和填充 | `--agnes-bg-subtle` | `#F1F1F2` | `#1E201E` |
 | 卡片和弹窗 | `--agnes-bg-surface` | `#FFFFFF` | `#232523` |
 | 浮层 | `--agnes-bg-popover` | `#FFFFFF` | `#272927` |
-| 输入框 | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
-| 用户消息气泡 | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
-| 正文 | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
-| 次要文字 | `--agnes-text-secondary` | `#595E69` | `#B8BDB5` |
-| 弱化文字 | `--agnes-text-tertiary` | `#60636F` | `#9FA59C` |
-| 分隔线 | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
-| 强调色 | `--agnes-brand-primary` | `#373E43` | `#6983FC` |
+| 输入框 | `--agnes-input-surface` | `#FFFFFF` | `#292C29` |
+| 用户消息气泡 | `--agnes-bg-user-bubble` | `#E6E8F2` | `#2A2D2A` |
+| 正文 | `--agnes-text-primary` | `#191C1D` | `#F2F3EE` |
+| 次要文字 | `--agnes-text-secondary` | `#596170` | `#B8BDB5` |
+| 弱化文字 | `--agnes-text-tertiary` | `#5E636E` | `#A1A79E` |
+| 分隔线 | `--agnes-line-primary` | `#E2E3E9` | `#444842` |
+| 强调色 | `--agnes-brand-primary` | `#3248AF` | `#6983FC` |
 | 商标 | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
-| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#252E49` |
+| 强调色软底 | `--agnes-brand-emphasis-soft` | `rgb(50 72 175 / 5%)` | `#252E49` |
 | 成功 | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
 | 警告 | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
 | 危险 | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |
@@ -50,26 +52,26 @@
 保持主题一致的几条规则：
 
 - 工作台启动时清理旧的 `agnes-palette` 试用偏好。明暗模式、字号和皮肤设置独立保留。
-- 浅色对话画布和卡片使用白色。侧栏、气泡和输入框分别使用表中的中性灰。新会话输入框边缘与商标同步流光，减少动态效果或强制颜色模式下停用。
+- 浅色主题下，画布使用页面底色，卡片和输入框使用白色。开启减少动态效果或强制颜色模式时，停用新会话输入框和商标的流光。
 - 状态色有两档：`-text` 用于文字（在底色和自身 `-bg` 上达到 4.5:1），`-solid` 用于圆点和图标（3:1）。浅色下文字档比标记档更深。
-- 弱化文字在它出现的每一种表面上（包括悬停与卡片叠层）都保持 4.5:1；控件边界（`--agnes-input-border`）和焦点环保持 3:1。输入框是这条细边界线内的柔和中性填充（`--agnes-bg-fill`）；键盘焦点环由紧贴元素边缘的 1px 实色线（`--focus-line`，由它保证 3:1）和外侧 3px 柔和光晕（`--focus-outline`）组成，都跟随元素圆角。[`token-contrast.test.ts`](../../packages/web-ui/test/token-contrast.test.ts) 与 [`style-tokens.test.ts`](../../packages/web/test/style-tokens.test.ts) 中的对比度表对两种模式分别校验。
+- 输入框使用 `--agnes-input-surface` 与 `--agnes-input-border`。切换浅色、深色或皮肤时，分别检查文字、控件边界和键盘焦点的对比度。测试覆盖的配色组合见 [`token-contrast.test.ts`](../../packages/web-ui/test/token-contrast.test.ts) 和 [`style-tokens.test.ts`](../../packages/web/test/style-tokens.test.ts)。
 
 ## 字体、形状与动效
 
 | 尺度 | Token | 取值 |
 | --- | --- | --- |
 | 字体族 | `--font-sans`、`--font-mono` | 系统字体栈：SF、Segoe UI、已安装时的 Inter，中文使用 PingFang SC 及各平台对应字体。不下载网络字体。 |
-| 字号 | `--font-size-xs` … `--font-size-2xl`、`--font-size-caption`、`--font-size-title` | 12、13、14（基准）、16、18、20、24 px；分组标签与行说明 12.5px；页面标题 26px 粗体（`--font-weight-bold`、`--tracking-title`，中日韩文字不收紧字距）。 |
+| 字号 | `--font-size-xs` … `--font-size-2xl`、`--font-size-caption`、`--font-size-title` | 默认根字号下，正文字号为 14px，分组标签和行说明为 12.5px。页面标题使用 `--font-size-2xl`（24px）和 `--font-weight-semibold`。 |
 | 阅读 | `--font-size-prose`、`--line-height-prose`、`--measure-prose` | 对话正文 14px、行高 1.7、行宽 72ch；代码与表格使用整行宽度。 |
 | 正文行高 | `--line-height-body` | 1.6，中文正文的下限。 |
 | 圆角 | `--radius-*` | 规格、用例与验收见[圆角规格](ui-consistency.zh-CN.md#圆角规格)。 |
-| 控件尺寸 | `--control-height`、`--control-height-sm`、`--control-height-xs`、`--control-height-form`、`--control-height-touch`、`--menu-item-height`、`--row-min-height`、`--switch-width`、`--switch-height`、`--switch-knob` | 按钮、弹出按钮与图标按钮 28px；紧凑按钮与分段 24px；文本输入框 32px，手机宽度下升到 44px 的触控目标；菜单行 26px；设置行最小高 46px；开关 38×22，旋钮 18px。 |
+| 控件尺寸 | `--control-height`、`--control-height-sm`、`--control-height-xs`、`--control-height-form`、`--control-height-touch`、`--menu-item-height`、`--row-min-height`、`--switch-width`、`--switch-height`、`--switch-knob` | 常规主次按钮高 36px，紧凑控件和触控目标使用各自的尺寸。默认根字号下开关为 34 × 20px，旋钮为 16px。 |
 | 节奏 | `--space-section`、`--space-page-top`、`--hairline` | 节与节之间 28px，页面标题上方 36px；分隔线和控件描边在高分屏上为一个物理像素（2x 下 0.5px），其余为 1px。 |
 | 图标 | `--icon-stroke`、`--icon-stroke-strong` | 所有 16px 线性图标 1.5；主按钮内、选中的导航项或页签上 1.75。 |
-| 高程 | `--elevation-0`、`--elevation-1`、`--elevation-2`、`--shadow-hairline`、`--shadow-control`、`--shadow-control-primary`、`--shadow-knob`、`--shadow-popover` | 平面；浮层；弹窗与抽屉；安静凸起控件的 1px 抬升；凸起控件的发丝描边与主按钮顶部高光；开关旋钮；菜单与选项列表。 |
+| 高程 | `--elevation-0`、`--elevation-1`、`--elevation-2`、`--shadow-hairline`、`--shadow-control`、`--shadow-control-primary`、`--shadow-knob`、`--shadow-popover` | 浮层、弹窗、开关旋钮和菜单按组件取用阴影。默认主次按钮保持平面。 |
 | 动效 | `--motion-fast`、`--motion-base`、`--motion-long`、`--motion-layer-exit`、`--ease-fluid-out`、`--ease-fluid-spring`、`--ease-fluid-in`、`--press-scale`、`--motion-breathe` | 悬停与按下 120ms，按下缩至 0.985；页签、折叠和开关 200ms；浮层进入 220ms、离开 160ms。减少动态效果时立即切换。既有皮肤仍可读取 `--motion-exit` 比例。 |
 
-设置页与管理页共用一个模板和一套标题尺度，不论页面用的是哪一级标题元素：页面标题 18px，分区 14px，行 13px，均为半粗体，正文 13px。一个页面由页头（标题、一行说明、页面操作）、可选的页签和在弹窗内滚动的正文组成；页头与正文都落在同一列（`--settings-column`，760px）和同一留白（`--settings-gutter`）之内，因此不会碰到弹窗边缘或关闭按钮。一组页面只在页签上方命名一次，其下各页只显示自己的说明和操作。简单设置是一个描边分组里的分隔行；描边卡片只用于账户、插件这类对象。弹窗标题为 16px 半粗体。空状态由 24px 的图形、一行 14px 的状态名称和一行 13px 的下一步说明组成。
+设置页与管理页共用一个模板和一套标题尺度，不论页面用的是哪一级标题元素：页面标题 24px，分区 14px，行 13px，均为半粗体，正文 13px。一个页面由页头（标题、一行说明、页面操作）、可选的页签和在弹窗内滚动的正文组成；页头与正文都落在同一列（`--settings-column`，760px）和同一留白（`--settings-gutter`）之内，因此不会碰到弹窗边缘或关闭按钮。一组页面只在页签上方命名一次，其下各页只显示自己的说明和操作。简单设置是一个描边分组里的分隔行；描边卡片只用于账户、插件这类对象。弹窗标题为 16px 半粗体。空状态由 24px 的图形、一行 14px 的状态名称和一行 13px 的下一步说明组成。
 
 结构由边框表达。带边框的卡片不加阴影，高程只属于浮在页面之上的层。需要比较的数字（时间、数量、费用、用量）使用 `font-variant-numeric: tabular-nums`。动效短促，只改变 `transform` 和 `opacity`：折叠、切换页签、菜单、弹窗和侧栏面板带一点回弹，退出更短且不回弹。用键盘打开的界面直接出现（动效只在指针输入时启用），按钮按下只是轻微缩小并变暗，没有涟漪或光晕，`prefers-reduced-motion` 下所有动画停止。
 
@@ -81,13 +83,13 @@
 
 | 控件 | 形态 |
 | --- | --- |
-| 页头（`PageHeader`、`.agh-page-title`、`.agh-page-description`） | 26px 粗体标题，一行 13px 说明，页面操作在右侧。 |
+| 页头（`PageHeader`、`.agh-page-title`、`.agh-page-description`） | 24px 半粗体标题，一行 13px 说明，页面操作在右侧。 |
 | 分组标签（`SettingsSection` 标题、`.agh-group-label`） | 12.5px 半粗体，次级灰，贴在分组左上方。 |
-| 按钮 | 按钮高度随尺寸变化，功能按钮圆角为 12px。次按钮是带发丝描边的凸起中性表面；主按钮顶部有高光；图标按钮是圆角方形。 |
-| 开关（`StateSwitch`、`LabeledSwitch`、`Switch`） | 38×22 轨道，18px 旋钮，带回弹。 |
+| 按钮 | 常规中号主次按钮高 36px，圆角 12px，无边框和阴影。图标按钮和紧凑按钮按各自规格渲染。 |
+| 开关（`StateSwitch`、`LabeledSwitch`、`Switch`） | 34×20 轨道，16px 旋钮，带回弹。 |
 | 分段控件（`Segmented`） | 圆角矩形轨道，选中项是浮起的块；内部是原生单选，方向键与表单语义不变。用于 2–5 个短选项。 |
 | 弹出按钮（`Select`、`SettingsSelect`、设置选择器） | 凸起表面，右端是带上下箭头的强调色块：表示从一组里选一个。可搜索或多选的 `Select` 仍是输入框。 |
-| 菜单与选项列表 | 唯一的半透明表面：94% 不透明，叠在背景模糊之上。指针所在行或键盘当前行使用强调色底和对应的内容色（浅色 5.54:1，深色 6.58:1）。 |
+| 菜单与选项列表 | 使用菜单的语义颜色。鼠标悬停或键盘选中时，当前行使用 `--agnes-menu-active-bg` 和 `--agnes-menu-active-text`。 |
 
 自己写的导航请用 `aria-current`、`role="tab"` 加 `aria-selected="true"`，或 `data-selected="true"` 标出当前项，它的图标会使用较粗的线宽。
 
@@ -108,7 +110,7 @@ Ant Design 以 `zeroRuntime` 模式运行：预构建样式表加载在 `vendor`
 
 ## Ant Design X 如何取色
 
-Ant Design X 从 `@agnes/web-ui/x` 导出（`Bubble`、`Sender`、`Conversations`、`ThoughtChain`、`Think`、`Actions`、`Welcome`、`Prompts`、`Attachments`、`FileCard`、`Sources`、`Suggestion`）。这个库没有预构建样式表，所以每处使用都要放在同一模块的 `XProvider` 之下：
+以下示例用于仓库内的前端构建。Ant Design X 从 `@agnes/web-ui/x` 导出（`Bubble`、`Sender`、`Conversations`、`ThoughtChain`、`Think`、`Actions`、`Welcome`、`Prompts`、`Attachments`、`FileCard`、`Sources`、`Suggestion`）。这个库没有预构建样式表，所以每处使用都要放在同一模块的 `XProvider` 之下：
 
 ```tsx
 import { Bubble, XProvider } from '@agnes/web-ui/x'
@@ -120,7 +122,7 @@ import { Bubble, XProvider } from '@agnes/web-ui/x'
 
 `XProvider` 让这棵子树在运行时生成样式。生成的样式带有页面的 CSP nonce，放入 `vendor` 层，并在主题桥所针对的同一个 `agnes-theme` 键下声明变量。因此 X 的颜色、圆角、字体和阴影与 Ant Design 一样来自语义 token，两种模式都生效。主题桥同时映射了 X 为自身组件计算的颜色变量（例如 `--ant-sender-*` 与 `--ant-thought-chain-*`）；测试会渲染这些组件，新增变量仍停留在库默认值时即失败。
 
-只有 `packages/web-ui` 可以导入 `antd` 和 `@ant-design/x`，应用与客户端模块使用 `@agnes/web-ui` 和 `@agnes/web-ui/x`。这些组件只负责呈现，渲染的是你的 store 中的数据；不包含 x-sdk 的对话运行时。
+仅 `packages/web-ui` 可直接导入 `antd` 和 `@ant-design/x`。外部客户端插件应使用宿主提供的 `@agnes/web-ui`，`@agnes/web-ui/x` 不在[客户端平台导入列表](../../packages/protocol/src/client-platform-imports.ts)中。
 
 ## 共享的小细节
 
