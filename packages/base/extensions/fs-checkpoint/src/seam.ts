@@ -103,8 +103,13 @@ async function capture(fs: HostFs, root: string, input: string, maxBytes: number
     if (real !== final || before.size !== after.size || before.mtimeMs !== after.mtimeMs || value.length !== after.size)
       continue
     const digest = sha256(value)
-    if (value.length > maxBytes || value.subarray(0, 8192).includes(0))
-      throw error('E_CHECKPOINT_UNRESTORABLE', input, { size: value.length, sha256: digest })
+    const oversized = value.length > maxBytes
+    if (oversized || value.subarray(0, 8192).includes(0))
+      throw error('E_CHECKPOINT_UNRESTORABLE', input, {
+        size: value.length,
+        sha256: digest,
+        checkpointReason: oversized ? 'size' : 'binary',
+      })
     // biome-ignore format: this mirrors the compact Captured schema.
     return { rel: storedPath(root, real), state: 'file', bytes: value, size: value.length, sha256: digest }
   }

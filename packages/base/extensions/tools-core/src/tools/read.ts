@@ -80,6 +80,19 @@ export type SpilledLines =
   | { ok: true; lines: string[]; logical: string[]; starts: number[]; notes: string }
   | { ok: false; message: string }
 
+const historyHint =
+  'Do not retry this path or guess a size. If a history ref was issued, use session_ref_read with that ref and mode=snapshot.'
+
+function artifactFailure(error: unknown) {
+  const detail = describeFailure(error)
+  const cause = detail.startsWith('artifact size mismatch:')
+    ? 'artifact size mismatch'
+    : detail.startsWith('artifact not found:')
+      ? 'artifact not found'
+      : 'artifact unavailable'
+  return `public ${cause}; read requires artifact://<sha256>?size=<bytes> from a truncation note. ${historyHint}`
+}
+
 /**
  * The text an output-guard locator names, as the lines `read` pages through and `grep` searches.
  * Both tools take the locator from the note the guard wrote, so they share what counts as one and
@@ -94,11 +107,9 @@ export async function loadSpilledLines(
 ): Promise<SpilledLines> {
   const ref = parseSpillLocator(path)
   if (ref === undefined && /^artifact:\/\/[0-9a-f]{64}$/.test(path))
-    // The resource link next to the note names the digest alone, so a bare digest is the likeliest
-    // slip, and the fix is a short step the model can take at once.
     return {
       ok: false,
-      message: 'artifact locator is missing its ?size=<bytes>; use the whole path from the truncation note',
+      message: `artifact locator is missing its ?size=<bytes>; use the complete public locator from the truncation note. ${historyHint}`,
     }
   if (ref === undefined)
     return {
@@ -115,16 +126,7 @@ export async function loadSpilledLines(
   try {
     bytes = await ctx.artifacts.get(ref)
   } catch (error) {
-    const detail = describeFailure(error)
-    const cause = detail.startsWith('artifact size mismatch:')
-      ? 'artifact size mismatch'
-      : detail.startsWith('artifact not found:')
-        ? 'artifact not found'
-        : 'artifact unavailable'
-    return {
-      ok: false,
-      message: `${cause}; use the complete locator from this session or rerun the producer with narrower output`,
-    }
+    return { ok: false, message: artifactFailure(error) }
   }
   if (isBinary(bytes))
     return {
@@ -351,8 +353,13 @@ export const readTool = defineTool({
         const offset = Number(page[2])
         if (!ref || ref.size > MAX_ARTIFACT_READ_BYTES || !Number.isSafeInteger(offset) || offset > ref.size)
           return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid artifact cursor or size.')
+        let bytes: Uint8Array
         try {
-          const bytes = await ctx.artifacts.get(ref)
+          bytes = await ctx.artifacts.get(ref)
+        } catch (error) {
+          return toolFailure(ctx, 'FS_ARTIFACT_READ', artifactFailure(error))
+        }
+        try {
           if (isBinary(bytes) || bytes.length !== ref.size || utf8Boundary(bytes, offset) !== offset)
             return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid text artifact or UTF-8 cursor.')
           const { text, end, pageEvidence } = artifactCursorPage(ref, bytes, offset, ctx.outputMaxBytes)

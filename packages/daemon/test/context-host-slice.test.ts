@@ -682,7 +682,7 @@ async function retrieve({ owners, open, historyTools }: Fixture) {
   return { s, run, ref: ref! }
 }
 
-async function checkRpc({ root, storage, owners }: Fixture) {
+async function checkRpc({ root, storage, owners }: Fixture, advance: () => Promise<void>) {
   const projected = composeDefaultProductionProjectedArtifactRead(root, {
     artifactAuthority: new PersistentArtifactReadAuthorityIndex(
       adaptHostTables(storage.tables('test.authority')).table('authority'),
@@ -705,17 +705,27 @@ async function checkRpc({ root, storage, owners }: Fixture) {
       sessionId: key,
       laneId: 'main',
     })
-    expect(await state.artifactRead.read(query, caller)).toMatchObject({
-      ok: false,
-      code: 'artifact_unavailable',
-    })
-    await expect
-      .poll(
-        async () =>
-          ((await state.artifactRead.read({ ...query, range: 'bytes=0-2' }, caller)) as { status: number })
-            .status,
-      )
-      .toBe(206)
+    const worker = () =>
+      state.projectedArtifactRead.workerRead({
+        sessionId: key,
+        laneId: 'main',
+        ownerId: principal,
+        sha256: sha,
+      })
+    const body = new TextEncoder().encode(text)
+    const full = expect.objectContaining({ ok: true, status: 200, body })
+    expect(await worker()).toEqual(full)
+    await advance()
+    expect(await worker()).toEqual(full)
+    expect(await state.artifactRead.read(query, caller)).toEqual(full)
+    expect(await state.artifactRead.read({ ...query, range: 'bytes=0-2' }, caller)).toEqual(
+      expect.objectContaining({
+        ok: true,
+        status: 206,
+        headers: expect.objectContaining({ contentRange: `bytes 0-2/${body.length}` }),
+        body: body.slice(0, 3),
+      }),
+    )
     expect(await state.artifactRead.read(query, { ...caller, principalId: 'other' })).toMatchObject({
       ok: false,
       code: 'artifact_forbidden',
@@ -731,13 +741,6 @@ async function checkRpc({ root, storage, owners }: Fixture) {
     ).toMatchObject({ ok: false, code: 'artifact_forbidden' })
     const path = join(root, 'artifacts', 'context-spill.db')
     renameSync(path, path + '.held')
-    const worker = () =>
-      state.projectedArtifactRead.workerRead({
-        sessionId: key,
-        laneId: 'main',
-        ownerId: principal,
-        sha256: sha,
-      })
     try {
       for (const damaged of [false, true]) {
         if (damaged) writeFileSync(path, 'damaged private database', { mode: 0o600 })
@@ -980,7 +983,11 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
     const result = await retrieve(f)
     const { s, run } = result
     const { root, storage } = f
-    await checkRpc(f)
+    await checkRpc(f, async () => {
+      const before = s.lastSeq
+      expect((await run('Explain the historical evidence.')).reason).toBe('completed')
+      expect(s.lastSeq).toBeGreaterThan(before)
+    })
     const reads = reader(f)
     const { get, slice, auth } = reads
     let cut: number
@@ -1006,7 +1013,6 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
       })
       const read = await get(key)
       expect('bytes' in read && new TextDecoder().decode(read.bytes)).toBe(text)
-      expect((await run('Explain the historical evidence.')).reason).toBe('completed')
       expect((await run('Please read the tail.')).reason).toBe('completed')
       const start = s
         .surface()
@@ -1059,10 +1065,14 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
   const endpoint = new LocalEndpoint({ clock: Date.now, principalId: principal })
   try {
     await f.boot()
-    const { s } = await retrieve(f)
-    async function query(session: typeof s, name: string, args: Record<string, unknown>) {
+    const { s, ref: issued } = await retrieve(f)
+    type QueryArgs =
+      | Record<string, unknown>
+      | ((wire: Parameters<Provider['infer']>[0]) => Record<string, unknown>)
+    async function query(session: typeof s, name: string, args: QueryArgs) {
       const before = session.lastSeq
-      f.selectTool(name, args)
+      if (typeof args === 'function') f.atNextDispatch((wire) => f.selectTool(name, args(wire)))
+      else f.selectTool(name, args)
       await session.enqueue('next-turn', {
         actor: session.d.actor,
         content: [{ type: 'text', text: 'Read the historical evidence.' }],
@@ -1079,7 +1089,7 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
       expect(body, JSON.stringify(body)).toMatchObject({ isError: false })
       return body.content[0]!.text
     }
-    async function page(session: typeof s, args: Record<string, unknown>) {
+    async function page(session: typeof s, args: QueryArgs) {
       return JSON.parse(await query(session, 'session_ref_read', args)) as {
         ok: boolean
         text: string
@@ -1087,9 +1097,34 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
         pageBounds: number[]
       }
     }
-    const firstArgs = { ref: 'r1.1.1', mode: 'snapshot', pageBytes: 64 }
-    const first = await page(s, firstArgs)
-    expect(first).toMatchObject({ ok: true, pageBounds: [0, 64], text: text.slice(0, 64) })
+    const firstArgs = { ref: '', mode: 'snapshot', pageBytes: 64 }
+    let evidence = ''
+    const first = await page(s, (wire) => {
+      evidence =
+        wire.messages
+          .filter((message) => message.role === 'tool_result')
+          .flatMap((message) => message.content)
+          .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+          .find((body) => body.includes(text)) ?? ''
+      const hint = evidence
+        .split('\n')
+        .find((line) => line.includes('session_ref_read') && line.includes('snapshot'))
+      firstArgs.ref = hint?.match(/\br1\.[0-9a-z]+\.\d+\b/)?.[0] ?? ''
+      return firstArgs
+    })
+    expect(evidence).toContain(text)
+    expect(evidence).not.toContain(`artifact://${sha}`)
+    expect(firstArgs.ref).toBe('r1.1.1')
+    expect(s.d.log.contextRef(s.lane, firstArgs.ref)).toEqual(issued)
+    expect(evidence).toContain('session_ref_read')
+    expect(evidence).toContain('snapshot')
+    expect(first).toMatchObject({
+      ok: true,
+      resolvedRef: firstArgs.ref,
+      version: issued.version,
+      pageBounds: [0, 64],
+      text: text.slice(0, 64),
+    })
     const second = await page(s, { cursor: first.cursor })
     expect(second).toMatchObject({ ok: true, pageBounds: [64, 128], text: text.slice(64, 128) })
     await f.restart()

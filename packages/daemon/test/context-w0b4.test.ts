@@ -180,8 +180,7 @@ it('reads an independently registered public copy while identical private bytes 
         bytes.length,
       ),
     ).resolves.toBeUndefined()
-    expect(await read('private')).toMatchObject({ ok: false, code: 'artifact_unavailable' })
-    await expect.poll(() => read('private')).toMatchObject({ ok: false, code: 'artifact_forbidden' })
+    expect(await read('private')).toMatchObject({ ok: false, code: 'artifact_forbidden' })
     expect(await worker('private')).toBeUndefined()
     expect(await read('main')).toMatchObject({ ok: true, status: 200 })
     const otherBytes = Buffer.from('only in another session')
