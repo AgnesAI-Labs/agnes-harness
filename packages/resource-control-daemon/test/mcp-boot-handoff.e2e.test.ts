@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createResourceControlStore } from '@agnes/resource-control-store'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
+import { sourceTranspileCache } from '../../../tools/test-fixtures/source-transpile-cache.mjs'
 import { installResourceServiceAdapters, type ResourceAdapterOptions } from '../src/service-adapters.js'
 
 type Link = Awaited<ReturnType<ResourceAdapterOptions['pool']['acquireSharedWorker']>>
@@ -27,7 +28,9 @@ type Frame = Awaited<Link['hello']> & {
 }
 const name = 'local-dev'
 const invite = 'b'.repeat(32)
-const polling = { timeout: 90_000, interval: 10 }
+// A source worker needs about 62 s on a fast hosted Windows runner before it says hello, and over 90 s
+// on a slow one. A wait ends as soon as its condition holds.
+const polling = { timeout: 180_000, interval: 10 }
 const rootRequire = createRequire(import.meta.url)
 const baseRequire = createRequire(new URL('../../base/package.json', import.meta.url))
 const workerEntry = fileURLToPath(new URL('../../worker-runtime/src/main.ts', import.meta.url))
@@ -42,7 +45,8 @@ async function createProfile(root: string) {
       user: {
         name,
         dataDir: join(root, 'data'),
-        cacheDir: join(root, 'cache'),
+        // A private cache makes every worker transpile the official plugins again before it can start.
+        cacheDir: sourceTranspileCache(),
         computerUse: { enabled: false },
         provider: demoProvider(),
       },
@@ -374,5 +378,6 @@ it.each(['slow', 'slow with two offline endpoints'])(
     }
     console.info(`MCP private recovery timings (ms), ${scenario}`, measurements)
   },
-  210_000,
+  // Two worker starts, one after the other.
+  600_000,
 )

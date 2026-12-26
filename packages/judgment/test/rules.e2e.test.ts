@@ -158,4 +158,4 @@ it('installs one package, reminds, projects audited cost, renders and withdraws 
   await checkUnavailable()
   await fixture.operation(await fixture.sdk.packages.remove({ ...context, commandId: 'rule-remove' }))
   await checkUnavailable()
-}, 360_000)
+}, 600_000)

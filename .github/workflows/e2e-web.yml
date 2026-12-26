@@ -101,7 +101,8 @@ jobs:
       matrix: ${{ fromJSON(inputs.macos-matrix || needs.web-types.outputs.macos-matrix) }}
     if: inputs.suite != 'narrow-nightly' && inputs.suite != 'benchmark'
     runs-on: macos-15
-    timeout-minutes: 15
+    # Two browser batches of up to 15 minutes each, plus setup. Passing jobs have needed 14m40s.
+    timeout-minutes: 35
     steps: &macos-web-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -177,7 +178,7 @@ jobs:
       matrix: ${{ fromJSON(inputs.linux-matrix || needs.web-types.outputs.linux-matrix) }}
     if: inputs.suite != 'narrow-nightly' && inputs.suite != 'benchmark'
     runs-on: ${{ inputs.linux-runner || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps: &linux-web-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4

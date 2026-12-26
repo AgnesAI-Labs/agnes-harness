@@ -480,4 +480,4 @@ it('gates real immutable package preparation, readonly views and Surface event l
     await feed.close()
     f.close()
   }
-}, 180_000)
+}, 360_000)

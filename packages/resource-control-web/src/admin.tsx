@@ -123,7 +123,10 @@ class ResourceAdminPage {
   #skillRoots: SkillRootStatus[] = []
   #selected: string | undefined
   #detailTrigger: HTMLElement | undefined
+  /** Changes with every list read and every change of scope. */
   #generation = 0
+  /** Changes with the tab or the workspace only, so an operation outlives list reads. */
+  #scope = 0
   readonly #feedback = new ResourcePageFeedback()
   #operations = new Map<string, ResourceOperation>()
   #activeOperation: string | undefined
@@ -416,8 +419,7 @@ class ResourceAdminPage {
     deferSuccess = false,
   ): Promise<boolean> {
     const api = this.api()
-    const generation = this.#generation
-    const workspace = this.#workspaceId
+    const scope = this.#scope
     const publish = this.#feedback.capture()
     this.#activeSkillId = skillId
     this.#activeOperation = receipt.operationId
@@ -432,20 +434,16 @@ class ResourceAdminPage {
         },
       )
       if (!op) {
-        if (!this.lifetime.signal.aborted && generation === this.#generation)
+        if (!this.lifetime.signal.aborted && scope === this.#scope)
           this.setNotice('notice.running', 'warning')
         return false
       }
       this.#operations.set(op.operationId, op)
       if (skillId) {
+        // A list read that began before the operation finished would put the old state back.
+        await Promise.all([this.#reloadPromise, this.#loadMorePromise])
         const item = await api.skill(skillId)
-        if (
-          this.lifetime.signal.aborted ||
-          generation !== this.#generation ||
-          workspace !== this.#workspaceId ||
-          this.#tab !== 'skills'
-        )
-          return false
+        if (this.lifetime.signal.aborted || scope !== this.#scope) return false
         const index = this.#items.findIndex((item) => item.resourceId === skillId)
         if (index >= 0) this.#items[index] = item
         this.#cursorStale = !!this.#nextCursor
@@ -455,8 +453,13 @@ class ResourceAdminPage {
         this.setNotice(undefined)
       } else if (op.lastSafeError?.message) this.setNotice(resourceFailureKey(op.lastSafeError.code), 'error')
       else this.setNotice('notice.failed', 'error')
-      if (!skillId) await this.reload(true)
-      return this.#loadState !== 'error' && op.state === 'succeeded'
+      if (!skillId) {
+        // A read that began before the operation finished cannot show its result.
+        await this.#reloadPromise
+        await this.reload(true)
+      }
+      // One skill was read by itself, so a list read that failed meanwhile says nothing about it.
+      return (!!skillId || this.#loadState !== 'error') && op.state === 'succeeded'
     } finally {
       if (this.#activeOperation === receipt.operationId) {
         this.#activeOperation = undefined
@@ -468,6 +471,7 @@ class ResourceAdminPage {
 
   #clearScope(): void {
     this.#generation++
+    this.#scope++
     this.#feedback.clear()
     this.#scan.clear()
     this.#activeOperation = undefined
@@ -475,15 +479,14 @@ class ResourceAdminPage {
   }
   scanSkills(): Promise<SkillScanReport | undefined> {
     return this.#scan.run({
-      allowed:
+      reading: () => this.#reloadPromise ?? this.#loadMorePromise,
+      allowed: () =>
         activePage === this &&
         this.#tab === 'skills' &&
         this.writable() &&
         this.#loadedTab === 'skills' &&
         this.#loadedWorkspace === this.#workspaceId &&
-        ['ready', 'empty'].includes(this.#loadState) &&
-        !this.#reloadPromise &&
-        !this.#loadMorePromise &&
+        (['ready', 'empty'].includes(this.#loadState) || !!this.#reloadPromise) &&
         !this.#activeOperation,
       refresh: () => this.api().refresh(),
       cancelled: (id) => this.#operations.get(id)?.state === 'cancelled',
@@ -676,7 +679,8 @@ class ResourceAdminPage {
   #itemName = (item: Item): string => (item.kind === 'skill' ? item.name : item.displayName)
 
   async toggleDesired(item: Item, next: boolean): Promise<void> {
-    if (this.#activeOperation || this.#reloadPromise || this.#loadMorePromise || !this.writable()) return
+    // A list read does not hold a switch back: the request names the revision the user saw.
+    if (this.#activeOperation || !this.writable()) return
     if (item.kind === 'skill' && item.sourceIdentity.scope === 'runtime') return
     const kind = item.kind === 'skill' ? 'Skill' : 'MCP'
     const summary = this.#t('action.request', {

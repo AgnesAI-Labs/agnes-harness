@@ -16,7 +16,11 @@ export function attachProcessBridge(
     active = false
     terminate()
   }
-  pipe.on('error', fail)
+  // The process dropped the pipe: Linux reports a reset when it closes with a reply unread. It may still
+  // be writing why it failed, so let it exit by itself; the command deadline still bounds it.
+  pipe.on('error', () => {
+    active = false
+  })
   pipe.on('data', (chunk: Buffer) => {
     if (!active) return
     buffer = Buffer.concat([buffer, chunk])

@@ -1,5 +1,6 @@
 import type { ResourceOperationReceipt, SkillScanReport } from '@agnes/protocol'
 
+const unavailableError = () => new Error('Skill scan is unavailable.')
 const scopeError = () =>
   Object.assign(new Error('Skill scan scope changed.'), { code: 'SKILL_SCAN_SCOPE_CHANGED' })
 export function isSkillScanScopeError(error: unknown): boolean {
@@ -28,16 +29,24 @@ export class SkillScanController {
     this.changed?.(report)
   }
   async run(options: {
-    allowed: boolean
+    allowed(): boolean
+    /** The list read in flight, if any. It only delays a scan; the scan the user asked for still runs. */
+    reading(): Promise<void> | undefined
     refresh(): Promise<ResourceOperationReceipt>
     track(receipt: ResourceOperationReceipt): Promise<boolean>
     completed(operationId: string): void
     cancelled(operationId: string): boolean
   }): Promise<SkillScanReport | undefined> {
-    if (!options.allowed || this.#running) throw new Error('Skill scan is unavailable.')
+    if (!options.allowed() || this.#running) throw unavailableError()
     this.#running = true
     const revision = this.#revision
     try {
+      for (let read = options.reading(); read; read = options.reading()) {
+        await read
+        if (revision !== this.#revision) throw scopeError()
+      }
+      // That read may have failed, or the page may have lost its place or its write access meanwhile.
+      if (!options.allowed()) throw unavailableError()
       const receipt = await options.refresh()
       if (revision !== this.#revision) throw scopeError()
       const completed = await options.track(receipt)

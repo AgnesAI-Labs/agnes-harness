@@ -197,6 +197,19 @@ async function until(assertion: () => void) {
   }
 }
 
+/**
+ * Waits out rebuilds that a late notification for the last edit can still start (Windows may report
+ * one save more than once), so the next step's baseline belongs to that edit alone.
+ */
+async function quiet() {
+  let builds: number
+  do {
+    builds = rebuilt.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  } while (rebuilt.mock.calls.length !== builds)
+  rebuilt.mockClear()
+}
+
 async function fixtureBuild(scratch: string) {
   const root = join(await realpath(scratch), 'packages/web')
   const build = await import('../tools/build.js')
@@ -342,13 +355,15 @@ describe('native file notifications', () => {
     expect(await readFile(summary, 'utf8')).toContain('workspace-change-summary')
     const vendor = await stat(output('vendor/conversation.js'))
     await writeFile(source('src/app.ts'), 'console.log("changed-app")')
-    await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
+    await until(() => expect(rebuilt).toHaveBeenCalled())
     expect(await readFile(output('app.js'), 'utf8')).toContain('changed-app')
+    await quiet()
     expect((await stat(output('vendor/conversation.js'))).mtimeMs).toBe(vendor.mtimeMs)
 
     const app = await stat(output('app.js'))
     await writeFile(source('public/styles/fixture.css'), '.changed-public { color: red }\n')
-    await until(() => expect(rebuilt).toHaveBeenCalledTimes(2))
+    await until(() => expect(rebuilt).toHaveBeenCalled())
+    await quiet()
     expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
     const css = await readFile(output('style.css'), 'utf8')
     expect(css).toContain('.changed-public')
@@ -357,7 +372,8 @@ describe('native file notifications', () => {
     expect(await readFile(output('vendor/workspace-read-scope.js'), 'utf8')).toContain('workspace-read-scope')
 
     await writeFile(source('src/workspace-change-summary.ts'), 'console.log("rebuilt-summary")')
-    await until(() => expect(rebuilt).toHaveBeenCalledTimes(3))
+    await until(() => expect(rebuilt).toHaveBeenCalled())
+    await quiet()
     expect(await readFile(summary, 'utf8')).toContain('rebuilt-summary')
     expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
   })
@@ -616,6 +632,15 @@ describe('controlled file notifications', () => {
     await edit(source('src/new-vendor.css'), '.new-vendor { color: blue }')
     await until(() => expect(rebuilt).toHaveBeenCalledTimes(2))
     expect(await readFile(output('style.css'), 'utf8')).toContain('.new-vendor')
+    expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
+  })
+
+  it('rebuilds only the styles when Windows also reports the folder of the edited stylesheet', async () => {
+    const app = await stat(output('app.js'))
+    await edit(source('public/styles/fixture.css'), '.changed-public { color: red }\n')
+    notify(source('public/styles'), 'change')
+    await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
+    expect(await readFile(output('style.css'), 'utf8')).toContain('.changed-public')
     expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
   })
 

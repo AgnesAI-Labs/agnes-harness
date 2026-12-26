@@ -127,6 +127,26 @@ await tools.echo(n=3)`,
   }
 })
 
+it.runIf(!windows)('reports why a Python cell failed while a tool reply is still unread', async () => {
+  const { ctx, executor } = context()
+  try {
+    // The sleep blocks the event loop, so the reply waits in the pipe when the cell closes it.
+    const result = await processRuntime(ctx, 'python', { rawIo: true }).run({
+      program: `import time
+call = asyncio.create_task(tools.echo(n=1))
+await asyncio.sleep(0)
+time.sleep(0.3)
+raise RuntimeError('cell failed')`,
+      bindings: createBridge(ctx),
+      limits: { wallMs: 5000, maxOutputChars: 65536 },
+    })
+    expect(result).toMatchObject({ status: 'error', error: { name: 'CodeError' }, subcalls: 1 })
+    expect(result.stderr).toContain('cell failed')
+  } finally {
+    await executor.killAll()
+  }
+})
+
 it.runIf(!windows)('preserves Python multiline literals, indentation and empty cells', async () => {
   const { ctx, executor } = context()
   const runtime = processRuntime(ctx, 'python', { rawIo: true })

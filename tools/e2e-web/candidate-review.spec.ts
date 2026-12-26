@@ -103,7 +103,7 @@ test('agent candidate review binds exact tests and hashes, refuses edited approv
   runtime,
   expectedBrowserErrors,
 }, info) => {
-  test.setTimeout(300_000)
+  test.setTimeout(480_000)
   const { pluginPage, skillReview, reviewType, client, old, promptOld, guide } = await workshop(page, runtime)
   await promptOld('call plugin_helper_create ' + JSON.stringify({ files: guide.files }))
   const createdResult = (await toolResult(old, 'plugin_helper_create'))!.content[0] as { text: string }

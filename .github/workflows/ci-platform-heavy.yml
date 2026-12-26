@@ -20,7 +20,8 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ inputs.runner }}
     # Matches the check job. Windows runs its heavy files one at a time.
-    timeout-minutes: 60
+    # A slow hosted Windows runner has needed 57 minutes for one shard.
+    timeout-minutes: 90
     steps:
       - name: preserve repository line endings
         run: git config --global core.autocrlf false

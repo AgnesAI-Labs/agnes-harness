@@ -31,16 +31,19 @@ it('packs every canonical selector once into sixteen Mac pairs and six Linux tri
     id: 'narrow-phone',
     args: ['narrow.spec.ts', '--grep', '375 en/light$'],
     widths: '375',
-    timeoutMinutes: 10,
+    timeoutMinutes: 15,
   })
   expect(matrices.linux.include.find((group: { id: string }) => group.id === 'batch-2')?.batches[0]).toEqual({
     id: 'main-13',
     args: ['v3-navigation.spec.ts'],
     widths: '',
-    timeoutMinutes: 15,
+    timeoutMinutes: 20,
   })
   const extended = source.linux.batches.filter((batch) => batch.timeoutMinutes === 15)
-  expect(new Set(extended.map((batch) => batch.id))).toEqual(new Set(['main-7', 'main-13', 'main-16']))
+  expect(new Set(extended.map((batch) => batch.id))).toEqual(
+    new Set(['main-1', 'main-2', 'main-4', 'main-5', 'main-7', 'main-12', 'main-16']),
+  )
+  expect(new Set(source.macos.batches.map((batch) => batch.timeoutMinutes))).toEqual(new Set([15]))
 })
 
 it('refuses missing, repeated or unknown batch references and unsafe selector changes', () => {

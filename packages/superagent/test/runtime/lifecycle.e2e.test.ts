@@ -350,5 +350,5 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   const archived = await client().session.list({ q: { archivedOnly: true } })
   expect(archived.items).toContainEqual(expect.objectContaining({ sessionId: worker.id, archived: true }))
   await daemon.stop()
-  // Windows runners take up to about 190 s here; leave the same room as the identity flow.
-}, 480_000)
+  // Windows runners take up to about 370 s here.
+}, 720_000)

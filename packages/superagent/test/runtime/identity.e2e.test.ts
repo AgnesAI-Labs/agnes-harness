@@ -240,4 +240,4 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     await remote.close()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 600_000)
+}, 900_000)

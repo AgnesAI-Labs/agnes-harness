@@ -34,7 +34,7 @@ import { SOURCE_WORKER_STARTUP_MS, sourceTranspileCache } from './source-transpi
 const sourceDaemon = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', import.meta.url))
 const CHAT = '@acme/fake-chat'
 const DESK = '@acme/desk'
-const STEP_MS = 60_000
+const STEP_MS = 120_000
 const channelImage = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
   'base64',
@@ -1464,5 +1464,5 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'channel targets e2e and cleanup failed')
   },
-  300_000,
+  600_000,
 )

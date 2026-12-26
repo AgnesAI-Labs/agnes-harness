@@ -60,7 +60,9 @@ const textOf = (content: unknown): string =>
       : ''
 
 const windows = process.platform === 'win32'
-const RESTART_READY_MS = windows ? 180_000 : 120_000
+// Only guards against a hang: the promise under test is RECOVERY_MS, counted from readiness. Hosted
+// Windows runners took 96 to 152 s to get here in eight nightly runs, and over 180 s in three later ones.
+const RESTART_READY_MS = windows ? 300_000 : 120_000
 /** The worker's commands as Windows PowerShell runs them in a session there: the same steps as the `sh` ones. */
 const powershellWork = (work: 'fix' | 'follow-up' | 'readme', branch: string): string =>
   work === 'follow-up'
@@ -462,7 +464,7 @@ it('routes a GitHub request to a ticket whose worker pushes and opens a PR, repl
     await run?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 600_000)
+}, 960_000)
 
 it('restart while busy: takes the waiting comment once within ten seconds of restoring service', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-superagent-busy-')))
@@ -586,4 +588,4 @@ it('restart while busy: takes the waiting comment once within ten seconds of res
     await run?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 540_000)
+}, 960_000)

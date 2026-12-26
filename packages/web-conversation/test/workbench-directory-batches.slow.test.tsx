@@ -3,7 +3,7 @@ import type { SessionWorkspaceEntry } from '@agnes/protocol'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
 import { workbenchSessionView } from '../src/workbench/file-read-scope.js'
-import { act } from './workbench-act.js'
+import { act, deferred } from './workbench-act.js'
 import {
   createDirectoryBatchFixture,
   directory,
@@ -63,12 +63,18 @@ it.each([1, 20, 200])(
       expect(expanded.peak).toBe(Math.min(4, count))
 
       const delay = (path: string) => (path === 'd0' ? 28 : 5)
+      // Rendering the click can outlast a reply timer. Hold the replies until the cleared tree
+      // has been observed, so the refreshed rows cannot replace it first.
+      const cleared = deferred<void>()
+      const reply = async (ms: number) => {
+        await Promise.all([wait(ms), cleared.promise])
+      }
       source.setBatchReply(async (items) => {
-        await wait(Math.max(...items.map(({ path }) => delay(path))))
+        await reply(Math.max(...items.map(({ path }) => delay(path))))
         return response(items, lists)
       })
       source.setListReply(async (path) => {
-        await wait(delay(path))
+        await reply(delay(path))
         return lists(path)
       })
       source.calls.length = 0
@@ -76,6 +82,7 @@ it.each([1, 20, 200])(
       const refreshedAt = performance.now()
       await click(refresh)
       expect(query(row('d0'))).toBeNull()
+      cleared.resolve()
       await vi.waitFor(() => expect(query(row('d0'))).not.toBeNull(), poll)
       const firstMs = performance.now() - refreshedAt
       await vi.waitFor(() => expect(query(refresh)?.getAttribute('aria-busy')).toBe('false'), poll)

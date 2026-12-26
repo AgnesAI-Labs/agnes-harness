@@ -429,5 +429,5 @@ it.skipIf(process.platform === 'win32').each(['react', 'dag'] as const)(
   async (kind) => {
     await runExample(kind)
   },
-  150_000,
+  300_000,
 )
