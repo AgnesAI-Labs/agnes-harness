@@ -6,13 +6,14 @@ type Metadata = {
   channel: string
   helperBuild: string
   keyId: string
-  teamId: string
+  teamId?: string
+  certificate?: string
   releaseSequence: number
   manifestSha256: string
 }
 export const contractSha256: string
 export const triple: string
-export function target(channel: 'debug' | 'release'): {
+export function target(channel: 'debug' | 'local' | 'release'): {
   out: string
   raw: string
   staged: string
@@ -32,6 +33,12 @@ export function verifyDebug(): {
 export function manifestBytes(archive: Buffer, size: number, trust?: Trust, debug?: Debug): Buffer
 export function readArtifact(directory: string): Input
 export function verifyArtifact(input: Input, key: KeyObject, trust?: Trust, debug?: Debug): Metadata
-export function verifyRelease(directory: string): { input: Input; metadata: Metadata; trust: Trust }
-export function packagedRelease(directory: string): ReturnType<typeof verifyRelease>
+export function verifyRelease(
+  directory: string,
+  channel?: 'local' | 'release',
+): { input: Input; metadata: Metadata; trust: Trust }
+export function packagedRelease(
+  directory: string,
+  channel?: 'local' | 'release',
+): ReturnType<typeof verifyRelease>
 export function runtimeDigest(directory: string): string

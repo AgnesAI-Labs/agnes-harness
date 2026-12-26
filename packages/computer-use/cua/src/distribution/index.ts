@@ -85,7 +85,9 @@ export function validateDistribution(input: Distribution, trust: DistributionTru
       m.triple === trust.triple &&
       Object.hasOwn(targets, m.triple) &&
       m.channel === trust.channel &&
-      (m.channel === 'release' || m.channel === 'debug'),
+      (m.channel === 'release' ||
+        m.channel === 'debug' ||
+        (m.channel === 'local' && m.triple.startsWith('darwin-'))),
   )
   const [provider, kind, entry] = targets[m.triple]
   requireValid(

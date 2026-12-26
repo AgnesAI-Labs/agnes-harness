@@ -29,8 +29,8 @@ export interface AnimatorOptions {
 }
 
 export function animatorExecutable(
-  platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
+  platform: NodeJS.Platform = process.platform, // guards-allow-platform: select the bundled native animator.
+  arch: string = process.arch, // guards-allow-platform: match the installed Helper architecture.
 ): string | undefined {
   if (platform !== 'darwin' && platform !== 'win32') return
   const name = platform === 'win32' ? 'agh-cua-animator.exe' : 'agh-cua-animator'

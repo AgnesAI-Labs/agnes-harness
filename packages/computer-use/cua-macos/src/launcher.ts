@@ -13,7 +13,8 @@ import { confirmPairing } from './pairing.js'
 
 export interface MacInstallation {
   readonly desktopControl?: DesktopStamp
-  readonly channel?: 'release'
+  readonly channel?: 'release' | 'local'
+  readonly certificate?: string
   readonly capabilitySet: string
   readonly debugIdentity?: string
   readonly teamId?: string
@@ -31,16 +32,18 @@ function sha(bytes: Buffer | string) {
 }
 function executable(install: MacInstallation, spec: LaunchSpec) {
   const release = install.channel === 'release'
+  const local = install.channel === 'local'
   const bin = join(install.app, 'Contents', 'MacOS', 'AGH Computer Use')
   if (
     install.capabilitySet !== macCapabilities.capabilitySet ||
-    (release
+    (local || release
       ? install.debugIdentity !== undefined
       : !install.debugIdentity || !/^[A-F0-9]{40}$/.test(install.debugIdentity)) ||
     spec.protocol !== nativeProtocol ||
     spec.platform !== 'darwin' ||
     spec.helperBuild !== install.helperBuild ||
-    !install.helperBuild.endsWith(release ? '+release' : '+debug') ||
+    !install.helperBuild.endsWith(local ? '+local' : release ? '+release' : '+debug') ||
+    (local && (!install.certificate || !/^[A-F0-9]{40}$/.test(install.certificate))) ||
     (release && (!install.teamId || !/^[A-Z0-9]{10}$/.test(install.teamId))) ||
     spec.manifestDigest !== install.manifestDigest ||
     realpathSync(bin) !== bin ||
@@ -54,9 +57,11 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
       '--strict',
       '--deep',
       '-R',
-      release
-        ? `=anchor apple generic and identifier "ai.agnes.computer-use" and certificate leaf[subject.OU] = "${install.teamId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
-        : `=identifier "ai.agnes.computer-use.debug" and certificate leaf = H"${install.debugIdentity}"`,
+      local
+        ? '=identifier "ai.agnes.computer-use.local" and certificate leaf = H"' + install.certificate + '"'
+        : release
+          ? `=anchor apple generic and identifier "ai.agnes.computer-use" and certificate leaf[subject.OU] = "${install.teamId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+          : `=identifier "ai.agnes.computer-use.debug" and certificate leaf = H"${install.debugIdentity}"`,
       install.app,
     ],
     { timeout: 3000, stdio: 'ignore' },
@@ -85,7 +90,7 @@ export function macDevelopmentDial(
   const interactive = target.kind !== 'sample'
   return async (spec, signal) => {
     signal.throwIfAborted()
-    if (install.channel === 'release' && target.kind !== 'desktop') throw new Error('DESKTOP_REQUIRED')
+    if (install.channel && target.kind !== 'desktop') throw new Error('DESKTOP_REQUIRED')
     const approvalExpiresAt = target.kind === 'desktop' ? target.approvalExpiresAt : undefined
     const bin = executable(install, spec)
     const desktopControl = install.desktopControl ?? macControlStamp(bin)

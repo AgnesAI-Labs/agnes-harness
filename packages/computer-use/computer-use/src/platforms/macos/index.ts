@@ -23,16 +23,17 @@ export function macNativeAction(
     actionCatalog: macActionCatalog,
     afterHandoff: (profile, id, seq) => afterHandoff(home, profile, id, seq),
     acquire: (scope, signal) => acquireMacPlatform(payload, home, viewer, scope, signal),
-    ...(payload.channel !== 'release' && {
-      diagnostics: {
-        select: () => ({
-          local: process.env.AGH_DESKTOP_CHILD !== '1' && !existsSync(join(home, 'desktop-access.json')),
-          sample: 'AGH Computer Use',
-        }),
-        open: ({ profile, identity, id, op, current, stop }, signal) =>
-          connectLocal(payload, profile, home, identity.integrity, id, op, current, stop, signal),
-      },
-    }),
+    ...(payload.channel !== 'release' &&
+      payload.channel !== 'local' && {
+        diagnostics: {
+          select: () => ({
+            local: process.env.AGH_DESKTOP_CHILD !== '1' && !existsSync(join(home, 'desktop-access.json')),
+            sample: 'AGH Computer Use',
+          }),
+          open: ({ profile, identity, id, op, current, stop }, signal) =>
+            connectLocal(payload, profile, home, identity.integrity, id, op, current, stop, signal),
+        },
+      }),
   })
 }
 
@@ -55,7 +56,7 @@ export const macOS = {
 }
 
 async function runActions(payload: MacPayload, session: string, io: IO, json: boolean, integrity: string) {
-  if (payload.channel === 'release' || json) throw Error('DESKTOP_REQUIRED')
+  if (payload.channel === 'release' || payload.channel === 'local' || json) throw Error('DESKTOP_REQUIRED')
   const home = io.env?.AGH_HOME
   if (!home || !desktopLocator(home)) throw Error('DESKTOP_UNAVAILABLE')
   const abort = new AbortController()

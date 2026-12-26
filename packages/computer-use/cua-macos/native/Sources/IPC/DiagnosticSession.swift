@@ -197,7 +197,9 @@
         try fields.fields(["socket", "challenge"])
       }
       let config = try JSONDecoder().decode(Bootstrap.self, from: bytes)
-      #if AGH_RELEASE
+      #if AGH_LOCAL_SIGNED
+        try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+local"))
+      #elseif AGH_RELEASE
         try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+release"))
       #else
         try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+debug"))

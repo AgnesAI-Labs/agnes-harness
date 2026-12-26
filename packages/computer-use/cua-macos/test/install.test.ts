@@ -91,9 +91,9 @@ const key = generateKeyPairSync('ed25519')
 function fixture(
   sequence: number,
   build = sequence,
-  channel: 'debug' | 'release' = 'release',
+  channel: 'debug' | 'local' | 'release' = 'release',
   debugIdentity?: string,
-  capabilitySet = channel === 'release' || debugIdentity ? 'macos-ax-v1' : 'diagnostics-v1',
+  capabilitySet = channel !== 'debug' || debugIdentity ? 'macos-ax-v1' : 'diagnostics-v1',
 ): MacPayload {
   const locals: Buffer[] = []
   const central: Buffer[] = []
@@ -140,8 +140,8 @@ function fixture(
   const archive = Buffer.concat([...locals, directory, end])
   const contractSha256 = 'a'.repeat(64)
   const release = channel === 'release'
-  const publisher = release ? 'ABCDE12345' : (debugIdentity ?? 'adhoc')
-  const keyId = release ? 'release-1' : 'debug-local'
+  const publisher = channel === 'local' ? 'A'.repeat(40) : release ? 'ABCDE12345' : (debugIdentity ?? 'adhoc')
+  const keyId = channel === 'local' ? 'local-1' : release ? 'release-1' : 'debug-local'
   const manifest = Buffer.from(
     JSON.stringify({
       schema: 1,
@@ -158,7 +158,11 @@ function fixture(
       sha256: sha(archive),
       sizeBytes: archive.length,
       expandedBytes,
-      identity: { kind: 'apple', id: `ai.agnes.computer-use${release ? '' : '.debug'}`, publisher },
+      identity: {
+        kind: 'apple',
+        id: `ai.agnes.computer-use${release ? '' : channel === 'local' ? '.local' : '.debug'}`,
+        publisher,
+      },
       capabilitySet,
       keyId,
     }),
@@ -171,16 +175,25 @@ function fixture(
     archive: archive.toString('base64'),
     contractSha256,
     publicKey: Buffer.from(signingKey.publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
-    ...(release
+    ...(channel === 'local'
       ? {
-          channel: 'release' as const,
-          keyId: 'release-1' as const,
-          helperBuild: `${build}.0.0+release`,
-          teamId: publisher,
+          channel: 'local' as const,
+          keyId: 'local-1' as const,
+          helperBuild: String(build) + '.0.0+local',
+          certificate: publisher,
           releaseSequence: sequence,
           manifestSha256: sha(manifest),
         }
-      : {}),
+      : release
+        ? {
+            channel: 'release' as const,
+            keyId: 'release-1' as const,
+            helperBuild: `${build}.0.0+release`,
+            teamId: publisher,
+            releaseSequence: sequence,
+            manifestSha256: sha(manifest),
+          }
+        : {}),
   }
 }
 
@@ -190,7 +203,7 @@ it('reports absence without creating a directory and refuses a redirected Applic
   const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
   const home = temporaryHome()
   const installer = macInstaller(empty, home, owner)
-  expect(installer.app).toBe(join(home, 'Applications/AGH Computer Use.app'))
+  expect(installer.app).toBe(join(home, 'Applications/AGH Computer Use Dev.app'))
   expect(installer.verify).toThrow(/^NOT_INSTALLED$/)
   expect(installer.install).toThrow()
   expect(readdirSync(home)).toEqual([])
@@ -214,6 +227,24 @@ mac('retires only the verified history owner before releasing a shared app', () 
   for (const scope of [a, b]) writeFileSync(epoch(scope), Buffer.alloc(32), { mode: 0o600 })
   first.install()
   const stale = first.removal()
+  const legacy = join(home, 'Applications/AGH Computer Use.app')
+  renameSync(first.app, legacy)
+  expect(() => second.install()).toThrow('UPDATE_DEFERRED')
+  first.install()
+  expect(existsSync(legacy)).toBe(false)
+  const local = fixture(1, 1, 'local')
+  const packaged = macInstaller(local, home, a)
+  packaged.install()
+  expect(packaged.verify()).toMatchObject({ channel: 'local', capabilitySet: 'macos-ax-v1' })
+  expect(first.verify().app).toBe(join(home, 'Applications/AGH Computer Use Dev.app'))
+  expect(packaged.app).toBe(join(home, 'Applications/AGH Computer Use.app'))
+  for (const change of [{ certificate: 'B'.repeat(40) }, { channel: 'release' }, { keyId: 'debug-local' }])
+    expect(macInstaller({ ...local, ...change } as MacPayload, home, a).verify).toThrow(
+      'UNTRUSTED_DISTRIBUTION',
+    )
+  macInstaller(fixture(2, 2, 'local'), home, a).install()
+  expect(packaged.install).toThrow('DOWNGRADE_REFUSED')
+
   second.install()
   expect(() => first.uninstall(stale)).toThrow('STALE_REVISION')
   expect(existsSync(epoch(a))).toBe(true)
@@ -372,7 +403,13 @@ mac('never adopts a redirected registry or a changed debug build', () => {
   const old = macInstaller(fixture(1, 1, 'debug'), home, owner)
   old.install()
   expect(macInstaller(fixture(2, 2, 'debug'), home, owner).install).toThrow()
-  expect(macInstaller(fixture(1), home, owner).install).toThrow('UNVERIFIED_HELPER')
+  const release = macInstaller(fixture(1), home, owner)
+  // A pre-Dev debug app in the production slot must not be adopted.
+  renameSync(old.app, release.app)
+  expect(release.install).toThrow('UNVERIFIED_HELPER')
+  renameSync(release.app, old.app)
+  release.install()
+  expect(release.verify().app).not.toBe(old.verify().app)
   const registry = join(home, 'Library/Application Support/AGH Computer Use')
   const record = join(registry, 'debug.json')
   const bytes = readFileSync(record)

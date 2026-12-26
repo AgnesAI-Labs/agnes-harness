@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
 import {
   cpSync,
   lstatSync,
@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateRawSync } from 'node:zlib'
 import diagnostics from './diagnostics.json' with { type: 'json' }
+import { windowsTrust } from './release.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const native = join(root, 'native')
@@ -45,7 +46,17 @@ const contractSha256 = hash(
 
 assert.equal(triple, 'win32-x64', 'Unsupported target')
 const entry = `${product}.exe`
-const identity = { kind: 'authenticode', id: `${product}.debug`, publisher: 'unsigned-debug' }
+const release = channel === 'release' ? windowsTrust() : undefined
+const identity = {
+  kind: 'authenticode',
+  id: release ? product : product + '.debug',
+  publisher: release?.publisher ?? 'unsigned-debug',
+}
+function signHelper(folder) {
+  for (const ext of ['.exe', '.dll']) {
+    run('signtool.exe', ['sign', '/sha1', release.publisher, '/fd', 'SHA256', join(folder, product + ext)])
+  }
+}
 function compile(temp) {
   const project = 'AGHComputerUse/AGHComputerUse.csproj'
   const target = ['-r', 'win-x64']
@@ -178,7 +189,7 @@ function manifest(zip, expandedBytes) {
       triple,
       channel,
       helperBuild,
-      releaseSequence: 1,
+      releaseSequence: release?.releaseSequence ?? 1,
       contractSha256,
       bundle: 'helper.zip',
       entry,
@@ -186,7 +197,7 @@ function manifest(zip, expandedBytes) {
       sizeBytes: zip.length,
       expandedBytes,
       identity,
-      keyId: 'debug-local',
+      keyId: release ? 'release-1' : 'debug-local',
     })}\n`,
   )
 }
@@ -194,19 +205,25 @@ function manifest(zip, expandedBytes) {
 // Development builds get an ephemeral signing key. Keep only its public half
 // outside the distribution. This is never a release trust anchor.
 export function stage() {
-  assert.equal(channel, 'debug', 'Release requires the isolated platform signing pipeline')
   assert.deepEqual(JSON.parse(readFileSync(join(raw, 'build.json'))), { helperBuild, contractSha256, triple })
   const temp = mkdtempSync(join(out, 'stage-'))
   const payload = mkdtempSync(join(out, 'payload-'))
   try {
     assemble(payload)
+    if (release) signHelper(payload)
     const path = join(temp, 'helper.zip')
     archive(payload, path)
     const bytes = manifest(readFileSync(path), expanded(payload))
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const { privateKey, publicKey } = release
+      ? {
+          privateKey: createPrivateKey(readFileSync(process.env.AGH_CU_MANIFEST_KEY)),
+          publicKey: release.publicKey,
+        }
+      : generateKeyPairSync('ed25519')
+    assert(createPublicKey(privateKey).equals(publicKey))
     writeFileSync(join(temp, 'manifest.json'), bytes)
     writeFileSync(join(temp, 'manifest.sig'), sign(null, bytes, privateKey))
-    writeFileSync(join(raw, 'debug.pub'), publicKey.export({ format: 'pem', type: 'spki' }))
+    if (!release) writeFileSync(join(raw, 'debug.pub'), publicKey.export({ format: 'pem', type: 'spki' }))
     rmSync(staged, { recursive: true, force: true })
     renameSync(temp, staged)
   } finally {
@@ -216,7 +233,6 @@ export function stage() {
 }
 
 export function verifyStage() {
-  assert.equal(channel, 'debug', 'Release verification requires pinned release trust')
   assert.deepEqual(readdirSync(staged).sort(), ['helper.zip', 'manifest.json', 'manifest.sig'])
   const read = (name) => {
     const file = join(staged, name)
@@ -224,7 +240,10 @@ export function verifyStage() {
     return readFileSync(file)
   }
   const bytes = read('manifest.json')
-  assert(verify(null, bytes, readFileSync(join(raw, 'debug.pub')), read('manifest.sig')), 'Invalid signature')
+  assert(
+    verify(null, bytes, release?.publicKey ?? readFileSync(join(raw, 'debug.pub')), read('manifest.sig')),
+    'Invalid signature',
+  )
   const zip = read('helper.zip')
   assert(bytes.equals(manifest(zip, JSON.parse(bytes).expandedBytes)), 'Archive or contract mismatch')
   const temp = mkdtempSync(join(out, 'verify-'))

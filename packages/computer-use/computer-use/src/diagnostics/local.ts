@@ -21,7 +21,11 @@ export async function connectLocal(
   stop: () => void,
   signal: AbortSignal,
 ) {
-  if (payload.channel === 'release' || (first.method !== 'findApps' && first.method !== 'listApps'))
+  if (
+    payload.channel === 'release' ||
+    payload.channel === 'local' ||
+    (first.method !== 'findApps' && first.method !== 'listApps')
+  )
     throw Error('PAIRING_REQUIRED')
   const sample = first.method === 'findApps' && first.params.query === 'AGH Computer Use'
   const route = sample ? macApproval(home, id, 'AGH Computer Use', integrity, stop) : undefined

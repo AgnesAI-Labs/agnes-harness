@@ -18,6 +18,7 @@ export type State = {
   update: boolean
   installed: boolean
   requested: boolean
+  developmentHelper?: boolean
   helper: boolean
   ready: boolean
   desktopPeer: 'verified' | 'mismatch' | 'unavailable'
@@ -42,6 +43,7 @@ type PackageValue = Pick<State, 'enabled' | 'update' | 'installed' | 'requested'
 type DeviceValue = Pick<
   State,
   | 'helper'
+  | 'developmentHelper'
   | 'ready'
   | 'desktopPeer'
   | 'connection'
@@ -104,6 +106,7 @@ function deviceOf(state: State): DeviceValue {
   const permissions = state.permissions ?? { accessibility: null, screenRecording: null }
   return {
     helper: state.helper === true,
+    developmentHelper: state.developmentHelper === true,
     ready: state.ready === true,
     desktopPeer:
       state.desktopPeer === 'verified' || state.desktopPeer === 'mismatch'

@@ -71,7 +71,7 @@ export async function interactive<T>(
 
 async function perform(command: Command, payload: MacPayload, io: IO, json: boolean, abort: AbortController) {
   if (typeof command === 'object') {
-    if (payload.channel === 'release') throw new Error('DESKTOP_REQUIRED')
+    if (payload.channel === 'release' || payload.channel === 'local') throw new Error('DESKTOP_REQUIRED')
     if (!io.stdin.isTTY || !io.stderr?.isTTY || (!json && !io.stdout.isTTY)) throw new Error('TTY_REQUIRED')
   }
   const { homedir: home, uid } = userInfo()

@@ -26,7 +26,7 @@ export type Copy = {
   source: Source | null
   debug?: { identity: string; files: FileRecord }
 }
-type Channel = 'debug' | 'release'
+type Channel = 'debug' | 'local' | 'release'
 
 // During a switch, current is always the committed side. The saved inode pairs
 // distinguish a crash before rename from a crash after it, even for equal bytes.

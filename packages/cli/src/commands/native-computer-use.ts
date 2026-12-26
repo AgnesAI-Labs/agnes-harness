@@ -8,7 +8,7 @@ const messages: Record<string, string> = {
   NOT_INSTALLED: '请先运行 agh computer-use install。',
   UPDATE_DEFERRED: '本机组件暂时无法更新。请核对共享安装的登记配置及是否存在未完成的更新。',
   UNVERIFIED_HELPER:
-    '安装目录或应用与本版不匹配。请核对 ~/Applications/AGH Computer Use.app，保留已有文件并移走冲突副本后重新安装。',
+    '安装目录或应用与本版不匹配。请核对 ~/Applications 中的 AGH Computer Use.app（开发版为 AGH Computer Use Dev.app），保留已有文件并移走冲突副本后重新安装。',
   UNTRUSTED_DISTRIBUTION: '构建制品未通过签名验证，请核对安装包来源和版本。',
   HELPER_RUNNING: '应用正在使用，请先结束配对并关闭权限窗口。',
   DESKTOP_UNAVAILABLE: '无法验证当前桌面或引导程序。请解锁屏幕并关闭其他配对和引导窗口。',

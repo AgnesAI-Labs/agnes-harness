@@ -51,18 +51,30 @@ export function workbenchPort(env = process.env, portFile) {
 export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env = process.env }) {
   const runtime = packaged ? join(resourcesPath, 'runtime') : join(appPath, '..', 'cli', 'dist', 'local')
   const manifest = join(runtime, 'desktop-runtime.json')
-  const pair =
-    packaged && existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).macCua : undefined
+  const metadata = packaged && existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : undefined
+  const pair = metadata?.macCua
+  const win = metadata?.windowsCua
+  const windowsRelease =
+    !pair &&
+    metadata?.platform === 'win32' &&
+    metadata.arch === 'x64' &&
+    win?.channel === 'release' &&
+    win.keyId === 'release-1' &&
+    /^[A-F0-9]{40}$/.test(win.publisher) &&
+    /^[a-f0-9]{64}$/.test(win.manifestSha256) &&
+    Number.isSafeInteger(win.releaseSequence) &&
+    win.releaseSequence > 0 &&
+    win.helperBuild?.endsWith('+release')
   const macRelease =
-    pair?.channel === 'release' &&
-    pair.keyId === 'release-1' &&
-    /^[A-Z0-9]{10}$/.test(pair.teamId) &&
+    ((pair?.channel === 'release' && pair.keyId === 'release-1' && /^[A-Z0-9]{10}$/.test(pair.teamId)) ||
+      (pair?.channel === 'local' && pair.keyId === 'local-1' && /^[A-F0-9]{40}$/.test(pair.certificate))) &&
     /^[a-f0-9]{64}$/.test(pair.manifestSha256) &&
     Number.isSafeInteger(pair.releaseSequence) &&
     pair.releaseSequence > 0 &&
-    pair.helperBuild?.endsWith('+release')
+    pair.helperBuild?.endsWith('+' + pair.channel)
   return {
     macRelease,
+    windowsRelease,
     entry: join(runtime, 'agnes.mjs'),
     macDevelopment: !packaged && existsSync(join(runtime, 'mac-development-runtime.json')),
     windowsDevelopment: !packaged && existsSync(join(runtime, 'windows-development-runtime.json')),

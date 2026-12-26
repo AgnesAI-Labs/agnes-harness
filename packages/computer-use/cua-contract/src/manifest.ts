@@ -13,7 +13,7 @@ export type Manifest = Readonly<{
   product: 'AGH Computer Use'
   provider: '@agnes/cua-macos' | '@agnes/cua-windows' | '@agnes/cua-linux'
   triple: 'darwin-arm64' | 'darwin-x64' | 'win32-x64' | 'linux-arm64' | 'linux-x64'
-  channel: 'debug' | 'release'
+  channel: 'debug' | 'local' | 'release'
   helperBuild: string
   releaseSequence: number
   protocol: { min: number; max: number }

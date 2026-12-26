@@ -5,10 +5,17 @@
   // A local guide may also be opened by Finder. The CLI checks its own receipt
   // separately. Never take an app path, identity or requirement from the caller.
   struct InstalledApp {
-    #if AGH_RELEASE
+    #if AGH_LOCAL_SIGNED
+      static let identifier = "ai.agnes.computer-use.local"
+    #elseif AGH_RELEASE
       static let identifier = "ai.agnes.computer-use"
     #else
       static let identifier = "ai.agnes.computer-use.debug"
+    #endif
+    #if DEBUG && !AGH_RELEASE
+      static let filename = "AGH Computer Use Dev.app"
+    #else
+      static let filename = "AGH Computer Use.app"
     #endif
     private let app: URL
     private let executable: URL
@@ -34,7 +41,7 @@
         throw Refusal.forbidden
       }
       app = URL(fileURLWithPath: String(cString: home), isDirectory: true)
-        .appendingPathComponent("Applications/AGH Computer Use.app", isDirectory: true)
+        .appendingPathComponent("Applications/" + Self.filename, isDirectory: true)
       executable = app.appendingPathComponent("Contents/MacOS/AGH Computer Use", isDirectory: false)
       guard Bundle.main.bundleURL.path == app.path,
         Bundle.main.executableURL?.path == executable.path,
@@ -70,7 +77,7 @@
         SecCodeCopySelf(flags, &running) == errSecSuccess, let running
       else { return false }
       let hex = hash.map { String(format: "%02x", $0) }.joined()
-      #if AGH_RELEASE
+      #if AGH_RELEASE && !AGH_LOCAL_SIGNED
         let prefix =
           "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and "
       #else

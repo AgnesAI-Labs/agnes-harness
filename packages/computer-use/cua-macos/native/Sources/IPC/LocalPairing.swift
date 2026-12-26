@@ -9,11 +9,7 @@
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
-      #if AGH_RELEASE
-        let expectedIdentifier = "ai.agnes.computer-use"
-      #else
-        let expectedIdentifier = "ai.agnes.computer-use.debug"
-      #endif
+      let expectedIdentifier = InstalledApp.identifier
       guard Bundle.main.bundleIdentifier == expectedIdentifier,
         IndependentLaunch.host > 1, desktopAvailable(), Permissions.probe().ready
       else { throw Refusal.forbidden }

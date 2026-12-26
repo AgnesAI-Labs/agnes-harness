@@ -28,16 +28,19 @@ import {
   verifyRelease,
 } from './artifact.mjs'
 import { debugInputs, helperEntitlements, signDebug } from './debug.mjs'
+import { localId, localTrust, signLocalCode, signLocalManifest } from './local-signing.mjs'
 import { notarize, releaseId, signingInputs, signManifest } from './release.mjs'
 
 const native = join(root, 'native')
 const [flag, channel, ...extra] = process.argv.slice(2)
 assert(
-  flag === '--configuration' && ['debug', 'release'].includes(channel) && !extra.length,
-  'Expected --configuration debug|release',
+  flag === '--configuration' && ['debug', 'local', 'release'].includes(channel) && !extra.length,
+  'Expected --configuration debug|local|release',
 )
 const { raw, staged, helperBuild, out } = target(channel)
-const release = channel === 'release'
+const local = channel === 'local'
+const release = channel !== 'debug'
+const configuration = release ? 'release' : 'debug'
 const debug = release ? undefined : debugInputs()
 const run = (cmd, args, cwd = native) => execFileSync(cmd, args, { cwd, stdio: 'inherit' })
 function compile(temp) {
@@ -49,14 +52,15 @@ function compile(temp) {
   try {
     const args = ['--scratch-path', scratch]
     const flags = release ? ['-Xswiftc', '-DAGH_RELEASE'] : []
+    if (local) flags.push('-Xswiftc', '-DAGH_LOCAL_SIGNED')
     run('/usr/bin/swift', ['package', ...args, 'resolve'])
     assert.equal(lockDigest(), before, 'Swift package lock drift')
-    run('/usr/bin/swift', ['test', ...args, '-c', channel, ...flags])
-    run('/usr/bin/swift', ['build', ...args, '-c', channel, ...flags, '--product', 'AGHComputerUse'])
+    run('/usr/bin/swift', ['test', ...args, '-c', configuration, ...flags])
+    run('/usr/bin/swift', ['build', ...args, '-c', configuration, ...flags, '--product', 'AGHComputerUse'])
     assert.equal(lockDigest(), before, 'Swift package lock drift')
     const bin = execFileSync(
       '/usr/bin/swift',
-      ['build', ...args, '-c', channel, ...flags, '--show-bin-path'],
+      ['build', ...args, '-c', configuration, ...flags, '--show-bin-path'],
       {
         cwd: native,
         encoding: 'utf8',
@@ -75,18 +79,24 @@ function assemble(payload, signing, work) {
   mkdirSync(resources)
   const icons = join(payload, 'Control.iconset')
   mkdirSync(icons)
-  run('/usr/bin/swift', [join(root, 'scripts', 'icon.swift'), icons])
+  run('/usr/bin/swift', [
+    join(root, 'scripts', 'icon.swift'),
+    icons,
+    join(root, '../../web/public/favicon.png'),
+  ])
   run('/usr/bin/iconutil', ['-c', 'icns', '-o', join(resources, 'Control.icns'), icons])
   rmSync(icons, { recursive: true })
   cpSync(join(raw, product), join(contents, 'MacOS', product))
   cpSync(join(native, 'Info.plist'), join(contents, 'Info.plist'))
   const plist = join(contents, 'Info.plist')
   if (!signing) {
+    for (const key of ['CFBundleName', 'CFBundleDisplayName'])
+      run('/usr/bin/plutil', ['-replace', key, '-string', 'AGH Computer Use Dev', plist])
     if (debug.identity !== 'adhoc')
       run('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', String(debug.sequence), plist])
     return signDebug(app, debug)
   }
-  run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', releaseId, plist])
+  run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', local ? localId : releaseId, plist])
   run('/usr/bin/plutil', [
     '-replace',
     'CFBundleVersion',
@@ -94,6 +104,7 @@ function assemble(payload, signing, work) {
     String(signing.trust.releaseSequence),
     plist,
   ])
+  if (local) return signLocalCode(app, ['--options', 'runtime', '--entitlements', helperEntitlements])
   run('/usr/bin/codesign', [
     '--force',
     '--sign',
@@ -141,7 +152,7 @@ function buildRecord(directory) {
 }
 
 export function stage() {
-  const signing = release ? signingInputs() : undefined
+  const signing = local ? { trust: localTrust() } : release ? signingInputs() : undefined
   assert.deepEqual(
     JSON.parse(readFileSync(join(raw, 'build.json'))),
     buildRecord(raw),
@@ -158,8 +169,11 @@ export function stage() {
     const bytes = manifestBytes(readFileSync(path), expanded(payload), signing?.trust, debug)
     writeFileSync(join(result, 'manifest.json'), bytes)
     if (signing) {
-      writeFileSync(join(result, 'manifest.sig'), signManifest(bytes, signing))
-      verifyRelease(result)
+      writeFileSync(
+        join(result, 'manifest.sig'),
+        local ? signLocalManifest(bytes) : signManifest(bytes, signing),
+      )
+      verifyRelease(result, channel)
     } else {
       const { privateKey, publicKey } = generateKeyPairSync('ed25519')
       writeFileSync(join(result, 'manifest.sig'), sign(null, bytes, privateKey))
@@ -173,6 +187,6 @@ export function stage() {
 }
 
 export function verifyStage() {
-  if (release) return verifyRelease(staged)
+  if (release) return verifyRelease(staged, channel)
   return verifyDebug()
 }

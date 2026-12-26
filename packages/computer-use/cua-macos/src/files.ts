@@ -15,7 +15,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
+
+declare const __AGH_RELEASE_MAC_CUA__: boolean
 
 export const name = 'AGH Computer Use.app'
 export const executable = 'Contents/MacOS/AGH Computer Use'
@@ -90,6 +93,18 @@ const options = { timeout: 5000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } 
 // Node renameSync replaces empty directories. Only Darwin RENAME_EXCL (0x4)
 // may publish to an absent path. Swap verified directories atomically with RENAME_SWAP (0x2).
 export function moveExclusive(from: string, to: string, exchange = false) {
+  // Packaged CLI and worker ship the matching system-node addon. Customer
+  // machines need neither Xcode nor the developer-only Python bridge.
+  if (typeof __AGH_RELEASE_MAC_CUA__ !== 'undefined' && __AGH_RELEASE_MAC_CUA__) {
+    const native = createRequire(import.meta.url)('@agnes/system-node/native')
+    try {
+      if (exchange) native.exchangePrivateDirectories(from, to)
+      else native.renameDirectoryNoReplace(from, to)
+      return
+    } catch {
+      throw new Error('INSTALL_CONFLICT')
+    }
+  }
   const python = [
     '/Library/Developer/CommandLineTools/usr/bin/python3',
     '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',

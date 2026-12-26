@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { directory, executable, idle, name, present, requireSafe, stage } from './files.js'
+import { directory, executable, idle, moveExclusive, name, present, requireSafe, stage } from './files.js'
 import { type MacPayload, paired, sha, verifyApp } from './pair.js'
 import {
   type Copy,
@@ -40,10 +40,11 @@ type Removal = {
 export function macInstaller(payload: MacPayload, home: string, scope: MacOwner) {
   const embedded = { ...payload }
   const channel = embedded.channel ?? 'debug'
-  const debugIdentity = embedded.channel === 'release' ? undefined : embedded.debugIdentity
+  const debugIdentity =
+    embedded.channel === 'release' || embedded.channel === 'local' ? undefined : embedded.debugIdentity
   const owner = ownerRef(scope)
   const parent = join(home, 'Applications')
-  const app = join(parent, name)
+  const app = join(parent, channel === 'debug' ? 'AGH Computer Use Dev.app' : name)
 
   function installed() {
     directory(home)
@@ -122,6 +123,9 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
         contractSha256: manifest.contractSha256,
         manifestDigest: digest,
         executableSha256: sha(binary),
+        ...(embedded.channel === 'local'
+          ? { channel: 'local' as const, certificate: embedded.certificate }
+          : {}),
         ...(embedded.channel === 'release' ? { channel: 'release' as const, teamId: embedded.teamId } : {}),
       }
     })
@@ -141,10 +145,22 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
         const revision = state.revision + 1
         if (highWater?.debugIdentity && highWater.debugIdentity !== debugIdentity)
           throw new Error('SIGNING_IDENTITY_CHANGED')
-        if (highWater && (channel === 'release' || highWater.debugIdentity)) {
+        if (highWater && (channel !== 'debug' || highWater.debugIdentity)) {
           if (sequence < highWater.sequence) throw new Error('DOWNGRADE_REFUSED')
           if (sequence === highWater.sequence && digest !== highWater.digest)
             throw new Error('RELEASE_CONFLICT')
+        }
+        // Installed builds used to share the development filename. Only move
+        // the registered, idle copy under the installer lock, never a namesake.
+        if (channel === 'debug' && !initial.pending && initial.current && !present(app)) {
+          const original = join(parent, name)
+          if (present(original) && rootId(original) === initial.current.root) {
+            if (!initial.owners.includes(owner) || initial.owners.length !== 1)
+              throw new Error('UPDATE_DEFERRED')
+            check(original, initial.current)
+            idle(original)
+            moveExclusive(original, app)
+          }
         }
         const repair = !!current && !installed()
         if (repair) {
@@ -157,11 +173,11 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
             return
           }
           if (!owners.includes(owner) || owners.length !== 1) throw new Error('UPDATE_DEFERRED')
-          requireSafe(channel === 'release' || debugIdentity)
+          requireSafe(channel !== 'debug' || debugIdentity)
           idle(app)
         }
         const source =
-          channel === 'release'
+          channel !== 'debug'
             ? { manifest: embedded.manifest, archive: embedded.archive, signature: embedded.signature }
             : null
         const next = (root: string): RecordState => ({

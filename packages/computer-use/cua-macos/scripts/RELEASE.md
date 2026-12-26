@@ -1,5 +1,7 @@
 # Signed AGH Computer Use builds for macOS
 
+For the self-signed GitHub Actions pipeline see [Desktop packaging](../../README.md#desktop-installers). The steps below cover the separate Apple Developer ID channel.
+
 Use a clean, isolated macOS runner for each architecture. The following release steps
 write build outputs. Both stage and Desktop packaging submit software to Apple.
 Only run those steps in an authorized signing job. They do not publish the output.
@@ -45,7 +47,7 @@ and [notarization guide](https://developer.apple.com/documentation/security/nota
 
 The signed set in `dist/native/darwin-<arch>/release/staged` contains exactly
 `helper.zip`, `manifest.json` and `manifest.sig`. Schema 1 binds the helper build
-`<provider-version>+release`, protocol 1, contract hash, release sequence, team,
+`<provider-version>+release`, protocol 2, contract hash, release sequence, team,
 bundle identity, capability set `macos-ax-v1`, sizes and archive SHA-256. Verification
 checks the Host archive policy before extraction and checks the extracted app again.
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { windowsMetadata } from '../../computer-use/cua-windows/scripts/release.mjs'
 
 export const computerUsePayload = 'bundled-plugins/computer-use'
 
@@ -29,12 +30,19 @@ function writeWindowsComputerUsePayload(
   }
 }
 
-export function buildWindowsPayload(packages: string, out: string) {
+export function buildWindowsPayload(packages: string, out: string, release = false) {
   const root = join(packages, '..')
   for (const step of ['build:native', 'stage', 'verify']) {
     execFileSync(
       process.execPath,
-      ['tools/toolchain/run.mjs', '--filter', '@agnes/cua-windows', step, '--configuration', 'debug'],
+      [
+        'tools/toolchain/run.mjs',
+        '--filter',
+        '@agnes/cua-windows',
+        step,
+        '--configuration',
+        release ? 'release' : 'debug',
+      ],
       { cwd: root, stdio: 'inherit' },
     )
   }
@@ -48,9 +56,21 @@ export function buildWindowsPayload(packages: string, out: string) {
   const manifest = readFileSync(join(staged, 'manifest.json'))
   const signature = readFileSync(join(staged, 'manifest.sig'))
   const archive = readFileSync(join(staged, 'helper.zip'))
-  const publicKey = join(raw, 'debug.pub')
-  if (!existsSync(publicKey)) throw new Error('Missing debug signing key')
-  writeWindowsComputerUsePayload(out, { manifest, signature, archive })
+  const publicKey = release ? process.env.AGH_CU_PUBLIC_KEY : join(raw, 'debug.pub')
+  if (!publicKey || !existsSync(publicKey)) throw new Error('Missing Windows signing key')
+  const native = writeWindowsComputerUsePayload(out, { manifest, signature, archive })
+  if (release) {
+    const metadata = windowsMetadata(out)
+    if (metadata.helperBuild !== build.helperBuild) throw Error('Unexpected Windows helper build')
+    return {
+      trust: {
+        ...metadata,
+        publicKey: readFileSync(publicKey).toString('base64'),
+        contractSha256: build.contractSha256,
+      },
+      native,
+    }
+  }
   const parsed = JSON.parse(manifest.toString('utf8')) as {
     channel: string
     helperBuild: string
@@ -67,10 +87,6 @@ export function buildWindowsPayload(packages: string, out: string) {
       publicKey: Buffer.from(readFileSync(publicKey, 'utf8')).toString('base64'),
       contractSha256: build.contractSha256,
     },
-    native: {
-      triple: 'win32-x64',
-      manifestSha256: createHash('sha256').update(manifest).digest('hex'),
-      signature: signature.toString('base64'),
-    },
+    native,
   }
 }

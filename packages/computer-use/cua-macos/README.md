@@ -1,6 +1,8 @@
 # 在 macOS 上使用新版 Computer Use
 
-这份说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 的应用授权包含单窗截图，仅供视觉模型临时使用。
+安装 [Desktop 安装包](../../../.github/workflows/desktop-cu.yml) 后，首次启动会安装并启用内置插件及 `~/Applications/AGH Computer Use.app`。在插件页为该应用开启辅助功能与屏幕录制，再回到 AGH 检查连接。用户安装无需 Xcode 或 Python。
+
+以下说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 的应用授权包含单窗截图，仅供视觉模型临时使用。
 
 ## 构建与安装
 
@@ -19,7 +21,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 ```
 
 - 只需构建一次。此构建把本机架构的调试应用、签名和验证材料打入工作树的 CLI。默认调试构建使用临时签名。需要跨版本保留授权时，按[签名说明](scripts/RELEASE.md)固定开发证书，每次更新递增构建序号。调试应用未做 Developer ID 签名和公证，请勿分发。
-- 安装目标是登录用户的 `~/Applications/AGH Computer Use.app`。发布文件时需要 Xcode 或命令行工具自带的 Python 3。安装和每次启动均核对签名和文件内容。同一版本可重复安装，只有通过来源、登记和版本校验的同签名升级才可替换已有副本。
+- 安装目标是登录用户的 `~/Applications/AGH Computer Use Dev.app`。发布文件时需要 Xcode 或命令行工具自带的 Python 3。安装和每次启动均核对签名和文件内容。同一版本可重复安装，只有通过来源、登记和版本校验的同签名升级才可替换已有副本。
 - 请使用这份工作树的 `./packages/cli/bin/agh`。本机专用构建的 `computer-use` 和 `doctor computer-use` 直接使用新版。也可以显式写 `computer-use native status`。它不沿用旧版授权，失败后不会调用旧驱动。全局命令、其他构建及既有 profile 不受影响。
 - `install`、`status`、`demo` 和 `doctor computer-use` 支持 `--json`。安装成功后仍需查看 `ready`。状态检查在未就绪时返回非零退出码。
 
@@ -52,7 +54,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 
 先按 macOS 提示退出并重新打开应用，在电脑控制详情页展开“系统设置中已开启？”并点击“重新检测权限”。如果引导仍在运行，页面会自动检测。
 
-调试构建更新后，旧授权可能仍绑定之前的临时签名。若重新检测仍未生效，在“系统设置 → 隐私与安全性”中打开未生效的权限列表，选中旧的 AGH Computer Use 并点减号移除。点加号，按 ⇧⌘G 输入 `~/Applications/AGH Computer Use.app`，添加当前版本并开启开关。只处理未生效的项目。Desktop 和 CLI 共用该授权，可运行 `./packages/cli/bin/agh computer-use status` 复核。
+调试构建更新后，旧授权可能仍绑定之前的临时签名。若重新检测仍未生效，在“系统设置 → 隐私与安全性”中打开未生效的权限列表，选中旧的 AGH Computer Use 并点减号移除。点加号，按 ⇧⌘G 输入 `~/Applications/AGH Computer Use Dev.app`，添加当前版本并开启开关。只处理未生效的项目。Desktop 和 CLI 共用该授权，可运行 `./packages/cli/bin/agh computer-use status` 复核。
 
 ## 本机应用管理（仅开发版）
 
@@ -104,7 +106,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 ./packages/cli/bin/agh computer-use stop-all --json
 ```
 
-使用已登记、与配套应用匹配的本机构建。若 Host 或 CLI 不可用，也可以直接运行已核实的配套应用中的 `"AGH Computer Use.app/Contents/MacOS/AGH Computer Use" --stop-all`。此原生入口仅输出 JSON，请检查回执字段。不要从不可信路径运行同名程序。
+使用已登记、与配套应用匹配的本机构建。若 Host 或 CLI 不可用，也可以直接运行已核实的配套应用中的 `"AGH Computer Use Dev.app/Contents/MacOS/AGH Computer Use" --stop-all`。此原生入口仅输出 JSON，请检查回执字段。不要从不可信路径运行同名程序。
 
 - `stopped: true` 表示桌面控制代次已提高。旧配对、旧租约和队列不能继续派发。已经交给系统的操作可能仍生效，`inFlight` 与 `outcome` 保守返回 `unknown`，请核对现场，不要重放。
 - 只有取到执行锁且没有未确认按下记录时才返回 `cleanup: "clear"`。锁仍被占用或无法确认释放时返回 `cleanup: "unknown"` 和 `isolated: true`，CLI 退出码为 1。检查按键和原进程。持锁期间无法重新配对，按下标记残留时同一登录桌面继续拒绝写入。不要删除锁文件或通过重启 Host 强行恢复。
@@ -211,7 +213,7 @@ node tools/toolchain/run.mjs --filter @agnes/desktop start
 ```
 
 1. 打开 **插件 → 已安装 → 电脑控制**。配有原生组件的 Desktop 默认启用内置插件。旧版预装但从未启用的插件会自动启用。手动停用后，重启会保留你的选择。
-2. 在“系统权限”中为 AGH Computer Use.app 分别申请辅助功能和屏幕录制。两项均为必需。点击对应的“申请权限”后，系统设置和单项浮卡会一起打开。检测到本项授权后浮卡自动关闭，插件页同步更新。已允许的项目只能通过齿轮管理。两项均生效后才能开始控制。
+2. 在“系统权限”中为 AGH Computer Use Dev.app 分别申请辅助功能和屏幕录制。两项均为必需。点击对应的“申请权限”后，系统设置和单项浮卡会一起打开。检测到本项授权后浮卡自动关闭，插件页同步更新。已允许的项目只能通过齿轮管理。两项均生效后才能开始控制。
 3. 配置支持工具调用的模型，新建本机对话并保持桌面解锁。请先关闭含有敏感信息的窗口。窗口标题和控件内容会交给当前模型。
 4. 在会话审批区核对目标应用，选择拒绝、本次会话允许或始终允许。只有强身份且可用安全存储时才能始终允许。在插件详情页可以分别撤销会话和长期权限，并用“显示操作动画”同时控制目标窗口边框和虚拟鼠标。
 

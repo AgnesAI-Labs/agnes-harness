@@ -179,7 +179,9 @@
         try pipe.fileHandleForWriting.close()
         return try DiagnosticSession.readBootstrap(pipe.fileHandleForReading, sample: sample, shared: shared)
       }
-      #if AGH_RELEASE
+      #if AGH_LOCAL_SIGNED
+        let build = "1.3.1+local"
+      #elseif AGH_RELEASE
         let build = "1.3.1+release"
       #else
         let build = "1.3.1+debug"
@@ -195,12 +197,20 @@
         "socket": "/tmp/agh-control-ABCD12/owner.sock",
         "challenge": Data(repeating: 3, count: 64).base64EncodedString(),
       ]
-      #if AGH_RELEASE
+      #if AGH_LOCAL_SIGNED
+        XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use.local")
+        XCTAssertEqual(InstalledApp.filename, "AGH Computer Use.app")
+        XCTAssertNoThrow(try bootstrap(build))
+        XCTAssertThrowsError(try bootstrap(build, sample: true, review: review))
+        XCTAssertThrowsError(try bootstrap("1.3.1+release"))
+        XCTAssertThrowsError(try bootstrap("1.3.1+debug"))
+      #elseif AGH_RELEASE
         XCTAssertThrowsError(try bootstrap("1.3.1+release", sample: true, review: review))
         XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use")
         XCTAssertNoThrow(try bootstrap("1.3.1+release"))
         XCTAssertThrowsError(try bootstrap("1.3.1+debug"))
       #else
+        XCTAssertEqual(InstalledApp.filename, "AGH Computer Use Dev.app")
         XCTAssertThrowsError(try bootstrap("1.3.1+debug", review: review))
         let source = try bootstrap("1.3.1+debug", sample: true, review: review).sampleReview
         XCTAssertEqual(source?.challenge.count, 64)

@@ -85,6 +85,50 @@ For a failed chat step, the harness reports only the matching settled action, pu
 error code and outcome from the session timeline. Missing or inconsistent evidence
 is inconclusive. Never infer a dispatch from a model-visible message.
 
+## Desktop installers
+
+[Desktop with Computer Use](../../.github/workflows/desktop-cu.yml) builds macOS
+arm64 and x64 DMGs and a per-user Windows x64 installer. Each contains the
+plugin, matching native Helper archive, signed manifest and Animator. The Windows
+Helper and Animator include their .NET runtime. Linux packaging stays unchanged.
+
+On first launch Desktop activates the trusted bundle and installs the matching
+Helper. Keep the interactive desktop unlocked. On macOS grant Accessibility and
+Screen Recording to **AGH Computer Use** in Plugins. Development builds use
+**AGH Computer Use Dev**. On Windows check the interactive desktop and integrity
+level. On both platforms approve the target app in the conversation.
+
+### GitHub Actions
+
+- Pull requests touching build inputs and pushes to main, develop and
+  feat/computer-use-plugin use disposable signing identities. Use these test
+  artifacts only on clean machines. They cannot provide a stable upgrade path.
+- For distribution, protect the GitHub environment `desktop-cu` with reviewers
+  and restrict it to trusted release refs. Leave `desktop-cu-test` empty.
+  Configure these environment secrets using dedicated release keys, outside the checkout.
+
+| Secret | Value |
+| --- | --- |
+| CU_MAC_CODE_PEM_B64 | Base64 of the unencrypted RSA private key PEM for macOS code signing |
+| CU_MAC_CERT_PEM_B64 | Base64 of its self-signed code-signing certificate PEM with digitalSignature usage |
+| CU_MANIFEST_PEM_B64 | Base64 of an Ed25519 private key PEM used to sign the platform manifests |
+| CU_WINDOWS_PFX_B64 | Base64 of a Windows code-signing PFX containing one private key |
+| CU_WINDOWS_PFX_PASSWORD | Password for that PFX |
+
+Run the workflow manually on the reviewed commit with a strictly increasing
+positive `sequence` of at most nine digits, including for rollback builds.
+Keep all identities stable. A missing release secret fails the corresponding job.
+Leaving the sequence empty selects test signing. Select `draft` to create a
+draft release with all three installers and SHA256SUMS.txt after all checks pass.
+Publication requires separate review. The macOS local channel has no Apple
+notarization. Self-signed identities do not confer public system trust.
+
+CI starts Desktop from the mounted image's installed copy or the silent Windows
+installation on a disposable runner. It checks activation, integrity, the native
+probe and Desktop status without granting permissions. Before publishing, also
+check a clean download and upgrade on each target, authorize the Helper, verify
+the ready state and approve a harmless read in a test application.
+
 ## What runs here
 
 - [The public protocol](cua/src/tool/protocol.ts) defines 32 methods and their result models.
@@ -120,7 +164,7 @@ is inconclusive. Never infer a dispatch from a model-visible message.
 - `createCuaApi` binds existing instances, windows, observations and elements.
   Methods produce immutable requests for Host review. The objects hold no native
   connection. The selected platform supplies its provider to `createRuntimeFor`.
-  Windows currently ships diagnostics only. Linux is outside the active rollout.
+  Windows x64 uses the windows-uia-v1 provider. Linux is outside the active rollout.
 - `cua` prepares and rechecks a request, consumes a single invocation and verifies
   the result. The [protocol bindings](cua/src/tool/actions.ts) associate each
   request method with its result schema, operation kind and route.
@@ -231,8 +275,7 @@ The [Windows protocol checks](cua-windows/native/Protocol/README.md) run on .NET
 without a Windows desktop. Repository `gen:check` verifies the generated C# rules.
 The shared [action matrix](cua/test/action-matrix.test.ts) checks both simulated
 backends with system input disabled and with explicit variants. System input and
-clipboard access each require a literal boolean grant. The shipped Windows provider
-remains diagnostic-only until the transport and native execution qualify on Windows.
+clipboard access each require a literal boolean grant. Windows Desktop uses the release Helper through a named pipe.
 
 ## macOS development and acceptance
 
@@ -462,7 +505,7 @@ daemon endpoint.
 | --- | --- |
 | Host and daemon | Bind the verified installer, live identity and subject resolvers, policy and grant authority, management RPC, wake handling and a trusted platform launcher to production storage. |
 | macOS | Verify Developer ID signing, notarization, clean-install permission attribution, upgrades, the interactive permission guide and takeover. Expand hardware, OS, display and app coverage. |
-| Windows | Implement and verify the execution helper, UI Automation, desktop integrity and input cleanup on Windows. |
+| Windows | Verify the packaged execution helper, UI Automation, desktop integrity and input cleanup on Windows. |
 | Evidence and user control | Verify the local ledger and viewer in a signed installation, masking outside the sample, retention cleanup and manual takeover. |
 | Distribution and migration | Pair release-signed packages and helpers, validate upgrades and removal, validate cleanup of existing installations and confirm no legacy grant transfers. |
 | Acceptance | Use isolated homes with real release artifacts. Record platform, app version, mechanism and evidence for each action, including unregistered apps, multiple desktops and the WeChat scenarios. Keep every unverified action disabled. |

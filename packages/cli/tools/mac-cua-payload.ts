@@ -37,8 +37,8 @@ export function writeComputerUsePayload(out: string, input: ReturnType<typeof ve
   }
 }
 
-export function stageComputerUse(out: string) {
-  const { input, trust, metadata } = verifyRelease(target('release').staged)
+export function stageComputerUse(out: string, channel: 'local' | 'release' = 'release') {
+  const { input, trust, metadata } = verifyRelease(target(channel).staged, channel)
   return {
     native: writeComputerUsePayload(out, input),
     trust: {
@@ -49,8 +49,8 @@ export function stageComputerUse(out: string) {
   }
 }
 
-export function releaseMetadata(out: string) {
-  return packagedRelease(out).metadata
+export function releaseMetadata(out: string, channel: 'local' | 'release' = 'release') {
+  return packagedRelease(out, channel).metadata
 }
 
 // Only the explicitly requested workspace build stages the debug helper.

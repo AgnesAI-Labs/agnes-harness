@@ -247,7 +247,12 @@ export function releaseReview(request, application, currentView, changed, enable
 }
 
 export function reviewArgument(paths) {
-  if (paths.macRelease === true && !paths.macDevelopment) return '--agh-release-review'
+  if (
+    (paths.macRelease === true || paths.windowsRelease === true) &&
+    !paths.macDevelopment &&
+    !paths.windowsDevelopment
+  )
+    return '--agh-release-review'
   if (paths.macDevelopment === true && !paths.macRelease) return '--agh-sample-review'
 }
 

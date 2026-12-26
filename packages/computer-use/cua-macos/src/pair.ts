@@ -12,6 +12,14 @@ export type MacPayload = Source & {
 } & (
     | { channel?: 'debug'; debugIdentity?: string; debugSequence?: number }
     | {
+        channel: 'local'
+        keyId: 'local-1'
+        helperBuild: string
+        certificate: string
+        releaseSequence: number
+        manifestSha256: string
+      }
+    | {
         channel: 'release'
         keyId: 'release-1'
         helperBuild: string
@@ -27,8 +35,17 @@ export function matchesMacCapabilities(
   pin: Manifest,
   build: { channel?: Manifest['channel']; debugIdentity?: string; debugSequence?: number },
 ) {
+  if (pin.channel === 'local')
+    return (
+      build.channel === 'local' &&
+      pin.capabilitySet === 'macos-ax-v1' &&
+      pin.keyId === 'local-1' &&
+      pin.identity.id === 'ai.agnes.computer-use.local' &&
+      /^[A-F0-9]{40}$/.test(pin.identity.publisher) &&
+      !build.debugIdentity
+    )
   if (pin.channel === 'release') return build.channel === 'release' && pin.capabilitySet === 'macos-ax-v1'
-  if (build.channel === 'release' || pin.channel !== 'debug') return false
+  if (build.channel === 'local' || build.channel === 'release' || pin.channel !== 'debug') return false
   const { debugIdentity, debugSequence } = build
   if (debugIdentity === undefined)
     return (
@@ -113,9 +130,18 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
     const pem = decode(payload.publicKey)
     const publicKey = createPublicKey(pem)
     const channel = payload.channel === undefined ? 'debug' : payload.channel
-    requireSafe(channel === 'release' || channel === 'debug')
-    const debug = payload.channel !== 'release' && payload.debugIdentity !== undefined
-    if (payload.channel === 'release') {
+    requireSafe(channel === 'release' || channel === 'local' || channel === 'debug')
+    const debug =
+      payload.channel !== 'release' && payload.channel !== 'local' && payload.debugIdentity !== undefined
+    if (payload.channel === 'local') {
+      requireSafe(
+        !('debugIdentity' in payload) &&
+          !('debugSequence' in payload) &&
+          !('teamId' in payload) &&
+          payload.keyId === 'local-1' &&
+          /^[A-F0-9]{40}$/.test(payload.certificate),
+      )
+    } else if (payload.channel === 'release') {
       requireSafe(
         !('debugIdentity' in payload) &&
           !('debugSequence' in payload) &&
@@ -132,27 +158,38 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
       {
         channel,
         triple: `darwin-${arch}`,
-        minimumSequence: !previous && payload.channel === 'release' ? payload.releaseSequence : 1,
+        minimumSequence:
+          !previous && (payload.channel === 'release' || payload.channel === 'local')
+            ? payload.releaseSequence
+            : 1,
         identity:
-          payload.channel === 'release'
-            ? { kind: 'apple', id: 'ai.agnes.computer-use', publisher: payload.teamId }
-            : {
-                kind: 'apple',
-                id: 'ai.agnes.computer-use.debug',
-                publisher: payload.debugIdentity ?? 'adhoc',
-              },
+          payload.channel === 'local'
+            ? { kind: 'apple', id: 'ai.agnes.computer-use.local', publisher: payload.certificate }
+            : payload.channel === 'release'
+              ? { kind: 'apple', id: 'ai.agnes.computer-use', publisher: payload.teamId }
+              : {
+                  kind: 'apple',
+                  id: 'ai.agnes.computer-use.debug',
+                  publisher: payload.debugIdentity ?? 'adhoc',
+                },
         protocol: { min: nativeProtocol, max: nativeProtocol },
         contractSha256: payload.contractSha256,
         pairedManifestSha256:
-          previous?.digest ?? (payload.channel === 'release' ? payload.manifestSha256 : sha(manifest)),
+          previous?.digest ??
+          (payload.channel === 'release' || payload.channel === 'local'
+            ? payload.manifestSha256
+            : sha(manifest)),
         keys: new Map([
-          [channel === 'release' ? 'release-1' : 'debug-local', { channel, revoked: false, publicKey }],
+          [
+            channel === 'local' ? 'local-1' : channel === 'release' ? 'release-1' : 'debug-local',
+            { channel, revoked: false, publicKey },
+          ],
         ]),
       },
     )
     requireSafe(bundle.manifest.helperBuild.endsWith(`+${channel}`))
     requireSafe(matchesMacCapabilities(bundle.manifest, payload))
-    if (payload.channel === 'release' && !previous)
+    if ((payload.channel === 'release' || payload.channel === 'local') && !previous)
       requireSafe(
         bundle.manifest.releaseSequence === payload.releaseSequence &&
           bundle.manifest.helperBuild === payload.helperBuild,
@@ -181,14 +218,16 @@ export function verifyApp(
   const root = compare(path, tree, historical)
   const { id, publisher } = manifest.identity
   const requirement =
-    manifest.channel === 'debug'
-      ? `=identifier "${id}"` + (publisher === 'adhoc' ? '' : ` and certificate leaf = H"${publisher}"`)
-      : [
-          `=anchor apple generic and identifier "${id}"`,
-          'certificate 1[field.1.2.840.113635.100.6.2.6] exists',
-          'certificate leaf[field.1.2.840.113635.100.6.1.13] exists',
-          `certificate leaf[subject.OU] = "${publisher}"`,
-        ].join(' and ')
+    manifest.channel === 'local'
+      ? '=identifier "' + id + '" and certificate leaf = H"' + publisher + '"'
+      : manifest.channel === 'debug'
+        ? `=identifier "${id}"` + (publisher === 'adhoc' ? '' : ` and certificate leaf = H"${publisher}"`)
+        : [
+            `=anchor apple generic and identifier "${id}"`,
+            'certificate 1[field.1.2.840.113635.100.6.2.6] exists',
+            'certificate leaf[field.1.2.840.113635.100.6.1.13] exists',
+            `certificate leaf[subject.OU] = "${publisher}"`,
+          ].join(' and ')
   const options = { env: {}, timeout: 5000, stdio: 'ignore' } as const
   requireSafe(
     spawnSync('/usr/bin/codesign', ['--verify', '--strict', '--deep', '-R', requirement, path], options)

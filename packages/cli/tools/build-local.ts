@@ -30,6 +30,7 @@ import { consumeVendorCss } from '../../../tools/web-vendor-css.mjs'
 import { xSurface } from '../../../tools/web-x-surface.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
 import { buildAnimator } from '../../computer-use/computer-use/scripts/build-animator.mjs'
+import { windowsMetadata } from '../../computer-use/cua-windows/scripts/release.mjs'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
@@ -354,19 +355,19 @@ async function buildLocal(
     windowsCua,
   }: ReturnType<typeof resolveBuildMetadata> & {
     macCua?: boolean
-    macRelease?: boolean
-    windowsCua?: boolean
+    macRelease?: boolean | 'local'
+    windowsCua?: boolean | 'release'
   },
   nativeOutput?: string,
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
   const pair = macRelease
-    ? stageComputerUse(out)
+    ? stageComputerUse(out, macRelease === 'local' ? 'local' : 'release')
     : macCua
       ? buildMacPayload(repoPackages, out)
       : windowsCua
-        ? buildWindowsPayload(repoPackages, out)
+        ? buildWindowsPayload(repoPackages, out, windowsCua === 'release')
         : undefined
   if (pair) {
     const { platform, arch } = process // guards-allow-platform: build the animator for the target runtime.
@@ -515,7 +516,7 @@ export function resolveBuildTarget(
   const requested = args.macCua === true || args.windowsCua === true
   const channel = mode ?? (requested ? 'debug' : 'off')
   if (
-    !['off', 'debug', 'release'].includes(channel) ||
+    !['off', 'debug', 'local', 'release', 'windows-release'].includes(channel) ||
     (requested && channel !== 'debug') ||
     (args.macCua === true && args.windowsCua === true)
   )
@@ -527,6 +528,8 @@ export function resolveBuildTarget(
     distributionOverride: args.distribution,
     envDistribution,
   })
+  if ((channel === 'local' || channel === 'windows-release') && metadata.distribution !== 'desktop')
+    throw new Error('Local signing requires a Desktop build')
   if (
     channel === 'debug' &&
     (metadata.distribution !== 'dev' || declaredVersion !== '0.0.0' || args.version !== undefined)
@@ -537,6 +540,8 @@ export function resolveBuildTarget(
     ...metadata,
     ...(channel === 'debug' ? (args.windowsCua ? { windowsCua: true } : { macCua: true }) : {}),
     ...(channel === 'release' ? { macRelease: true } : {}),
+    ...(channel === 'windows-release' ? { windowsCua: 'release' as const } : {}),
+    ...(channel === 'local' ? { macRelease: 'local' as const } : {}),
   }
 }
 
@@ -544,8 +549,8 @@ export async function writeDesktopRuntimeManifest(
   directory: string,
   version: string,
   macCua = false,
-  macRelease = false,
-  windowsCua = false,
+  macRelease: boolean | 'local' = false,
+  windowsCua: boolean | 'release' = false,
 ): Promise<void> {
   if (macCua && macRelease) throw new Error('Conflicting Mac Computer Use channels')
   if ((macCua || macRelease) && windowsCua) throw new Error('Conflicting Computer Use build channels')
@@ -556,15 +561,20 @@ export async function writeDesktopRuntimeManifest(
     platform,
     arch,
     runtimeId: runtimeDigest(directory),
-    ...(macRelease ? { macCua: releaseMetadata(directory) } : {}),
-    ...(windowsCua ? { windowsCua: { channel: 'debug' } } : {}),
+    ...(macRelease
+      ? { macCua: releaseMetadata(directory, macRelease === 'local' ? 'local' : 'release') }
+      : {}),
+    ...(windowsCua
+      ? { windowsCua: windowsCua === 'release' ? windowsMetadata(directory) : { channel: 'debug' } }
+      : {}),
   }
-  // The release packager only accepts desktop-runtime.json. Keep ad hoc helpers out.
-  const file = windowsCua
-    ? 'windows-development-runtime.json'
-    : macCua
-      ? 'mac-development-runtime.json'
-      : 'desktop-runtime.json'
+  // The release packager only accepts desktop-runtime.json. Keep debug helpers out.
+  const file =
+    windowsCua === true
+      ? 'windows-development-runtime.json'
+      : macCua
+        ? 'mac-development-runtime.json'
+        : 'desktop-runtime.json'
   await writeFile(join(directory, file), `${JSON.stringify(manifest)}\n`)
 }
 
@@ -582,7 +592,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const metadata = {
     ...target,
     macCua: 'macCua' in target && target.macCua === true,
-    windowsCua: 'windowsCua' in target && target.windowsCua === true,
+    windowsCua: target.windowsCua ?? false,
   }
   const transaction = await beginRuntimeDirectory(out)
   try {

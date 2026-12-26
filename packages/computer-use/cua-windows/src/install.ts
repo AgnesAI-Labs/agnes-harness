@@ -255,7 +255,14 @@ export function windowsInstaller(payload: WindowsPayload, home: string, scope: O
         if (existing?.current && existing.owners.some((id) => id !== owner))
           throw new Error('UPDATE_DEFERRED')
         if (existing?.current && !existing.owners.includes(owner)) throw new Error('DENIED')
-        if (existing?.highWater && bundle.manifest.releaseSequence < existing.highWater.sequence)
+        const watermark = existing?.highWater
+        if (
+          watermark &&
+          (bundle.manifest.releaseSequence < watermark.sequence ||
+            (channel === 'release' &&
+              bundle.manifest.releaseSequence === watermark.sequence &&
+              bundle.digest !== watermark.digest))
+        )
           throw new Error('DOWNGRADE_REFUSED')
         const stage = mkdtempSync(join(dir, 'stage-'))
         const backup = join(dir, `backup-${randomUUID()}`)

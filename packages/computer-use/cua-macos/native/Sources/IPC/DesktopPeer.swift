@@ -105,16 +105,37 @@
           SecCodeCopyStaticCode(own, flags, &ownStatic) == errSecSuccess, let ownStatic,
           SecCodeCopySigningInformation(
             ownStatic, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-          let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
-          team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil,
           SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, flags, &peer)
             == errSecSuccess, let peer
         else { throw Refusal.forbidden }
-        let rule = """
-          anchor apple generic and identifier "com.agnesai.harness.desktop" and
-          certificate leaf[subject.OU] = "\(team)" and
-          certificate leaf[field.1.2.840.113635.100.6.1.13] exists
-          """
+        #if AGH_LOCAL_SIGNED
+          // Compare the live audit-token peer with our own signing certificate.
+          // A matching identifier or login UID alone is never sufficient.
+          var peerInfo: CFDictionary?
+          var staticPeer: SecStaticCode?
+          func leaf(_ dictionary: CFDictionary?) -> Data? {
+            let certificates = (dictionary as? [String: Any])?[kSecCodeInfoCertificates as String]
+              as? [SecCertificate]
+            guard let certificate = certificates?.first else { return nil }
+            return SecCertificateCopyData(certificate) as Data
+          }
+          guard let expected = leaf(info),
+            SecCodeCopyStaticCode(peer, flags, &staticPeer) == errSecSuccess, let staticPeer,
+            SecCodeCopySigningInformation(
+              staticPeer, SecCSFlags(rawValue: kSecCSSigningInformation), &peerInfo
+            ) == errSecSuccess, leaf(peerInfo) == expected
+          else { throw Refusal.forbidden }
+          let rule = #"identifier "com.agnesai.harness.desktop""#
+        #else
+          guard let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+            team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil
+          else { throw Refusal.forbidden }
+          let rule = """
+            anchor apple generic and identifier "com.agnesai.harness.desktop" and
+            certificate leaf[subject.OU] = "\(team)" and
+            certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+            """
+        #endif
         try demand(
           SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess)
         guard let requirement else { throw Refusal.forbidden }

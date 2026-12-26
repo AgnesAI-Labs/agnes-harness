@@ -113,7 +113,27 @@ async function packageDesktop() {
       await copyFile(join(repositoryRoot, 'LICENSE'), license)
       await copyFile(join(repositoryRoot, 'NOTICE'), notice)
 
+      const icon = join(work, 'Agnes.icns')
+      if (runtimeManifest.macCua?.channel === 'local') {
+        // The helper has already been verified against the build pin.
+        const { execFileSync } = await import('node:child_process')
+        const archive = join(
+          runtime,
+          'bundled-plugins/computer-use/native/agh-cu',
+          platform + '-' + arch,
+          'helper.zip',
+        )
+        await writeFile(
+          icon,
+          execFileSync('/usr/bin/unzip', [
+            '-p',
+            archive,
+            'AGH Computer Use.app/Contents/Resources/Control.icns',
+          ]),
+        )
+      }
       const [packagedApp] = await packager({
+        ...(runtimeManifest.macCua?.channel === 'local' ? { icon } : {}),
         name: productName,
         appBundleId: desktopId,
         appVersion,

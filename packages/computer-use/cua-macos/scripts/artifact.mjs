@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { require as requireTs } from 'tsx/cjs/api'
 import { debugId, debugInputs, verifyDebugApp } from './debug.mjs'
+import { localTrust, verifyLocalCode } from './local-signing.mjs'
 import { releaseTrust, verifyDeveloperId } from './release.mjs'
 
 export { debugInputs }
@@ -36,8 +37,8 @@ export const contractSha256 = hash(
 
 export function target(channel) {
   assert(['darwin-arm64', 'darwin-x64'].includes(triple), 'Unsupported target')
-  assert(['debug', 'release'].includes(channel), 'Invalid configuration')
-  const out = join(root, 'dist', 'native', triple, channel === 'release' ? 'release' : '')
+  assert(['debug', 'local', 'release'].includes(channel), 'Invalid configuration')
+  const out = join(root, 'dist', 'native', triple, channel === 'debug' ? '' : channel)
   return {
     out,
     raw: join(out, 'raw'),
@@ -48,7 +49,7 @@ export function target(channel) {
 
 export function manifestBytes(zip, expandedBytes, trust, debug) {
   if (!trust) debug ??= debugInputs()
-  const channel = trust ? 'release' : 'debug'
+  const channel = trust?.keyId === 'local-1' ? 'local' : trust ? 'release' : 'debug'
   return Buffer.from(
     `${JSON.stringify({
       schema: 1,
@@ -92,7 +93,8 @@ export function checkApp(app, trust, debug) {
   const executable = join(app, 'Contents', 'MacOS', product)
   const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 10000 }).trim()
   if (trust) {
-    verifyDeveloperId(app, trust.identity.id, trust.identity.publisher)
+    if (trust.keyId === 'local-1') verifyLocalCode(app, trust.identity.id, trust.identity.publisher)
+    else verifyDeveloperId(app, trust.identity.id, trust.identity.publisher)
     const plist = join(app, 'Contents', 'Info.plist')
     for (const [key, value] of Object.entries({
       CFBundleIdentifier: trust.identity.id,
@@ -107,6 +109,8 @@ export function checkApp(app, trust, debug) {
     verifyDebugApp(app, debug)
     const plist = join(app, 'Contents', 'Info.plist')
     assert.equal(run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist]), debugId)
+    for (const key of ['CFBundleName', 'CFBundleDisplayName'])
+      assert.equal(run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist]), 'AGH Computer Use Dev')
     if (debug.identity !== 'adhoc')
       assert.equal(
         run('/usr/bin/plutil', ['-extract', 'CFBundleVersion', 'raw', '-o', '-', plist]),
@@ -155,10 +159,11 @@ export function verifyArtifact(input, publicKey, trust, debug) {
       'Contents/_CodeSignature',
       'Contents/_CodeSignature/CodeResources',
     ]
-    if (trust) layout.push('Contents/CodeResources')
+    if (channel === 'release') layout.push('Contents/CodeResources')
     assert.deepEqual(readdirSync(app, { recursive: true }).sort(), layout.sort())
     checkApp(app, trust, debug)
-    return { channel, helperBuild, releaseSequence, teamId: identity.publisher, keyId, manifestSha256 }
+    const signer = channel === 'local' ? { certificate: identity.publisher } : { teamId: identity.publisher }
+    return { channel, helperBuild, releaseSequence, ...signer, keyId, manifestSha256 }
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -180,8 +185,9 @@ export function verifyDebug() {
   }
 }
 
-export function verifyRelease(directory) {
-  const trust = releaseTrust()
+export function verifyRelease(directory, channel = 'release') {
+  assert(channel === 'release' || channel === 'local')
+  const trust = channel === 'local' ? localTrust() : releaseTrust()
   const input = readArtifact(directory)
   const metadata = verifyArtifact(input, trust.publicKey, trust)
   return { input, metadata, trust }
@@ -197,12 +203,12 @@ export function runtimeDigest(directory) {
   return digest.digest('hex')
 }
 
-export function packagedRelease(directory) {
+export function packagedRelease(directory, channel = 'release') {
   let base = directory
   for (const part of ['bundled-plugins', 'computer-use', 'native', 'agh-cu']) {
     base = join(base, part)
     assert(lstatSync(base).isDirectory())
   }
   assert.deepEqual(readdirSync(base), [triple])
-  return verifyRelease(join(base, triple))
+  return verifyRelease(join(base, triple), channel)
 }

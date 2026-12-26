@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hashDirectory } from '@agnes/package-manager'
 import { build } from 'esbuild'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { parseBuildArgs, resolveBuildTarget } from '../tools/build-local.js'
 import { computerUsePayload, writeComputerUsePayload } from '../tools/mac-cua-payload.js'
 
@@ -13,6 +13,13 @@ it('selects signed CU independently of workspace debugging and rejects ambiguous
   const resolve = (mode: string, args: string[] = []) =>
     resolveBuildTarget(parseBuildArgs(args), '0.0.0', undefined, mode)
   expect(resolve('release', ['--distribution', 'desktop'])).toMatchObject({ macRelease: true })
+  expect(resolve('local', ['--distribution', 'desktop'])).toMatchObject({ macRelease: 'local' })
+  for (const distribution of ['dev', 'npm'])
+    expect(() => resolve('local', ['--distribution', distribution])).toThrow()
+  expect(() => resolve('local', ['--with-mac-cua'])).toThrow()
+  expect(resolve('windows-release', ['--distribution', 'desktop'])).toMatchObject({ windowsCua: 'release' })
+  expect(() => resolve('windows-release', ['--distribution', 'dev'])).toThrow()
+  expect(() => resolve('windows-release', ['--with-windows-cua'])).toThrow()
   expect(resolve('debug')).toMatchObject({ macCua: true })
   expect(resolve('off')).not.toHaveProperty('macCua')
   for (const mode of ['release', 'off', 'invalid']) expect(() => resolve(mode, ['--with-mac-cua'])).toThrow()
@@ -28,7 +35,6 @@ it('includes the verified helper in the plugin digest and refuses mixed installa
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   try {
     const archive = Buffer.from('inert')
-    const { createHash } = await import('node:crypto')
     const manifest = Buffer.from(
       JSON.stringify({
         triple,
@@ -134,6 +140,59 @@ it('requires external release pins and rejects debug identities and wrong signin
     expect(() => releaseTrust(env)).toThrow()
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+it('pairs the Windows Desktop release with a signed x64 helper and rejects substitution', async () => {
+  const { verifyRuntime } = await import('../../desktop/scripts/mac-release.mjs')
+  const { writeDesktopRuntimeManifest } = await import('../tools/build-local.js')
+  const { readFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'agh-win-pair-'))
+  try {
+    const dir = join(root, 'bundled-plugins/computer-use/native/agh-cu/win32-x64')
+    mkdirSync(dir, { recursive: true })
+    for (const name of ['agnes', 'worker', 'daemon', 'agnes-main', 'worker-main', 'daemon-main'])
+      writeFileSync(join(root, name + '.mjs'), '')
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const publisher = 'B'.repeat(40)
+    const key = join(root, 'manifest.pub')
+    writeFileSync(key, publicKey.export({ type: 'spki', format: 'pem' }))
+    vi.stubEnv('AGH_CU_PUBLIC_KEY', key)
+    vi.stubEnv('AGH_CU_WINDOWS_IDENTITY', publisher)
+    vi.stubEnv('AGH_CU_RELEASE_SEQUENCE', '12')
+    const bytes = Buffer.from(
+      JSON.stringify({
+        triple: 'win32-x64',
+        provider: '@agnes/cua-windows',
+        channel: 'release',
+        keyId: 'release-1',
+        capabilitySet: 'windows-uia-v1',
+        helperBuild: '1.2.0+release',
+        releaseSequence: 12,
+        identity: { kind: 'authenticode', id: 'AGH Computer Use', publisher },
+        sha256: createHash('sha256').update('fixture').digest('hex'),
+      }),
+    )
+    writeFileSync(join(dir, 'manifest.json'), bytes)
+    writeFileSync(join(dir, 'manifest.sig'), sign(null, bytes, privateKey))
+    writeFileSync(join(dir, 'helper.zip'), 'fixture')
+    await writeDesktopRuntimeManifest(root, '1.0.0', false, false, 'release')
+    const runtime = JSON.parse(readFileSync(join(root, 'desktop-runtime.json'), 'utf8'))
+    Object.assign(runtime, { platform: 'win32', arch: 'x64' })
+    expect(runtime.windowsCua).toMatchObject({ channel: 'release', publisher, releaseSequence: 12 })
+    expect(() => verifyRuntime(root, runtime, 'windows-release')).not.toThrow()
+    expect(() => verifyRuntime(root, runtime, 'off')).toThrow()
+    expect(() => verifyRuntime(root, { ...runtime, arch: 'arm64' }, 'windows-release')).toThrow()
+    vi.stubEnv('AGH_CU_RELEASE_SEQUENCE', '13')
+    expect(() => verifyRuntime(root, runtime, 'windows-release')).toThrow()
+    vi.stubEnv('AGH_CU_RELEASE_SEQUENCE', '12')
+    writeFileSync(join(dir, 'helper.zip'), 'changed')
+    expect(() => verifyRuntime(root, runtime, 'windows-release')).toThrow()
+    writeFileSync(join(dir, 'manifest.sig'), Buffer.alloc(64))
+    expect(() => verifyRuntime(root, runtime, 'windows-release')).toThrow('Untrusted Windows helper')
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

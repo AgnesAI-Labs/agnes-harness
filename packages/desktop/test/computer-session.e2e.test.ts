@@ -266,7 +266,7 @@ function nativePeer(mode: Mode, socket: string) {
       }
       expect(params.appHandle).toBe(surface.appHandle)
       if (method === 'listWindows') return windows
-      expect(params.windowId).toBe(surface.windowId)
+      expect(params.windowId).toBe(method === 'sendKeyEvent' ? undefined : surface.windowId)
       if (method === 'getState')
         return {
           ...surface,
@@ -472,9 +472,16 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     const read = await run('one', { method: 'getState', params: surface })
     expect(read).toMatchObject({ snapshotId: 'obs', tree: expect.stringContaining('AXTextArea') })
     expect(JSON.stringify(read)).not.toContain(verse)
+    // The macOS provider advertises app-scoped key events only.
+    expect(
+      await run('one', {
+        method: 'sendKeyEvent',
+        params: { ...surface, key: 'shift', direction: 'down' },
+      }),
+    ).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
     for (const direction of ['down', 'up']) {
       expect(
-        await run('one', { method: 'sendKeyEvent', params: { ...surface, key: 'shift', direction } }),
+        await run('one', { method: 'sendKeyEvent', params: { appHandle, key: 'shift', direction } }),
       ).toEqual({ dispatched: true })
     }
     expect(peer.presses).toEqual(['down', 'up'])
@@ -557,20 +564,12 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     const c = await discover('three')
     const interrupted = run('three', c)
     const lost = await ui.action('Allow for this session')
-    expect(ui.displayed).toEqual([
-      'one/app',
-      'two/app',
-      'one/app',
-      'one/launch',
-      'two/app',
-      'two/newInstance',
-      'three/app',
-    ])
+    expect(ui.displayed).toEqual(['one/app', 'two/app', 'one/app', 'two/app', 'two/newInstance', 'three/app'])
     ui.disconnect()
     expect(await interrupted).toMatchObject({ kind: 'deny', code: 'PAIRING_INCOMPLETE' })
     await vi.waitFor(() => expect(ui.shadow().querySelector('button')).toBeNull())
     lost()
-    expect(ui.answers()).toEqual(['session', 'once', 'session', 'cancel'])
+    expect(ui.answers()).toEqual(['session', 'session', 'cancel'])
     expect(desktopLocator(home)).toBeUndefined()
     expect(peer.changes).toEqual([a.params.selector])
     await vi.waitFor(() => expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' }))
