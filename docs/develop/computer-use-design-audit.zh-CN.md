@@ -1,10 +1,12 @@
 # Computer Use 设计文档审计：待修改问题清单
 
+[English](computer-use-design-audit.md) | 简体中文
+
 审阅对象：[computer-use-design.zh-CN.md](./computer-use-design.zh-CN.md)
 
 对照基线：DSH `9e7a0955611d0ce6ad198b8b750cbb90ee1d120b` 源码（`packages/computer-use`）。
 
-范围说明：静态对照文档与 DSH 源码，未实机测试，未修改设计正文。行号以本 worktree 当前文档为准。
+范围说明：静态对照文档与 DSH 源码，未实机测试，未修改设计正文。行号保留审计时工作树中的位置，链接指向现有设计的对应章节。以下差异反映审计时的设计，后续实现可能已变更。
 
 **一句话结论。** 本文可以作为「DSH raw `cua` 25 个方法的强安全近似」的设计；但不能支撑「按此实现后 100% 接近 DSH Computer Use 的电脑操控效果」。最大原因是 DSH 默认的持久程序模式 `cua_run_code` 不在范围内，另外还有若干明确的动作、预算和模型提示差异，且 §16 的验收门槛本身并不要求与 DSH 等价。
 
@@ -14,7 +16,7 @@
 
 ### P0-1 补上「对照只限 DSH raw 模式」的范围声明
 
-**位置：** [§1 L24](./computer-use-design.zh-CN.md#L24)、[§4.2 L148](./computer-use-design.zh-CN.md#L148)、[§16.6 L1233](./computer-use-design.zh-CN.md#L1233)、[§16.5.1 L1197](./computer-use-design.zh-CN.md#L1197)
+**位置：** [§1 L24](./computer-use-design.zh-CN.md#1-范围与依据)、[§4.2 L148](./computer-use-design.zh-CN.md#42-dsh-action-的复用与差异)、[§16.6 L1233](./computer-use-design.zh-CN.md#166-量化门槛和性能)、[§16.5.1 L1197](./computer-use-design.zh-CN.md#1651-p0--59d-同初态实机对照)
 
 **问题：** 文档写「不开发 `cua_run_code`」，但仍按「25 个共同方法」和 DSH 对照，读者容易理解成已覆盖 DSH Computer Use。实际上 DSH 的 Standard、Creator、Minimal 及无 preset 的 Agent 默认使用 `cua_run_code`；它是一个每个 Agent 独立的持久 Node/TypeScript 环境，支持变量保留、循环、条件、`inspect` 和对象 API（[cua/README.md L14](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/README.md#L14)、[L34](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/README.md#L34)）。AGH 的 `createCuaApi` 库不等于模型可用的持久程序入口。
 
@@ -34,7 +36,7 @@
 
 ### P0-2 增加一张强制的「DSH 能力差异登记表」
 
-**位置：** [§16.1 L1075](./computer-use-design.zh-CN.md#L1075)、[§16.5.1 L1192](./computer-use-design.zh-CN.md#L1192)、[§16.7 L1247](./computer-use-design.zh-CN.md#L1247)
+**位置：** [§16.1 L1075](./computer-use-design.zh-CN.md#161-覆盖和证据)、[§16.5.1 L1192](./computer-use-design.zh-CN.md#1651-p0--59d-同初态实机对照)、[§16.7 L1247](./computer-use-design.zh-CN.md#167-联合签收清单)
 
 **问题：** 目前的 59C 是「25+7 个方法逐行对照」。DSH 会影响实际效果的能力不全在 25 个方法里，也不全是「平台机制」：程序模式、Windows 系统滚轮、动态 AX 动作为什么能执行、遍历上限、长正文、截图分辨率、按键重复、模型指导都影响任务结果。没有一张集中表逐项决定「实现 / 主动差异 / 不接受缺口」，就不存在可核对的 100% 覆盖。
 
@@ -59,7 +61,7 @@
 
 ### P0-3 修 §16 的验收口径：目前「C 已证明且 B 承诺」不能证明 DSH 等价
 
-**位置：** [§16.5.1 L1207](./computer-use-design.zh-CN.md#L1207)、[L1209](./computer-use-design.zh-CN.md#L1209)、[§16.6 L1215–L1229](./computer-use-design.zh-CN.md#L1215)、[L1184](./computer-use-design.zh-CN.md#L1184)
+**位置：** [§16.5.1 L1207](./computer-use-design.zh-CN.md#1651-p0--59d-同初态实机对照)、[L1209](./computer-use-design.zh-CN.md#1651-p0--59d-同初态实机对照)、[§16.6 L1215–L1229](./computer-use-design.zh-CN.md#166-量化门槛和性能)、[L1184](./computer-use-design.zh-CN.md#165-真实模型配对试验)
 
 **问题：**
 
@@ -83,26 +85,26 @@
 
 ### P1-1 DSH 中文档已知道的 Windows 系统滚轮缺口
 
-- 文档已写：[§4.2 L159](./computer-use-design.zh-CN.md#L159)、[§11 L693–L695](./computer-use-design.zh-CN.md#L693)、[§11 L695](./computer-use-design.zh-CN.md#L695) 的 55A。
+- 文档已写：[§4.2 L159](./computer-use-design.zh-CN.md#42-dsh-action-的复用与差异)、[§11 L693–L695](./computer-use-design.zh-CN.md#11-windows-provider-与-net-helper)、[§11 L695](./computer-use-design.zh-CN.md#11-windows-provider-与-net-helper) 的 55A。
 - DSH 事实：`ResolveScroll` 使用 `SendInput` 移动指针并发送滚轮（[Input.cs L704](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua-windows/native/entry/Input.cs#L704)）；AGH 冻结协议没有 `scroll` 的 `useSystemInput` 变体，只允许 UIA ScrollPattern 或定向窗口消息。
 - 需要修改：若目标是 100%，要么设计 `scroll` 的系统输入变体（权限、前台命中、inputGap、取消/释放、C10 验收都要补齐）；要么在 DSH 差异表明确登记 `DSH-02` 为主动差异，并把 G06 的「追平」结论限定为「除已登记差异外」。当前 55A 已经在局部承认，但总表里没有，必须上移到总表。
 
 ### P1-2 动态 AX 动作范围比 DSH 窄
 
 - DSH：未识别为属性写入的无参动作直接 `AXUIElementPerformAction`（[AXAccess.swift L500](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua-macos/native/Sources/CuaNative/AXAccess.swift#L500)）。
-- AGH：只有受信目录里登记、有执行器、风险已知的动作能执行；未知的只能展示名称（[§10.2 L588–L592](./computer-use-design.zh-CN.md#L588)）。45G 是 P1，可选项（[L957](./computer-use-design.zh-CN.md#L957)）。
+- AGH：只有受信目录里登记、有执行器、风险已知的动作能执行；未知的只能展示名称（[§10.2 L588–L592](./computer-use-design.zh-CN.md#102-语义动作坐标与手势)）。45G 是 P1，可选项（[L957](./computer-use-design.zh-CN.md#102-语义动作坐标与手势)）。
 - 影响：使用应用专有 AX 动作的界面，DSH 可以执行而 AGH 初始候选不能。建议要么把 45G 纳入基线并明确覆盖常见未知动作的策略，要么登记 `DSH-03` 缺口。不要把它写成「未知动作不能执行只是安全增强」——它就是能力差异。
 
 ### P1-3 AX 树默认值与单次上限
 
 - DSH macOS 默认 5000 节点/50 深，最高 100000/512（[cua-macos/src/index.ts L72–L73](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua-macos/src/index.ts#L72)、[ax-limits.ts](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua-macos/src/ax-limits.ts)）。
-- AGH 首轮 200/8，常规补到 12，协议上限 10000/100（[§10.1 L525](./computer-use-design.zh-CN.md#L525)、[cua/src/tool/protocol.ts L16](../../packages/computer-use/cua/src/tool/protocol.ts#L16)）。
+- AGH 首轮 200/8，常规补到 12，协议上限 10000/100（[§10.1 L525](./computer-use-design.zh-CN.md#101-局部-ax-与独立窗口截图)、[cua/src/tool/protocol.ts L16](../../packages/computer-use/cua/src/tool/protocol.ts#L16)）。
 - 文档没有把这两个数作为差异登记。渐进补读可以缓解默认低，但需要额外模型轮次，且单次上限仍低一个数量级。建议在 DSH 差异表加入 `DSH-04`，并至少补一组「同一窗口 DSH 默认一次读到的完整窗口 vs AGH 补读次数/成功率/延迟」的实测。若要 100% 对齐，考虑上调协议上限并验证响应字节限制；不要只写「翻倍至硬上限」。
 
 ### P1-4 长正文与截图预算
 
-- AGH 默认正文 4096 UTF-8 字节，超过只能走 P1 的 46B（[§12 L705–L712](./computer-use-design.zh-CN.md#L705)）。DSH 的 `maxRequestBytes` 默认 1 MiB（[config.ts L67](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/src/config.ts#L67)）。46B 未验收时，长文 typeText/setValue/paste 的能力缺口应明确登记，不能只写成 P1。
-- AGH 兼容档截图每边 8–1456 像素、PNG 最多 128 KiB、封装后每层 256 KiB（[§10.1 L552–L555](./computer-use-design.zh-CN.md#L552)）。DSH 响应预算默认 32 MiB（[config.ts L71](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/src/config.ts#L71)），再由模型路由缩放。AGH 是否降低可读性需要实测。建议：
+- AGH 默认正文 4096 UTF-8 字节，超过只能走 P1 的 46B（[§12 L705–L712](./computer-use-design.zh-CN.md#12-正文媒体和隐私)）。DSH 的 `maxRequestBytes` 默认 1 MiB（[config.ts L67](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/src/config.ts#L67)）。46B 未验收时，长文 typeText/setValue/paste 的能力缺口应明确登记，不能只写成 P1。
+- AGH 兼容档截图每边 8–1456 像素、PNG 最多 128 KiB、封装后每层 256 KiB（[§10.1 L552–L555](./computer-use-design.zh-CN.md#101-局部-ax-与独立窗口截图)）。DSH 响应预算默认 32 MiB（[config.ts L71](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/src/config.ts#L71)），再由模型路由缩放。AGH 是否降低可读性需要实测。建议：
   - 把 `DSH-05` 列入差异表；
   - 在 41A/59D 增加「密集小字、表格、Canvas、Retina 长截图」的最终交付帧可读性对比，判据不是「截图返回成功」而是「目标可辨认/任务成功」；
   - 若目标是 100%，要么提高兼容档上限并验证，要么把「截图分辨率低于 DSH 导致可读性下降」记为主动差异。
@@ -110,18 +112,18 @@
 ### P1-5 重复按键
 
 - DSH 支持对普通键重复 down（`HeldInputs.swift` 的 `repeatIfHeld`）。
-- AGH 默认拒绝重复按下，42A 是 P1 可选，且「未验收路径保持关闭」（[§10.3 L663–L665](./computer-use-design.zh-CN.md#L663)、[L953](./computer-use-design.zh-CN.md#L953)）。
+- AGH 默认拒绝重复按下，42A 是 P1 可选，且「未验收路径保持关闭」（[§10.3 L663–L665](./computer-use-design.zh-CN.md#103-后台键盘与文本)、[L953](./computer-use-design.zh-CN.md#103-后台键盘与文本)）。
 - 建议：若 100% 包含按键重复，把 42A 列入基线并加验收行 `DSH-06`；否则明确缺口。不要只用「可以多次调用 pressKey」掩盖语义差异。
 
 ### P1-6 给模型的指导与 DSH 的 computer-use skill 不等价
 
 - DSH 提供 149 行的 computer-use skill（[computer-use.md](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/computer-use/cua/assets/computer-use.md)），含强制先读、Level 4 优先、用户占用时怎么做、失败恢复、系统输入和交接规则；还有各平台 guidance。
-- 本设计只承诺「简短指南」，给的是 [§8 L319–L321](./computer-use-design.zh-CN.md#L319) 的一小段。即使通用 prompt 通道复用正确，也没有任何验收条款要求模型任务成功率不低于 DSH。
+- 本设计只承诺「简短指南」，给的是 [§8 L319–L321](./computer-use-design.zh-CN.md#8-模型决策与失败恢复) 的一小段。即使通用 prompt 通道复用正确，也没有任何验收条款要求模型任务成功率不低于 DSH。
 - 建议登记 `DSH-07`；把 DSH skill 的可迁移部分做成 AGH 版 skill 或工具附带指导，并在 59A/59D 比较同一模型下的提前停止率、错误操作率、任务成功率。若只保留短指南，就把它列为「有意精简」，不要同时声称 100% 模型行为等价。
 
 ### P1-7 更严格的安全规则是有价值的设计，但必须计入差异
 
-AGH 的隐私遮罩、敏感字段拒绝、按效果审批、正文用途绑定等要求会拒绝 DSH 可能允许的读取/写入（例如 [§10.1 L540–L544](./computer-use-design.zh-CN.md#L540)、[§10.2 L583](./computer-use-design.zh-CN.md#L583)、[§12 L705–L718](./computer-use-design.zh-CN.md#L705)）。建议在差异表登记 `DSH-08`，写清是「有意安全增强」，并让 59D/G06 声明「不追求与 DSH 完全相同的可执行范围」。这样结论才自洽。
+AGH 的隐私遮罩、敏感字段拒绝、按效果审批、正文用途绑定等要求会拒绝 DSH 可能允许的读取/写入（例如 [§10.1 L540–L544](./computer-use-design.zh-CN.md#101-局部-ax-与独立窗口截图)、[§10.2 L583](./computer-use-design.zh-CN.md#102-语义动作坐标与手势)、[§12 L705–L718](./computer-use-design.zh-CN.md#12-正文媒体和隐私)）。建议在差异表登记 `DSH-08`，写清是「有意安全增强」，并让 59D/G06 声明「不追求与 DSH 完全相同的可执行范围」。这样结论才自洽。
 
 ---
 
