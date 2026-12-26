@@ -1,0 +1,348 @@
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { type OwnerScope, ownerRef } from '@agnes/cua/owner'
+import { executable, requireSafe } from './files.js'
+import {
+  type FileRecord,
+  paired,
+  sha,
+  type Tree,
+  verifyTree,
+  type WindowsPayload,
+  windowsArchitecture,
+} from './pair.js'
+
+export { type WindowsPayload, windowsArchitecture } from './pair.js'
+
+export type VerifiedWindows = ReturnType<ReturnType<typeof windowsInstaller>['verify']>
+
+type Copy = {
+  digest: string
+  build: string
+  sequence: number
+  debug?: { identity: string; files: FileRecord }
+}
+
+type RecordState = {
+  schema: 1
+  channel: 'debug' | 'release'
+  installationId: string
+  revision: number
+  owners: string[]
+  current: Copy | null
+  highWater: { sequence: number; digest: string; debugIdentity?: string } | null
+}
+
+const appDirectory = 'AGH Computer Use'
+
+function checked<T>(operation: () => T): T {
+  try {
+    return operation()
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    if (error instanceof Error && /^[A-Z_]+$/.test(error.message)) throw error
+    throw new Error('INSTALL_FAILED')
+  }
+}
+
+function directory(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  requireSafe(stat?.isDirectory() && !stat.isSymbolicLink())
+  return stat
+}
+
+function present(path: string) {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+}
+
+function management(home: string, create: boolean) {
+  directory(home)
+  let dir = home
+  for (const part of ['Applications', '.agh-computer-use']) {
+    dir = join(dir, part)
+    if (!present(dir)) {
+      if (!create) return
+      mkdirSync(dir, { mode: 0o700 })
+    }
+    directory(dir)
+  }
+  return dir
+}
+
+function withLock<T>(home: string, exclusive: boolean, operation: () => T): T {
+  const dir = management(home, true)
+  requireSafe(dir)
+  const path = join(dir, 'installation.lock')
+  const db = new DatabaseSync(path)
+  try {
+    try {
+      requireSafe(db.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode === 'delete')
+      db.exec(exclusive ? 'BEGIN EXCLUSIVE' : 'BEGIN; SELECT count(*) FROM sqlite_schema')
+    } catch {
+      throw new Error('HELPER_RUNNING')
+    }
+    return operation()
+  } finally {
+    db.close()
+  }
+}
+
+function registryPath(dir: string, channel: 'debug' | 'release') {
+  return join(dir, `registry-${channel}.json`)
+}
+
+function readState(home: string, channel: 'debug' | 'release') {
+  const dir = management(home, false)
+  if (!dir) return { dir: undefined, state: undefined }
+  const path = registryPath(dir, channel)
+  if (!present(path)) return { dir, state: undefined }
+  const stat = lstatSync(path)
+  requireSafe(stat.isFile() && !stat.isSymbolicLink() && stat.size <= 256 * 1024 * 1024)
+  const state = JSON.parse(readFileSync(path, 'utf8')) as RecordState
+  requireSafe(
+    state.schema === 1 &&
+      state.channel === channel &&
+      typeof state.installationId === 'string' &&
+      /^[a-f0-9-]{36}$/.test(state.installationId) &&
+      Number.isSafeInteger(state.revision) &&
+      state.revision >= 0 &&
+      Array.isArray(state.owners) &&
+      state.owners.every((owner) => /^[a-f0-9]{64}$/.test(owner)) &&
+      new Set(state.owners).size === state.owners.length,
+  )
+  return { dir, state }
+}
+
+function saveState(dir: string, channel: 'debug' | 'release', state: RecordState) {
+  const path = registryPath(dir, channel)
+  const temp = join(dir, randomUUID())
+  try {
+    writeFileSync(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 })
+    rmSync(path, { force: true })
+    renameSync(temp, path)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+function health(bin: string) {
+  const result = spawnSync(bin, ['--self-test'], {
+    env: {},
+    timeout: 5000,
+    maxBuffer: 1024,
+    windowsHide: true,
+  })
+  if (result.status !== 0 || result.stdout?.toString().trim() !== 'agh-cu-v2')
+    throw new Error('HEALTH_CHECK_FAILED')
+}
+
+function writeTree(root: string, tree: Tree) {
+  for (const [key, bytes] of tree) {
+    if (!key) continue
+    const path = join(root, ...key.split('/'))
+    if (bytes === null) {
+      mkdirSync(path, { recursive: true, mode: 0o700 })
+      continue
+    }
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
+  }
+}
+
+function removeTree(root: string) {
+  rmSync(root, { recursive: true, force: true })
+}
+
+type Removal = {
+  installationId: string
+  owner: string
+  revision: number
+  otherOwners: number
+  build: string
+  expires: number
+}
+
+export function windowsInstaller(payload: WindowsPayload, home: string, scope: OwnerScope) {
+  const embedded = { ...payload }
+  const channel = embedded.channel === 'release' ? 'release' : 'debug'
+  const debugIdentity =
+    channel === 'release' ? undefined : 'debugIdentity' in embedded ? embedded.debugIdentity : undefined
+  const owner = ownerRef(scope)
+  const app = join(home, 'Applications', appDirectory)
+  let cached: ReturnType<typeof paired> | undefined
+
+  function target() {
+    cached ??= paired(embedded)
+    return cached
+  }
+
+  function registration(state: RecordState): Removal {
+    requireSafe(state.owners.includes(owner))
+    requireSafe(state.current)
+    return {
+      installationId: state.installationId,
+      owner,
+      revision: state.revision,
+      otherOwners: state.owners.length - 1,
+      build: state.current.build,
+      expires: Date.now() + 60_000,
+    }
+  }
+
+  function verify() {
+    return checked(() => {
+      if (!present(app)) throw new Error('NOT_INSTALLED')
+      const bundle = target()
+      verifyTree(app, bundle)
+      const { state } = readState(home, channel)
+      if (state) {
+        requireSafe(
+          state.current?.digest === bundle.digest &&
+            state.current.sequence === bundle.manifest.releaseSequence &&
+            state.current.build === bundle.manifest.helperBuild &&
+            (state.highWater?.debugIdentity ?? undefined) === debugIdentity,
+        )
+      } else {
+        requireSafe(channel === 'debug')
+      }
+      const bytes = readFileSync(join(app, executable))
+      return {
+        app,
+        helperBuild: bundle.manifest.helperBuild,
+        capabilitySet: bundle.manifest.capabilitySet,
+        ...(bundle.debug && { debugIdentity: bundle.debug.identity }),
+        contractSha256: bundle.manifest.contractSha256,
+        manifestDigest: bundle.digest,
+        executableSha256: sha(bytes),
+        ...(embedded.channel === 'release' && { channel: 'release' as const }),
+      }
+    })
+  }
+
+  function install(signal?: AbortSignal) {
+    checked(() => {
+      signal?.throwIfAborted()
+      windowsArchitecture()
+      const bundle = target()
+      withLock(home, true, () => {
+        const dir = management(home, true)
+        requireSafe(dir)
+        const { state: existing } = readState(home, channel)
+        const owners = existing?.owners.includes(owner)
+          ? existing.owners
+          : [...(existing?.owners ?? []), owner]
+        const next: RecordState = existing ?? {
+          schema: 1,
+          channel,
+          installationId: randomUUID(),
+          revision: 0,
+          owners: [],
+          current: null,
+          highWater: null,
+        }
+        if (existing?.current?.digest === bundle.digest && present(app))
+          try {
+            verify()
+            if (!existing.owners.includes(owner))
+              saveState(dir, channel, { ...existing, revision: existing.revision + 1, owners })
+            return
+          } catch {
+            // A damaged installation is repaired below.
+          }
+        if (existing?.current && existing.owners.some((id) => id !== owner))
+          throw new Error('UPDATE_DEFERRED')
+        if (existing?.current && !existing.owners.includes(owner)) throw new Error('DENIED')
+        if (existing?.highWater && bundle.manifest.releaseSequence < existing.highWater.sequence)
+          throw new Error('DOWNGRADE_REFUSED')
+        const stage = mkdtempSync(join(dir, 'stage-'))
+        const backup = join(dir, `backup-${randomUUID()}`)
+        let moved = false
+        try {
+          writeTree(stage, bundle.tree)
+          verifyTree(stage, bundle)
+          health(join(stage, executable))
+          signal?.throwIfAborted()
+          if (present(app)) {
+            renameSync(app, backup)
+          }
+          renameSync(stage, app)
+          moved = true
+          verifyTree(app, bundle)
+          health(join(app, executable))
+          if (present(backup)) removeTree(backup)
+        } catch (error) {
+          if (moved && present(backup)) {
+            removeTree(app)
+            renameSync(backup, app)
+          } else if (!moved && present(backup) && !present(app)) {
+            renameSync(backup, app)
+          }
+          removeTree(stage)
+          throw error
+        }
+        const current: Copy = {
+          digest: bundle.digest,
+          build: bundle.manifest.helperBuild,
+          sequence: bundle.manifest.releaseSequence,
+          ...(bundle.debug ? { debug: bundle.debug } : {}),
+        }
+        saveState(dir, channel, {
+          ...next,
+          revision: next.revision + 1,
+          owners,
+          current,
+          highWater: {
+            sequence: bundle.manifest.releaseSequence,
+            digest: bundle.digest,
+            ...(debugIdentity ? { debugIdentity } : {}),
+          },
+        })
+      })
+    })
+  }
+
+  function removal() {
+    return checked(() => {
+      verify()
+      const { state } = readState(home, channel)
+      requireSafe(state)
+      return registration(state)
+    })
+  }
+
+  function uninstall(proof?: Removal) {
+    return checked(() => {
+      verify()
+      const bundle = target()
+      return withLock(home, true, () => {
+        const dir = management(home, true)
+        requireSafe(dir)
+        const { state } = readState(home, channel)
+        requireSafe(state?.current)
+        const scope = registration(state)
+        if (
+          proof &&
+          (proof.installationId !== scope.installationId ||
+            proof.owner !== owner ||
+            proof.revision !== scope.revision ||
+            !(proof.expires > Date.now()))
+        )
+          throw new Error('STALE_REVISION')
+        if (state.current.digest !== bundle.digest) throw new Error('UPDATE_DEFERRED')
+        const owners = state.owners.filter((id) => id !== owner)
+        if (owners.length) {
+          saveState(dir, channel, { ...state, revision: state.revision + 1, owners })
+          return 'retained'
+        }
+        if (present(app)) removeTree(app)
+        saveState(dir, channel, { ...state, revision: state.revision + 1, owners: [], current: null })
+        return 'removed'
+      })
+    })
+  }
+
+  return { app, install, verify, removal, uninstall }
+}

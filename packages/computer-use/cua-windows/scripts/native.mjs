@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32, deflateRawSync } from 'node:zlib'
 import diagnostics from './diagnostics.json' with { type: 'json' }
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -67,17 +68,63 @@ function assemble(payload) {
   cpSync(join(raw, 'publish'), payload, { recursive: true, filter: (name) => !name.endsWith('.pdb') })
 }
 const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+function zipEntries(directory, prefix = '') {
+  const entries = []
+  for (const name of readdirSync(directory).sort()) {
+    const path = join(directory, name)
+    const stat = lstatSync(path)
+    const relative = prefix ? `${prefix}/${name}` : name
+    if (stat.isDirectory()) entries.push(...zipEntries(path, relative))
+    else if (stat.isFile()) entries.push({ name: relative, bytes: readFileSync(path) })
+  }
+  return entries
+}
 function archive(payload, path) {
-  execFileSync(
-    powershell,
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      "$ErrorActionPreference='Stop'; Compress-Archive -Path ./* -DestinationPath $env:OUTPUT_ZIP",
-    ],
-    { cwd: payload, env: { ...process.env, OUTPUT_ZIP: path } },
-  )
+  const entries = zipEntries(payload)
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8')
+    const crc = crc32(entry.bytes)
+    const compressed = deflateRawSync(entry.bytes)
+    const stored = compressed.length >= entry.bytes.length
+    const body = stored ? entry.bytes : compressed
+    const method = stored ? 0 : 8
+    const local = Buffer.alloc(30 + name.length)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(body.length, 18)
+    local.writeUInt32LE(entry.bytes.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    name.copy(local, 30)
+    const central = Buffer.alloc(46 + name.length)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(body.length, 20)
+    central.writeUInt32LE(entry.bytes.length, 24)
+    central.writeUInt16LE(name.length, 28)
+    central.writeUInt32LE(offset, 42)
+    name.copy(central, 46)
+    locals.push(local, body)
+    centrals.push(central)
+    offset += local.length + body.length
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  writeFileSync(path, Buffer.concat([...locals, directory, end]))
 }
 function extract(temp) {
   run(
@@ -98,7 +145,7 @@ function check(payload) {
       timeout: 5000,
       encoding: 'utf8',
     }).trim(),
-    'agh-cu-v1',
+    'agh-cu-v2',
   )
 }
 

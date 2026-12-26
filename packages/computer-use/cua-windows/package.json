@@ -5,7 +5,17 @@
   "license": "Apache-2.0",
   "private": true,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./action-schema": "./src/action-schema.ts",
+    "./capabilities": "./src/capabilities.ts",
+    "./catalog": "./src/catalog.ts",
+    "./channel": "./src/channel.ts",
+    "./control": "./src/control.ts",
+    "./device": "./src/device.ts",
+    "./files": "./src/files.ts",
+    "./install": "./src/install.ts",
+    "./launcher": "./src/launcher.ts",
+    "./pair": "./src/pair.ts"
   },
   "scripts": {
     "typecheck": "tsc -b",

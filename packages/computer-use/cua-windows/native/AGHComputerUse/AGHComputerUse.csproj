@@ -3,12 +3,18 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AGH Computer Use</AssemblyName>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>1.2.0</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

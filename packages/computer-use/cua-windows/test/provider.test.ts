@@ -1,9 +1,15 @@
+import { createNativeProvider } from '@agnes/cua'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import type { Connection, LaunchSpec } from '@agnes/cua-contract/ports'
 import { assertWireFrame } from '@agnes/cua-contract/wire'
 import { expect, it, vi } from 'vitest'
 import diagnostics from '../scripts/diagnostics.json' with { type: 'json' }
-import { createProvider, windowsCapabilities } from '../src/index.js'
+import {
+  createProvider,
+  windowsCapabilities,
+  windowsExecutionCapabilities,
+  windowsLaunchSpec,
+} from '../src/index.js'
 
 const spec: LaunchSpec = {
   platform: 'win32',
@@ -15,22 +21,82 @@ const spec: LaunchSpec = {
   protocol: nativeProtocol,
 }
 
-it('keeps the Windows staging manifest restricted to diagnostics outside Wire v2', () => {
+it('declares Wire v2 Windows execution capabilities in the staging manifest', () => {
   expect(diagnostics).toStrictEqual({
     schema: 1,
-    protocol: { min: 1, max: 1 },
-    capabilitySet: 'diagnostics-v1',
+    protocol: { min: 2, max: 2 },
+    capabilitySet: 'windows-uia-v1',
   })
-  expect(diagnostics.capabilitySet).toBe(windowsCapabilities.capabilitySet)
-  expect(diagnostics.protocol.max).toBeLessThan(nativeProtocol)
+  expect(diagnostics.capabilitySet).toBe(windowsExecutionCapabilities.capabilitySet)
+  expect(diagnostics.protocol).toStrictEqual({ min: nativeProtocol, max: nativeProtocol })
 })
 
-it('reports only diagnostics without dialing or exposing an execution handshake', async () => {
-  const dial = vi.fn(async () => {
-    throw Error('unexpected dial')
-  })
-  const provider = createProvider(dial)
+it('reports the full Windows UIA surface and provider action catalog', () => {
+  const provider = createProvider()
   expect(provider.capabilities).toStrictEqual({
+    capabilitySet: 'windows-uia-v1',
+    methods: [
+      'getApp',
+      'launchApp',
+      'activate',
+      'show',
+      'listWindows',
+      'getState',
+      'screenshot',
+      'listActions',
+      'getActionSchema',
+      'performAction',
+      'invoke',
+      'setValue',
+      'selectText',
+      'typeText',
+      'paste',
+      'pressKey',
+      'sendKeyEvent',
+      'toggleMouse',
+      'mouseMove',
+      'click',
+      'scroll',
+      'drag',
+      'wait',
+      'moveWindow',
+      'resizeWindow',
+      'minimizeWindow',
+      'restoreWindow',
+      'closeWindow',
+    ],
+    appLevelAccessibility: false,
+    keyboard: ['window'],
+    directedScroll: true,
+    systemInput: ['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag', 'scroll'],
+    features: [
+      'backgroundScreenshot',
+      'backgroundKeyboard',
+      'backgroundPointer',
+      'dynamicActions',
+      'heldInput',
+      'menus',
+      'html',
+    ],
+  })
+  expect(provider.actionCatalog).toBeTypeOf('function')
+  const catalog = provider.actionCatalog?.('1.2.0+debug')
+  expect(catalog).toMatchObject({
+    platform: 'win32',
+    providerBuild: '1.2.0+debug',
+    ruleVersion: 'windows-uia-1',
+  })
+  expect(catalog?.route?.('Invoke.Invoke')).toBe('known')
+  expect(catalog?.lookup('Invoke.Invoke')).toEqual({
+    type: 'object',
+    properties: { argument: { not: {} } },
+    required: [],
+    additionalProperties: false,
+  })
+})
+
+it('retains the diagnostics capability declaration for diagnostics-only consumers', async () => {
+  expect(windowsCapabilities).toStrictEqual({
     capabilitySet: 'diagnostics-v1',
     methods: [],
     appLevelAccessibility: false,
@@ -39,18 +105,26 @@ it('reports only diagnostics without dialing or exposing an execution handshake'
     systemInput: [],
     features: [],
   })
-  expect(windowsCapabilities).toStrictEqual(provider.capabilities)
+  const dial = vi.fn(async () => {
+    throw Error('unexpected dial')
+  })
+  const provider = createNativeProvider('win32', windowsCapabilities, dial)
   const signal = new AbortController().signal
-  const status = await provider.inspect(signal)
-  expect(status).toStrictEqual({ kind: 'diagnostics', platform: 'win32', capabilitySet: 'diagnostics-v1' })
+  await expect(provider.inspect(signal)).resolves.toStrictEqual({
+    kind: 'diagnostics',
+    platform: 'win32',
+    capabilitySet: 'diagnostics-v1',
+  })
   await expect(provider.inspect(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
   expect(dial).not.toHaveBeenCalled()
-
   const reply = { kind: 'response', requestId: 'r', seq: 1, ok: true }
   const probe = { backend: 'uia', input: false, capture: false }
-  for (const payload of [status, { ...probe, interactive: false }, { ...probe, interactive: true }]) {
+  for (const payload of [
+    { kind: 'diagnostics', platform: 'win32', capabilitySet: 'diagnostics-v1' },
+    { ...probe, interactive: false },
+    { ...probe, interactive: true },
+  ])
     expect(() => assertWireFrame({ ...reply, payload }, 'hello')).toThrow('INVALID_REQUEST')
-  }
 })
 
 it.each(['peer', 'open', 'operate'] as const)(
@@ -62,8 +136,8 @@ it.each(['peer', 'open', 'operate'] as const)(
       throw Error('unexpected execution')
     })
     const peer = { connection: 'connection', spec, closed: signal }
-    const connection = { dispose, [key]: key === 'peer' ? peer : execute } as Connection
-    const provider = createProvider(async () => connection)
+    const connection = { dispose, [key]: key === 'peer' ? peer : execute } as unknown as Connection
+    const provider = createNativeProvider('win32', windowsCapabilities, async () => connection)
     await expect(provider.connect(spec, signal)).rejects.toThrow(/^UNSUPPORTED$/)
     expect(execute).not.toHaveBeenCalled()
     expect(dispose).toHaveBeenCalledOnce()
@@ -111,4 +185,21 @@ it('pins the launch snapshot and disposes a late connection after cancellation',
   abort.abort()
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(disposed).toBe(true)
+})
+
+it('builds a frozen Windows launch spec from the installation', () => {
+  const launch = windowsLaunchSpec({ helperBuild: '1.2.0+debug', manifestDigest: 'b'.repeat(64) }, 'x64', {
+    device: 'dev',
+    desktop: 'seat',
+  })
+  expect(launch).toStrictEqual({
+    platform: 'win32',
+    arch: 'x64',
+    protocol: nativeProtocol,
+    device: 'dev',
+    desktop: 'seat',
+    helperBuild: '1.2.0+debug',
+    manifestDigest: 'b'.repeat(64),
+  })
+  expect(Object.isFrozen(launch)).toBe(true)
 })
