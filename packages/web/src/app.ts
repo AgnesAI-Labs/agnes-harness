@@ -34,6 +34,7 @@ import { createReadOnlyController } from './app/read-only-controller.js'
 import { SessionActivityView } from './app/session-activity.js'
 import { createSessionController, type OpenSessionOptions } from './app/session-controller.js'
 import { SessionBindingOwner } from './app/session-owner.js'
+import { bindSettingsNavigation } from './app/settings-navigation.js'
 import {
   beginStartupSession,
   linkedStartupSessionId,
@@ -47,11 +48,7 @@ import { openApplicationHome, requestNewSession } from './application.js'
 import { installCloudConnectionSettings } from './backends/cloud-connection-settings.js'
 import { backendFrameStartup, installBackendFrameBridge } from './backends/frame-bridge.js'
 import { backendFrame, requestDiagnosticBackend } from './backends/frame-context.js'
-import {
-  dispatchWorkbenchSelect,
-  localLocationUrl,
-  localStartupSearchParams,
-} from './backends/local-workbench-bus.js'
+import { localLocationUrl, localStartupSearchParams } from './backends/local-workbench-bus.js'
 import { ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
 import { measurePreparation, readPreparationLists } from './preparation-timing.js'
 import { frontendBackendIdentity } from './remote-frontend.js'
@@ -68,7 +65,6 @@ import type {
 import type { PermissionOutcome, PermissionRequest, Session } from '@agnes/sdk/browser'
 import { type PermissionMode, permissionLabel, yoloEnabled } from '@agnes/web-admin/permission-picker'
 import { loadAuxiliaryModelDefaults, loadRuntimeCatalog } from '@agnes/web-admin/settings/api'
-import { getDesktopUpdaterBridge } from '@agnes/web-admin/settings/desktop-updater-types'
 import { settingsCatalog } from '@agnes/web-admin/settings/locales'
 import { mountStatusCheck } from '@agnes/web-admin/settings/status-check'
 import {
@@ -972,26 +968,9 @@ const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
-const openLocalDesktopSettings = (section: string) => {
-  dispatchWorkbenchSelect('local')
-  run(() => openSettingsSection(section, true))
-}
-// The sidebar's application switch asks for the settings page in place; its href stays the fallback.
-const stopSurfaceSettings = onSurfaceEvent('agnes:open-settings', (event) => {
-  const detail = (event as CustomEvent<{ section?: string; localOnly?: boolean }>).detail
-  const section = detail?.section
-  if (!section) return
-  event.preventDefault()
-  if (detail.localOnly) {
-    openLocalDesktopSettings(section)
-    return
-  }
-  run(() => openSettingsSection(section))
-})
-const stopDesktopNavigateDiagnostics =
-  getDesktopUpdaterBridge()?.onNavigateDiagnostics(() => {
-    openLocalDesktopSettings('diagnostics')
-  }) ?? (() => {})
+const stopSettingsNavigation = bindSettingsNavigation((section, fromWorkbench) =>
+  run(() => openSettingsSection(section, fromWorkbench)),
+)
 // Home entries open full pages in the main area; the built-in three register like any plugin's.
 const skillsWorkspace = createExternalStore<string | undefined | null | false>(null)
 const initialSkillsBinding = sessionBinding.capture()
@@ -2286,8 +2265,7 @@ onPageHide(() => {
   stopSessionInventory()
   stopConnectionEvents()
   stopTerminalNavigation()
-  stopSurfaceSettings()
-  stopDesktopNavigateDiagnostics()
+  stopSettingsNavigation()
   stopSettingsRouting()
   statusCheck.dispose()
   stopHomeRouting()
