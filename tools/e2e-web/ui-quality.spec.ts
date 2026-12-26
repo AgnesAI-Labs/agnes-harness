@@ -188,7 +188,7 @@ for (const locale of ['zh-CN', 'en'])
           ['skills-tab', 'skills'],
           ['mcp-tab', 'mcp'],
           ['appearance-settings', 'general'],
-        ]) {
+        ] as const) {
           await section(page, name)
           if (id === 'skills-tab' || id === 'mcp-tab') {
             const tab = page

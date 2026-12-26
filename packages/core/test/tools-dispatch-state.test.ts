@@ -551,7 +551,10 @@ describe('durable tool dispatch state', () => {
     const settlements = (await opened.log.scan({ type: 'effect/settled', limit: 20 }))
       .map((row) => row.data)
       .filter((data) => (data as { effectId: string }).effectId === effectId)
-    expect(settlements).toEqual([expect.objectContaining({ effectId, outcome: 'ok' })])
+    expect(settlements).toEqual([expect.objectContaining({ effectId, outcome: 'error' })])
+    expect((await opened.log.scan({ type: 'tool/result', limit: 10 })).map((row) => row.data)).toEqual([
+      expect.objectContaining({ code: 'TOOL_DISPATCH_NOT_SENT', isError: true }),
+    ])
     const states = toolStates(opened.opWrites())
     expect(states).toContainEqual(
       expect.objectContaining({

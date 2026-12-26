@@ -41,9 +41,9 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.status.stoppingWait': 'Stopping…',
     'app.stop.unconfirmed':
       'The backend has not confirmed the stop. You can type again, retry stopping, or force the turn to end.',
-    'app.command.unconfirmed': 'Result unconfirmed. Please check before sending again.',
-    'app.command.pending': 'Message pending recovery. Please check before sending again.',
-    'app.command.check': 'Check result',
+    'app.command.unconfirmed': 'Message delivery unconfirmed. Do not send a duplicate.',
+    'app.command.pending': 'Message pending recovery. Do not send a duplicate.',
+    'app.command.check': 'Resume original submission',
     'app.command.unknownDraft':
       'Delivery could not be confirmed. Check the conversation before sending again.',
     'app.command.unknownDraftReferences':
@@ -233,9 +233,9 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.status.newTask': '新任务',
     'app.status.stoppingWait': '正在停止…',
     'app.stop.unconfirmed': '后台尚未确认停止。输入已恢复，可以重试停止或强制结束当前轮。',
-    'app.command.unconfirmed': '结果未确认，请核对',
-    'app.command.pending': '消息等待恢复，请核对后再发送',
-    'app.command.check': '核对',
+    'app.command.unconfirmed': '消息送达情况未确认，请勿重复发送',
+    'app.command.pending': '消息等待恢复，请勿重复发送',
+    'app.command.check': '恢复原提交',
     'app.command.unknownDraft': '无法确认消息是否送达。再次发送前请先核对会话。',
     'app.command.unknownDraftReferences':
       '无法确认消息是否送达。再次发送前请先核对会话。如有需要，请重新选择原来的引用、技能或附件。',
