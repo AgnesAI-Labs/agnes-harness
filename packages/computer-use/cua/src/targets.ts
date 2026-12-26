@@ -568,7 +568,11 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     if (op.method === 'show' && op.params.windowId) require(op.params.windowId, 'show')
     const target = op.method === 'getState' && op.params.windowId
     if (target) require(target, 'getState')
-    const limited = !!target && prior.get(target) !== 'window' && prior.get(target) !== 'shown' && prior.get(target) !== 'shownPixel'
+    const limited =
+      !!target &&
+      prior.get(target) !== 'window' &&
+      prior.get(target) !== 'shown' &&
+      prior.get(target) !== 'shownPixel'
     // A limited read replaces the CG inventory even when the reply is lost.
     // Retire its read references before sending. Keep independent AX siblings.
     if (limited) {

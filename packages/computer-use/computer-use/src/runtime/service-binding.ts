@@ -1,4 +1,3 @@
-import { readOptions } from '../read-options.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import {
@@ -15,6 +14,7 @@ import {
 import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
+import { readOptions } from '../read-options.js'
 import { createDesktopExecution, desktopBackend } from './execution.js'
 import type { EditPreview } from './input.js'
 import type {
@@ -203,7 +203,12 @@ export function bindService(
         existingWindowOnly: !impact.reopen,
         allowClipboard: r.access.allowClipboard && device.clipboard?.() === true,
         ...(device.systemInput?.() && !r.task.limits.maxWay
-          ? { allowSystemInput: true, desktopInputPreference: true, maxWay: 'system_input', c10: readOptions(target.platform)?.systemInput ?? [] }
+          ? {
+              allowSystemInput: true,
+              desktopInputPreference: true,
+              maxWay: 'system_input',
+              c10: readOptions(target.platform)?.systemInput ?? [],
+            }
           : { allowSystemInput: false }),
       }
     },

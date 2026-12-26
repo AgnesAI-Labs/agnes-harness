@@ -1,5 +1,5 @@
 /// The owners that keep one border or one pointer on screen, and the fade that follows the last of them.
-/// 
+///
 struct OverlayPresence {
     /// What a border or pointer shows at one instant.
     enum Phase: Equatable {

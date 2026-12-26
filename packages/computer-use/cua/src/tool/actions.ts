@@ -332,10 +332,14 @@ export function actionDescription(view: View, options?: ActionOptions) {
     'For pressKey and sendKeyEvent use only scopes in getCapabilities.keyboard (appHandle alone for app, include windowId for window). Verify the receiver. Text writes need a verified field for element or window-scoped targets. Never enter secrets.',
     'Relative coordinates use relative=true and integers 0–999. toggleMouse needs a verified pointer position. Never escalate failed directed input.',
     ...(view === 'vision' && mac && options?.systemInput?.includes('mouseMove')
-      ? ['For native hover menus and tooltips, activate the target, take a screenshot and use mouseMove with screenshot pixels and useSystemInput=true when enabled. After dwell, inspect getState.windows for a new small window near the pointer. Screenshot that window separately. Window messages do not move the pointer.']
+      ? [
+          'For native hover menus and tooltips, activate the target, take a screenshot and use mouseMove with screenshot pixels and useSystemInput=true when enabled. After dwell, inspect getState.windows for a new small window near the pointer. Screenshot that window separately. Window messages do not move the pointer.',
+        ]
       : []),
     ...(optionalSystemInput || systemOnlyScroll
-      ? ['Check getCapabilities.systemInput before using useSystemInput=true. System input needs the authorized app in front.']
+      ? [
+          'Check getCapabilities.systemInput before using useSystemInput=true. System input needs the authorized app in front.',
+        ]
       : []),
     ...(systemOnlyScroll ? ['scroll requires useSystemInput=true.'] : []),
     view === 'vision'

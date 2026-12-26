@@ -18,7 +18,10 @@ it.each(['app', 'step'] as const)('checks system input and activation in %s mode
   const params = { ...window, x: 40, y: 60, useSystemInput: true }
   const approval = mode === 'app' ? 'covered' : 'human_once'
   await expect(prepare('mouseMove', params)).rejects.toThrow('INVALID_REQUEST')
-  expect((await prepare('activate', { appHandle: window.appHandle })).ready).toMatchObject({ kind: 'write', approval })
+  expect((await prepare('activate', { appHandle: window.appHandle })).ready).toMatchObject({
+    kind: 'write',
+    approval,
+  })
   device.systemInput = () => true
   const move = await prepare('mouseMove', params)
   expect(move.ready).toMatchObject({ kind: 'write', approval })
@@ -117,8 +120,12 @@ it.each([
   }
   if (scenario === 'listed') {
     const row = {
-      windowId: 'front', bounds: result.bounds, title: 'Editor',
-      appName: 'Editor', isOnScreen: true, onCurrentSpace: true,
+      windowId: 'front',
+      bounds: result.bounds,
+      title: 'Editor',
+      appName: 'Editor',
+      isOnScreen: true,
+      onCurrentSpace: true,
     }
     vision.reconcile([row])
     expect(vision.delivered('front')).toBe(true)

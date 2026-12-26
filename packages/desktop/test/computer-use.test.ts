@@ -668,7 +668,11 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(() => first.animation('false')).toThrow()
   first.animation(false)
   const reopened = open()
-  expect(reopened.snapshot()).toMatchObject({ animation: false, systemInput: false, grants: first.snapshot().grants })
+  expect(reopened.snapshot()).toMatchObject({
+    animation: false,
+    systemInput: false,
+    grants: first.snapshot().grants,
+  })
   reopened.systemInput(true)
   expect(open().snapshot().systemInput).toBe(true)
   reopened.systemInput(false)

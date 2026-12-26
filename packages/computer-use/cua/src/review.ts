@@ -341,7 +341,8 @@ function verifyEffects(op: CuaOperation, facts: TargetFacts, subject: Subject) {
   return {
     effects,
     native: !!binding?.native,
-    systemInputEnabled: facts.desktopInputPreference === true && facts.allowSystemInput && facts.way === 'system_input',
+    systemInputEnabled:
+      facts.desktopInputPreference === true && facts.allowSystemInput && facts.way === 'system_input',
     fieldConfirmation: !!facts.fieldWrite,
     localPreview: !!subject.localPreview,
     reopen,

@@ -188,12 +188,13 @@ class TransientComputerFrames {
       timer,
       consumed: false,
       current: valid,
-      ...(frame.receiptUntil !== undefined && frame.receiptUntil > until && {
-        receipt: {
-          until: Math.min(frame.receiptUntil, performance.now() + 30_000),
-          current,
-        },
-      }),
+      ...(frame.receiptUntil !== undefined &&
+        frame.receiptUntil > until && {
+          receipt: {
+            until: Math.min(frame.receiptUntil, performance.now() + 30_000),
+            current,
+          },
+        }),
       candidate: { toolUseId: id, seq: 0, bytes: image.bytes.length, pixels: image.pixels, selected: false },
     })
   }
@@ -294,7 +295,9 @@ class TransientComputerFrames {
         success &&
         entry.consumed &&
         (receipt
-          ? performance.now() < receipt.until && receipt.current() === true && performance.now() < receipt.until
+          ? performance.now() < receipt.until &&
+            receipt.current() === true &&
+            performance.now() < receipt.until
           : entry.current())
       entry.settle(delivered)
       if (delivered && (!receipt || entry.current())) {

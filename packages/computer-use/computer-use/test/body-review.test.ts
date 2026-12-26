@@ -186,8 +186,9 @@ async function exercise(
     await session.acceptInput()
     const apps = await run({ method: 'listApps', params: {} })
     expect(apps).toMatchObject([{ name: expect.any(String) }])
-    const selector = ((apps as { bundleId?: string; id?: string; name: string }[])[0]!.bundleId ??
-      (apps as { id?: string; name: string }[])[0]!.name)
+    const selector =
+      (apps as { bundleId?: string; id?: string; name: string }[])[0]!.bundleId ??
+      (apps as { id?: string; name: string }[])[0]!.name
     expect(await run({ method: 'getApp', params: { selector } })).toMatchObject({
       appHandle: target.appHandle,
     })

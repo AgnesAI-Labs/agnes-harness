@@ -32,9 +32,14 @@ it.each(['text', 'vision'] as const)('leaves method choice to the model in the %
   else {
     expect(guide).toMatch(/screenshot\. Use its call ID as wait\.after/)
     expect(guide).toContain('only for the next inference')
-    expect(actionDescription(view, {
-      platform: 'darwin', expandedState: true, statePages: true, systemInput: ['pressKey', 'mouseMove'],
-    }).length).toBeLessThanOrEqual(4096)
+    expect(
+      actionDescription(view, {
+        platform: 'darwin',
+        expandedState: true,
+        statePages: true,
+        systemInput: ['pressKey', 'mouseMove'],
+      }).length,
+    ).toBeLessThanOrEqual(4096)
   }
 })
 

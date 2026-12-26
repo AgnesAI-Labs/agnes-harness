@@ -49,7 +49,10 @@ const reviewHints = new Map([
   ['CATALOG_UNAVAILABLE', 'Could not read the local app list.'],
   ['READ_TIMEOUT', 'The read timed out.'],
   ['IMAGE_VALIDATION_FAILED', 'The screenshot failed image validation. No pixel input was authorized.'],
-  ['IMAGE_DELIVERY_FAILED', 'The screenshot could not be staged for the model. No pixel input was authorized.'],
+  [
+    'IMAGE_DELIVERY_FAILED',
+    'The screenshot could not be staged for the model. No pixel input was authorized.',
+  ],
   ['CAPTURE_ENUMERATION_FAILED', 'Could not enumerate capture sources.'],
   ['CAPTURE_FAILED', 'Could not capture the requested window.'],
   ['ENCODE_FAILED', 'Could not encode the screenshot within the image limits.'],

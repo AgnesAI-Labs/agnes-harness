@@ -187,10 +187,7 @@ export function createHelperInstaller(
       const r = await tx.read()
       checkRecord(r)
       if (!r.journal) return
-      insist(
-        r.journal.phase === 'committed' || (await store.fenceAbandoned(r.journal)),
-        'UPDATE_DEFERRED',
-      )
+      insist(r.journal.phase === 'committed' || (await store.fenceAbandoned(r.journal)), 'UPDATE_DEFERRED')
       await reconcile(options, tx, r)
     })
   }
@@ -245,7 +242,7 @@ export function createHelperInstaller(
       change,
       release,
     }
-    insist((await options.authorize(op, proof, signal)), 'DENIED')
+    insist(await options.authorize(op, proof, signal), 'DENIED')
     let journal: Journal = { ...op, phase: 'prepared' }
     let reserved = false
     try {
@@ -308,7 +305,7 @@ export function createHelperInstaller(
         await assertReserved(tx, op)
         const now = await status(r, signal, true)
         mutable(now)
-        insist((await options.maintenanceValid(op, ticket, now)), deferred)
+        insist(await options.maintenanceValid(op, ticket, now), deferred)
         signal.throwIfAborted()
         if (change === 'uninstall') {
           insist(r.current, 'INSTALL_CONFLICT')

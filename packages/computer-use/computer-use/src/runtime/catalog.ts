@@ -158,13 +158,14 @@ export function applicationCatalog(now = () => performance.now()) {
     const direct = resolve(selector)
     if (direct) return direct
     const needle = selector.toLowerCase()
-    const matches = [...refs.entries()].filter(([key, { candidate, path }]) =>
-      key === selector ||
-      candidate.bundle.toLowerCase() === needle ||
-      candidate.name.toLowerCase() === needle ||
-      candidate.alternateName?.toLowerCase() === needle ||
-      candidate.pid?.toString() === selector ||
-      (path !== undefined && path.toLowerCase() === needle),
+    const matches = [...refs.entries()].filter(
+      ([key, { candidate, path }]) =>
+        key === selector ||
+        candidate.bundle.toLowerCase() === needle ||
+        candidate.name.toLowerCase() === needle ||
+        candidate.alternateName?.toLowerCase() === needle ||
+        candidate.pid?.toString() === selector ||
+        (path !== undefined && path.toLowerCase() === needle),
     )
     if (matches.length !== 1 || !matches[0]) return
     const row = matches[0][1].candidate

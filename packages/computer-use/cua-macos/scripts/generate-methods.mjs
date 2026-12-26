@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { Request, SystemInputRequest } from '../../cua/src/tool/protocol.ts'
 
 // Only the two explicitly supported foreground routes accept the opt-in.
-const system = new Map(SystemInputRequest.anyOf.map(({ properties }) => [properties.method.const, properties.params]))
+const system = new Map(
+  SystemInputRequest.anyOf.map(({ properties }) => [properties.method.const, properties.params]),
+)
 const path = new URL('../native/Sources/CUAProtocol/Methods.swift', import.meta.url)
 const methods = Request.anyOf.map(({ properties }) => {
   const name = properties.method.const

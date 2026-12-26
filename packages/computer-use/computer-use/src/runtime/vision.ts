@@ -20,7 +20,9 @@ export function createVision(
   revision: () => number,
 ) {
   let imageOwner: string | undefined
-  let active: { windowId: string; bounds: CuaResult<'screenshot'>['bounds']; valid(): boolean; delivered: boolean } | undefined
+  let active:
+    | { windowId: string; bounds: CuaResult<'screenshot'>['bounds']; valid(): boolean; delivered: boolean }
+    | undefined
   function clearImage() {
     imageOwner = undefined
   }
@@ -62,7 +64,11 @@ export function createVision(
       bounds: { ...result.bounds },
       delivered: false,
       valid: (): boolean =>
-        active === entry && performance.now() < coordinateUntil && current() && revision() === grantRevision && readable(),
+        active === entry &&
+        performance.now() < coordinateUntil &&
+        current() &&
+        revision() === grantRevision &&
+        readable(),
     }
     active = entry
     try {
@@ -116,10 +122,15 @@ export function createVision(
       const { windowId, bounds } = active
       const row = rows.find((item) => item.windowId === windowId)
       if (
-        !row || row.metadataOnly || !active.valid() ||
-        row.bounds.x !== bounds.x || row.bounds.y !== bounds.y ||
-        row.bounds.width !== bounds.width || row.bounds.height !== bounds.height
-      ) retire()
+        !row ||
+        row.metadataOnly ||
+        !active.valid() ||
+        row.bounds.x !== bounds.x ||
+        row.bounds.y !== bounds.y ||
+        row.bounds.width !== bounds.width ||
+        row.bounds.height !== bounds.height
+      )
+        retire()
     },
     delivered,
     publish,

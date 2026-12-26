@@ -299,11 +299,14 @@ async function capture(scenario: string) {
   }
 }
 
-it.each(['slow success', 'slow revoked'])('settles consumed frames after slow inference (%s)', async scenario => {
-  const { received, delivered } = await capture(scenario)
-  expect(received).toEqual([pixels])
-  expect(delivered).toEqual([scenario === 'slow success'])
-})
+it.each(['slow success', 'slow revoked'])(
+  'settles consumed frames after slow inference (%s)',
+  async (scenario) => {
+    const { received, delivered } = await capture(scenario)
+    expect(received).toEqual([pixels])
+    expect(delivered).toEqual([scenario === 'slow success'])
+  },
+)
 
 it.each([
   'changed model',

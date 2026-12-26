@@ -16,10 +16,31 @@ import { readOptions } from './read-options.js'
 // the common window fields; strip internal scope markers after validation.
 
 const publicMethods = [
-  'activate', 'click', 'drag', 'findApps', 'getActionSchema', 'getApp', 'getCapabilities',
-  'getState', 'invoke', 'launchApp', 'listActions', 'listApps', 'listWindows', 'mouseMove',
-  'paste', 'performAction', 'pressKey', 'screenshot', 'scroll', 'selectText', 'sendKeyEvent',
-  'setValue', 'show', 'toggleMouse', 'typeText',
+  'activate',
+  'click',
+  'drag',
+  'findApps',
+  'getActionSchema',
+  'getApp',
+  'getCapabilities',
+  'getState',
+  'invoke',
+  'launchApp',
+  'listActions',
+  'listApps',
+  'listWindows',
+  'mouseMove',
+  'paste',
+  'performAction',
+  'pressKey',
+  'screenshot',
+  'scroll',
+  'selectText',
+  'sendKeyEvent',
+  'setValue',
+  'show',
+  'toggleMouse',
+  'typeText',
 ]
 
 function publicWindow(row: Record<string, unknown>) {
