@@ -68,6 +68,10 @@
       switch error {
       case let hover as AXHoverUnavailable: return hover.code
       case is WindowDiscovery.NoExposedWindow: return "WINDOW_NOT_EXPOSED"
+      case is WindowUnavailable: return "WINDOW_UNAVAILABLE"
+      case is WindowChanged: return "WINDOW_CHANGED"
+      case is SnapshotStale: return "STALE_SNAPSHOT"
+      case is BackgroundRestoreUnavailable: return "BACKGROUND_RESTORE_UNAVAILABLE"
       case is DesktopLaunch.NotRunning: return "NOT_RUNNING"
       case is RequestScheduler.Timeout: return "DESKTOP_QUEUE_TIMEOUT"
       case is LeaseBusy: return "RESOURCE_BUSY"
@@ -113,6 +117,19 @@
         guard method == "operate", let call = try? verifiedCall(), stale.matches(call) else { return fields }
         fields["code"] = "STALE_TARGET"
         fields["detail"] = "SHOW_PREFLIGHT_STALE"
+      } else if error is BackgroundRestoreUnavailable {
+        guard method == "operate", let call = try? verifiedCall(), call.kind == .show else {
+          fields["code"] = "UNAVAILABLE"
+          return fields
+        }
+      } else if error is WindowChanged || error is SnapshotStale || error is WindowUnavailable {
+        guard method == "operate", let call = try? verifiedCall(),
+          call.kind == .screenshot
+            || [.click, .mouseMove, .drag, .scroll].contains(call.kind)
+        else {
+          fields["code"] = "UNAVAILABLE"
+          return fields
+        }
       } else if let hover = error as? AXHoverUnavailable {
         guard method == "operate", let call = try? verifiedCall(),
           call.kind == .mouseMove, call.semanticHover

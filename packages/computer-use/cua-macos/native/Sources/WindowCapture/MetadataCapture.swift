@@ -1,48 +1,52 @@
 import AppKit
 import ScreenCaptureKit
 
-// A window known only through WindowServer metadata. Capture binds the exact
-// owner process, normal layer, number and geometry on both sides of the
-// system capture; it does not manufacture an AX identity or screen placement.
-struct MetadataScreenshotTarget {
+// A screenshot target bound to the owner process and exact WindowServer ID.
+// Geometry is read around the capture; Space/AX exposure is not required.
+struct WindowScreenshotTarget {
   let owner: ProcessRef
   let id: CGWindowID
   let bounds: CGRect
 
-  static func live(owner: ProcessRef, id: CGWindowID) throws -> Self? {
-    guard id != kCGNullWindowID, owner.pid > 1 else { throw Refusal.stale }
-    _ = try owner.validate()
-    guard let records = try? WindowLayer.catalog(pid: owner.pid) else {
-      throw Refusal.unavailable
-    }
+  static func live(owner: ProcessRef, id: CGWindowID) throws -> Self {
+    guard id != kCGNullWindowID, owner.pid > 1 else { throw WindowUnavailable() }
+    do { _ = try owner.validate() } catch { throw WindowUnavailable() }
+    let records: [(WindowLayer, String)]
+    do { records = try WindowLayer.catalog(pid: owner.pid) } catch { throw WindowUnavailable() }
     let matches = records.filter { $0.0.id == id }
-    guard matches.count == 1, let match = matches.first else { return nil }
+    guard matches.count == 1, let match = matches.first else { throw WindowUnavailable() }
     let layer = match.0
-    guard layer.pid == owner.pid, layer.layer == 0, layer.alpha == 1,
-      layer.bounds.isFiniteRect, !layer.bounds.isEmpty else { return nil }
+    guard layer.pid == owner.pid, layer.bounds.isFiniteRect, !layer.bounds.isEmpty else {
+      throw WindowUnavailable()
+    }
     guard !PixelControl.sensitive(match.1) else { throw Refusal.forbidden }
     return Self(owner: owner, id: id, bounds: layer.bounds)
   }
 
   func validate() throws {
-    guard let current = try Self.live(owner: owner, id: id), current.bounds == bounds,
-      current.owner.bundle == owner.bundle
-    else { throw Refusal.stale }
+    let current = try Self.live(owner: owner, id: id)
+    guard current.owner.bundle == owner.bundle else { throw WindowUnavailable() }
+    guard current.bounds == bounds else { throw WindowChanged() }
   }
 
   private func resolve(_ check: () throws -> Void) async throws -> SCWindow {
     try check()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      true, onScreenWindowsOnly: false)
+    let content: SCShareableContent
+    do {
+      content = try await SCShareableContent.excludingDesktopWindows(
+        false, onScreenWindowsOnly: false)
+    } catch {
+      throw WindowUnavailable()
+    }
     try check()
     try validate()
-    let match = try CaptureSource.select(content.windows, id: id, pid: owner.pid) {
-      ($0.windowID, $0.owningApplication?.processID)
-    }
-    guard match.windowLayer == 0, match.frame == bounds else { throw Refusal.stale }
+    guard let match = content.windows.first(where: {
+      $0.windowID == id && $0.owningApplication?.processID == owner.pid
+    }) else { throw WindowUnavailable() }
+    guard match.frame == bounds else { throw WindowChanged() }
     if let bundle = match.owningApplication?.bundleIdentifier, bundle != owner.bundle {
-      throw Refusal.stale
+      throw WindowChanged()
     }
     try check()
     return match
@@ -52,7 +56,7 @@ struct MetadataScreenshotTarget {
     maxEdge: Int, deadline: DispatchTime, check: @escaping () throws -> Void
   ) async throws -> Frame {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
-    guard #available(macOS 14.2, *) else { throw Refusal.unavailable }
+    guard #available(macOS 14.2, *) else { throw WindowUnavailable() }
     let source = try await resolve(check)
     guard source.windowID != kCGNullWindowID, owner.pid != getpid() else {
       throw Refusal.forbidden
@@ -72,11 +76,16 @@ struct MetadataScreenshotTarget {
     try Task.checkCancellation()
     try check()
     let start = ContinuousClock.now
-    let image = try await SCScreenshotManager.captureImage(
-      contentFilter: filter, configuration: config)
+    let image: CGImage
+    do {
+      image = try await SCScreenshotManager.captureImage(
+        contentFilter: filter, configuration: config)
+    } catch {
+      throw WindowUnavailable()
+    }
     func live() throws {
       try check()
-      guard Frame.fresh(start) else { throw Refusal.stale }
+      guard Frame.fresh(start) else { throw WindowChanged() }
     }
     func revalidate() async throws {
       let after = try await resolve(live)
@@ -88,8 +97,9 @@ struct MetadataScreenshotTarget {
       try live()
     }
     try live()
-    guard image.width == geometry.width, image.height == geometry.height, hasContent(image)
-    else { throw Refusal.unavailable }
+    guard image.width == geometry.width, image.height == geometry.height else {
+      throw WindowChanged()
+    }
     try await revalidate()
     let frame = try Frame.encode(
       image, window: surface.window, bounds: geometry.bounds, captured: start,

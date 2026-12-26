@@ -1,22 +1,43 @@
 import AppKit
 import MacPrivateAPI
 
+private enum PixelStep {
+  case move(CGPoint)
+  case wheel
+  case down(Int, PointerRequest.Button, Int)
+  case drag(CGPoint, Int, Int, Int)
+  case up(Int, PointerRequest.Button)
+}
+
+private struct PixelPreflight {
+  let observation: PixelObservation
+  let request: PointerRequest
+  let layer: WindowLayer
+  let handles: [PreparedPIDEvent]
+  let steps: [PixelStep]
+  let startPoint: CGPoint?
+  let endPoint: CGPoint?
+  let gesture: VisualGesture
+}
+
 // Window-local coordinate input authorized by a delivered screenshot. The
-// sender validates the owner process, exact CG window, current screen placement,
-// bounds and source observation again before posting any prepared event.
+// sender validates the owner process, exact CG window and source observation
+// again before posting any prepared event.
 extension Desktop {
   private func verifiedPixelWindow(_ observation: PixelObservation) throws -> WindowLayer {
     _ = try process.validate()
     guard process.pid == observation.pid, observation.window != kCGNullWindowID,
-      observation.bounds.isFiniteRect, !observation.bounds.isEmpty,
-      let records = try? WindowLayer.catalog(pid: observation.pid)
+      observation.bounds.isFiniteRect, !observation.bounds.isEmpty
     else { throw Refusal.stale }
+    guard let records = try? WindowLayer.catalog(pid: observation.pid) else {
+      throw Refusal.unavailable
+    }
     let matches = records.filter { $0.0.id == observation.window }
     guard matches.count == 1, let match = matches.first else { throw Refusal.stale }
     let layer = match.0
     guard layer.pid == observation.pid, layer.layer == 0, layer.alpha == 1,
-      layer.bounds == observation.bounds, !PixelControl.sensitive(match.1)
-    else { throw Refusal.stale }
+      layer.bounds == observation.bounds else { throw Refusal.stale }
+    guard !PixelControl.sensitive(match.1) else { throw Refusal.forbidden }
     // Window-directed events follow the verified receiver even while it is
     // ordered out or on another Space. Callers verify the effect with a
     // fresh screenshot rather than assuming dispatch changed the UI.
@@ -139,71 +160,89 @@ extension Desktop {
     return (handles, steps)
   }
 
-  private enum PixelStep {
-    case move(CGPoint)
-    case wheel
-    case down(Int, PointerRequest.Button, Int)
-    case drag(CGPoint, Int, Int, Int)
-    case up(Int, PointerRequest.Button)
+  // All geometry and authorization checks happen here before dispatch. A
+  // failure therefore maps to a trusted pre-dispatch refusal, not an
+  // uncertain write that would block later input.
+  private func preparePixelOperation(
+    _ call: MethodCall, target: String, check: @escaping () throws -> Void
+  ) throws -> PixelPreflight {
+    do {
+      let p = call.params
+      guard [.click, .mouseMove, .drag, .scroll].contains(call.kind) else {
+        throw Refusal.forbidden
+      }
+      guard p["elementId"] == nil, p["useSystemInput"] as? Bool != true, !call.semanticHover,
+        call.kind != .click || (p["windowId"] as? String) != nil
+      else { throw Refusal.forbidden }
+      try access.requireControl()
+      try check()
+      guard let observation = evidence.pixelObservation(target),
+        observation.expires > .now,
+        observation.revision["grantRevision"] == call.grant,
+        observation.revision["controlEpoch"] == call.epoch,
+        let rawWindow = p["windowId"] as? String,
+        windowStore.internalID(for: rawWindow) == target || rawWindow == target
+      else { throw SnapshotStale() }
+      // Coordinate input is authorized by the delivered screenshot and the
+      // live PixelObservation. An optional snapshotId from a state read is
+      // not the screenshot identity; DSH-style coordinates carry only the
+      // window and point and validate against the latest capture.
+      let request = try PointerRequest(
+        method: call.method, params: call.params, drag: dragTiming, resolvingWindowId: target)
+      guard request.windowId == target else { throw WindowChanged() }
+      let layer = try verifiedPixelWindow(observation)
+      guard layer.id == observation.window else { throw WindowChanged() }
+      let postAllowed = CGPreflightPostEventAccess()
+      guard postAllowed, let acceptance = PrivateAcceptance.windowTargetedInput() else {
+        throw Refusal.unavailable
+      }
+      let prepared = try preparePixelEvents(
+        request, observation: observation, bounds: layer.bounds,
+        acceptance: acceptance, postAllowed: postAllowed)
+      var startPoint: CGPoint?
+      var endPoint: CGPoint?
+      var gesture: VisualGesture = .move
+      if case .point(let x, let y) = request.start {
+        let pixel = request.space == .pixel
+        let point = try observation.geometry.pointer(
+          x, y, pixel: pixel, revealed: observation.regions)
+        startPoint = point
+        if case .drag(_, let to) = request.operation, case .point(let tx, let ty) = to {
+          endPoint = try observation.geometry.pointer(
+            tx, ty, pixel: pixel, revealed: observation.regions)
+        }
+      }
+      switch request.operation {
+      case .move: gesture = .move
+      case .scroll: gesture = .move
+      case .click(let press): gesture = .click(count: press.count, hold: press.duration)
+      case .drag(let press, _):
+        if let end = endPoint {
+          gesture = .drag(to: end, milliseconds: press.drag?.duration ?? press.duration)
+        }
+      }
+      return PixelPreflight(
+        observation: observation, request: request, layer: layer,
+        handles: prepared.handles, steps: prepared.steps,
+        startPoint: startPoint, endPoint: endPoint, gesture: gesture)
+    } catch let error as Refusal {
+      switch error {
+      case .stale: throw WindowChanged()
+      case .unavailable: throw WindowUnavailable()
+      default: throw error
+      }
+    }
   }
 
   func operatePixelInput(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant, target: String,
     check: @escaping () throws -> Void
   ) throws -> Object {
-    let p = call.params
-    guard [.click, .mouseMove, .drag, .scroll].contains(call.kind) else { throw Refusal.forbidden }
-    guard p["elementId"] == nil, p["useSystemInput"] as? Bool != true, !call.semanticHover,
-      call.kind != .click || (p["windowId"] as? String) != nil
-    else { throw Refusal.forbidden }
-    try access.requireControl()
-    try check()
-    guard let observation = evidence.pixelObservation(target),
-      observation.expires > .now,
-      observation.revision["grantRevision"] == call.grant,
-      observation.revision["controlEpoch"] == call.epoch,
-      let rawWindow = p["windowId"] as? String,
-      windowStore.internalID(for: rawWindow) == target || rawWindow == target
-    else { throw Refusal.stale }
-    if let id = p["snapshotId"] as? String, id != observation.snapshotId {
-      throw Refusal.stale
-    }
-    let request = try PointerRequest(
-      method: call.method, params: call.params, drag: dragTiming, resolvingWindowId: target)
-    guard request.windowId == target else { throw Refusal.stale }
-    let layer = try verifiedPixelWindow(observation)
-    guard layer.id == observation.window else { throw Refusal.stale }
-    let postAllowed = CGPreflightPostEventAccess()
-    guard postAllowed, let acceptance = PrivateAcceptance.windowTargetedInput() else {
-      throw Refusal.unavailable
-    }
-    let prepared = try preparePixelEvents(
-      request, observation: observation, bounds: layer.bounds,
-      acceptance: acceptance, postAllowed: postAllowed)
-    let slot = VisualCoordinator.shared.slot(
-      access, lease: lease, epoch: call.epoch, actionID: call.operation)
-    var startPoint: CGPoint?
-    var endPoint: CGPoint?
-    var gesture: VisualGesture = .move
-    if case .point(let x, let y) = request.start {
-      let pixel = request.space == .pixel
-      let point = try observation.geometry.pointer(
-        x, y, pixel: pixel, revealed: observation.regions)
-      startPoint = point
-      if case .drag(_, let to) = request.operation, case .point(let tx, let ty) = to {
-        endPoint = try observation.geometry.pointer(
-          tx, ty, pixel: pixel, revealed: observation.regions)
-      }
-    }
-    switch request.operation {
-    case .move: gesture = .move
-    case .scroll: gesture = .move
-    case .click(let press): gesture = .click(count: press.count, hold: press.duration)
-    case .drag(let press, _):
-      if let end = endPoint {
-        gesture = .drag(to: end, milliseconds: press.drag?.duration ?? press.duration)
-      }
-    }
+    let preflight = try preparePixelOperation(call, target: target, check: check)
+    let observation = preflight.observation
+    let layer = preflight.layer
+    let handles = preflight.handles
+    let steps = preflight.steps
     try access.windowActivity?.select(target)
     let activity = access.activity
     do {
@@ -221,52 +260,55 @@ extension Desktop {
         try validate()
         var pressed: (up: Int, button: PointerRequest.Button)?
         defer {
-          if let pressed, prepared.handles.indices.contains(pressed.up) {
-            _ = prepared.handles[pressed.up].post(postAllowed: CGPreflightPostEventAccess())
+          if let pressed, handles.indices.contains(pressed.up) {
+            _ = handles[pressed.up].post(postAllowed: CGPreflightPostEventAccess())
           }
         }
-        for (index, step) in prepared.steps.enumerated() {
+        for (index, step) in steps.enumerated() {
           try validate()
           switch step {
           case .move:
-            guard prepared.handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
+            guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
             Thread.sleep(forTimeInterval: 0.012)
           case .wheel:
-            guard prepared.handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
+            guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
             Thread.sleep(forTimeInterval: 0.03)
           case .down(_, let button, let duration):
-            guard prepared.handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
+            guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
             pressed = (index + 1, button)
             if duration > 0 { Thread.sleep(forTimeInterval: Double(duration) / 1000) }
           case .drag(_, let stepIndex, let steps, let duration):
-            guard prepared.handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
+            guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
             let interval = Double(duration) / Double(max(1, steps)) / 1000
             if interval > 0 { Thread.sleep(forTimeInterval: interval) }
             _ = stepIndex
           case .up(let count, _):
-            guard prepared.handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
+            guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
             pressed = nil
-            if count < request.press?.count ?? 1 {
+            if count < preflight.request.press?.count ?? 1 {
               Thread.sleep(forTimeInterval: Double(PointerRequest.Press.clickGap) / 1000)
             }
           }
         }
         try validate()
         access.windowActivity?.didDispatch(target)
-        if let slot, let start = startPoint {
+        if let slot = VisualCoordinator.shared.slot(
+          access, lease: lease, epoch: call.epoch, actionID: call.operation),
+          let start = preflight.startPoint
+        {
           let local = CGPoint(x: start.x - layer.bounds.minX, y: start.y - layer.bounds.minY)
           VisualCoordinator.shared.present(slot, window: layer.id, pid: observation.pid,
-            at: local, gesture: gesture, activity: activity)
+            at: local, gesture: preflight.gesture, activity: activity)
         }
         return true
       }

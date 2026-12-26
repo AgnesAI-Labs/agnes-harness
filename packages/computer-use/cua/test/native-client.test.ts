@@ -288,6 +288,27 @@ describe('private native client', () => {
     }
   })
 
+  it.each([
+    ['BACKGROUND_RESTORE_UNAVAILABLE', 'wait_user'],
+    ['WINDOW_CHANGED', 'reobserve'],
+    ['WINDOW_UNAVAILABLE', 'reobserve'],
+    ['STALE_SNAPSHOT', 'reobserve'],
+  ] as const)('treats %s as an authenticated pre-dispatch failure', async (code, next) => {
+    const peer = nativePeer(mac, vi.fn(), { code })
+    const conn = await peer.dial(mac, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const show = { method: 'show', params: { appHandle: 'a' } } as const
+      const request = { ...write, request: JSON.stringify(show) }
+      const error = await dispatchMethod(conn, lease, show, request, signal, undefined, ids).catch(
+        (e: unknown) => e,
+      )
+      expect(error).toMatchObject({ code, next, details: { ...ids, dispatched: false } })
+    } finally {
+      await conn.dispose()
+    }
+  })
+
   it.each(['preserve', 'strip', 'swap'])(
     'binds Enter to the reviewed write before encoding (%s)',
     async (mode) => {

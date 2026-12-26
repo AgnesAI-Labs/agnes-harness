@@ -432,7 +432,20 @@ extension Desktop {
         return try $0.ownedRole(pid: process.pid, budget: budget)
       }
     }
-    let found = try documents(listed)
+    // A DSH-style window listing is primarily WindowServer metadata. If
+    // Accessibility is busy or incomplete, continue with the verified CG
+    // catalog as metadata-only rows instead of failing the whole read.
+    let found: [AXUIElement]
+    if listed.isEmpty {
+      found = []
+    } else {
+      do {
+        found = try documents(listed)
+      } catch Refusal.unavailable {
+        guard let catalog, !catalog.isEmpty else { throw Refusal.unavailable }
+        found = []
+      }
+    }
     let previousStore = priorWindows ?? windowStore
     var associated = [CGWindowID: Object]()
     func publish(_ result: WindowStore) throws -> [Object] {

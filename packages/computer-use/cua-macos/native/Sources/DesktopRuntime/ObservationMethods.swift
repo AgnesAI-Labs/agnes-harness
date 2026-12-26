@@ -192,47 +192,38 @@ extension Desktop {
     }
     // A failed recapture must not leave the previous write reference usable.
     evidence.discard(target)
-    if call.kind == .screenshot {
-      var captureTarget: MetadataScreenshotTarget?
-      var screenshotIdentity: WindowIdentity?
-      if let layer = windowStore.metadataLayer(for: target),
-        windowStore.identities[target] == nil
-      {
-        if let live = try? MetadataScreenshotTarget.live(owner: process, id: layer.id),
-          live.bounds == layer.bounds
-        {
-          captureTarget = live
-        }
-      } else if let identity = windowStore.identities[target],
-        identity.window.readOnly || identity.screenID == nil,
-        let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
-        let live = try? MetadataScreenshotTarget.live(owner: process, id: id),
-        live.bounds == identity.rect, !PixelControl.sensitive(identity.title)
-      {
-        captureTarget = live
-        screenshotIdentity = identity
+    let genericScreenshot = call.kind == .screenshot && authorizedDesktop && !ownedSample
+    var genericShotTarget: WindowScreenshotTarget?
+    var genericShotFrame: Frame?
+    if genericScreenshot {
+      guard params["cursor"] == nil else { throw SnapshotStale() }
+      _ = try StateOptions(params, screenshot: true)
+      try access.check(lease, call.epoch)
+      let required = MethodAccess(.screenshot, params)
+      try demand(desktopAvailable() && required.permits(
+        accessibility: Permissions.accessibilityGranted, screen: CGPreflightScreenCaptureAccess()))
+      _ = try process.validate()
+      guard let id = CGWindowID(publicTarget), id > 0, String(id) == publicTarget else {
+        throw WindowUnavailable()
       }
-      if let captureTarget {
-        try demand(authorizedDesktop && !ownedSample)
-        guard params["cursor"] == nil else { throw Refusal.stale }
-        try access.check(lease, call.epoch)
-        let required = MethodAccess(.screenshot, params)
-        try demand(desktopAvailable() && required.permits(
-          accessibility: Permissions.accessibilityGranted, screen: CGPreflightScreenCaptureAccess()))
-        _ = try process.validate()
-        let deadline = DispatchTime.now() + .seconds(5)
-        let checkCapture = { [access] in
-          try Task.checkCancellation()
-          try check()
-          try access.check(lease, call.epoch)
-          guard DispatchTime.now() < deadline else { throw Refusal.unavailable }
-        }
-        let frame = try pixelBudget.capture(.screenshot, check: checkCapture) {
-          try captureTarget.captureBlocking(deadline: deadline, check: checkCapture)
-        }
-        try captureTarget.validate()
+      let captureTarget = try WindowScreenshotTarget.live(owner: process, id: id)
+      let captureDeadline = DispatchTime.now() + .seconds(5)
+      let checkCapture = { [access] in
+        try Task.checkCancellation()
         try check()
-        try frame.checkDelivery(id: captureTarget.id, bounds: captureTarget.bounds, current: true)
+        try access.check(lease, call.epoch)
+        guard DispatchTime.now() < captureDeadline else { throw WindowUnavailable() }
+      }
+      let frame = try pixelBudget.capture(.screenshot, check: checkCapture) {
+        try captureTarget.captureBlocking(deadline: captureDeadline, check: checkCapture)
+      }
+      try captureTarget.validate()
+      try check()
+      try frame.checkDelivery(id: captureTarget.id, bounds: captureTarget.bounds, current: true)
+      genericShotTarget = captureTarget
+      genericShotFrame = frame
+      let identity = windowStore.identities[target]
+      if identity == nil || identity!.window.readOnly || identity!.rect != captureTarget.bounds {
         let revision = evidence.nextRevision(grant: call.grant, epoch: call.epoch)
         evidence.recordPixel(
           PixelObservation(
@@ -241,7 +232,7 @@ extension Desktop {
             geometry: FrameGeometry(bounds: frame.bounds, width: frame.width, height: frame.height),
             regions: frame.regions, snapshotId: call.toolUseId,
             expires: .now + .seconds(15), revision: revision,
-            identity: screenshotIdentity))
+            identity: identity))
         lightWindow(call, lease: lease, window: captureTarget.id)
         return frame.result(publicTarget)
       }
@@ -262,14 +253,24 @@ extension Desktop {
         "snapshotId": snapshot, "tree": "", "windows": publishedWindows, "truncated": false,
       ] as Object
     }
-    if let prior = (priorWindows ?? windowStore).identities[target],
-      priorWindows != nil || !prior.attributesCurrent {
+    if call.kind != .screenshot,
+      let prior = (priorWindows ?? windowStore).identities[target],
+      priorWindows != nil || !prior.attributesCurrent
+    {
       // A read can refresh metadata, never a write or a history thumbnail.
       // Do not expose this internal sample as the tool's wait baseline.
       _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
       try access.windowActivity?.select(target)
     }
-    let listed = try windowStore.readable(target)
+    let listed: WindowIdentity
+    if genericShotTarget != nil {
+      guard let current = windowStore.identities[target], !current.window.readOnly else {
+        throw WindowChanged()
+      }
+      listed = current
+    } else {
+      listed = try windowStore.readable(target)
+    }
     let options = try StateOptions(params, screenshot: screenshot)
     guard !options.includeMenus || (authorizedDesktop && !ownedSample) else { throw Refusal.forbidden }
     let readDeadline = screenshot ? deadline : limit
@@ -289,7 +290,7 @@ extension Desktop {
     let budget = AXReadBudget(recoveryCalls: options.limit, deadline: readDeadline, check: checkLease)
     let identity: WindowIdentity
     if screenshot {
-      try listed.check()
+      if genericShotTarget == nil { try listed.check() }
       identity = listed
     } else {
       identity = try listed.forTree(includeMenus: options.includeMenus, budget: budget)
@@ -303,7 +304,12 @@ extension Desktop {
     let frame: Frame?
     let inspection: PixelInspection?
     if screenshot {
-      (frame, inspection) = try screenshotFrame(identity, nodes: Array(tree.controls), check: validate)
+      if let genericShotFrame {
+        frame = genericShotFrame
+        inspection = nil
+      } else {
+        (frame, inspection) = try screenshotFrame(identity, nodes: Array(tree.controls), check: validate)
+      }
     } else {
       frame = nil
       inspection = nil
@@ -367,11 +373,25 @@ extension Desktop {
       }
     }
     observation.windowBaseline = capturedWindow(observation)
-    if screenshot { try identity.check() } else { try identity.checkTree(budget: budget) }
+    if screenshot {
+      if let genericShotTarget {
+        try genericShotTarget.validate()
+      } else {
+        try identity.check()
+      }
+    } else {
+      try identity.checkTree(budget: budget)
+    }
     if let frame {
       try demand(frame.captured + .seconds(3) > .now)
       if !ownedSample {
-        try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.captureCurrent)
+        if let genericShotTarget {
+          try frame.checkDelivery(
+            id: genericShotTarget.id, bounds: genericShotTarget.bounds, current: true)
+        } else {
+          try frame.checkDelivery(
+            id: identity.screenID, bounds: identity.rect, current: identity.captureCurrent)
+        }
       }
     }
     if let focus = observation.visual?.focus {

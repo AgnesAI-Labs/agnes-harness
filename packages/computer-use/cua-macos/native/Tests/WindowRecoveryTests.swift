@@ -5,6 +5,16 @@ import XCTest
 @testable import CUAFeatures
 
 final class WindowRecoveryTests: XCTestCase {
+  func testBackgroundRestoreUnavailableIsAPreDispatchRefusal() {
+    XCTAssertEqual(
+      DiagnosticSession.failureCode(BackgroundRestoreUnavailable()),
+      "BACKGROUND_RESTORE_UNAVAILABLE"
+    )
+    XCTAssertEqual(DiagnosticSession.failureCode(WindowUnavailable()), "WINDOW_UNAVAILABLE")
+    XCTAssertEqual(DiagnosticSession.failureCode(WindowChanged()), "WINDOW_CHANGED")
+    XCTAssertEqual(DiagnosticSession.failureCode(SnapshotStale()), "STALE_SNAPSHOT")
+  }
+
   private typealias Sample = ShowSample<Int, Int>
   private typealias Reviews = ShowPreflights<Int, Int>
 

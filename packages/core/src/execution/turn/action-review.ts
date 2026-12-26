@@ -54,6 +54,22 @@ const reviewHints = new Map([
   ['VISION_UNAVAILABLE', 'VISION_UNAVAILABLE. The current model cannot read screenshots.'],
   ['STALE_TARGET', 'STALE_TARGET. The target reference is no longer valid. Do not repeat a write.'],
   ['WINDOW_NOT_EXPOSED', 'WINDOW_NOT_EXPOSED. Window metadata alone cannot identify controls.'],
+  [
+    'WINDOW_UNAVAILABLE',
+    'WINDOW_UNAVAILABLE. The window is not available for this operation. Refresh listWindows and check the current window before continuing.',
+  ],
+  [
+    'WINDOW_CHANGED',
+    'WINDOW_CHANGED. The window moved, resized or changed before the operation. No input was sent. Read fresh window state or take a new screenshot before retrying.',
+  ],
+  [
+    'STALE_SNAPSHOT',
+    'STALE_SNAPSHOT. The previous screenshot or observation is stale. Read fresh state and take a new screenshot before coordinate input.',
+  ],
+  [
+    'BACKGROUND_RESTORE_UNAVAILABLE',
+    'BACKGROUND_RESTORE_UNAVAILABLE. The window could not be restored in the background without switching focus or Spaces. Ask the user to bring the window to the current Space before continuing, or use the existing window ID with background observation and input if it is already visible.',
+  ],
   ['EXPIRED_PLAN', 'The plan expired. Check the target and prepare a new plan.'],
   ['STALE_REVIEW', 'The review changed. Check the target and prepare a new plan for review.'],
   ['PERMISSION_REQUIRED', 'Ask the user to check system permissions in Computer Use before continuing.'],

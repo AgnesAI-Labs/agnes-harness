@@ -663,7 +663,14 @@ function session(
               if (axCode !== undefined) pendingWrite.axCode = axCode
               if (axCode !== undefined || refusal.code === 'PARTIAL' || refusal.code === 'READBACK_FAILED')
                 pendingWrite.dispatched = true
-              else if (refusal.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal.detail)
+              else if (
+                refusal.code === 'DESKTOP_QUEUE_TIMEOUT' ||
+                refusal.code === 'BACKGROUND_RESTORE_UNAVAILABLE' ||
+                refusal.code === 'WINDOW_UNAVAILABLE' ||
+                refusal.code === 'WINDOW_CHANGED' ||
+                refusal.code === 'STALE_SNAPSHOT' ||
+                refusal.detail
+              )
                 pendingWrite.dispatched = false
             }
           } catch {

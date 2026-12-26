@@ -1,6 +1,10 @@
 import AppKit
 import MacPrivateAPI
 
+// A background restore could not establish a safe local landing without
+// taking focus or switching Spaces. This is a trusted pre-dispatch refusal.
+struct BackgroundRestoreUnavailable: Error {}
+
 struct ShowContext<Front: Equatable, Receiver: Equatable> {
   var front: Front
 
@@ -186,19 +190,42 @@ extension Desktop {
   ) throws -> Object {
     guard (call.kind == .performAction) == (named != nil) else { throw Refusal.forbidden }
     let p = call.params
-    if call.kind == .show, p["windowId"] == nil, named == nil {
-      if windows.isEmpty, !windowStore.catalog.isEmpty {
+    if call.kind == .show, named == nil {
+      if let requested = p["windowId"] as? String {
+        let target = windowStore.internalID(for: requested) ?? requested
+        if let identity = windows[target], windows.count == 1,
+          !minimizedTargets.contains(target),
+          identity.screenID == nil
+            || identity.placement?.state == "unknown" || identity.placement?.state == "hidden"
+        {
+          return try showOffscreenAXWindow(
+            call, target: target, identity: identity, lease: lease, deadline: deadline,
+            admission: admission, check: check)
+        }
+        if let identity = windows[target], windows.count == 1,
+          minimizedTargets.contains(target),
+          let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
+          WindowSpace.read(id).current == false
+        {
+          throw BackgroundRestoreUnavailable()
+        }
+      } else if windows.isEmpty, !windowStore.catalog.isEmpty {
         return try showMetadataApplication(
           call, lease: lease, deadline: deadline, admission: admission, check: check)
-      }
-      if windows.count == 1, let (target, identity) = windows.first,
-        !minimizedTargets.contains(target),
-        identity.screenID == nil
+      } else if windows.count == 1, let (target, identity) = windows.first {
+        if minimizedTargets.contains(target) {
+          if let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
+            WindowSpace.read(id).current == false
+          {
+            throw BackgroundRestoreUnavailable()
+          }
+        } else if identity.screenID == nil
           || identity.placement?.state == "unknown" || identity.placement?.state == "hidden"
-      {
-        return try showOffscreenAXWindow(
-          call, target: target, identity: identity, lease: lease, deadline: deadline,
-          admission: admission, check: check)
+        {
+          return try showOffscreenAXWindow(
+            call, target: target, identity: identity, lease: lease, deadline: deadline,
+            admission: admission, check: check)
+        }
       }
     }
     let layout = named?.layout ?? WindowLayout(rawValue: call.kind.rawValue)
@@ -353,7 +380,7 @@ extension Desktop {
     guard authorizedDesktop, !ownedSample, desktopAvailable(),
       Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
-    guard !WindowSpace.stageManager else { throw Refusal.unavailable }
+    guard !WindowSpace.stageManager else { throw BackgroundRestoreUnavailable() }
     try access.requireControl()
     try check()
     let app = try process.validate()
@@ -365,15 +392,31 @@ extension Desktop {
     } else {
       try identity.check()
     }
+    guard !PixelControl.sensitive(identity.title) else { throw Refusal.forbidden }
     guard let publicID = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
       publicID != kCGNullWindowID,
       identity.placement?.state == "hidden" || identity.placement?.state == "unknown"
     else { throw Refusal.stale }
-    guard WindowSpace.read(publicID).current == true else { throw Refusal.unavailable }
+    let space = WindowSpace.read(publicID)
+    if space.current == false {
+      // A window already ordered in on another Space is visible on its own
+      // Space. Do not switch focus/Space or send an event; return the current
+      // public ID so the caller can observe it and use window-directed input.
+      guard !app.isHidden, space.orderedIn == true else {
+        throw BackgroundRestoreUnavailable()
+      }
+      try check()
+      lightWindow(call, lease: lease, window: publicID)
+      return [
+        "dispatched": false, "windowId": String(publicID),
+        "foregroundChanged": false,
+      ] as Object
+    }
+    guard space.current == true else { throw BackgroundRestoreUnavailable() }
     guard let front = NSWorkspace.shared.frontmostApplication,
       let frontWindow = topOnScreenWindow(),
       let spaces = try? WindowSpace.currentDisplays()
-    else { throw Refusal.unavailable }
+    else { throw BackgroundRestoreUnavailable() }
     let before = foregroundObservation(pid: process.pid)
     let canRaise = !app.isHidden && identity.window.ax.actions().contains(kAXRaiseAction)
     let mechanism: WindowOperation = app.isHidden ? .unhide : .reopen
@@ -490,7 +533,7 @@ extension Desktop {
     guard authorizedDesktop, !ownedSample, desktopAvailable(),
       Permissions.accessibilityGranted
     else { throw Refusal.forbidden }
-    guard !WindowSpace.stageManager else { throw Refusal.unavailable }
+    guard !WindowSpace.stageManager else { throw BackgroundRestoreUnavailable() }
     try access.requireControl()
     try check()
     let app = try process.validate()
@@ -498,7 +541,7 @@ extension Desktop {
       !windowStore.catalog.isEmpty
     else { throw Refusal.stale }
     let prior = windowStore.metadataTargets
-    guard !prior.isEmpty else { throw Refusal.unavailable }
+    guard !prior.isEmpty else { throw BackgroundRestoreUnavailable() }
     let liveRows = try WindowLayer.catalog(pid: process.pid)
     for (_, layer) in prior {
       guard let current = liveRows.first(where: { $0.0.id == layer.id })?.0,
@@ -530,14 +573,31 @@ extension Desktop {
         "foregroundChanged": false,
       ] as Object
     }
+    // A document ordered in on another Space is already visible there.
+    if !app.isHidden, let other = liveRows.first(where: { layer, title in
+      layer.pid == process.pid && layer.layer == 0 && layer.alpha == 1
+        && !PixelControl.sensitive(title)
+        && (previousIDs.contains(layer.id) || previousBounds.contains(layer.bounds))
+        && {
+          let space = WindowSpace.read(layer.id)
+          return space.current == false && space.orderedIn == true
+        }()
+    })?.0.id {
+      try check()
+      lightWindow(call, lease: lease, window: other)
+      return [
+        "dispatched": false, "windowId": String(other),
+        "foregroundChanged": false,
+      ] as Object
+    }
     guard prior.contains(where: { _, layer in
       layer.pid == process.pid && layer.layer == 0
         && (layer.onScreen || WindowSpace.read(layer.id).current == true)
-    }) else { throw Refusal.unavailable }
+    }) else { throw BackgroundRestoreUnavailable() }
     guard let front = NSWorkspace.shared.frontmostApplication,
       let frontWindow = topOnScreenWindow(),
       let spaces = try? WindowSpace.currentDisplays()
-    else { throw Refusal.unavailable }
+    else { throw BackgroundRestoreUnavailable() }
     let before = foregroundObservation(pid: process.pid)
     let mechanism: WindowOperation = app.isHidden ? .unhide : .reopen
     try access.windowActivity?.select(nil)

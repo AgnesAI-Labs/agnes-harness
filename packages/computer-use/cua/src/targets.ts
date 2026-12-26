@@ -512,8 +512,16 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
         found.has(row.windowId) &&
         (row.displayedOnSpace === true || row.onCurrentSpace === true || row.isOnScreen),
     )
+    const knownOtherSpace = rows.some(
+      (row) => found.has(row.windowId) && row.metadataOnly === true && row.onCurrentSpace === false,
+    )
+    // A metadata-only application already known to live on another Space is
+    // delegated to the helper, which returns a displayed no-op or
+    // BACKGROUND_RESTORE_UNAVAILABLE without switching Spaces.
     const metadataPreflight =
-      method === 'show' && !displayedPreflight && ((allMetadata && metadataKnown) || singleWindowWithMetadata)
+      method === 'show' &&
+      !displayedPreflight &&
+      ((allMetadata && (metadataKnown || knownOtherSpace)) || singleWindowWithMetadata)
     if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight && !metadataPreflight)) {
       if (!metadataPreflight) throw Error('WINDOW_NOT_EXPOSED')
     }
@@ -568,6 +576,22 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       known = new Map([...prior].filter(([, scope]) => scope === 'window'))
     }
     if (invalidating.has(op.method)) clear()
+    if (op.method === 'activate') {
+      const request = structuredClone(op)
+      const current = known
+      let consumed = false
+      return (result) => {
+        if (consumed || current !== known) throw Error('STALE_TARGET')
+        consumed = true
+        const { windowId } = validateActionResult<'activate'>(request, result)
+        if (windowId) {
+          const next = new Map(current)
+          next.set(windowId, 'shown')
+          known = next
+          remember(windowId)
+        }
+      }
+    }
     if (
       op.method !== 'show' &&
       op.method !== 'listWindows' &&
@@ -619,8 +643,9 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
             'STALE_TARGET',
           )
           // The helper restored or disclosed a real window in the background.
-          // It becomes a read/screenshot target until a frame authorizes pixels.
-          updates.set(windowId, 'shown')
+          // It becomes a read/screenshot target until a frame authorizes pixels,
+          // but an already observed AX window keeps its existing authority.
+          updates.set(windowId, prior.get(windowId) === 'window' ? 'window' : 'shown')
         } else if (candidates === 'displayed') {
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.

@@ -611,6 +611,49 @@ describe('connection window targets', () => {
     expect(() => refs.require('182257', 'screenshot')).not.toThrow()
   })
 
+  it('delegates a known other-Space metadata app show to the helper preflight', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin' })
+    const review = { appHandle: 'a', toolUseId: 'review' }
+    const other = { ...metadata, windowId: '182257', title: '微信', onCurrentSpace: false }
+    refs.resolve('show', [other], review)
+    const finish = refs.begin(appShow, 'review')
+    // A no-op/background refusal is decided by the helper; the Host accepts a
+    // matching public window ID without inventing screen authority.
+    finish({ windowId: '182257', dispatched: false, foregroundChanged: false })
+    refs.require('182257', 'getState')
+    expect(() => refs.require('182257', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+  })
+
+  it('keeps an existing window authority when an app-scoped show is a background no-op', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin' })
+    const review = { appHandle: 'a', toolUseId: 'review' }
+    refs.begin(list)([row('182257'), metadata])
+    refs.resolve('show', [row('182257'), metadata], review)
+    refs.require('182257', 'click')
+    refs.begin(appShow, 'review')({ windowId: '182257', dispatched: false, foregroundChanged: false })
+    refs.require('182257', 'click')
+    expect(refs.has('m')).toBe(false)
+    expect(() => refs.require('m', 'click')).toThrow('STALE_TARGET')
+  })
+
+  it('publishes the verified window returned by a successful activate as a read target', () => {
+    const { refs, remembered } = fixture()
+    refs.begin(list)([row('w')])
+    const finish = refs.begin({ method: 'activate', params: app })
+    expect(refs.has('w')).toBe(false)
+    finish({ dispatched: true, foregroundChanged: true, windowId: 'activated' })
+    refs.require('activated', 'getState')
+    refs.require('activated', 'screenshot')
+    expect(() => refs.require('activated', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(remembered).toEqual(['w', 'activated'])
+    expect(() => finish({ dispatched: true, foregroundChanged: true, windowId: 'again' })).toThrow(
+      'STALE_TARGET',
+    )
+    const read = refs.begin({ method: 'screenshot', params: { ...app, windowId: 'activated' } })
+    read(screenshot('activated'))
+    refs.require('activated', 'click')
+  })
+
   it('cannot resurrect a cleared or replaced window set through pending completions', () => {
     const { refs, remembered } = fixture()
     const pending = refs.begin(list)

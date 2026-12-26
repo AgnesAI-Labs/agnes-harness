@@ -164,6 +164,10 @@ function unsent(error: unknown, r: Prepared) {
       'UNSUPPORTED',
       'STALE_TARGET',
       'WINDOW_NOT_EXPOSED',
+      'WINDOW_UNAVAILABLE',
+      'WINDOW_CHANGED',
+      'STALE_SNAPSHOT',
+      'BACKGROUND_RESTORE_UNAVAILABLE',
     ].includes(error.code)
   )
     return false
