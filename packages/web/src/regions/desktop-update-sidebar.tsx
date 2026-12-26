@@ -8,7 +8,7 @@ function openDiagnosticsSettings(): void {
     new CustomEvent('agnes:open-settings', {
       bubbles: true,
       cancelable: true,
-      detail: { section: 'diagnostics' },
+      detail: { section: 'diagnostics', localOnly: true },
     }),
   )
 }

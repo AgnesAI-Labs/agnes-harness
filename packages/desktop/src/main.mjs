@@ -594,10 +594,14 @@ async function launch() {
   const locale = app.getLocale().startsWith('zh') ? 'zh-CN' : 'en'
   const bindWorkbench = (instance) => {
     workbench = instance
-    void instance.ended.then(({ code, signal }) => {
-      if (installingUpdate || workbench !== instance) return
-      fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
-    })
+    void instance.ready.then(
+      () =>
+        instance.ended.then(({ code, signal }) => {
+          if (installingUpdate || workbench !== instance) return
+          fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
+        }),
+      () => {},
+    )
   }
   bindWorkbench(startWorkbench(paths, port, locale))
   const { url, cloudFrameOrigin } = await workbench.ready

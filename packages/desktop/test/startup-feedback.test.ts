@@ -140,6 +140,7 @@ vi.mock('../src/runtime.mjs', () => ({
 }))
 
 let ready: ReturnType<typeof Promise.withResolvers<{ url: string }>>
+let ended: ReturnType<typeof Promise.withResolvers<{ code: number | null; signal: string | null }>>
 let stop: ReturnType<typeof vi.fn>
 const listeners: Array<[string, EventListenerOrEventListenerObject]> = []
 
@@ -157,10 +158,11 @@ beforeEach(() => {
   getLocale.mockReturnValue('en-US')
   packaged = false
   ready = Promise.withResolvers<{ url: string }>()
+  ended = Promise.withResolvers<{ code: number | null; signal: string | null }>()
   stop = vi.fn(async () => {})
   prepareWorkbench.mockResolvedValue(undefined)
   rememberPort.mockResolvedValue(undefined)
-  startWorkbench.mockReturnValue({ ready: ready.promise, ended: new Promise(() => {}), stop })
+  startWorkbench.mockReturnValue({ ready: ready.promise, ended: ended.promise, stop })
 })
 
 afterEach(() => {
@@ -391,6 +393,7 @@ it.each([
   const failure = new Error(`Synthetic ${fixture.stage} failure`)
   if (fixture.stage === 'runtime') {
     ready.reject(failure)
+    ended.resolve({ code: 1, signal: null })
   } else {
     ready.resolve({ url })
     await vi.advanceTimersByTimeAsync(0)

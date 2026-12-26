@@ -47,7 +47,11 @@ import { openApplicationHome, requestNewSession } from './application.js'
 import { installCloudConnectionSettings } from './backends/cloud-connection-settings.js'
 import { backendFrameStartup, installBackendFrameBridge } from './backends/frame-bridge.js'
 import { backendFrame, requestDiagnosticBackend } from './backends/frame-context.js'
-import { localLocationUrl, localStartupSearchParams } from './backends/local-workbench-bus.js'
+import {
+  dispatchWorkbenchSelect,
+  localLocationUrl,
+  localStartupSearchParams,
+} from './backends/local-workbench-bus.js'
 import { ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
 import { measurePreparation, readPreparationLists } from './preparation-timing.js'
 import { frontendBackendIdentity } from './remote-frontend.js'
@@ -968,16 +972,25 @@ const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
+const openLocalDesktopSettings = (section: string) => {
+  dispatchWorkbenchSelect('local')
+  run(() => openSettingsSection(section, true))
+}
 // The sidebar's application switch asks for the settings page in place; its href stays the fallback.
 const stopSurfaceSettings = onSurfaceEvent('agnes:open-settings', (event) => {
-  const section = (event as CustomEvent<{ section?: string }>).detail?.section
+  const detail = (event as CustomEvent<{ section?: string; localOnly?: boolean }>).detail
+  const section = detail?.section
   if (!section) return
   event.preventDefault()
+  if (detail.localOnly) {
+    openLocalDesktopSettings(section)
+    return
+  }
   run(() => openSettingsSection(section))
 })
 const stopDesktopNavigateDiagnostics =
   getDesktopUpdaterBridge()?.onNavigateDiagnostics(() => {
-    run(() => openSettingsSection('diagnostics'))
+    openLocalDesktopSettings('diagnostics')
   }) ?? (() => {})
 // Home entries open full pages in the main area; the built-in three register like any plugin's.
 const skillsWorkspace = createExternalStore<string | undefined | null | false>(null)

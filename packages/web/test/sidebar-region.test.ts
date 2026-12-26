@@ -1149,10 +1149,10 @@ describe('desktop updater sidebar entries', () => {
       },
     })
 
-    const openedSections: string[] = []
+    const openedDetails: Array<{ section?: string; localOnly?: boolean }> = []
     const onOpenSettings = (event: Event) => {
-      const section = (event as CustomEvent<{ section?: string }>).detail?.section
-      if (section) openedSections.push(section)
+      const detail = (event as CustomEvent<{ section?: string; localOnly?: boolean }>).detail
+      if (detail?.section) openedDetails.push(detail)
     }
     document.addEventListener('agnes:open-settings', onOpenSettings)
     try {
@@ -1166,7 +1166,7 @@ describe('desktop updater sidebar entries', () => {
       expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
 
       chip.click()
-      expect(openedSections).toEqual(['diagnostics'])
+      expect(openedDetails).toEqual([{ section: 'diagnostics', localOnly: true }])
 
       flushSync(() =>
         emit({
@@ -1201,7 +1201,10 @@ describe('desktop updater sidebar entries', () => {
       expect(installAndRestart).toHaveBeenCalledOnce()
 
       document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-details"]')?.click()
-      expect(openedSections).toEqual(['diagnostics', 'diagnostics'])
+      expect(openedDetails).toEqual([
+        { section: 'diagnostics', localOnly: true },
+        { section: 'diagnostics', localOnly: true },
+      ])
 
       flushSync(() =>
         document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-dismiss"]')?.click(),
