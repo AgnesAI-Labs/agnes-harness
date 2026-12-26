@@ -387,7 +387,7 @@ describe('clientModule fiber 绑定', () => {
     await fiber.dispose()
   })
 
-  it('向插件注入以宿主 SDK 为原型、但带模块私有服务门面的 ctx.agnes', async () => {
+  it('ctx.agnes 提供模块私有服务，原型链不包含宿主 SDK', async () => {
     const client = { sessions: { get: () => undefined } } as never
     const { ctx } = await makeRegistry(client)
     let received: unknown
@@ -400,7 +400,7 @@ describe('clientModule fiber 绑定', () => {
       { packageId: 'pkg-sdk', revision: 'r1' },
     )
     await fiber
-    expect(Object.getPrototypeOf(received as object)).toBe(client)
+    expect(Object.prototype.isPrototypeOf.call(client, received as object)).toBe(false)
     expect(received).toHaveProperty('services.call')
     await fiber.dispose()
   })
@@ -1939,6 +1939,9 @@ it('a client module cannot call managedInput methods', async () => {
   class FakeClient {
     sessions = { get: () => undefined }
     conn = conn
+    async request(method: string) {
+      sent.push(method)
+    }
     async call(method: string) {
       sent.push(method)
       return { ok: true }
@@ -1964,6 +1967,9 @@ it('a client module cannot call managedInput methods', async () => {
     '_agnes/v1/managedInput.get',
     '_agnes/v1/managedInput.decide',
   ]) {
+    await expect(agnes?.request(method as never, {} as never)).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED', method },
+    })
     await expect(agnes?.call(method, { sessionId: 's1' })).rejects.toMatchObject({
       data: { code: 'CAPABILITY_DENIED', method },
     })
@@ -2012,7 +2018,7 @@ const refused = { data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedI
 
 it('ctx.agnes.request cannot reach owner input methods', async () => {
   const { agnes, sent, fiber } = await reservedPageClient()
-  // The SDK's request goes through `this.call`, so the check on the page client catches it.
+  // The module checks request directly, including when the page client is already reserved.
   await expect(agnes.request('_agnes/v1/managedInput.decide', decide as never)).rejects.toMatchObject(refused)
   await expect(agnes.request('_agnes/v1/managedInput.count', {})).rejects.toMatchObject({
     data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedInput.count' },
@@ -2027,9 +2033,22 @@ it('ctx.agnes.request cannot reach owner input methods', async () => {
 })
 
 it('a session listed by ctx.agnes.sessions cannot reach owner input methods through its client', async () => {
-  const { agnes, sent, fiber } = await reservedPageClient()
-  await agnes.createSession({ cwd: '/work' })
-  const listed = [...agnes.sessions.values()][0]
+  const { agnes, client, sent, fiber } = await reservedPageClient()
+  const sessions = agnes.sessions
+  const created = await agnes.createSession({ cwd: '/work' })
+  const listed = [...sessions.values()][0]
+  expect(listed).toBe(created)
+  expect(sessions.get(created.id)).toBe(created)
+  expect(sessions.size).toBe(1)
+  expect(Reflect.get(created.client, 'conn')).toBeNull()
+  expect(Reflect.get(created.client, 'reconnector')).toBeUndefined()
+  expect(Reflect.get(agnes, 'reconnector')).toBeUndefined()
+  expect(Object.getOwnPropertyDescriptor(created, 'client')?.value).not.toBe(client)
+  sessions.forEach((session, id, map) => {
+    expect(map).toBe(sessions)
+    expect(session).toBe(created)
+    expect(id).toBe(session.id)
+  })
   expect(listed?.id).toBe('s-new')
   await expect(listed?.client.call('_agnes/v1/managedInput.decide', decide)).rejects.toMatchObject(refused)
   await expect(listed?.client.notify('_agnes/v1/managedInput.decide', decide)).rejects.toMatchObject(refused)

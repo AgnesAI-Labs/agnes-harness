@@ -22,12 +22,13 @@ import {
   withToolReviews,
 } from './mcp-definition-row.js'
 import { McpJournalStore } from './mcp-journal.js'
-import { observedRow, status, workerObservedRow } from './mcp-observation.js'
+import { observedRow, signedOutStatus, status, workerObservedRow } from './mcp-observation.js'
 import {
   affectsStartupObservation,
   type McpBootRecovery,
   McpStartupRecovery,
 } from './mcp-startup-recovery.js'
+import { recordedMcpRollback, restoreMcpUpdate } from './mcp-update-rollback.js'
 import { changesMcpLifetime, McpWorkerObservations, type McpWorkerReport } from './mcp-worker-observations.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
@@ -71,11 +72,7 @@ function signedOutRow(row: McpRow): McpRow {
   const { authorizationStatus: _signIn, ...pending } = row
   return {
     ...pending,
-    status: status(
-      row.definition.serverId,
-      'unavailable',
-      fail('MCP_OAUTH_NEEDS_RECONNECT', 'MCP server needs sign-in'),
-    ),
+    status: signedOutStatus(row.definition.serverId),
   }
 }
 class McpLifecycleFailure extends Error {
@@ -90,8 +87,6 @@ function assertRemovable(row: McpRow | undefined, expectedRevision: string): voi
   if (row.desired === 'enabled')
     throw new McpLifecycleFailure(fail('RESOURCE_REMOVE_BLOCKED', 'Disable the MCP resource before removal'))
 }
-const plain = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value)
 function descriptor(row: McpRow): McpServerDescriptor {
   const status = row.status
   return {
@@ -175,9 +170,9 @@ export class McpResourceStore {
     profile: string,
     operationId: string,
     beforeTerminal?: () => Promise<void>,
-    afterSuccess?: () => void,
+    afterSnapshot?: () => void,
   ): Promise<void> {
-    await this.drive(profile, operationId, beforeTerminal, afterSuccess)
+    await this.drive(profile, operationId, beforeTerminal, afterSnapshot)
   }
   async requiresSecretUse(
     method: ResourceControlMethodName,
@@ -574,7 +569,7 @@ export class McpResourceStore {
     profile: string,
     id: string,
     beforeTerminal?: () => Promise<void>,
-    afterSuccess?: () => void,
+    afterSnapshot?: () => void,
   ): Promise<void> {
     if (this.active.has(id)) return
     const ac = new AbortController()
@@ -582,6 +577,7 @@ export class McpResourceStore {
     const claim = this.journal.txn(profile, (j) => {
       const row = j.operations.find((entry) => entry.operation.operationId === id)
       if (!row || terminal.has(row.operation.state)) return { next: j, result: undefined }
+      if (recordedMcpRollback(row)) return { result: row }
       return {
         next: {
           ...j,
@@ -615,7 +611,19 @@ export class McpResourceStore {
       this.active.delete(id)
       return
     }
+    const interruptedRollback = recordedMcpRollback(op)
+    const finishRollback = async (failure: SafeError, publish?: () => Promise<void>) => {
+      try {
+        await publish?.()
+      } finally {
+        await this.finish(profile, id, 'failed', failure)
+      }
+    }
     try {
+      if (interruptedRollback) {
+        await finishRollback(interruptedRollback, beforeTerminal)
+        return
+      }
       if (!this.adapter) throw new Error('MCP adapter unavailable')
       const result = await this.apply(profile, op, ac.signal).catch((error: unknown) => {
         // Registration commits create, trust and enable before their shared Worker applies.
@@ -631,20 +639,38 @@ export class McpResourceStore {
       await beforeTerminal?.()
       await this.finish(profile, id, 'succeeded', undefined, result)
       try {
-        afterSuccess?.()
+        afterSnapshot?.()
       } catch {}
     } catch (error) {
+      if (interruptedRollback) throw error
       if (!ac.signal.aborted) {
-        await this.restorePrevious(profile, op, ac.signal)
-        await beforeTerminal?.().catch(() => undefined)
-        await this.finish(
-          profile,
-          id,
-          'failed',
+        const failure =
           error instanceof McpLifecycleFailure && validateResourceControlData('SafeError', error.safeError).ok
             ? error.safeError
-            : fail('MCP_RECONCILE_FAILED', 'MCP lifecycle adapter failed safely'),
+            : fail('MCP_RECONCILE_FAILED', 'MCP lifecycle adapter failed safely')
+        const restored = await restoreMcpUpdate(
+          {
+            journal: this.journal,
+            observations: this.workerObservations,
+            adapter: () => this.adapter,
+            retire: (serverId) => this.startup.retire(profile, serverId),
+            observe: (serverId, observed) => this.observe(profile, serverId, observed, ac.signal),
+          },
+          profile,
+          op,
+          ac.signal,
+          failure,
+          beforeTerminal,
         )
+        if (restored) {
+          await finishRollback(failure, restored)
+          try {
+            afterSnapshot?.()
+          } catch {}
+        } else {
+          await beforeTerminal?.().catch(() => undefined)
+          await this.finish(profile, id, 'failed', failure)
+        }
       }
     } finally {
       this.active.delete(id)
@@ -781,36 +807,6 @@ export class McpResourceStore {
         canCommit: witness.current,
         onCommit: () => {
           if (!signedOut) witness.commit(!!newer)
-          this.startup.retire(profile, serverId)
-        },
-      }
-    })
-  }
-  private async restorePrevious(profile: string, op: McpOperation, signal: AbortSignal): Promise<void> {
-    if (op.operation.kind !== '_agnes/v1/mcp.servers.update') return
-    const previous = op.params.previous
-    if (
-      !plain(previous) ||
-      !validateResourceControlData('McpServerDefinitionInput', previous.definition).ok ||
-      !validateResourceControlData('McpStatus', previous.status).ok
-    )
-      return
-    await this.journal.txn(profile, (j) => {
-      const serverId = op.operation.target.slice(4)
-      const current = j.servers[serverId]
-      if (
-        !this.workerObservations.isCurrent(signal) ||
-        current?.revision !== op.operation.revision ||
-        // Connection or publication failure must not undo a recorded security decision.
-        onlyToolReviewsChanged((previous as McpRow).definition, current.definition)
-      )
-        return { next: j, result: undefined }
-      return {
-        next: { ...j, servers: { ...j.servers, [serverId]: copy(previous as McpRow) } },
-        result: undefined,
-        canCommit: () => this.workerObservations.isCurrent(signal),
-        onCommit: () => {
-          this.workerObservations.rollback(signal)
           this.startup.retire(profile, serverId)
         },
       }

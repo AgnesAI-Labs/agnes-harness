@@ -11,6 +11,33 @@ type JournalFiles = { wal: string | null; shm: string | null }
 type OriginalOpening = OpeningIdentity & { owner: string; journal: JournalFiles }
 type Observation = { bindJournal(): boolean; bindStore(store: TableStore): void; close(): void }
 const openingWitnesses = new WeakSet<OriginalOpening>()
+const revisionTable = 'session_principal_ownership_revision'
+const revisionDDL = [
+  `CREATE TABLE ${revisionTable} (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 0))`,
+  ...(['INSERT', 'UPDATE', 'DELETE'] as const).map(
+    (
+      change,
+    ) => `CREATE TRIGGER ${revisionTable}_${change.toLowerCase()} AFTER ${change} ON session_principal_ownership
+      BEGIN UPDATE ${revisionTable} SET revision = revision + 1 WHERE id = 1; END`,
+  ),
+]
+
+function initializeOwnershipRevision(db: DatabaseSync): void {
+  // Existing installations will be validated by the observer without taking a write lock.
+  if (db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?").get(revisionTable))
+    return
+  // The daemon table is already installed by the ownership index. Older readers can still use it.
+  // Install the counter and its peer-visible triggers atomically on the original writable handle.
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const ddl of revisionDDL) db.exec(ddl.replace(/^(CREATE (?:TABLE|TRIGGER)) /u, '$1 IF NOT EXISTS '))
+    db.exec(`INSERT OR IGNORE INTO ${revisionTable} (id, revision) VALUES (1, 0)`)
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
 
 function physicalIdentity(stat: BigIntStats): string | undefined {
   if (stat.isFile() && stat.nlink === 1n && stat.dev > 0n && stat.ino > 0n && stat.birthtimeNs > 0n)
@@ -110,8 +137,11 @@ export function observeOwnerConnection(
   const bound = after
   let observer: DatabaseSync | undefined
   let version: StatementSync | undefined
-  let changes: StatementSync | undefined
-  type Marker = { version: number; changes: bigint; revision: string }
+  let schemaVersion: StatementSync | undefined
+  let revision: StatementSync | undefined
+  let checkedSchema: number | undefined
+  let initialized = false
+  type Marker = { schema: number; revision: bigint; fileRevision: string }
   let previous: (Marker & { stamp: symbol }) | undefined
   let journal: JournalFiles | undefined
   let retired = false
@@ -119,6 +149,9 @@ export function observeOwnerConnection(
   function discardObserver(): undefined {
     previous = undefined
     version = undefined
+    schemaVersion = undefined
+    revision = undefined
+    checkedSchema = undefined
     try {
       if (observer?.isOpen) observer.close()
       observer = undefined
@@ -129,7 +162,6 @@ export function observeOwnerConnection(
 
   function close(): undefined {
     retired = true
-    changes = undefined
     discardObserver()
   }
 
@@ -141,6 +173,11 @@ export function observeOwnerConnection(
     if (!initial || !sameFile(bound, initial) || !preservesJournal(journal, journalFiles(bound.path)))
       return close()
     assertLive()
+    if (!initialized) {
+      initializeOwnershipRevision(db)
+      initialized = true
+      return marker()
+    }
     let opening: OpeningIdentity | undefined
     if (!observer?.isOpen || !version) {
       discardObserver()
@@ -150,17 +187,28 @@ export function observeOwnerConnection(
       observer = new DatabaseSync(bound.path, { readOnly: true })
       if (observer.location() !== bound.path) return close()
       version = observer.prepare('PRAGMA main.data_version')
+      schemaVersion = observer.prepare('PRAGMA main.schema_version')
+      revision = observer.prepare(`SELECT revision FROM main.${revisionTable} WHERE id = 1`)
+      revision.setReadBigInts(true)
     }
-    if (!changes) {
-      const statement = db.prepare('SELECT total_changes() AS count')
-      statement.setReadBigInts(true)
-      changes = statement
-    }
-    if (observer.isTransaction !== false) return discardObserver()
+    if (!schemaVersion || !revision || observer.isTransaction !== false) return discardObserver()
 
     // The two readings are comparable only on this observer. A peer may commit during sampling.
     const first = version.get()?.data_version
-    const count = changes.get()?.count
+    const schema = schemaVersion.get()?.schema_version
+    if (typeof schema !== 'number' || !Number.isSafeInteger(schema) || schema < 0) return
+    if (schema !== checkedSchema) {
+      const installed = new Set(
+        observer
+          .prepare(
+            "SELECT sql FROM main.sqlite_schema WHERE name = ? OR (type = 'trigger' AND tbl_name = 'session_principal_ownership')",
+          )
+          .all(revisionTable)
+          .map(({ sql }) => sql),
+      )
+      if (revisionDDL.some((ddl) => !installed.has(ddl))) return
+    }
+    const count = revision.get()?.revision
     const last = version.get()?.data_version
     const opened = opening ? openingIdentity(file) : undefined
     const final = opened ?? fileIdentity(file)
@@ -182,8 +230,10 @@ export function observeOwnerConnection(
       initial.revision === final.revision &&
       db.isTransaction === false &&
       observer.isTransaction === false
-    )
-      return { version: first, changes: count, revision: final.revision }
+    ) {
+      checkedSchema = schema
+      return { schema, revision: count, fileRevision: final.revision }
+    }
   }
 
   function read(): symbol | undefined {
@@ -191,9 +241,9 @@ export function observeOwnerConnection(
       const current = marker()
       if (current) {
         if (
-          previous?.version !== current.version ||
-          previous.changes !== current.changes ||
-          previous.revision !== current.revision
+          previous?.schema !== current.schema ||
+          previous.revision !== current.revision ||
+          previous.fileRevision !== current.fileRevision
         )
           previous = { ...current, stamp: Symbol() }
         return previous.stamp

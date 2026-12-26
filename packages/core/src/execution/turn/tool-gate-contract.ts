@@ -95,7 +95,8 @@ export function toolReview(
     return refusal
   }
   const resourceHash = () => sha256Hex(canonicalJson(paths))
-  const reviewingResources = () => revision !== undefined && Object.keys(paths).length > 0
+  // A declared destination is part of the approval even when no extension observes the call.
+  const reviewingResources = () => Object.keys(paths).length > 0
   return {
     boundResources,
     fileBindings: { boundResources, lexicalPaths },
@@ -135,7 +136,7 @@ export function toolReview(
     },
     decide: (taint: boolean) => beforeToolCall(s, call, meta, taint, paths, authentication, signal),
     async recheck() {
-      if (revision === undefined || !Object.keys(paths).length) return
+      if (!reviewingResources()) return
       const fresh: Record<string, string> = Object.create(null)
       if ((await inspect(fresh)) || canonicalJson(fresh) !== canonicalJson(paths))
         throw new ToolReviewChanged('Tool destination changed')

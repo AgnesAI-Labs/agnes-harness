@@ -132,6 +132,7 @@ it('serves only loopback Host names for its port and sends aliases to the one pa
   const { root, web, port } = await started()
   try {
     expect((await send(port, 'GET', '/', { Host: `127.0.0.1:${port}` })).status).toBe(200)
+    expect((await send(port, 'GET', '//invalid/', { Host: `127.0.0.1:${port}` })).status).toBe(400)
     // An old `localhost` bookmark still lands on the workbench, at the origin every route checks.
     expect(await send(port, 'GET', '/?session=s-1', { Host: `localhost:${port}` })).toEqual({
       status: 307,

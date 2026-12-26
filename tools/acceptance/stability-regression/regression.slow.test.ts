@@ -264,8 +264,13 @@ it('retains the provider cooldown across slow observation, cancellation and a ne
     await failed
     controller.abort()
     await running
-    const prior = ledger.read(['session', 'gw', 'local'].join(String.fromCharCode(0)))
-    expect(prior?.resumeAt).toBeGreaterThan(Date.now() + 1000)
+    const key = ['session', 'gw', 'local'].join(String.fromCharCode(0))
+    const prior = ledger.read(key)
+    const resumeAt = prior?.resumeAt ?? 0
+    const cooldown = { count: 1, code: 'RATE_LIMIT', resumeAt }
+    expect(prior).toMatchObject(cooldown)
+    expect(resumeAt).toBeGreaterThan(Date.now() + 1000)
+    const started = Date.now()
     const terminal = await Array.fromAsync(
       create().stream('gw', req, {
         ...opts,
@@ -273,7 +278,15 @@ it('retains the provider cooldown across slow observation, cancellation and a ne
         timeoutMs: { firstToken: 160, total: 300 },
       }),
     )
-    expect(terminal.at(-1)).toMatchObject({ type: 'error', retryable: false })
+    const finished = Date.now()
+    expect(terminal).toMatchObject([
+      { type: 'error', code: 'RATE_LIMIT', retryable: true, dispatched: false },
+    ])
+    const retryAfterMs = terminal.find((event) => event.type === 'error')?.retryAfterMs
+    expect(retryAfterMs).toBeGreaterThan(0)
+    expect(retryAfterMs).toBeGreaterThanOrEqual(resumeAt - finished)
+    expect(retryAfterMs).toBeLessThanOrEqual(resumeAt - started)
+    expect(ledger.read(key)).toMatchObject(cooldown)
     expect(mock.requests).toBe(1)
   } finally {
     await mock.close()

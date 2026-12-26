@@ -24,7 +24,7 @@ import {
 } from './directory-digest.js'
 import { PackageError } from './errors.js'
 import { checkoutGitSource } from './git-source.js'
-import { extractPluginArchive } from './plugin-archives.js'
+import { archivePaths, checkTarSize, extractPluginArchive } from './plugin-archives.js'
 import { checkCancelled } from './ports.js'
 import { fetchNpmProvenance } from './provenance.js'
 import { claimFetch, readyStage } from './staging.js'
@@ -230,8 +230,9 @@ export const defaultExec: ExecFn = (command, args, opts) =>
     windowsBatch: command === 'npm' ? 'argv-proxy' : 'script',
   })
 
-function assertArchivePaths(listing: string): void {
-  const names = listing.split('\n').filter(Boolean)
+function assertArchivePaths(listing: string): number {
+  const names = listing.split(/\r?\n/).filter(Boolean)
+  const reserve = archivePaths()
   if (names.length === 0) throw sourceError('npm archive is empty', 'archive-empty')
   for (const name of names) {
     const parts = name.endsWith('/') ? name.slice(0, -1).split('/') : name.split('/')
@@ -243,7 +244,9 @@ function assertArchivePaths(listing: string): void {
       parts.some((part) => part === '' || part === '.' || part === '..')
     )
       throw sourceError('npm archive contains an unsafe path', 'archive-path')
+    reserve(name)
   }
+  return names.length
 }
 
 function assertArchiveEntryTypes(listing: string): void {
@@ -260,12 +263,13 @@ async function defaultExtract(tarball: string, into: string, signal?: AbortSigna
     cwd: dirname(tarball),
     ...(signal ? { signal } : {}),
   })
-  assertArchivePaths(listed.stdout)
-  const verbose = await defaultExec('tar', ['-tvzf', tarball], {
+  const count = assertArchivePaths(listed.stdout)
+  const verbose = await defaultExec('tar', ['--numeric-owner', '-tvzf', tarball], {
     cwd: dirname(tarball),
     ...(signal ? { signal } : {}),
   })
   assertArchiveEntryTypes(verbose.stdout)
+  checkTarSize(verbose.stdout.split(/\r?\n/).filter(Boolean), count)
   mkdirSync(into, { recursive: true })
   await defaultExec(
     'tar',

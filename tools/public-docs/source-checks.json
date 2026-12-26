@@ -159,8 +159,8 @@
     "path": "packages/worker-runtime/src/main.ts",
     "includes": [
       "workerKind === 'session' ? { mcpRows: true }",
-      "createMcpRowRuntime({",
-      "await mcpRows.apply(bootResources.mcpEntries, {",
+      "resourceSlot.mcpRows = createMcpRowRuntime({",
+      "await resourceSlot.mcpRows.apply(bootResources.mcpEntries, {",
       "settleCatalogs: false",
       "{ bootObservation: mcpObservation }"
     ]

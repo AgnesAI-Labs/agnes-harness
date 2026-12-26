@@ -4,9 +4,14 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createResourceControlStore, resourceControlDirectory } from '@agnes/daemon-admin/resources/index'
-import { DEFAULT_COMPUTER_USE, initializeHome, type ResolvedProfile } from '@agnes/host'
+import {
+  createResourceControlStore,
+  RESOURCE_ALL_PERMISSIONS,
+  resourceControlDirectory,
+} from '@agnes/daemon-admin/resources/index'
+import { createMcpOAuthStore, DEFAULT_COMPUTER_USE, initializeHome, type ResolvedProfile } from '@agnes/host'
 import type { PackageManager } from '@agnes/package-manager'
+import type { McpServerDefinitionInput } from '@agnes/protocol'
 import * as resourceAdapters from '@agnes/resource-control-daemon'
 import { afterEach, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
@@ -288,11 +293,26 @@ it.each(['refused', 'storage-read', 'partial-workers', 'listener', 'signal'] as 
   30_000,
 )
 
-it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
+it.each([
+  'adopt',
+  'expired confirmation',
+  'revoked target',
+  'OAuth control',
+  'OAuth signed out',
+  'failed update',
+  'local stdio',
+] as const)(
   'publishes local Web discovery with %s during the real source Worker’s first remote MCP catalog load',
   async (mode) => {
     const f = fixture()
     const profile = 'local-dev'
+    const oauth = mode === 'OAuth control' || mode === 'OAuth signed out'
+    const authority = {
+      audience: 'admin' as const,
+      principalId: 'owner',
+      clientId: 'test',
+      permissions: RESOURCE_ALL_PERMISSIONS,
+    }
     initializeHome(f.home, profile)
     const store = createResourceControlStore({
       directory: resourceControlDirectory(f.home),
@@ -303,7 +323,12 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
       release = resolve
     })
     let listed = 0
+    let oauthRequests = 0
     const mcp = createServer(async (req, res) => {
+      if (oauth) {
+        oauthRequests++
+        if (req.headers.authorization !== 'Bearer fixture-token') return res.writeHead(401).end()
+      }
       if (req.method !== 'POST') return res.writeHead(405).end()
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)
@@ -373,14 +398,74 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
       await once(mcp, 'listening')
       const address = mcp.address()
       if (!address || typeof address === 'string') throw new Error('missing MCP fixture address')
+      const endpoint = `http://127.0.0.1:${address.port}/mcp`
+      const definition: McpServerDefinitionInput = {
+        serverId: 'slow',
+        displayName: 'Slow',
+        transport: { kind: 'http', url: endpoint },
+        secretBinding: { kind: oauth ? 'oauth' : 'none' },
+      }
       await store.seedLegacyPreset(profile, [
-        {
-          serverId: 'slow',
-          displayName: 'Slow',
-          transport: { kind: 'http', url: `http://127.0.0.1:${address.port}/mcp` },
-          secretBinding: { kind: 'none' },
-        },
+        ...(mode === 'local stdio'
+          ? [
+              {
+                serverId: 'local-bin',
+                displayName: 'Local',
+                transport: { kind: 'stdio' as const, executable: 'fixture-mcp-not-installed', args: [] },
+                secretBinding: { kind: 'none' as const },
+              },
+            ]
+          : []),
+        definition,
       ])
+      const managed = (await store.mcp.workerManaged(profile)).find(
+        ({ definition }) => definition.serverId === 'slow',
+      )
+      if (!managed) throw new Error('missing seeded MCP server')
+      const server = { profile, serverId: 'slow' }
+      const receipt = (operationId: string) =>
+        currentStore.mcp.call('_agnes/v1/resources.operation.get', { profile, operationId }, authority)
+      const tools = () => currentStore.mcp.call('_agnes/v1/mcp.servers.tools.list', server, authority)
+      const authStatus = () => currentStore.mcp.call('_agnes/v1/mcp.servers.oauth.status', server, authority)
+      if (mode === 'OAuth signed out') {
+        // Persist the successful sign-out a preceding daemon would have recorded. The restart,
+        // installation confirmation and subsequent reconnect use the real Worker.
+        store.mcp.setAdapter({
+          signOut: async ({ serverId }) => ({
+            status: {
+              serverId,
+              connectionState: 'unavailable',
+              observedRevision: null,
+              catalogRevision: null,
+              toolCount: 0,
+              observedAt: new Date().toISOString(),
+              lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT', message: 'Sign in required' },
+            },
+          }),
+          reconcile: async () => {
+            throw new Error('unexpected fixture reconcile')
+          },
+          reconnect: async () => {
+            throw new Error('unexpected fixture reconnect')
+          },
+          test: async () => {
+            throw new Error('unexpected fixture test')
+          },
+          tools: async () => {
+            throw new Error('unexpected fixture tools')
+          },
+        })
+        const logout = (await store.mcp.call(
+          '_agnes/v1/mcp.servers.oauth.signOut',
+          {
+            ...server,
+            commandId: 'sign-out',
+          },
+          authority,
+        )) as { operationId: string }
+        await store.mcp.driveOperation(profile, logout.operationId)
+        expect(await receipt(logout.operationId)).toMatchObject({ state: 'succeeded' })
+      }
       try {
         await runAgnesd(args, {
           workerEntry: fileURLToPath(new URL('../src/worker/main.ts', import.meta.url)),
@@ -409,12 +494,65 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
           status: (await status())?.connectionState,
         }),
       ).toHaveLength(1)
+      if (oauth) {
+        expect(oauthRequests).toBe(0)
+        expect(await status()).toMatchObject({
+          connectionState: 'unavailable',
+          lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' },
+        })
+        expect(await authStatus()).toMatchObject({
+          authorizationStatus: mode === 'OAuth signed out' ? 'pending' : 'needs-reconnect',
+        })
+        await expect(tools()).rejects.toMatchObject({ data: { code: 'MCP_CATALOG_UNAVAILABLE' } })
+        if (mode === 'OAuth signed out') {
+          release()
+          const credentials = createMcpOAuthStore({ root: f.home })
+          await credentials.update(server.serverId, async () => ({
+            value: undefined,
+            next: {
+              epoch: 1,
+              client: { clientId: 'fixture', redirectUri: 'http://localhost:1/callback' },
+              server: {
+                endpoint,
+                authorizationServer: new URL('/', endpoint).href,
+                tokenEndpoint: new URL('/token', endpoint).href,
+                resource: endpoint,
+              },
+              tokens: { accessToken: 'fixture-token', expiresAt: Date.now() + 3_600_000, scope: [] },
+              requiredScope: [],
+            },
+          }))
+          await currentStore.call(
+            '_agnes/v1/mcp.servers.oauth.status.set',
+            { ...server, status: 'authorized' },
+            authority,
+          )
+          const operation = (await currentStore.call(
+            '_agnes/v1/mcp.servers.reconnect',
+            {
+              ...server,
+              commandId: 'after-sign-in',
+              expectedRevision: managed.revision,
+              clientId: 'test',
+            },
+            authority,
+          )) as { operationId: string }
+          await vi.waitFor(
+            async () => expect(await receipt(operation.operationId)).toMatchObject({ state: 'succeeded' }),
+            { timeout: 30_000 },
+          )
+          expect(await authStatus()).toMatchObject({ authorizationStatus: 'authorized' })
+          expect(await tools()).toMatchObject({ items: [expect.objectContaining({ name: 'ping' })] })
+          expect(listed).toBe(1)
+        }
+        return
+      }
       if (mode === 'expired confirmation') {
         expect(methods.filter((method) => method === 'resourceMcpApply')).toHaveLength(1)
         expect(await status()).toMatchObject({ connectionState: 'ready' })
       } else {
         expect(methods).not.toContain('resourceMcpApply')
-        if (mode === 'adopt') {
+        if (mode !== 'revoked target') {
           expect(await status()).toMatchObject({ connectionState: 'connecting' })
           release()
           await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }))
@@ -423,7 +561,30 @@ it.each(['adopt', 'expired confirmation', 'revoked target'] as const)(
           expect(await status()).not.toMatchObject({ connectionState: 'ready' })
         }
       }
-      expect(listed).toBe(1)
+      if (mode === 'failed update') {
+        const before = await tools()
+        const operation = (await currentStore.call(
+          '_agnes/v1/mcp.servers.update',
+          {
+            ...server,
+            commandId: 'require-oauth',
+            expectedRevision: managed.revision,
+            clientId: 'test',
+            definition: { ...definition, secretBinding: { kind: 'oauth' } },
+          },
+          authority,
+        )) as { operationId: string }
+        await vi.waitFor(
+          async () =>
+            expect(await receipt(operation.operationId)).toMatchObject({
+              state: 'failed',
+              lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' },
+            }),
+          { timeout: 30_000 },
+        )
+        expect(await status()).toMatchObject({ connectionState: 'ready', observedRevision: managed.revision })
+        await expect(tools()).resolves.toEqual(before)
+      } else expect(listed).toBe(1)
     } finally {
       clock.mockRestore()
       release()

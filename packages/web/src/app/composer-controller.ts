@@ -20,6 +20,7 @@ import { renderSessionActions } from '@agnes/web-conversation/session-actions'
 import type { WorkbenchContext } from '@agnes/web-conversation/workbench'
 import { shortcutLabel, shortenHome, trackPageRequest } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
+import type { ComposerDrafts } from '../composer-drafts.js'
 import { loopIdentity, updateLoopPicker } from '../loop-picker.js'
 import { frontendBackendIdentity, selectedRemoteOrigin } from '../remote-frontend.js'
 import { defaultPermissionLevel, defaultRecipe, permissionModeOf } from '../session-permission.js'
@@ -99,7 +100,6 @@ export function createComposerController(
     | 'beginNewDraft'
     | 'client'
     | 'clientModules'
-    | 'composerDraftKey'
     | 'composerRuntime'
     | 'configured'
     | 'connected'
@@ -154,12 +154,21 @@ export function createComposerController(
     | 'workspaceRows'
   >,
   resumeDeferredReturns: () => void,
+  drafts: () => Pick<ComposerDrafts, 'readWithReferences'>,
   runtimePlatform?: () => string | undefined,
 ) {
-  const side = createSideQuestions(context, () => {
-    if (!context.composerRuntime.getDraft()) resumeDeferredReturns()
-    renderControls()
-  })
+  const side = createSideQuestions(
+    context,
+    () => {
+      if (parseSideQuestion(context.composerRuntime.getDraft()) === undefined) resumeDeferredReturns()
+      renderControls()
+    },
+    () => {
+      const draft = drafts().readWithReferences()
+      context.composerRuntime.setDraft(draft.text)
+      context.composerRuntime.restoreDraftReferences(draft.references)
+    },
+  )
   function renderControls(): void {
     renderControlState('all')
   }
@@ -726,14 +735,7 @@ export function createComposerController(
   }
 
   function handleComposerDraftChange(value: string): void {
-    const mainDraft = parseSideQuestion(value) === undefined
-    try {
-      if (mainDraft) sessionStorage.setItem(context.composerDraftKey, value)
-      else sessionStorage.removeItem(context.composerDraftKey)
-    } catch {
-      // The current draft stays in the composer and is retained in memory on a switch.
-    }
-    if (mainDraft) resumeDeferredReturns()
+    if (parseSideQuestion(value) === undefined) resumeDeferredReturns()
     renderControlState('draft')
   }
 

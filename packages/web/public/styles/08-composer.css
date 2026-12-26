@@ -944,6 +944,11 @@
   .composer-writing {
     min-height: 0;
   }
+  #composer-reselect-files {
+    padding: var(--s4) var(--s16);
+    color: var(--agnes-status-warning-text);
+    font-size: var(--font-size-xs);
+  }
   /* Insets follow the card's larger radius, so text and controls clear its corners. */
   .composer-content {
     position: relative;

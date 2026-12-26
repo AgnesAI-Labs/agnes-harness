@@ -986,8 +986,9 @@ describe('PiAdapter', () => {
           expect(events).toMatchObject([
             {
               type: 'error',
-              code: outcome === 'cancel' ? 'ABORTED' : 'TIMEOUT',
-              retryable: false,
+              code: outcome === 'cancel' ? 'ABORTED' : 'TRANSPORT',
+              retryable: outcome === 'deadline',
+              dispatched: false,
             },
           ])
           expect(ledger.read(key)?.count).toBe(2)
@@ -1333,7 +1334,7 @@ describe('PiAdapter', () => {
         { code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000 },
       ])
       await expect(collect(adapter.stream('gw', request, options))).resolves.toMatchObject([
-        { code: 'TIMEOUT', retryable: false, retryAfterMs: 30_000 },
+        { code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000, dispatched: false },
       ])
       await vi.advanceTimersByTimeAsync(29_999)
       const pending = collect(adapter.stream('gw', request, options))

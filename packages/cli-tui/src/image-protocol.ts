@@ -54,15 +54,23 @@ export function imageSize(bytes: Uint8Array, kind: ImageKind): { width: number; 
   else if (kind === 'gif' && bytes.length >= 10)
     size = { width: view.getUint16(6, true), height: view.getUint16(8, true) }
   else if (kind === 'jpeg') {
-    // Walk the segments to the first start-of-frame marker (C0-CF except DHT C4, JPG C8 and DAC CC).
-    for (let at = 2; at + 9 <= bytes.length; ) {
+    if (bytes.length < 2 || view.getUint16(0) !== 0xffd8) return undefined
+    let at = 2
+    while (at < bytes.length) {
       if (bytes[at] !== 0xff) break
-      const marker = bytes[at + 1] as number
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        size = { height: view.getUint16(at + 5), width: view.getUint16(at + 7) }
+      while (at < bytes.length && bytes[at] === 0xff) at++
+      if (at + 3 > bytes.length) break
+      const marker = view.getUint8(at++)
+      if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xda)) break
+      const length = view.getUint16(at)
+      if (length < 2) break
+      // SOF needs only the prefix through width, not the remaining component data.
+      if (marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (length < 7 || at + 7 > bytes.length) break
+        size = { height: view.getUint16(at + 3), width: view.getUint16(at + 5) }
         break
       }
-      at += 2 + view.getUint16(at + 2)
+      at += length
     }
   }
   return size && size.width > 0 && size.height > 0 ? size : undefined

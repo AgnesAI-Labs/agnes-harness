@@ -276,43 +276,58 @@ describe('subagents in a workspace-bound Host session', () => {
     }
   })
 
-  it('opens a worktree spawn under the parent workspace sandbox', {
-    timeout: WORKSPACE_TURN_TIMEOUT,
-  }, async () => {
-    let childKey = ''
-    const provider = new RoutedProvider(
-      [
-        toolCall('subagent_spawn', { task: 'work in a worktree', isolation: 'worktree' }),
-        listChildren,
-        (req) => {
-          childKey = listedChild(req)
-          return toolCall('subagent_collect', { childKey, wait: true })
-        },
-        text('parent collected'),
-      ],
-      [text('child answered')],
-    )
-    const { host, session, dataDir, root } = await workspaceHost(provider)
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
-    git('init', '-b', 'main')
-    git('config', 'user.email', 'subagent@example.test')
-    git('config', 'user.name', 'subagent')
-    writeFileSync(join(root, '.gitignore'), '*\n!.gitignore\n.worktrees\n')
-    git('add', '.gitignore')
-    git('commit', '-m', 'init')
-    try {
-      expect((await prompt(session, 'spawn into a worktree')).reason).toBe('completed')
-      const [spawn, collect] = await toolResults(session)
-      expect(spawn?.isError).not.toBe(true)
-      expect(textOf(spawn)).not.toMatch(/worktree skipped/)
-      expect(textOf(collect)).toBe('child answered')
-      const record = await childRecord(dataDir, childKey)
-      expect(record).toMatchObject({ isolation: 'worktree', creationPhase: 'committed', state: 'idle' })
-      expect(record?.cwd.startsWith(join(root, '.worktrees', 'agnes-'))).toBe(true)
-    } finally {
-      await host.close()
-    }
-  })
+  it.each(['default', 'worktree'])(
+    'opens a worktree spawn under the parent workspace sandbox (%s)',
+    {
+      timeout: WORKSPACE_TURN_TIMEOUT,
+    },
+    async (isolation) => {
+      let childKey = ''
+      const provider = new RoutedProvider(
+        [
+          toolCall('subagent_spawn', {
+            task: 'work in a worktree',
+            ...(isolation === 'default' ? {} : { isolation }),
+          }),
+          listChildren,
+          (req) => {
+            childKey = listedChild(req)
+            return toolCall('subagent_collect', { childKey, wait: true })
+          },
+          text('parent collected'),
+        ],
+        [text('child answered')],
+      )
+      const { host, session, dataDir, root } = await workspaceHost(provider)
+      const git = (...args: string[]) =>
+        execFileSync('git', args, {
+          cwd: root,
+          env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' },
+          stdio: 'ignore',
+        })
+      try {
+        git('init', '-b', 'main')
+        git('config', 'user.email', 'subagent@example.test')
+        git('config', 'user.name', 'subagent')
+        writeFileSync(join(root, '.gitignore'), '*\n!.gitignore\n.worktrees\n')
+        git('add', '.gitignore')
+        git('commit', '-m', 'init')
+        expect((await prompt(session, 'spawn into a worktree')).reason).toBe('completed')
+        const [spawn, collect] = await toolResults(session)
+        expect(spawn?.isError).not.toBe(true)
+        expect(textOf(spawn)).not.toMatch(/worktree skipped/)
+        expect(collect?.isError).not.toBe(true)
+        expect(textOf(collect)).toBe('child answered')
+        const record = await childRecord(dataDir, childKey)
+        if (!record) throw new Error('missing worktree child')
+        expect(record).toMatchObject({ isolation: 'worktree', creationPhase: 'committed', state: 'idle' })
+        expect(record.cwd.startsWith(join(root, '.worktrees', 'agnes-'))).toBe(true)
+        expect(readFileSync(join(record.cwd, '.git'), 'utf8')).toMatch(/^gitdir: /)
+      } finally {
+        await host.close()
+      }
+    },
+  )
 
   it('holds an extension activation until an in-flight spawned child turn has ended', {
     timeout: WORKSPACE_TURN_TIMEOUT,

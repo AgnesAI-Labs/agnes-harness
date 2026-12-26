@@ -14,6 +14,7 @@ import {
   META_KEY,
   rpcError,
   UI_PROJECTION_MIN_MAX_BYTES,
+  UI_PROJECTION_RESYNC_REQUIRED,
   type UITimeline,
 } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -69,6 +70,7 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
   const connectors: LocalEndpoint[] = []
   const state = {
     lastSeq,
+    present: true,
     stamp: Symbol() as symbol | undefined,
     binding: Symbol() as symbol | undefined,
   }
@@ -102,17 +104,31 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
       page(cut, beforeIndex),
   )
   const scan = vi.fn(async (): Promise<EventEnvelope[]> => [])
+  const projectUIOpening = vi.fn(async () => ({
+    timeline: timeline(),
+    hasEarlier: true,
+    startIndex: 11,
+    totalNodes: 12,
+  }))
+  const projectUIPatch = vi.fn(async (after: number) => ({
+    kind: 'patch',
+    patch: {
+      sessionId,
+      from: after,
+      upto: after,
+      totalNodes: 12,
+      changes: [],
+      turnChanges: [],
+      opState: null,
+    },
+  }))
   const session = {
     get lastSeq() {
       return state.lastSeq
     },
     scan,
-    projectUIOpening: async () => ({
-      timeline: timeline(),
-      hasEarlier: true,
-      startIndex: 11,
-      totalNodes: 12,
-    }),
+    projectUIOpening,
+    projectUIPatch,
     projectUIHistory,
     get sessionReadCancellationBinding() {
       return cancellation.workerBinding
@@ -127,7 +143,7 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
       return state.binding
     },
   } as unknown as SessionEntry['session']
-  const entry = { key: sessionId, session, generation: 1, ac: new AbortController() }
+  const entry = { key: sessionId, session, generation: 1, ac: new AbortController(), fenced: false }
   // The supervisor hands back distinct views of the same registry entry.
   const view = (): SessionEntry =>
     ({ ...entry, sameEntry: (other: SessionEntry) => other.ac === entry.ac }) as SessionEntry
@@ -148,8 +164,11 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
         profile: { name: 'local-dev', presets: { default: 'standard', allowed: ['standard'] }, provider: {} },
       },
       registry: {
-        get: view,
-        require: view,
+        get: () => (state.present ? view() : undefined),
+        require: () => {
+          if (!state.present) throw rpcError('SESSION_NOT_FOUND', { sessionId })
+          return view()
+        },
         previewSnapshot: async () => [],
       },
       sessionOwnership: ownership,
@@ -211,11 +230,15 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
     worker,
     cancellation,
     scan,
+    projectUIOpening,
+    projectUIPatch,
     projectUIHistory,
     lastAccess: () => projectUIHistory.mock.lastCall?.[3],
     entry,
     connect,
     open,
+    opening: (ep: LocalEndpoint) => call(ep, 'projectUIOpening', { sessionId, maxNodes: 1 }),
+    patch: (ep: LocalEndpoint, after: number) => call(ep, 'projectUIPatch', { sessionId, after }),
     changeOwner,
     close: async () => Promise.all(connectors.map((ep) => ep.close())),
     attach: (ep: LocalEndpoint, replay = false) =>
@@ -237,6 +260,49 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
       call(ep, 'read.cancel', { sessionId, requestId: readRequestId }),
   }
 }
+
+it('recovers a retired projection runtime while preserving owner refusals', async () => {
+  const h = historyOwnerRpc()
+  try {
+    const { ep } = h.connect()
+    await ep.handle(initialize)
+    h.state.present = false
+    await expect(h.opening(ep)).resolves.toHaveProperty('error.message', 'OVERLOADED')
+    await expect(h.patch(ep, 0)).resolves.toHaveProperty('error.message', 'OVERLOADED')
+    h.state.present = true
+    await h.open(ep)
+
+    const opening = h.projectUIOpening.getMockImplementation()
+    if (!opening) throw new Error('missing mock opening')
+    h.projectUIOpening.mockImplementationOnce(async () => {
+      h.entry.ac = new AbortController()
+      return opening()
+    })
+    await expect(h.opening(ep)).resolves.toHaveProperty('error.message', 'OVERLOADED')
+    await h.open(ep)
+
+    const patch = h.projectUIPatch.getMockImplementation()
+    if (!patch) throw new Error('missing mock patch')
+    h.projectUIPatch.mockImplementationOnce(async (after) => {
+      h.entry.ac = new AbortController()
+      return patch(after)
+    })
+    await expect(h.patch(ep, h.state.lastSeq)).resolves.toHaveProperty(
+      'error.data.code',
+      UI_PROJECTION_RESYNC_REQUIRED,
+    )
+    await h.open(ep)
+    h.entry.fenced = true
+    await expect(h.opening(ep)).resolves.toHaveProperty('error.message', 'CAPABILITY_DENIED')
+    await expect(h.patch(ep, h.state.lastSeq)).resolves.toHaveProperty('error.message', 'CAPABILITY_DENIED')
+    h.entry.fenced = false
+    h.changeOwner(false)
+    await expect(h.opening(ep)).resolves.toHaveProperty('error.message', 'CAPABILITY_DENIED')
+    await expect(h.patch(ep, h.state.lastSeq)).resolves.toHaveProperty('error.message', 'CAPABILITY_DENIED')
+  } finally {
+    await h.close()
+  }
+})
 
 describe('private reader for authenticated attached history', () => {
   const denied = { error: { message: 'CAPABILITY_DENIED' } }

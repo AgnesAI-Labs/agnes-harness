@@ -49,7 +49,7 @@ const blank = (workspace: string): WebhookRule => ({
   event: 'issues',
   filters: { '$.action': 'opened' },
   workspace,
-  agent: 'workspace-write',
+  agent: 'standard',
   bundles: [],
   template: 'Review this issue: {{$.issue.title}}',
   timestampPath: '$.issue.updated_at',

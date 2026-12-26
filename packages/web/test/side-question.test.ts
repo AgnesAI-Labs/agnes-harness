@@ -2,33 +2,105 @@
 
 import { expect, it, vi } from 'vitest'
 import { createSideQuestions, parseSideQuestion } from '../src/app/side-question.js'
-import { ComposerDrafts } from '../src/composer-drafts.js'
+import { type ComposerDraftReferences, ComposerDrafts } from '../src/composer-drafts.js'
+
+const emptyReferences: ComposerDraftReferences = { files: [], skills: [] }
 
 function fixture() {
   const session = { id: 'one' }
   const pending = Promise.resolve({ text: 'stale', model: 'test' })
+  const store = new Map<string, string>()
+  const drafts = new ComposerDrafts(
+    {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => {
+        store.set(key, value)
+      },
+    },
+    'side-test',
+  )
   const btw = vi.fn((_id: string, _question: string, _options: { signal: AbortSignal }) => pending)
   let draft = '/btw text'
+  let references = emptyReferences
   const context = {
     client: { session: { btw } },
     current: session,
     connected: true,
-    composerDraftKey: 'test-draft',
     composerRuntime: {
       getDraft: () => draft,
       setDraft: (s: string) => {
         draft = s
       },
       getAttachmentBlocks: () => [],
-      getDraftReferences: () => ({ files: [], skills: [] }),
+      getDraftReferences: () => references,
+      restoreDraftReferences: (next: ComposerDraftReferences) => {
+        references = next
+      },
       hasPendingImages: () => false,
     },
     references: { getSnapshot: () => [] as string[] },
     t: (k: string) => k,
   }
-  const side = createSideQuestions(context as unknown as Parameters<typeof createSideQuestions>[0], vi.fn())
-  return { side, context, btw, pending, composer: context.composerRuntime }
+  const side = createSideQuestions(
+    context as unknown as Parameters<typeof createSideQuestions>[0],
+    vi.fn(),
+    () => {
+      const main = drafts.readWithReferences()
+      context.composerRuntime.setDraft(main.text)
+      context.composerRuntime.restoreDraftReferences(main.references)
+    },
+  )
+  return { side, context, btw, pending, drafts, composer: context.composerRuntime }
 }
+
+it.each([
+  { main: '', edits: ['/btw text'] },
+  { main: '', edits: ['/', '/b', '/bt', '/btw', '/btw ', '/btw text'] },
+  { main: 'Recovered @report.md $review', edits: ['/btw text'] },
+  { main: 'Recovered @report.md $review', edits: ['/', '/b', '/bt', '/btw', '/btw text'] },
+])('returns to the main draft after sending a private question (%#)', ({ main, edits }) => {
+  const { side, drafts, composer, btw } = fixture()
+  const references = main
+    ? {
+        files: [{ name: 'report.md', path: '/project/report.md', directory: false }],
+        skills: [{ name: 'review' }],
+      }
+    : emptyReferences
+  composer.setDraft(main)
+  composer.restoreDraftReferences(references)
+  drafts.save({ text: main, references })
+  for (const text of edits) {
+    composer.setDraft(text)
+    composer.restoreDraftReferences(emptyReferences)
+    drafts.save({ text, references: composer.getDraftReferences() })
+  }
+  expect(side.submit()).toBe(true)
+  expect(composer.getDraft()).toBe(main)
+  expect(composer.getDraftReferences()).toEqual(references)
+  expect(drafts.readWithReferences()).toEqual({ text: main, references })
+  expect(btw).toHaveBeenCalledWith('one', 'text', { signal: expect.any(AbortSignal) })
+})
+
+it('keeps ordinary slash drafts through edits and switching conversations', () => {
+  const { drafts } = fixture()
+  drafts.select('fixture', 'a', '')
+  const originalKey = drafts.key
+  const edit = (text: string) => drafts.save({ text, references: emptyReferences })
+  for (const text of ['original', '/', '/b', '/bt']) edit(text)
+  expect(drafts.read()).toBe('/bt')
+  expect(drafts.select('fixture', 'b', '/bt')).toBe('')
+  for (const text of ['/', '/b', '/bt']) edit(text)
+  const recovered = '/bt\nRecovered message in A'
+  drafts.save({ text: recovered, references: emptyReferences }, originalKey)
+  edit('/btw')
+  expect(drafts.read()).toBe('')
+  edit('/btwx')
+  expect(drafts.read()).toBe('/btwx')
+  const next = '/btw private detail'
+  edit(next)
+  expect(drafts.select('fixture', 'a', next)).toBe(recovered)
+  expect(drafts.select('fixture', 'b', recovered)).toBe('/btwx')
+})
 
 it('takes the whole slash word only and never turns an invalid side question into a prompt', () => {
   expect(parseSideQuestion('  /btw\nline 1\nline 2  ')).toBe('line 1\nline 2')

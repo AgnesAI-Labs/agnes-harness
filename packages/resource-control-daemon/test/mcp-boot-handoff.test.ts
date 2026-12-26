@@ -29,19 +29,38 @@ function deferred() {
   return { promise, finish }
 }
 
-async function fixture(includeLocal = false) {
+async function fixture(includeLocal = false, signedOut = false) {
   const directory = await mkdtemp(join(tmpdir(), 'agh-mcp-handoff-'))
   directories.push(directory)
-  const store = createResourceControlStore({ directory, scope: { allowedProfiles: [name] } })
+  const options = { directory, scope: { allowedProfiles: [name] } }
+  let store = createResourceControlStore(options)
   await store.seedLegacyPreset(
     name,
     [...(includeLocal ? ['local-bin'] : []), 'slow', 'offline'].map((serverId): McpServerDefinitionInput => {
-      const common = { serverId, displayName: serverId, secretBinding: { kind: 'none' as const } }
+      const common = { serverId, displayName: serverId }
       return serverId === 'local-bin'
-        ? { ...common, transport: { kind: 'stdio', executable: 'fixture-mcp', args: [] } }
-        : { ...common, transport: { kind: 'http', url: `https://${serverId}.example.test/mcp` } }
+        ? {
+            ...common,
+            transport: { kind: 'stdio', executable: 'fixture-mcp', args: [] },
+            secretBinding: { kind: 'none' },
+          }
+        : {
+            ...common,
+            transport: { kind: 'http', url: `https://${serverId}.example.test/mcp` },
+            secretBinding: { kind: serverId === 'slow' && signedOut ? 'oauth' : 'none' },
+          }
     }),
   )
+  if (signedOut) {
+    const receipt = (await store.mcp.call(
+      '_agnes/v1/mcp.servers.oauth.signOut',
+      { profile: name, serverId: 'slow', commandId: 'sign-out' },
+      authority,
+    )) as { operationId: string }
+    // The sign-out intent is durable even when the departed worker could not acknowledge it.
+    await store.mcp.driveOperation(name, receipt.operationId)
+    store = createResourceControlStore(options)
+  }
   const managed = await store.mcp.workerManaged(name)
   const rows = managed
     .filter(({ definition }) => definition.transport.kind !== 'stdio')
@@ -245,35 +264,54 @@ it.each([
   expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
 })
 
-it('waits for the non-remote observation before launching the private remote handoff', async () => {
-  const f = await fixture(true)
-  const entered = deferred()
-  const nonRemoteSettled = deferred()
-  f.command.mockImplementation(async (method, params) => {
-    if (method === 'resourceMcpApply') {
-      expect(params).toEqual({ serverId: 'local-bin', mcpObservation: null })
-      entered.finish()
-      await nonRemoteSettled.promise
-      return { status: f.state('local-bin', 'unavailable'), observation: null }
+it.each([true, false])(
+  'gives the private handoff first use of a mixed snapshot (supported=%s)',
+  async (supported) => {
+    const f = await fixture(true)
+    if (!supported) {
+      const { mcpBootRegistration: _registration, mcpBootConfirm: _confirm, ...hello } = f.hello
+      f.link.hello = Promise.resolve(hello as typeof f.hello)
     }
-    return f.confirm()
-  })
-  const launch = vi.fn(async () => f.link)
-  const started = f.adapter.startMcpBootRecovery(launch)
-  try {
-    await entered.promise
-    expect(launch).not.toHaveBeenCalled()
-  } finally {
-    nonRemoteSettled.finish()
-    await started
-  }
-  expect(await f.status('local-bin')).toEqual(f.state('local-bin', 'unavailable'))
-  expect(await f.status('slow')).toEqual(f.state('slow', 'connecting'))
-  expect(f.command.mock.calls.map(([method]) => method)).toEqual([
-    'resourceMcpApply',
-    'resourceMcpConfirmBoot',
-  ])
-})
+    f.command.mockImplementation(async (method, params) => {
+      if (method === 'resourceMcpConfirmBoot') return f.confirm()
+      const { serverId } = params as { serverId: string }
+      return { status: f.state(serverId, 'unavailable'), observation: null }
+    })
+    await f.adapter.startMcpBootRecovery(async () => {
+      expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+      return f.link
+    })
+    if (supported) {
+      expect(f.command.mock.calls.map(([method]) => method)).toEqual(['resourceMcpConfirmBoot'])
+      expect(await f.status('slow')).toEqual(f.state('slow', 'connecting'))
+      f.report('local-bin', 'ready', 5)
+      await vi.waitFor(async () => expect(await f.status('local-bin')).toEqual(f.state('local-bin', 'ready')))
+    } else {
+      expect(f.command.mock.calls[0]?.[1]).toEqual({ serverId: 'local-bin', mcpObservation: null })
+      expect(await f.status('local-bin')).toEqual(f.state('local-bin', 'unavailable'))
+    }
+  },
+)
+
+it.each(['unavailable', 'ready'] as const)(
+  'requires a catalog-free boot witness for a signed-out row (reported=%s)',
+  async (state) => {
+    const f = await fixture(false, true)
+    f.command.mockImplementation(async () => {
+      f.report('slow', state, 3)
+      f.report('offline', 'unavailable', 4)
+      return { rows: f.registration.rows.map((row, index) => ({ ...row, sequence: index + 3 })) }
+    })
+    if (state === 'ready') await expect(f.start()).rejects.toThrow('MCP boot observations did not confirm')
+    else await f.start()
+    expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+    expect(await f.status('slow')).toMatchObject({
+      connectionState: 'unavailable',
+      catalogRevision: null,
+      lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' },
+    })
+  },
+)
 
 it.each([
   'one mismatched installation',

@@ -4225,7 +4225,7 @@ describe('session action review regressions', () => {
       (item) => item.textContent === label,
     )
 
-  async function boot(paged: { value: boolean }, narrow = false) {
+  async function boot(paged: { value: boolean }, narrow = false, inventoryOnly = false) {
     installPublicFixture()
     if (narrow)
       vi.stubGlobal(
@@ -4259,8 +4259,8 @@ describe('session action review regressions', () => {
         rename,
         open: vi.fn(async () => old),
         load: vi.fn(async () => old),
-        list: vi.fn(async (query: { q?: unknown }) =>
-          paged.value && !query.q
+        list: vi.fn(async (query: { q?: unknown; limit?: number }) =>
+          paged.value && !query.q && !(inventoryOnly && query.limit === 500)
             ? {
                 items: Array.from({ length: 100 }, (_, i) => ({
                   sessionId: `recent-${i}`,
@@ -4278,8 +4278,7 @@ describe('session action review regressions', () => {
     return { old, rename, on }
   }
 
-  it('retains a renamed paged-out current session through the next transcript render', async () => {
-    const { rename, old, on } = await boot({ value: false })
+  async function renameCurrent() {
     await act(async () => document.querySelector<HTMLButtonElement>('#task-title')?.click())
     const titleInput = document.getElementById('task-title-input') as HTMLInputElement
     expect(titleInput).not.toBeNull()
@@ -4291,6 +4290,22 @@ describe('session action review regressions', () => {
       document.querySelector<HTMLButtonElement>('[data-testid="task-title-save"]')?.click(),
     )
     await vi.waitFor(() => expect(document.getElementById('task-title-input')).toBeNull())
+  }
+
+  it('updates a renamed session that only the flat inventory has loaded', async () => {
+    await boot({ value: true }, false, true)
+    const { sessionInventory } = await import('../src/session-inventory.js')
+    await sessionInventory.ensureLoaded()
+    const current = () => sessionInventory.getSnapshot().rows.find((row) => row.sessionId === 'old')
+    expect(current()?.title).toBe('改名前')
+    expect(document.querySelector('#sessions [data-session="old"]')).toBeNull()
+    await renameCurrent()
+    expect(current()).toMatchObject({ title: '改名后', titleSource: 'user' })
+  })
+
+  it('retains a renamed paged-out current session through the next transcript render', async () => {
+    const { rename, old, on } = await boot({ value: false })
+    await renameCurrent()
     expect(rename).toHaveBeenCalledOnce()
     expect(document.getElementById('task-title')?.textContent).toBe('改名后')
     const prior = old.projectUIOpening.mock.calls.length

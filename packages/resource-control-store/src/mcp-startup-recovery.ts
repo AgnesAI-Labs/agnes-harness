@@ -1,9 +1,15 @@
-import { jcs, type McpStatus, validateResourceControlData } from '@agnes/protocol'
+import { jcs } from '@agnes/protocol'
 import type { McpLifecycleAdapter } from './adapters.js'
 import type { McpOperation, McpRow } from './mcp.js'
 import { mcpWorkerRows } from './mcp-definition-row.js'
 import type { McpJournal, McpJournalStore } from './mcp-journal.js'
-import { observedRow, status } from './mcp-observation.js'
+import {
+  mcpSignOutPending,
+  observedRow,
+  signedOutStatus,
+  status,
+  validMcpRestoreObservation,
+} from './mcp-observation.js'
 
 type Request = { row: McpRow; controller: AbortController }
 type Target = Readonly<{ serverId: string; revision: string }>
@@ -71,6 +77,10 @@ export class McpStartupRecovery {
       const requests = new Map<string, Request>()
       for (const [serverId, row] of Object.entries(journal.servers)) {
         if (row.desired === 'disabled' && row.status.connectionState === 'disabled') continue
+        if (mcpSignOutPending(row, journal.operations)) {
+          servers[serverId] = { ...row, status: signedOutStatus(serverId) }
+          continue
+        }
         const updated = {
           ...row,
           status: status(
@@ -153,12 +163,15 @@ export class McpStartupRecovery {
       boot.signal.throwIfAborted()
       const adapter = getAdapter()
       const snapshot = await boot.publishSnapshot()
-      const recovery = { signal: boot.signal, matchesMcp: snapshot.matchesMcp }
-      await this.restoreRequests(profile, batch, getAdapter, { ...recovery, nonRemoteOnly: true })
+      // The fresh shared Worker mounts local rows too. Their ordinary broadcasts can
+      // converge without acquiring the slot or reloading it before remote confirmation.
       if (await this.handoff(profile, batch, boot, snapshot, () => adapter === getAdapter())) return
       // Apply reloads every MCP row. Require a snapshot that includes even changes to servers
       // outside the remaining requests, so it cannot remount a row the journal has revoked.
-      return this.restoreRequests(profile, batch, getAdapter, recovery)
+      return this.restoreRequests(profile, batch, getAdapter, {
+        signal: boot.signal,
+        matchesMcp: snapshot.matchesMcp,
+      })
     }
     await this.restoreRequests(profile, batch, getAdapter, boot)
   }
@@ -167,10 +180,9 @@ export class McpStartupRecovery {
     profile: string,
     batch: Batch,
     getAdapter: () => McpLifecycleAdapter | undefined,
-    boot?: { signal: AbortSignal; nonRemoteOnly?: boolean; matchesMcp?(rows: string): boolean },
+    boot?: { signal: AbortSignal; matchesMcp?(rows: string): boolean },
   ): Promise<void> {
     for (const [serverId, request] of batch.requests) {
-      if (boot?.nonRemoteOnly && isRemote(request.row)) continue
       boot?.signal.throwIfAborted()
       const signal = boot
         ? AbortSignal.any([boot.signal, request.controller.signal])
@@ -198,7 +210,7 @@ export class McpStartupRecovery {
         const result = await started.reply
         if (!result) continue
         const observed = structuredClone(result.status)
-        if (!validObservation(serverId, request.row.revision, observed, !!result.error)) continue
+        if (!validMcpRestoreObservation(serverId, request.row.revision, observed, !!result.error)) continue
         await this.journal.txn(profile, (journal) => {
           const row =
             started.adapter === getAdapter()
@@ -332,17 +344,4 @@ function remoteTargets(journal: McpJournal): Target[] {
   return Object.values(journal.servers)
     .filter((row) => row.trust === 'trusted' && row.desired === 'enabled' && isRemote(row))
     .map(({ definition, revision }) => ({ serverId: definition.serverId, revision }))
-}
-
-function validObservation(serverId: string, revision: string, observed: McpStatus, failed: boolean): boolean {
-  if (!validateResourceControlData('McpStatus', observed).ok || observed.serverId !== serverId) return false
-  if (observed.observedRevision !== null && observed.observedRevision !== revision) return false
-  if (observed.connectionState === 'ready')
-    return (
-      !failed &&
-      !observed.lastSafeError &&
-      observed.observedRevision === revision &&
-      !!observed.catalogRevision
-    )
-  return observed.connectionState !== 'disabled' && (!failed || observed.connectionState === 'unavailable')
 }

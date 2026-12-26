@@ -784,6 +784,15 @@ describe('fetchSource', () => {
     const localArchive = join(dir, 'local-tarball')
     await fetchSource(parseSource('file:' + tarball.split(sep).join('/')), localArchive, { cwd: fixtures })
     expect(readFileSync(join(localArchive, 'package.json'), 'utf8')).toContain('@agnes/base')
+    const duplicated = join(dir, 'duplicate.tgz')
+    execFileSync('tar', ['-czf', duplicated, '-C', archiveRoot, 'package', 'package/package.json'])
+    const duplicateTarget = join(dir, 'duplicate')
+    await expect(
+      fetchSource(parseSource('file:' + duplicated.split(sep).join('/')), duplicateTarget, {
+        cwd: fixtures,
+      }),
+    ).rejects.toThrow()
+    expect(existsSync(duplicateTarget)).toBe(false)
   })
 
   it.each(['npm-symlink.tgz', 'npm-hardlink.tgz'])(
@@ -810,7 +819,7 @@ describe('fetchSource', () => {
     },
   )
 
-  it.each(['valid', 'manifest-missing', 'manifest-invalid', 'git-fetch', 'cancelled'] as const)(
+  it.each(['valid', 'manifest-missing', 'manifest-invalid', 'git-fetch', 'git-link', 'cancelled'] as const)(
     'fetches a pinned Git source or classifies its refusal (%s)',
     async (outcome) => {
       const commit = '0123456789012345678901234567890123456789'
@@ -826,6 +835,9 @@ describe('fetchSource', () => {
           })
         }
         if (outcome === 'git-fetch' && args.includes('fetch')) throw new Error('private Git stderr')
+        if (outcome === 'git-link' && args.includes('ls-tree'))
+          return { stdout: `120000 blob ${commit}\talias\0` }
+        if (outcome === 'valid' && args.includes('init')) execFileSync('git', [...args], { cwd: dir })
         const at = args.indexOf('-C')
         const checkout = args.includes('checkout')
         if (checkout && at >= 0 && args[at + 1] && outcome !== 'manifest-missing') {
@@ -835,6 +847,18 @@ describe('fetchSource', () => {
               ? '{'
               : JSON.stringify({ name: 'acme/git', version: '2.0.0', license: 'MIT', dependencies: {} }),
           )
+          if (outcome === 'valid') {
+            // Use an offline index to exercise the real Git checkout conversion, with no remote or commit.
+            const cwd = args[at + 1] as string
+            const git = (...command: string[]) =>
+              execFileSync('git', [...args.slice(0, at), ...command], { cwd })
+            writeFileSync(join(cwd, 'fixture.txt'), 'plain\ntext\n')
+            git('add', 'fixture.txt')
+            writeFileSync(join(cwd, '.gitattributes'), '*.txt text eol=crlf\n')
+            git('add', '.gitattributes')
+            unlinkSync(join(cwd, 'fixture.txt'))
+            git('checkout-index', 'fixture.txt')
+          }
         }
         return { stdout: args.includes('rev-parse') ? `${commit}\n` : '' }
       }
@@ -859,7 +883,9 @@ describe('fetchSource', () => {
                 ? 'package-json-missing'
                 : outcome === 'manifest-invalid'
                   ? 'package-json'
-                  : 'git-fetch',
+                  : outcome === 'git-link'
+                    ? 'git-link'
+                    : 'git-fetch',
           },
         })
         expect(existsSync(into)).toBe(false)
@@ -867,6 +893,7 @@ describe('fetchSource', () => {
       }
       const fetched = await fetching
       expect(fetched).toMatchObject({ dir: into, version: '2.0.0', license: 'MIT' })
+      expect(readFileSync(join(into, 'fixture.txt'), 'utf8')).toBe('plain\ntext\n')
       expect(
         calls.some((args) => args.includes('fetch') && args.includes(commit) && args.includes('--depth')),
       ).toBe(true)

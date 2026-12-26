@@ -15,7 +15,7 @@ import {
   isRuntimeSupportedDshSlot,
 } from './dsh-slot-catalog.js'
 import { scopedExamplePages } from './example-pages.js'
-import { withoutOwnerOnly } from './owner-only.js'
+import { pluginClient } from './owner-only.js'
 import { scopedPresentationRoles } from './presentation-roles.js'
 import { scopedProfileStreams } from './profile-streams.js'
 import { type RegisterOptions, SlotRegistry } from './registry.js'
@@ -450,32 +450,10 @@ export function clientModule(
   }
 }
 
-/**
- * A frozen module facade must keep SDK mutations on the actual connection, including reconnect. It
- * refuses the owner-only methods on `call` and `notify` and hides the raw connection, which the
- * prototype link would otherwise expose as `ctx.agnes.conn`.
- */
+/** Add module-specific creation notifications to the restricted SDK view. */
 function bindClient(service: AgnesClientService): import('./services.js').AgnesClient {
-  const client = service.client
+  const client = pluginClient(service.client)
   const facade = Object.create(client) as import('./services.js').AgnesClient
-  Object.defineProperty(facade, 'conn', { value: null })
-  const bound = new Set<string>()
-  for (
-    let owner: object | null = client;
-    owner && owner !== Object.prototype;
-    owner = Object.getPrototypeOf(owner)
-  ) {
-    for (const name of Object.getOwnPropertyNames(owner)) {
-      if (name === 'constructor' || name === 'createSession' || bound.has(name)) continue
-      const value = Object.getOwnPropertyDescriptor(owner, name)?.value
-      if (typeof value !== 'function') continue
-      const send = value.bind(client)
-      Object.defineProperty(facade, name, {
-        value: name === 'call' || name === 'notify' ? withoutOwnerOnly(send) : send,
-      })
-      bound.add(name)
-    }
-  }
   const created = async (options: Parameters<typeof client.createSession>[0]) => {
     const session = await client.createSession(options)
     service.notifySessionChanged({ sessionId: session.id, cwd: options.cwd, created: true })

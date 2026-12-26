@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { extname, isAbsolute } from 'node:path'
 import { type AppServerParams, FILE_UPLOAD_PATH } from '@agnes/protocol'
-import { noncanonicalAssetPath } from './asset-path.js'
+import { noncanonicalAssetPath, originForm } from './asset-path.js'
 import { serveDeliverablePreview } from './deliverable-preview-frame.js'
 import { HISTORY_SEARCH_PATH, handleHistorySearch } from './history-route.js'
 import { serveMermaidPreview } from './mermaid-preview-frame.js'
@@ -216,9 +216,13 @@ export async function createWebServer(options: WebServerOptions): Promise<WebSer
         response.writeHead(403).end()
         return
       }
-      const requestUrl = new URL(request.url ?? '/', expectedOrigin)
+      if (!originForm(request.url)) {
+        response.writeHead(400).end()
+        return
+      }
+      const requestUrl = new URL(request.url, expectedOrigin)
       const assetPath = requestUrl.pathname
-      const rawAssetPath = (request.url ?? '/').split('?', 1)[0] ?? '/'
+      const rawAssetPath = request.url.split('?', 1)[0] ?? '/'
       const pluginAsset = assetPath === '/plugins' || assetPath.startsWith('/plugins/')
       const skinAsset = assetPath === '/skins' || assetPath.startsWith('/skins/')
       if (noncanonicalAssetPath(rawAssetPath, assetPath)) {
@@ -416,7 +420,7 @@ void poll();\n`,
         response.once('close', close)
         return
       }
-      const adminPath = request.url ?? ''
+      const adminPath = requestUrl.pathname
       if (
         adminPath.startsWith('/admin/api/') ||
         adminPath.startsWith('/admin/plugins/api/') ||
@@ -556,6 +560,10 @@ void poll();\n`,
     }
   })
   server.on('upgrade', (request, socket, head) => {
+    if (!originForm(request.url)) {
+      socket.destroy()
+      return
+    }
     void Promise.resolve(options.pluginStreams?.handleUpgrade(request, socket, head))
       .then((claimed) => {
         if (!claimed) socket.destroy()

@@ -24,7 +24,7 @@ afterEach(async () => {
   history.replaceState(null, '', '/')
 })
 
-it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] as const)(
+it.each(['current', 'create', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] as const)(
   'names configure/save/delete outcomes and ignores stale form results (%s)',
   async (race) => {
     let finish!: (response: Response) => void
@@ -39,7 +39,7 @@ it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] a
       event: 'issues',
       filters: {},
       workspace: '/preview',
-      agent: 'read-only',
+      agent: 'team-review',
       bundles: [],
       template: '{{$.issue.title}}',
       timestampPath: '$.updated_at',
@@ -52,6 +52,7 @@ it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] a
       deliveries: [],
       secretRefs: [],
     }
+    let saved: typeof rule | undefined
     let deliveryStatus = 'pending'
     const samples: { issue: { updated_at: string } }[] = []
     vi.stubGlobal(
@@ -76,8 +77,9 @@ it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] a
         const input = JSON.parse(String(init?.body))
         if (input.action === 'test') samples.push(input.payload)
         if (input.action === 'upsert') {
+          saved = input.rule
           expect(input.rule.unattendedApproval).toBe('refuse')
-          if (race !== 'current')
+          if (race !== 'current' && race !== 'create')
             return new Promise<Response>((resolve) => {
               finish = resolve
             })
@@ -108,7 +110,20 @@ it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] a
       act(async () => document.querySelector<HTMLElement>(selector)?.click())
     await click('[data-testid="triggers-configure"]')
     expect(outcomes.at(-1)).toMatchObject({ outcome: 'success', message: 'Endpoint settings saved.' })
-    await click(`[data-testid="trigger-edit-${rule.id}"]`)
+    if (race === 'create') {
+      await click('[data-testid="trigger-new"]')
+      await click('[data-testid="trigger-advanced"] .agh-disclosure-summary')
+      expect(document.querySelector<HTMLInputElement>('#trigger-agent')?.value).toBe('standard')
+      await act(async () => {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        for (const [key, value] of Object.entries({ id: 'new-rule', secretRef: rule.secretRef })) {
+          const field = document.querySelector<HTMLInputElement>(`#trigger-${key}`)
+          if (!field || !set) throw new Error(`missing trigger ${key}`)
+          set.call(field, value)
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+      })
+    } else await click(`[data-testid="trigger-edit-${rule.id}"]`)
     if (race === 'reserved-id' || race === 'legacy-link') {
       expect(new URL(location.href).searchParams.get('view')).not.toBe('trigger-new')
       await act(async () => root?.unmount())
@@ -154,6 +169,19 @@ it.each(['current', 'late-saved', 'late-failed', 'reserved-id', 'legacy-link'] a
         .querySelector('form#trigger-editor')
         ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
     )
+    if (race === 'create') {
+      expect(saved).toMatchObject({
+        id: 'new-rule',
+        agent: 'standard',
+        workspace: '/preview',
+        bundles: [],
+        secretRef: rule.secretRef,
+        unattendedApproval: 'refuse',
+      })
+      expect(outcomes.at(-1)?.message).toBe('Trigger saved.')
+      return
+    }
+    expect(saved).toMatchObject({ agent: rule.agent, unattendedApproval: 'refuse' })
     if (race !== 'current') {
       expect(finish).toBeTypeOf('function')
       await act(async () => {

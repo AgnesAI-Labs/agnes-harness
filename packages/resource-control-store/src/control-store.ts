@@ -87,7 +87,7 @@ export class ResourceControlStore implements ResourceStateStore {
     if (method.startsWith('_agnes/v1/mcp.')) {
       const result = await this.mcp.call(method, params, authority)
       await this.writeWorkerSnapshot(params.profile as string)
-      const afterSuccess =
+      const afterSnapshot =
         method === '_agnes/v1/mcp.servers.test'
           ? undefined
           : () => this.onSuccessfulSnapshot?.(params.profile as string)
@@ -97,7 +97,7 @@ export class ResourceControlStore implements ResourceStateStore {
             params.profile as string,
             (result as { operationId: string }).operationId,
             () => this.writeWorkerSnapshot(params.profile as string),
-            afterSuccess,
+            afterSnapshot,
           )
         })
       return result
@@ -254,7 +254,7 @@ export class ResourceControlStore implements ResourceStateStore {
       },
     })
   }
-  /** Called only after a successful effect's latest worker snapshot and terminal operation commit. */
+  /** Called after the worker snapshot and terminal operation commit, including a restored MCP update. */
   setSuccessfulSnapshotHandler(
     handler: (profile: string, change?: { skillControlRevision: string }) => void,
   ): void {

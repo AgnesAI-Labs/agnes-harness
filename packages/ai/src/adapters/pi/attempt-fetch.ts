@@ -5,8 +5,8 @@ import type { Api, Model } from '@earendil-works/pi-ai'
 import type { AdapterStreamOptions } from '../../adapter.js'
 import { sha256Hex } from '../../hash.js'
 import { observeBounded } from '../../passive-observer.js'
-import { responseRetryPolicy } from '../../retry.js'
-import { observeBadRequest } from './bad-request-response.js'
+import { type RetryCooldownCode, responseRetryPolicy } from '../../retry.js'
+import { observeAdmissionResponse } from './bad-request-response.js'
 import type { physicalPrefixCapture } from './cache-breakpoint.js'
 import type { BadRequestBody } from './errors.js'
 import { networkFailure, watchResponse } from './network.js'
@@ -21,7 +21,7 @@ export function attemptTransport(
   checkPayloadBytes: (size: number) => void,
   send: typeof fetch,
   finishGraceMs: number | undefined,
-  onMinimum: (retryCount: number, deadline: number) => void,
+  onMinimum: (retryCount: number, resumeAt: number, code: RetryCooldownCode) => void,
   physical: Readonly<{
     api: string
     route: string
@@ -38,6 +38,7 @@ export function attemptTransport(
   const retryPolicies = new WeakMap<ResponseMeta, ReturnType<typeof responseRetryPolicy>>()
   // Private per-response evidence. Only the protocol's existing metadata is copied into events.
   const badRequests = new WeakMap<ResponseMeta, { verdict: BadRequestBody }>()
+  const admissionRefusals = new WeakSet<ResponseMeta>()
   const physicalIds = new WeakMap<ModelAdapterAttemptObservation, string>()
   let refused = false
   const fetchBody = (
@@ -49,6 +50,7 @@ export function attemptTransport(
     let fetches = 0
     return async (input, init) => {
       const attemptId = fetches++ === 0 ? observed.attemptId : randomUUID()
+      admissionRefusals.delete(wire)
       const request = new Request(input, init)
       const bytes = new Uint8Array(await request.clone().arrayBuffer())
       checkPayloadBytes(bytes.byteLength)
@@ -107,15 +109,20 @@ export function attemptTransport(
         if (
           !response.ok &&
           !policy.refused &&
-          policy.retryAt !== undefined &&
+          policy.resumeAt !== undefined &&
           (response.status === 408 || response.status === 429 || response.status >= 500)
         )
-          onMinimum(retryCount, policy.retryAt)
+          onMinimum(
+            retryCount,
+            policy.resumeAt,
+            response.status === 429 ? 'RATE_LIMIT' : response.status === 408 ? 'TIMEOUT' : 'TRANSPORT',
+          )
         Object.assign(wire, responseMeta(response))
-        if (response.status === 400) {
-          const observation: { verdict: BadRequestBody } = { verdict: 'conflict' }
-          badRequests.set(wire, observation)
-          observation.verdict = await observeBadRequest(response, model, request.signal)
+        const singleSend = opts.retry === false && !!opts.beforePhysicalSend && fetches === 1
+        if (response.status === 400 || (response.status === 429 && singleSend)) {
+          const receipt = await observeAdmissionResponse(response, model, request.signal)
+          if (receipt.badRequest) badRequests.set(wire, { verdict: receipt.badRequest })
+          if (singleSend && fetches === 1 && receipt.refusedBeforeInference) admissionRefusals.add(wire)
         } else badRequests.delete(wire)
         if (finishGraceMs !== undefined && response.ok) missingUsage.add(wire)
         return watchResponse(
@@ -141,6 +148,7 @@ export function attemptTransport(
     failures,
     retryPolicies,
     badRequests,
+    admissionRefusals,
     physicalIds,
     refused: () => refused,
     fetchBody,

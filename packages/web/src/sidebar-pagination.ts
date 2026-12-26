@@ -15,7 +15,8 @@ type Group = SidebarGroupState & {
   generation: number
   firstNext?: string | undefined
   pageRevision?: string | undefined
-  pending?: Promise<void> | undefined
+  replacementRevision?: string | undefined
+  pending?: { done: Promise<void>; mergesTitleEdits: boolean } | undefined
   appending?: { refresh?: Schedule }
   retryAppend?: boolean
   /**
@@ -65,6 +66,7 @@ export function createSidebarPagination(
         generation: _g,
         firstNext: _f,
         pageRevision: _r,
+        replacementRevision: _replacement,
         pending: _p,
         appending,
         retryAppend: _a,
@@ -124,6 +126,7 @@ export function createSidebarPagination(
     if (!sink) {
       group.loaded = true
       group.stale = false
+      if (!append) delete group.replacementRevision
       if (append || !page.next) group.openPages = pagesOf(group.items.length)
     }
   }
@@ -140,8 +143,8 @@ export function createSidebarPagination(
       if (!current()) return
       applyPage(group, page, cursor !== undefined, staged)
     } while (staged.page.next && pagesOf(staged.page.items.length) < pages)
-    // A rename can arrive while the first page is queued or in flight. The fresh page
-    // owns membership, order and sequence numbers. Carry over only the edited title.
+    // A rename can arrive while the replacement is queued or any page is in flight.
+    // The fresh pages own membership, order and sequence numbers. Carry over only the edited title.
     if (group.items !== initial) {
       const edits = new Map(group.items.map((row) => [row.sessionId, row]))
       staged.page.items = staged.page.items.map((item) => {
@@ -162,6 +165,7 @@ export function createSidebarPagination(
       })
     }
     Object.assign(group, staged.page, { loaded: true, stale: false })
+    delete group.replacementRevision
     if (!group.next) group.openPages = pagesOf(group.items.length)
   }
   const load = (
@@ -171,7 +175,7 @@ export function createSidebarPagination(
   ): Promise<void> => {
     if (group.pending) {
       if (schedule && group.appending) group.appending.refresh = schedule
-      return group.pending
+      return group.pending.done
     }
     const append = mode === 'append'
     if (!group.opened || !group.ready || (append && !group.stale && !group.next)) return Promise.resolve()
@@ -236,7 +240,10 @@ export function createSidebarPagination(
       }
     }
     const pending = schedule ? schedule(read) : Promise.resolve().then(read)
-    group.pending = pending
+    group.pending = {
+      done: pending,
+      mergesTitleEdits: mode === 'reread' && group.replacementRevision !== undefined,
+    }
     if (!schedule && (mode !== 'reread' || !loading)) changed()
     return pending
   }
@@ -285,9 +292,14 @@ export function createSidebarPagination(
             invalidate(group)
             group.stale = true
           }
-          // Counts alongside retained multi-page rows belong to that page's snapshot.
-          const total = group.stale && group.items.length > PAGE_ROWS ? group.total : item.total
-          const revision = group.stale && group.items.length > PAGE_ROWS ? group.revision : item.revision
+          // Retained multi-page rows keep their count and revision until their replacement commits.
+          const retained = group.stale && group.items.length > PAGE_ROWS
+          const total = retained ? group.total : item.total
+          const revision = retained ? group.revision : item.revision
+          group.replacementRevision =
+            group.stale && group.loaded && (group.pageRevision !== item.revision || total !== item.total)
+              ? item.revision
+              : undefined
           delete group.initializationError
           Object.assign(group, item, { total, revision })
           // Revisions cover paging, not every metadata edit; focus/reconnect explicitly reread rows.
@@ -354,10 +366,9 @@ export function createSidebarPagination(
     patch(row: PageSessionMeta['items'][number]) {
       for (const group of groups) {
         if (!group.items.some((previous) => previous.sessionId === row.sessionId)) continue
-        // Fence older replies without discarding loaded pages, cursors or an idle retry state.
+        // A confirmed replacement merges the edit into its new order. Fence other pending replies.
         group.refreshing = false
-        const replacingPage = group.stale && group.revision !== group.pageRevision && !group.appending
-        if (group.pending && !replacingPage) {
+        if (group.pending && !group.pending.mergesTitleEdits) {
           invalidate(group)
           group.stale = false
         }
@@ -383,6 +394,7 @@ export function createSidebarPagination(
       loading = false
       for (const group of groups) {
         invalidate(group)
+        delete group.replacementRevision
         group.stale = group.loaded
       }
     },
@@ -402,6 +414,7 @@ export function createSidebarPagination(
           delete group.next
           delete group.firstNext
           delete group.pageRevision
+          delete group.replacementRevision
           delete group.error
           changed()
           return
@@ -459,6 +472,7 @@ export function createSidebarPagination(
       for (const group of groups)
         if (group.groupId === groupId || group.items.some((row) => row.sessionId === id)) {
           invalidate(group)
+          delete group.replacementRevision
           group.refreshing = false
           group.stale = true
         }

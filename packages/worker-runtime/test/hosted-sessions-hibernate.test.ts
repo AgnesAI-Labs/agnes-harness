@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readTool } from '@agnes/core/testkit'
+import { readTool, testFsPolicy } from '@agnes/core/testkit'
 import type { Host, HostSession } from '@agnes/host'
 import { buildCompleteRuntimeTarget } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
@@ -514,6 +514,75 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
         data: { code: 'CAPABILITY_DENIED', reason: 'OUTWARD_COMMAND_RULES_OFF' },
       },
     )
+  })
+
+  it.each(['idle', 'closed'])('keeps only the role owner awake until the child is %s', async (end) => {
+    const t = await setup()
+    const parent = await t.open('parent')
+    await t.prompt(parent.key, 'finish the parent turn')
+    await t.run(parent.key)
+    expect(parent.turn).toBeNull()
+    const role = { ref: '@fixture/roles#reader', title: { en: 'Reader' } }
+    t.host.kernel.o.childRoles = {
+      list: async () => [role],
+      resolve: async (owner) => ({
+        role,
+        open: (key, options) =>
+          t.host.createSession({
+            key,
+            cwd: t.root,
+            writerRunId: options.writerRunId,
+            ...(options.delegation ? { delegation: options.delegation } : {}),
+            roleDelegation: {
+              role,
+              parentKey: owner.key,
+              actor: owner.d.actor,
+              tools: [],
+              generationLimit: 1,
+              maxFanOut: 1,
+              permission: 'read-only',
+              approvalPolicy: 'never',
+              parentPolicy: 'default',
+              sandboxRequired: true,
+              filesystem: testFsPolicy(t.root),
+            },
+          }),
+      }),
+    }
+    const task = 'Read the summary'
+    if (!parent.d.children.createWithKind) throw new Error('Missing children.createWithKind')
+    const handle = await parent.d.children.createWithKind('spawn', {
+      parent: parent.key,
+      cwd: t.root,
+      role: role.ref,
+      input: task,
+      resident: true,
+    })
+    const child = t.live(handle.key)
+    expect(child.d.log.parent).toBeUndefined()
+    expect(parent.d.children.get?.(child.key)?.key).toBe(child.key)
+    await t.open('peer')
+    if (end === 'idle') {
+      expect(await child.acceptInput()).toBe(true)
+      expect(child.latest('inbox')).toMatchObject({ items: [] })
+    }
+    await t.idle(600_000)
+    expect(t.hibernated('peer')).toBe(true)
+    expect(t.live(parent.key)).toBe(parent)
+    expect(t.live(child.key)).toBe(child)
+    await handle.run(task)
+    expect(t.live(child.key).turn).toBeNull()
+    if (end === 'closed') {
+      const pending = pendingDecision('role-review', { sessionId: child.key })
+      pending.request.expiresAt = '2099-01-01T00:00:00.000Z'
+      await child.append([child.ev('decision/state', pending, { register: 'decision/state' })])
+      await t.idle(600_000)
+      expect(t.live(parent.key)).toBe(parent)
+      await handle.close()
+    }
+    await t.idle(600_000)
+    expect(t.hibernated(parent.key)).toBe(true)
+    expect(t.hibernated(child.key)).toBe(true)
   })
 
   it('hibernates a fork child before its parent, and wakes the child on its own', async () => {

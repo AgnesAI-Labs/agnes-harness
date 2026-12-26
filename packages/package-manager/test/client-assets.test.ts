@@ -314,6 +314,12 @@ describe('client module request resolution', () => {
 
   it('serves entry and styles for one-segment and two-segment package ids', () => {
     const root = snapshotRoot()
+    const chunk = join(root, 'standalone', revision, '_chunks', 'main.js')
+    mkdirSync(join(root, 'standalone', revision, '_chunks'), { recursive: true })
+    writeFileSync(chunk, 'export {}\n')
+    expect(resolveClientModuleAsset(root, `/plugins/standalone/${revision}/_chunks/main.js`)).toBe(
+      realpathSync.native(chunk),
+    )
     const entry = resolveClientModuleAsset(root, `/plugins/acme/panel/${revision}/dist/client/index.js`)
     expect(entry).toBe(
       realpathSync.native(join(root, 'acme', 'panel', revision, 'dist', 'client', 'index.js')),

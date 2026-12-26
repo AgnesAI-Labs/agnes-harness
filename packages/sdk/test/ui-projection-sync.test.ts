@@ -617,6 +617,31 @@ describe('UIProjectionSync single flight', () => {
 })
 
 describe('UIProjectionSync first opening failure', () => {
+  it.each(['retired read', 'worker busy', 'denied', 'cancelled'] as const)(
+    'settles a final patch after %s without waiting for another event',
+    async (failure) => {
+      vi.useFakeTimers()
+      const h = harness()
+      await h.sync.start()
+      const error = {
+        'retired read': rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' }),
+        'worker busy': rpcError('OVERLOADED'),
+        denied: rpcError('CAPABILITY_DENIED'),
+        cancelled: rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }),
+      }[failure]
+      h.projectUIPatch.mockRejectedValueOnce(error).mockResolvedValueOnce({
+        kind: 'patch',
+        patch: patchOf(0, 1, 0, []),
+      })
+      await h.emit({ seq: 1, type: 'turn/end' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      const temporary = failure === 'retired read' || failure === 'worker busy'
+      expect(h.projectUIPatch).toHaveBeenCalledTimes(temporary ? 2 : 1)
+      expect(h.sink.timeline.mock.lastCall?.[0]).toMatchObject({ upto: temporary ? 1 : 0 })
+      await h.sync.stop()
+    },
+  )
+
   it('rejects start() and schedules nothing in reject mode', async () => {
     vi.useFakeTimers()
     const h = harness({ openingFailure: 'reject' })
@@ -645,14 +670,38 @@ describe('UIProjectionSync first opening failure', () => {
       await h.sync.start()
       expect(h.sink.error).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
-      expect(h.projectUIOpening).toHaveBeenCalledTimes(reason === 'temporary' ? 2 : 1)
-      await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 8)
-      expect(h.projectUIOpening).toHaveBeenCalledTimes(reason === 'temporary' ? 3 : 1)
+      expect(h.projectUIOpening).toHaveBeenCalledTimes(reason === 'denied' ? 1 : 2)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(h.projectUIOpening).toHaveBeenCalledTimes({ denied: 1, temporary: 3, retired: 5 }[reason])
       expect(h.events).toHaveBeenCalledTimes(reason === 'temporary' ? 1 : 0)
       await h.sync.stop()
     },
   )
 })
+
+it.each([true, false])(
+  'bounds polling while waiting for Worker admission (completes=%s)',
+  async (completes) => {
+    vi.useFakeTimers()
+    const h = harness()
+    let ready = false
+    h.projectUIOpening.mockImplementation(async () => {
+      if (!ready) throw rpcError('OVERLOADED')
+      return open(1, [])
+    })
+    await h.sync.start()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(h.events).not.toHaveBeenCalled()
+    ready = completes
+    await vi.advanceTimersByTimeAsync(120_000)
+    const attempts = h.projectUIOpening.mock.calls.length
+    expect(attempts).toBeGreaterThan(1)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(h.projectUIOpening).toHaveBeenCalledTimes(attempts)
+    expect(h.events).toHaveBeenCalledTimes(completes ? 1 : 0)
+    await h.sync.stop()
+  },
+)
 
 describe('UIProjectionSync connection gate', () => {
   it('sends no patch while reconnecting and reopens exactly once when connected again', async () => {
