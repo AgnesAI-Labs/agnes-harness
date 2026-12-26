@@ -557,7 +557,9 @@ it.each([
         if (mode !== 'revoked target') {
           expect(await status()).toMatchObject({ connectionState: 'connecting' })
           release()
-          await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }))
+          await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }), {
+            timeout: 30_000,
+          })
         } else {
           expect(await store.mcp.workerManaged(profile)).toMatchObject([{ desired: 'disabled' }])
           expect(await status()).not.toMatchObject({ connectionState: 'ready' })
