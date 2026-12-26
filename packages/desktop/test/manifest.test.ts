@@ -4,6 +4,7 @@ import {
   DEFAULT_KEY_ID,
   DESKTOP_UPDATE_PUBLIC_KEYS,
   PRODUCTION_FEED_URL,
+  resolvePublicKey,
   resolveUpdateConfig,
 } from '../src/updater/keys.mjs'
 import { verifyAndParseManifest } from '../src/updater/manifest.mjs'
@@ -182,6 +183,12 @@ describe('desktop update manifest verification and key boundaries', () => {
   })
 
   it('enforces loopback-only feed and public-key overrides', () => {
+    const builtinKey = resolvePublicKey(DEFAULT_KEY_ID)
+    expect(builtinKey.ok).toBe(true)
+    if (!builtinKey.ok) throw new Error('expected built-in production public key')
+    expect(builtinKey.key.type).toBe('public')
+    expect(builtinKey.key.asymmetricKeyType).toBe('ed25519')
+
     const keys = makeTestKeypair()
 
     const prodWithKeyOverride = resolveUpdateConfig({

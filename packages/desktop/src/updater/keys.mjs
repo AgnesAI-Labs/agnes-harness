@@ -6,7 +6,11 @@ export const PRODUCTION_FEED_URL =
   'https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/desktop-update.json'
 
 export const DESKTOP_UPDATE_PUBLIC_KEYS = Object.freeze({
-  [DEFAULT_KEY_ID]: null,
+  [DEFAULT_KEY_ID]: [
+    '-----BEGIN PUBLIC KEY-----',
+    'MCowBQYDK2VwAyEA1Q9qHtr+SletC3OGEjfEEo6RBXn+yPWsPF16iMfUVvE=',
+    '-----END PUBLIC KEY-----',
+  ].join('\n'),
 })
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
