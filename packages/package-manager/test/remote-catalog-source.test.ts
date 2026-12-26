@@ -155,6 +155,27 @@ describe('remote-catalog-source', () => {
     ).rejects.toThrow(/Archive is unsafe or unsupported/)
   })
 
+  it.each([
+    ['Readme', 'Readme'],
+    ['file', 'file/child'],
+    ['dir/child', 'dir'],
+    ['Readme', 'README'],
+    ['café/a', 'cafe\u0301/b'],
+  ])('requires portable archive paths for %s and %s', async (one, two) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-archive-names-'))
+    dirs.push(dir)
+    const archive = join(dir, 'fixture.tar')
+    writeFileSync(archive, 'tar fixture')
+    const exec = async (_command: string, args: readonly string[]) => ({
+      stdout: args.includes('-tf')
+        ? [one, two].join('\n')
+        : [one, two].map((name) => `-rw-r--r-- 0/0 1 2026-01-01 00:00 ${name}`).join('\n'),
+    })
+    await expect(
+      extractPluginArchive(archive, join(dir, 'out'), exec, undefined, true),
+    ).rejects.toMatchObject({ code: 'E_PACKAGE_SOURCE' })
+  })
+
   it('preserves filesystem busy errors during archive extraction instead of misreporting invalid archive', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-archive-busy-'))
     dirs.push(dir)

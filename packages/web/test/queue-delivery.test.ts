@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createCommandController } from '../src/app/command-controller.js'
 import { showCommandFeedback } from '../src/app/command-feedback.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
-import { type ComposerDraftReferences, ComposerDrafts } from '../src/composer-drafts.js'
+import { type ComposerDraftReferences, ComposerDrafts, switchComposerDraft } from '../src/composer-drafts.js'
 import { enT, zhT } from './helpers/locale.js'
 
 // While the agent runs, Enter queues a follow-up (sent when the turn ends) and ⌘/Ctrl+Enter sends
@@ -462,6 +462,7 @@ it.each([
   ['new attachment', undefined],
   ['uploading', undefined],
   ['@next.md', undefined],
+  ['@report.md same name', undefined],
   ['expired upload', undefined],
   ['$review', undefined],
   ['disconnect', undefined],
@@ -503,8 +504,13 @@ it.each([
     submitComposer()
     const sending = context.submissions.currentComposer
     composer.setDraft(later)
+    const sameName = later === '@report.md same name'
     const next = {
-      files: later === '@next.md' ? [nextFile] : [],
+      files: sameName
+        ? [{ ...report, path: '/synthetic/other/report.md' }]
+        : later === '@next.md'
+          ? [nextFile]
+          : [],
       skills: later === '$review' ? [nextSkill] : [],
     }
     composer.restoreDraftReferences(next)
@@ -523,21 +529,21 @@ it.each([
     const aside = later === '/btw private'
     const text = aside ? original : `${original}\n${later}`
     const references = {
-      files: [...selected.files, ...next.files],
+      files: sameName ? selected.files.slice(0, 1) : [...selected.files, ...next.files],
       skills: later === '$review' ? next.skills : selected.skills,
     }
     expect(composer.getDraft()).toBe(aside ? later : text)
     expect(composer.getDraftReferences()).toEqual(aside ? empty : references)
     expect(composer.getAttachmentBlocks()).toEqual([
-      ...(later === 'uploading' ? [] : [file]),
+      ...(later === 'uploading' || aside ? [] : [file]),
       ...(later === 'new attachment' ? [returnedFile(2)] : []),
       ...(aside ? [] : references.files.map(fileMentionBlock)),
     ])
     expect(drafts().readReferences()).toEqual(references)
     if (!failure) expect(openDrafts().readWithReferences()).toEqual({ text, references })
-    expect(context.references.getSnapshot()).toEqual([reference])
+    expect(context.references.getSnapshot()).toEqual(aside ? [] : [reference])
     expect(context.showError).toHaveBeenCalledWith(refusal)
-    if (expired) {
+    if (expired || sameName) {
       await vi.waitFor(() => expect(context.notice.setKind).toHaveBeenLastCalledWith('warning'))
       const message = context.notice.setText.mock.lastCall?.[0] as () => string
       expect(message()).toContain('Select them again')
@@ -557,6 +563,46 @@ it('sends a reference-only follow-up without duplicating its internal locator as
     references: [{ source: 'session', id: 'agent:prior-turn' }],
   })
 })
+
+it.each([
+  ['available', 'SEMANTIC_REJECTED'],
+  ['unavailable', 'SEMANTIC_REJECTED'],
+  ['available', 'OUTCOME_UNKNOWN'],
+] as const)(
+  'keeps the original draft isolated when storage is %s and the late reply is %s',
+  async (storage, code) => {
+    const session = runningSession()
+    const { context, drafts, submitComposer } = submission(session, original, [], [returnedFile(1)], selected)
+    draftStorage(context, storage === 'available' ? undefined : 'unavailable')
+    const composer = context.composerRuntime
+    switchComposerDraft(drafts(), composer, 'profile', session.id, { carry: true, preserve: true })
+    let refuse!: () => void
+    const response = new Promise<number>((_, reject) => {
+      refuse = () => reject(new JsonRpcError(rpcError(code)))
+    })
+    session.followUp.mockReturnValueOnce(response)
+    submitComposer()
+    const sending = context.submissions.currentComposer
+    await vi.waitFor(() => expect(session.followUp).toHaveBeenCalledTimes(1))
+    composer.setDraft('new edit in the origin')
+    switchComposerDraft(drafts(), composer, 'profile', 'other')
+    context.sessionBinding.begin('other')
+    composer.setDraft('other draft')
+    composer.restoreDraftReferences({ files: [nextFile], skills: [] })
+    refuse()
+    await vi.waitFor(() => expect(sending?.snapshot.phase).toBe('refused'))
+    expect(composer.getDraft()).toBe('other draft')
+    expect(composer.getDraftReferences().files).toEqual([nextFile])
+    expect(context.showError).not.toHaveBeenCalled()
+    switchComposerDraft(drafts(), composer, 'profile', session.id)
+    const recovered = code === 'SEMANTIC_REJECTED'
+    expect(composer.getDraft()).toBe(
+      recovered ? `${original}\nnew edit in the origin` : 'new edit in the origin',
+    )
+    expect(composer.getDraftReferences()).toEqual(recovered ? selected : empty)
+    expect(composer.getAttachmentBlocks()).toEqual(recovered ? selected.files.map(fileMentionBlock) : [])
+  },
+)
 
 function commands(session: ReturnType<typeof runningSession>) {
   const sessionBinding = new SessionBindingOwner()

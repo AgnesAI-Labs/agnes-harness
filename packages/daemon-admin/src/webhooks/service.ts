@@ -33,16 +33,32 @@ export type TriggerSessionInput = {
   unattendedApproval?: 'notify' | 'refuse'
   trigger: { provider: string; ruleId: string; deliveryId: string }
 }
+
+function normalizeLegacyPreset(rule: WebhookRule) {
+  if (rule.agent === 'workspace-write') rule.agent = 'standard'
+}
+
+function validPreset(name: string) {
+  return (
+    /^[a-z][a-z0-9-]{0,63}$/.test(name) &&
+    name !== 'read-only' &&
+    name !== 'full-access' &&
+    !name.startsWith('permission-')
+  )
+}
+
 export function createWebhookService(options: {
   dataDir: string
   resolveSecret(ref: string): Promise<string>
   secretRefs(): Promise<string[]>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
+  allowedPresets?(): Promise<readonly string[]>
   createSession?(input: TriggerSessionInput): Promise<void>
   now?: () => number
   providers?: readonly WebhookTriggerProvider[]
 }) {
   const store = new WebhookStore(join(options.dataDir, 'webhook-triggers.json'))
+  for (const rule of store.state.rules) normalizeLegacyPreset(rule)
   const providers = new ProviderRegistry(webhookTriggerKind)
   for (const provider of options.providers ?? [githubWebhookProvider, genericWebhookProvider])
     providers.register('@agnes/daemon-admin', provider)
@@ -135,7 +151,11 @@ export function createWebhookService(options: {
       if (recent.length >= rule.ratePerMinute) return { delivery: store.log('rate-limited', rule.id) }
       if (state.dedup.length + keys.length > 10000) return { delivery: store.log('capacity', rule.id) }
       const { items } = await options.workspaces()
-      if (!items.some((item) => item.available && item.path === rule.workspace) || !options.createSession)
+      if (
+        !items.some((item) => item.available && item.path === rule.workspace) ||
+        !options.createSession ||
+        !validPreset(rule.agent)
+      )
         return { delivery: store.log('failed', rule.id) }
       let prompt: string
       try {
@@ -209,10 +229,17 @@ export function createWebhookService(options: {
     } else if (input.action === 'upsert') {
       if (!input.rule || !validateAgainst(WebhookRule, input.rule).ok) throw rpcError('INVALID_PARAMS')
       const rule = input.rule
+      normalizeLegacyPreset(rule)
+      if (!validPreset(rule.agent)) throw rpcError('INVALID_PARAMS')
       validatePaths(rule)
       const { items } = await options.workspaces()
       if (!items.some((item) => item.available && item.path === rule.workspace))
         throw rpcError('CAPABILITY_DENIED')
+      // A selected bundle can supply a preset visible only at session admission.
+      if (!rule.bundles.length && options.allowedPresets) {
+        const allowed = await options.allowedPresets()
+        if (!allowed.includes(rule.agent)) throw rpcError('INVALID_PARAMS')
+      }
       if (!state.rules.some((item) => item.id === rule.id) && state.rules.length >= 128)
         throw rpcError('INVALID_PARAMS')
       state.rules = [...state.rules.filter((item) => item.id !== rule.id), rule].sort((a, b) =>

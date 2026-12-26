@@ -155,8 +155,11 @@ function Editor({ client, config, models, saved, reload }: Loaded & { reload(sav
     URL.canParse(manual.baseUrl)
   const supportsManualOff =
     manual.provider === 'openai' &&
+    validManualUrl &&
     !!manualOffTargets?.some(
-      (target) => target.baseUrls.includes(trimmedManualUrl) && target.models.includes(trimmedManualModel),
+      (target) =>
+        target.models.includes(trimmedManualModel) &&
+        target.baseUrls.some((url) => url.replace(/\/+$/, '') === trimmedManualUrl),
     )
   const preservedInactiveManualOff =
     mode === 'reuse' &&

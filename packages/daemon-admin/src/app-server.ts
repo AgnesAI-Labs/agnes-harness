@@ -395,7 +395,12 @@ function webhookService(options: AdminOptions) {
   return createWebhookService({
     dataDir: options.dataDir,
     workspaces: options.workspaces,
-    ...(options.triggerSession ? { createSession: options.triggerSession } : {}),
+    ...(options.triggerSession
+      ? {
+          createSession: options.triggerSession,
+          allowedPresets: async () => (await options.resolveProfile()).presets.allowed,
+        }
+      : {}),
     resolveSecret: async (ref) => (await webhookSecrets(options)).resolver.resolve(ref),
     secretRefs: async () => {
       const { dir } = await webhookSecrets(options).catch(() => ({ dir: undefined }))

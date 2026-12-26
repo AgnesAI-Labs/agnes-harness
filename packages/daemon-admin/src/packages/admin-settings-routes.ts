@@ -26,7 +26,7 @@ import { configurationFailureStatus } from './permissions.js'
 type AdminSettingsAccess = {
   options: AdminSurfaceOptions
   configuredPermissions: readonly PackageAdminPermission[]
-  isReadOnly(): boolean
+  isReadOnly(): Promise<boolean>
 }
 
 export async function handleModelSlots(
@@ -44,7 +44,7 @@ export async function handleModelSlots(
     error(response, 403, 'E_ADMIN_FORBIDDEN', '')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', '')
     return true
   }
@@ -64,7 +64,7 @@ export async function handleModelSlots(
     if (!validateAgainst(ModelSlotsSnapshot, snapshot).ok) throw invalidResponse('model-slots')
     reply(response, 200, {
       ...snapshot,
-      canSave: !isReadOnly() && configuredPermissions.includes('packages.activate'),
+      canSave: configuredPermissions.includes('packages.activate') && !(await isReadOnly()),
     })
   } catch (cause) {
     const rpc = (cause as { rpc?: RpcError })?.rpc
@@ -103,7 +103,7 @@ export async function handleAutoReview(
     error(response, 403, 'E_ADMIN_FORBIDDEN', '')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', '')
     return true
   }
@@ -111,15 +111,21 @@ export async function handleAutoReview(
     error(response, 503, 'E_ADMIN_CATALOG_UNAVAILABLE', '')
     return true
   }
+  const input = write ? await readBody(request).catch(() => undefined) : {}
+  if (write && !validateAgainst(AutoReviewConfig, input).ok) {
+    error(response, 400, 'CONFIG_INVALID_INPUT', '')
+    return true
+  }
   try {
-    const input = write ? await readBody(request) : {}
-    if (!validateAgainst(AutoReviewConfig, input).ok) throw new Error('Invalid reviewer config')
     const result = write
       ? await options.autoReview.save(input as import('@agnes/protocol').AutoReviewConfig)
       : await options.autoReview.get()
+    if (!validateAgainst(AutoReviewConfig, result).ok) throw invalidResponse('auto-review')
     reply(response, 200, result)
-  } catch {
-    error(response, 400, 'CONFIG_INVALID_INPUT', '')
+  } catch (cause) {
+    const rpc = (cause as { rpc?: RpcError } | null)?.rpc
+    if (rpc) replyRpc(response, rpc, cause)
+    else error(response, 502, 'E_ADMIN_BACKEND', '', backendCause(cause))
   }
   return true
 }
@@ -141,7 +147,7 @@ export async function handleSystemPrompt(
     error(response, 403, 'E_ADMIN_FORBIDDEN', '')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', '')
     return true
   }
@@ -199,7 +205,7 @@ export async function handleSearch(
     error(response, 403, 'E_ADMIN_FORBIDDEN', 'You do not have permission to perform this action.')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
     return true
   }
@@ -246,7 +252,7 @@ export async function handleChildEngines(
     error(response, 403, 'E_ADMIN_FORBIDDEN', 'You do not have permission to perform this action.')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
     return true
   }
@@ -312,7 +318,7 @@ export async function handleSessionSelection(
     error(response, 403, 'E_ADMIN_FORBIDDEN', 'You do not have permission to perform this action.')
     return true
   }
-  if (write && isReadOnly()) {
+  if (write && (await isReadOnly())) {
     error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
     return true
   }

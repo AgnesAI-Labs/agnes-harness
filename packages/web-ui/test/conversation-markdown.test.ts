@@ -94,6 +94,15 @@ it('renders native installed documentation without addresses the browser could f
     '_blank',
     'noopener,noreferrer',
   )
+  const desktop = vi.fn()
+  vi.stubGlobal('agnesDesktopOpenLink', desktop)
+  try {
+    await act(async () => link?.click())
+    expect(desktop).toHaveBeenCalledExactlyOnceWith('https://docs.example.test/guide?q=one&page=two')
+    expect(open).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 it('renders declaration links as inert labels and images as alt text', async () => {

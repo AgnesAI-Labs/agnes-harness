@@ -55,7 +55,6 @@ describe('the service generations', () => {
     new SessionRegistry(store).record({ kind: 'orchestrator' }, 'superagent:orchestrator')
     const registry = new SessionRegistry(store)
     registry.record({ kind: 'worker', ticketId: 'open' }, 'legacy-worker-without-prefix')
-    registry.record({ kind: 'worker', ticketId: 'ended' }, 'ended-worker')
     store.tickets.save(
       ticket('open', {
         assignment: {
@@ -64,23 +63,30 @@ describe('the service generations', () => {
         },
       }),
     )
-    store.tickets.save(
-      ticket('ended', {
-        ended: { at: '2020-01-01T00:00:00.000Z', by: 'executor', outcome: 'completed' },
-      }),
-    )
+    const old = '2020-01-01T00:00:00.000Z'
     const recent = new Date().toISOString()
-    for (const [id, by, at] of [
-      ['completed', 'executor', recent],
-      ['subscribed', 'executor', '2020-01-01T00:00:00.000Z'],
-      ['followed', 'executor', '2020-01-01T00:00:00.000Z'],
-      ['stopped', 'human', recent],
+    for (const [id, by, at, state] of [
+      ['ended', 'executor', old, 'ended'],
+      ['completed', 'executor', recent, 'ended'],
+      ['subscribed', 'executor', old, 'ended'],
+      ['followed', 'executor', old, 'ended'],
+      ['stopped', 'human', recent, 'ended'],
+      ['running', 'executor', old, 'running'],
+      ['pending', 'executor', old, 'pending'],
+      ['undelivered', 'executor', old, 'ended'],
     ] as const) {
       registry.record({ kind: 'worker', ticketId: id }, `${id}-worker`)
       store.tickets.save(
         ticket(id, {
+          assignment: { state },
           ended: { at, by, outcome: by === 'human' ? 'stopped' : 'completed' },
           ...(id === 'followed' ? { follows: [{ thread: 'chat:continuing', own: true }] } : {}),
+          ...(id === 'undelivered'
+            ? {
+                inputs: [{ id: 'waiting', kind: 'text' as const, text: 'Follow up', at }],
+                undelivered: ['waiting'],
+              }
+            : {}),
         }),
       )
     }
@@ -109,6 +115,9 @@ describe('the service generations', () => {
         'completed-worker',
         'subscribed-worker',
         'followed-worker',
+        'running-worker',
+        'pending-worker',
+        'undelivered-worker',
       ]),
     )
     await settled()

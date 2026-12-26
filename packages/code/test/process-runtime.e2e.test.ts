@@ -58,6 +58,100 @@ it.each(['typescript', 'python'] as const)(
   },
 )
 
+it.runIf(!windows)('delivers concurrent 48 and 72 KiB Python replies alongside a tool error', async () => {
+  const { ctx, executor } = context()
+  try {
+    const result = await processRuntime(ctx, 'python', { rawIo: true }).run({
+      program: `small, large, refused = await asyncio.gather(
+    tools.echo(text="a" * (48 * 1024)),
+    tools.echo({"text": "b" * (72 * 1024)}),
+    tools.echo(),
+    return_exceptions=True,
+)
+return [len(small["text"]), len(large["text"]), str(refused)]`,
+      bindings: createBridge(ctx, { maxCalls: 2 }),
+      limits: { wallMs: 5000, maxOutputChars: 65536 },
+    })
+    expect(result.status, result.stderr).toBe('ok')
+    expect(JSON.parse(result.stdout)).toEqual([48 * 1024, 72 * 1024, 'BUDGET_EXCEEDED'])
+    expect(result.subcalls).toBe(3)
+  } finally {
+    await executor.killAll()
+  }
+})
+
+it.runIf(!windows)('accepts a Python reply of exactly 1 MiB including the newline', async () => {
+  const { ctx, executor } = context()
+  let payloadBytes = 0
+  try {
+    const result = await processRuntime(ctx, 'python', { rawIo: true }).run({
+      program: `try:
+    await tools.echo(text="x" * (1024 * 1024))
+except RuntimeError as error:
+    print(error)
+return len(await tools.echo())`,
+      bindings: async (frame) => {
+        const reply = { jsonrpc: '2.0', id: (frame as { id: number }).id, result: '' }
+        payloadBytes = 1024 * 1024 - Buffer.byteLength(`${JSON.stringify(reply)}\n`)
+        return { ...reply, result: 'x'.repeat(payloadBytes) }
+      },
+      limits: { wallMs: 5000, maxOutputChars: 65536 },
+    })
+    expect(result.status, result.stderr).toBe('ok')
+    expect(result.stdout.trim()).toBe(`bridge frame too large\n${payloadBytes}`)
+    expect(result.subcalls).toBe(1)
+  } finally {
+    await executor.killAll()
+  }
+})
+
+it.runIf(!windows)('fails pending and subsequent Python calls on a malformed bridge reply', async () => {
+  const { ctx, executor } = context()
+  try {
+    const result = await processRuntime(ctx, 'python', { rawIo: true }).run({
+      program: `errors = await asyncio.gather(tools.echo(n=1), tools.echo(n=2), return_exceptions=True)
+print([type(error).__name__ for error in errors])
+await tools.echo(n=3)`,
+      bindings: async (frame) => ({
+        jsonrpc: '2.0',
+        id: (frame as { id: number }).id,
+        error: { code: -32603 },
+      }),
+      limits: { wallMs: 5000, maxOutputChars: 65536 },
+    })
+    expect(result).toMatchObject({ status: 'error', error: { name: 'CodeError' }, subcalls: 2 })
+    expect(result.stdout.trim()).toBe("['RuntimeError', 'RuntimeError']")
+    expect(result.stderr).toContain('invalid bridge reply')
+  } finally {
+    await executor.killAll()
+  }
+})
+
+it.runIf(!windows)('preserves Python multiline literals, indentation and empty cells', async () => {
+  const { ctx, executor } = context()
+  const runtime = processRuntime(ctx, 'python', { rawIo: true })
+  const run = (program: string) =>
+    runtime.run({ program, bindings: createBridge(ctx), limits: { wallMs: 5000, maxOutputChars: 65536 } })
+  try {
+    const result = await run(`if True:
+    text = """first
+  second
+
+third"""
+    return await tools.echo(text=text)`)
+    expect(result.status, result.stderr).toBe('ok')
+    expect(JSON.parse(result.stdout)).toEqual({ text: 'first\n  second\n\nthird' })
+    for (const program of ['', '  \n\t', '# only a comment\n']) {
+      expect(await run(program)).toMatchObject({ status: 'ok', stdout: '', stderr: '', subcalls: 0 })
+    }
+    const indented = await run('    return 1')
+    expect(indented.error?.name).toBe('CodeError')
+    expect(indented.stderr).toContain('IndentationError')
+  } finally {
+    await executor.killAll()
+  }
+})
+
 it('enforces process lifetime within the platform transport capabilities', async () => {
   const { ctx, executor, invocations } = context()
   const runtime = processRuntime(ctx, 'typescript')

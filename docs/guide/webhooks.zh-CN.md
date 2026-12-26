@@ -10,6 +10,10 @@
 
 ## 规则与提示
 
+`agent` 字段指定会话预设，不是权限级别。Web 编辑器新建规则时默认使用 `standard`。对于已保存的规则或旧客户端输入，只有精确匹配的旧值 `workspace-write` 才会按 `standard` 处理。正式投递和测试投递都使用 `permission: default`，保留规则的工作区、Bundle 和审批设置。
+
+可选择部署允许的预设，包括自定义预设。未选择 Bundle 时，daemon 在保存时检查部署允许的预设清单。所选 Bundle 也可提供自己的预设，由 Host 在创建会话时校验。无效名称、`read-only`、`full-access` 和 `permission-*` 权限专用预设都会被拒绝，不会回退到默认预设。
+
 规则匹配提供者事件类型和全部字段条件，按规则 id 升序选择首个匹配规则。字段路径支持 `$.issue.title`、`$.repository.full_name` 和 `$.commits[0].message` 等数组索引，不支持表达式求值、通配符与递归遍历。字段条件使用精确 JSON 相等比较。
 
 公开 `@agnes/extension-api` 合同导出 `WebhookTriggerProvider` 和 `webhookTriggerKind`（`webhook-trigger`，进程作用域）。官方 GitHub 和通用实现验证原始字节，只通过密钥引用解析凭据；规则与会话接纳仍归 daemon 管理。本地 `_agnes/v1/admin.triggers` 方法管理规则、端点设置和示例投递，浏览器通过同源 `/api/triggers` 适配器访问。

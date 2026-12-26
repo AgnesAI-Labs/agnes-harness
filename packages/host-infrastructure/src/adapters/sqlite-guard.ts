@@ -105,7 +105,7 @@ export function retireConnection(db: DatabaseSync, file: string, error: unknown)
   }
   const path = canonicalFile(file)
   const existing = captures.get(path)
-  if (existing) return existing.then(() => db.close())
+  if (existing) return existing.finally(() => db.close())
   try {
     writeFileSync(markerFor(path), 'Offline recovery required before reopening this database.\n', {
       flag: 'wx',
@@ -113,7 +113,8 @@ export function retireConnection(db: DatabaseSync, file: string, error: unknown)
       flush: true,
     })
   } catch (cause) {
-    failedCaptures.set(path, { cause, db })
+    failedCaptures.set(path, cause)
+    db.close()
     const rejected = Promise.reject<void>(cause)
     void rejected.catch(() => {})
     return rejected
@@ -125,7 +126,8 @@ export function retireConnection(db: DatabaseSync, file: string, error: unknown)
       unlinkSync(markerFor(path))
     },
     (cause: unknown) => {
-      failedCaptures.set(path, { cause, db })
+      failedCaptures.set(path, cause)
+      db.close()
       throw cause
     },
   )
@@ -134,7 +136,7 @@ export function retireConnection(db: DatabaseSync, file: string, error: unknown)
     if (captures.get(path) === pending) captures.delete(path)
   }
   // A failed capture stays sealed until explicit offline recovery.
-  void pending.then(clear, () => {})
+  void pending.then(clear, clear)
   return pending
 }
 

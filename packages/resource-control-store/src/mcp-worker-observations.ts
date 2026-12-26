@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { type McpStatus, validateResourceControlData } from '@agnes/protocol'
 import type { McpOperation, McpRow } from './mcp.js'
 import type { McpJournalStore } from './mcp-journal.js'
-import { workerObservedRow } from './mcp-observation.js'
+import { mcpSignOutPending, workerObservedRow } from './mcp-observation.js'
 import { affectsStartupObservation } from './mcp-startup-recovery.js'
 
 type Ticket = Readonly<{ id: string; revision: string }>
@@ -119,7 +119,24 @@ export class McpWorkerObservations {
               (isCurrent() && (legacyBootIsCurrent?.(serverId) ?? this.legacy(profile, serverId)))))
         if (!current()) return { result: undefined }
         const updated = workerObservedRow(row, status, journal.operations)
-        if (!updated) return { result: undefined }
+        if (!updated) {
+          // Confirmation attests to an installation. A signed-out row can attest that it
+          // has no catalog without changing the durable sign-in state or publishing tools.
+          if (
+            guarded &&
+            source &&
+            source.observation.id === source.invitation &&
+            row.trust === 'trusted' &&
+            row.desired === 'enabled' &&
+            (status.connectionState === 'connecting' || status.connectionState === 'unavailable') &&
+            (status.observedRevision === null || status.observedRevision === row.revision) &&
+            status.catalogRevision === null &&
+            status.toolCount === 0 &&
+            mcpSignOutPending(row, journal.operations)
+          )
+            guarded.commit()
+          return { result: undefined }
+        }
         return {
           next: { ...journal, servers: { ...journal.servers, [serverId]: updated } },
           result: undefined,
@@ -435,8 +452,14 @@ export class McpWorkerObservations {
     }
   }
 
-  rollback(signal: AbortSignal): void {
+  rollback(signal: AbortSignal, revision: string): void {
     const drive = this.drives.get(signal)
-    if (drive?.admission.lifetime) drive.admission.lifetime.selected = undefined
+    if (!drive?.admission.ticket || !drive.admission.lifetime) return
+    drive.admission.lifetime.selected = undefined
+    // The failed installation and its queued reports cannot prove the restored revision.
+    drive.admission.ticket = { id: randomBytes(16).toString('hex'), revision }
+    drive.revision = revision
+    drive.reports.clear()
+    delete drive.reply
   }
 }

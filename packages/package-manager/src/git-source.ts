@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PackageError } from './errors.js'
 import { checkCancelled } from './ports.js'
@@ -26,6 +26,10 @@ export async function checkoutGitSource(
     'core.hooksPath=/dev/null',
     '-c',
     'core.attributesFile=/dev/null',
+    '-c',
+    'core.autocrlf=false',
+    '-c',
+    'core.eol=lf',
     '-c',
     'protocol.file.allow=never',
   ]
@@ -62,6 +66,17 @@ export async function checkoutGitSource(
   await git(['init', '--quiet', payload])
   await git(['-C', payload, 'remote', 'add', 'origin', url])
   await git(['-C', payload, 'fetch', '--quiet', '--depth', '1', 'origin', commit])
+  // Check Git's entry type even on hosts that materialize symlinks as ordinary text files.
+  const tree = await git(['-C', payload, 'ls-tree', '-r', '-z', 'FETCH_HEAD'])
+  if (tree.stdout.split('\0').some((entry) => entry.startsWith('120000 ')))
+    throw sourceError('Git source contains a symbolic link', 'git-link')
+  // Package integrity covers blob bytes. The temporary repository's info/attributes takes
+  // precedence over tracked .gitattributes, including rules nested below the package root.
+  const info = join(payload, '.git', 'info')
+  mkdirSync(info, { recursive: true })
+  writeFileSync(join(info, 'attributes'), '* -text -eol -crlf -ident -filter -working-tree-encoding\n', {
+    flag: 'wx',
+  })
   await git(['-C', payload, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'])
   const head = (await git(['-C', payload, 'rev-parse', 'HEAD'])).stdout.trim()
   if (head !== commit)

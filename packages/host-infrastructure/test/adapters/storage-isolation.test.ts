@@ -311,9 +311,20 @@ describe('table store containment', () => {
         peer.exec('INSERT INTO unrelated VALUES (7)')
         const afterUnrelated = daemonOwnershipStamp(store, table)
         expect(typeof afterUnrelated).toBe('symbol')
-        expect(afterUnrelated).not.toBe(reactivated)
+        expect(afterUnrelated).toBe(reactivated)
         expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
         expect(daemonOwnershipStamp(store, table)).toBe(afterUnrelated)
+        peer.exec(`BEGIN IMMEDIATE;
+          UPDATE session_principal_ownership SET active = 0;
+          UPDATE session_principal_ownership SET active = 1;
+          COMMIT;`)
+        expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
+        const cycled = daemonOwnershipStamp(store, table)
+        expect(typeof cycled).toBe('symbol')
+        expect(cycled).not.toBe(afterUnrelated)
+        peer.exec('DROP TRIGGER session_principal_ownership_revision_update')
+        expect(daemonOwnershipStamp(store, table)).toBeUndefined()
+        expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
       } finally {
         peer.close()
       }
@@ -345,7 +356,7 @@ describe('table store containment', () => {
       expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
     })
 
-    it('forgets samples during transactions and counts local writes even when rolled back', () => {
+    it('forgets samples during transactions and ignores rolled-back ownership changes', () => {
       seedOwnership(dir)
       const store = s.tables(DAEMON)
       const table = store.table(OWNERSHIP)
@@ -370,7 +381,7 @@ describe('table store containment', () => {
       expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
       const afterRollback = daemonOwnershipStamp(store, table)
       expect(typeof afterRollback).toBe('symbol')
-      expect(afterRollback).not.toBe(afterTransaction)
+      expect(afterRollback).toBe(afterTransaction)
     })
 
     it('releases each observer and uses new stamps when either connection reopens with the same version', async () => {
@@ -496,16 +507,18 @@ describe('table store containment', () => {
       const prepare = DatabaseSync.prototype.prepare
       let observer: DatabaseSync | undefined
       let original: DatabaseSync | undefined
+      const read = 'SELECT active FROM session_principal_ownership'
       const track = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (
         this: DatabaseSync,
         sql,
       ) {
         if (sql === 'PRAGMA main.data_version') observer = this
-        if (sql === 'SELECT total_changes() AS count') original = this
+        if (sql === read) original = this
         return prepare.call(this, sql)
       })
       let before: symbol | undefined
       try {
+        expect(table.get(read)).toEqual({ active: 1 })
         before = daemonOwnershipStamp(store, table)
         expect(typeof before).toBe('symbol')
       } finally {
@@ -513,7 +526,6 @@ describe('table store containment', () => {
       }
       if (!observer || !original) throw new Error('Missing ownership connections')
       const error = Object.assign(new Error('corrupt ownership page'), { errcode: 11 })
-      const read = 'SELECT active FROM session_principal_ownership'
       const statement = original.prepare(read)
       const fault = vi.spyOn(Object.getPrototypeOf(statement), 'get').mockImplementationOnce(() => {
         throw error

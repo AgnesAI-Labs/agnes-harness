@@ -122,6 +122,55 @@ afterEach(async () => {
 })
 
 describe('W4a opt-in transcript node host', () => {
+  it('uses only the new session’s bookmarks while a previous save is pending', async () => {
+    const { transcript, registry, mount } = await setup()
+    transcript.getBoundingClientRect = () => new DOMRect(0, 0, 1024, 600)
+    transcript.getClientRects = () => [transcript.getBoundingClientRect()] as unknown as DOMRectList
+    let finishPrevious!: () => void
+    const previous = vi.fn(
+      () =>
+        new Promise<void>((done) => {
+          finishPrevious = done
+        }),
+    )
+    const save = vi.fn(async (_next: readonly string[]) => {})
+    const other: UINode = { ...user, id: 'other', seq: 2 }
+    const clickBookmark = async (index: number) => {
+      const messages = transcript.querySelector<HTMLElement>('[data-agnes-conversation-messages]')
+      if (!messages) throw new Error('Missing conversation')
+      messages.getBoundingClientRect = () => new DOMRect(120, 0, 750, 600)
+      await act(async () => {
+        window.dispatchEvent(new Event('resize'))
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      })
+      const tick = await vi.waitFor(() => {
+        const found = transcript.parentElement?.querySelectorAll<HTMLButtonElement>('.turn-nav-tick')[index]
+        if (!found) throw new Error('Missing prompt in the navigator')
+        return found
+      })
+      await act(async () => tick.focus())
+      await act(async () => {
+        const button = transcript.parentElement?.querySelector<HTMLButtonElement>(
+          '[data-testid="turn-nav-bookmark"]',
+        )
+        if (!button) throw new Error('Missing bookmark action')
+        button.click()
+      })
+    }
+    await act(async () =>
+      mount.render([user, other], undefined, { hasEarlier: false, bookmarks: [], setBookmarks: previous }),
+    )
+    await clickBookmark(0)
+    expect(previous).toHaveBeenCalledWith(['user'])
+    await act(async () => {
+      registry.setSession('session-b')
+      mount.render([user, other], undefined, { hasEarlier: false, bookmarks: ['other'], setBookmarks: save })
+    })
+    await clickBookmark(0)
+    expect(save).toHaveBeenCalledWith(['other', 'user'])
+    await act(async () => finishPrevious())
+  })
+
   it('owns creation, in-place update, order, deletion and reset in one React tree', async () => {
     const pendingPrompt = createExternalStore<string | undefined>('hello')
     const { transcript, mount } = await setup({ pendingPrompt })

@@ -276,6 +276,9 @@ export class ModelExecution {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
       const permit = input.sidePermit ?? this.primaryPermit
+      // A durable permit authorizes one physical send. Core settles it before scheduling a retry
+      // with a separate permit, keeping ambiguous usage held against the same budget.
+      const singleSend = input.retry === false || permit !== undefined
       const priced = !!s.d.provider.catalogPricing?.(input.wire.route, input.wire.model)
       const quoted = !!(permit && (permit.quote || permit.unpricedQuote))
       const decisionUnpriced = !!(input.decision?.unpriced && !priced)
@@ -350,7 +353,7 @@ export class ModelExecution {
         signal: this.signal,
         ...(input.inputTokens === undefined ? {} : { inputTokens: input.inputTokens }),
         toolNames: input.wire.tools.map((tool) => tool.name),
-        ...(input.retry === false ? { retry: false as const } : {}),
+        ...(singleSend ? { retry: false as const } : {}),
       }
       recordToolAvailability(s, input.wire, input.headerSeq)
       const send = () => {
@@ -360,8 +363,7 @@ export class ModelExecution {
           this.controller.abort('turn deadline reached')
         }
         this.signal.throwIfAborted()
-        if (input.purpose === 'side-call' || input.retry === false)
-          return s.d.provider.infer(input.wire, options)
+        if (input.purpose === 'side-call' || singleSend) return s.d.provider.infer(input.wire, options)
         return s.d.provider.infer(input.wire, {
           ...options,
           reportRetry: (retry) => {

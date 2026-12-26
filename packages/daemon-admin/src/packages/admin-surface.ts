@@ -183,13 +183,9 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
   }
   if (!validatePackageAdminData('PackageAdminContext', configuredContext).ok)
     throw new TypeError('invalid local admin context')
-  let readOnly = true
-  const settingsAccess = {
-    options,
-    configuredPermissions,
-    // A context refresh can change recovery state while a settings request is in flight.
-    isReadOnly: () => readOnly,
-  }
+  // Recovery can start or finish between any two requests, including before the first page load.
+  const isReadOnly = () => configurationReadOnly(() => options.invoke('list', { profile: options.profile }))
+  const settingsAccess = { options, configuredPermissions, isReadOnly }
 
   async function handleCredentials(
     request: IncomingMessage,
@@ -214,7 +210,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
       return true
     }
     // Check live control-plane health on each write, even before a browser asks for context.
-    if (write && (await configurationReadOnly(() => options.invoke('list', { profile: options.profile })))) {
+    if (write && (await isReadOnly())) {
       error(response, 409, 'E_ADMIN_READ_ONLY', '')
       return true
     }
@@ -398,7 +394,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
       error(response, 403, 'E_ADMIN_FORBIDDEN', 'You do not have permission to perform this action.')
       return true
     }
-    if (write && readOnly) {
+    if (write && (await isReadOnly())) {
       error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
       return true
     }
@@ -472,7 +468,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
       error(response, 403, 'E_ADMIN_FORBIDDEN', 'You do not have permission to perform this action.')
       return true
     }
-    if (write && readOnly) {
+    if (write && (await isReadOnly())) {
       error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
       return true
     }
@@ -549,12 +545,15 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
       request.headers[PACKAGE_DOCS_CONTEXT_HEADER.toLowerCase()] === '1',
       action === 'overview' && additiveRequested,
     )
-    readOnly = context.readOnly
     if (!validatePackageAdminData('PackageAdminContext', context).ok) {
       error(response, 502, 'E_ADMIN_RESPONSE', '', responseCause('context'))
       return true
     }
-    reply(response, 200, action === 'context' ? context : { context, ...(!readOnly ? { inventory } : {}) })
+    reply(
+      response,
+      200,
+      action === 'context' ? context : { context, ...(!context.readOnly ? { inventory } : {}) },
+    )
     return true
   }
 
@@ -604,16 +603,16 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
         error(response, 403, 'E_ADMIN_SCOPE', 'The admin request does not belong to this profile.')
         return true
       }
-      if (
-        readOnly &&
-        method !== '_agnes/v1/applications.clear' &&
-        PACKAGE_ADMIN_METHODS[method].administration.execution !== 'read'
-      ) {
-        error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
-        return true
-      }
       if (!configuredPermissions.includes(PACKAGE_ADMIN_METHODS[method].administration.permission)) {
         error(response, 403, 'E_ADMIN_PERMISSION', 'The admin permission does not allow this operation.')
+        return true
+      }
+      if (
+        method !== '_agnes/v1/applications.clear' &&
+        PACKAGE_ADMIN_METHODS[method].administration.execution !== 'read' &&
+        (await isReadOnly())
+      ) {
+        error(response, 409, 'E_ADMIN_READ_ONLY', 'The admin surface is in read-only recovery mode.')
         return true
       }
       if (name === 'docs/get') {

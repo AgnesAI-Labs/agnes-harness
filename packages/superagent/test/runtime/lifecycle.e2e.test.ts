@@ -322,11 +322,28 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   }
   await expect(finished).resolves.toMatchObject({ reason: 'completed' })
 
-  // Once retention archived its conversation (here: ended more than 14 days ago, no thread left), it is retired.
-  store.tickets.save({
-    ...store.tickets.get('T-1')!,
-    ended: { at: new Date(Date.now() - 15 * 24 * 3600_000).toISOString(), by: 'human', outcome: 'stopped' },
-  })
+  const old = store.tickets.get('T-1')
+  if (!old) throw new Error('Missing ticket T-1 after the resumed turn')
+  old.ended = {
+    at: new Date(Date.now() - 15 * 24 * 3600_000).toISOString(),
+    by: 'human',
+    outcome: 'stopped',
+  }
+  const assignment = old.assignments.at(-1)
+  if (!assignment) throw new Error('Missing assignment for ticket T-1')
+  expect(assignment).toMatchObject({ id: 'a-T-1', state: 'running' })
+  expect(old.undelivered).toEqual([])
+  store.tickets.save(old)
+  await second.lifecycle.ticketEnded('T-1')
+  expect(await listed(), 'the running assignment keeps its workspace past 14 days').toContain(ticketDir)
+  const retained = await client().session.list()
+  expect(retained.items).toContainEqual(expect.objectContaining({ sessionId: worker.id, cwd: ticketDir }))
+  const archivedBefore = await client().session.list({ q: { archivedOnly: true } })
+  expect(archivedBefore.items).not.toContainEqual(expect.objectContaining({ sessionId: worker.id }))
+
+  assignment.state = 'ended'
+  assignment.endedAt = old.ended.at
+  store.tickets.save(old)
   await second.lifecycle.ticketEnded('T-1')
   expect(warnings.filter((warning) => warning.includes('workspaces of retired tickets'))).toEqual([])
   expect(await listed(), 'the retired ticket loses its workspace').not.toContain(ticketDir)

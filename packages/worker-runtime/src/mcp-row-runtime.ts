@@ -208,6 +208,7 @@ export type McpRowRuntime = Readonly<{
 export function createMcpRowRuntime(
   deps: Readonly<{
     host: McpRowHost
+    env?: Readonly<Record<string, string | undefined>>
     opener: McpServerOpener
     /** Update the Windows worker's private executable policy before any newly enabled row starts. */
     beforeApply?(entries: readonly McpServerSnapshotEntry[]): Promise<void>
@@ -297,7 +298,7 @@ export function createMcpRowRuntime(
         let rowIds: readonly string[]
         let skipped: McpServerRowsResult['skipped']
         try {
-          const rowOptions = { startupCatalogWaitMs: cap }
+          const rowOptions = { startupCatalogWaitMs: cap, ...(deps.env ? { env: deps.env } : {}) }
           mcpRowObservers.set(rowOptions, ({ definition: { serverId }, revision }) => {
             const request = options?.changes?.get(serverId)?.ticket
             return publication.row(

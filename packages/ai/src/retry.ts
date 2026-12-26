@@ -82,6 +82,7 @@ export function responseRetryPolicy(headers: Headers, wallNow = Date.now(), now 
   return {
     refused,
     retryAt: delay !== undefined && !Number.isNaN(delay) ? now + Math.max(0, delay) : undefined,
+    resumeAt: delay === undefined || refused ? undefined : wallNow + delay,
   }
 }
 
@@ -109,12 +110,19 @@ export function nextRetryDelay(retryNumber: number, options: RetryDelayOptions =
   return Math.max(0, Math.round(base + delta))
 }
 
-export type RetryAttemptRecord = { count: number; updatedAt: number; resumeAt?: number }
+export type RetryCooldownCode = 'RATE_LIMIT' | 'TIMEOUT' | 'TRANSPORT'
+
+export type RetryAttemptRecord = {
+  count: number
+  updatedAt: number
+  resumeAt?: number
+  code?: RetryCooldownCode
+}
 
 export interface RetryAttemptLedger {
   read(key: string): RetryAttemptRecord | undefined
   /** `resumeAt` is when a committed sleep ends. The count stays fresh through that wait. */
-  commit(key: string, count: number, resumeAt?: number): void
+  commit(key: string, count: number, resumeAt?: number, code?: RetryCooldownCode): void
   clear(key: string): void
 }
 
@@ -131,11 +139,12 @@ export function memoryRetryLedger(now: () => number = Date.now): RetryAttemptLed
   const records = new Map<string, RetryAttemptRecord>()
   return {
     read: (key) => records.get(key),
-    commit(key, count, resumeAt) {
+    commit(key, count, resumeAt, code) {
       records.set(key, {
         count,
         updatedAt: now(),
         ...(resumeAt !== undefined ? { resumeAt } : {}),
+        ...(code === undefined ? {} : { code }),
       })
     },
     clear(key) {
@@ -160,13 +169,16 @@ export function fileRetryLedger(dir: string): RetryAttemptLedger {
             count: parsed.count,
             updatedAt: parsed.updatedAt,
             ...(typeof parsed.resumeAt === 'number' ? { resumeAt: parsed.resumeAt } : {}),
+            ...(parsed.code === 'RATE_LIMIT' || parsed.code === 'TIMEOUT' || parsed.code === 'TRANSPORT'
+              ? { code: parsed.code }
+              : {}),
           }
       } catch {
         return undefined
       }
       return undefined
     },
-    commit(key, count, resumeAt) {
+    commit(key, count, resumeAt, code) {
       ensure()
       const path = pathFor(key)
       const temporary = `${path}.${process.pid}.tmp`
@@ -176,6 +188,7 @@ export function fileRetryLedger(dir: string): RetryAttemptLedger {
           count,
           updatedAt: Date.now(),
           ...(resumeAt !== undefined ? { resumeAt } : {}),
+          ...(code !== undefined ? { code } : {}),
         }),
       )
       renameSync(temporary, path)

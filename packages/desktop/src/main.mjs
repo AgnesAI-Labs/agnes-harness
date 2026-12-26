@@ -11,6 +11,7 @@ const APP_ID = 'com.agnesai.harness.desktop'
 const TITLEBAR_HEIGHT = 36
 const STARTUP_FEEDBACK_DELAY_MS = 1_400
 const CAPTION_CHANNEL = 'agh:desktop:caption'
+const OPEN_LINK_CHANNEL = 'agh:desktop:open-link'
 const CAPTION_MENU_NAMES = new Set(['file', 'edit', 'view', 'help'])
 const MHS_MAIL_RECIPIENTS = new Set(['support@agnes-ai.com', 'support@agnes-ai.cn'])
 const CAPTION_PRELOAD = fileURLToPath(new URL('./titlebar.cjs', import.meta.url))
@@ -132,38 +133,37 @@ function receiveCaptionAction(event, action) {
 
 function installWindowPolicy(window, origin, cloudFrameOrigin) {
   const contents = window.webContents
-  const navigate = (event) => {
-    const url = parsedUrl(event.url)
-    if (!workbenchUrl(url, origin)) {
-      event.preventDefault()
-      openExternal(url)
-    }
+  const mainSource = (frame) => {
+    if (!frame || frame !== contents.mainFrame || frame.origin !== origin) return
+    const url = parsedUrl(frame.url)
+    if (workbenchUrl(url, origin)) return url
   }
-  contents.on('will-navigate', (event) => {
+  const openLinkExternally = (target, source, allowMail) => {
+    const draft = allowMail && mhsMailDraft(target, source)
+    if (draft) void shell.openExternal(draft).catch(() => undefined)
+    else openExternal(target)
+  }
+  const navigate = (event, allowMail) => {
     const target = parsedUrl(event.url)
-    const source = parsedUrl(contents.mainFrame.url)
-    if (event.initiator === contents.mainFrame && workbenchUrl(source, origin)) {
-      const draft = mhsMailDraft(target, source)
-      if (draft) {
-        event.preventDefault()
-        void shell.openExternal(draft).catch(() => undefined)
-        return
-      }
-    }
-    navigate(event)
-  })
+    if (workbenchUrl(target, origin)) return
+    event.preventDefault()
+    const source = mainSource(event.initiator)
+    if (source) openLinkExternally(target, source, allowMail)
+  }
+  contents.on('will-navigate', (event) => navigate(event, true))
   contents.on('will-redirect', (event) => {
-    if (event.isMainFrame) navigate(event)
+    if (event.isMainFrame) navigate(event, false)
   })
   contents.on('will-attach-webview', (event) => event.preventDefault())
-  contents.setWindowOpenHandler(({ url: requested }) => {
+  // WindowOpenHandler exposes a referrer, but does not identify the initiating frame.
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.ipc.on(OPEN_LINK_CHANNEL, (event, requested) => {
+    if (event.sender !== contents || typeof requested !== 'string') return
+    const source = mainSource(event.senderFrame)
+    if (!source) return
     const url = parsedUrl(requested)
-    if (workbenchUrl(url, origin)) {
-      void contents.loadURL(url.href).catch(() => undefined)
-    } else {
-      openExternal(url)
-    }
-    return { action: 'deny' }
+    if (workbenchUrl(url, origin)) void contents.loadURL(url.href).catch(() => undefined)
+    else openLinkExternally(url, source, true)
   })
 
   const trusted = (sender, details, url) =>

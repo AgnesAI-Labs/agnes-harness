@@ -8,9 +8,10 @@ import {
 
 // The sessionStorage getter can throw, so keep it inside each owner's storage error handling.
 // Passing undefined would make the SDK fall back to cross-tab localStorage.
-export const tabStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+export const tabStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
   getItem: (key) => window.sessionStorage.getItem(key),
   setItem: (key, value) => window.sessionStorage.setItem(key, value),
+  removeItem: (key) => window.sessionStorage.removeItem(key),
 }
 
 /** One page owns one immutable backend context; switching creates a fresh context before replay. */

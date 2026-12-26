@@ -19,6 +19,10 @@ it('verifies the deployment Key and gates HTTP, relative assets and WebSocket up
   const peers = new Set<Duplex>()
   let upgrades = 0
   const upstream = createServer((req, res) => {
+    if (req.url === '/api/redirect') {
+      res.writeHead(307, { location: `${origin}?view=home#top` }).end()
+      return
+    }
     if (req.url === '/api/partial') {
       res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '100' })
       res.write('partial')
@@ -140,6 +144,8 @@ it('verifies the deployment Key and gates HTTP, relative assets and WebSocket up
       })
       expect(refused.status).toBe(403)
     }
+    const redirect = await fetch(`${gateway.url}${prefix}/api/redirect`, { redirect: 'manual' })
+    expect(redirect.headers.get('location')).toBe(`${prefix}/?view=home#top`)
     const partial = await fetch(`${gateway.url}${prefix}/api/partial`, {
       signal: AbortSignal.timeout(1000),
     })

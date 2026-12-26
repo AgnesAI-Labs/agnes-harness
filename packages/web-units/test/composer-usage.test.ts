@@ -122,10 +122,16 @@ it('renders the injected pickers and usage gauge in its own tree and feeds them 
     })
     // The reason sending is unavailable stays readable in the card and describes the input.
     expect(host.querySelector('#composer-hint')?.textContent).toBe('disconnected')
-    expect(host.querySelector('#prompt')?.getAttribute('aria-describedby')).toBe(
-      'composer-hint composer-suggestion',
-    )
+    const describedBy = 'composer-hint composer-suggestion composer-reselect-files'
+    expect(host.querySelector('#prompt')?.getAttribute('aria-describedby')).toBe(describedBy)
+    for (const id of describedBy.split(' ')) {
+      expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1)
+    }
     expect(host.querySelector('#composer-suggestion')).not.toBeNull()
+    const reselect = host.querySelector<HTMLElement>('#composer-reselect-files')
+    expect(reselect?.getAttribute('role')).toBe('status')
+    expect(reselect?.hidden).toBe(true)
+    expect(reselect?.textContent).toBe('')
     expect(host.querySelector('#composer kbd')).toBeNull()
     expect(host.querySelector('[data-testid="composer-use-model"]')).toBeNull()
 
@@ -144,6 +150,20 @@ it('renders the injected pickers and usage gauge in its own tree and feeds them 
     expect(use?.previousElementSibling?.id).toBe('composer-hint')
     await act(async () => use?.click())
     expect(onModelSelect).toHaveBeenLastCalledWith(next)
+
+    const file = { path: '/workspace/a/report.txt', name: 'report.txt', directory: false }
+    await act(async () => {
+      handle.current?.setDraft('@report.txt')
+      handle.current?.restoreDraftReferences({
+        files: [file, { ...file, path: '/workspace/b/report.txt' }],
+        skills: [],
+      })
+    })
+    expect(reselect?.hidden).toBe(false)
+    expect(reselect?.textContent).toBe(dependencies.translate('composer.mention.reselect'))
+    await act(async () => handle.current?.mention(file))
+    expect(reselect?.hidden).toBe(true)
+    expect(reselect?.textContent).toBe('')
   } finally {
     await act(async () => root.unmount())
     host.remove()

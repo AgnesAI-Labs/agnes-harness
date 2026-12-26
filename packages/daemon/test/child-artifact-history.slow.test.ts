@@ -633,6 +633,23 @@ onMac(
   },
 )
 
+onMac.for(['ledger', 'owner store'] as const)(
+  'rechecks child images after an unrelated %s write during replay',
+  async (source, { onTestFinished }) => {
+    const { expectMedia, onNextScan, peer, read, state } = await fixture(onTestFinished)
+    const ownerNotes = state.o.jobTables?.table('unrelated_release_test')
+    if (!ownerNotes) throw new Error('missing daemon tables')
+    ownerNotes.exec('CREATE TABLE unrelated_release_test (value INTEGER)')
+    peer.exec('CREATE TABLE unrelated_release_test (value INTEGER)')
+    onNextScan('history', () => {
+      if (source === 'ledger') peer.exec('INSERT INTO unrelated_release_test VALUES (1)')
+      else ownerNotes.exec('INSERT INTO unrelated_release_test VALUES (1)')
+    })
+    await expectMedia(0, { legacy: true })
+    await expect(read(1, { legacy: true })).resolves.toHaveProperty('data')
+  },
+)
+
 onMac(
   'rejects drift between the exact event and replay, revoke and restore during replay, and cancellation',
   async ({ onTestFinished }) => {
@@ -642,7 +659,8 @@ onMac(
     if (!first) throw new Error('missing synthetic image')
     onNextScan('exact', () => replaceRegistration(1, { ...first, sha256: 'e'.repeat(64) }))
     await expect(read(0)).resolves.toBeUndefined()
-    expect(counts.history).toBe(0)
+    expect(counts.exact).toBe(2)
+    const beforeRevocation = counts.head
     replaceRegistration(1, first)
     onNextScan('history', () => {
       expect(owner.withdraw(root, principal)).toBe(true)
@@ -650,7 +668,7 @@ onMac(
     })
     const revoked = [read(0, { legacy: true }), read(1, { legacy: true })]
     await expect(Promise.all(revoked)).resolves.toEqual([undefined, undefined])
-    expect(counts.head).toBe(1)
+    expect(counts.head - beforeRevocation).toBe(1)
     const afterRevocation = counts.history
     expect(afterRevocation).toBeGreaterThan(0)
     const controller = new AbortController()

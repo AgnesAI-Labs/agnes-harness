@@ -301,7 +301,8 @@ export function splitChannelMessage(
   }
   const review = message.blocks.some((block) => block.kind === 'approval')
   const limit = review
-    ? Math.max(1, Math.min(limits.textChars, Math.floor((limits.cardBytes - 1024) / 12)))
+    ? // The card estimate may shrink to one code unit. Keep room for one scalar within the text limit.
+      Math.min(limits.textChars, Math.max(2, Math.floor((limits.cardBytes - 1024) / 12)))
     : limits.textChars
   let textChars = 0
   for (const block of message.blocks) {

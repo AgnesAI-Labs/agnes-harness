@@ -2,8 +2,8 @@ import { type ActivationLinkPool, notifyLiveSessionWorkers } from '@agnes/resour
 
 /**
  * Wires the daemon's one hook for "a resource-control mutation durably committed"
- * (`ResourceControlStore.setSuccessfulSnapshotHandler`, called only after a successful effect's
- * latest worker snapshot and terminal operation commit - resource-control-store/src/control-store.ts)
+ * (`ResourceControlStore.setSuccessfulSnapshotHandler`, called after the worker snapshot and
+ * terminal operation commit, including a restored MCP update - resource-control-store/src/control-store.ts)
  * to a lightweight in-place notice, with a narrow heavyweight fallback:
  *  - `notifyLiveSessionWorkers` (@agnes/resource-control-runtime): tells every still-alive
  *    session/service worker (excluding the resource-lifecycle worker itself - see

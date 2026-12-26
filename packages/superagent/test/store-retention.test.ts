@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openStore, type Store } from '../src/app/store.js'
-import { ARCHIVE_AFTER_MS, archiveExpired } from '../src/app/store-retention.js'
+import { ARCHIVE_AFTER_MS, archiveExpired, retiredTickets } from '../src/app/store-retention.js'
 import type { Decision, Thread, Ticket, Trigger } from '../src/core/index.js'
 
 const DAY = 24 * 3600_000
@@ -171,6 +171,10 @@ it('keeps a conversation whose ticket ended only recently, and archives it once 
   expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
   store.tickets.save(ticket('done-1', 'ended'))
   expect(archiveExpired(store, NOW)).toEqual({ archived: 3 })
+  store.tickets.save(ticket('done-1', 'ended', { undelivered: ['waiting'] }))
+  expect(retiredTickets(store, NOW).map(({ id }) => id)).not.toContain('done-1')
+  store.tickets.save(ticket('done-1', 'ended'))
+  expect(retiredTickets(store, NOW).map(({ id }) => id)).toContain('done-1')
 })
 
 it('keeps a thread that still has queued triggers or an evaluation running', () => {

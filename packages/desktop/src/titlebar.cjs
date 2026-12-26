@@ -197,8 +197,41 @@ function installMhsReveal() {
   )
 }
 
+function installDesktopLinks() {
+  const send = (href) => ipcRenderer.send('agh:desktop:open-link', href)
+  const follow = (event) => {
+    if (!event.isTrusted || event.defaultPrevented || event.altKey) return
+    const middle = event.type === 'auxclick' && event.button === 1
+    if (!middle && (event.type !== 'click' || event.button !== 0)) return
+    const link = event
+      .composedPath()
+      .find((node) => node instanceof HTMLAnchorElement && node.hasAttribute('href'))
+    if (!link || link.hasAttribute('download')) return
+    if (
+      !middle &&
+      link.target.toLowerCase() !== '_blank' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    )
+      return
+    event.preventDefault()
+    send(link.href)
+  }
+  window.addEventListener('click', follow)
+  window.addEventListener('auxclick', follow)
+
+  // Link buttons can use this dedicated bridge from a user gesture.
+  contextBridge.exposeInMainWorld('agnesDesktopOpenLink', (href) => {
+    if (typeof href !== 'string' || !window.navigator.userActivation?.isActive) return
+    const target = URL.parse(href, document.baseURI)
+    if (target) send(target.href)
+  })
+}
+
 if (process.isMainFrame && location.origin === trustedOrigin) {
   if (mac) contextBridge.exposeInMainWorld('agnesMacDesktop', true)
+  installDesktopLinks()
   installMhsReveal()
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })

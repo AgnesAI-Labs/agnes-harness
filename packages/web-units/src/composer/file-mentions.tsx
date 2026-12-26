@@ -15,7 +15,7 @@ export type DraftMention = FileMention & { label: string }
 export type MentionToken = { start: number; end: number; mention: DraftMention }
 
 /** Characters that continue a name; a token must not run on into them. */
-const NAME_CHAR = /[\p{L}\p{N}_.\-/\\]/u
+const NAME_CHAR = /[\p{L}\p{M}\p{N}_.+[\]\-/\\]/uy
 
 /** Where each mention's `@label` stands in the draft, in text order, never overlapping. */
 export function mentionTokens(draft: string, mentions: readonly DraftMention[]): MentionToken[] {
@@ -27,7 +27,8 @@ export function mentionTokens(draft: string, mentions: readonly DraftMention[]):
     while (at >= 0) {
       const end = at + token.length
       const free = !found.some((other) => at < other.end && end > other.start)
-      if (free && !NAME_CHAR.test(draft[end] ?? '')) found.push({ start: at, end, mention })
+      NAME_CHAR.lastIndex = end
+      if (free && !NAME_CHAR.test(draft)) found.push({ start: at, end, mention })
       at = draft.indexOf(token, at + 1)
     }
   }
@@ -84,40 +85,72 @@ function orderedLabels(files: DraftFiles, labels: string[]): string[] {
 }
 
 /** Older drafts saved paths in first-token order, without the labels chosen at insertion. */
-function recoverDraftLabels(files: DraftFiles, draft: string | null): DraftFiles {
-  if (
-    !files.length ||
-    !draft?.includes('/') ||
-    !draft.includes('@') ||
-    files.some((file) => file.label !== undefined)
-  )
-    return files
+function recoverDraftLabels(files: DraftFiles, draft: string | null) {
+  if (!files.length || !draft?.includes('@')) return { files, reselect: false }
 
   // Only consider labels the picker could have assigned to a path already in the draft.
-  const candidates = new Map<string, DraftMention>()
-  const repeatedNames = new Set<string>()
-  for (const file of files) {
-    if (candidates.has(file.name)) repeatedNames.add(file.name)
-    candidates.set(file.name, { ...file, label: file.name })
+  const candidates = new Map<string, number[]>()
+  const explicit = new Map<string, number>()
+  const add = (label: string, index: number) => {
+    if (!draft.includes(`@${label}`)) return
+    const matching = candidates.get(label)
+    if (matching) matching.push(index)
+    else candidates.set(label, [index])
+  }
+  for (const [index, file] of files.entries()) {
+    if (file.label && validLabel(file, file.label)) {
+      if (!explicit.has(file.label)) explicit.set(file.label, index)
+      continue
+    }
+    add(file.name, index)
     const segments = pathSegments(file.path)
     for (let count = 2; count <= segments.length; count++) {
       const label = segments.slice(-count).join('/')
       if (label.length >= draft.length) break
-      if (draft.includes(`@${label}`)) candidates.set(label, { ...file, label })
+      add(label, index)
     }
+    if (file.path !== segments.join('/') && file.path !== file.name) add(file.path, index)
   }
-  const tokens = mentionTokens(draft, [...candidates.values()])
+  // Scan explicit labels as well, so an overlapping legacy token cannot claim them.
+  const representatives = new Map([...candidates].map(([label, indexes]) => [label, indexes[0]]))
+  for (const [label, index] of explicit) representatives.set(label, index)
+  const tokens = mentionTokens(
+    draft,
+    [...representatives].flatMap(([label, index]) => {
+      const file = index === undefined ? undefined : files[index]
+      return file ? [{ ...file, label }] : []
+    }),
+  )
   const labels = [...new Set(tokens.map(({ mention }) => mention.label))]
-  const first = orderedLabels(files, labels)
-  if (first.length !== files.length) return files
-  // The earliest and latest possible matches bound every valid assignment. Only restore
-  // a qualified label if both agree. A unique plain filename retains its existing binding.
-  const last = orderedLabels([...files].reverse(), labels.reverse()).reverse()
-  return files.flatMap((file, index): DraftFiles => {
-    const label = first[index]
-    if (label && label === last[index]) return [{ ...file, label }]
-    return repeatedNames.has(file.name) ? [] : [file]
-  })
+  const first = explicit.size ? [] : orderedLabels(files, labels)
+  if (first.length === files.length) {
+    // The earliest and latest matches bound every valid assignment in the old writer's order.
+    const last = orderedLabels([...files].reverse(), [...labels].reverse()).reverse()
+    const restored = files.flatMap((file, index): DraftFiles => {
+      const label = first[index]
+      if (label && label === last[index]) return [{ ...file, label }]
+      return candidates.get(file.name)?.length === 1 ? [{ ...file, label: file.name }] : []
+    })
+    return { files: restored, reselect: restored.length !== files.length }
+  }
+
+  // After a partial edit, only a label which identifies one path independently can be restored.
+  const recovered = new Map<number, string>([...explicit].map(([label, index]) => [index, label]))
+  let reselect = false
+  for (const label of labels) {
+    if (explicit.has(label)) continue
+    const matching = candidates.get(label) ?? []
+    const index = matching[0]
+    if (matching.length > 1) reselect = true
+    else if (index !== undefined && !recovered.has(index)) recovered.set(index, label)
+  }
+  return {
+    files: files.flatMap((file, index): DraftFiles => {
+      const label = recovered.get(index)
+      return label ? [{ ...file, label }] : []
+    }),
+    reselect,
+  }
 }
 
 function sameMentions(current: readonly DraftMention[], files: DraftFiles): boolean {
@@ -163,9 +196,9 @@ export function useFileMentions({
   editDraft(start: number, end: number, text: string): void
   initial?: DraftFiles
 }) {
-  const [mentions, setMentions] = useState<readonly DraftMention[]>(() =>
-    rebuildMentions(recoverDraftLabels(initial, draftRef.current)),
-  )
+  const [restored] = useState(() => recoverDraftLabels(initial, draftRef.current))
+  const [mentions, setMentions] = useState<readonly DraftMention[]>(() => rebuildMentions(restored.files))
+  const [reselect, setReselect] = useState(restored.reselect)
   // A rejected send returns these exact blocks, without putting draft labels on the wire.
   const [localMentions] = useState(() => new WeakMap<object, DraftMention>())
   const mentionsRef = useRef(mentions)
@@ -177,6 +210,7 @@ export function useFileMentions({
 
   const insert = useCallback(
     (mention: FileMention, range?: { start: number; end: number }) => {
+      setReselect(false)
       const current = mentionsRef.current
       const known = current.find((item) => item.path === mention.path)
       const entry = known ?? {
@@ -244,12 +278,14 @@ export function useFileMentions({
   )
 
   const clear = useCallback(() => {
+    setReselect(false)
     if (mentionsRef.current.length > 0) publish([])
   }, [publish])
   const replace = useCallback(
     (next: DraftFiles) => {
       const current = mentionsRef.current
-      const files = recoverDraftLabels(next, draftRef.current)
+      const { files, reselect } = recoverDraftLabels(next, draftRef.current)
+      setReselect(reselect)
       if (sameMentions(current, files)) return
       const rebuilt = rebuildMentions(files)
       if (!sameMentions(current, rebuilt)) publish(rebuilt)
@@ -295,7 +331,7 @@ export function useFileMentions({
   /** Immediate snapshot for host persistence during the same event that inserts a mention. */
   const snapshot = useCallback(() => mentionsRef.current, [])
 
-  return { mentions, snapshot, insert, blocks, restore, clear, replace, keydown, remove }
+  return { mentions, reselect, snapshot, insert, blocks, restore, clear, replace, keydown, remove }
 }
 
 /** Text styles the overlay copies so its glyphs land exactly on the textarea's. */

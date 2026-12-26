@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
 
@@ -54,18 +54,23 @@ export function sandboxReadPaths(denyPaths: readonly string[], root = '/'): stri
  * parent for this command, without creating a file or directory in the installation home.
  */
 export function sandboxFileMasks(denyPaths: readonly string[], privateFiles: readonly string[]) {
-  const files = new Set(privateFiles.map(canonicalDeny))
-  const fileDenyPaths: string[] = []
+  const files = new Set(
+    privateFiles.map((path) => {
+      const entry = lstatSync(path, { throwIfNoEntry: false })
+      if (entry && !entry.isFile()) throw new Error('private file is not a regular file')
+      return canonicalDeny(path)
+    }),
+  )
+  const fileDenyPaths = new Set<string>()
   const paths = denyPaths.map((path) => {
-    if (!files.has(canonicalDeny(path))) return path
-    try {
-      if (!statSync(path).isFile()) throw new Error('private file is not a regular file')
-      fileDenyPaths.push(path)
-      return path
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (entry?.isFile()) fileDenyPaths.add(path)
+    else if (entry && !entry.isDirectory()) throw new Error('unsupported sandbox deny path type')
+    else if (files.has(canonicalDeny(path))) {
+      if (entry) throw new Error('private file is not a regular file')
       return dirname(path)
     }
+    return path
   })
-  return { denyPaths: [...new Set(paths)], fileDenyPaths }
+  return { denyPaths: [...new Set(paths)], fileDenyPaths: [...fileDenyPaths] }
 }

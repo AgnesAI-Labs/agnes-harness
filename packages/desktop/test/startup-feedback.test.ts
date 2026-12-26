@@ -1,14 +1,17 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { app, dialog, prepareWorkbench, rememberPort, startWorkbench, windows } = vi.hoisted(() => ({
-  app: new EventTarget(),
-  dialog: { showErrorBox: vi.fn() },
-  prepareWorkbench: vi.fn(),
-  rememberPort: vi.fn(),
-  startWorkbench: vi.fn(),
-  windows: [] as TestWindow[],
-}))
+const { app, dialog, openExternal, prepareWorkbench, rememberPort, startWorkbench, windows } = vi.hoisted(
+  () => ({
+    app: new EventTarget(),
+    dialog: { showErrorBox: vi.fn() },
+    openExternal: vi.fn().mockResolvedValue(undefined),
+    prepareWorkbench: vi.fn(),
+    rememberPort: vi.fn(),
+    startWorkbench: vi.fn(),
+    windows: [] as TestWindow[],
+  }),
+)
 
 const url = 'http://127.0.0.1:4183/'
 const portFile = '/synthetic/desktop/workbench-port'
@@ -22,6 +25,9 @@ class TestWindow extends EventEmitter {
   destroyed = false
   minimized = false
   contents = Object.assign(new EventEmitter(), {
+    mainFrame: { url, origin: new URL(url).origin },
+    ipc: new EventEmitter(),
+    loadURL: vi.fn().mockResolvedValue(undefined),
     session: {
       on: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
@@ -111,7 +117,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn() },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
-  shell: {},
+  shell: { openExternal },
   systemPreferences: {},
 }))
 
@@ -171,6 +177,65 @@ async function finishFeedbackLoad(feedback: TestWindow) {
   feedback.emit('ready-to-show')
   await vi.advanceTimersByTimeAsync(0)
 }
+
+it('routes new-window links only from the trusted workbench main frame', async () => {
+  await start()
+  ready.resolve({ url })
+  await vi.advanceTimersByTimeAsync(0)
+  const { contents } = windows[0]
+  const handler = contents.setWindowOpenHandler.mock.calls[0][0]
+  const external = 'https://example.test/help'
+  const internal = `${url}?page=help`
+  for (const target of [external, internal]) {
+    expect(handler({ url: target, referrer: { url } })).toEqual({ action: 'deny' })
+  }
+  expect(openExternal).not.toHaveBeenCalled()
+  expect(contents.loadURL).not.toHaveBeenCalled()
+
+  const main = { sender: contents, senderFrame: contents.mainFrame }
+  const request = (event: object, target: unknown) =>
+    contents.ipc.emit('agh:desktop:open-link', event, target)
+  request({ ...main, senderFrame: { ...contents.mainFrame } }, external)
+  request({ ...main, senderFrame: null }, internal)
+  request({ ...main, sender: {} }, external)
+  request(main, 'file:///tmp/manual.pdf')
+  request(main, 'https://name:password@example.test/')
+  contents.mainFrame.origin = 'https://elsewhere.test'
+  request(main, external)
+  contents.mainFrame.origin = new URL(url).origin
+  const preventDefault = vi.fn()
+  const iframe = { ...contents.mainFrame }
+  contents.emit('will-navigate', { url: external, initiator: iframe, preventDefault })
+  contents.emit('will-redirect', { url: external, isMainFrame: true, initiator: iframe, preventDefault })
+  expect(preventDefault).toHaveBeenCalledTimes(2)
+  expect(openExternal).not.toHaveBeenCalled()
+  expect(contents.loadURL).not.toHaveBeenCalled()
+
+  request(main, external)
+  request(main, internal)
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith(external)
+  expect(contents.loadURL).toHaveBeenCalledExactlyOnceWith(internal)
+})
+
+it('preserves main-frame MHS mail drafts and the external site fallback', async () => {
+  await start()
+  ready.resolve({ url })
+  await vi.advanceTimersByTimeAsync(0)
+  const { contents } = windows[0]
+  const draft = 'mailto:support@agnes-ai.com?subject=Question&body=One%0ATwo'
+  const fallback = 'https://agh.agnes-ai.cn/'
+  const main = { sender: contents, senderFrame: contents.mainFrame }
+  const preventDefault = vi.fn()
+  contents.mainFrame.url = `${url}?page=mhs`
+  contents.emit('will-navigate', { url: draft, initiator: contents.mainFrame, preventDefault })
+  expect(preventDefault).toHaveBeenCalledOnce()
+  contents.ipc.emit('agh:desktop:open-link', main, fallback)
+  contents.ipc.emit('agh:desktop:open-link', main, draft)
+  contents.ipc.emit('agh:desktop:open-link', main, `${draft}&cc=other@example.test`)
+  contents.mainFrame.url = url
+  contents.ipc.emit('agh:desktop:open-link', main, draft)
+  expect(openExternal.mock.calls).toEqual([[draft], [fallback], [draft]])
+})
 
 it('shows no feedback when the workbench finishes startup before the delay', async () => {
   await start()

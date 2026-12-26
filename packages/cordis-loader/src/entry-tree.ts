@@ -58,32 +58,30 @@ interface TransactionMetadata<TImported> {
   readonly stepTimeoutMs?: number
 }
 
+type RestoreRecord<TInstallation> = {
+  readonly kind: 'update' | 'remove'
+  readonly id: string
+  readonly previous: LiveEntry<TInstallation>
+  unmounted: boolean
+  updateFailure?: { cause: unknown }
+  restored?: LiveEntry<TInstallation>
+}
+
 type TransactionRecord<TInstallation> =
   | {
       readonly kind: 'mount'
       readonly id: string
       readonly installation: TInstallation
+      unmounted?: true
     }
-  | {
-      readonly kind: 'update'
-      readonly id: string
-      readonly previous: LiveEntry<TInstallation>
-      attempted: boolean
-      completed: boolean
-    }
-  | {
-      readonly kind: 'remove'
-      readonly id: string
-      readonly previous: LiveEntry<TInstallation>
-      attempted: boolean
-      completed: boolean
-    }
+  | RestoreRecord<TInstallation>
 
 interface InternalTransactionJournal<TInstallation> {
   publicJournal: EntryTreeTransactionJournal
   readonly records: TransactionRecord<TInstallation>[]
   readonly prepared: PreparedEntryTreeTransaction<unknown>
   compensated: boolean
+  compensating?: Promise<void>
 }
 
 const transactionMetadata = new WeakMap<object, TransactionMetadata<unknown>>()
@@ -444,8 +442,7 @@ export class EntryTree<TImported, TInstallation> {
             kind: 'remove',
             id: operation.id,
             previous: { ...current, row: operation.previous },
-            attempted: true,
-            completed: false,
+            unmounted: false,
           }
           records.push(record)
           try {
@@ -454,7 +451,7 @@ export class EntryTree<TImported, TInstallation> {
               timeoutMs,
               `unmount ${operation.id}`,
             )
-            record.completed = true
+            record.unmounted = true
             steps.push({ kind: 'unmount', id: operation.id, status: 'completed' })
           } catch (cause) {
             steps.push({ kind: 'unmount', id: operation.id, status: 'failed' })
@@ -486,8 +483,7 @@ export class EntryTree<TImported, TInstallation> {
           kind: 'update',
           id: operation.id,
           previous: { ...current, row: operation.previous },
-          attempted: true,
-          completed: false,
+          unmounted: false,
         }
         records.push(record)
         try {
@@ -497,13 +493,14 @@ export class EntryTree<TImported, TInstallation> {
             `update ${operation.id}`,
           )
           if (result.status !== 'updated') {
+            record.unmounted = result.status === 'removed'
+            if (result.status === 'restored') record.restored = record.previous
             throw new EntryTreeError(
               result.status === 'removed' ? 'E_ROW_UPDATE_FATAL' : 'E_ROW_UPDATE',
               `row ${operation.id} did not accept its new config`,
               { cause: result.cause },
             )
           }
-          record.completed = true
           working.set(operation.id, { row: operation.next, installation: current.installation })
           steps.push({ kind: 'update', id: operation.id, status: 'completed' })
         } catch (cause) {
@@ -520,13 +517,12 @@ export class EntryTree<TImported, TInstallation> {
           kind: 'remove',
           id: operation.id,
           previous: { ...current, row: operation.previous },
-          attempted: true,
-          completed: false,
+          unmounted: false,
         }
         records.push(record)
         try {
           await this.#step(this.#adapter.unmount(current.installation), timeoutMs, `unmount ${operation.id}`)
-          record.completed = true
+          record.unmounted = true
           working.delete(operation.id)
           steps.push({ kind: 'unmount', id: operation.id, status: 'completed' })
         } catch (cause) {
@@ -573,15 +569,22 @@ export class EntryTree<TImported, TInstallation> {
     }
   }
 
-  async #compensateJournal(journal: EntryTreeTransactionJournal): Promise<void> {
+  #compensateJournal(journal: EntryTreeTransactionJournal): Promise<void> {
     const internal = journalMetadata.get(journal)
-    if (!internal || internal.compensated || journal.status !== 'recovery-required') return
-    const error = await this.#compensateInternal(
-      internal as unknown as InternalTransactionJournal<TInstallation>,
-      new Map(this.#live),
-    )
-    if (error) throw error
-    internal.compensated = true
+    if (!internal || internal.compensated || journal.status !== 'recovery-required') return Promise.resolve()
+    internal.compensating ??= Promise.resolve().then(async () => {
+      try {
+        const error = await this.#compensateInternal(
+          internal as unknown as InternalTransactionJournal<TInstallation>,
+          new Map(this.#live),
+        )
+        if (error) throw error
+        internal.compensated = true
+      } finally {
+        delete internal.compensating
+      }
+    })
+    return internal.compensating
   }
 
   async #compensateInternal(
@@ -595,49 +598,55 @@ export class EntryTree<TImported, TInstallation> {
 
     // New fibers must go away before restoring an old provider, otherwise a failed replacement
     // can leave both generations active in the same Cordis root.
-    for (const record of [...internal.records].reverse()) {
-      if (record.kind !== 'mount') continue
+    const records = [...internal.records].reverse()
+    const blocked = new Set<string>()
+    for (const record of records) {
+      if (record.kind !== 'mount' || record.unmounted) continue
       try {
         await step(this.#adapter.unmount(record.installation), `unmount ${record.id}`)
+        record.unmounted = true
       } catch (error) {
+        blocked.add(record.id)
         errors.push(error)
       }
     }
 
-    for (const record of [...internal.records].reverse()) {
-      if (record.kind !== 'remove') continue
-      try {
-        if (!record.completed)
-          await step(this.#adapter.unmount(record.previous.installation), `unmount ${record.id}`)
-      } catch (error) {
-        errors.push(error)
-      }
-      try {
-        const imported = await this.#freshCompensationImport(prepared, record.previous.row)
-        const installation = await this.#mountStep(record.previous.row, imported, timeoutMs)
-        restored.set(record.id, { row: record.previous.row, installation })
-      } catch (error) {
-        errors.push(error)
-      }
-    }
-
-    for (const record of [...internal.records].reverse()) {
-      if (record.kind !== 'update') continue
-      try {
-        const result = await step(
-          this.#adapter.update(record.previous.installation, record.previous.row),
-          `update ${record.id}`,
-        )
-        if (result.status !== 'updated') throw new Error(`row ${record.id} did not restore its old config`)
-        restored.set(record.id, { row: record.previous.row, installation: record.previous.installation })
-      } catch (error) {
+    const restore = async (record: RestoreRecord<TInstallation>) => {
+      const { id, previous } = record
+      if (record.kind === 'update' && !record.unmounted && !record.updateFailure) {
         try {
-          await step(this.#adapter.unmount(record.previous.installation), `unmount ${record.id}`)
-          const imported = await this.#freshCompensationImport(prepared, record.previous.row)
-          const installation = await this.#mountStep(record.previous.row, imported, timeoutMs)
-          restored.set(record.id, { row: record.previous.row, installation })
-        } catch (restoreError) {
-          errors.push(new AggregateError([error, restoreError], `row ${record.id} config recovery failed`))
+          const result = await step(this.#adapter.update(previous.installation, previous.row), `update ${id}`)
+          if (result.status === 'updated') return previous
+          record.unmounted = result.status === 'removed'
+          throw new Error(`row ${id} did not restore its old config`)
+        } catch (cause) {
+          record.updateFailure = { cause }
+        }
+      }
+      if (!record.unmounted) {
+        await step(this.#adapter.unmount(previous.installation), `unmount ${id}`)
+        record.unmounted = true
+      }
+      const imported = await this.#freshCompensationImport(prepared, previous.row)
+      const installation = await this.#mountStep(previous.row, imported, timeoutMs)
+      return { row: previous.row, installation }
+    }
+
+    for (const kind of ['remove', 'update'] as const) {
+      for (const record of records) {
+        if (record.kind !== kind || blocked.has(record.id)) continue
+        try {
+          record.restored ??= await restore(record)
+          restored.set(record.id, record.restored)
+        } catch (error) {
+          errors.push(
+            record.updateFailure
+              ? new AggregateError(
+                  [record.updateFailure.cause, error],
+                  `row ${record.id} config recovery failed`,
+                )
+              : error,
+          )
         }
       }
     }
