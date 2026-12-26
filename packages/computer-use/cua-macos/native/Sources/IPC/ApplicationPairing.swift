@@ -120,8 +120,7 @@
       let selection = request.query.map { query in Result { try ApplicationTarget.select(query, in: rows) } }
       try check()
       do {
-        try request.review(target: try? selection?.get(), parent: parent,
-          resume: !pending.isEmpty || control.stamp.controlEpoch > 0)
+        try request.review(target: try? selection?.get(), parent: parent, resume: false)
       } catch is CancellationError { finish(request, ["code": "CANCELLED"]) }
       let activity = ActivityTracker.count()
       let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

@@ -306,7 +306,7 @@
       var selectedAppRef: String?
       let selection = try context.withVerifiedSelection {
         let target = try DesktopApproval.select(
-          resume: try ResumeMarker.sharedResume(stamp, controlEpoch: control.stamp.controlEpoch),
+          resume: false,
           approvalExpiresAt: bootstrap.approvalExpiresAt,
           selectedRef: { selectedAppRef = $0 }, verified: { peer = $0 }, checkSession: validate)
         try demand(peer != nil && selectedAppRef != nil)
