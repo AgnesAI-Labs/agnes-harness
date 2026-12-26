@@ -18,17 +18,9 @@ export function connectContextProjection(
 ) {
   const legacy = stores.projectedArtifactRead
   if (!legacy) return
-  const projection = createSpillProjection(dataDir, storage)
+  const projection = createSpillProjection(dataDir, storage, { refreshPages: true })
   const scope = legacy.rpc.scope
   const captureLane = legacy.projection.captureLane
-  const rebuilding = new Map<string, Promise<void>>()
-  function rebuild(session: string) {
-    if (!rebuilding.has(session)) {
-      const task = projection.catchUp(session).finally(() => rebuilding.delete(session))
-      rebuilding.set(session, task)
-      void task.catch(() => undefined)
-    }
-  }
   let auth: ReturnType<typeof openHistoryBindings> | undefined
   async function lookup(
     session: string,
@@ -45,7 +37,7 @@ export function connectContextProjection(
     )
       return { code: 'DENIED' }
     if (!(await storage.contextV2.inspect(session))) return { code: 'NOT_FOUND' }
-    const result = await projection.read(
+    return projection.read(
       session,
       lane,
       sha,
@@ -73,12 +65,8 @@ export function connectContextProjection(
           authority.historyAuthorizer.authorize(capture.ctx, deps, capture.snapshot).allow
       },
       maxBytes,
+      signal,
     )
-    if ('code' in result) {
-      if (result.code === 'UNAVAILABLE') rebuild(session)
-      return result
-    }
-    return result
   }
   const read = contextArtifactReader({
     lookup,

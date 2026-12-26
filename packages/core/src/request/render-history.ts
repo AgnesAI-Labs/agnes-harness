@@ -164,7 +164,9 @@ export function toMessage(
   }
   let msg: RequestMessage
   if (node.kind === 'tool_result') {
-    const blocks = blocksOf(d.content)
+    const contentBlocks = blocksOf(d.content)
+    const blocks =
+      history && source?.structured ? history.toolArtifacts(source, contentBlocks) : contentBlocks
     // A retry starts with a smaller manifest. The file notice depends only on immutable links.
     const notice =
       media && blocks.some(isToolImageLink)

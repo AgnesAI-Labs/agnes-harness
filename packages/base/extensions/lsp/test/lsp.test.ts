@@ -1,10 +1,10 @@
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bundledExtensionManifest, type Disposer } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Diagnostic } from '../src/client.js'
 import { serverEnv } from '../src/env.js'
 import { formatAuto, formatTool } from '../src/format.js'
@@ -89,6 +89,107 @@ describe('servers', () => {
     })
     expect(Object.keys(env).sort()).toEqual(['GOPATH', 'HOME', 'LC_ALL', 'PATH'])
   })
+})
+
+describe('gopls workspace cache', () => {
+  const marker = '.agnes-lsp/.gitignore'
+  const setup = (installed: boolean, existing = false) => {
+    const ctx = lspContext(undefined, {
+      'main.go': 'package main\n',
+      ...(existing ? { [marker]: '*\n' } : {}),
+    })
+    const open = vi.fn(async () => {
+      throw new Error('E_WORKSPACE_CLOSED: workspace invocation is closed')
+    })
+    ctx.sandbox.openProcess = open
+    const lsp = new LspSessions()
+    const install = fakeInstall(installed ? ['gopls'] : [], false)
+    lsp.configure({ searchPath: install.searchPath })
+    return { ctx, open, lsp, install }
+  }
+
+  it.each(['missing binary', 'no create', 'EROFS', 'EACCES', 'EPERM', 'EIO'])(
+    'distinguishes installation from cache preparation without starting a process: %s',
+    async (mode) => {
+      const { ctx, open, lsp, install } = setup(mode !== 'missing binary')
+      try {
+        const before = new Map(ctx.mem.files)
+        if (mode === 'no create') delete ctx.fs.create
+        else
+          ctx.fs.create = async () => {
+            throw Object.assign(new Error(`${mode}: ${ctx.cwd}/private`), { code: mode })
+          }
+        const [report] = await lsp.check(ctx, ['main.go'])
+        expect(open).not.toHaveBeenCalled()
+        expect(ctx.mem.files).toEqual(before)
+        if (mode === 'missing binary') {
+          expect(report?.note).toMatch(/gopls.*not found on PATH.*install/)
+          expect(report?.note).not.toContain('.agnes-lsp')
+        } else {
+          expect(report?.note).toMatch(/gopls.*writable isolated cache.*\.agnes-lsp/)
+          expect(report?.note).toMatch(mode === 'EIO' ? /could not prepare/ : /workspace is not writable/)
+          expect(report?.note).not.toMatch(/install|PATH|remove|private/i)
+          expect(report?.note).not.toContain(ctx.cwd)
+        }
+      } finally {
+        await lsp.dispose()
+        rmSync(install.root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it.each(['existing', 'writable', 'concurrent create', 'closed', 'cancelled'])(
+    'requests a confined gopls process with a prepared cache: %s',
+    async (mode) => {
+      const { ctx, open, lsp, install } = setup(true, mode === 'existing')
+      try {
+        const create = ctx.fs.create
+        if (!create) throw new Error('missing fs.create')
+        const spy = vi.fn(create)
+        ctx.fs.create = spy
+        if (mode === 'concurrent create')
+          spy.mockImplementationOnce(async (path, data) => {
+            await create(path, data)
+            throw new Error('EEXIST')
+          })
+        if (mode === 'closed' || mode === 'cancelled') {
+          const controller = new AbortController()
+          spy.mockImplementationOnce(async () => {
+            if (mode === 'closed') throw new Error('E_WORKSPACE_CLOSED: workspace invocation is closed')
+            controller.abort()
+            throw controller.signal.reason
+          })
+          await lsp.check({ ...ctx, signal: controller.signal }, ['main.go'])
+          expect(open).not.toHaveBeenCalled()
+        }
+        await lsp.check(ctx, ['main.go'])
+        if (mode === 'existing') expect(spy).not.toHaveBeenCalled()
+        expect(new TextDecoder().decode(await ctx.fs.read(join(ctx.cwd, marker)))).toBe('*\n')
+        expect(open).toHaveBeenCalledWith({
+          argv: [join(install.searchPath, 'gopls')],
+          cwd: ctx.cwd,
+          env: {
+            ...serverEnv(),
+            PATH: install.searchPath,
+            GOPLSCACHE: join(ctx.cwd, '.agnes-lsp', 'gopls'),
+            GOCACHE: join(ctx.cwd, '.agnes-lsp', 'go-build'),
+            GOPATH: expect.any(String),
+            GOMODCACHE: expect.any(String),
+            GOENV: 'off',
+            GOTOOLCHAIN: 'local',
+            GOPROXY: 'off',
+            GOFLAGS: '-mod=readonly',
+            CGO_ENABLED: '0',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_NOSYSTEM: '1',
+          },
+        })
+      } finally {
+        await lsp.dispose()
+        rmSync(install.root, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe('binary resolution', () => {
