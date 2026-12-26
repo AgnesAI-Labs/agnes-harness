@@ -1,7 +1,49 @@
 #if DEBUG || AGH_RELEASE
   import AppKit
+  import CUADomain
+  import CUAPresentation
   import Darwin
   import Foundation
+
+  /// Serializes encrypted work replies and visual events on one connection lane.
+  private final class WorkFrameWriter {
+    private let lane: AuthenticatedLane
+    private let file: FileHandle
+    private let lock = NSLock()
+
+    init(lane: AuthenticatedLane, file: FileHandle) {
+      self.lane = lane
+      self.file = file
+    }
+
+    func send(_ data: Data) throws {
+      try lock.withLock {
+        try file.write(contentsOf: lane.seal(data))
+      }
+    }
+  }
+
+  private final class VisualEventWriter {
+    private let writer: WorkFrameWriter
+    private let lock = NSLock()
+    private var streamSeq = 0
+
+    init(writer: WorkFrameWriter) { self.writer = writer }
+
+    func send(_ action: VisualFeedbackAction) {
+      lock.withLock {
+        streamSeq += 1
+        let frame: Object = [
+          "kind": "event", "streamSeq": streamSeq, "epoch": 0, "topic": "visual",
+          "payload": action.jsonObject,
+        ]
+        guard let data = try? JSONSerialization.data(
+          withJSONObject: frame, options: [.withoutEscapingSlashes])
+        else { return }
+        try? writer.send(data)
+      }
+    }
+  }
 
   // Private Host pipes only. The diagnostic mode has no app or desktop authority.
   public enum DiagnosticSession {
@@ -250,6 +292,18 @@
         withExtendedLifetime(arbiter) {}
       }
       try reply(ready, ["proof": session.ready])
+      let workWriter = WorkFrameWriter(lane: session.work, file: IndependentLaunch.file(1))
+      let visualWriter = context.map { _ in VisualEventWriter(writer: workWriter) }
+      if let context, let visualWriter {
+        VisualCoordinator.shared.register(connection: context.connectionId) { action in
+          visualWriter.send(action)
+        }
+      }
+      defer {
+        if let context, visualWriter != nil {
+          VisualCoordinator.shared.unregister(connection: context.connectionId)
+        }
+      }
       let selected = target.flatMap(ProcessRef.init)
       if target != nil && selected == nil { throw Refusal.unavailable }
       let controlDone = DispatchGroup()
@@ -342,7 +396,7 @@
         }
         result["seq"] = seq
         let data = try JSONSerialization.data(withJSONObject: result, options: [.withoutEscapingSlashes])
-        try IndependentLaunch.file(1).write(contentsOf: session.work.seal(data))
+        try workWriter.send(data)
       }
     }
   }

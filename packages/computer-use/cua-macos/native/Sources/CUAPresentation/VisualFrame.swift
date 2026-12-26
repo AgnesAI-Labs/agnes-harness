@@ -42,3 +42,41 @@ package enum VisualEvent {
   case drag(to: CGPoint, durationMs: Int)
   case release
 }
+
+package enum VisualGesture: Equatable, Sendable {
+  case move
+  case click(count: Int, hold: Int)
+  case drag(to: CGPoint, milliseconds: Int)
+}
+
+package enum VisualFeedbackAction: Equatable, Sendable {
+  case light(window: UInt32, owner: String)
+  case point(window: UInt32, owner: String, sequence: Int, x: Double, y: Double, gesture: VisualGesture)
+  case clear(owner: String)
+  case clearAll
+
+  package var jsonObject: [String: Any] {
+    switch self {
+    case .light(let window, let owner):
+      return ["kind": "light", "owner": owner, "window": String(window)]
+    case .point(let window, let owner, let sequence, let x, let y, let gesture):
+      let value: [String: Any]
+      switch gesture {
+      case .move:
+        value = ["kind": "move"]
+      case .click(let count, let hold):
+        value = ["kind": "click", "count": count, "holdMs": hold]
+      case .drag(let end, let milliseconds):
+        value = ["kind": "drag", "toX": Double(end.x), "toY": Double(end.y), "durationMs": milliseconds]
+      }
+      return [
+        "kind": "point", "owner": owner, "window": String(window), "sequence": sequence,
+        "x": x, "y": y, "gesture": value,
+      ]
+    case .clear(let owner):
+      return ["kind": "clear", "owner": owner]
+    case .clearAll:
+      return ["kind": "clearAll"]
+    }
+  }
+}

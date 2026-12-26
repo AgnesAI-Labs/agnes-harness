@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
-import type { Connection, LaunchSpec, Lease, Method, StopResult, WireFrame } from '@agnes/cua-contract'
+import type {
+  Connection,
+  LaunchSpec,
+  Lease,
+  Method,
+  StopResult,
+  VisualFeedbackAction,
+  WireFrame,
+} from '@agnes/cua-contract'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { createHeldInputs } from './inputs.js'
@@ -154,6 +162,7 @@ function session(
   const owners = new Set<string>()
   const closing = new Map<string, { lease: Lease; done: Promise<StopResult> }>()
   const writes = new Set<string>()
+  const visualListeners = new Set<(event: VisualFeedbackAction) => void>()
   const draining = new Set<Lease>()
   const lifetime = new AbortController()
   const inputIsolation = new AbortController()
@@ -181,6 +190,7 @@ function session(
     if (disposed) return
     disposed = true
     if (inputs.pending || draining.size) inputIsolation.abort()
+    visualListeners.clear()
     lifetime.abort()
     clearInterval(timer)
     keys.work.destroy()
@@ -211,6 +221,16 @@ function session(
           }
           epoch = x.epoch
           streamSeq = x.streamSeq
+          if (x.topic === 'visual') {
+            const action = structuredClone(x.payload) as VisualFeedbackAction
+            for (const listener of visualListeners) {
+              try {
+                listener(action)
+              } catch {
+                // Presentation failures never affect the execution connection.
+              }
+            }
+          }
           t.onEvent?.(x)
           continue
         }
@@ -449,7 +469,7 @@ function session(
   return {
     peer: Object.freeze({ spec, connection, closed: lifetime.signal, inputIsolation: inputIsolation.signal }),
     async feedback(lease, control) {
-      requireWire(spec.platform === 'darwin')
+      requireWire(spec.platform === 'darwin' || spec.platform === 'win32')
       active(lease)
       const { method, ...payload } = control
       requireWire(['turn.begin', 'turn.end', 'feedback.keepAlive', 'feedback.preference'].includes(method))
@@ -684,6 +704,12 @@ function session(
     async close(lease, signal) {
       requireWire(!signal.aborted && lease.connection === connection)
       return observe(close(lease), signal)
+    },
+    onVisual(listener) {
+      visualListeners.add(listener)
+      return () => {
+        visualListeners.delete(listener)
+      }
     },
     async dispose() {
       dispose()

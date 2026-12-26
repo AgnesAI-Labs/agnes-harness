@@ -118,8 +118,7 @@ extension WindowRef {
     let source = try await resolve(policy, check: check)
     // The independent-window filter includes only this exact source. Never
     // depend on NSWindow.sharingType or switch to a display crop.
-    guard source.windowID != kCGNullWindowID, !OverlayPanelRegistry.contains(source.windowID),
-      owner.pid != getpid() else { throw Refusal.forbidden }
+    guard source.windowID != kCGNullWindowID, owner.pid != getpid() else { throw Refusal.forbidden }
     let filter = SCContentFilter(desktopIndependentWindow: source)
     let surface = CaptureSurface(window: source.windowID, bounds: source.frame,
       content: filter.contentRect, scale: CGFloat(filter.pointPixelScale))

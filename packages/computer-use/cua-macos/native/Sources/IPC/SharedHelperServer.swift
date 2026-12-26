@@ -37,6 +37,9 @@
     }
 
     public static func run() throws -> Never {
+      // This process serves authenticated connections until its explicit shutdown path runs.
+      // AppKit automatic termination would otherwise reclaim it after any temporary panel closes.
+      ProcessInfo.processInfo.disableAutomaticTermination("Serves authenticated desktop sessions")
       let app = NSApplication.shared
       try demand(getppid() == 1 && Bundle.main.bundleIdentifier == InstalledApp.identifier)
       app.setActivationPolicy(.accessory)

@@ -384,6 +384,23 @@ internal static class ProtocolRuntime
         if (!accepted) throw new WireRefusal("DENIED");
     }
 
+    private static void ValidateFeedback(ParsedRequest request)
+    {
+        if (request.LeaseId is null || request.Payload.ValueKind != JsonValueKind.Object)
+            throw new WireRefusal("DENIED");
+        var payload = request.Payload;
+        var expected = request.Method is "turn.begin" or "feedback.preference" ? 2 : 1;
+        if (payload.EnumerateObject().Count() != expected ||
+            !payload.TryGetProperty("turn", out var turn) || turn.ValueKind != JsonValueKind.String ||
+            turn.GetString() is not { Length: > 0 and <= 1024 } text ||
+            text.Any(char.IsWhiteSpace) || text.Contains('/') || text.Contains('\\'))
+            throw new WireRefusal("DENIED");
+        if (expected == 2 &&
+            (!payload.TryGetProperty("animation", out var animation) ||
+             animation.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+            throw new WireRefusal("DENIED");
+    }
+
     private sealed class HandshakeResult(string ready, AuthenticatedLane work, AuthenticatedLane control,
         string connection, string requestId, long seq)
     {
@@ -393,6 +410,34 @@ internal static class ProtocolRuntime
         internal string Connection { get; } = connection;
         internal string RequestId { get; } = requestId;
         internal long Seq { get; } = seq;
+    }
+
+    private sealed class WorkEventWriter(AuthenticatedLane lane, Stream output)
+    {
+        private readonly object gate = new();
+        private long streamSeq;
+
+        private void Write(byte[] record)
+        {
+            var packet = lane.Seal(record);
+            output.Write(packet);
+            output.Flush();
+        }
+
+        internal void Send(byte[] record)
+        {
+            lock (gate) Write(record);
+        }
+
+        internal void SendEvent(object payload)
+        {
+            lock (gate)
+            {
+                streamSeq++;
+                var frame = new { kind = "event", streamSeq, epoch = 0, topic = "visual", payload };
+                Write(JsonSerializer.SerializeToUtf8Bytes(frame, WireJson.Options));
+            }
+        }
     }
 
     private sealed class WindowsExecutionRuntime
@@ -458,6 +503,9 @@ internal static class ProtocolRuntime
             controlLane = handshake.Control;
             connection = handshake.Connection;
 
+            WriteHelloResponse(handshake.RequestId, handshake.Seq, new Dictionary<string, object?> { ["proof"] = handshake.Ready });
+            var workEventWriter = new WorkEventWriter(workLane, stdout);
+            state.Visual = new VisualFeedback(workEventWriter.SendEvent);
             var controlThread = new Thread(ControlLoop)
             {
                 IsBackground = true,
@@ -465,7 +513,6 @@ internal static class ProtocolRuntime
             };
             controlThread.Start();
             StartWatchers();
-            WriteHelloResponse(handshake.RequestId, handshake.Seq, new Dictionary<string, object?> { ["proof"] = handshake.Ready });
 
             var session = new WorkSession(connection, streamKey, fence, executor, state, config,
                 bootstrap.Device, bootstrap.Desktop, active);
@@ -518,22 +565,18 @@ internal static class ProtocolRuntime
                     Cleanup(77);
                     return 77;
                 }
-                byte[] packet;
-                try { packet = workLane.Seal(bytes); }
-                catch (Exception error) when (error is WireRefusal or CryptographicException)
+                try { workEventWriter.Send(bytes); }
+                catch (Exception error) when (error is IOException)
                 {
-                    Cleanup(77);
-                    return 77;
-                }
-                try
-                {
-                    stdout.Write(packet);
-                    stdout.Flush();
-                }
-                catch (IOException)
-                {
+                    _ = error;
                     Cleanup(0);
                     return 0;
+                }
+                catch (Exception error) when (error is WireRefusal or CryptographicException)
+                {
+                    _ = error;
+                    Cleanup(77);
+                    return 77;
                 }
             }
         }
@@ -677,6 +720,17 @@ internal static class ProtocolRuntime
                             var receipt = fence.Stop(leaseId, null);
                             active.Cancel();
                             response["payload"] = receipt;
+                            break;
+                        }
+                        case "turn.begin":
+                        case "turn.end":
+                        case "feedback.preference":
+                        case "feedback.keepAlive":
+                        {
+                            ValidateFeedback(request);
+                            fence.Check(request.LeaseId!);
+                            state.Visual!.Handle(request.Method, request.Payload);
+                            response["payload"] = new Dictionary<string, object?>();
                             break;
                         }
                         default:

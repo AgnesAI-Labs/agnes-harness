@@ -7,6 +7,7 @@ import {
   either,
   type Fields,
   int,
+  numeric,
   object,
   one,
   positive,
@@ -200,7 +201,27 @@ export type Role = 'execution' | 'management'
 const management = one('guide.present', 'guide.dismiss', 'permission.probe')
 const control = one('cancel', 'revoke')
 const correlation = { seq: positive, requestId: ref }
+const visualGesture = either(
+  shape({ kind: one('move') }),
+  shape({ kind: one('click'), count: int(1, 2), holdMs: int(0, 600_000) }),
+  shape({ kind: one('drag'), toX: numeric, toY: numeric, durationMs: int(0, 600_000) }),
+)
+const visual = either(
+  shape({ kind: one('light'), owner: ref, window: ref }),
+  shape({
+    kind: one('point'),
+    owner: ref,
+    window: ref,
+    sequence: positive,
+    x: numeric,
+    y: numeric,
+    gesture: visualGesture,
+  }),
+  shape({ kind: one('clear'), owner: ref }),
+  shape({ kind: one('clearAll') }),
+)
 const eventRules: Fields = {
+  visual,
   cue: shape({
     owner: ref,
     leaseId: ref,

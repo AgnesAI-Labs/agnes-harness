@@ -12,6 +12,7 @@ internal sealed class ClientState
     internal Guid Connection { get; } = Guid.NewGuid();
     /// <summary>The connection's <c>prepare</c> frames, present once the client's hello is accepted.</summary>
     internal OperationPrepare? OperationPrepare { get; set; }
+    internal VisualFeedback? Visual { get; set; }
     internal WaitPixelBaseline? Pixels { get; set; }
     internal WaitWindowsBaseline? WindowsBaseline { get; set; }
     internal Dictionary<string, AppState> Apps { get; } = new(StringComparer.Ordinal);
@@ -173,7 +174,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var current = site.Window.Geometry(site.App, context);
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
-            operation => operation.Perform());
+            operation =>
+            {
+                if (operation.Pointer is { } site)
+                    state.Visual?.Point(site.Window, site.Target.X, site.Target.Y, site.Target.Gesture);
+                return operation.Perform();
+            });
     }
 
     // Each case makes every check that can refuse the operation before it acts, and returns the step that acts. A read
@@ -184,7 +190,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         var cancellation = context.Cancellation;
         void Record(WindowState? window)
         {
-            if (window != null) activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId);
+            if (window != null)
+            {
+                activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId);
+                state.Visual?.Light(window);
+            }
         }
         ActionResult ReleaseSystem(string handle, string name, bool keyboard)
         {
@@ -404,9 +414,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 return new(async () =>
                 {
                     if (showDiff) state.Notifications ??= new WindowNotifications(config.MaxDiffNotifications);
-                    return await activity.Observe(state.Connection, app.Handle, target.Id, target.ProcessId,
+                    var result = await activity.Observe(state.Connection, app.Handle, target.Id, target.ProcessId,
                         () => mta.Invoke(() => Accessibility.State(app, target.Id, maxElements, maxDepth, includeMenus,
                             details, showDiff, state.Notifications, context), cancellation));
+                    state.Visual?.Light(target);
+                    return result;
                 });
             }
             case "activate":
@@ -435,7 +447,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var typing = new object();
                 var type = Input.ResolveType(app, target, String(parameters, "text"), context, () =>
                     activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing));
-                return new(async () => { await type(); return SampleActionResult(foreground); });
+                return new(async () =>
+                {
+                    await type();
+                    state.Visual?.Light(target);
+                    return SampleActionResult(foreground);
+                });
             }
             case "paste":
             {

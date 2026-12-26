@@ -535,17 +535,23 @@ extension FrameTests {
 }
 
 extension FrameTests {
-  final class OverlayRecorder: OverlayPresenting {
-    var lights: [(window: CGWindowID, owner: String)] = []
-    var points: [(window: CGWindowID, point: CGPoint, gesture: OverlayGesture, owner: String, seq: Int)] = []
+  final class OverlayRecorder: VisualPresenting {
+    var lights: [(window: UInt32, owner: String)] = []
+    var points: [(window: UInt32, point: CGPoint, gesture: VisualGesture, owner: String, seq: Int)] = []
     var clears: [String] = []
     var clearsAll = 0
-    func light(window: CGWindowID, owner: String) { lights.append((window, owner)) }
-    func point(window: CGWindowID, at point: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int) {
-      points.append((window, point, gesture, owner, sequence))
+    func deliver(connection: String?, event: VisualFeedbackAction) {
+      switch event {
+      case .light(let window, let owner):
+        lights.append((window, owner))
+      case .point(let window, let owner, let sequence, let x, let y, let gesture):
+        points.append((window, CGPoint(x: x, y: y), gesture, owner, sequence))
+      case .clear(let owner):
+        clears.append(owner)
+      case .clearAll:
+        clearsAll += 1
+      }
     }
-    func clear(owner: String) { clears.append(owner) }
-    func clearAll() { clearsAll += 1 }
   }
 
   func testFeedbackTracksAndPresentsAuthorizedOperations() throws {
@@ -582,7 +588,7 @@ extension FrameTests {
     }
     XCTAssertEqual(count, 2)
     XCTAssertEqual(hold, 0)
-    XCTAssertEqual(presenter.points[0].point, point)
+    XCTAssertEqual(presenter.points[0].point, CGPoint(x: 30, y: 95))
     XCTAssertEqual(presenter.points[0].owner, "one")
     // Older sequence numbers and points outside the target are ignored.
     coordinator.post(stream, seq: 1, point: rect.origin, event: .move)
@@ -593,7 +599,7 @@ extension FrameTests {
     guard case .drag(let end, let ms) = presenter.points[1].gesture else {
       return XCTFail("Expected drag gesture")
     }
-    XCTAssertEqual(end, CGPoint(x: -500, y: 80))
+    XCTAssertEqual(end, CGPoint(x: 100, y: 130))
     XCTAssertEqual(ms, 300)
     // A lease probe with no cancelEpoch does not erase or renew the observation.
     coordinator.acquire(connection: "a", turn: "one", fence: a, lease: "lease",
@@ -617,7 +623,7 @@ extension FrameTests {
     let repositioned = try XCTUnwrap(coordinator.track(repeated, target: target) { true })
     coordinator.verify(repositioned)
     coordinator.post(repositioned, seq: 1, point: CGPoint(x: -470, y: 45), event: .move)
-    XCTAssertEqual(presenter.points.last?.point, CGPoint(x: -470, y: 45))
+    XCTAssertEqual(presenter.points.last?.point, CGPoint(x: 130, y: 95))
     // A second connection takes ownership and clears the first connection's drawing.
     coordinator.beginTurn(connection: "b", turn: "one")
     coordinator.acquire(connection: "b", turn: "one", fence: b, lease: "lease",
@@ -642,7 +648,20 @@ extension FrameTests {
     XCTAssertEqual(presenter.clears.last, "one")
   }
 
-  func testFeedbackMapsLogicalPointsAndExcludesItsPanels() {
+  func testVisualFeedbackActionEncodesTheWirePayload() throws {
+    let action = VisualFeedbackAction.point(
+      window: 42, owner: "turn", sequence: 3, x: 12.5, y: 30,
+      gesture: .drag(to: CGPoint(x: 40.5, y: 30), milliseconds: 200))
+    let data = try JSONSerialization.data(withJSONObject: action.jsonObject)
+    XCTAssertEqual(
+      try JSONSerialization.jsonObject(with: data) as? NSDictionary,
+      [
+        "kind": "point", "owner": "turn", "window": "42", "sequence": 3, "x": 12.5, "y": 30,
+        "gesture": ["kind": "drag", "toX": 40.5, "toY": 30, "durationMs": 200],
+      ] as NSDictionary)
+  }
+
+  func testFeedbackMapsLogicalPoints() {
     let display = CGRect(x: -1440, y: -120, width: 1440, height: 900)
     let cocoa = CGRect(x: -1440, y: 100, width: 1440, height: 900)
     let rect = CGRect(x: -700, y: -60, width: 600, height: 400)
@@ -654,13 +673,6 @@ extension FrameTests {
     XCTAssertNil(VisualTarget.cocoaPoint(rect.origin, display: display, screen: cocoa.insetBy(dx: 1, dy: 0)))
     XCTAssertNil(VisualTarget.panelFrame(rect.offsetBy(dx: 200, dy: 0),
       display: display, screen: cocoa))
-    let panel = WindowLayer(id: 7, pid: getpid(), bounds: rect, layer: 3, alpha: 1)
-    let cover = WindowLayer(id: 8, pid: getpid(), bounds: rect, layer: 3, alpha: 1)
-    let foreign = WindowLayer(id: 7, pid: getpid() + 1, bounds: rect, layer: 3, alpha: 1)
-    XCTAssertTrue(panel.isFeedback(7))
-    XCTAssertFalse(cover.isFeedback(7))
-    XCTAssertFalse(foreign.isFeedback(7))
-    XCTAssertFalse(panel.isFeedback(nil))
   }
 
   func testFeedbackCannotOutliveItsLastHostSignalBeforeFirstObservation() throws {
@@ -688,51 +700,6 @@ extension FrameTests {
     now += .milliseconds(700)
     coordinator.verify(live)
     XCTAssertEqual(presenter.clears, ["t"])
-  }
-}
-
-extension FrameTests {
-  func testOverlayPresenceHoldsAcrossOwnersAndFades() {
-    var now = ContinuousClock.now
-    var presence = OverlayPresence()
-    presence.hold("a", until: now.advanced(by: .seconds(1)))
-    presence.hold("b", until: now.advanced(by: .seconds(2)))
-    XCTAssertEqual(presence.phase(at: now, fades: true), .shown)
-    now += .seconds(1.5)
-    XCTAssertEqual(presence.phase(at: now, fades: true), .shown)
-    now += .seconds(0.75)
-    guard case .fading(let first) = presence.phase(at: now, fades: true) else {
-      return XCTFail("Expected a fade after the last owner leaves")
-    }
-    XCTAssertLessThanOrEqual(first, 1)
-    XCTAssertGreaterThan(first, 0)
-    now += .seconds(0.5)
-    guard case .fading(let middle) = presence.phase(at: now, fades: true) else {
-      return XCTFail("Expected a continuing fade")
-    }
-    XCTAssertLessThan(middle, first)
-    now += .seconds(0.6)
-    XCTAssertEqual(presence.phase(at: now, fades: true), .gone)
-    presence.hold("c", until: now.advanced(by: .seconds(1)))
-    now += .seconds(1.1)
-    XCTAssertEqual(presence.phase(at: now, fades: false), .gone)
-  }
-
-  func testOverlayPointerMotionTimingAndRipple() {
-    XCTAssertEqual(OverlayPointerMotion.grip, 0.2)
-    XCTAssertEqual(OverlayPointerMotion.duration(distance: 0.3), 0)
-    XCTAssertGreaterThan(OverlayPointerMotion.duration(distance: 320), 0)
-    XCTAssertEqual(OverlayPointerMotion.duration(distance: 100, drag: 250), 0.25)
-    XCTAssertEqual(OverlayPointerMotion.contacts(count: 1).map(\.at), [0.075])
-    XCTAssertEqual(OverlayPointerMotion.contacts(count: 2).count, 2)
-    XCTAssertEqual(OverlayPointerMotion.hold(count: 1, drag: true), 0.275)
-    XCTAssertEqual(OverlayPointerMotion.cooldown(elapsed: 0, pressed: false), 0)
-    XCTAssertGreaterThan(OverlayPointerMotion.cooldown(elapsed: 0, pressed: true, releaseDelay: 0.3), 0)
-    let ripple = OverlayPointerMotion.ripple(0.5, size: 1)
-    XCTAssertGreaterThan(ripple.radius, 3)
-    XCTAssertGreaterThan(ripple.fade, 0)
-    XCTAssertGreaterThan(ripple.fill, 0)
-    XCTAssertLessThan(ripple.fill, 1)
   }
 }
 

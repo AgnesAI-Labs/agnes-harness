@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, type FSWatcher, openSync, readFileSync, watch } from 'node:fs'
 import { join } from 'node:path'
-import type { Connection, FeedbackControl, Lease } from '@agnes/cua-contract'
+import type { Connection, FeedbackControl, Lease, VisualFeedbackAction } from '@agnes/cua-contract'
+import { type Animator, type AnimatorRequest, sharedAnimator } from './animator.js'
 import { desktopFilesAvailable, privateFile } from './desktop-files.js'
 
 const preference = 'desktop-control-prefs.json'
@@ -27,10 +28,17 @@ const turns = new WeakMap<AbortSignal, () => void>()
 
 // Only the Host can start this on an active turn. Do not run this timer
 // from connection liveness or infer a turn from the latest tool invocation.
-export function desktopFeedback(home: string, connection: Pick<Connection, 'feedback'>) {
+export function desktopFeedback(
+  home: string,
+  connection: Pick<Connection, 'feedback' | 'onVisual'>,
+  animator: Pick<Animator, 'request'> = sharedAnimator(),
+) {
   let active: { lease: Lease; signal: AbortSignal; ready: Promise<void>; finish(): void } | undefined
   function end() {
     active?.finish()
+  }
+  function animate(request: AnimatorRequest) {
+    void animator.request(request).catch(() => undefined)
   }
   async function begin(lease: Lease, signal: AbortSignal) {
     // A cancelled caller can arrive after a new turn has taken ownership.
@@ -54,12 +62,49 @@ export function desktopFeedback(home: string, connection: Pick<Connection, 'feed
     })
     let enabled = animation(home)
     let sending = false
+    let stopVisual: (() => void) | undefined
+    let drew = false
+
+    function forwardVisual(event: VisualFeedbackAction) {
+      if (active?.finish !== finish) return
+      if (event.kind === 'clearAll') {
+        drew = true
+        animate({ method: 'clearAll' })
+        return
+      }
+      if (event.owner !== turn) return
+      if (event.kind === 'light') {
+        drew = true
+        animate({ method: 'light', owner: turn, window: event.window })
+      } else if (event.kind === 'point') {
+        if (!enabled) return
+        drew = true
+        animate({
+          method: 'point',
+          owner: turn,
+          window: event.window,
+          x: event.x,
+          y: event.y,
+          gesture: event.gesture,
+          timeoutMs: 10000,
+        })
+      } else if (event.kind === 'clear' && drew) {
+        animate({ method: 'clear', owner: turn })
+      }
+    }
 
     function finish() {
       if (active?.finish !== finish) return
       active = undefined
       if (turns.get(signal) === finish) turns.delete(signal)
       signal.removeEventListener('abort', finish)
+      try {
+        stopVisual?.()
+      } catch {
+        // Presentation cleanup must never block execution cleanup.
+      }
+      stopVisual = undefined
+      if (drew) animate({ method: 'clear', owner: turn })
       clearInterval(timer)
       release()
       watcher?.close()
@@ -78,11 +123,17 @@ export function desktopFeedback(home: string, connection: Pick<Connection, 'feed
       const next = animation(home)
       if (enabled === next) return
       enabled = next
+      if (!next && drew) animate({ method: 'clearAll' })
       void send({ method: 'feedback.preference', turn, animation: next })
     }
     active = { lease, signal, ready, finish }
     turns.set(signal, finish)
     signal.addEventListener('abort', finish, { once: true })
+    try {
+      stopVisual = connection.onVisual?.(forwardVisual)
+    } catch {
+      stopVisual = undefined
+    }
     try {
       // Desktop replaces the file atomically, so track the directory.
       watcher = watch(home, { persistent: false }, (_, name) => {

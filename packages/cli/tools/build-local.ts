@@ -29,6 +29,7 @@ import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
 import { consumeVendorCss } from '../../../tools/web-vendor-css.mjs'
 import { xSurface } from '../../../tools/web-x-surface.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
+import { buildAnimator } from '../../computer-use/computer-use/scripts/build-animator.mjs'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
@@ -367,6 +368,10 @@ async function buildLocal(
       : windowsCua
         ? buildWindowsPayload(repoPackages, out)
         : undefined
+  if (pair) {
+    const { platform, arch } = process // guards-allow-platform: build the animator for the target runtime.
+    buildAnimator({ outputDirectory: join(out, 'native', 'bin', `${platform}-${arch}`), platform, arch })
+  }
   await copyRipgrep(out)
   const digests = await copyBundledPlugins(out, payloadVersion)
   const integrity = digests[computerUsePayload]
@@ -567,12 +572,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const parsed = parseBuildArgs(process.argv.slice(2))
   const { version: packageVersion } = JSON.parse(await readFile(join(cliRoot, 'package.json'), 'utf8'))
   const declaredVersion = typeof packageVersion === 'string' ? packageVersion : '0.0.0'
-  const { out, ...metadata } = resolveBuildTarget(
+  const target = resolveBuildTarget(
     parsed,
     declaredVersion,
     process.env.AGNES_BUILD_DISTRIBUTION,
     process.env.AGH_CU_BUILD,
   )
+  const { out } = target
+  const metadata = {
+    ...target,
+    macCua: 'macCua' in target && target.macCua === true,
+    windowsCua: 'windowsCua' in target && target.windowsCua === true,
+  }
   const transaction = await beginRuntimeDirectory(out)
   try {
     await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))

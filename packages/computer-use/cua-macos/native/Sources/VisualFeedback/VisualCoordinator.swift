@@ -41,30 +41,10 @@ final class VisualStream {
   }
 }
 
-/// Presentation sink for authorized visual feedback. The production sink forwards to the
-/// native window overlay on the main actor; tests substitute a recorder.
-protocol OverlayPresenting: AnyObject {
-  func light(window: CGWindowID, owner: String)
-  func point(window: CGWindowID, at point: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int)
-  func clear(owner: String)
-  func clearAll()
-}
-
-final class LiveOverlayPresenter: OverlayPresenting {
-  func light(window: CGWindowID, owner: String) {
-    Task { @MainActor in WindowOverlay.shared.light(UInt32(window), owner: owner) }
-  }
-  func point(window: CGWindowID, at point: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int) {
-    Task { @MainActor in
-      WindowOverlay.shared.showPoint(UInt32(window), at: point, gesture: gesture, owner: owner, sequence: sequence)
-    }
-  }
-  func clear(owner: String) {
-    Task { @MainActor in WindowOverlay.shared.clear(owner: owner) }
-  }
-  func clearAll() {
-    Task { @MainActor in WindowOverlay.shared.dismiss() }
-  }
+/// Receives authorized drawing instructions. Production routes each connection to its
+/// authenticated work lane; tests substitute a recorder.
+protocol VisualPresenting: AnyObject {
+  func deliver(connection: String?, event: VisualFeedbackAction)
 }
 
 // The control lane swaps ownership synchronously. Neither AX verification
@@ -75,7 +55,8 @@ final class VisualCoordinator {
   private let worker = DispatchQueue(label: "agh.visual.verify", qos: .utility)
   private let now: () -> ContinuousClock.Instant
   private let live: Bool
-  private let presenter: OverlayPresenting?
+  private let presenter: VisualPresenting?
+  private var sinks: [String: (VisualFeedbackAction) -> Void] = [:]
   private struct Turn {
     let id: String
     var until: ContinuousClock.Instant
@@ -87,42 +68,70 @@ final class VisualCoordinator {
   private var stream: VisualStream?
   private var nextSequence = 0
 
-  init(now: @escaping () -> ContinuousClock.Instant, live: Bool = false, presenter: OverlayPresenting? = nil) {
+  init(now: @escaping () -> ContinuousClock.Instant, live: Bool = false, presenter: VisualPresenting? = nil) {
     self.now = now
     self.live = live
-    self.presenter = presenter ?? (live ? LiveOverlayPresenter() : nil)
+    self.presenter = presenter
+  }
+
+  func register(connection: String, sink: @escaping (VisualFeedbackAction) -> Void) {
+    lock.withLock { sinks[connection] = sink }
+  }
+
+  func unregister(connection: String) {
+    _ = lock.withLock { sinks.removeValue(forKey: connection) }
+  }
+
+  private func emit(connection: String?, _ event: VisualFeedbackAction) {
+    if let presenter {
+      presenter.deliver(connection: connection, event: event)
+      return
+    }
+    if let connection, let sink = lock.withLock({ sinks[connection] }) {
+      sink(event)
+      return
+    }
+    if case .clearAll = event {
+      let all = lock.withLock { Array(sinks.values) }
+      for sink in all { sink(event) }
+    }
+  }
+
+  private func clearSlot(_ slot: VisualSlot?) {
+    guard let slot else { return }
+    emit(connection: slot.connection, .clear(owner: slot.turn))
   }
 
   func beginTurn(connection: String, turn: String) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       if owner?.connection == connection, owner?.turn != turn {
-        return resetLocked()?.turn
+        return resetLocked()
       }
       if turns[connection]?.id != turn {
         turns[connection] = Turn(id: turn, until: now() + .milliseconds(650))
       }
       return nil
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func endTurn(connection: String, turn: String) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       guard turns[connection]?.id == turn else { return nil }
       turns[connection] = nil
-      if owner?.connection == connection { return resetLocked()?.turn }
+      if owner?.connection == connection { return resetLocked() }
       return nil
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func disconnect(connection: String) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       turns[connection] = nil
-      if owner?.connection == connection { return resetLocked()?.turn }
+      if owner?.connection == connection { return resetLocked() }
       return nil
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func setEnabled(_ value: Bool) {
@@ -134,26 +143,26 @@ final class VisualCoordinator {
       }
       return false
     }
-    if clearAll { presenter?.clearAll() }
+    if clearAll { emit(connection: nil, .clearAll) }
   }
 
   // A control message belongs to one Host connection. Only that connection
   // can retire its slot, even when several Hosts watch the same preference.
   func setEnabled(_ value: Bool, connection: String, turn: String) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       guard turns[connection]?.id == turn else { return nil }
       turns[connection]?.enabled = value
-      if !value, owner?.connection == connection, owner?.turn == turn { return resetLocked()?.turn }
+      if !value, owner?.connection == connection, owner?.turn == turn { return resetLocked() }
       return nil
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   // Call for every newly granted execution slot, even discovery/launch.
   func acquire(connection: String, turn: String, fence: SessionFence, lease: String,
     epoch: Int, actionID: String)
   {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       let prior = owner
       let time = now()
       // ConnectionContext uses -1 for a lease probe with no cancelEpoch.
@@ -162,16 +171,16 @@ final class VisualCoordinator {
         prior.turn == turn, prior.fence === fence, prior.lease == lease,
         let current = turns[connection], current.id == turn, time < current.until
       { return nil }
-      var clear: String?
+      var clear: VisualSlot?
       if let prior, prior.connection != connection || prior.turn != turn {
-        clear = resetLocked()?.turn
+        clear = resetLocked()
       } else if epoch == -1 {
-        clear = resetLocked()?.turn
+        clear = resetLocked()
       }
       guard enabled, !connection.isEmpty, !turn.isEmpty,
         let current = turns[connection], current.id == turn, current.enabled, time < current.until,
         !lease.isEmpty, epoch >= 0, !actionID.isEmpty else {
-        if owner?.connection == connection, owner?.turn == turn { clear = resetLocked()?.turn ?? clear }
+        if owner?.connection == connection, owner?.turn == turn { clear = resetLocked() ?? clear }
         return clear
       }
       if let prior, prior.connection == connection, prior.turn == turn,
@@ -184,7 +193,7 @@ final class VisualCoordinator {
       stream = nil
       return clear
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func slot(_ fence: SessionFence, lease: String, epoch: Int, actionID: String? = nil) -> VisualSlot? {
@@ -196,35 +205,34 @@ final class VisualCoordinator {
   }
 
   func clear(_ slot: VisualSlot) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       guard owner === slot else { return nil }
-      return resetLocked()?.turn
+      return resetLocked()
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func keepAlive(connection: String, turn: String) {
-    let clear = lock.withLock { () -> String? in
+    let prior = lock.withLock { () -> VisualSlot? in
       guard let current = turns[connection], current.id == turn else { return nil }
       let time = now()
       let until = time + .milliseconds(650)
       turns[connection]?.until = until
       guard owner?.connection == connection, owner?.turn == turn else { return nil }
-      guard time < current.until else { return resetLocked()?.turn }
+      guard time < current.until else { return resetLocked() }
       guard let stream else { return nil }
-      guard time < stream.expires else { return resetLocked()?.turn }
+      guard time < stream.expires else { return resetLocked() }
       // Activity sets an upper bound. It never supplies a visibility proof.
       stream.renewal = until
       return nil
     }
-    if let clear { presenter?.clear(owner: clear) }
+    clearSlot(prior)
   }
 
   func track(_ slot: VisualSlot, target: VisualTarget, visible: @escaping () -> Bool) -> VisualStream? {
     let next = lock.withLock { () -> VisualStream? in
       guard owner === slot, target.pid > 0, target.window != kCGNullWindowID,
-        target.revision > 0, target.rect.isFiniteRect, !target.rect.isEmpty,
-        !OverlayPanelRegistry.contains(target.window)
+        target.revision > 0, target.rect.isFiniteRect, !target.rect.isEmpty
       else { return nil }
       guard let current = turns[slot.connection], current.id == slot.turn,
         enabled, current.enabled, now() < current.until else { return nil }
@@ -237,8 +245,9 @@ final class VisualCoordinator {
   }
 
   // Present a point for a direct element action that was resolved from a fresh state snapshot.
+  // The point is in the target window's top-left coordinate space.
   func present(_ slot: VisualSlot, window: CGWindowID, pid: pid_t, at point: CGPoint,
-    gesture: OverlayGesture, activity: Int)
+    gesture: VisualGesture, activity: Int)
   {
     let allowed = lock.withLock { () -> (String, Int)? in
       guard owner === slot, window != kCGNullWindowID, pid > 0,
@@ -253,8 +262,11 @@ final class VisualCoordinator {
       try slot.fence.requireControl()
       guard slot.fence.activity == activity else { return }
     } catch { return }
-    presenter?.light(window: window, owner: allowed.0)
-    presenter?.point(window: window, at: point, gesture: gesture, owner: allowed.0, sequence: allowed.1)
+    emit(connection: slot.connection, .light(window: UInt32(window), owner: allowed.0))
+    emit(
+      connection: slot.connection,
+      .point(window: UInt32(window), owner: allowed.0, sequence: allowed.1,
+        x: Double(point.x), y: Double(point.y), gesture: gesture))
   }
 
   func light(_ slot: VisualSlot, window: CGWindowID, pid: pid_t, activity: Int) {
@@ -270,30 +282,34 @@ final class VisualCoordinator {
       try slot.fence.requireControl()
       guard slot.fence.activity == activity else { return }
     } catch { return }
-    presenter?.light(window: window, owner: allowed)
+    emit(connection: slot.connection, .light(window: UInt32(window), owner: allowed))
   }
 
   func post(_ source: VisualStream, seq: Int? = nil, point: CGPoint, event: VisualEvent) {
     let time = now()
-    let allowed = lock.withLock { () -> (String, Int, OverlayGesture)? in
+    let allowed = lock.withLock {
+      () -> (String, String, Int, CGPoint, VisualGesture)? in
       guard stream === source, time < source.expires, source.seq < Int.max else { return nil }
       let next = seq ?? (source.seq + 1)
       guard next > source.seq else { return nil }
       source.seq = next
-      guard !source.hidden else { return nil }
-      guard source.target.local(point) != nil else { return nil }
-      let gesture: OverlayGesture
+      guard !source.hidden, let local = source.target.local(point) else { return nil }
+      let gesture: VisualGesture
       switch event {
       case .move: gesture = .move
       case .click(let count, let holdMs): gesture = .click(count: count, hold: holdMs)
-      case .drag(let to, let durationMs): gesture = .drag(to: to, milliseconds: durationMs)
+      case .drag(let to, let durationMs):
+        let end = CGPoint(x: to.x - source.target.rect.minX, y: to.y - source.target.rect.minY)
+        gesture = .drag(to: end, milliseconds: durationMs)
       case .release: return nil
       }
-      return (source.slot.turn, next, gesture)
+      return (source.slot.connection, source.slot.turn, next, local, gesture)
     }
     guard let allowed else { return }
-    presenter?.point(window: source.target.window, at: point, gesture: allowed.2, owner: allowed.0,
-      sequence: allowed.1)
+    emit(
+      connection: allowed.0,
+      .point(window: UInt32(source.target.window), owner: allowed.1, sequence: allowed.2,
+        x: Double(allowed.3.x), y: Double(allowed.3.y), gesture: allowed.4))
   }
 
   func verify(_ source: VisualStream) {
@@ -301,12 +317,12 @@ final class VisualCoordinator {
     guard lock.withLock({ stream === source && start < source.expires }) else { return }
     let visible = source.visible()
     var light = false
-    var clear: String?
+    var clear: VisualSlot?
     lock.withLock {
       guard stream === source else { return }
       let time = now()
       guard time < source.expires else {
-        clear = resetLocked()?.turn
+        clear = resetLocked()
         return
       }
       if visible && time < start + .milliseconds(100) {
@@ -324,23 +340,22 @@ final class VisualCoordinator {
         source.hidden = true
         if source.lit {
           source.lit = false
-          clear = source.slot.turn
+          clear = source.slot
         }
       }
     }
-    if light { presenter?.light(window: source.target.window, owner: source.slot.turn) }
-    if let clear { presenter?.clear(owner: clear) }
+    if light {
+      emit(connection: source.slot.connection, .light(window: UInt32(source.target.window), owner: source.slot.turn))
+    }
+    if let clear {
+      emit(connection: clear.connection, .clear(owner: clear.turn))
+    }
     if live {
       let still = lock.withLock { stream === source && !source.hidden && now() < source.expires }
       if still {
         worker.asyncAfter(deadline: .now() + .milliseconds(120)) { self.verify(source) }
       }
     }
-  }
-
-  func isFeedbackWindow(_ id: CGWindowID?) -> Bool {
-    guard let id else { return false }
-    return OverlayPanelRegistry.contains(id)
   }
 
   private func resetLocked() -> VisualSlot? {

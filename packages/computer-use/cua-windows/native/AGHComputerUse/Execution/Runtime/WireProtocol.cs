@@ -23,6 +23,7 @@ internal static class WindowsWireMethods
     private static readonly HashSet<string> SealedMethods = new(StringComparer.Ordinal)
     {
         "hello", "open", "operate", "ping", "close", "cancel", "revoke",
+        "turn.begin", "turn.end", "feedback.preference", "feedback.keepAlive",
     };
 
     internal static bool IsSealedMethod(string method) => SealedMethods.Contains(method);

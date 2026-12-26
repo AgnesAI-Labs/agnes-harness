@@ -240,6 +240,7 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
       resolveAction,
       lease: active,
       ...(conn.feedback ? { feedback: conn.feedback.bind(conn) } : {}),
+      ...(conn.onVisual ? { onVisual: conn.onVisual.bind(conn) } : {}),
       close,
       async operate(
         input: CuaOperation,

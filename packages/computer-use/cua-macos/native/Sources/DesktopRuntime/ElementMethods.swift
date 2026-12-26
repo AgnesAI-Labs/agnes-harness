@@ -90,8 +90,8 @@ extension Desktop {
     else { return }
     guard (try? identity.window.validate()) != nil else { return }
     VisualCoordinator.shared.present(slot, window: windowID, pid: identity.window.owner.pid,
-      at: CGPoint(x: frame.midX, y: frame.midY), gesture: .click(count: 1, hold: 0),
-      activity: access.activity)
+      at: CGPoint(x: frame.midX - identity.rect.minX, y: frame.midY - identity.rect.minY),
+      gesture: .click(count: 1, hold: 0), activity: access.activity)
   }
   private func stateWindowIsOwned(_ text: String) throws -> CGWindowID {
     guard let id = CGWindowID(text), id > 0, String(id) == text else { throw Refusal.invalidRequest }

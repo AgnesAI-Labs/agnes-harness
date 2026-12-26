@@ -759,6 +759,26 @@ describe('private native client', () => {
     }
   })
 
+  it('delivers validated visual instructions from the helper without affecting execution', async () => {
+    const peer = nativePeer(mac, () => {
+      throw Error('unexpected work')
+    })
+    const conn = await peer.dial(mac, signal)
+    try {
+      const first = new Promise((resolve) => {
+        if (!conn.onVisual) throw Error('missing visual listener')
+        const stop = conn.onVisual((event) => {
+          stop()
+          resolve(event)
+        })
+      })
+      peer.event({ kind: 'light', owner: 'turn', window: '7' })
+      await expect(first).resolves.toEqual({ kind: 'light', owner: 'turn', window: '7' })
+    } finally {
+      await conn.dispose()
+    }
+  })
+
   it('lets another lease write once and clean up ahead of a wait and a pending control', async () => {
     const peer = multiplex()
     const c = await peer.dial(mac, signal)

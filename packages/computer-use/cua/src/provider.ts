@@ -93,6 +93,7 @@ export function bindDevice(
     interrupt: (...args) => transport.interrupt(...args),
     close: (...args) => transport.close(...args),
     ...(transport.feedback && { feedback: transport.feedback.bind(transport) }),
+    ...(transport.onVisual && { onVisual: transport.onVisual.bind(transport) }),
     async dispose() {
       onDispose?.()
       await transport.dispose()

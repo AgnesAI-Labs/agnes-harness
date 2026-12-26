@@ -58,3 +58,24 @@ export interface Overlay {
   clear(leaseId: Ref, actionId: Ref): void
   dispose(): void
 }
+
+/** Pointer gesture drawn by the standalone animator. Coordinates are window-local platform units. */
+export type VisualGesture =
+  | { kind: 'move' }
+  | { kind: 'click'; count: 1 | 2; holdMs: number }
+  | { kind: 'drag'; toX: number; toY: number; durationMs: number }
+
+/** Authorized drawing instruction a helper sends to the Host animator. Geometry is window-local. */
+export type VisualFeedbackAction =
+  | { kind: 'light'; owner: Ref; window: Ref }
+  | {
+      kind: 'point'
+      owner: Ref
+      window: Ref
+      sequence: number
+      x: number
+      y: number
+      gesture: VisualGesture
+    }
+  | { kind: 'clear'; owner: Ref }
+  | { kind: 'clearAll' }

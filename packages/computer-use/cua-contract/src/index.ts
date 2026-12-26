@@ -1,5 +1,6 @@
 import type { nativeProtocol } from './manifest.js'
 import type { ConnectionPeer, DeviceSource } from './ports.js'
+import type { VisualFeedbackAction } from './visual.js'
 
 export type * from './lifecycle.js'
 export type * from './manifest.js'
@@ -56,7 +57,7 @@ export type WireFrame =
       kind: 'event'
       streamSeq: number
       epoch: number
-      topic: 'cue' | 'activity' | 'permission'
+      topic: 'cue' | 'activity' | 'permission' | 'visual'
       payload: Json
     }
   | { kind: 'cancelAck'; requestId: Ref; seq: number; result: StopResult }
@@ -128,6 +129,8 @@ export interface Connection {
   readonly device?: DeviceSource
   operate(lease: Lease, op: MethodCall, signal: AbortSignal, view?: OperationView): Promise<unknown>
   feedback?(lease: Lease, control: FeedbackControl): Promise<void>
+  /** Subscribe to authorized visual feedback instructions emitted by the helper. */
+  onVisual?(listener: (event: VisualFeedbackAction) => void): () => void
   open(ctx: Call, signal: AbortSignal): Promise<Lease>
   interrupt(
     scope: { leaseId: Ref; actionId?: Ref; epoch: number },

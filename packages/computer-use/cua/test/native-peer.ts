@@ -143,5 +143,21 @@ export function nativePeer(
       },
     },
   }
-  return { dial: createNativeDial(async () => transport), closed, seen, requests, hold, script, transport }
+  let eventSeq = 0
+  const event = (payload: unknown) => {
+    eventSeq++
+    work.write(
+      rx.seal({ kind: 'event', streamSeq: eventSeq, epoch: 0, topic: 'visual', payload } as WireFrame),
+    )
+  }
+  return {
+    dial: createNativeDial(async () => transport),
+    closed,
+    seen,
+    requests,
+    hold,
+    script,
+    transport,
+    event,
+  }
 }

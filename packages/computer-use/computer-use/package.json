@@ -6,7 +6,8 @@
   "private": true,
   "exports": "./src/index.ts",
   "scripts": {
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "build:animator": "node scripts/build-animator.mjs"
   },
   "devDependencies": {
     "@agnes/cua-testkit": "workspace:*"

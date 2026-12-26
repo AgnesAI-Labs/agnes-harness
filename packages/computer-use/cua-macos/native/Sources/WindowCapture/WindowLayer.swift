@@ -45,10 +45,6 @@ extension WindowLayer {
     try read(.optionOnScreenOnly, owner: nil)
   }
 
-  func isFeedback(_ panel: CGWindowID?) -> Bool {
-    pid == getpid() && id != kCGNullWindowID && (id == panel || OverlayPanelRegistry.contains(id))
-  }
-
   // Only a scoped, authorized inventory may request names. Geometry and
   // stacking checks never receive the titles of other applications.
   static func catalog(pid: pid_t) throws -> [(WindowLayer, String)] {
@@ -61,6 +57,15 @@ extension WindowLayer {
     try read(options, owner: owner) { layer, _ in layer }
   }
 
+  // The standalone animation process draws click-through panels at the operated window's level.
+  // They are never an application window, are excluded from visibility and hit-testing evidence.
+  private static func isAnimator(_ pid: pid_t) -> Bool {
+    guard pid > 1 else { return false }
+    var buffer = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+    return URL(fileURLWithPath: String(cString: buffer)).lastPathComponent == "agh-cua-animator"
+  }
+
   private static func read<T>(_ options: CGWindowListOption, owner: pid_t?,
     project: (WindowLayer, Object) -> T) throws -> [T]
   {
@@ -68,6 +73,7 @@ extension WindowLayer {
     else { throw Refusal.unavailable }
     return try list.compactMap { info in
       guard let pid = info[kCGWindowOwnerPID as String] as? pid_t else { throw Refusal.unavailable }
+      if owner == nil, isAnimator(pid) { return nil }
       let shown = owner == nil || info[kCGWindowIsOnscreen as String] as? Bool == true
       guard owner == nil || pid == owner else { return nil }
       guard let id = info[kCGWindowNumber as String] as? CGWindowID,
@@ -78,7 +84,7 @@ extension WindowLayer {
         bounds.isFiniteRect
       else { throw Refusal.unavailable }
       let row = WindowLayer(id: id, pid: pid, bounds: bounds, layer: layer, alpha: alpha, onScreen: shown)
-      return OverlayPanelRegistry.contains(row.id) ? nil : project(row, info)
+      return project(row, info)
     }
   }
 

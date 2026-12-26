@@ -82,7 +82,6 @@ import QuartzCore
             let pid = rows.first?[kCGWindowOwnerPID as String] as? Int32
         else { return nil }
         let new = Entry(pid: pid)
-        OverlayPanelRegistry.add(CGWindowID(new.panel.windowNumber))
         if let warning = server.excludeFromScreenshotSelection(new.panel.windowNumber) {
             fputs("NATIVE_FEEDBACK_CAPTURE: \(warning)\n", stderr)
         }
@@ -128,7 +127,6 @@ import QuartzCore
     /// Hide every border and pointer immediately, used when animations are disabled.
     func dismiss() {
         for entry in entries.values {
-            OverlayPanelRegistry.remove(CGWindowID(entry.panel.windowNumber))
             entry.pointerTask?.cancel()
             entry.panel.close()
         }
@@ -222,7 +220,6 @@ import QuartzCore
             let lit = e.lit.phase(at: now, fades: fades)
             let pointed = e.pointed.phase(at: now, fades: fades)
             if lit == .gone && pointed == .gone {
-                OverlayPanelRegistry.remove(CGWindowID(e.panel.windowNumber))
                 e.pointerTask?.cancel()
                 e.panel.close()
                 entries.removeValue(forKey: window)
@@ -269,7 +266,6 @@ import QuartzCore
             {
                 e.panel.order(.above, relativeTo: Int(window))
             }
-            OverlayPanelRegistry.add(CGWindowID(e.panel.windowNumber))
         }
         CATransaction.commit()
         let tracking = updateTracking()
@@ -309,7 +305,6 @@ import QuartzCore
                 self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
         for entry in entries.values {
-            OverlayPanelRegistry.remove(CGWindowID(entry.panel.windowNumber))
             entry.pointerTask?.cancel()
             entry.panel.close()
         }
@@ -326,36 +321,18 @@ import QuartzCore
         return false
     }
 
-    /// Converts a global top-left point to the window-local point the pointer animation uses.
-    private func localPoint(_ point: CGPoint, in row: [[String: Any]]) -> CGPoint? {
-        guard let bounds = row.first?[kCGWindowBounds as String] as? NSDictionary,
-            let cg = CGRect(dictionaryRepresentation: bounds)
-        else { return nil }
-        return CGPoint(x: point.x - cg.minX, y: point.y - cg.minY)
-    }
-
-    private func windowRow(_ window: UInt32) -> [[String: Any]]? {
-        CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]]
-    }
-
-    /// Draw a pointer gesture at a global top-left screen point. Animation runs asynchronously and does not
+    /// Draw a pointer gesture at a window-local top-left point. Animation runs asynchronously and does not
     /// hold input dispatch.
     func showPoint(
-        _ window: UInt32, at globalPoint: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int
+        _ window: UInt32, at local: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int
     ) {
-        guard let row = windowRow(window), let local = localPoint(globalPoint, in: row) else { return }
-        var localGesture = gesture
-        if case .drag(let end, let milliseconds) = gesture {
-            guard let localEnd = localPoint(end, in: row) else { return }
-            localGesture = .drag(to: localEnd, milliseconds: milliseconds)
-        }
         guard let e = entry(window) else { return }
         e.pointerTask?.cancel()
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         e.pointerTask = Task { [weak self] in
             guard let self else { return }
             try? await self.point(
-                window, at: local, gesture: localGesture, owner: owner, sequence: sequence, deadline: deadline)
+                window, at: local, gesture: gesture, owner: owner, sequence: sequence, deadline: deadline)
             guard !Task.isCancelled, e.pointerOwner == owner else { return }
             e.pointed.hold(owner, until: .now.advanced(by: .seconds(Self.stay)))
             self.refresh()

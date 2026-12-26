@@ -143,3 +143,70 @@ it('shares pending admission and isolates late failures across turns', async () 
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('forwards authorized helper drawing events to the standalone animator', async () => {
+  vi.useFakeTimers()
+  const home = mkdtempSync(join(tmpdir(), 'agh-feedback-'))
+  const lease = { id: 'l', connection: 'c', epoch: 3, ttlMs: 15000 }
+  const controls: FeedbackControl[] = []
+  let listener: ((event: import('@agnes/cua-contract').VisualFeedbackAction) => void) | undefined
+  const requests: unknown[] = []
+  const control = desktopFeedback(
+    home,
+    {
+      async feedback(_, value) {
+        controls.push(value)
+      },
+      onVisual(next) {
+        listener = next
+        return () => {
+          listener = undefined
+        }
+      },
+    },
+    {
+      async request(value) {
+        requests.push(value)
+      },
+    },
+  )
+  try {
+    const live = new AbortController()
+    await control.begin(lease, live.signal)
+    const turn = controls[0]?.turn
+    if (!turn) throw Error('missing turn')
+    listener?.({ kind: 'light', owner: 'other', window: '1' })
+    listener?.({ kind: 'light', owner: turn, window: '7' })
+    listener?.({
+      kind: 'point',
+      owner: turn,
+      window: '7',
+      sequence: 1,
+      x: 10,
+      y: 20,
+      gesture: { kind: 'click', count: 1, holdMs: 0 },
+    })
+    listener?.({ kind: 'clear', owner: turn })
+    expect(requests).toEqual([
+      { method: 'light', owner: turn, window: '7' },
+      {
+        method: 'point',
+        owner: turn,
+        window: '7',
+        x: 10,
+        y: 20,
+        gesture: { kind: 'click', count: 1, holdMs: 0 },
+        timeoutMs: 10000,
+      },
+      { method: 'clear', owner: turn },
+    ])
+    live.abort()
+    await Promise.resolve()
+    expect(requests.at(-1)).toEqual({ method: 'clear', owner: turn })
+    expect(listener).toBeUndefined()
+  } finally {
+    control.end()
+    vi.useRealTimers()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

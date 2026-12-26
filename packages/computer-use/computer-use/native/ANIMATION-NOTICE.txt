@@ -1,5 +1,5 @@
 The border, pointer motion, presence and window-overlay rendering in
-Sources/VisualFeedback/Animation are adapted from the Computer Use animation
+native/animator are adapted from the Computer Use animation
 implementation in DeepSeek Harness, Copyright (c) 2026 DeepSeek, under the MIT
 License:
 

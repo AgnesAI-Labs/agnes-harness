@@ -44,8 +44,17 @@ extension VisualSlot {
 }
 
 extension VisualCoordinator {
-  // NSWindow can include a mouse-transparent feedback panel in a window-number
-  // query. Skip only the helper's registered panels, never another application's.
+  private static func isAnimatorWindow(_ number: Int) -> Bool {
+    guard number > 0,
+      let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]],
+      let row = rows.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+      let application = NSRunningApplication(processIdentifier: pid)
+    else { return false }
+    return application.executableURL?.lastPathComponent == "agh-cua-animator"
+  }
+
+  // NSWindow can include a click-through animator panel in a window-number
+  // query. Skip only the standalone animator's process, never another app's.
   static func topWindow(at point: CGPoint) -> Int {
     var ids = [CGDirectDisplayID](repeating: 0, count: 2)
     var count: UInt32 = 0
@@ -58,7 +67,7 @@ extension VisualCoordinator {
     else { return 0 }
     var top = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0)
     var guardCount = 0
-    while top > 0, shared.isFeedbackWindow(CGWindowID(top)), guardCount < 8 {
+    while top > 0, isAnimatorWindow(top), guardCount < 8 {
       top = NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: top)
       guardCount += 1
     }

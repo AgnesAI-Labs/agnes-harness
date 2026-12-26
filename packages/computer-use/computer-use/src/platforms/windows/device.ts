@@ -12,6 +12,7 @@ import {
 } from '@agnes/cua-windows'
 import type { WindowsPayload } from '@agnes/cua-windows/install'
 import { validateCatalogQuery } from '../../runtime/catalog.js'
+import { desktopFeedback } from '../../runtime/feedback.js'
 import type { HandoffViewer } from '../../runtime/handoff-control.js'
 import type { DesktopDevice, SessionScope } from '../../runtime/platform.js'
 import { windowsApproval } from './approval.js'
@@ -214,10 +215,7 @@ export async function acquireWindowsPlatform(
           request.method === 'findApps' ? request.params.query : undefined,
         )
       },
-      feedback: () => ({
-        async begin() {},
-        end() {},
-      }),
+      feedback: (channel) => desktopFeedback(home, channel),
       history: () => ({
         current: () => undefined,
         async record() {},

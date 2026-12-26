@@ -289,3 +289,80 @@ describe('native IPC v2', () => {
     }
   })
 })
+
+describe('visual feedback events', () => {
+  const event = (payload: unknown) => ({
+    kind: 'event',
+    streamSeq: 1,
+    epoch: 0,
+    topic: 'visual',
+    payload,
+  })
+  it('accepts light, point, clear and clearAll instructions', () => {
+    for (const payload of [
+      { kind: 'light', owner: 'turn', window: '42' },
+      { kind: 'point', owner: 'turn', window: '42', sequence: 1, x: 10.5, y: -2, gesture: { kind: 'move' } },
+      {
+        kind: 'point',
+        owner: 'turn',
+        window: '42',
+        sequence: 2,
+        x: 1,
+        y: 2,
+        gesture: { kind: 'click', count: 2, holdMs: 150 },
+      },
+      {
+        kind: 'point',
+        owner: 'turn',
+        window: '42',
+        sequence: 3,
+        x: 1,
+        y: 2,
+        gesture: { kind: 'drag', toX: 30, toY: 40, durationMs: 300 },
+      },
+      { kind: 'clear', owner: 'turn' },
+      { kind: 'clearAll' },
+    ])
+      assertWireFrame(event(payload), 'ping')
+  })
+  it('rejects malformed or unbounded visual feedback payloads', () => {
+    for (const payload of [
+      { kind: 'light', owner: '', window: '42' },
+      { kind: 'light', owner: 'turn', window: '' },
+      { kind: 'light', owner: 'turn', window: '42', extra: true },
+      { kind: 'point', owner: 'turn', window: '42', sequence: 0, x: 1, y: 2, gesture: { kind: 'move' } },
+      {
+        kind: 'point',
+        owner: 'turn',
+        window: '42',
+        sequence: 1,
+        x: 1,
+        y: 2,
+        gesture: { kind: 'click', count: 3, holdMs: 0 },
+      },
+      {
+        kind: 'point',
+        owner: 'turn',
+        window: '42',
+        sequence: 1,
+        x: 1,
+        y: 2,
+        gesture: { kind: 'click', count: 1, holdMs: -1 },
+      },
+      {
+        kind: 'point',
+        owner: 'turn',
+        window: '42',
+        sequence: 1,
+        x: 1,
+        y: 2,
+        gesture: { kind: 'drag', toX: 3, toY: 4, durationMs: 600_001 },
+      },
+      { kind: 'point', owner: 'turn', window: '42', sequence: 1, x: 1, y: 2, gesture: { kind: 'scroll' } },
+      { kind: 'clear' },
+      { kind: 'clearAll', owner: 'turn' },
+      { kind: 'other', owner: 'turn' },
+    ])
+      expect(() => assertWireFrame(event(payload), 'ping')).toThrow()
+  })
+})
