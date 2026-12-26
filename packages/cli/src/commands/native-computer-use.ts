@@ -1,7 +1,7 @@
 import type { ParsedArgs } from '../args.js'
 import type { MainIO } from '../bin.js'
 import { ExitCode, UsageError } from '../errors.js'
-import { macUsage, releaseMacBuild } from '../mac-build.js'
+import { localWindowsBuild, macUsage, releaseMacBuild, windowsUsage } from '../mac-build.js'
 import { validateNativeCommand } from './computer-use.js'
 
 const messages: Record<string, string> = {
@@ -32,26 +32,29 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
   if (p.help) {
     io.stdout.write(
       `${[
-        ...macUsage,
+        ...(localWindowsBuild && !releaseMacBuild ? windowsUsage : macUsage),
         ...(releaseMacBuild
           ? ['请在 Desktop 的插件页启用电脑控制并在对话中授权。']
-          : [
-              'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
-              'actions 使用同一 AGH_HOME 的可见 Desktop 会话审批。每行输入一条文本模型 JSON，exit 退出。',
-              '先 findApps，再用返回的 id 调 getApp。listWindows 为空时经单次批准 show，再重新列窗并 getState。',
-              'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
-            ]),
+          : localWindowsBuild
+            ? ['Windows 本机开发版。install 安装，status 检查状态，stop-all 停止旧连接。']
+            : [
+                'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
+                'actions 使用同一 AGH_HOME 的可见 Desktop 会话审批。每行输入一条文本模型 JSON，exit 退出。',
+                '先 findApps，再用返回的 id 调 getApp。listWindows 为空时经单次批准 show，再重新列窗并 getState。',
+                'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
+              ]),
       ].join('\n')}\n`,
     )
     return ExitCode.OK
   }
+  const usageText = localWindowsBuild && !releaseMacBuild ? windowsUsage : macUsage
   try {
-    if (p.command === 'doctor' && p.positional.length !== 1) throw new UsageError(macUsage.join('\n'))
+    if (p.command === 'doctor' && p.positional.length !== 1) throw new UsageError(usageText.join('\n'))
     const command = validateNativeCommand(
       p.command === 'doctor' ? { ...p, command: 'computer-use', positional: ['status'] } : p,
     )
     if (releaseMacBuild && (typeof command === 'object' || command === 'demo' || command === 'start'))
-      throw new UsageError(macUsage.join('\n'))
+      throw new UsageError(usageText.join('\n'))
     const { runPackagedCommand } = await import('@agnes/computer-use')
     return await runPackagedCommand(command, io, !!p.json)
   } catch (error) {
@@ -62,7 +65,7 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
         ? error.message
         : 'FAILED'
     const message = usage
-      ? macUsage.join('\n')
+      ? usageText.join('\n')
       : (messages[code] ?? '操作未正常返回。若已发出输入，可能已部分生效。')
     io.stderr.write(`${p.json ? JSON.stringify({ code, message }) : `${code} · ${message}`}\n`)
     return usage ? ExitCode.USAGE : code === 'CANCELLED' ? ExitCode.SIGINT : ExitCode.ERROR

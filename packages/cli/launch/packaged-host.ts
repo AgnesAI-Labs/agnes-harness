@@ -16,7 +16,7 @@ import {
   verifyLockIntegrity,
 } from '@agnes/host'
 import type { AgnesPluginManifestEntry } from '@agnes/package-manager'
-import { localMacBuild } from '../src/mac-build.js'
+import { localCuaBuild } from '../src/mac-build.js'
 import { AGNES_BASE_PLUGIN_METADATA } from './base-plugin-metadata.js'
 
 declare const AGNES_BASE_EXTENSION_MANIFESTS: NonNullable<PackageModule['embeddedExtensions']> | undefined
@@ -349,7 +349,7 @@ export async function createPackagedHost(
   const { home, cwd, entryFile, ...resources } = options
   const ordinaryPluginLayers = await loadChildEnginePluginLayers({ home, profile: profile.name })
   const nativeAction =
-    localMacBuild &&
+    localCuaBuild &&
     profile.name === 'local-dev' &&
     !profile.computerUse.enabled &&
     !profile.explicitComputerUsePolicy &&

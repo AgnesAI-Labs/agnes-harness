@@ -42,6 +42,7 @@ import {
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
 import { PUBLIC_PACKAGE_VERSION } from './release-version.mjs'
 import { copyRipgrep } from './ripgrep.js'
+import { buildWindowsPayload } from './windows-cua-payload.js'
 import { copySystemRuntime, withBuiltSystemRuntime } from './windows-runtime.js'
 
 export { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
@@ -349,12 +350,23 @@ async function buildLocal(
     distribution,
     macCua,
     macRelease,
-  }: ReturnType<typeof resolveBuildMetadata> & { macCua?: boolean; macRelease?: boolean },
+    windowsCua,
+  }: ReturnType<typeof resolveBuildMetadata> & {
+    macCua?: boolean
+    macRelease?: boolean
+    windowsCua?: boolean
+  },
   nativeOutput?: string,
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
-  const pair = macRelease ? stageComputerUse(out) : macCua ? buildMacPayload(repoPackages, out) : undefined
+  const pair = macRelease
+    ? stageComputerUse(out)
+    : macCua
+      ? buildMacPayload(repoPackages, out)
+      : windowsCua
+        ? buildWindowsPayload(repoPackages, out)
+        : undefined
   await copyRipgrep(out)
   const digests = await copyBundledPlugins(out, payloadVersion)
   const integrity = digests[computerUsePayload]
@@ -369,6 +381,7 @@ async function buildLocal(
     ...defines,
     __AGH_LOCAL_MAC_CUA__: macCua ? 'true' : 'false',
     __AGH_RELEASE_MAC_CUA__: macRelease ? 'true' : 'false',
+    __AGH_LOCAL_WINDOWS_CUA__: windowsCua ? 'true' : 'false',
     __AGH_NATIVE_ARTIFACTS__: pair ? JSON.stringify({ '@agnes/computer-use': { ...pair, integrity } }) : '{}',
   }
   const backendBuilds = [
@@ -412,7 +425,13 @@ async function buildLocal(
 
 const BUILD_DISTRIBUTIONS = ['dev', 'npm', 'sea', 'desktop'] as const
 type BuildDistribution = (typeof BUILD_DISTRIBUTIONS)[number]
-type BuildArgs = { macCua?: boolean; out?: string; version?: string; distribution?: BuildDistribution }
+type BuildArgs = {
+  macCua?: boolean
+  windowsCua?: boolean
+  out?: string
+  version?: string
+  distribution?: BuildDistribution
+}
 
 function isBuildDistribution(value: string | undefined): value is BuildDistribution {
   return BUILD_DISTRIBUTIONS.some((distribution) => distribution === value)
@@ -424,6 +443,10 @@ export function parseBuildArgs(args: readonly string[]): BuildArgs {
     const arg = args[index]
     if (arg === '--with-mac-cua' && !parsed.macCua) {
       parsed.macCua = true
+      continue
+    }
+    if (arg === '--with-windows-cua' && !parsed.windowsCua) {
+      parsed.windowsCua = true
       continue
     }
     if (arg === '--output-dir') {
@@ -484,8 +507,13 @@ export function resolveBuildTarget(
   envDistribution?: string,
   mode?: string,
 ) {
-  const channel = mode ?? (args.macCua ? 'debug' : 'off')
-  if (!['off', 'debug', 'release'].includes(channel) || (args.macCua && channel !== 'debug'))
+  const requested = args.macCua === true || args.windowsCua === true
+  const channel = mode ?? (requested ? 'debug' : 'off')
+  if (
+    !['off', 'debug', 'release'].includes(channel) ||
+    (requested && channel !== 'debug') ||
+    (args.macCua === true && args.windowsCua === true)
+  )
     throw new Error('Invalid or conflicting AGH_CU_BUILD')
 
   const metadata = resolveBuildMetadata({
@@ -498,11 +526,11 @@ export function resolveBuildTarget(
     channel === 'debug' &&
     (metadata.distribution !== 'dev' || declaredVersion !== '0.0.0' || args.version !== undefined)
   )
-    throw new Error('Mac Computer Use is restricted to local development builds')
+    throw new Error('Computer Use is restricted to local development builds')
   return {
     out: args.out ?? join(cliRoot, 'dist', 'local'),
     ...metadata,
-    ...(channel === 'debug' ? { macCua: true } : {}),
+    ...(channel === 'debug' ? (args.windowsCua ? { windowsCua: true } : { macCua: true }) : {}),
     ...(channel === 'release' ? { macRelease: true } : {}),
   }
 }
@@ -512,8 +540,10 @@ export async function writeDesktopRuntimeManifest(
   version: string,
   macCua = false,
   macRelease = false,
+  windowsCua = false,
 ): Promise<void> {
   if (macCua && macRelease) throw new Error('Conflicting Mac Computer Use channels')
+  if ((macCua || macRelease) && windowsCua) throw new Error('Conflicting Computer Use build channels')
   const { platform, arch } = process // guards-allow-platform: record native desktop build target.
   const manifest = {
     version,
@@ -522,9 +552,14 @@ export async function writeDesktopRuntimeManifest(
     arch,
     runtimeId: runtimeDigest(directory),
     ...(macRelease ? { macCua: releaseMetadata(directory) } : {}),
+    ...(windowsCua ? { windowsCua: { channel: 'debug' } } : {}),
   }
   // The release packager only accepts desktop-runtime.json. Keep ad hoc helpers out.
-  const file = macCua ? 'mac-development-runtime.json' : 'desktop-runtime.json'
+  const file = windowsCua
+    ? 'windows-development-runtime.json'
+    : macCua
+      ? 'mac-development-runtime.json'
+      : 'desktop-runtime.json'
   await writeFile(join(directory, file), `${JSON.stringify(manifest)}\n`)
 }
 
@@ -542,12 +577,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
-    if (metadata.distribution === 'desktop' || metadata.macCua || metadata.macRelease)
+    if (metadata.distribution === 'desktop' || metadata.macCua || metadata.macRelease || metadata.windowsCua)
       await writeDesktopRuntimeManifest(
         transaction.staging,
         metadata.version,
         metadata.macCua,
         metadata.macRelease,
+        metadata.windowsCua,
       )
     await transaction.commit()
     process.stdout.write(`built local launch output at ${out}\n`)

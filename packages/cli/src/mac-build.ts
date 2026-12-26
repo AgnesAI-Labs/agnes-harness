@@ -1,8 +1,15 @@
 declare const __AGH_LOCAL_MAC_CUA__: boolean
 declare const __AGH_RELEASE_MAC_CUA__: boolean
+declare const __AGH_LOCAL_WINDOWS_CUA__: boolean
 export const releaseMacBuild = typeof __AGH_RELEASE_MAC_CUA__ !== 'undefined' && __AGH_RELEASE_MAC_CUA__
 export const localMacBuild =
   releaseMacBuild || (typeof __AGH_LOCAL_MAC_CUA__ !== 'undefined' && __AGH_LOCAL_MAC_CUA__)
+export const localWindowsBuild = typeof __AGH_LOCAL_WINDOWS_CUA__ !== 'undefined' && __AGH_LOCAL_WINDOWS_CUA__
+export const localCuaBuild = localMacBuild || localWindowsBuild
+export const windowsUsage = [
+  'agh computer-use install | status | stop-all | permissions | uninstall [--json]',
+  'agh doctor computer-use [--json]',
+]
 export const macUsage = releaseMacBuild
   ? [
       'agh computer-use install | status | stop-all [--json]',

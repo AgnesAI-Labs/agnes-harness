@@ -1,7 +1,7 @@
 import { parseAgentRef, parseLoopSpecifier } from '@agnes/protocol/command-line'
 import { UsageError } from './errors.js'
 import { HOST_LIFETIME_FLAGS, refuseFlagConflicts } from './flag-conflicts.js'
-import { localMacBuild } from './mac-build.js'
+import { localCuaBuild } from './mac-build.js'
 import { parseModel } from './model-flag.js'
 import { resolveSessionComposition, resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
 import { canBeFlag, unknownFlagMessage } from './suggest.js'
@@ -33,7 +33,7 @@ export const COMMANDS = new Set<string>([
   'import',
   'doctor',
   'diagnostics',
-  ...(localMacBuild ? ['computer-use'] : []),
+  ...(localCuaBuild ? ['computer-use'] : []),
   'profile',
   'plugin',
   'plugins',

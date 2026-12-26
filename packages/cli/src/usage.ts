@@ -1,4 +1,4 @@
-import { localMacBuild, macUsage } from './mac-build.js'
+import { localCuaBuild, localMacBuild, macUsage, windowsUsage } from './mac-build.js'
 export function usage(locale = 'en'): string {
   return [
     locale === 'zh-CN'
@@ -31,7 +31,7 @@ export function usage(locale = 'en'): string {
     'agh import <file> [--from claude-code|codex|pi|auto] [--key <sessionKey>]',
     'agh doctor [platform|network|provider|storage|credentials|profile|extensions|daemon|binary|code-runtime] [--json]',
     'agh doctor provider --probe [--json]  # explicit minimal-inference diagnostic',
-    ...(localMacBuild ? macUsage : []),
+    ...(localCuaBuild ? (localMacBuild ? macUsage : windowsUsage) : []),
     'agh doctor subagents [--json] [--repair]',
     'agh doctor windows-acl [confirm-replaced] --cwd <root> [--json] [--repair]   inspect AGH’s ACL grant; --repair removes it; confirm-replaced trusts a replaced workspace directory',
     'agh profile list | inspect <p> [--resolved] | trust <deployDir>',
