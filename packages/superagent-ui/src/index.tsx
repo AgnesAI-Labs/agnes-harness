@@ -27,7 +27,7 @@ export function apply(ctx: ClientContext) {
   const offEntry = ctx.homeEntries.register({
     id: 'superagent',
     placement: 'primary',
-    icon: 'sparkles',
+    icon: 'nav-superagent',
     titleKey: 'superagent.nav',
     order: 35,
     component: () => <Panel ctx={ctx} />,

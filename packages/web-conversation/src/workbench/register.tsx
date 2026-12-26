@@ -16,6 +16,7 @@ if (!workbenchPanels.get('files'))
   })
 
 export type { WorkbenchContext } from './context.js'
+export { workbenchSessionView } from './file-read-scope.js'
 export { workbenchLocaleCatalog } from './locales.js'
 
 if (!workbenchPanels.get('changed-files'))

@@ -20,7 +20,7 @@ agh run --bundle ./bundle.json --input ./prompts --batch --json > batch.jsonl
 
 CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存 admin bundle selection。未知 ID、缺失依赖在会话开始前失败，不自动安装插件。不支持 bundle composition 的 Host 会拒绝 `--bundle`。
 
-可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。符合完全访问条件的权限请求会自动获准并记录。无界面客户端会拒绝送达它的权限请求。
+可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--append-system-prompt TEXT`、`--append-system-prompt-file FILE`、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。符合完全访问条件的权限请求会自动获准并记录。无界面客户端会拒绝送达它的权限请求。
 
 退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。
 

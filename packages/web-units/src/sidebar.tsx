@@ -143,6 +143,7 @@ export interface SidebarSlots {
   panellist?: ReactNode
   footerAction?: ReactNode
   settings?: ReactNode
+  companion?: ReactNode
   workspaces?: ReactNode
 }
 
@@ -338,6 +339,13 @@ const SidebarBuiltin = forwardRef<
   }
   return (
     <div style={{ display: 'contents' }} data-agnes-region-owner="builtin" data-agnes-region-unit="sidebar">
+      <hr
+        id="navigation-resize"
+        className="navigation-resize"
+        tabIndex={0}
+        aria-label={t('sidebar.resizeNav')}
+        aria-orientation="vertical"
+      />
       <div className="sidebar-head">
         <div className="brand-lockup">
           {slots?.brandMark ?? <span className="agnes-mark brand-mark-image" aria-hidden="true" />}
@@ -346,7 +354,7 @@ const SidebarBuiltin = forwardRef<
         <IconButton
           id="sidebar-close"
           className="sidebar-close"
-          name="panel-left"
+          name="nav-panel"
           label={t('sidebar.closeNav')}
         />
       </div>
@@ -361,7 +369,7 @@ const SidebarBuiltin = forwardRef<
             disabled={current.newDisabled}
             onClick={() => actions.newSession()}
           >
-            <Icon name="plus" />
+            <Icon name="nav-new-chat" />
             <span>{t('sidebar.newSession')}</span>
             <Kbd aria-hidden="true" keys={newSessionShortcutKeys(globalThis.navigator?.platform ?? '')} />
           </Button>
@@ -414,6 +422,7 @@ const SidebarBuiltin = forwardRef<
           </Button>
         </Tooltip>
         {slots?.settings}
+        {slots?.companion}
       </div>
     </div>
   )

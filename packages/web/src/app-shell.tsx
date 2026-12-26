@@ -155,6 +155,7 @@ export function AppShell({ children, hosts }: { children?: ReactNode; hosts?: Pa
           aria-live="polite"
         ></section>
         <div ref={hold('composer')} id="composer-mount"></div>
+        <p className="empty-state-disclaimer">{t('index-shell.aiDisclaimer')}</p>
       </main>
       {isLocalWorkbenchHost() && !backendFrame() && (
         <RegionErrorBoundary region="cloud-workbench">

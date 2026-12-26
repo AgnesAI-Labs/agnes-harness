@@ -7,6 +7,8 @@ import { oneShotOverflow, recoveryUnit, spentOverflowResend } from '../../loop/o
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import type { ModelExecution } from '../model-execution.js'
 
+const MAX_PROVIDER_RETRY_WAIT_MS = 60_000
+
 /** Retry feedback contains no discarded model text or executable tool calls. */
 export function interruptedRequestNote(s: SessionImpl, code: string): EventInput {
   return s.ev('user/message', {
@@ -118,17 +120,23 @@ export async function settleInferenceFailure(
     cur.phase.kind === 'inference' && cur.phase.gen.status === 'effect_pending'
       ? s.state.pendingEffects.get(cur.phase.gen.effectId)
       : undefined
-  const delay = Math.max(error.retryAfterMs ?? 0, s.preset.model.retry.baseDelayMs * 2 ** attempt)
-  const retryAt = s.d.clock() + delay
-  if (
-    error.retryable &&
-    attempt + 1 < s.preset.model.retry.maxAttempts &&
+  const retryAfterMs = error.retryAfterMs ?? 0
+  const delay = Math.max(retryAfterMs, s.preset.model.retry.baseDelayMs * 2 ** attempt)
+  const now = s.d.clock()
+  const retryAt = Math.ceil(now + delay)
+  // The per-request timeout ends with the request. The turn clock governs waiting between requests.
+  const waitSupported =
     Number.isFinite(delay) &&
     delay >= 0 &&
     delay <= 2_147_483_647 &&
-    Math.abs(retryAt) <= 8.64e15 &&
+    retryAfterMs <= MAX_PROVIDER_RETRY_WAIT_MS &&
+    Math.abs(retryAt) <= 8.64e15
+  const canRetry =
+    error.retryable &&
+    attempt + 1 < s.preset.model.retry.maxAttempts &&
+    waitSupported &&
     !(await spentOverflowResend(s, cur.meta.triggerSeq, pending?.intentSeq ?? s.lastSeq))
-  ) {
+  if (canRetry) {
     const notBefore = new Date(retryAt).toISOString()
     await execution.commit(
       [
@@ -149,9 +157,11 @@ export async function settleInferenceFailure(
       kind: 'failure_drain',
       error: {
         code: error.code,
-        message: error.retryable
-          ? `${error.message}; retries exhausted after ${attempt + 1} attempts`
-          : error.message,
+        message: !error.retryable
+          ? error.message
+          : !waitSupported
+            ? `${error.message}. Retry wait exceeds the supported limit`
+            : `${error.message}; retries exhausted after ${attempt + 1} attempts`,
       },
       provenance: { kind: 'inference' },
     }),

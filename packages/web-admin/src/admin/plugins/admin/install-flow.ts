@@ -1,6 +1,140 @@
 import type { PackageInstalledDescriptor, PackageOperation, PackagePreview } from '@agnes/protocol'
-import type { AdminError, InstallReviewState } from '../types.js'
+import type { PluginRuntimeState } from '@agnes/web-foundation/client-modules/runtime-status'
+import { AdminApiError, type PluginAdminApi } from '../api.js'
+import {
+  ADMIN_FEATURES,
+  type AdminError,
+  hasFeature,
+  type InstallReviewState,
+  type PluginRuntimeSource,
+} from '../types.js'
+import { canCombineUpdate, runtimeOperationOutcome } from './model.js'
 import type { PreviewMode } from './operation-storage.js'
+import type { PluginAdminPage } from './page.js'
+
+export type ConfirmedAdditiveUi = { api: PluginAdminApi; reviewId: string }
+
+export function additiveReviewChanged(t: (key: string) => string): AdminApiError {
+  return new AdminApiError({
+    code: 'ADDITIVE_UI_REVIEW_CHANGED',
+    message: t('additive.reviewChanged'),
+  })
+}
+
+/** Confirming a first-install preview also covers trust for that exact package. */
+export function canEnableInstall(page: PluginAdminPage, preview: PackagePreview, mode: PreviewMode): boolean {
+  return (
+    mode === 'install' &&
+    !!preview.capabilityHash &&
+    page.can('packages.trust') &&
+    page.canEffect('packages.activate')
+  )
+}
+
+export function additivePreviewApi(
+  page: PluginAdminPage,
+  preview: PackagePreview,
+  mode: PreviewMode,
+): PluginAdminApi | undefined {
+  if (preview.additiveUiEligible !== true) return undefined
+  const { api, state } = page.viewContext()
+  if (
+    !hasFeature(state.context, ADMIN_FEATURES.additiveUi) ||
+    !page.canEffect('packages.activate') ||
+    !page.canEffect('packages.trust') ||
+    !page.canEffect('packages.install')
+  )
+    return undefined
+  if (mode === 'install')
+    return canEnableInstall(page, preview, mode) && hasFeature(state.context, ADMIN_FEATURES.runtimeIdentity)
+      ? api
+      : undefined
+  const current = page.installedPackage(preview.id)
+  return current && canCombineUpdate(page, current, preview) ? api : undefined
+}
+
+/** Trust this exact version if needed, then enable it when the trust operation lands. */
+export async function trustAndEnable(
+  page: PluginAdminPage,
+  item: PackageInstalledDescriptor,
+  additive?: ConfirmedAdditiveUi,
+): Promise<void> {
+  const capabilityHash = item.capabilityHash
+  if (item.trusted) return submitEnable(page, item, additive)
+  const api = page.effectApi('packages.trust')
+  if (additive && additive.api !== api) return page.showError(additiveReviewChanged(page.viewContext().t))
+  if (!api || !page.canEffect('packages.activate') || !capabilityHash) return
+  const receipt = await page.submitPackage(item.id, () => api.trust(item.id, item.integrity, capabilityHash))
+  page.track(receipt.operationId, { packageId: item.id }, async () => {
+    const current = page.installedPackage(item.id)
+    if (!current || current.integrity !== item.integrity || current.capabilityHash !== capabilityHash) {
+      page.showError({
+        code: 'E_PACKAGE_STATE',
+        message:
+          'The plugin version or capability scope has changed. Review the latest details before enabling it again.',
+      })
+      return
+    }
+    await submitEnable(page, current, additive)
+  })
+}
+
+async function submitEnable(
+  page: PluginAdminPage,
+  item: PackageInstalledDescriptor,
+  additive: ConfirmedAdditiveUi | undefined,
+): Promise<void> {
+  const api = page.effectApi('packages.activate')
+  if (!api) return
+  if (additive && additive.api !== api) return page.showError(additiveReviewChanged(page.viewContext().t))
+  const activeIntegrity = page.activeIntegrity(item)
+  if (
+    activeIntegrity === undefined &&
+    (additive || hasFeature(page.viewContext().state.context, ADMIN_FEATURES.runtimeIdentity))
+  ) {
+    page.showError({
+      code: 'RUNTIME_IDENTITY_UNKNOWN',
+      message: 'The actual runtime summary has not been confirmed, so this plugin cannot be safely enabled.',
+    })
+    return
+  }
+  const receipt = await page.submitPackage(item.id, () =>
+    activeIntegrity === undefined
+      ? api.enable(item.id)
+      : api.enableChecked(item.id, item.integrity, activeIntegrity, additive?.reviewId),
+  )
+  page.track(receipt.operationId, { packageId: item.id })
+}
+
+export async function waitForBrowserUi({
+  runtime,
+  packageId,
+  expectedRevision,
+  disabled,
+  snapshot,
+}: {
+  runtime: PluginRuntimeSource
+  packageId: string
+  expectedRevision: string
+  disabled: boolean
+  snapshot(): Iterable<PluginRuntimeState>
+}): Promise<boolean> {
+  try {
+    await runtime.invalidate()
+    const deadline = Date.now() + 4_000
+    while (Date.now() < deadline) {
+      const states: PluginRuntimeState[] = []
+      for (const state of snapshot()) if (state.packageId === packageId) states.push(state)
+      const outcome = runtimeOperationOutcome(states, expectedRevision, disabled)
+      if (outcome === 'settled') return true
+      if (outcome === 'failed') return false
+      await new Promise<void>((resolve) => setTimeout(resolve, 50))
+    }
+  } catch {
+    // A successful package operation does not confirm that the browser UI loaded.
+  }
+  return false
+}
 
 /** Unknown sources acquire their package identity only after the ordinary backend inspection. */
 export function resolvedPreviewMode(

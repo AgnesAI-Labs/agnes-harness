@@ -545,6 +545,13 @@ describe('durable tool dispatch state', () => {
       (row) => (row.data as { kind?: unknown }).kind === 'tool',
     )
     expect(intents).toHaveLength(1)
+    const intent = intents[0]
+    if (!intent) throw new Error('missing tool intent')
+    const { effectId } = intent.data as { effectId: string }
+    const settlements = (await opened.log.scan({ type: 'effect/settled', limit: 20 }))
+      .map((row) => row.data)
+      .filter((data) => (data as { effectId: string }).effectId === effectId)
+    expect(settlements).toEqual([expect.objectContaining({ effectId, outcome: 'ok' })])
     const states = toolStates(opened.opWrites())
     expect(states).toContainEqual(
       expect.objectContaining({

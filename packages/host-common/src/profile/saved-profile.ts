@@ -1,5 +1,6 @@
 import { HostError } from '../errors.js'
 import { isPermission } from '../presets/permission.js'
+import { checkCompositionToolScope, normalizePackageSharedTools } from './composition.js'
 import type { ResolvedProfile } from './types.js'
 
 const map = (value: unknown): value is Record<string, unknown> =>
@@ -67,5 +68,8 @@ export function checkSavedProfile(value: unknown): ResolvedProfile {
   if (!strings(value.runtimes)) fail('invalid runtimes')
   if (typeof value.hash !== 'string') fail('invalid hash')
   if (value.bundles !== undefined && !strings(value.bundles)) fail('invalid bundles')
+  if (value.packageSharedTools !== undefined && !normalizePackageSharedTools(value.packageSharedTools, fail))
+    fail('invalid packageSharedTools')
+  if (value.compositionToolScope !== undefined) checkCompositionToolScope(value.compositionToolScope, fail)
   return value as ResolvedProfile
 }

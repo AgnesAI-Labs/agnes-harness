@@ -8,6 +8,7 @@ import {
   renderRegion,
   SettingsCheckbox,
   SettingsInput,
+  SettingsPickerSelect,
   SettingsSelect,
   SettingsTextArea,
   useDocumentLanguage,
@@ -37,12 +38,12 @@ function SourceDialogScaffold() {
       <p className="dialog-intro">{t('index-shell.sourceIntro')}</p>
       <label className="form-field" htmlFor="source-type">
         <span>{t('index-shell.sourceTypeLabel')}</span>
-        <SettingsSelect id="source-type">
+        <SettingsPickerSelect id="source-type">
           <option value="npm">{NPM_LABEL}</option>
           <option value="file">{t('index-shell.sourceTypeFile')}</option>
           <option value="workspace">{t('index-shell.sourceTypeWorkspace')}</option>
           <option value="git">{t('index-shell.sourceTypeGit')}</option>
-        </SettingsSelect>
+        </SettingsPickerSelect>
       </label>
       <label className="form-field" htmlFor="source-ref">
         <span>{t('index-shell.sourceRefLabel')}</span>

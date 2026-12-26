@@ -169,3 +169,26 @@ test.skipIf(process.platform === 'win32')(
     await expect(prepareManagedChatRoot(input)).resolves.toMatchObject({ root })
   },
 )
+
+test('named projects stay inside a verified managed root and refuse symlinks or a replaced root', async () => {
+  const { createManagedProject } = await import('../src/supervisor/managed-chat-root.js')
+  const { rm, chmod } = await import('node:fs/promises')
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'managed-project-')))
+  await chmod(base, 0o700)
+  const verify = async () => undefined
+  try {
+    const path = await createManagedProject(base, 'Team-project', verify)
+    expect(await createManagedProject(base, 'Team-project', verify)).toBe(path)
+    await expect(createManagedProject(base, '../escape', verify)).rejects.toThrow()
+    await symlink(path, join(base, 'Redirect'))
+    await expect(createManagedProject(base, 'Redirect', verify)).rejects.toThrow()
+    await expect(
+      createManagedProject(base, 'Closed', async () => {
+        throw Error('root unavailable')
+      }),
+    ).rejects.toThrow('root unavailable')
+    await expect(import('node:fs/promises').then((fs) => fs.stat(join(base, 'Closed')))).rejects.toThrow()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})

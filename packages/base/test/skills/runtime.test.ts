@@ -207,22 +207,33 @@ describe('skill runtime extension', () => {
     const read = tools[0]
     expect(read?.description).toContain('when the user names a Skill or the current task matches')
     expect(read?.description).toContain('Use tool_search to find ready Skills by name or description')
+    expect(read?.description).toContain('nextOffset')
+    expect(read?.description).toContain('pageKey')
     expect(read?.parameters).toMatchObject({
       properties: { name: { description: 'Exact skill name from available_skills or tool_search.' } },
     })
-    await expect(
-      read?.execute(
-        { name: 'review' } as never,
-        { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
-      ),
-    ).resolves.toMatchObject({
+    const readRes = await read?.execute(
+      { name: 'review' } as never,
+      { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
+    )
+    expect(readRes).toEqual({
       content: [
         {
           type: 'text',
-          text: expect.stringMatching(/^resourceId: .+\nrevision: .+\ndirectory: -\n\napproved body only$/),
+          text: `resourceId: ${resourceId}\nrevision: ${'b'.repeat(64)}\ndirectory: -\n\napproved body only`,
         },
       ],
+      structured: {
+        ok: true,
+        name: 'review',
+        resourceId,
+        revision: 'b'.repeat(64),
+        content: 'approved body only',
+        offset: 0,
+        totalBytes: new TextEncoder().encode('approved body only').byteLength,
+      },
     })
+    expect(readRes?.details).toBeUndefined()
     const file = tools[1]
     const revision = 'b'.repeat(64)
     await expect(
@@ -230,7 +241,11 @@ describe('skill runtime extension', () => {
         { resourceId, expectedRevision: revision, relativePath: '../secret' } as never,
         { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
       ),
-    ).resolves.toMatchObject({ isError: true, structured: { code: 'NOT_FOUND' } })
+    ).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill file is unavailable: NOT_FOUND' }],
+      isError: true,
+      structured: { ok: false, resourceId, relativePath: '../secret', code: 'NOT_FOUND' },
+    })
     await expect(
       file?.execute(
         {
@@ -240,7 +255,11 @@ describe('skill runtime extension', () => {
         } as never,
         { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
       ),
-    ).resolves.toMatchObject({ isError: true, structured: { code: 'NOT_FOUND' } })
+    ).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill file is unavailable: NOT_FOUND' }],
+      isError: true,
+      structured: { ok: false, resourceId, relativePath: 'references/guide.md', code: 'NOT_FOUND' },
+    })
   })
 
   it('reads an authorized Skill file and refuses a revision mismatch', async () => {
@@ -275,13 +294,32 @@ describe('skill runtime extension', () => {
         { resourceId, expectedRevision: revision, relativePath: 'references/guide.md' } as never,
         { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
       ),
-    ).resolves.toMatchObject({ content: [{ type: 'text', text: '# guide' }] })
+    ).resolves.toEqual({
+      content: [{ type: 'text', text: '# guide' }],
+      structured: {
+        ok: true,
+        resourceId,
+        relativePath: 'references/guide.md',
+        content: '# guide',
+        offset: 0,
+        totalBytes: 7,
+      },
+    })
     await expect(
       file?.execute(
         { resourceId, expectedRevision: 'c'.repeat(64), relativePath: 'references/guide.md' } as never,
         { session: { key: 's' }, artifacts: { put: vi.fn() } } as never,
       ),
-    ).resolves.toMatchObject({ isError: true, structured: { code: 'UNTRUSTED_REVISION' } })
+    ).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill file is unavailable: UNTRUSTED_REVISION' }],
+      isError: true,
+      structured: {
+        ok: false,
+        resourceId,
+        relativePath: 'references/guide.md',
+        code: 'UNTRUSTED_REVISION',
+      },
+    })
   })
 
   it('pages a long Skill through UTF-8 boundaries and binds continuation to the read content', async () => {
@@ -309,62 +347,118 @@ describe('skill runtime extension', () => {
     const call = async (args: Record<string, unknown>) =>
       read?.execute(args as never, { session: { key: 's' }, artifacts: { put } } as never) as Promise<{
         content: Array<{ type: string; text?: string }>
-        structured: { offset: number; totalBytes: number; nextOffset?: number; code?: string }
+        details?: unknown
+        structured: {
+          ok: boolean
+          name: string
+          resourceId?: string
+          revision?: string
+          directory?: string
+          content?: string
+          offset?: number
+          totalBytes?: number
+          nextOffset?: number
+          pageKey?: string
+          code?: string
+        }
         isError?: boolean
       }>
     const first = await call({ name })
     expect(first.content).toHaveLength(1)
+    expect(first.details).toBeUndefined()
+    expect(first.structured.ok).toBe(true)
     expect(first.structured.nextOffset).toBeGreaterThan(0)
+    expect(first.structured.pageKey).toMatch(/^[a-f0-9]{64}$/u)
+    expect(first.structured.revision).toBe(revision)
     expect(first.content[0]?.text).toMatch(/^resourceId: .+\nrevision: .+\ndirectory: -\n\n/u)
     expect(first.content[0]?.text).toContain(`"name":${JSON.stringify(name)}`)
     expect(put).not.toHaveBeenCalled()
 
     const nextCall = JSON.parse(first.content[0]?.text?.match(/call skill_read with (\{.*\})\]$/u)?.[1] ?? '')
+    expect(first.structured.pageKey).toBe(nextCall.pageKey)
+    expect(first.structured.nextOffset).toBe(nextCall.offset)
     revision = 'c'.repeat(64)
-    await expect(call(nextCall)).resolves.toMatchObject({ isError: true, structured: { code: 'CHANGED' } })
+    await expect(call(nextCall)).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: CHANGED; restart at offset 0 without pageKey' }],
+      isError: true,
+      structured: { ok: false, name, code: 'CHANGED' },
+    })
     revision = 'b'.repeat(64)
     body += 'changed'
-    await expect(call(nextCall)).resolves.toMatchObject({ isError: true, structured: { code: 'CHANGED' } })
+    await expect(call(nextCall)).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: CHANGED; restart at offset 0 without pageKey' }],
+      isError: true,
+      structured: { ok: false, name, code: 'CHANGED' },
+    })
     body = body.slice(0, -7)
-    await expect(call({ name, offset: 1 })).resolves.toMatchObject({
+    await expect(call({ name, offset: 1 })).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: INVALID_ARGUMENT' }],
       isError: true,
-      structured: { code: 'INVALID_ARGUMENT' },
+      structured: { ok: false, name, code: 'INVALID_ARGUMENT' },
     })
-    await expect(call({ name, offset: 2, pageKey: nextCall.pageKey })).resolves.toMatchObject({
+    await expect(call({ name, offset: 2, pageKey: nextCall.pageKey })).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: INVALID_OFFSET' }],
       isError: true,
-      structured: { code: 'INVALID_OFFSET' },
+      structured: { ok: false, name, code: 'INVALID_OFFSET' },
     })
-    await expect(call({ name, offset: 0, pageKey: '0'.repeat(64) })).resolves.toMatchObject({
+    await expect(call({ name, offset: 0, pageKey: '0'.repeat(64) })).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: CHANGED; restart at offset 0 without pageKey' }],
       isError: true,
-      structured: { code: 'CHANGED' },
+      structured: { ok: false, name, code: 'CHANGED' },
     })
     await expect(
       call({ name, offset: new TextEncoder().encode(body).byteLength, pageKey: nextCall.pageKey }),
-    ).resolves.toMatchObject({ isError: true, structured: { code: 'INVALID_OFFSET' } })
+    ).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: INVALID_OFFSET' }],
+      isError: true,
+      structured: { ok: false, name, code: 'INVALID_OFFSET' },
+    })
 
     const source = new TextEncoder().encode(body)
     const decoder = new TextDecoder('utf-8', { fatal: true })
     let args: Record<string, unknown> = { name }
     let offset = 0
     let pages = 0
+    let structuredBody = ''
     while (true) {
       const page = await call(args)
       expect(page.isError).not.toBe(true)
+      expect(page.details).toBeUndefined()
       expect(new TextEncoder().encode(page.content[0]?.text ?? '').byteLength).toBeLessThanOrEqual(32768)
-      expect(page.structured).toMatchObject({ offset, totalBytes: source.byteLength })
       const end = page.structured.nextOffset ?? source.byteLength
       const visible = (page.content[0]?.text ?? '')
         .split('\n\n')
         .slice(1)
         .join('\n\n')
         .replace(/\n\[Skill text continues:.*\]$/u, '')
-      expect(visible).toBe(decoder.decode(source.subarray(offset, end)))
+      const expectedSlice = decoder.decode(source.subarray(offset, end))
+      expect(visible).toBe(expectedSlice)
+      expect(page.structured).toMatchObject({
+        ok: true,
+        name,
+        resourceId,
+        revision,
+        content: expectedSlice,
+        offset,
+        totalBytes: source.byteLength,
+      })
+      structuredBody += page.structured.content ?? ''
       pages++
-      if (end === source.byteLength) break
-      args = JSON.parse(page.content[0]?.text?.match(/call skill_read with (\{.*\})\]$/u)?.[1] ?? '')
+      if (end === source.byteLength) {
+        expect(page.structured).not.toHaveProperty('nextOffset')
+        expect(page.structured).not.toHaveProperty('pageKey')
+        break
+      }
+      const footerArgs = JSON.parse(
+        page.content[0]?.text?.match(/call skill_read with (\{.*\})\]$/u)?.[1] ?? '',
+      )
+      expect(page.structured.nextOffset).toBe(footerArgs.offset)
+      expect(page.structured.pageKey).toBe(footerArgs.pageKey)
+      args = { name, offset: page.structured.nextOffset, pageKey: page.structured.pageKey }
       offset = end
     }
     expect(pages).toBeGreaterThan(2)
+    expect(structuredBody).toBe(body)
     expect(put).not.toHaveBeenCalled()
   })
 
@@ -440,7 +534,19 @@ describe('skill runtime extension', () => {
     expect(result?.content).toEqual([{ type: 'text', text: header + body }])
     const visible = result?.content[0]
     expect(new TextEncoder().encode(visible?.type === 'text' ? visible.text : '').byteLength).toBe(32768)
+    expect(result?.details).toBeUndefined()
+    expect(result?.structured).toEqual({
+      ok: true,
+      name: 'review',
+      resourceId,
+      revision,
+      content: body,
+      offset: 0,
+      totalBytes: new TextEncoder().encode(body).byteLength,
+    })
     expect(result?.structured).not.toHaveProperty('nextOffset')
+    expect(result?.structured).not.toHaveProperty('pageKey')
+    expect(result?.structured).not.toHaveProperty('directory')
   })
 
   it('pages long text attachments while binary attachments remain resource references', async () => {
@@ -470,32 +576,159 @@ describe('skill runtime extension', () => {
         { resourceId, expectedRevision: revision, relativePath, offset } as never,
         { session: { key: 's' }, artifacts: { put } } as never,
       ) as Promise<{
-        content: Array<{ type: string; text?: string }>
-        structured: { offset: number; totalBytes: number; nextOffset?: number; code?: string }
+        content: Array<{ type: string; text?: string; ref?: unknown; mime?: string }>
+        details?: unknown
+        structured: {
+          ok: boolean
+          resourceId: string
+          relativePath: string
+          content?: string
+          offset?: number
+          totalBytes?: number
+          nextOffset?: number
+          artifact?: boolean
+          ref?: unknown
+          mime?: string
+          code?: string
+        }
         isError?: boolean
       }>
+    const totalBytes = new TextEncoder().encode(body).byteLength
     let offset = 0
     let collected = ''
+    let structuredCollected = ''
     let pages = 0
     while (true) {
       const page = await call('guide.md', offset)
+      expect(page.isError).not.toBe(true)
+      expect(page.details).toBeUndefined()
       expect(new TextEncoder().encode(page.content[0]?.text ?? '').byteLength).toBeLessThanOrEqual(32768)
-      collected += (page.content[0]?.text ?? '').replace(/\n\[Skill file continues:.*\]$/u, '')
+      const visible = (page.content[0]?.text ?? '').replace(/\n\[Skill file continues:.*\]$/u, '')
+      expect(page.structured).toMatchObject({
+        ok: true,
+        resourceId,
+        relativePath: 'guide.md',
+        content: visible,
+        offset,
+        totalBytes,
+      })
+      collected += visible
+      structuredCollected += page.structured.content ?? ''
       pages++
-      if (page.structured.nextOffset === undefined) break
+      if (page.structured.nextOffset === undefined) {
+        expect(page.structured).not.toHaveProperty('nextOffset')
+        break
+      }
       offset = page.structured.nextOffset
     }
     expect(pages).toBeGreaterThan(2)
     expect(collected).toBe(body)
+    expect(structuredCollected).toBe(body)
     expect(put).not.toHaveBeenCalled()
-    await expect(call('guide.md', 1)).resolves.toMatchObject({
+    await expect(call('guide.md', 1)).resolves.toEqual({
+      content: [{ type: 'text', text: 'Skill file is unavailable: INVALID_OFFSET' }],
       isError: true,
-      structured: { code: 'INVALID_OFFSET' },
+      structured: { ok: false, resourceId, relativePath: 'guide.md', code: 'INVALID_OFFSET' },
     })
-    await expect(call('image.png')).resolves.toMatchObject({
-      content: [{ type: 'ref', ref: 'artifact://image' }],
+    await expect(call('image.png')).resolves.toEqual({
+      content: [{ type: 'ref', ref: 'artifact://image', mime: 'image/png' }],
+      structured: {
+        ok: true,
+        resourceId,
+        relativePath: 'image.png',
+        artifact: true,
+        ref: 'artifact://image',
+        mime: 'image/png',
+      },
     })
     expect(put).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns structured ok:false error codes and optional directory metadata without UI details', async () => {
+    const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
+    const revision = 'b'.repeat(64)
+    const hostCodes = [
+      'NOT_FOUND',
+      'DISABLED',
+      'UNTRUSTED_REVISION',
+      'TRUST_REJECTED',
+      'SHADOWED',
+      'UNAUTHORIZED',
+    ] as const
+    let currentCode: (typeof hostCodes)[number] = 'NOT_FOUND'
+    let directory: string | undefined = '/workspace/.agents/skills/review'
+    let failHost = false
+    const { tools } = install({
+      skillResources: {
+        list: () => [
+          {
+            resourceId,
+            name: 'review',
+            revision,
+            sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'a'.repeat(64) },
+            actual: 'ready' as const,
+          },
+        ],
+        read: () =>
+          failHost
+            ? { ok: false as const, code: currentCode }
+            : { ok: true as const, content: 'dir body', revision, directory },
+        readFile: () => ({ ok: false as const, code: currentCode }),
+        runInWorkspace,
+      },
+    } as unknown as Parameters<typeof skillsExtension>[0])
+    const read = tools.find((tool) => tool.name === 'skill_read')
+    const file = tools.find((tool) => tool.name === 'skill_read_file')
+    const ctx = { session: { key: 's' }, artifacts: { put: vi.fn() } } as never
+
+    const withDir = await read?.execute({ name: 'review' } as never, ctx)
+    expect(withDir?.details).toBeUndefined()
+    expect(withDir?.structured).toEqual({
+      ok: true,
+      name: 'review',
+      resourceId,
+      revision,
+      directory: '/workspace/.agents/skills/review',
+      content: 'dir body',
+      offset: 0,
+      totalBytes: 8,
+    })
+
+    directory = ''
+    const emptyDir = await read?.execute({ name: 'review' } as never, ctx)
+    expect(emptyDir?.structured).not.toHaveProperty('directory')
+
+    const missing = await read?.execute({ name: 'unknown-skill' } as never, ctx)
+    expect(missing).toEqual({
+      content: [{ type: 'text', text: 'Skill is unavailable: NOT_FOUND' }],
+      isError: true,
+      structured: { ok: false, name: 'unknown-skill', code: 'NOT_FOUND' },
+    })
+
+    failHost = true
+    for (const code of hostCodes) {
+      currentCode = code
+      const readErr = await read?.execute({ name: 'review' } as never, ctx)
+      expect(readErr).toEqual({
+        content: [{ type: 'text', text: `Skill is unavailable: ${code}` }],
+        isError: true,
+        structured: { ok: false, name: 'review', code },
+      })
+      const fileErr = await file?.execute(
+        { resourceId, expectedRevision: revision, relativePath: 'references/guide.md' } as never,
+        ctx,
+      )
+      expect(fileErr).toEqual({
+        content: [{ type: 'text', text: `Skill file is unavailable: ${code}` }],
+        isError: true,
+        structured: {
+          ok: false,
+          resourceId,
+          relativePath: 'references/guide.md',
+          code,
+        },
+      })
+    }
   })
 
   it('accounts for the hint, protects hot and new descriptions, and refreshes allocations at the same byte size', async () => {

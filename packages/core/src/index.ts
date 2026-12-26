@@ -177,6 +177,7 @@ export {
   verifyLedger,
 } from '@agnes/core-ledger/log/integrity'
 export { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+export { isValidNavigationCardPackageId } from '@agnes/core-ledger/log/navigation-card'
 export { checkRelations, makeRelationCheck } from '@agnes/core-ledger/log/relations'
 export { type ScanRead, scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 export type { AppendOptions, OpenLogOptions, Timers } from '@agnes/core-ledger/log/session-log'
@@ -210,6 +211,12 @@ export { projectDeliverableSources } from '@agnes/core-ledger/project/deliverabl
 export { projectFactChain } from '@agnes/core-ledger/project/fact-chain'
 export type { ProjectionCacheLine, ProjectionDef, ProjectionSnapshot } from '@agnes/core-ledger/project/named'
 export { ProjectionRegistry } from '@agnes/core-ledger/project/named'
+export {
+  type NavigationCardsPage,
+  type NavigationCardsPageOptions,
+  type NavigationCardsRange,
+  projectNavigationCards,
+} from '@agnes/core-ledger/project/navigation-cards'
 export type { RlafDump, RlafRange } from '@agnes/core-ledger/project/rlaf'
 export { exportRlaf } from '@agnes/core-ledger/project/rlaf'
 export type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -314,6 +321,13 @@ export type { CoreDiagName, KernelOptions, SessionOptions } from './kernel.js'
 export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
 export { createSessionWorkSideCall } from './loop/background-side-call.js'
 export { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
+export {
+  checkSideCallImages,
+  type SideCallContent,
+  sideCallContent,
+  sideCallEnvelope,
+  sideCallLabel,
+} from './loop/side-call-options.js'
 export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,

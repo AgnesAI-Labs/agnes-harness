@@ -23,7 +23,6 @@ import { SourceRegistry } from '../sources/registry.js'
 import type { AppDelivery, AppDeps, Log } from './app.js'
 import { sourceTrigger } from './assignment.js'
 import { messageIdOf } from './executor.js'
-import type { RoleModels } from './role-models.js'
 import { ORCHESTRATOR_KEY, type SessionClient } from './sessions.js'
 
 export const now = (): string => new Date().toISOString()
@@ -66,6 +65,7 @@ export function buildCore(deps: AppDeps, state: AppState) {
   const machine = deps.machine ?? machineOf({ stateDir: deps.grant.stateDirectory })
   const stopped = new AbortController()
   const lifetime = stopped.signal
+  lifetime.addEventListener('abort', () => deps.roleModels?.stop(), { once: true })
   const board = new HealthBoard()
   const runtimeHealth = board.claim('runtime', { state: 'starting', detail: '' })
   const deployed = (): Deployment => {
@@ -123,7 +123,6 @@ export function buildCore(deps: AppDeps, state: AppState) {
     effects,
     delivery: deps.delivery,
     log: deps.log,
-    ...(deps.roleModels ? { roleModels: deps.roleModels } : {}),
   })
   return {
     client,
@@ -163,7 +162,6 @@ export function sessionNotices(deps: {
   store: Store
   effects: Effects
   delivery: AppDelivery
-  roleModels?: RoleModels
   log: Log
 }): SessionNotices & { relay(id: string, text: string): void } {
   const { store, effects, delivery } = deps
@@ -203,9 +201,6 @@ export function sessionNotices(deps: {
   return {
     notify: (name, value, summary) => {
       effects.enqueue('notice', name, { value, summary })
-      // A saved role model applies to the role's open sessions.
-      if (name === 'settings:eval' || name === 'settings:executor')
-        void deps.roleModels?.sync().catch((error: unknown) => deps.log.warn(String(error)))
     },
     delivery: async (name) => {
       await effects.idle('notice')

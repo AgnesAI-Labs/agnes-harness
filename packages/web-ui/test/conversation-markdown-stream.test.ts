@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { ConversationMarkdown, type ConversationMarkdownProps } from '@agnes/web-ui/conversation'
+import type { Window as HappyWindow } from 'happy-dom'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -8,7 +9,11 @@ import { zhT } from './locale.js'
 
 let host: HTMLDivElement
 let root: Root
+let previousIframeLoading: boolean
 beforeEach(() => {
+  const settings = (window as unknown as HappyWindow).happyDOM.settings
+  previousIframeLoading = settings.disableIframePageLoading
+  settings.disableIframePageLoading = true
   Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true })
   host = document.createElement('div')
   document.body.append(host)
@@ -19,6 +24,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   vi.restoreAllMocks()
+  ;(window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = previousIframeLoading
 })
 const render = async (source: string, streaming = true, props: Partial<ConversationMarkdownProps> = {}) =>
   act(async () =>
@@ -72,6 +78,22 @@ it('appends to a paragraph, closes code, resolves a late reference and preserves
   await render('```ts\nnew code\n```', false)
   expect(host.querySelector('pre code')?.textContent).toBe('new code\n')
   expect(host.querySelector('.code-copy')).not.toBeNull()
+})
+
+it('waits for a complete Mermaid fence and retains the chart while later prose streams', async () => {
+  await render('```mermaid\nflowchart LR\n A --> B')
+  expect(host.querySelector('iframe')).toBeNull()
+  expect(host.querySelector('pre')?.textContent).toContain('A --> B')
+  const closed = '```mermaid\nflowchart LR\n A --> B\n```'
+  await render(closed)
+  const frame = host.querySelector('iframe')
+  expect(frame).not.toBeNull()
+  await render(`${closed}\n\nMore context`)
+  expect(host.querySelector('iframe')).toBe(frame)
+  await render('```mermaid\nflowchart LR\n A --> C\n```', false)
+  expect(host.querySelector('iframe')).not.toBe(frame)
+  await render('```mermaid\nflowchart LR\n A --> C', false)
+  expect(host.querySelector('iframe')).toBeNull()
 })
 
 it('retains a stable code control and its feedback when an earlier reference changes inline structure', async () => {
@@ -133,18 +155,26 @@ it('keeps focused copy, displayed code and feedback until blur even at terminal 
 })
 
 it('replaces divergent recovery snapshots, ignores repeats, clears content and flushes terminal caches', async () => {
-  await render('first **pending')
-  await render('recovered [pending')
+  const first = 'start\n\n\\<one>\n\nfirst **pending'
+  await render(first)
+  await render(first.replace('one', 'two'))
+  expect(host.textContent).toContain('<two>')
+  await render('start\n\n\\<tw')
+  await render('start\n\n\\<three>\n\nreconnected with a longer tail')
+  expect(host.textContent).toContain('<three>')
+  expect(host.textContent).not.toContain('<two>')
+  const recovered = '\\<final> recovered [pending'
+  await render(recovered)
   expect(host.textContent).not.toContain('first')
-  await render('recovered [pending', false)
+  await render(recovered, false)
   const paragraph = host.querySelector('p')
-  expect(host.querySelector('p')?.textContent).toBe('recovered [pending')
-  await render('recovered [pending', false)
+  expect(paragraph?.textContent).toBe('<final> recovered [pending')
+  await render(recovered, false)
   expect(host.querySelector('p')).toBe(paragraph)
   await render('')
   expect(host.textContent).toBe('')
-  await render('next request', true)
-  expect(host.querySelector('p')?.textContent).toBe('next request')
+  await render('\\<next> request', true)
+  expect(host.querySelector('p')?.textContent).toBe('<next> request')
 })
 
 it('removes pending interaction listeners and ignores queued focus release after unmount', async () => {
@@ -216,14 +246,79 @@ it('keeps copy controls mounted when injected callbacks change and rejects liter
 })
 
 it('does not turn streamed escaped tags or code literals into links or images', async () => {
-  const prefix = 'stable\n\n\\<img src="https://example.test/'
+  const prefix = 'stable \\<first>\n\n\\<img src="https://example.test/'
   await render(prefix)
-  expect(host.querySelector('p')?.textContent).toBe('stable')
+  expect(host.querySelector('p')?.textContent).toBe('stable <first>')
   expect(host.querySelector('img,a')).toBeNull()
-  await render(`${prefix}literal.png">\n\n\`\`\`txt\n[ref]: https://example.test/code`)
-  expect(host.querySelector('img,a')).toBeNull()
-  expect(host.textContent).toContain('<img src="https://example.test/literal.png">')
-  expect(host.querySelector('pre code')?.textContent).toContain('[ref]: https://example.test/code')
-  await render(`${prefix}literal.png">\n\n\`\`\`txt\n[ref]: https://example.test/code\n\`\`\``, false)
-  expect(host.querySelector('pre code')?.textContent).toBe('[ref]: https://example.test/code\n')
+  const tags = `${prefix}literal.png?a=1&amp;b=2"> \\<fee value="$"> \\<fee value="$$">`
+  const inline = `${tags}\n\n\`\\<fee value="$">`
+  await render(inline)
+  const multiline = `${inline}\`\n\n\`one \`\`\n`
+  await render(multiline)
+  const opening = `${multiline}\\<two>\`\n\n\`\``
+  await render(opening)
+  const fence = `${opening}\`txt\n[ref]: https://example.test/code\n`
+  await render(fence)
+  const source = `${fence}\\<fee value="$$">`
+  const assertLiterals = () => {
+    expect(host.querySelector('img, fee')).toBeNull()
+    expect(host.textContent).toContain('stable <first>')
+    expect(host.textContent).toContain(
+      '<img src="https://example.test/literal.png?a=1&b=2"> <fee value="$"> <fee value="$$">',
+    )
+    expect(host.querySelector('p code')?.textContent).toBe('\\<fee value="$">')
+    expect(host.querySelectorAll('p code')[1]?.textContent).toBe('one `` \\<two>')
+    expect(host.querySelector('pre code')?.textContent).toBe(
+      '[ref]: https://example.test/code\n\\<fee value="$$">\n',
+    )
+  }
+  await render(source)
+  assertLiterals()
+  expect(host.querySelector('a')).toBeNull()
+  await render(`${source}\n\`\``)
+  const closed = `${source}\n\`\`\`\n\n\\<last> [doc][ref]\n\n`
+  await render(closed)
+  expect(host.textContent).toContain('<last>')
+  expect(host.querySelector('a')).toBeNull()
+
+  const token = '\uE000AGHLITERAL0\uE001'
+  await render(closed + token.slice(0, 6))
+  const collision = `${closed}${token} \\<after>`
+  await render(collision)
+  expect(host.textContent).toContain(`${token} <after>`)
+  await render(`${collision}abc`)
+  expect(host.textContent).toContain(`${token} <after>abc`)
+  const candidates = '\uE000AGHLITERAL0Z0\uE001 \uE000AGHLITERAL1Z0\uE001 \uE000AGH_LITERAL_0\uE001'
+  await render(`${collision}abc ${candidates.slice(0, 8)}`)
+  const combined = `${collision}abc ${candidates} \\<next>`
+  await render(combined)
+  expect(host.textContent).toContain(`${token} <after>abc ${candidates} <next>`)
+  const final = `${combined}\n\n[ref]: https://example.test/docs`
+  for (const streaming of [true, false]) {
+    await render(final, streaming)
+    assertLiterals()
+    expect(host.querySelectorAll('a')).toHaveLength(1)
+    expect(host.querySelector('a')?.getAttribute('href')).toBe('https://example.test/docs')
+    expect(host.textContent).toContain(`${token} <after>abc ${candidates} <next>`)
+  }
+  const terminal = host.textContent
+  await render('')
+  await render(final, false)
+  expect(host.textContent).toBe(terminal)
+
+  const doubled = '\uE000AGH_LITERAL__0\uE001'
+  const unfinished = `${doubled} \\<ok>abc`
+  await render(unfinished)
+  const visible = host.querySelector('p')?.textContent ?? ''
+  expect.soft(visible).toBe(`${doubled} <ok>abc`.slice(0, visible.length))
+  await render(unfinished, false)
+  expect(host.querySelector('p')?.textContent).toBe(`${doubled} <ok>abc`)
+  await render('_a ')
+  await render('_a \\<ok>abc')
+  expect.soft(host.textContent).not.toContain('\uE000')
+  await render('_a \\<ok>abc_')
+  expect(host.querySelector('em')?.textContent).toBe('a <ok>abc')
+  await render(`${source}\n\`\`\``, false)
+  assertLiterals()
+  expect(host.querySelector('a')).toBeNull()
 })

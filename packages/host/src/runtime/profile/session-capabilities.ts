@@ -150,6 +150,7 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
           bundlePackages: [
             ...new Set([...(baseScope?.bundlePackages ?? []), ...profileBundlePackages]),
           ].sort(),
+          sharedTools: baseScope?.sharedTools,
           activePackages: baseScope?.activePackages ?? [],
         }
       : undefined
@@ -227,7 +228,11 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
       ],
       [
         !scope?.bundlePackages.includes(tool.packageId ?? '') ||
-          scope.activePackages.includes(tool.packageId ?? ''),
+          scope.activePackages.includes(tool.packageId ?? '') ||
+          (!!tool.packageId &&
+            !!scope?.sharedTools &&
+            Object.hasOwn(scope.sharedTools, tool.packageId) &&
+            (scope.sharedTools[tool.packageId]?.includes(tool.name) ?? false)),
         'bundle-ownership',
         { layer: 'profile', name: 'bundle-scope' },
       ],

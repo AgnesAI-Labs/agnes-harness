@@ -1,5 +1,6 @@
 import { type PluginUiEntriesResult, type PluginUiEntry, validatePackageAdminCall } from '@agnes/protocol'
 import { createExternalStore } from '@agnes/web-ui'
+import type { CompanionView } from './companion.js'
 
 export const PLUGIN_UI_ENTRIES_METHOD = '_agnes/v1/clientModules.uiEntries'
 export type PluginUiCard = PluginUiEntry & { key: string; testId: string }
@@ -11,6 +12,7 @@ export type PluginUiConfigurationLease = {
   isCurrent(): boolean
 }
 type Snapshot = Readonly<{
+  profile: string
   entries: readonly PluginUiCard[]
   sidebar?: Selection
   settings?: Selection
@@ -24,7 +26,14 @@ function observations(entries: readonly PluginUiEntry[], previous: readonly Plug
   const prior = new Map(previous.map((entry) => [entry.key, entry]))
   const keyed = entries.map((entry) => ({
     entry,
-    key: JSON.stringify([entry.packageId, entry.rowId, entry.integrity, entry.id, entry.placement]),
+    key: JSON.stringify([
+      entry.packageId,
+      entry.rowId,
+      entry.integrity,
+      entry.id,
+      entry.placement,
+      entry.companion,
+    ]),
   }))
   const retained = new Set(keyed.flatMap(({ key }) => prior.get(key)?.testId ?? []))
   return keyed.map(({ entry, key }) => {
@@ -38,15 +47,21 @@ function observations(entries: readonly PluginUiEntry[], previous: readonly Plug
 }
 
 export function createPluginUiEntries() {
-  const store = createExternalStore<Snapshot>({ entries: [] })
+  const store = createExternalStore<Snapshot>({ entries: [], profile: '' })
   let profile = ''
   let online = false
   let epoch = 0
   const isCurrent = (entry: PluginUiCard) => store.getSnapshot().entries.includes(entry)
-  const replace = (entries: readonly PluginUiCard[]) => {
-    const { entries: prior, sidebar, settings } = store.getSnapshot()
-    if (entries.length === prior.length && entries.every((entry, index) => entry === prior[index])) return
+  const replace = (entries: readonly PluginUiCard[], observedProfile = profile) => {
+    const { entries: prior, sidebar, settings, profile: previousProfile } = store.getSnapshot()
+    if (
+      previousProfile === observedProfile &&
+      entries.length === prior.length &&
+      entries.every((entry, index) => entry === prior[index])
+    )
+      return
     store.set({
+      profile: observedProfile,
       entries,
       ...(sidebar && entries.includes(sidebar.entry) ? { sidebar } : {}),
       ...(settings && entries.includes(settings.entry) ? { settings } : {}),
@@ -61,7 +76,7 @@ export function createPluginUiEntries() {
       online = connected
       profile = nextProfile
       epoch++
-      replace([])
+      replace([], '')
     },
     packageChanged(packageId: string | undefined) {
       epoch++
@@ -86,9 +101,9 @@ export function createPluginUiEntries() {
       store.set({ ...store.getSnapshot(), [surface]: { entry, trigger } })
     },
     close(surface: Surface) {
-      const { entries, settings, sidebar } = store.getSnapshot()
-      if (surface === 'settings' && settings) store.set({ entries, ...(sidebar ? { sidebar } : {}) })
-      if (surface === 'sidebar' && sidebar) store.set({ entries, ...(settings ? { settings } : {}) })
+      const { entries, settings, sidebar, profile } = store.getSnapshot()
+      if (surface === 'settings' && settings) store.set({ entries, profile, ...(sidebar ? { sidebar } : {}) })
+      if (surface === 'sidebar' && sidebar) store.set({ entries, profile, ...(settings ? { settings } : {}) })
     },
     configuration(entry: PluginUiCard): PluginUiConfigurationLease | undefined {
       if (!online || !profile || !entry.configure || !isCurrent(entry)) return
@@ -100,6 +115,7 @@ export function createPluginUiEntries() {
 
 type PluginUiDocument = {
   entries: ReturnType<typeof createPluginUiEntries>
+  companion: ReturnType<typeof createExternalStore<CompanionView | null | undefined>>
   configuration: ReturnType<typeof createExternalStore<PluginUiConfigurationLease | undefined>>
   requestConfiguration?: ((entry: PluginUiCard, showing: () => boolean) => Promise<boolean>) | undefined
 }
@@ -109,6 +125,7 @@ const pluginUiKey = Symbol.for('agnes.web.declarativePluginUi')
 const documentScope = globalThis as { [pluginUiKey]?: PluginUiDocument }
 documentScope[pluginUiKey] ??= {
   entries: createPluginUiEntries(),
+  companion: createExternalStore<CompanionView | null | undefined>(undefined),
   configuration: createExternalStore<PluginUiConfigurationLease | undefined>(undefined),
 }
 export const pluginUiDocument = documentScope[pluginUiKey]

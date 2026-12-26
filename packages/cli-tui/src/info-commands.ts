@@ -112,23 +112,26 @@ const MAX_DIFF_ROWS = 120
 const SHOWN_DIFFS = 3
 
 /** `/diff [turn] [path]`: the daemon's own unified diffs. Colouring happens in the transcript view. */
-async function diffSlash(app: TuiApp, args: string[]): Promise<SlashResult> {
+async function diffSlash(app: TuiApp, line: string): Promise<SlashResult> {
   const { locale, session: s } = app
-  const scope = args[0] === 'turn' ? 'turn' : 'session'
-  const path = (scope === 'turn' ? args.slice(1) : args).join(' ')
+  const rest = line.trim().replace(/^\S+\s*/, '')
+  const scope = /^turn(?:\s|$)/.test(rest) ? 'turn' : 'session'
+  const path = scope === 'turn' ? rest.slice('turn'.length).trimStart() : rest
   const list = await s.workspaceChanges({ scope, ...(path ? { path } : {}) })
-  if (list.files.length === 0)
-    return {
-      text:
-        tt(scope === 'turn' ? 'diff.noneTurn' : 'diff.none', locale) +
-        (list.unrecorded ? `\n${tt('diff.unrecorded', locale)}` : ''),
-    }
+  const files = !path ? list.files : list.selected ? [list.selected] : []
+  const notices: string[] = []
+  if (list.truncated) notices.push(tt('diff.truncated', locale))
+  if (list.unrecorded) notices.push(tt('diff.unrecorded', locale))
+  if (files.length === 0) {
+    const empty = path ? 'diff.noMatch' : scope === 'turn' ? 'diff.noneTurn' : 'diff.none'
+    return { text: [tt(empty, locale), ...notices].join('\n') }
+  }
   const note = { binary: 'diff.binary', 'too-large': 'diff.tooLarge', 'diff-limit': 'diff.limit' } as const
-  const total = (key: 'added' | 'removed') => list.files.reduce((sum, f) => sum + (f[key] ?? 0), 0)
+  const total = (key: 'added' | 'removed') => files.reduce((sum, f) => sum + (f[key] ?? 0), 0)
   const out = [
-    tt('diff.header', locale, { n: list.files.length, added: total('added'), removed: total('removed') }),
+    tt('diff.header', locale, { n: files.length, added: total('added'), removed: total('removed') }),
   ]
-  for (const f of list.files) {
+  for (const f of files) {
     const why = [
       f.diffStatus === 'available' ? '' : tt(note[f.diffStatus], locale),
       f.freshness === 'changed' ? tt('diff.changed', locale) : '',
@@ -137,21 +140,22 @@ async function diffSlash(app: TuiApp, args: string[]): Promise<SlashResult> {
       `  +${f.added ?? '?'} -${f.removed ?? '?'} ${escapeControl(f.path)}${why.length ? ` (${why.join(', ')})` : ''}`,
     )
   }
-  // The list carries no diff text: ask for the first few files one by one, or for the one path named.
-  const wanted = path
-    ? list.files
-    : list.files.filter((f) => f.diffStatus === 'available').slice(0, SHOWN_DIFFS)
-  for (const f of wanted) {
-    const diff = (await s.workspaceChanges({ scope, path: f.path })).selected?.diff
-    if (!diff) continue
-    const rows = escapeControl(diff).replace(/\n$/, '').split('\n')
-    out.push('', `── ${escapeControl(f.path)}`, ...rows.slice(0, path ? undefined : MAX_DIFF_ROWS))
-    if (!path && rows.length > MAX_DIFF_ROWS)
-      out.push(tt('diff.more', locale, { n: rows.length - MAX_DIFF_ROWS }))
+  if (path) {
+    const { selected } = list
+    if (selected?.diffStatus === 'available' && selected.diff)
+      out.push('', `── ${escapeControl(selected.path)}`, escapeControl(selected.diff).replace(/\n$/, ''))
+  } else {
+    const previews = files.filter((f) => f.diffStatus === 'available').slice(0, SHOWN_DIFFS)
+    for (const f of previews) {
+      const diff = (await s.workspaceChanges({ scope, path: f.path })).selected?.diff
+      if (!diff) continue
+      const rows = escapeControl(diff).replace(/\n$/, '').split('\n')
+      out.push('', `── ${escapeControl(f.path)}`, ...rows.slice(0, MAX_DIFF_ROWS))
+      if (rows.length > MAX_DIFF_ROWS) out.push(tt('diff.more', locale, { n: rows.length - MAX_DIFF_ROWS }))
+    }
   }
-  if (list.truncated) out.push('', tt('diff.truncated', locale))
-  if (list.unrecorded) out.push(tt('diff.unrecorded', locale))
-  return { text: out.join('\n'), presentation: 'transcript' }
+  if (list.truncated) out.push('')
+  return { text: [...out, ...notices].join('\n'), presentation: 'transcript' }
 }
 
 /** `/init`: never writes a file itself; the agent does, through its write tool and the usual approval. */
@@ -180,7 +184,7 @@ export async function infoSlash(app: TuiApp, cmd: string, line: string): Promise
     case '/copy':
       return copySlash(app, args)
     case '/diff':
-      return diffSlash(app, args)
+      return diffSlash(app, line)
     case '/init':
       return initSlash(app)
     case '/review':

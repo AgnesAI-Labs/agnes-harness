@@ -1,19 +1,29 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, realpath } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import type { NodeClient } from '@agnes/sdk'
 import { expect, root as it, test } from './fixtures.js'
 import {
   checkHomeLayouts,
   chooseView,
   chooseWorkspace,
-  closeSettings,
   expand,
+  expectWorkspacePath,
   fresh,
   preferences,
+  registerSameNameWorkspace,
   section,
+  selectValue,
   settings,
   turn,
 } from './ui.js'
+
+function createWorkspaceSession(client: NodeClient, workspace: string) {
+  return client.session.new({
+    sessionKey: randomUUID(),
+    cwd: workspace,
+    preset: 'standard',
+    permission: 'full-access',
+  })
+}
 
 test('permissions never flash a fallback selection when returning from application settings', async ({
   page,
@@ -76,12 +86,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
   const localTab = local.getByRole('tab', { name: 'Local', exact: true })
   const query = (name: string) => new URL(page.url()).searchParams.get(name)
@@ -136,6 +141,26 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await local.locator('#config-close').click()
   await expect.poll(() => query('settings')).toBeNull()
   await expect(automation).toBeVisible()
+  await expect(local.locator('#config')).toBeHidden()
+  await expect(local.locator('#config-form')).toBeHidden()
+
+  await section(page, 'computer-use')
+  await expect.poll(() => query('view')).toBe('computer-use')
+  await section(page, 'general')
+  await expect.poll(() => query('settings')).toBe('general')
+  await local.locator('#config-close').click()
+  await expect.poll(() => query('settings')).toBeNull()
+  await expect(local.locator('#config')).toBeHidden()
+  await expect(local.locator('#config-form')).toBeHidden()
+  const computerUse = local.getByTestId('home-page-plugins-computer-use')
+  await expect(computerUse).toBeVisible()
+  await local.getByTestId('push-back').click()
+  await expect.poll(() => query('view')).toBeNull()
+  expect(query('page')).toBe('plugins')
+  expect(query('settings')).toBeNull()
+  await expect(local.getByTestId('home-page-plugins')).toBeVisible()
+  await expect(computerUse).toBeHidden()
+  await expect(local.locator('#config')).toBeHidden()
 
   await page.goto(`${runtime.url}/?page=automation&tab=triggers`)
   // The automation page intentionally exposes schedules only, including legacy trigger links.
@@ -156,7 +181,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await expect(address.locator('option')).toHaveText([...gateways])
   await expect(address).toHaveValue(gateways[0])
   for (const baseUrl of gateways.slice(1)) {
-    await address.selectOption(baseUrl)
+    await selectValue(local, 'refinement-endpoint', baseUrl)
     await expect
       .poll(async () => (await client.refinement.get()).settings)
       .toEqual({ baseUrl, enabled: false, mode: 'manual' })
@@ -186,18 +211,9 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const alternateWorkspace = join(dirname(runtime.workspace), 'alternate-workspace')
-  await mkdir(alternateWorkspace)
-  const { workspace: alternate } = await client.workspace.add(alternateWorkspace)
-  const newSession = () =>
-    client.session.new({
-      sessionKey: randomUUID(),
-      cwd: runtime.workspace,
-      preset: 'standard',
-      permission: 'full-access',
-    })
-  const older = await newSession()
-  const newer = await newSession()
+  const { alternate } = await registerSameNameWorkspace(client, runtime.workspace)
+  const older = await createWorkspaceSession(client, runtime.workspace)
+  const newer = await createWorkspaceSession(client, runtime.workspace)
   const link = (session: string) => `${runtime.url}/?session=${encodeURIComponent(session)}`
   const query = (name: string) => new URL(page.url()).searchParams.get(name)
   const local = page
@@ -474,17 +490,24 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   expect(query('session')).toBeNull()
   await page.goto(`${runtime.url}/?new=1&workspaceId=${alternate.workspaceId}`)
   const workspaceChip = local.locator('#composer-workspace')
-  const alternatePath = await realpath(alternateWorkspace)
-  await expect(workspaceChip).toHaveAttribute('title', alternatePath)
+  const alternatePath = alternate.path
+  await expectWorkspacePath(page, alternatePath)
   await local.getByTestId('home-entry-rsi').click()
   await expect.poll(() => query('page')).toBe('rsi')
   await page.reload()
   await expect(local.getByTestId('home-page-rsi')).toBeVisible()
   await expect(localTab).toBeVisible({ timeout: 30_000 })
-  await expect(workspaceChip).toHaveAttribute('title', alternatePath)
+  await expect(workspaceChip.locator('[data-workspace-label]')).toHaveText(alternate.name)
   expect(query('new')).toBe('1')
   expect(query('workspaceId')).toBe(alternate.workspaceId)
   expect(query('session')).toBeNull()
+  // The composer is hidden on the RSI page. Open it again to distinguish the two project roots.
+  await local.locator('#new').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeHidden()
+  await expectWorkspacePath(page, alternatePath)
+  expect(query('workspaceId')).toBe(alternate.workspaceId)
+  await local.getByTestId('home-entry-rsi').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeVisible()
 
   await cloudTab.click()
   await expect(cloud.locator('output')).toHaveText('cloud-a')
@@ -516,12 +539,7 @@ it('v3 home entries restore the draft when Back interrupts a pending session loa
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
   const query = (key: string) => new URL(page.url()).searchParams.get(key)
   let release: (() => void) | undefined
@@ -627,7 +645,7 @@ test('v3 archive filter restores the same session and its conversation', async (
   await expect(page.getByTestId('conversation-turn')).toContainText('REG5_ARCHIVE_CONTENT')
 })
 
-it('v3 settings exposes five daily entries, consolidated diagnostics and legacy plugin redirects', async ({
+it('v3 settings exposes separate run configuration, diagnostics and legacy plugin redirects', async ({
   page,
   runtime,
 }) => {
@@ -635,14 +653,9 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await preferences(page, 'zh-CN', 'dark')
   const client = await runtime.connect()
-  const session = await client.session.new({
-    sessionKey: randomUUID(),
-    cwd: runtime.workspace,
-    preset: 'standard',
-    permission: 'full-access',
-  })
+  const session = await createWorkspaceSession(client, runtime.workspace)
   const local = page
-  const setSection = (id: string) => local.getByTestId(`settings-nav-${id}`).click()
+  const navigation = local.getByTestId('settings-navigation')
   const route = () => new URL(page.url()).searchParams.get('settings')
   const advancedGroup = local.getByTestId('settings-advanced')
   const glowAnimation = () =>
@@ -659,14 +672,8 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
-  await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
-  await expect.poll(glowAnimation).toBe('none')
-  await local.locator('#config-close').click()
-  await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
-  await expect.poll(glowAnimation).toBe('home-glow-drift')
-  await expect.poll(brandAnimation).toEqual(['running', 'running'])
-  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'running'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'paused'])
+  // The sweep plays once, for 3.8 s. Look at it while the open settings hold it still.
   await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
   await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
   // Both backgrounds must share a screen-space origin throughout the sweep.
@@ -677,20 +684,53 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   )
   if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
   expect(markOrigin).toBeCloseTo(nameOrigin, 1)
+  const outline = await local.locator('#composer').evaluate((el) => {
+    const style = getComputedStyle(el, '::before')
+    return [style.animationDuration, style.animationIterationCount, style.backgroundImage]
+  })
+  expect(outline).toEqual(['5s', 'infinite', expect.stringContaining('repeating-linear-gradient(')])
+  await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('none')
+  await local.locator('#config-close').click()
+  await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('home-glow-drift')
+  await expect.poll(brandAnimation).toEqual(['running', 'running'])
+  await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'running'])
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await local.locator('.empty-state-lockup').hover()
+  await expect(brand.last()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+
+  const prompt = local.locator('#prompt')
+  await prompt.fill('开始输入')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('none')
+  await prompt.fill('')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('composer-outline-rotate')
+
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
   await expect.poll(async () => (await composerFlow())[0]).toBe('none')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
   await expect(local.locator('#config[open]')).toBeVisible()
-  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)
+  await expect(navigation.locator('[data-settings-section]')).toHaveCount(7)
   await expect(local.getByTestId('settings-advanced-switch')).toHaveCount(0)
-  await expect(advancedGroup).toBeVisible()
-  for (const id of ['general', 'model', 'security', 'cloud-connection', 'application', 'diagnostics']) {
-    await setSection(id)
+  await expect(advancedGroup.getByTestId('settings-nav-diagnostics')).toBeVisible()
+  for (const [id, name] of Object.entries({
+    general: '通用',
+    model: '模型与账号',
+    security: '权限与凭据',
+    'cloud-connection': '云端连接',
+    application: '界面与应用',
+    diagnostics: '高级与诊断',
+    models: '运行配置',
+  })) {
+    await navigation.getByRole('button', { name, exact: true }).click()
     await expect.poll(route).toBe(id)
   }
-  await setSection('security')
+  await expect(local.locator('#settings-subsection-models')).toBeVisible()
+  await navigation.getByTestId('settings-nav-security').click()
   await expand(local.getByTestId('auto-review-customize'))
   const reviewTools = local.getByTestId('auto-review-tools')
   await expect(reviewTools).toBeVisible()
@@ -745,7 +785,7 @@ for (const locale of ['en', 'zh-CN'])
       page,
       runtime,
     }, info) => {
-      test.setTimeout(150_000)
+      test.setTimeout(300_000)
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)

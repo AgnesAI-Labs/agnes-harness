@@ -36,7 +36,7 @@
       box-shadow 150ms ease;
   }
   main[data-home-page="mhs"] > .topbar-row #sidebar-toggle:hover {
-    background: var(--agnes-bg-surface);
+    background: var(--agnes-bg-hover);
     box-shadow: var(--shadow-popover);
     transform: translateY(-1px);
   }
@@ -52,6 +52,9 @@
     flex-direction: column;
     overflow: hidden;
     scrollbar-gutter: auto;
+  }
+  .retained-mhs-page:not([hidden]) {
+    display: contents;
   }
   .mhs-embed-page {
     flex: 1;

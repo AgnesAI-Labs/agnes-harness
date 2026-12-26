@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AdminSurfaceAction, createAdminSurface } from '@agnes/daemon/packages'
 import type {
+  AdditiveUiConfirmParams,
+  AdditiveUiPreviewParams,
+  AdditiveUiRevokeParams,
   AdminSessionSelection,
   ChildEnginesSaveParams,
   ClientModuleEffectCallParams,
@@ -8,6 +12,7 @@ import type {
   DaemonNotice,
   PackageCatalogGetParams,
   PackageCatalogListParams,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
@@ -17,6 +22,7 @@ import type {
   PackageOperationGetParams,
   PackagePinsInspectParams,
   PackagePinsReleaseParams,
+  PackageProvenanceParams,
   PackageRemoveParams,
   PackageRollbackParams,
   PackageTrustParams,
@@ -34,6 +40,7 @@ import {
   METHODS,
   normalizeRpcError,
   type RpcError,
+  rpcError,
   validatePackageAdminCall,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
@@ -42,17 +49,19 @@ import type {
   ClientModuleEffectCallResult,
   ClientModuleServiceCallResult,
 } from '@agnes/protocol/gen/package-admin'
-import { createClient, memoryJournal } from '@agnes/sdk'
+import { createClient, JsonRpcError, memoryJournal } from '@agnes/sdk'
 import type { PluginRebuiltEvent } from '@agnes/web/server'
 import { localPipeFactories } from '../src/boot/pipe-factory.js'
 import type { LocalBackend } from './backend.js'
 import { channelRelay } from './channel-relay.js'
 import { localClientExamples } from './client-examples.js'
+import { clientHandoffRelay } from './client-handoff-relay.js'
 import { cloudAuthorizationRelay, shareCloudAuthorization } from './cloud-authorization.js'
 import { createCloudGateway } from './cloud-gateway.js'
 import { contextAdmin } from './context-admin.js'
 import { doctorAdmin } from './doctor-admin.js'
 import { launchFailure } from './launch-failure.js'
+import { cleanValue, jsonBody, record, serviceReply } from './package-admin-http.js'
 import { createPackageDocsBridge } from './package-docs.js'
 import { pluginStreamProxy } from './plugin-stream-proxy.js'
 import { profileServiceRelay } from './profile-service-relay.js'
@@ -60,61 +69,6 @@ import { runtimeVersionAdmin } from './runtime-version-admin.js'
 
 const CLIENT_SERVICE_PATH = '/api/client-modules/service'
 const CLIENT_EFFECT_PATH = '/api/client-modules/effect'
-const IDENTITY_KEYS = new Set([
-  'actor',
-  'auth',
-  'authorization',
-  'commandid',
-  'credential',
-  'identity',
-  'principal',
-  'secret',
-  'sessionid',
-  'token',
-])
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function cleanValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(cleanValue)
-  if (!record(value)) return value
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => !IDENTITY_KEYS.has(key.toLowerCase()))
-      .map(([key, child]) => [key, cleanValue(child)]),
-  )
-}
-
-async function jsonBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
-  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') return undefined
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += bytes.length
-    if (size > 1_048_576) return undefined
-    chunks.push(bytes)
-  }
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return record(value) ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function serviceReply(response: ServerResponse, status: number, value: unknown): void {
-  response.writeHead(status, {
-    'Cache-Control': 'no-store',
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  })
-  response.end(JSON.stringify(value))
-}
 
 /** The local launcher's private Unix connection is the admin authority; it is never sent to Web. */
 export function localPackageAdmin(
@@ -148,6 +102,13 @@ export function localPackageAdmin(
       ready = undefined
       throw error
     }))
+  const handleClientHandoff = clientHandoffRelay({
+    call: (params) => client.request('_agnes/v1/clientModules.handoff', params),
+    origin,
+    profile: backend.scope.profile,
+    body: jsonBody,
+    reply: serviceReply,
+  })
   const examples = localClientExamples(backend, client, initialize)
   const cloudGateway = createCloudGateway(new URL(origin).origin)
   const cloudLifetime = new AbortController()
@@ -225,6 +186,16 @@ export function localPackageAdmin(
           '_agnes/v1/applications.clear',
           params as import('@agnes/protocol').ApplicationClearParams,
         )
+      case 'additive-ui/preview':
+        return client.request('_agnes/v1/additiveUi.preview', params as AdditiveUiPreviewParams)
+      case 'additive-ui/confirm':
+        return client.request('_agnes/v1/additiveUi.confirm', params as AdditiveUiConfirmParams)
+      case 'additive-ui/approve':
+        return client.request('_agnes/v1/additiveUi.approve', params as AdditiveUiConfirmParams)
+      case 'additive-ui/list':
+        return client.request('_agnes/v1/additiveUi.list', params as PackageListParams)
+      case 'additive-ui/revoke':
+        return client.request('_agnes/v1/additiveUi.revoke', params as AdditiveUiRevokeParams)
       case 'skins/select':
         return client.request('_agnes/v1/skins.select', params as SkinSelectParams)
       case 'candidates/list':
@@ -289,13 +260,37 @@ export function localPackageAdmin(
           throw new Error('The backend returned an invalid community catalog projection.')
         return result
       }
+      case 'catalog/refresh': {
+        const { communityVersion, profile } = params as PackageCatalogRefreshParams
+        const features = (await client.initialize()).features ?? []
+        if (!features.includes('packages.community-discovery.refresh.v1')) {
+          const denied = rpcError('CAPABILITY_DENIED')
+          throw Object.assign(new Error(denied.message), {
+            code: denied.code,
+            data: denied.data,
+            rpc: denied,
+          })
+        }
+        const version =
+          communityVersion === 3 && features.includes('packages.community-discovery.v3')
+            ? 3
+            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
+              ? 2
+              : undefined
+        const result = await client.packages.catalog.refresh({
+          profile,
+          ...(version !== undefined ? { communityVersion: version } : {}),
+        })
+        if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
+          throw new Error('The backend returned an invalid community catalog projection.')
+        return result
+      }
       case 'catalog/get':
         return client.packages.catalog.get(params as PackageCatalogGetParams)
       case 'provenance':
-        return client.request(
-          '_agnes/v1/packages.provenance',
-          params as import('@agnes/protocol').PackageProvenanceParams,
-        )
+        return client.request('_agnes/v1/packages.provenance', params as PackageProvenanceParams)
+      case 'model-usage':
+        return client.packages.modelUsage(params as PackageProvenanceParams)
       case 'source-policy':
         return client.request('_agnes/v1/packages.sourcePolicy', params as PackageListParams)
       case 'publication-status':
@@ -549,8 +544,30 @@ export function localPackageAdmin(
         input,
         input.operation === 'finish' ? { timeoutMs: null } : {},
       ),
-    historySearch: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>) =>
-      client.request('_agnes/v1/admin.history.search', input),
+    async historySearch(
+      input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>,
+      signal?: AbortSignal,
+    ) {
+      if (!signal) return client.request('_agnes/v1/admin.history.search', input)
+      signal.throwIfAborted()
+      const requestId = randomUUID()
+      const cancel = () => {
+        void client.request('_agnes/v1/admin.history.cancel', { requestId }).catch(() => undefined)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        return await client.request(
+          '_agnes/v1/admin.history.searchCancelable',
+          { requestId, input },
+          { signal },
+        )
+      } catch (error) {
+        if (signal.aborted || !(error instanceof JsonRpcError) || error.code !== -32601) throw error
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+      return client.request('_agnes/v1/admin.history.search', input, { signal })
+    },
     planCommand: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.plan'>) =>
       client.request('_agnes/v1/admin.plan', input),
     handle: async (request: IncomingMessage, response: ServerResponse) =>
@@ -645,6 +662,7 @@ export function localPackageAdmin(
       if (
         await profileServiceRelay({
           client,
+          dataDir: backend.scope.dataDir,
           origin,
           profile: backend.scope.profile,
           initialize,
@@ -653,6 +671,7 @@ export function localPackageAdmin(
         })(request, response)
       )
         return true
+      if (await handleClientHandoff(request, response)) return true
       const url = new URL(request.url ?? '/', origin)
       if (url.pathname !== CLIENT_SERVICE_PATH) return false
       if (
@@ -672,6 +691,7 @@ export function localPackageAdmin(
             rowId: body.rowId,
             sessionId: body.sessionId,
             service: body.service,
+            ...(body.bindingDigest === undefined ? {} : { bindingDigest: body.bindingDigest }),
             input: cleanValue(body.input ?? {}),
           }
         : undefined
@@ -752,6 +772,7 @@ export function localPackageAdmin(
             sessionId: body.sessionId,
             service: body.service,
             commandId: body.commandId,
+            ...(body.bindingDigest === undefined ? {} : { bindingDigest: body.bindingDigest }),
             input: cleanValue(body.input ?? {}),
           }
         : undefined

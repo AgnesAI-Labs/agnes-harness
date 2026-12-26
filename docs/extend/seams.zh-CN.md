@@ -70,7 +70,7 @@ providers:
 
 ## 固定、升级与恢复
 
-`approval`、`principals`、`billing`、`checkpoint`、`artifacts` 按会话固定。会话记录它首次绑定的 provider id、版本、来源包和包完整性摘要（固定记录，带格式版本号），它所在的代次记录构建时用的选择。因此修改 `seams.*` 或升级 provider 包只影响新会话；已有会话即使重启后也按当初绑定的实现恢复。`verifier` 和 `repair` 跟随代次。
+`approval`、`principals`、`billing`、`checkpoint`、`artifacts` 按会话固定。会话记录它首次绑定的 provider id、版本、来源包和包完整性摘要（固定记录，带格式版本号），它所在的代次记录构建时用的选择。因此修改 `providers.*` 或升级 provider 包只影响新会话；已有会话即使重启后也按当初绑定的实现恢复。`verifier` 和 `repair` 跟随代次。
 
 无法继续的会话会按三个方向之一被拒绝，各有独立错误码，并给出会话 id 和原始账本所在位置：
 

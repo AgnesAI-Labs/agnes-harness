@@ -134,7 +134,7 @@ try {
 
 同一入口保留 `driveLoop`、`scriptedModel` 和 `runModelAdapter`。`driveLoop(factory, { inputs, replies, checkpoint, maxSteps })` 创建/恢复实际 driver，记录请求、事件和 checkpoint，并在完成/失败时 dispose；超过 `maxSteps` 会失败。缺失受控 ledger 端口会拒绝访问，持久审批、恢复和 effect 使用完整会话 fixture。`scriptedModel` 暴露 `requests` 和 `remaining`。
 
-测试调用 `ctx.sideCall` 的 Loop 时，给 `driveLoop(factory, { sideCall })` 传入由测试编写的假 `LoopSideCallPort`；不传时 `ctx.sideCall` 是 `undefined`。要在真实执行路径上检查同一个 Loop，调用 `verifyLoopExecutionContract(factory, { sideCall: true })`，它会增加五项旁路调用检查；不传该选项时报告不变（见[执行契约套件](workflow-loops.zh-CN.md#执行契约套件)）。
+测试调用 `ctx.sideCall` 的 Loop 时，给 `driveLoop(factory, { sideCall })` 传入替身，例如 `fakeSideCall((options) => '回复')`；不传时 `ctx.sideCall` 是 `undefined`。要在真实执行路径上检查同一个 Loop，调用 `verifyLoopExecutionContract(factory, { sideCall: true })`，它会增加五项旁路调用检查；不传该选项时报告不变（见[执行契约套件](workflow-loops.zh-CN.md#执行契约套件)）。会调用模型的工具见[在工具和钩子里调用模型](tool-models.zh-CN.md#测试)。
 
 `driveLoop` 支持 `ctx.tools.execute` 和 `ctx.tools.batch` 的 `announce` 选项：它把这次调用（或这一批）在 `events` 里记成一个 `assistant/message` 事件，并把选项连同每次调用传给测试编写的 `tools.execute`。它不模拟被公告调用的重放（见[公告一次工具调用](../develop/plugins.zh-CN.md#公告一次工具调用)）。
 
@@ -142,7 +142,7 @@ try {
 
 ## 经 Host 验证提供器
 
-专用 provider 合同测试使用 `@agnes/extension-api/testkit`，它导出 `loopConformance`、`modelAdapterConformance`、`compactionConformance`、`toolRuntimeConformance`、`toolPolicyConformance`、`persistenceConformance`、`sandboxConformance`、`childAgentConformance`，共用 `runProviderConformance(kind, options)`。提供 `MemorySession.paragraphs` 的记忆 provider 用 `memoryParagraphConformance(open)` 检查该端口。
+专用 provider 合同测试使用 `@agnes/extension-api/testkit`，它导出 `loopConformance`、`modelAdapterConformance`、`compactionConformance`、`toolRuntimeConformance`、`toolPolicyConformance`、`persistenceConformance`、`sandboxConformance`、`childAgentConformance` 和 `channelConformance`，共用 `runProviderConformance(kind, options)`。提供 `MemorySession.paragraphs` 的记忆 provider 用 `memoryParagraphConformance(open)` 检查该端口。
 
 在隔离的普通 Host 插件中捕获 `ctx.providers`，传入该端口、所有者包名、全新提供器与 `open(provider)`。Probe 走 Host 的公共服务/会话路径，返回 `start(signal)`、`close()`；loop/persistence 还需 `coldResume()`。每次操作返回 `{ ready, result }`：到达提供器时 ready 完成，排空后 result 完成。原生 API 返回取消结果而非抛出 AbortError 时，用 `isCancelledResult(result)` 校验；操作未结束就完成卸载会失败。
 

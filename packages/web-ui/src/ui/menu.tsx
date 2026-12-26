@@ -38,8 +38,9 @@ export type MenuProps = {
   label: string
   items: readonly MenuItem[]
   triggerMode?: 'click' | 'contextMenu'
-  /** Neutral action lists retain text/danger colors and use a visible keyboard focus ring. */
-  tone?: 'default' | 'neutral'
+  /** Neutral action lists retain text/danger colors and a visible focus ring. Text menus use an opaque popup. */
+  tone?: 'default' | 'neutral' | 'text'
+  popupClassName?: string
   /** Read after a checked item's label, e.g. 「Selected」. */
   selectedLabel?: string
 }
@@ -119,6 +120,7 @@ export function Menu({
   items,
   triggerMode = 'click',
   tone = 'default',
+  popupClassName,
   selectedLabel,
 }: MenuProps) {
   const [open, setOpen] = useState(false)
@@ -230,6 +232,11 @@ export function Menu({
     anchor.current?.querySelector<HTMLElement>('button, a, [tabindex]')?.focus({ preventScroll: true })
   }, [])
   const { fromPointer, cancelLeave, scheduleLeave } = useMenuDismiss({ open, close, anchor, popup })
+  const textPopup =
+    tone === 'text' ||
+    (tone === 'neutral' &&
+      popupClassName == null &&
+      items.every((item) => !item.icon && !('checked' in item)))
   return (
     <AntDropdown
       open={open}
@@ -240,7 +247,9 @@ export function Menu({
       transitionName={reduce ? '' : 'ant-slide-up'}
       rootClassName={[
         'agh-menu-popup',
-        tone === 'neutral' && 'agh-menu-popup--neutral',
+        popupClassName,
+        textPopup && 'agnes-ui-text-menu',
+        tone !== 'default' && 'agh-menu-popup--neutral',
         pointerMotion && 'agh-menu-popup--pointer',
       ]
         .filter(Boolean)

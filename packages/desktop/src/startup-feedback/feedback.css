@@ -1,0 +1,34 @@
+@layer app {
+  :root {
+    color-scheme: light dark;
+    background: Canvas;
+    color: CanvasText;
+    font:
+      14px / 1.4 system-ui,
+      sans-serif;
+  }
+
+  body {
+    display: grid;
+    min-height: 100vh;
+    margin: 0;
+    place-items: center;
+  }
+
+  main {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 20px;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 5px 0 0;
+  }
+}

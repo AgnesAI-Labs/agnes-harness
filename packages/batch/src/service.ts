@@ -5,6 +5,7 @@ import type { BatchEngine } from './engine.js'
 import { type SnapshotArtifacts, snapshotFolder } from './enumerate.js'
 import { publishExport, publishProgress, renderExport } from './export.js'
 import { checkId } from './repository.js'
+import { readStoreChanges } from './store-changes.js'
 
 export function batchStatus(m: Manifest) {
   return {
@@ -31,6 +32,8 @@ export type BatchBinding = {
 }
 /** A narrow business service ready for an owner-bound, authority-enforcing runtime adapter. */
 export class BatchService {
+  private idleVersion: string | undefined
+
   constructor(private readonly binding: BatchBinding) {}
   /** Stable runtime binding displayed and revalidated by native effect preparation. */
   reviewBinding(): { workspaceRoot: string } {
@@ -131,23 +134,45 @@ export class BatchService {
   }
   /** Called by the managed runtime's wake/driver, not by an untrusted child. */
   async tick(): Promise<void> {
+    const { engine, signal } = this.binding
+    signal.throwIfAborted()
+    const version = readStoreChanges(engine.repo.store)
+    if (version !== undefined && version === this.idleVersion) return
+    this.idleVersion = undefined
+
     // Managed-store cursors are invalidated by writes. Complete discovery before any tick.
     const ids: string[] = []
+    let hasActive = false
     let cursor: string | undefined
     do {
-      this.binding.signal.throwIfAborted()
-      const page = await this.binding.engine.repo.list(cursor)
+      signal.throwIfAborted()
+      const page = await engine.repo.list(cursor)
       for (const m of page.rows) {
-        this.binding.signal.throwIfAborted()
-        if (m.status === 'running' || m.status === 'unknown' || m.spec.out) ids.push(m.id)
+        signal.throwIfAborted()
+        const active = m.status === 'running' || m.status === 'unknown'
+        if (active) hasActive = true
+        if (active || m.spec.out) ids.push(m.id)
       }
       cursor = page.nextCursor
     } while (cursor)
+
+    const errors: unknown[] = []
     for (const id of ids) {
-      this.binding.signal.throwIfAborted()
-      await this.binding.engine.tick(id)
-      await this.progress(id)
+      signal.throwIfAborted()
+      try {
+        await engine.tick(id)
+        signal.throwIfAborted()
+        await this.progress(id)
+      } catch (error) {
+        signal.throwIfAborted()
+        errors.push(error)
+      }
     }
+    signal.throwIfAborted()
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple batch updates failed')
+    if (!hasActive && version !== undefined && version === readStoreChanges(engine.repo.store))
+      this.idleVersion = version
   }
   private async progress(id: string): Promise<void> {
     const manifest = await this.binding.engine.repo.status(id)

@@ -10,8 +10,8 @@ import {
   SettingsChipToggle,
   SettingsGroup,
   SettingsInput,
+  SettingsPickerSelect,
   SettingsSection,
-  SettingsSelect,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
@@ -508,7 +508,7 @@ export function MediaAccountEditor({
       <SettingsSection title={zh ? '连接' : 'Connection'}>
         <div className="side-editor-fields">
           <Field label={zh ? '接口协议' : 'Protocol'}>
-            <SettingsSelect
+            <SettingsPickerSelect
               data-testid={`media-editor-wire-${kind}`}
               value={wire}
               disabled={saving || presets.length === 1}
@@ -519,12 +519,12 @@ export function MediaAccountEditor({
                   {zh ? preset.labelZh : preset.labelEn}
                 </option>
               ))}
-            </SettingsSelect>
+            </SettingsPickerSelect>
           </Field>
 
           {reusableAccounts.length > 0 && (
             <Field label={zh ? '凭据来源' : 'Credential source'}>
-              <SettingsSelect
+              <SettingsPickerSelect
                 data-testid={`media-editor-cred-mode-${kind}`}
                 value={credMode}
                 disabled={saving}
@@ -537,7 +537,7 @@ export function MediaAccountEditor({
                 <option value="reuse">
                   {zh ? '复用已有账户的 API Key' : 'Reuse an existing account API key'}
                 </option>
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </Field>
           )}
 
@@ -560,7 +560,7 @@ export function MediaAccountEditor({
 
           {credMode === 'reuse' ? (
             <Field label={zh ? '复用账户' : 'Account to reuse'}>
-              <SettingsSelect
+              <SettingsPickerSelect
                 data-testid={`media-editor-reuse-${kind}`}
                 value={reusedAccountId}
                 disabled={saving}
@@ -572,7 +572,7 @@ export function MediaAccountEditor({
                     {row.label} ({hostOf(row.baseUrl)})
                   </option>
                 ))}
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </Field>
           ) : (
             <Field

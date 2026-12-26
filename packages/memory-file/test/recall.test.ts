@@ -634,6 +634,41 @@ describe('file memory recall', () => {
         { text: 'pnpm i\n```\nafter', lineStart: 4, lineEnd: 6, title: 'Deploy' },
       ],
     },
+    ...['```', '~~~', '`````', '~~~~~'].map((fence) => ({
+      name: `a literal ${fence}sh inside a ${fence}text block`,
+      content: `## Deploy\n${fence}text\n${fence}sh\n# sample\ncode\n${fence}\n## Operations\nguide`,
+      chunks: [
+        { text: `${fence}text\n${fence}sh`, lineStart: 2, lineEnd: 3, title: 'Deploy' },
+        { text: '# sample', lineStart: 4, lineEnd: 4, title: 'Deploy' },
+        { text: `code\n${fence}`, lineStart: 5, lineEnd: 6, title: 'Deploy' },
+        { text: 'guide', lineStart: 8, lineEnd: 8, title: 'Operations' },
+      ],
+    })),
+    {
+      name: 'only a matching run long enough with a blank suffix closes an indented CRLF fence',
+      content:
+        '# Notes\r\n## Deploy\r\n   ~~~~~text\r\n  ~~~\r\n`````\r\n    ~~~~~\r\n ~~~~~~ \tinfo\r\n\r\n# sample\r\n  ~~~~~~ \t\r\n## Operations\r\nguide',
+      chunks: [
+        {
+          text: '~~~~~text\r\n  ~~~\r\n`````\r\n    ~~~~~\r\n ~~~~~~ \tinfo',
+          lineStart: 3,
+          lineEnd: 7,
+          title: 'Notes / Deploy',
+        },
+        { text: '# sample', lineStart: 9, lineEnd: 9, title: 'Notes / Deploy' },
+        { text: '~~~~~~', lineStart: 10, lineEnd: 10, title: 'Notes / Deploy' },
+        { text: 'guide', lineStart: 12, lineEnd: 12, title: 'Notes / Operations' },
+      ],
+    },
+    {
+      name: 'a nonbreaking space does not close a fence before EOF',
+      content: '## Deploy\n ```\n````\u00a0\n# sample\n\ncode',
+      chunks: [
+        { text: '```\n````', lineStart: 2, lineEnd: 3, title: 'Deploy' },
+        { text: '# sample', lineStart: 4, lineEnd: 4, title: 'Deploy' },
+        { text: 'code', lineStart: 6, lineEnd: 6, title: 'Deploy' },
+      ],
+    },
     {
       name: 'a heading-only file',
       content: '# 仅有标题',
@@ -646,18 +681,45 @@ describe('file memory recall', () => {
     )
   })
 
-  it('carries headings across hidden text but never takes one from an inserted notice', () => {
-    const content = '# Notes\n\nsecret\n\nVisible lighthouse'
+  it('carries headings and fences across hidden lines and inserted notices using only visible raw text', () => {
+    const content =
+      '# Notes\n# Secret\n~~~\nVisible lighthouse\n```text\n```\n# sample\ncode\n# example\n```\n## Operations\nguide'
     const entry = file('topic.md', content)
-    const start = content.indexOf('secret')
     const view = buildView(
       entry,
-      [{ start, end: start + 6, appliesTo: 'both', reason: 'private', notice: '# Phantom' }],
+      [
+        {
+          start: content.indexOf('# Secret'),
+          end: content.indexOf('Visible'),
+          appliesTo: 'both',
+          reason: 'private',
+          notice: '# Phantom\n~~~',
+        },
+        {
+          start: content.indexOf('```\n'),
+          end: content.indexOf('# sample'),
+          appliesTo: 'both',
+          reason: 'private',
+        },
+        {
+          start: content.indexOf('code'),
+          end: content.indexOf('# example'),
+          appliesTo: 'note',
+          reason: 'summary',
+          readNotice: '```\n# Synthetic',
+        },
+      ],
       'read',
     )
     expect(view.content).toContain('# Phantom')
+    expect(view.content).toContain('# Synthetic')
     expect(chunkView(entry, view)).toEqual([
-      { path: 'topic.md', text: 'Visible lighthouse', lineStart: 5, lineEnd: 5, title: 'Notes' },
+      { path: 'topic.md', text: 'Visible lighthouse\n```text', lineStart: 4, lineEnd: 5, title: 'Notes' },
+      { path: 'topic.md', text: '# sample', lineStart: 7, lineEnd: 7, title: 'Notes' },
+      { path: 'topic.md', text: 'code', lineStart: 8, lineEnd: 8, title: 'Notes' },
+      { path: 'topic.md', text: '# example', lineStart: 9, lineEnd: 9, title: 'Notes' },
+      { path: 'topic.md', text: '```', lineStart: 10, lineEnd: 10, title: 'Notes' },
+      { path: 'topic.md', text: 'guide', lineStart: 12, lineEnd: 12, title: 'Notes / Operations' },
     ])
   })
 
@@ -737,18 +799,45 @@ describe('file memory recall', () => {
     clean.push(() => db.close())
     const created = lastRebuild(db)
     expect(created).toMatchObject({ reason: 'new' })
-    writeFileSync(path, 'blue lake')
-    expect((await f.recall(1, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    const entry = file('topic.md', '## Deploy\n```text\n```sh\n# sample\ncode\n```\n## Operations\nguide')
+    writeFileSync(path, entry.content)
+    expect((await f.recall(1, 'code')).hits).toMatchObject([{ text: 'code\n```', lineStart: 5, lineEnd: 6 }])
     expect(lastRebuild(db)).toEqual(created)
-    // Another chunking changes every fingerprint as well.
-    db.exec(`UPDATE meta SET value='older' WHERE key='chunking';
-      UPDATE meta SET value='{"topic.md":"older"}' WHERE key='files'`)
-    expect((await f.recall(2, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
-    expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: 'older', docs: 1, chunks: 1 })
+
+    const view = buildView(entry, [], 'read')
+    const previous = 'heading-title-1'
+    const fingerprint = hash(JSON.stringify([previous, entry.hash, view.content, view.segments]))
+    rebuildAll(db, [
+      {
+        doc: entry.path,
+        fingerprint,
+        chunks: [
+          { text: '```text\n```sh', lineStart: 2, lineEnd: 3, title: 'Deploy' },
+          { text: 'code\n```', lineStart: 5, lineEnd: 6, title: 'sample' },
+          { text: '## Operations', lineStart: 7, lineEnd: 7, title: 'sample' },
+          { text: 'guide', lineStart: 8, lineEnd: 8, title: 'sample' },
+        ],
+      },
+    ])
+    const update = db.prepare('UPDATE meta SET value=? WHERE key=?')
+    update.run(previous, 'chunking')
+    update.run(JSON.stringify({ [entry.path]: fingerprint }), 'files')
+    expect(f.internal.queryIndex('sample')).toHaveLength(3)
+    expect((await f.recall(2, 'operations')).hits).toMatchObject([
+      { text: 'guide', lineStart: 8, lineEnd: 8 },
+    ])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: previous, docs: 1, chunks: 4 })
+    expect(db.prepare("SELECT value FROM meta WHERE key='chunking'").get()?.value).toBe('heading-title-2')
+    const version = () => db.prepare('PRAGMA data_version').get()?.data_version
+    const before = version()
+    expect((await f.recall(3, 'sample')).hits).toMatchObject([{ text: '# sample', lineStart: 4, lineEnd: 4 }])
+    expect(version()).toBe(before)
+    expect(readFileSync(path, 'utf8')).toBe(entry.content)
+
     db.exec("DELETE FROM meta WHERE key='files'")
-    expect((await f.recall(3, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
-    expect(lastRebuild(db)).toMatchObject({ reason: 'new', docs: 1, chunks: 1 })
-    expect(await rebuildMemoryIndex(f.session)).toEqual({ indexedEntries: 1 })
-    expect(lastRebuild(db)).toMatchObject({ reason: 'explicit', docs: 1, chunks: 1 })
+    expect((await f.recall(4, 'operations')).hits).toMatchObject([{ text: 'guide' }])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'new', docs: 1, chunks: 4 })
+    expect(await rebuildMemoryIndex(f.session)).toEqual({ indexedEntries: 4 })
+    expect(lastRebuild(db)).toMatchObject({ reason: 'explicit', docs: 1, chunks: 4 })
   })
 })

@@ -5,6 +5,12 @@
 在仓库根目录运行 `mise exec -- node tools/toolchain/run.mjs test:guards`，执行完整门禁及其正反夹具。
 参见[固定工具链指南](../../docs/maintainers/verification.zh-CN.md)。
 
+## 产品源码筛选
+
+账本、包存储和原生模块导入门禁只识别 `packages/` 下名为 `src` 的目录，不受仓库检出路径影响。
+三者都跳过 `.test.ts`、`.test.mts`、`.test.cts` 和 `.test.tsx` 文件。只有 `packages/package-manager/src/`
+可以写入包存储。原生模块导入门禁还跳过 `test`、`tests`、`testkit`、`fixtures`、`tools` 和 `bench` 目录。
+
 ## 三种不同的源码行数合同
 
 - `scope-line-count.test.ts` **只报告** `scope-line-count.json` 中各 scope 的有效行差值；增长不失败。

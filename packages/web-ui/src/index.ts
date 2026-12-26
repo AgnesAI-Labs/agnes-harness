@@ -42,6 +42,7 @@ export {
 } from './data/resource.js'
 export * from './diagnostics-dialog.js'
 export { DoctorGroups, type DoctorWorker } from './doctor-groups.js'
+export { canUseVisibleAnimationFrame } from './dom/animation-frame.js'
 export { bindAutoDismissDisclosure, bindDismissibleDialog } from './dom/dialog-binding.js'
 export { cancelDialogHost, isPageDialog, releaseDialogModal, showDialogHost } from './dom/dialog-host.js'
 export { bindDialogSheets } from './dom/dialog-sheets.js'
@@ -112,7 +113,6 @@ export * from './resource-detail.js'
 export { resourceFailureCatalog, resourceFailureKey, resourceFailureLabel } from './resource-failure.js'
 export * from './resource-list.js'
 export * from './schema-settings.js'
-export * from './select-picker.js'
 export * from './session-auxiliary-models.js'
 export { type SessionOption, SessionPicker } from './session-picker.js'
 export { accountSaveDisabledReason, SettingsAccountDialog } from './settings-account-dialog.js'
@@ -272,7 +272,8 @@ export {
 export { ScrollTabs } from './ui/scroll-tabs.js'
 export { SearchBar, type SearchBarProps } from './ui/search-bar.js'
 export { Segmented, type SegmentedOption, type SegmentedProps } from './ui/segmented.js'
-export { Select, type SelectProps } from './ui/select.js'
+export { Select, type SelectProps, TextSelect } from './ui/select.js'
+export * from './ui/select-picker.js'
 export {
   SettingsBlock,
   SettingsChips,

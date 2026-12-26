@@ -1,8 +1,9 @@
 import type { JSX, ReactNode } from 'react'
 import { ADMIN_DIALOGS_LOCALE_NAMESPACE, adminDialogsLocaleCatalog } from './locales/admin-dialogs.js'
-import { SettingsInput, SettingsSelect } from './settings-layout.js'
+import { SettingsInput } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { Field } from './ui/field.js'
+import { SettingsPickerSelect } from './ui/picker-select.js'
 import { useUiText } from './ui-locale.js'
 
 /**
@@ -58,7 +59,7 @@ export function SourceDialogContent({
       {intro && <p className="dialog-intro">{intro}</p>}
       <div className="source-dialog-card">
         <Field className="form-field" htmlFor="source-type" label={t('source.type')}>
-          <SettingsSelect
+          <SettingsPickerSelect
             id="source-type"
             value={type}
             onChange={(event) => onTypeChange(event.currentTarget.value)}
@@ -68,7 +69,7 @@ export function SourceDialogContent({
                 {option.label}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
         </Field>
         <Field className="form-field" htmlFor="source-ref" label={t('source.reference')}>
           <SettingsInput

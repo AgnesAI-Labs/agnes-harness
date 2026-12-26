@@ -7,7 +7,12 @@ export const PLUGIN_UI_ENTRIES_MAX_BYTES = 512 * 1024
 /** Per-contract read budgets; effect parameters and ordinary responses stay at 1 MiB. */
 export function adminPayloadBudget(name: string, side: 'params' | 'result' = 'result'): number {
   if (side === 'params') return 1048576
-  if (name === 'PackageCatalogPage' || name === '_agnes/v1/packages.catalog.list') return 8 * 1024 * 1024
+  if (
+    name === 'PackageCatalogPage' ||
+    name === '_agnes/v1/packages.catalog.list' ||
+    name === '_agnes/v1/packages.catalog.refresh'
+  )
+    return 8 * 1024 * 1024
   if (name === '_agnes/v1/clientModules.read') return 44739244 + 1024
   if (name === '_agnes/v1/clientModules.uiEntries' || name === 'PluginUiEntriesResult')
     return PLUGIN_UI_ENTRIES_MAX_BYTES
@@ -33,6 +38,9 @@ export const contract = (
   result: TSchema,
   execution: 'read' | 'effect' | 'unblock',
   permission: P.PackageAdminPermission,
+  identity: 'none' | 'principal-client-command' | 'principal-operation' = execution === 'read'
+    ? 'none'
+    : 'principal-client-command',
 ) =>
   Object.freeze({
     kind: 'request' as const,
@@ -42,6 +50,6 @@ export const contract = (
     administration: Object.freeze({
       execution,
       permission,
-      identity: execution === 'read' ? ('none' as const) : ('principal-client-command' as const),
+      identity,
     }),
   })

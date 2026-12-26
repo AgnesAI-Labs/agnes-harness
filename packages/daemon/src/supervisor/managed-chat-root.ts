@@ -250,3 +250,26 @@ export async function prepareManagedChatRoot(input: {
     throw new ManagedChatRootError(cause, registeredRoot)
   }
 }
+
+/** Creates one project beneath an already verified private chat root, never through a symlink. */
+export async function createManagedProject(
+  root: string,
+  name: string,
+  verifyRoot: () => Promise<unknown>,
+): Promise<string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(name)) throw new ManagedChatRootError()
+  await verifyRoot()
+  const before = await privateManagedDirectory(root)
+  const path = join(root, name)
+  try {
+    if (windows) createPrivateDirectorySync(path)
+    else await mkdir(path, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+  await privateManagedDirectory(path)
+  await verifyRoot()
+  const after = await privateManagedDirectory(root)
+  if (before.dev !== after.dev || before.ino !== after.ino) throw new ManagedChatRootError()
+  return path
+}

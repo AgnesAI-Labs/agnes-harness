@@ -7,6 +7,7 @@ import {
   createResourceControlStore,
   resourceControlDirectory as resourceControlPath,
 } from '@agnes/daemon-admin/resources/index'
+import { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { ConnectionState, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { NoticeSink } from '@agnes/daemon-foundation/local/notice'
 import { MemoryClaims, MemoryJournal } from '@agnes/daemon-foundation/local/ports'
@@ -44,7 +45,7 @@ import { acquireDaemonMutationLock } from './mutation-lock.js'
 import { canonicalPath } from './scope.js'
 import { PendingChannelDetaches } from './session-methods.js'
 import { artifactHistoryReader } from './session-reads.js'
-import { persistResolvedProfile } from './storage-adapters.js'
+import { adaptedOwnershipStampReader, persistResolvedProfile } from './storage-adapters.js'
 import {
   managedChatPrivateRoots,
   openWorkspaceCatalog,
@@ -56,8 +57,51 @@ export type Conn = { ep: LocalEndpoint; conn: ConnectionState }
 const openPendingDetaches = (jobTables: AssemblyBase['o']['jobTables']) =>
   new PendingChannelDetaches(jobTables?.table('pending_channel_detaches'))
 
-export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime) {
-  const { o, clock, ownerHome } = state
+const ownerStampReaders = new WeakMap<object, () => symbol | undefined>()
+const ownershipPrototype = SessionPrincipalOwnershipIndex.prototype
+// The index captures a frozen table and resolve delegates through these prototype methods.
+const ownershipReadMethods = ['resolve', 'read', 'decode'].map(
+  (key) => [key, Object.getOwnPropertyDescriptor(ownershipPrototype, key)?.value] as const,
+)
+
+/** Invalidation hint for an ownership index backed by the original built-in SQLite table. */
+export function readOwnerStamp(ownership: object): symbol | undefined {
+  return ownerStampReaders.get(ownership)?.()
+}
+
+function openSessionOwnership(jobTables: AssemblyBase['o']['jobTables'], lifetime: AssemblyLifetime) {
+  if (!jobTables) return new MemorySessionPrincipalOwnership()
+  const table = jobTables.table('session_principal_ownership')
+  const ownership = new SessionPrincipalOwnershipIndex(table)
+  const readStamp = adaptedOwnershipStampReader(jobTables, table)
+  if (readStamp) {
+    const backingTable: unknown = Object.getOwnPropertyDescriptor(ownership, 'table')?.value
+    ownerStampReaders.set(ownership, () => {
+      if (
+        Object.getPrototypeOf(ownership) !== ownershipPrototype ||
+        Object.getOwnPropertyDescriptor(ownership, 'table')?.value !== backingTable ||
+        ownershipReadMethods.some(
+          ([key, method]) =>
+            Object.hasOwn(ownership, key) ||
+            Object.getOwnPropertyDescriptor(ownershipPrototype, key)?.value !== method,
+        )
+      ) {
+        ownerStampReaders.delete(ownership)
+        return
+      }
+      return readStamp()
+    })
+    lifetime.own({
+      dispose() {
+        ownerStampReaders.delete(ownership)
+      },
+    })
+  }
+  return ownership
+}
+
+async function lockStoreLayout(state: AssemblyBase, lifetime: AssemblyLifetime) {
+  const { o, ownerHome } = state
   // Retain storage exclusivity and refuse a live pre-home-layout daemon during migration.
   if (!state.storageLocked && (await canonicalPath(o.config.dataDir)) !== ownerHome) {
     const guard = acquireDaemonMutationLock(o.config.dataDir)
@@ -66,6 +110,11 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   // The profile is worker input, not a startup marker. Persist it only after the owner lock is
   // held so a competing launch cannot overwrite the profile currently used by another daemon.
   await persistResolvedProfile(o.profileFile, o.profile)
+}
+
+export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime) {
+  const { o, clock, ownerHome } = state
+  await lockStoreLayout(state, lifetime)
   if (
     o.artifactAuthorityProjection !== undefined &&
     (o.ports?.artifactRead !== undefined || o.artifactReadAuthority !== undefined)
@@ -73,13 +122,12 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
     throw new Error('artifact authority projection conflicts with another artifact read composition')
   const conns = new Set<Conn>()
   const jobTables = o.jobTables
+  const jobsRepo = jobTables ? new JobsRepo(jobTables.table('jobs'), clock) : undefined
   const tickets = jobTables ? new TicketIndex(jobTables.table('approval_tickets')) : undefined
   const workspaces: SessionWorkspacePort = jobTables
     ? new SessionWorkspaceIndex(jobTables.table('session_workspaces'))
     : new MemorySessionWorkspaces()
-  const sessionOwnership = jobTables
-    ? new SessionPrincipalOwnershipIndex(jobTables.table('session_principal_ownership'))
-    : new MemorySessionPrincipalOwnership()
+  const sessionOwnership = openSessionOwnership(jobTables, lifetime)
   // Read by the session opener from its first open, so it exists before any worker does.
   const managedSessionTable = jobTables?.table('managed_sessions')
   const managedSessionRecords = managedSessionTable
@@ -248,6 +296,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   return {
     conns,
     jobTables,
+    jobsRepo,
     tickets,
     workspaces,
     sessionOwnership,

@@ -169,6 +169,8 @@ function ExternalPackageDetail({ item, view, t }: { item: ExternalPackage; view:
   }, [busy, item.result])
   const refresh = useRef(view.refresh)
   refresh.current = view.refresh
+  // Leaving stops detail polling. In-flight refreshes can finish, and reopening follows inventory.
+  // Track a submitted uninstall by its original proposal ID to avoid repeating the removal.
   useEffect(() => {
     if (busy || item.result.state !== 'running') return
     let mounted = true

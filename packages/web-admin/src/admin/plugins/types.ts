@@ -1,4 +1,5 @@
 import type {
+  AdditiveUiReview,
   PackageAdminContext,
   PackageAdminError,
   PackageAdminPermission,
@@ -24,11 +25,13 @@ export type AdminContext = Readonly<
 >
 
 export const ADMIN_FEATURES = Object.freeze({
+  additiveUi: 'packages.additive-ui.v1',
   compositeActivation: 'packages.composite-activation.v1',
   runtimeIdentity: 'packages.runtime-identity.v1',
   rollbackTarget: 'packages.rollback-target.v1',
   operationControl: 'packages.operation-control.v1',
   docs: 'packages.docs.v1',
+  communityRefresh: 'packages.community-discovery.refresh.v1',
 } as const)
 export type AdminFeature = (typeof ADMIN_FEATURES)[keyof typeof ADMIN_FEATURES]
 
@@ -50,6 +53,14 @@ export type AdminError = Readonly<{
   sourceFailure?: PackageAdminError['sourceFailure'] | undefined
 }>
 
+export type CommunityRefreshState =
+  | { kind: 'idle' }
+  | { kind: 'refreshing' }
+  | {
+      kind: 'failed'
+      error: 'request-failed' | NonNullable<NonNullable<PackageCatalogPage['communityIndex']>['error']>
+    }
+
 export type AdminPageState = {
   context?: AdminContext | undefined
   generations?: PluginGenerationStatus | undefined
@@ -61,6 +72,7 @@ export type AdminPageState = {
   community?: PackageCatalogPage['communityIndex']
   communityVersion?: 2 | 3 | undefined
   communityReadFailed?: boolean
+  communityRefresh?: CommunityRefreshState
   nextCursor: string | null
   selectedId?: string | undefined
   selectedCatalog?: PackageCatalogDescriptor | undefined
@@ -118,4 +130,10 @@ export type InstallReviewState = Readonly<{
   enableAfter: boolean
   busy: boolean
   error: AdminError | undefined
+  additiveUi?: Readonly<{
+    review: AdditiveUiReview
+    profile: string
+    checked: boolean
+    onChange(checked: boolean): void
+  }>
 }>

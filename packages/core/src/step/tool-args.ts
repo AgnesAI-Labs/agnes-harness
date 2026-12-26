@@ -6,6 +6,9 @@ const escapePointer = (key: string) => key.replaceAll('~', '~0').replaceAll('/',
 const literals = (schema: TSchema): unknown[] =>
   schema.enum ??
   (Object.hasOwn(schema, 'const') ? [schema.const] : (schema.anyOf ?? schema.oneOf ?? []).flatMap(literals))
+const RETRY_GUIDANCE = ' Retry with complete arguments matching the tool schema.'
+
+export type ToolArgumentDiagnostic = { message: string; retryable: boolean }
 
 /** Schema refusals precede execute. Array indices are zero-based; null names the whole call. */
 export function toolArgumentFeedback(hint: string) {
@@ -13,8 +16,20 @@ export function toolArgumentFeedback(hint: string) {
   return { category: 'invalid_args', index: item === undefined ? null : Number(item), written: false, hint }
 }
 
-/** Explain schema refusals without echoing supplied values or unknown property names. */
 export function toolArgumentError(schema: ToolDef['parameters'], args: unknown): string | undefined {
+  const diagnostic = diagnoseToolArguments(schema, args)
+  return diagnostic && formatToolArgumentError(diagnostic)
+}
+
+export function formatToolArgumentError(diagnostic: ToolArgumentDiagnostic, includeRetry = true) {
+  return includeRetry && diagnostic.retryable ? `${diagnostic.message}${RETRY_GUIDANCE}` : diagnostic.message
+}
+
+/** Explain schema refusals without echoing supplied values or unknown property names. */
+export function diagnoseToolArguments(
+  schema: ToolDef['parameters'],
+  args: unknown,
+): ToolArgumentDiagnostic | undefined {
   const prefix = 'tool arguments do not match the registered schema'
   try {
     if (validateAgainst(schema, args).ok) return undefined
@@ -108,9 +123,12 @@ export function toolArgumentError(schema: ToolDef['parameters'], args: unknown):
       hints.push(`${path || '/'}: ${detail}`)
     }
     visit(schema, args, '', 0)
-    return `${prefix}: ${hints.slice(0, 5).join('; ').slice(0, 1800)}. Retry with complete arguments matching the tool schema.`
+    return { message: `${prefix}: ${hints.slice(0, 5).join('; ').slice(0, 1800)}.`, retryable: true }
   } catch {
     // Malformed schemas still refuse dispatch before policy or effects.
-    return `${prefix}; schema could not be interpreted. Continue without this tool.`
+    return {
+      message: `${prefix}; schema could not be interpreted. Continue without this tool.`,
+      retryable: false,
+    }
   }
 }

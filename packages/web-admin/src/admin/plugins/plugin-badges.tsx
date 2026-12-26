@@ -1,6 +1,6 @@
 import type { PackageInstalledDescriptor, PluginGenerationStatus } from '@agnes/protocol'
 import type { PluginRuntimeState } from '@agnes/web-foundation/client-modules/runtime-status'
-import { Disclosure, Field, Icon, Select, Tag, type TagTone, Tooltip } from '@agnes/web-ui'
+import { Disclosure, Field, Icon, Tag, type TagTone, TextSelect, Tooltip } from '@agnes/web-ui'
 import type { Plugin, Text } from './control-panel-types.js'
 import { PluginDetailCopy } from './detail-copy.js'
 
@@ -271,13 +271,10 @@ export function KindFilter({
   if (unknown) options.push({ value: 'unknown', label: unknown.label })
   return (
     <Field label={t('kind.filter')}>
-      <Select<KindOption>
-        virtual={false}
+      <TextSelect<KindOption>
         aria-label={t('kind.filter')}
         value={unknown?.selected ? 'unknown' : value || 'all'}
         // The value is short (「全部」) but the options are not: let the list size to them.
-        popupMatchSelectWidth={false}
-        styles={{ popup: { root: { minWidth: '10rem' } } }}
         onChange={(kind) => {
           if (kind === 'unknown') unknown?.select()
           else onChange(kind === 'all' ? '' : kind)

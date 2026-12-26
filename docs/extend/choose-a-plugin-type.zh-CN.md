@@ -46,6 +46,8 @@
 | MCP 连接 | `mcp` |
 | 界面与皮肤 | `ui` |
 | 执行方式与服务商 | `loop`、`model-adapter` |
+| Profile 与会话服务 | `service` |
+| IM 渠道适配器 | `channel` |
 
 「包含」标签读取 `PackagePresentation.includes`，由后端推导，不运行你的代码。想让某个类型旁边显示数量，就把数量写进包数据：在插件的 `capabilities.tools.names` 里列出工具名，把技能声明为 `skill` 贡献，把 bundle 写在 `agnes.bundles` 下。没有写明数量的类型只显示名称。见[插件用途元数据](plugin-metadata.zh-CN.md#what-a-package-includes)。
 

@@ -56,6 +56,7 @@
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -108,17 +109,31 @@
 
 ### 会话内容、工作区与界面
 
+以下三种工作区读取需要分别协商。客户端可在 `initialize` 中取得能力，在支持首次附加协商的连接上也可使用当前 `session.attach` 返回的 `workspaceReadOnAttach` 授权。未取得对应能力时使用普通读取。
+
+- `workspaceReadIfChanged` 支持 `_agnes/v1/session.workspace.readIfChanged`，可按文件版本判断内容是否变化。
+- `workspaceChangeSummary` 支持 `_agnes/v1/session.workspace.changeSummary`。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
+- `workspaceListBatch` 支持 `_agnes/v1/session.workspace.listBatch`。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
+
+工作台使用 `@agnes/sdk/workspace-read-scope` 中的 `workspaceReadScope(session)` 获取当前读取范围标识，用 `subscribeWorkspaceReadScope` 监听失效。调用 `workspaceListBatch` 时传入同一会话的有效标识。标识改变后丢弃旧结果，重新读取。标识仅用于本地比对，不能作为访问凭据。
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
 - `_agnes/v1/session.readToolDetail`
 - `_agnes/v1/session.deliverables`
+- `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
@@ -182,6 +197,8 @@
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`
@@ -194,8 +211,11 @@
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+`managedInput.*` 方法仅供通过认证的所有者本地 Web 页面使用。计数请求需要当前连接声明该能力。参见[所有者 Web 输入计数](api.zh-CN.md#所有者-web-输入计数)。
 
 ### 插件树、配置与候选
 
@@ -220,8 +240,10 @@
 ### 包管理
 
 - `_agnes/v1/packages.catalog.list`
+- `_agnes/v1/packages.catalog.refresh`
 - `_agnes/v1/packages.catalog.get`
 - `_agnes/v1/packages.provenance`
+- `_agnes/v1/packages.modelUsage`
 - `_agnes/v1/packages.docs.get`
 - `_agnes/v1/packages.sourcePolicy`
 - `_agnes/v1/packages.skillImport`
@@ -229,6 +251,11 @@
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -245,17 +272,21 @@
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+追加界面的批准方法要求受信的管理通道。浏览器客户端模块连接不能更改批准。
+
 ### 客户端模块与皮肤
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### 资源控制
 

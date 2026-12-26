@@ -54,6 +54,8 @@ init.channels.onPairingChange(async () => console.log(await init.channels.pairin
 | `onEvent(handler)` | Receives each owner event: a `message`, with `quotedMessageId` when the channel reports the message it replies to or quotes, or an `action` for a click. An event that arrives while the service is not running is kept: the bot tells the owner, at most once every ten minutes, that it will be handed over automatically, and the Host delivers it when the service registers its handler. A handler that throws is tried three times within about ten seconds; after that the Host redelivers the event and parks it after five such failed deliveries (see [Receipts](#receipts)). |
 | `onPairingChange(handler)` | Runs after the pairing is created, revoked or removed. |
 | `send(pairingId, { deliveryKey, text, title?, actions? })` | Sends one message to the paired chat and returns the platform message id. `deliveryKey` (1–256 characters) makes a retry safe: a key already delivered returns the same message id without sending again. Without `actions` it sends text, with `title` as a bold first line. With `actions` it sends a card; a channel without cards gets the same content as numbered text. |
+| `watchSession(pairingId, sessionId)` | Added in 5.15.0. Observes native human questions and approvals of a session owned by this service. |
+| `update(pairingId, messageId, input)` | Added in 5.15.0. Replaces a message this service delivered to the current pairing using `{ text, title?, actions? }`. No new destination is accepted. |
 | `delivery(pairingId, deliveryKey)` | `delivered` with the message id, `pending` while a send is running, or `unknown` when no confirmed outcome is recorded: the key was never sent, the send was not confirmed, or its record is older than seven days. `failed` is part of the type for a definite failure; the current bridge does not report it. |
 | `unpair(pairingId)` | Ends the pairing. |
 
@@ -90,4 +92,4 @@ A refused call rejects with the JSON-RPC error shape described in [Plugin-manage
 
 - A pairing belongs to the package and plugin row that registered the service, and survives restarts and upgrades. Removing the package removes its pairings and delivery records; a package installed again under the same id starts unpaired.
 - Changing the bot's credential references or platform account ends its pairings. Removing the channel plugin ends its pairings too.
-- While the service is stopped or disabled, its pairing stays; messages sent meanwhile are not kept.
+- While the service is stopped or disabled, its pairing stays and incoming events are durably recorded as `pending` receipts for redelivery when the service starts and registers `onEvent`.

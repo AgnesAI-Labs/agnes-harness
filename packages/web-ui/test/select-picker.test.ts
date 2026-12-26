@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest'
-import { createSelectPicker, type SelectPicker } from '../src/select-picker.js'
+import { createSelectPicker, type SelectPicker } from '../src/ui/select-picker.js'
 
 let picker: SelectPicker
 afterEach(() => {
@@ -20,7 +20,7 @@ function setup() {
   return { select, trigger }
 }
 
-it('preserves empty-value choices and ignores hidden/disabled items', () => {
+it('preserves empty-value choices and hides hidden items and skips disabled ones', () => {
   const { select, trigger } = setup()
   let top = 300
   vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() => new DOMRect(200, top, 200, 44))
@@ -33,9 +33,14 @@ it('preserves empty-value choices and ignores hidden/disabled items', () => {
   const changed = vi.fn()
   select.addEventListener('change', changed)
   trigger.click()
-  expect(document.querySelectorAll('[role="option"]')).toHaveLength(2)
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(3)
   picker.sync()
   expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  const locked = document.getElementById('choice-listbox-2')
+  expect(locked?.getAttribute('aria-disabled')).toBe('true')
+  locked?.click()
+  expect(select.value).toBe('')
+  expect(changed).not.toHaveBeenCalled()
   const panel = document.getElementById('choice-listbox') as HTMLElement
   expect(panel.closest('dialog[open]')).not.toBeNull()
   const row = document.getElementById('choice-listbox-1') as HTMLElement
@@ -80,11 +85,19 @@ it('syncs programmatic values, disabled state and form reset without firing chan
   const { select, trigger } = setup()
   const changed = vi.fn()
   select.addEventListener('change', changed)
+  select.required = true
+  select.dispatchEvent(new Event('invalid', { cancelable: true }))
+  expect(trigger.getAttribute('aria-invalid')).toBe('true')
+  expect(trigger.getAttribute('aria-describedby')).toBe('choice-validation')
+  expect(document.activeElement).toBe(trigger)
   select.value = 'a'
   trigger.click()
   picker.sync()
   expect(trigger.getAttribute('aria-expanded')).toBe('false')
   expect(trigger.textContent).toBe('Model A')
+  expect(trigger.getAttribute('aria-invalid')).toBe('false')
+  expect(trigger.hasAttribute('aria-describedby')).toBe(false)
+  expect(document.getElementById('choice-validation')).toBeNull()
   select.disabled = true
   picker.sync()
   expect(trigger.disabled).toBe(true)
@@ -98,20 +111,30 @@ it('syncs programmatic values, disabled state and form reset without firing chan
 it('keeps an open menu open and current when its options load while the value stays', () => {
   const { select, trigger } = setup()
   trigger.click()
-  expect(document.querySelectorAll('[role="option"]')).toHaveLength(2)
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(3)
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
   // A late read adds a choice; the person's open menu shows it instead of closing under them.
   const option = document.createElement('option')
   option.value = 'b'
   option.textContent = 'Model B'
   select.append(option)
+  const earlier = document.createElement('option')
+  earlier.value = 'earlier'
+  earlier.textContent = 'Model Earlier'
+  select.insertBefore(earlier, select.options[1] ?? null)
   picker.sync()
   expect(trigger.getAttribute('aria-expanded')).toBe('true')
   expect([...document.querySelectorAll('[role="option"]')].map((row) => row.textContent)).toEqual([
-    '选择模型✓',
+    '选择模型',
+    'Model Earlier',
     'Model A',
+    'Locked',
     'Model B',
   ])
-  ;(document.getElementById('choice-listbox-2') as HTMLElement).click()
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  expect(select.value).toBe('a')
+  trigger.click()
+  ;(document.getElementById('choice-listbox-4') as HTMLElement).click()
   expect(select.value).toBe('b')
   expect(trigger.getAttribute('aria-expanded')).toBe('false')
 })

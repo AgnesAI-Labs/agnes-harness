@@ -87,8 +87,8 @@
     align-items: center;
     gap: 8px;
     margin: 0 0 8px;
-    font-size: var(--font-size-caption, 13px);
-    font-weight: var(--font-weight-semibold, 600);
+    font-size: var(--font-size-sm, 13px);
+    font-weight: var(--font-weight-regular, 400);
     color: var(--agnes-text-primary);
   }
   .agnes-doctor-fix > .icon {
@@ -103,7 +103,7 @@
     color: var(--agnes-text-tertiary);
     background: transparent;
     font-size: var(--font-size-xs, 12px);
-    font-weight: var(--font-weight-medium, 500);
+    font-weight: var(--font-weight-regular, 400);
     font-variant-numeric: tabular-nums;
   }
   .agnes-doctor-group small[data-tone="warn"] {

@@ -655,6 +655,93 @@ it('names the checkpoint taken before a write, per path', async () => {
   }
 })
 
+it.each<[string, string[], string | null]>([
+  ['size limit', [], 'file exceeds checkpoint size limit'],
+  ['binary', [], 'checkpoint does not support binary content'],
+  ['legacy', [], 'checkpoint unavailable'],
+  ['message only', [], 'checkpoint unavailable'],
+  ['code getter', [], 'checkpoint unavailable'],
+  ['reason getter', [], 'checkpoint unavailable'],
+  ['write failure', ['note'], null],
+  ['prior write', ['other'], null],
+  ['custom memory', [], null],
+])(
+  'attests only a trusted checkpoint refusal before any overwrite effect: %s',
+  async (scenario, expectedWrites, expectedReason) => {
+    const failure = new Error('E_CHECKPOINT_UNRESTORABLE: private detail')
+    const getter = vi.fn(() => 'size')
+    if (scenario !== 'message only') {
+      Object.assign(failure, { code: 'E_CHECKPOINT_UNRESTORABLE' })
+      if (scenario !== 'legacy')
+        Object.assign(failure, { checkpointReason: scenario === 'binary' ? 'binary' : 'size' })
+    }
+    if (scenario === 'code getter') Object.defineProperty(failure, 'code', { get: getter })
+    if (scenario === 'reason getter') Object.defineProperty(failure, 'checkpointReason', { get: getter })
+    const writes: string[] = []
+    const seams = fakeSeams({
+      checkpoint: {
+        snapshot: async ([path]) => {
+          if (path === 'note' && scenario !== 'write failure') throw failure
+          return { id: 'check' }
+        },
+      },
+    })
+    const { context } = setup(seams, undefined, {
+      fsOps: {
+        write: async (path) => {
+          writes.push(path)
+        },
+        writeVersioned: async (path) => {
+          writes.push(path)
+          throw failure
+        },
+      },
+      memory:
+        scenario === 'custom memory'
+          ? {
+              session: {
+                files: (fallback) => ({
+                  ...fallback,
+                  writeVersioned: (path, data, expected) => {
+                    if (!fallback.writeVersioned) throw new Error('Missing fallback writeVersioned')
+                    return fallback.writeVersioned(path, data, expected)
+                  },
+                }),
+              },
+              approve: async () => ({ status: 'approved' }),
+            }
+          : undefined,
+    })
+    const observation = await dispatchTool({
+      context,
+      name: 'write',
+      args: { path: 'note', content: 'new' },
+      executionDomain: 'workspace',
+      attempt: 1,
+      invoke: async () => {
+        if (scenario === 'prior write') await context.fs.write('other', 'first')
+        if (!context.fs.writeVersioned) throw new Error('Missing context.fs.writeVersioned')
+        await context.fs.writeVersioned('note', new TextEncoder().encode('new'), 'v1')
+        return { content: [] }
+      },
+    })
+    expect(writes).toEqual(expectedWrites)
+    if (!expectedReason) {
+      expect(observation.phase).toBe('may_have_sent')
+      return
+    }
+    if (observation.phase !== 'rejected_before_effect')
+      throw new Error(`Expected rejected_before_effect, got ${observation.phase}`)
+    expect(getter).not.toHaveBeenCalled()
+    expect(observation.error.code).toBe(
+      scenario === 'message only' || scenario === 'code getter'
+        ? 'E_SEAM_MISSING'
+        : 'E_CHECKPOINT_UNRESTORABLE',
+    )
+    expect(observation.error.message).toBe(`File not written: ${expectedReason}.`)
+  },
+)
+
 it('returns an artifact only after its session registration commits and refuses cancelled or failed registration', async () => {
   const rows: unknown[] = []
   const ref = { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' }

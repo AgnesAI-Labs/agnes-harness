@@ -15,7 +15,7 @@ The component receives `{ context, headerId? }`. The optional `headerId` identif
 
 Optional `visibility: 'contextual'` with `when(context)` hides panels until their content exists. The default is `always`. Optional `title(context)` displays a content-specific title instead of `titleKey`; `icon` accepts a shared icon name. These are presentation hooks, not authorization checks. Built-in panels share the right workbench; plugins can still use `bottom`. More than five tabs use the **More** menu.
 
-Registration grants no filesystem, process or goal permissions. Use supported session APIs on the authenticated host client. The built-in file panel uses `Session.workspaceList(path?)` and `Session.workspaceRead(path)`; paths are workspace-relative. Listing is lazy and honors `.gitignore`/`.aghignore` (wildcards, directory rules and negation). Preview is read-only, capped at 1 MiB and refuses binary files, symlinks and the installation home. Git status badges are best effort. Mention adds a quoted relative path to the composer without submitting it.
+Registration grants no filesystem, process or goal permissions. Use supported session APIs on the authenticated host client. Panels can list a folder with `Session.workspaceList(path?)` and read a file with `Session.workspaceRead(path)`. Paths are workspace-relative. The built-in Files panel uses a workbench-only batch on supported connections and uses `Session.workspaceList` for compatibility. Listing is lazy and honors `.gitignore`/`.aghignore` (wildcards, directory rules and negation). Preview is read-only, capped at 1 MiB and refuses binary files, symlinks and the installation home. Git status badges are best effort. Mention adds a quoted relative path to the composer without submitting it. See [Inspect files](../guide/workbench.md#inspect-files).
 
 The existing `workbench.panel` slot remains mounted inside the right dock for compatibility. A fresh browser starts with closed docks. Desktop widths are 240–480 pixels, with an explicit expansion to 60% of the window; smaller screens use a sheet. Resize separators support arrow keys, tabs support arrow/Home/End keys and Escape closes a dock. F6 and Shift+F6 cycle visible task regions; leaving an overlay workbench closes it.
 
@@ -88,3 +88,9 @@ already support localized `DecisionSpec.presentation`. The waiting conversation 
 place to confirm; the signatures tab shows status and jumps to that card.
 
 The built-in `shell` tool also accepts an optional `description` describing the action, affected files or scope, and purpose for that call. This is shown before approval; exact command text remains in details.
+
+## Read-only inline navigation cards
+
+From Extension API 5.31.0, tools and bound wakes can attach a read-only `NavigationCardPayload` (`{ surface, navigation }`, where `navigation` is a `NavigationCardTarget` with `label`, `pageId`, and optional `selection`) to jump users to a declared plugin page. Tools attach the payload at `ToolResult.details.navigationCard`, and managed profile services attach it at `BoundWakeInput.navigationCard`. Probe `BoundWakes.supportsNavigationCard` and `BoundWakes.supportsCustomNavigationCard` before emitting wake cards.
+
+Cards accept either the built-in `detail-card` component or, from Extension API 5.32.0, a declared read-only custom Intelligent UI component. Custom card components must declare `actionIds: []`, empty `surface.actions: []`, and literal static data validated against the manifest's `fallback`, `propsSchema`, and `maxPropsBytes`. Undeclared custom components fail closed with `UNDECLARED_CUSTOM_COMPONENT` and downgrade safely without dropping wake delivery.

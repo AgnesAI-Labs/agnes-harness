@@ -3,11 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as daemon from '@agnes/daemon'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DesktopActiveTasksChecker, DesktopActiveTasksResult } from '../src/boot/desktop-ipc.js'
 import { startupFailure } from '../src/commands/first-run-locales.js'
 import { BootError } from '../src/errors.js'
 import type { EnsureLocalBackendOptions, LocalBackend } from './backend.js'
-import { parseWebCommand, runWebCommand, type WebCommandIO } from './web-command.js'
+import { parseWebCommand, runWebCommand, summarizeSessionActivity, type WebCommandIO } from './web-command.js'
 
 // M5: proves the Surface mount poller's `close()` is on runWebCommand's shutdown ladder, not just
 // constructed and forgotten -- a leaked `setInterval` would otherwise keep polling (and, in a real
@@ -134,7 +136,9 @@ describe('Web command launch contract', () => {
       createServer,
       onWebServerReady,
     })
-    expect(ensureBackend).toHaveBeenCalledWith(expect.objectContaining({ signal: parent.signal }))
+    expect(ensureBackend).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: parent.signal, desktopMcpBoot: true }),
+    )
     expect(createServer).not.toHaveBeenCalled()
     expect(onWebServerReady).not.toHaveBeenCalled()
   })
@@ -150,6 +154,62 @@ describe('Web command launch contract', () => {
       }),
     ).rejects.toMatchObject({ code: 'E_DESKTOP_WEB_DISABLED' })
     expect(ensureBackend).not.toHaveBeenCalled()
+  })
+
+  it('reattaches Desktop to the same scope and runtime without repeating the startup hint', async () => {
+    const shutdown = new AbortController()
+    const origin = 'http://127.0.0.1:4181'
+    const scope = {
+      daemonDir,
+      home: daemonDir,
+      profile: 'local-dev',
+      scopeID: 'scope',
+    } as LocalBackend['scope']
+    const discovery = {
+      owner: { generation: 'first' },
+      profile: 'local-dev',
+      dataDir: daemonDir,
+    } as LocalBackend['discovery']
+    const replacement = { ...discovery, owner: { ...discovery.owner, generation: 'second' } }
+    const read = vi.spyOn(daemon, 'readDaemonDiscovery').mockResolvedValue(replacement)
+    const ensureBackend = vi.fn(
+      async (options: EnsureLocalBackendOptions): Promise<LocalBackend> => ({
+        scope,
+        discovery: options.attach ? replacement : discovery,
+        socketPath: unreachableSocket,
+        web: {
+          url: options.attach ? 'ws://127.0.0.1:52001' : 'ws://127.0.0.1:52000',
+          origin,
+          token: 'test-token-with-enough-entropy',
+        },
+        closeClient: async () => undefined,
+        close: async () => undefined,
+      }),
+    )
+    try {
+      await runWebCommand(['--port', '4181'], {
+        resources,
+        desktopShutdown: shutdown.signal,
+        desktopRuntimeKey: 'fixture-runtime',
+        ensureBackend,
+        createServer: async ({ refreshWsUrl }) => {
+          expect(await refreshWsUrl?.()).toBe('ws://127.0.0.1:52001')
+          return { url: origin, close: async () => undefined }
+        },
+        onWebServerReady: () => shutdown.abort(),
+      })
+      expect(ensureBackend).toHaveBeenCalledTimes(2)
+      expect(ensureBackend.mock.calls[0]?.[0]).toHaveProperty('desktopMcpBoot', true)
+      const attach = ensureBackend.mock.calls[1]?.[0]
+      expect(attach).toMatchObject({
+        attach: { scope },
+        desktopRuntimeKey: 'fixture-runtime',
+        webOrigin: origin,
+      })
+      expect(attach).not.toHaveProperty('desktopMcpBoot')
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('preserves the desktop port remediation across the Web startup boundary', async () => {
@@ -251,7 +311,11 @@ describe('Web command launch contract', () => {
     }
 
     await runWebCommand(['--port', '4181', '--data-dir', '/tmp/agnes-data'], {
-      env: { AGH_HOME: join(daemonDir, 'home'), AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' },
+      env: {
+        AGH_HOME: join(daemonDir, 'home'),
+        AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180',
+        AGH_DESKTOP_CHILD: '1',
+      },
       cwd: '/tmp/foreign-workspace',
       resources,
       signals,
@@ -268,7 +332,7 @@ describe('Web command launch contract', () => {
       },
     })
     expect(received).toMatchObject({
-      env: { AGH_HOME: join(daemonDir, 'home'), AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' },
+      env: expect.objectContaining({ AGNES_WEB_ORIGIN: 'http://127.0.0.1:4180' }),
       cwd: '/tmp/foreign-workspace',
       dataDir: '/tmp/agnes-data',
       workspace: '/tmp/foreign-workspace',
@@ -278,6 +342,8 @@ describe('Web command launch contract', () => {
     })
     // The home rides in env; the backend resolves it, so no separate `home` is lifted out of it.
     expect(received).not.toHaveProperty('home')
+    if (launch === 'desktop') expect(received).toHaveProperty('desktopMcpBoot', true)
+    else expect(received).not.toHaveProperty('desktopMcpBoot')
     expect(readyUrl).toBe('http://127.0.0.1:4181')
     expect(output).toBe(
       launch === 'desktop'
@@ -428,6 +494,103 @@ describe('Web command launch contract', () => {
     expect(post.handled).toBe(true)
     expect(post.status).toBe(405)
     expect(post.body).toBe('')
+  })
+
+  it('wires the desktop active-tasks checker for running, waiting, idle and fail-closed states', async () => {
+    const scenarios: Array<{
+      name: string
+      query: WebCommandIO['querySessionActivity']
+      expected: DesktopActiveTasksResult
+    }> = [
+      {
+        name: 'running and waiting',
+        query: async () => ({
+          items: [
+            { sessionId: 's1', state: 'running' },
+            { sessionId: 's2', state: 'waiting', waiting: 'approval' },
+            { sessionId: 's3', state: 'running' },
+            { sessionId: 's4', state: 'idle' },
+          ],
+        }),
+        expected: { ok: true, activeCount: 3, runningCount: 2, waitingCount: 1 },
+      },
+      {
+        name: 'idle only',
+        query: async () => ({
+          items: [{ sessionId: 's1', state: 'idle', reason: 'completed' }],
+        }),
+        expected: { ok: true, activeCount: 0, runningCount: 0, waitingCount: 0 },
+      },
+      {
+        name: 'daemon query failure',
+        query: async () => {
+          throw new Error('daemon socket closed')
+        },
+        expected: { ok: false, reason: 'daemon socket closed' },
+      },
+      {
+        name: 'daemon query timeout',
+        query: () => new Promise(() => undefined),
+        expected: { ok: false, reason: 'active-tasks-query-timeout' },
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      const parent = new AbortController()
+      let registered: DesktopActiveTasksChecker | undefined
+      let observed: DesktopActiveTasksResult | undefined
+      const ensureBackend = async (): Promise<LocalBackend> =>
+        ({
+          scope: {
+            daemonDir,
+            home: '/tmp/agnes-launch-fixture',
+            profile: 'local-dev',
+            scopeID: 'test-scope',
+          },
+          discovery: {},
+          socketPath: unreachableSocket,
+          web: {
+            url: 'ws://127.0.0.1:52000',
+            origin: 'http://127.0.0.1:4181',
+            token: 'test-token-with-enough-entropy',
+          },
+          closeClient: async () => undefined,
+          close: async () => undefined,
+        }) as unknown as LocalBackend
+      const createServer: NonNullable<WebCommandIO['createServer']> = async () => ({
+        url: 'http://127.0.0.1:4181',
+        close: async () => undefined,
+      })
+
+      await runWebCommand(['--port', '4181'], {
+        resources,
+        desktopShutdown: parent.signal,
+        ensureBackend,
+        createServer,
+        activeTasksTimeoutMs: 40,
+        ...(scenario.query ? { querySessionActivity: scenario.query } : {}),
+        setDesktopActiveTasksChecker: (checker) => {
+          registered = checker
+        },
+        onWebServerReady: () => {
+          void (async () => {
+            observed = registered ? await registered() : undefined
+            parent.abort()
+          })()
+        },
+      })
+      expect(observed, scenario.name).toEqual(scenario.expected)
+      expect(registered, `${scenario.name} clears checker on shutdown`).toBeUndefined()
+    }
+
+    expect(summarizeSessionActivity(null)).toEqual({
+      ok: false,
+      reason: 'invalid-session-activity-response',
+    })
+    expect(summarizeSessionActivity({ items: [{ sessionId: 's1', state: 'mystery' }] })).toEqual({
+      ok: false,
+      reason: 'unknown-session-activity-state',
+    })
   })
 })
 

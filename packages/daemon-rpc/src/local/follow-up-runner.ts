@@ -5,6 +5,8 @@ import { inputAuthor, withDeliveredBy } from './delivered-by.js'
 import type { LocalContext } from './methods/acp.js'
 import type { SessionEntry } from './sessions.js'
 
+type FollowUpFailureStage = 'queue' | 'precheck' | 'activation' | 'run-outcome-unknown' | 'notification'
+
 async function cancelledAfterPark(entry: SessionEntry, parkedAt: number): Promise<boolean> {
   for await (const page of scanPages((query) => entry.session.scan(query), {
     type: 'x/core/control',
@@ -75,13 +77,17 @@ export function createFollowUpRunner(
     }
     const abort = () => flight.abort.abort()
     entry.ac.signal.addEventListener('abort', abort, { once: true })
+    let stage: FollowUpFailureStage = 'queue'
+    let attempt = 1
     // Return the first prompt's response before admitting the next turn's notifications.
     void (async () => {
       await new Promise<void>((resolve) => setImmediate(resolve))
       let immediate = restart
       for (;;) {
+        stage = 'queue'
         let running: ReturnType<SessionEntry['session']['run']> | undefined
         await runQueued(cx.commandQueue, entry.key, flight.abort.signal, async () => {
+          stage = 'precheck'
           if (entry.inflight !== flight || entry.ac.signal.aborted || flight.abort.signal.aborted)
             return finish()
           const [end] = await entry.session.scan({ type: 'turn/end', order: 'desc', limit: 1, lane: 'main' })
@@ -108,18 +114,22 @@ export function createFollowUpRunner(
           if ((!first && !open) || (!immediate && first?.kind !== 'follow_up' && first?.kind !== 'steer'))
             return finish()
           immediate = false
+          stage = 'activation'
           const queued = cx.activationBarrier.enqueue('turn')
           try {
             const invocation = await queued.start()
-            running = invocation.run(() =>
-              entry.session.run({ until: 'turn-end', signal: flight.abort.signal }),
-            )
+            running = invocation.run(() => {
+              // A thrown or missing run result does not establish whether Core ran.
+              stage = 'run-outcome-unknown'
+              return entry.session.run({ until: 'turn-end', signal: flight.abort.signal })
+            })
           } finally {
             queued.cancel()
           }
         })
         if (!running) return
         const outcome = await running
+        stage = 'notification'
         await pushed(entry, outcome.lastSeq)
         if (
           entry.inflight !== flight ||
@@ -127,12 +137,12 @@ export function createFollowUpRunner(
           flight.abort.signal.aborted
         )
           return
+        attempt++
       }
     })()
       .catch(() => {
-        // Model failures are persisted by Core; admission/transport failure leaves the inbox intact.
         if (!entry.ac.signal.aborted && !flight.abort.signal.aborted)
-          console.error('Queued follow-up could not continue; pending input remains in the session inbox.')
+          console.error('Queued follow-up could not continue.', { stage, attempt })
       })
       .finally(() => {
         entry.ac.signal.removeEventListener('abort', abort)

@@ -28,6 +28,26 @@ Release from an explicit source revision and a reviewed distribution tree. Publi
 - Enable and verify Security → Advisories → Report a vulnerability on the public repository. Keep [SECURITY.md](../../SECURITY.md) accurate about the reporting channel.
 - About, topics, documentation links, and version notes point to usable content. Demonstration material comes from real runs.
 
+## Desktop installer assets
+
+Use these fixed asset names on every desktop release so the README's `/releases/latest/download/` links and the desktop auto-updater feed remain valid:
+
+- `Agnes-Harness-macos-arm64.dmg`
+- `Agnes-Harness-macos-x64.dmg`
+- `Agnes-Harness-windows-x64-setup.exe`
+- `SHA256SUMS.txt` containing the SHA-256 checksums for the three installers.
+- `desktop-update.json` containing the single-file Ed25519-signed update manifest envelope.
+
+Desktop releases use strict 3-part SemVer tags (`desktop-v<X.Y.Z>`) that must match `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs). Add bilingual user-facing entries to [release-notes.json](../../packages/desktop/release-notes.json) before tagging.
+
+The [Release Desktop](../../.github/workflows/release-desktop.yml) workflow builds all three installers (`macos-15`, `macos-15-intel`, and `windows-latest`), uploads them directly to a Draft Release, generates and self-verifies `desktop-update.json` and `SHA256SUMS.txt` with [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs), and leaves the release in Draft. Download and smoke-test the Draft Release assets before clicking Publish and marking Latest.
+
+Signing key management:
+
+- Generate an Ed25519 keypair offline with `node packages/desktop/scripts/release-manifest.mjs --generate-keypair`.
+- Commit only the SPKI public key under its `keyId` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
+- Store the PKCS#8 private key only in the GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` and an offline maintainer backup. Never commit private keys.
+
 ## Desktop Computer Use checks
 
 Use the [standard packaging commands](../guide/install.md). Preserve the complete runtime on macOS arm64, macOS x64 and Windows x64. Reuse the [macOS signing keys](../../packages/computer-use/README.md#desktop-packaging) and increment the build sequence for each release. Preserve the Desktop signature when creating the disk image. Omit the previous `codesign --force --deep --sign -` step because replacing that identity breaks the Helper's Desktop peer check.

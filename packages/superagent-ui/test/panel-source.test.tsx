@@ -121,7 +121,15 @@ it("renders each Source's settings from its kind's fields and saves one Source a
   const pick = rows[1]!.querySelector<HTMLSelectElement>('select[aria-label="选择机器人已加入的群"]')!
   expect([...pick.options].map((option) => option.textContent)).toEqual(['选择机器人已加入的群', '另一个群'])
   await type(pick, 'oc_other')
-  await type(rows[1]!.querySelector('select[aria-label="接收"]')!, 'all')
+  const receive = rows[1]!.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="接收"]')!
+  await click(receive)
+  const options = document.getElementById(receive.getAttribute('aria-controls') ?? '')
+  const allMessages = [...(options?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
+    (option) => option.textContent === '全部消息',
+  )
+  expect(allMessages).toBeDefined()
+  await click(allMessages!)
+  expect(receive.textContent).toBe('全部消息')
   await click('接收私聊')
   await act(async () => {
     feishu.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

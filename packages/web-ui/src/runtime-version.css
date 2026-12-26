@@ -1,4 +1,7 @@
 @layer ui {
+  .agnes-runtime-version-block {
+    border-block-end: var(--hairline, 1px) solid var(--agnes-line-hairline);
+  }
   .agnes-runtime-version-row {
     display: flex;
     align-items: center;
@@ -7,6 +10,9 @@
     border-block-end: var(--hairline, 1px) solid var(--agnes-line-hairline);
     font-size: var(--font-size-sm, 13px);
     color: var(--agnes-text-secondary);
+  }
+  .agnes-runtime-version-block > .agnes-runtime-version-row {
+    border-block-end: 0;
   }
   .agnes-runtime-version-identity {
     display: flex;
@@ -30,13 +36,20 @@
   }
   .agnes-runtime-version-identity strong {
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold, 600);
+    font-size: var(--font-size-sm, 13px);
+    font-weight: var(--font-weight-regular, 400);
   }
   .agnes-runtime-version-identity code {
     color: var(--agnes-text-tertiary);
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--font-size-xs, 12px);
     font-variant-numeric: tabular-nums;
+  }
+  .agnes-runtime-version-identity code.agnes-runtime-version-semver {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-subtle);
+    padding: 1px 6px;
+    border-radius: var(--radius-sm, 6px);
   }
   .agnes-runtime-version-result {
     display: flex;
@@ -45,6 +58,12 @@
     gap: var(--s12, 12px);
     min-width: 0;
     margin-inline-start: auto;
+  }
+  .agnes-runtime-version-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s8, 8px);
+    flex: none;
   }
   .agnes-runtime-version-state {
     display: flex;
@@ -56,6 +75,84 @@
   }
   .agnes-runtime-version-result > a {
     flex: none;
+  }
+  .agnes-runtime-version-detail {
+    display: grid;
+    gap: var(--s8, 8px);
+    padding: 0 var(--s16, 16px) 14px;
+    font-size: var(--font-size-xs, 12px);
+    color: var(--agnes-text-secondary);
+  }
+  .agnes-runtime-version-progress-group {
+    display: flex;
+    align-items: center;
+    gap: var(--s12, 12px);
+  }
+  .agnes-runtime-version-progress {
+    flex: 1;
+    width: 100%;
+    height: 6px;
+    border: 0;
+    border-radius: var(--radius-full, 999px);
+    background: var(--agnes-bg-subtle);
+    accent-color: var(--agnes-brand-primary);
+    overflow: hidden;
+    appearance: none;
+  }
+  .agnes-runtime-version-progress::-webkit-progress-bar {
+    background: var(--agnes-bg-subtle);
+    border-radius: var(--radius-full, 999px);
+  }
+  .agnes-runtime-version-progress::-webkit-progress-value {
+    background: var(--agnes-brand-primary);
+    border-radius: var(--radius-full, 999px);
+    transition: width var(--transition-fast);
+  }
+  .agnes-runtime-version-progress::-moz-progress-bar {
+    background: var(--agnes-brand-primary);
+    border-radius: var(--radius-full, 999px);
+  }
+  .agnes-runtime-version-progress-meta {
+    flex: none;
+    color: var(--agnes-text-tertiary);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+  }
+  .agnes-runtime-version-callout {
+    margin: 0;
+    padding: var(--s8, 8px) var(--s12, 12px);
+    border-radius: var(--radius-control, 8px);
+    line-height: 18px;
+  }
+  .agnes-runtime-version-callout[data-tone="warn"] {
+    background: var(--agnes-status-warning-bg);
+    color: var(--agnes-status-warning-text);
+  }
+  .agnes-runtime-version-callout[data-tone="danger"] {
+    background: var(--agnes-status-danger-bg);
+    color: var(--agnes-status-danger-text);
+  }
+  .agnes-runtime-version-notes {
+    display: grid;
+    gap: var(--s4, 4px);
+    padding: var(--s8, 8px) var(--s12, 12px);
+    border-radius: var(--radius-control, 8px);
+    background: var(--agnes-bg-subtle);
+  }
+  .agnes-runtime-version-notes-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8, 8px);
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-medium, 500);
+  }
+  .agnes-runtime-version-notes ul {
+    margin: 0;
+    padding-inline-start: 16px;
+    display: grid;
+    gap: 2px;
+    line-height: 18px;
   }
   @container (max-width: 560px) {
     .agnes-runtime-version-row,

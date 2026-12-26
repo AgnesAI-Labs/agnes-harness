@@ -56,6 +56,7 @@ export function capabilityHash(entry: {
   metadata?: import('@agnes/protocol').PluginMetadata
   agents?: readonly import('@agnes/protocol').DeclaredAgent[]
   application?: import('@agnes/protocol').ApplicationTemplate
+  sharedTools?: readonly string[]
   dependencies: Record<string, string>
 }): string {
   assertCurrentPackageFormat(entry)
@@ -66,6 +67,7 @@ export function capabilityHash(entry: {
     dependencies: entry.dependencies,
     ...(entry.agents?.length ? { agents: entry.agents } : {}),
     ...(entry.application ? { application: entry.application } : {}),
+    ...(entry.sharedTools?.length ? { sharedTools: [...entry.sharedTools].sort() } : {}),
     ...(entry.metadata?.exampleOf !== undefined
       ? { example: { exampleOf: entry.metadata.exampleOf, pageEntry: entry.metadata.pageEntry } }
       : {}),

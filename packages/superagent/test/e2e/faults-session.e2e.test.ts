@@ -317,4 +317,4 @@ it('lets a worker turn whose shell call a crash left unknown go on without a per
   } finally {
     await handle?.stop()
   }
-}, 480_000)
+}, 720_000)

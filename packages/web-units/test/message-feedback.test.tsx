@@ -113,6 +113,8 @@ async function mount(node: React.ReactNode) {
 }
 const button = (scope: ParentNode, id: string) =>
   scope.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+const reason = (category: string) =>
+  document.querySelector<HTMLInputElement>(`[data-testid="feedback-reason-${category}"]`)
 const popover = () => document.querySelector<HTMLElement>('[data-testid="feedback-popover"]')
 const click = async (element: HTMLElement | null) => {
   expect(element).not.toBeNull()
@@ -171,12 +173,14 @@ it('saves the rating on one click, opens its reasons, and withdraws on a second 
     expect(up.getAttribute('aria-expanded')).toBe('true')
     expect(popover()?.dataset.rating).toBe('up')
     expect(
-      [...popover()!.querySelectorAll('[data-testid^="feedback-reason-"]')].map((chip) => chip.textContent),
-    ).toEqual(['Accurate', 'Did what I asked', 'Good style', 'Used tools well', 'Do this again'])
+      [...popover()!.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map(
+        (input) => input.labels?.[0]?.textContent,
+      ),
+    ).toEqual(['Accurate', 'Did what I asked', 'Good style', 'Used tools well', 'Do this again', 'No reason'])
     // Thumbs up offers no draft until its reason is «do this again».
     expect(button(document, 'feedback-generate')).toBeNull()
-    // Keyboard users start on the first reason.
-    expect(document.activeElement).toBe(button(document, 'feedback-reason-accuracy'))
+    // An unrated reason starts on the explicit empty choice.
+    expect(document.activeElement).toBe(reason('none'))
     // No saved banner: the pressed button is the confirmation.
     expect(view.host.textContent).not.toContain('Feedback saved')
 
@@ -200,7 +204,7 @@ it('maps each rating to its own reasons and saves the reason and note when the p
     await settle()
     expect(
       [...popover()!.querySelectorAll<HTMLElement>('[data-testid^="feedback-reason-"]')].map(
-        (chip) => chip.dataset.testid,
+        (input) => input.dataset.testid,
       ),
     ).toEqual([
       'feedback-reason-accuracy',
@@ -208,12 +212,17 @@ it('maps each rating to its own reasons and saves the reason and note when the p
       'feedback-reason-style',
       'feedback-reason-tools',
       'feedback-reason-other',
+      'feedback-reason-none',
     ])
     // Reasons are single-select.
-    await click(button(document, 'feedback-reason-style'))
-    await click(button(document, 'feedback-reason-tools'))
-    expect(button(document, 'feedback-reason-style')?.getAttribute('aria-pressed')).toBe('false')
-    expect(button(document, 'feedback-reason-tools')?.getAttribute('aria-pressed')).toBe('true')
+    await click(reason('style'))
+    await click(reason('tools'))
+    expect(reason('style')?.checked).toBe(false)
+    expect(reason('tools')?.checked).toBe(true)
+    await click(reason('none'))
+    expect(reason('tools')?.checked).toBe(false)
+    expect(reason('none')?.checked).toBe(true)
+    await click(reason('tools'))
     await typeNote('Use the project linter.')
     await click(button(document, 'feedback-done'))
     await settle()
@@ -234,7 +243,7 @@ it('maps each rating to its own reasons and saves the reason and note when the p
     expect(server.writes().at(-1)).toEqual(
       expect.objectContaining({ action: 'put', rating: 'up', category: 'tools', expectedRevision: 2 }),
     )
-    await click(button(document, 'feedback-reason-do-again'))
+    await click(reason('do-again'))
     // Escape closes and saves.
     await act(async () =>
       popover()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
@@ -277,7 +286,7 @@ it('drafts a suggestion through the existing generate path and links to review',
     await settle()
     const checkbox = document.querySelector<HTMLInputElement>('[data-testid="feedback-generate"]')!
     expect(checkbox.closest('label')?.textContent).toContain('Draft an improvement suggestion')
-    await click(button(document, 'feedback-reason-accuracy'))
+    await click(reason('accuracy'))
     await act(async () => checkbox.click())
     server.hold(
       new Promise<void>((resolve) => {

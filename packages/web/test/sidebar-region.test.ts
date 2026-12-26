@@ -1,6 +1,10 @@
 /** @vitest-environment happy-dom */
 
 import type { PageSessionMeta, WorkspaceEntry } from '@agnes/protocol'
+import type {
+  DesktopUpdaterSnapshot,
+  DesktopUpdaterState,
+} from '@agnes/web-admin/settings/desktop-updater-types'
 import { homeEntries, homeNavigation } from '@agnes/web-client'
 import { fireEvent, getByRole } from '@testing-library/dom'
 import { createElement } from 'react'
@@ -112,7 +116,8 @@ describe('rendered sidebar region', () => {
       document.getElementById('sidebar-toggle')?.click()
       expect(document.body.classList.contains('sidebar-collapsed')).toBe(collapsed)
       // happy-dom does not suppress clicks on inert trees, so assert the browser gate explicitly.
-      expect((sidebar as HTMLElement).inert).toBe(false)
+      expect((sidebar as HTMLElement).inert).toBe(collapsed)
+      if (collapsed) continue
       for (const name of ['New conversation', 'Search sessions', 'Settings']) {
         const button = getByRole(sidebar as HTMLElement, 'button', { name })
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
@@ -125,9 +130,9 @@ describe('rendered sidebar region', () => {
         button.click()
       }
     }
-    expect(newSession).toHaveBeenCalledTimes(2)
+    expect(newSession).toHaveBeenCalledOnce()
     expect(addWorkspace).toHaveBeenCalledOnce()
-    expect(openSettings).toHaveBeenCalledTimes(2)
+    expect(openSettings).toHaveBeenCalledOnce()
     flushSync(() => sidebar?.querySelector<HTMLButtonElement>('.session-menu-trigger')?.click())
     await vi.waitFor(() =>
       expect(sidebar?.querySelector('.session-menu-trigger')?.getAttribute('aria-expanded')).toBe('true'),
@@ -730,7 +735,7 @@ describe('rendered sidebar region', () => {
     const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
     toggle.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
-    expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(false)
+    expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(true)
     toggle.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
     expect((document.querySelector('aside.sidebar') as HTMLElement | null)?.inert).toBe(false)
@@ -829,33 +834,26 @@ describe('rendered sidebar region', () => {
         (entries?.compareDocumentPosition(sidebar?.querySelector('#sessions') as Node) ?? 0) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
-      for (const collapsed of [true, false]) {
-        document.getElementById('sidebar-toggle')?.click()
-        expect(document.body.classList.contains('sidebar-collapsed')).toBe(collapsed)
-        expect((sidebar as HTMLElement).inert).toBe(false)
-        for (const id of BUILTIN_HOME_ENTRIES) {
-          const title = runtime.locale.t(`home.entry.${id}`)
-          const name = title
-          const button = getByRole(sidebar as HTMLElement, 'button', { name })
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
-          flushSync(() => button.focus())
-          expect(document.activeElement).toBe(button)
-          if (collapsed) {
-            await vi.waitFor(() => {
-              const tooltip = document.getElementById(button.getAttribute('aria-describedby') ?? '')
-              expect(tooltip?.textContent).toBe(name)
-            })
-          } else {
-            expect(button.getAttribute('aria-describedby')).toBeNull()
-          }
-          flushSync(() => button.click())
-          expect(homeNavigation.getSnapshot()).toEqual({ id })
-          expect(sidebar?.querySelectorAll('.home-entry[aria-current="page"]')).toHaveLength(1)
-          expect(button.getAttribute('aria-current')).toBe('page')
-        }
-        flushSync(() => homeNavigation.close())
-        expect(sidebar?.querySelector('.home-entry[aria-current="page"]')).toBeNull()
+      const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
+      toggle.click()
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      expect((sidebar as HTMLElement).inert).toBe(true)
+      toggle.click()
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect((sidebar as HTMLElement).inert).toBe(false)
+      for (const id of BUILTIN_HOME_ENTRIES) {
+        const name = runtime.locale.t(`home.entry.${id}`)
+        const button = getByRole(sidebar as HTMLElement, 'button', { name })
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+        flushSync(() => button.focus())
+        expect(document.activeElement).toBe(button)
+        flushSync(() => button.click())
+        expect(homeNavigation.getSnapshot()).toEqual({ id })
+        expect(sidebar?.querySelectorAll('.home-entry[aria-current="page"]')).toHaveLength(1)
+        expect(button.getAttribute('aria-current')).toBe('page')
       }
+      flushSync(() => homeNavigation.close())
+      expect(sidebar?.querySelector('.home-entry[aria-current="page"]')).toBeNull()
       // The overflow entry keeps its menu keyboard contract when wrapped in a tooltip.
       flushSync(() => {
         for (let index = 0; index < 3; index++) {
@@ -886,7 +884,7 @@ describe('rendered sidebar region', () => {
     }
   })
 
-  it('inerts only the off-screen narrow drawer and resyncs when the viewport changes', async () => {
+  it('inerts hidden navigation and resyncs when the viewport changes', async () => {
     const media = window.matchMedia('(max-width: 900px)')
     let narrow = true
     Object.defineProperty(media, 'matches', { get: () => narrow })
@@ -911,7 +909,7 @@ describe('rendered sidebar region', () => {
     document.body.classList.add('sidebar-collapsed')
     narrow = false
     media.dispatchEvent(new Event('change'))
-    expect(sidebar.inert).toBe(false)
+    expect(sidebar.inert).toBe(true)
     expect(main.inert).toBe(false)
     narrow = true
     media.dispatchEvent(new Event('change'))
@@ -1094,5 +1092,143 @@ describe('long session titles', () => {
     expect(title?.textContent).toBe(longTitle)
     // 尾部省略交给行级 text-overflow；不再拆「前段 + 末 10 字」两段。
     expect(title?.querySelector('.navigation-label, .navigation-label-start')).toBeNull()
+  })
+})
+
+describe('desktop updater sidebar entries', () => {
+  let runtime: Awaited<ReturnType<typeof mountRenderedIndex>> | undefined
+
+  afterEach(async () => {
+    await runtime?.dispose()
+    runtime = undefined
+    resetWebDom()
+    resetCollapsedGroups()
+    sidebarOrder.reset()
+    sessionInventory.reset()
+    sidebarGrouping.reset()
+    Reflect.deleteProperty(globalThis, 'aghDesktopUpdater')
+    vi.unstubAllGlobals()
+  })
+
+  it('omits desktop update UI in standard browser mode', async () => {
+    runtime = await mountRenderedIndex()
+    expect(document.querySelector('[data-testid="desktop-version-chip"]')).toBeNull()
+    expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+  })
+
+  it('renders the footer version chip, dismissible ready card, and diagnostics navigation in desktop mode', async () => {
+    let current: DesktopUpdaterSnapshot = {
+      currentVersion: '0.1.1',
+      currentCommit: '033863d380000000000000000000000000000000',
+      platform: 'darwin',
+      arch: 'arm64',
+      channel: 'latest',
+      lastCheckedAt: null,
+      state: { kind: 'up-to-date', latestVersion: '0.1.1', releaseUrl: null },
+    }
+    const listeners = new Set<(snapshot: DesktopUpdaterSnapshot) => void>()
+    const emit = (state: DesktopUpdaterState) => {
+      current = { ...current, state }
+      for (const listener of listeners) listener(current)
+    }
+    const installAndRestart = vi.fn(async () => current)
+    const openManualInstaller = vi.fn(async () => {})
+    Object.assign(globalThis, {
+      aghDesktopUpdater: {
+        getState: vi.fn(async () => current),
+        checkForUpdates: vi.fn(async () => current),
+        cancelDownload: vi.fn(async () => current),
+        installAndRestart,
+        openManualInstaller,
+        openReleasePage: vi.fn(async () => {}),
+        subscribe: vi.fn((listener: (snapshot: DesktopUpdaterSnapshot) => void) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        }),
+        onNavigateDiagnostics: vi.fn(() => () => {}),
+      },
+    })
+
+    const openedDetails: Array<{ section?: string; localOnly?: boolean }> = []
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ section?: string; localOnly?: boolean }>).detail
+      if (detail?.section) openedDetails.push(detail)
+    }
+    document.addEventListener('agnes:open-settings', onOpenSettings)
+    try {
+      runtime = await mountRenderedIndex()
+      const chip = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>('[data-testid="desktop-version-chip"]')
+        if (!el) throw new Error('version chip not mounted yet')
+        return el
+      })
+      expect(chip.textContent).toContain('v0.1.1')
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+
+      chip.click()
+      expect(openedDetails).toEqual([{ section: 'diagnostics', localOnly: true }])
+
+      flushSync(() =>
+        emit({
+          kind: 'downloading',
+          targetVersion: '0.1.2',
+          receivedBytes: 50,
+          totalBytes: 100,
+          percent: 50,
+          notes: { en: [], 'zh-CN': [] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.2',
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-version-chip-progress"]')?.textContent).toBe('50%')
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+
+      flushSync(() =>
+        emit({
+          kind: 'ready',
+          targetVersion: '0.1.2',
+          notes: { en: ['Fix bug'], 'zh-CN': ['修复问题'] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.2',
+          assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+          sha256: 'a'.repeat(64),
+          size: 100,
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-version-chip-dot"]')).not.toBeNull()
+      const card = document.querySelector('[data-testid="desktop-update-ready-card"]')
+      expect(card?.textContent).toContain('v0.1.2 ready')
+
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-primary"]')?.click()
+      expect(installAndRestart).toHaveBeenCalledOnce()
+
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-details"]')?.click()
+      expect(openedDetails).toEqual([
+        { section: 'diagnostics', localOnly: true },
+        { section: 'diagnostics', localOnly: true },
+      ])
+
+      flushSync(() =>
+        document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-dismiss"]')?.click(),
+      )
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')).toBeNull()
+      expect(document.querySelector('[data-testid="desktop-version-chip-dot"]')).not.toBeNull()
+
+      flushSync(() =>
+        emit({
+          kind: 'manual-required',
+          targetVersion: '0.1.3',
+          reason: 'read-only-volume',
+          assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+          notes: { en: [], 'zh-CN': [] },
+          releaseUrl: 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.3',
+        }),
+      )
+      expect(document.querySelector('[data-testid="desktop-update-ready-card"]')?.textContent).toContain(
+        'v0.1.3',
+      )
+      document.querySelector<HTMLButtonElement>('[data-testid="desktop-update-card-primary"]')?.click()
+      expect(openManualInstaller).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('agnes:open-settings', onOpenSettings)
+    }
   })
 })

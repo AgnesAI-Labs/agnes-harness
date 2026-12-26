@@ -148,7 +148,11 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --dist
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 ```
 
-The desktop app opens the existing Web workbench in its own window. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
+For desktop UI development, rebuild the desktop distribution after changing Web or web-ui sources. `@agnes/desktop start` launches the existing `packages/cli/dist/local` output; it does not rebuild it. Building only `@agnes/web` updates `packages/web/dist/web`, which the desktop launcher does not read. After rebuilding UI assets, reload the open workbench window (⌘R on macOS, Ctrl+R on Windows/Linux) to load the new resources.
+
+The desktop app opens the existing Web workbench in its own window. After first-time setup, a fresh launch opens the new-conversation composer with its workspace picker. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
+
+If the local workbench takes longer to start, Desktop can show a small startup window and dismisses it as soon as the workbench opens. Closing the startup window cancels this launch. Startup errors appear in a separate dialog.
 
 The local workbench defaults to `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535 that Chromium allows. The app remembers the port after the workbench window loads successfully and uses it when the variable is unset. Web preferences and saved cloud connections are scoped to the port where they were created. Use the original port to access them.
 
@@ -180,6 +184,12 @@ Open the `.app` on macOS or run the `Agnes Harness.exe` (Windows) or `Agnes Harn
 On macOS arm64/x64 and Windows x64, Desktop includes the [Computer Use plugin and native helper](../../packages/computer-use/README.md#desktop-packaging) by default. Keep the Windows desktop unlocked. On macOS, open **Plugins → Installed → Computer Use** and grant Accessibility and Screen Recording to **AGH Computer Use.app** in System Settings. Check the Desktop connection separately. If the identity check fails, rebuild Desktop and its helper from the same checkout. Select an application in a local conversation to review its access request. The plugin settings list both session and persistent grants.
 
 To run the daemon stop command with the bundled CLI, enter the app's `Contents/Resources` folder on macOS or `resources` folder on Windows and Linux. Replace `agh` in the command above with `./node/node ./runtime/agnes.mjs` on macOS and Linux, or `.\node\node.exe .\runtime\agnes.mjs` in Windows PowerShell.
+
+Packaged macOS and Windows desktop builds (`0.1.1` and later) check GitHub Releases for a signed `desktop-update.json` manifest (Ed25519), download matching installers in the background, and verify byte size and SHA-256 before offering **Install and restart** in the sidebar, **Settings → Diagnostics**, and native application menus:
+
+- Before installing, the app checks the local daemon for active running or waiting tasks. If any task is active, installation is blocked until those tasks finish or are stopped; when idle, the app stops the local daemon cleanly without touching `<userData>/harness` or `<userData>/workspace`.
+- On macOS, if the app runs from a read-only volume or App Translocation path, the updater opens the verified `.dmg` so you can drag `Agnes Harness.app` into `Applications`. While builds are unsigned without an Apple Developer ID certificate, macOS may reset privacy permissions (such as microphone access) after replacing the `.app` bundle.
+- Users on the earlier `v0.1.0-desktop-preview.033863d38` preview build must install `0.1.1` manually once; automatic updates take over from `0.1.1` onward.
 
 <a id="独立试用目录"></a>
 

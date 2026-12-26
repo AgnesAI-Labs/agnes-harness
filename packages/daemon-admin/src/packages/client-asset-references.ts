@@ -7,6 +7,7 @@ import {
   CLIENT_RESOURCE_MAX_FILE_BYTES,
   CLIENT_RESOURCE_MAX_TOTAL_BYTES,
 } from '@agnes/package-manager'
+import type { ClientContribution } from '@agnes/protocol'
 import { UI_COMPONENT_MODULE_BYTES } from '@agnes/protocol/intelligent-ui'
 import { init as initModuleLexer, parse as parseModule } from 'es-module-lexer'
 export const SERVABLE = new Set(CLIENT_ASSET_EXTENSIONS.map((extension) => `.${extension}`))
@@ -20,6 +21,43 @@ export function cleanRelative(path: string): string | undefined {
   )
     return undefined
   return normalized
+}
+
+export function clientAssetPaths(path: string, client: ClientContribution) {
+  const manifest = cleanRelative(path)
+  if (!manifest) return
+  const prefix = posix.dirname(manifest)
+  const packagePath = (path: string) => {
+    const relative = cleanRelative(path)
+    if (relative) return prefix === '.' ? relative : posix.join(prefix, relative)
+  }
+  const entry = packagePath(client.entry)
+  if (!entry) return
+  const styles: string[] = []
+  for (const path of client.styles ?? []) {
+    const style = packagePath(path)
+    if (!style) return
+    styles.push(style)
+  }
+  return { entry, styles }
+}
+
+export async function clientResourceFiles(
+  directory: string,
+  { entry, styles, client }: { entry: string; styles: readonly string[]; client: ClientContribution },
+  purpose: 'document' | 'isolated-component',
+) {
+  const roots =
+    purpose === 'isolated-component'
+      ? [entry]
+      : [
+          entry,
+          ...styles,
+          ...(client.assets ?? []).map((asset) =>
+            posix.join(posix.dirname(entry), posix.relative(posix.dirname(client.entry), asset)),
+          ),
+        ]
+  return collectSnapshotFiles(directory, roots, purpose).catch(() => null)
 }
 
 async function referencedAssets(path: string, bytes: Buffer): Promise<string[]> {

@@ -1,4 +1,4 @@
-import { type JobSchedule, nextRunAt } from '../../../src/schedule-cron.js'
+import { type JobSchedule, nextRunAt, parseCron } from '../../../src/schedule-cron.js'
 
 export type ScheduleCode =
   | 'invalid_prompt'
@@ -212,10 +212,28 @@ export function compile(
   if (typeof fields.expr !== 'string' || fields.expr.trim().length < 1 || fields.expr.length > 128)
     reject('invalid_rule')
   const expr = fields.expr.trim()
+  // Paused edits and forced runs do not compute a next occurrence.
+  try {
+    parseCron(expr)
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('E_CRON:')) reject('invalid_rule')
+    throw error
+  }
   const timeZone = fields.timeZone === undefined ? undefined : assertZone(fields.timeZone)
   if (Object.keys(fields).length !== (timeZone ? 2 : 1)) reject('invalid_rule')
   const stored: ScheduleSelector = timeZone ? { cron: { expr, timeZone } } : { cron: { expr } }
   return { stored, schedule: timeZone ? { kind: 'cron', expr, tz: timeZone } : { kind: 'cron', expr } }
+}
+
+export function forcedRunError(selector: ScheduleSelector, now: number): ScheduleCode | undefined {
+  if (!('cron' in selector)) return undefined
+  try {
+    compile(selector, 'create', now)
+    return undefined
+  } catch (error) {
+    if (error instanceof ScheduleRejected) return error.code
+    throw error
+  }
 }
 
 export function textField(value: unknown, max: number): string {

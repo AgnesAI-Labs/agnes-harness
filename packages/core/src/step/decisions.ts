@@ -30,12 +30,17 @@ import {
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
 import {
   automaticAnswer,
-  clarificationWindow,
   humanDecisionActorAllowed,
   LocalPreviews,
   requestRefusal,
 } from './decision-authority.js'
 import { decisionCheckpoints } from './decision-checkpoints.js'
+import {
+  assertConsumableDecision,
+  clarificationWindow,
+  decisionDeadline,
+  failDecision as fail,
+} from './decision-evidence.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
 export interface DecisionAuthority {
@@ -84,19 +89,6 @@ export interface DecisionAnswerContext {
   readonly actor: Actor
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
-}
-function decisionDeadline(value: DecisionSnapshot): number {
-  const request = value.request
-  const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
-  const window = clarificationWindow(request.spec, request)
-  // Old clarification rows stored the generic approval TTL. Preserve their original question deadline.
-  return window === undefined ? ttl : Math.min(ttl, Date.parse(request.createdAt) + window)
-}
-
-function fail(message: string): never {
-  throw new CoreError('E_RELATION', `DECISION_${message}`, {
-    reason: message.toLowerCase().replaceAll('_', '-'),
-  })
 }
 const detached = <T>(value: T): T => structuredClone(value)
 
@@ -736,8 +728,7 @@ export class DecisionCommands {
     return handles.map((handle) => {
       const value = this.read(handle, source)
       this.checkAuthorization(value)
-      if (value.consumption || value.invalidation || this.due(value) || value.result?.reason !== 'answered')
-        fail('NOT_CONSUMABLE')
+      assertConsumableDecision(value, () => this.s.clock())
       if (value.request.operationId !== source.operationId) fail('OPERATION_CHANGED')
       return this.event({
         ...value,

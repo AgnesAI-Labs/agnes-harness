@@ -14,7 +14,23 @@ describe('job schedules', () => {
     expect(cronMatches(parseCron('10-50/20 * * * *'), new Date(timestamp('2026-09-07T10:30:00Z')))).toBe(true)
     expect(() => parseCron('61 * * * *')).toThrow(/E_CRON/)
     expect(() => parseCron('* * *')).toThrow(/E_CRON/)
-    expect(() => parseCron('*/0 * * * *')).toThrow(/E_CRON/)
+    const sunday = new Date('2026-09-06T05:05:00Z')
+    expect(cronMatches(parseCron('*/5 0-5 * * 7'), sunday)).toBe(true)
+    expect(cronMatches(parseCron('0-10/2 * * * *'), sunday)).toBe(false)
+    expect(cronMatches(parseCron('0-10/2 * * * *'), new Date('2026-09-06T05:10:00Z'))).toBe(true)
+    expect(cronMatches(parseCron('*/5 * */2 * 7'), sunday)).toBe(false)
+    for (const field of [
+      '*-90',
+      '*-5',
+      '0,*-5/2,9',
+      '*/0',
+      '*/-1',
+      '*/1.5',
+      '0-5/9007199254740992',
+      `*/${'9'.repeat(310)}`,
+    ])
+      expect(() => parseCron(`${field} * * * *`), field).toThrow(/E_CRON/)
+    expect(() => parseCron('0 0 * * 1,*-5')).toThrow(/E_CRON/)
   })
 
   it('treats weekday 7 as Sunday and honours IANA time zones', () => {

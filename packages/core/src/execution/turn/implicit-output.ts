@@ -19,9 +19,8 @@ export function requestedOutputLimit(request: object, wire: WireBody) {
 }
 
 /**
- * Conservative upper bound on the input tokens of the wire body that will be sent: one per serialized
- * UTF-16 unit, so a reservation made from it is never short. Not an estimate (that is
- * `estimateTokens`). Null when a field has no supported bound.
+ * Conservative input bound for text and thinking blocks, using one token per UTF-8 byte of
+ * the serialized system, messages, and tools. Returns null when no supported bound is available.
  */
 export function wireInputUpperBound(wire: WireBody): number | null {
   for (const message of wire.messages) {

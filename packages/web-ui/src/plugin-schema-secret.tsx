@@ -1,6 +1,7 @@
 import { type InputHTMLAttributes, useEffect, useRef, useState } from 'react'
 import { PLUGIN_CONFIG_NAMESPACE, pluginConfigCatalog } from './locales/plugin-config.js'
-import { SettingsInput, SettingsSelect } from './settings-layout.js'
+import { SettingsInput } from './settings-layout.js'
+import { SettingsPickerSelect } from './ui/picker-select.js'
 import { StatusDot } from './ui/status-dot.js'
 import { useUiText } from './ui-locale.js'
 
@@ -38,7 +39,7 @@ export function PluginSchemaSecret({
   return (
     <>
       {choices.length > 0 && (
-        <SettingsSelect
+        <SettingsPickerSelect
           aria-label={props['aria-label']}
           data-testid={`plugin-config-credential${path || '/'}`}
           disabled={props.disabled}
@@ -59,7 +60,7 @@ export function PluginSchemaSecret({
               {item.label}
             </option>
           ))}
-        </SettingsSelect>
+        </SettingsPickerSelect>
       )}
       <SettingsInput
         {...props}

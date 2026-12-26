@@ -15,6 +15,7 @@ function fixedRuntime(profile: ResolvedProfile): string {
     provider: _provider,
     packages: _packages,
     bundleCatalog: _bundleCatalog,
+    packageSharedTools: _packageSharedTools,
     bundlePresets: _bundlePresets,
     compositionSources: _compositionSources,
     composition,

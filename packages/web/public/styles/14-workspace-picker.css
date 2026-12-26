@@ -211,79 +211,266 @@
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
   }
-  /* The composer's workspace chip: name, then the `~`-shortened folder. */
-  #composer-workspace {
-    max-width: min(20rem, 100%);
-  }
-  #composer-workspace [data-workspace-label] {
-    flex: none;
-    max-width: 10rem;
-    color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-medium);
-  }
-  #composer-workspace [data-workspace-path] {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--agnes-text-tertiary);
-    font-family: var(--font-mono);
-    font-size: var(--font-size-xs);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* No workspace chosen: the draft starts a chat, and the chip reads as an invitation to choose. */
-  #composer-workspace[data-chats="true"] [data-workspace-label] {
-    color: var(--agnes-text-tertiary);
-    font-weight: var(--font-weight-regular);
-  }
   .composer-workspace-picker {
     display: inline-flex;
-    align-items: center;
     min-width: 0;
   }
   .composer-workspace-picker[hidden] {
     display: none;
   }
-  .composer-workspace-clear.agnes-ui-button {
-    width: 1.5rem;
-    min-width: 1.5rem;
-    height: 1.5rem;
-    min-height: 1.5rem;
-    color: var(--agnes-text-tertiary);
+  .composer-meta #composer-workspace {
+    gap: var(--s8);
+    padding-inline: var(--s8);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    line-height: 20px;
+    scale: none;
+    transform: none;
   }
-  .composer-workspace-clear svg {
-    width: 14px;
-    height: 14px;
+  .composer-meta #composer-workspace[aria-expanded="true"] {
+    background: var(--agnes-bg-selected);
+  }
+  .composer-workspace-picker .icon {
+    flex: none;
+  }
+  .workspace-picker-chevron {
+    color: var(--agnes-text-secondary);
+  }
+  #composer-workspace [data-workspace-label] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Ant's outer drop shadow would stack with the shared card shadow. */
+  .composer-picker-popover.agnes-ui-popover {
+    filter: none;
+  }
+  /* Shared anchored surface. Each popover supplies its own content width and scroll region. */
+  .composer-picker-popover :is(.ant-popover-container, .ant-popover-inner),
+  .session-usage > .agh-disclosure-content > .usage-popover {
+    box-sizing: border-box;
+    padding: 9px;
+    border: 1px solid var(--agnes-composer-picker-border);
+    border-radius: 16px;
+    corner-shape: round;
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-popover);
+    box-shadow: var(--shadow-composer-picker);
+  }
+  .permission-picker-list > .agh-tooltip-anchor {
+    display: block;
   }
   .workspace-picker-surface :is(.ant-popover-container, .ant-popover-inner) {
-    padding: 0.375rem;
+    width: min(242px, calc(100vw - 32px));
+  }
+  .agnes-feedback-popover :is(.ant-popover-container, .ant-popover-inner) {
+    width: min(360px, calc(100vw - 32px));
+  }
+  :is(.composer-permission-anchor, .composer-picker-anchor) {
+    display: inline-flex;
+    flex: none;
+  }
+  /* Toolbar buttons share a 40px hover surface without growing their layout boxes. */
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger) {
+    position: relative;
+    isolation: isolate;
+    height: var(--s32);
+    min-height: var(--s32);
+    gap: var(--s8);
+    padding-inline: 0;
+    border: 0;
+    overflow: visible;
+    scale: none;
+    transform: none;
+    background: transparent;
+  }
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(
+    :hover,
+    [aria-expanded="true"]
+  ) {
+    background: transparent;
+  }
+  #composer-attach {
+    width: var(--s32);
+    min-width: var(--s32);
+  }
+  #composer-permission.composer-picker-trigger {
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: normal;
+  }
+  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary,
+  #composer .composer-voice-button {
+    position: relative;
+    isolation: isolate;
+  }
+  :is(
+    #composer-attach,
+    #model,
+    #composer-permission.composer-picker-trigger,
+    .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary,
+    #composer .composer-voice-button
+  )::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline: calc(-1 * var(--s8));
+    block-size: 2.5rem;
+    translate: 0 -50%;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: var(--s12);
+    corner-shape: round;
+  }
+  .composer-controls #composer-attach::before {
+    inset-inline: calc(-1 * var(--s4));
+  }
+  #composer .composer-voice-button::before {
+    inset-inline: calc(50% - 1.25rem);
+  }
+  :is(
+    #composer-attach,
+    #model,
+    #composer-permission.composer-picker-trigger,
+    .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary
+  ):is(:hover:not(:disabled):not([aria-disabled="true"]), [aria-expanded="true"])::before,
+  #composer .composer-voice-button:hover:not([aria-pressed="true"])::before {
+    background: var(--agnes-bg-hover);
+  }
+  #composer-permission.composer-picker-trigger:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+  .composer-picker-trigger:focus-visible::before {
+    outline: var(--focus-outline);
+  }
+  #composer-permission.composer-picker-trigger:not([data-permission="full"]) [data-permission-label] {
+    letter-spacing: normal;
+  }
+  .permission-picker-surface .permission-picker-check {
+    color: var(--agnes-brand-mark);
+  }
+  .permission-picker-title {
+    padding: var(--s8) var(--s12) var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: var(--s16);
+  }
+  .composer-picker-popover .permission-picker-option {
+    min-height: 40px;
+    align-content: center;
   }
   .workspace-picker-panel {
-    display: grid;
-    gap: var(--s4);
-    width: min(22rem, calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-height: min(282px, calc(100dvh - 8rem));
+    font-family: "PingFang SC", var(--font-sans);
   }
-  .workspace-picker-search {
+  .workspace-picker-panel .workspace-picker-search {
     display: flex;
     align-items: center;
-    gap: var(--s8);
-    padding: var(--s4) var(--s8);
-    color: var(--agnes-text-tertiary);
+    flex: none;
+    height: 32px;
+    gap: 6px;
+    padding: 0 12px;
+    border-radius: 8px;
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-fill);
   }
-  .workspace-picker-search input {
+  .workspace-picker-search > svg {
+    flex: none;
+  }
+  .workspace-picker-panel .workspace-picker-search input {
+    height: 100%;
     min-width: 0;
     width: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    outline: none;
+    box-shadow: none;
+    color: var(--agnes-text-primary);
+    background: transparent;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 22px;
+  }
+  .workspace-picker-panel .workspace-picker-search input::placeholder {
+    color: var(--agnes-text-tertiary);
+    opacity: 1;
   }
   .workspace-picker-panel .workspace-option-items {
-    max-height: min(17rem, calc(100dvh - 16rem));
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
+    max-height: 128px;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
   }
-  .workspace-picker-create.agnes-ui-button {
-    justify-content: flex-start;
-    gap: var(--s8);
-    padding: var(--s8);
+  .workspace-picker-panel .workspace-option-row {
+    flex: none;
+  }
+  .workspace-picker-panel .workspace-option-row[data-current="true"]:not(:hover, :focus-within) {
+    background: transparent;
+  }
+  .workspace-picker-panel
+    :is(.workspace-option, .workspace-picker-create, .workspace-picker-leave).agnes-ui-button {
+    flex: none;
+    height: 40px;
+    min-height: 40px;
+    padding-inline: 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: var(--font-weight-regular);
+    scale: none;
+  }
+  .workspace-picker-panel .workspace-option.agnes-ui-button {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+  .workspace-picker-panel .workspace-option .workspace-option-name {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+  .workspace-picker-panel .workspace-option .workspace-option-icon {
+    width: 16px;
+    height: 16px;
+    background: transparent;
+  }
+  .workspace-option-check {
+    color: var(--agnes-brand-mark);
+  }
+  .workspace-picker-footer {
+    display: grid;
+    flex: none;
+    gap: 4px;
+    padding-top: 4px;
     border-top: 1px solid var(--agnes-line-primary);
-    border-radius: 0;
-    color: var(--agnes-text-secondary);
+  }
+  .workspace-picker-footer .agnes-ui-button {
+    justify-content: flex-start;
+    gap: var(--s10);
+    color: var(--agnes-text-primary);
+  }
+  #composer :is(#composer-attach, #composer-permission, #model, .composer-voice-button, #cancel),
+  .composer-meta #composer-workspace {
+    border-radius: var(--radius-control);
+  }
+  #composer .composer-voice-button:hover:not([aria-pressed="true"]) {
+    background: transparent;
+  }
+  .composer-meta #composer-workspace:is(:hover:not(:disabled), [aria-expanded="true"]) {
+    background: var(--agnes-bg-hover);
+  }
+  .agh-tooltip-anchor > :is(#send, #model, #composer-workspace):disabled {
+    pointer-events: none;
   }
 }

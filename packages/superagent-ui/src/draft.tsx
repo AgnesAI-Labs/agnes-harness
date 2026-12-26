@@ -320,7 +320,7 @@ export function SaveBar({
       onBlur={(event) => leave(event.relatedTarget as Element | null)}
     >
       {line.error ? (
-        <p className="dt-error dt-clamp" role="alert">
+        <p className="dt-error" role="alert">
           {line.error}
         </p>
       ) : (
@@ -328,17 +328,18 @@ export function SaveBar({
           {status ?? line.status}
         </p>
       )}
-      <Button variant="ghost" size="sm" disabled={!dirty || busy} onClick={onDiscard}>
-        {t('discard')}
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={!dirty || busy}
-        {...(onSave ? { onClick: onSave } : { type: 'submit' as const })}
-      >
-        {t('save')}
-      </Button>
+      <div className="dt-savebar-actions">
+        <Button variant="outline" disabled={!dirty || busy} onClick={onDiscard}>
+          {t('discard')}
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!dirty || busy}
+          {...(onSave ? { onClick: onSave } : { type: 'submit' as const })}
+        >
+          {t('save')}
+        </Button>
+      </div>
     </div>
   )
 }

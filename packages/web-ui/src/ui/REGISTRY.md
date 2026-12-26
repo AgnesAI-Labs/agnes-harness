@@ -6,6 +6,7 @@
 | `Dialog` | A | `Modal` | 保留 antd `ModalProps`，追加 `agnes-ui-dialog` 基础类；默认在调用处挂载，保持原生 dialog 的 top layer |
 | `Field` | A | 原生 label | 语义 label、hint、error；允许透传 label 属性 |
 | `Select` | A | `Select` | 保留 antd 泛型 `SelectProps`，追加 `agnes-ui-select` 基础类 |
+| `TextSelect` | A | `Select` | 纯文字单选，统一菜单尺寸、主题色和键盘交互 |
 | `Switch` | A | `Switch` | 保留 antd `SwitchProps`，追加 `agnes-ui-switch` 基础类 |
 | `Tabs` | A | `Tabs` | 保留 antd `TabsProps`，追加 `agnes-ui-tabs` 基础类 |
 
@@ -44,7 +45,7 @@ StateSwitch also renders Boolean schema/settings fields; optional id/testId and 
 | `SettingsCheckbox` | A | 原生 checkbox | 紧凑标签与共享字段尺寸；避免全局输入框样式撑大 |
 | `SettingsCode` | A | 原生 pre | 只读代码区域；可用键盘滚动，来源名称由调用方提供 |
 
-`terminalScreen` / `terminalKey` are shared pure-text VT and keyboard helpers for session and settings terminals; they do not create processes or render HTML. / 两者是会话与设置终端共用的纯文本 VT 和键盘辅助函数，不创建进程或渲染 HTML。
+`@agnes/web-ui` exports `terminalScreen` / `terminalKey` for plain-text VT output and key mapping; web-admin settings re-exports them. They do not create processes or render HTML. The interactive terminal uses `@xterm/xterm` instead. / `@agnes/web-ui` 导出纯文本 VT 输出和按键映射辅助函数 `terminalScreen` / `terminalKey`，由 web-admin 设置模块重导出。两者不创建进程，也不渲染 HTML。交互终端使用 `@xterm/xterm`，不依赖这两个函数。
 
 | `SettingsChoice` | A | 原生 radio/checkbox | 共享外观选择呈现；保留 name/value 与方向键、表单语义 / Shared choice presentation preserves native group and form semantics |
 
@@ -55,14 +56,23 @@ SettingsPage accepts `headingId` and `bodyClassName` for existing native pane ID
 | `Tag` / `MetaText` / `Count` | Shared | Contract CSS | Actionable warn/bad/info tags; descriptive metadata stays text; zero counts are omitted. |
 | `Menu` | Shared | antd Dropdown / Menu | Action menu with optional `tone="neutral"` (grey hover, focus ring, aligned 16px icon slots), `dividerBefore` groups, danger variant, arrows, Home/End, typeahead, Enter/Space, Escape/focus return and danger-last grouping. Value selection uses a listbox instead. |
 | `Tooltip` / `IconButton` | Shared | Tooltip / Button | 500ms hover, immediate focus, mandatory icon-action label, keyboard-accessible disabled explanation. |
-| `Icon` / `SettingsIcon` | Shared | Vendored Lucide | One geometry table including the project-authored compose symbol, 24px view box, 1.5 stroke (`--icon-stroke`; 1.75 in a primary button and on the selected navigation item), currentColor; sizes 16/18/20/48. |
+| `Icon` / `SettingsIcon` | Shared | Vendored Lucide | Lucide geometry and the project-authored compose symbol, plus user-supplied `nav-*` sidebar SVG artwork (original 20px geometry scaled into the shared viewport; per-instance mask/clip IDs), 24px view box, 1.5 stroke (`--icon-stroke`; 1.75 in a primary button and on the selected navigation item), currentColor; sizes 16/18/20/48. The `agnes-settings-*` artwork uses the same shared viewport. |
 | `Toast` | Shared | antd message hook | Three-second nonmodal status, Escape dismissal and lifecycle cleanup; `tone="success|info|error"` selects outcome colours; existing outcome class names remain supported. Duration remains milliseconds. |
-| `SettingsPageHeader` / `SettingsSaveBar` | Shared | SettingsPage / Button | One header line (`PushHeader line`): title, page actions before the dialog's ×, no description line; caller-owned dirty state; discard/save order; busy guard; two-second saved feedback. |
+| `SettingsPageHeader` / `SettingsSaveBar` | Shared | SettingsPage / Button | One header line (`PushHeader line`), with page actions before the dialog's close button. The settings dialog's top-level page titles are visually hidden. Caller-owned dirty state, discard/save order, busy guard and two-second saved feedback. |
 | `EmptyState` / `Banner` / `ListRow` | Shared | Contract CSS | Teaching empty state; one inline notice/action; flat detail rows with independent trailing actions. |
 | `Drawer` | Shared | antd Drawer | 480px right detail surface, narrow full screen, Escape and focus return. Close other modal hosts before opening. |
 
+A neutral `Menu` uses the shared text popup style when each item omits `icon` and `checked`.
+An explicit `popupClassName` takes precedence. /
+中性 `Menu` 在所有菜单项均未提供 `icon` 和 `checked` 时使用共享的纯文本弹层样式。
+显式传入的 `popupClassName` 优先。
+
 `Dialog` adds `size="sm|md|lg"` (420/560/720px) while retaining all existing Modal props,
-including explicit width. Narrow confirmations use a bottom sheet with a draggable close handle.
+including explicit width. Dialog chrome uses `--agh-dialog-inset` (20px by default) for content
+padding and top/trailing close-button clearance. Native settings hosts consume the same token
+through `--settings-gutter`. Reuse `.settings-nav-group` / `.settings-nav-item` for 2px navigation
+gaps and 16px horizontal item padding; settings row icons, values and chevrons use 8px gaps.
+Narrow confirmations use a bottom sheet with a draggable close handle.
 `Field` replaces help with errors, connects descriptions/invalid state and supports optional labels.
 The public `.agh-btn*`, `.agh-tag`, `.agh-banner` and other `.agh-*` classes live in
 `components.css`; legacy `.primary-button` / `.secondary-button` / `.icon-button` are internal aliases.
@@ -127,3 +137,5 @@ Badge, Tag, EmptyState, Skeleton, ListRow, Banner, Icon and SheetHandle remain c
 | `Notifications` | Shared | React portal | Top-right transient error stack; independent six-second expiry, labelled close buttons, pagehide and unmount cleanup. Action banners remain caller-owned. |
 | `DecisionFields` / `decisionPresentation` | Shared | Persisted decision presentation | Exact locale, language, then English; plain labelled fields and same-origin links. Submit the bound response value unchanged. |
 | `SteppedSlider` | Shared | Native range input | Discrete stepped slider rail with active progress fill, dot ticks, raised circular knob (`--shadow-knob`) and clickable short stop labels; caller owns the value and step list. |
+
+Normal (`md`) primary and secondary text buttons use the reference 36px height, 40px minimum width, 12px radius, 8px/16px padding, 8px icon gap, 16px icons and 13px regular text with a 20px line height. Primary uses solid brand fill with inverse text; secondary uses the brand tint and brand text, without elevation. Compact, icon, ghost and danger controls retain their own geometry; native disabled, loading, focus and menu behavior remain unchanged.

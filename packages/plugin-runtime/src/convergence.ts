@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { compareCodePoints } from './compare-code-points.js'
 import type { PluginRow } from './plugin-row.js'
 import { isResourceOwnedRowId } from './resource-owned.js'
 
@@ -42,21 +43,6 @@ function invalidTree(reason: string): never {
 function nonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.length === 0) invalidTree(`${field} must be a non-empty string`)
   return value
-}
-
-function compareCodePoints(left: string, right: string): number {
-  const leftPoints = left[Symbol.iterator]()
-  const rightPoints = right[Symbol.iterator]()
-  while (true) {
-    const leftPoint = leftPoints.next()
-    const rightPoint = rightPoints.next()
-    if (leftPoint.done || rightPoint.done) {
-      if (leftPoint.done && rightPoint.done) return 0
-      return leftPoint.done ? -1 : 1
-    }
-    const difference = (leftPoint.value.codePointAt(0) ?? 0) - (rightPoint.value.codePointAt(0) ?? 0)
-    if (difference !== 0) return difference
-  }
 }
 
 function canonicalStringSet(value: unknown, field: string): readonly string[] {

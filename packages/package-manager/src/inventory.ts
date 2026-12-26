@@ -30,9 +30,9 @@ import {
   readPackageSourceConfiguration,
   recordProvenance,
 } from './provenance.js'
-import { packageDir, parseSource } from './sources.js'
+import { hashDirectory, packageDir, parseSource } from './sources.js'
 import { previousPackageDir } from './store.js'
-import { invalidatePackageVerification } from './verification-operation.js'
+import { invalidatePackageVerification, type VerifyObservedDirectory } from './verification-operation.js'
 import { verifyWorkspace } from './workspace.js'
 
 export type InstalledPackage = Readonly<{
@@ -60,6 +60,7 @@ export type InstalledPackage = Readonly<{
     treeIntegrity: string
     directory: string
     contributions: readonly PackageContributionSummary[]
+    sharedTools?: readonly string[]
   }> | null
 }>
 export type InstalledInventory = Readonly<{
@@ -147,8 +148,9 @@ function* verifyPackageDirectorySteps(
   directory: string,
   ceiling: readonly string[],
   cache?: InventoryVerificationCache,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<VerifiedPackageDirectory> {
-  capabilityHash(entry)
+  const checkedCapabilityHash = capabilityHash(entry)
   if (
     entry.contributions === undefined ||
     entry.treeIntegrity === undefined ||
@@ -158,25 +160,35 @@ function* verifyPackageDirectorySteps(
     throw new PackageError('E_LOCK_MISMATCH', 'installed inventory tree differs from lock', {
       detail: { id },
     })
-  const treeIntegrity = yield* directoryDigestSteps(
-    directory,
-    {
-      version: entry.version,
-      integrity: entry.integrity,
-      treeIntegrity: entry.treeIntegrity,
-      capabilityHash: capabilityHash(entry),
-    },
-    false,
-    // Workspace and local sources are folders the user edits; only AGH-stored trees settle.
-    entry.source.type !== 'workspace' && entry.source.type !== 'local',
-  )
+  const identity = {
+    version: entry.version,
+    integrity: entry.integrity,
+    treeIntegrity: entry.treeIntegrity,
+    capabilityHash: checkedCapabilityHash,
+  }
+  const treeIntegrity = verifyObservedDirectory
+    ? yield {
+        async: () => verifyObservedDirectory(directory, identity),
+        sync: () => hashDirectory(directory, { exclude: [] }),
+      }
+    : yield* directoryDigestSteps(
+        directory,
+        identity,
+        false,
+        // Workspace and local sources are folders the user edits; only AGH-stored trees settle.
+        entry.source.type !== 'workspace' && entry.source.type !== 'local',
+      )
   return verifyHashedPackageDirectory(id, entry, directory, ceiling, treeIntegrity, cache)
 }
 
 export function verifyPackageDirectory(
-  ...args: Parameters<typeof verifyPackageDirectorySteps>
+  id: string,
+  entry: LockEntry,
+  directory: string,
+  ceiling: readonly string[],
+  cache?: InventoryVerificationCache,
 ): VerifiedPackageDirectory {
-  return collectRead(verifyPackageDirectorySteps(...args))
+  return collectRead(verifyPackageDirectorySteps(id, entry, directory, ceiling, cache))
 }
 
 /** Package-private: the caller has checked this exact identity through the operation verifier
@@ -251,6 +263,7 @@ export function verifyHashedPackageDirectory(
     canonical(checked.preview.metadata) !== canonical(entry.metadata) ||
     canonical(checked.preview.agents) !== canonical(entry.agents) ||
     canonical(checked.preview.application) !== canonical(entry.application) ||
+    canonical(checked.preview.sharedTools) !== canonical(entry.sharedTools) ||
     canonical(checked.preview.declaredCapabilities) !== canonical(entry.declaredCapabilities)
   )
     throw new PackageError('E_LOCK_MISMATCH', 'installed inventory metadata differs from lock', {
@@ -279,6 +292,7 @@ function* verifiedRollbackTarget(
     ceiling: readonly string[]
     verificationCache?: InventoryVerificationCache
   },
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<InstalledPackage['verifiedRollbackTarget']> {
   if (entry.previous === null) return null
   const previous = entry.previous
@@ -307,6 +321,7 @@ function* verifiedRollbackTarget(
       previousPackageDir(options, id),
       options.ceiling,
       options.verificationCache,
+      verifyObservedDirectory,
     )
   } catch (error) {
     if (isReservedRowIdPackageError(error)) return null
@@ -329,6 +344,7 @@ function* verifiedRollbackTarget(
     treeIntegrity: snapshot.treeIntegrity as string,
     directory: previousPackageDir(options, id),
     contributions: snapshot.contributions ?? [],
+    ...(snapshot.sharedTools ? { sharedTools: [...snapshot.sharedTools] } : {}),
   })
 }
 type InventoryOptions = Readonly<{
@@ -347,7 +363,7 @@ type InventoryScope = Readonly<{
   verifyCatalog: (id: string, provenance: PackageProvenance) => PackageProvenance
 }>
 
-function inventoryScope(lock: Lockfile, options: InventoryOptions): InventoryScope {
+export function inventoryScope(lock: Lockfile, options: InventoryOptions): InventoryScope {
   const capabilityPolicy = readPluginCapabilityPolicy(options.profileDir)
   const sourceConfig = readPackageSourceConfiguration(options.profileDir)
   return {
@@ -375,6 +391,7 @@ function* inventoryRowSteps(
   id: string,
   entry: LockEntry,
   storeDirectory: string,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<InstalledPackage> {
   let directory: string | null = storeDirectory
   if (entry.trust === 'builtin') directory = options.builtinDirectory?.(id) ?? null
@@ -409,6 +426,7 @@ function* inventoryRowSteps(
       directory,
       options.ceiling ?? lock.policySnapshot.capabilityCeiling,
       options.verificationCache,
+      verifyObservedDirectory,
     )
     provenance = verifyCatalog(
       id,
@@ -476,12 +494,17 @@ function* inventoryRowSteps(
     ...(bundledOrigin ? { bundledOrigin } : {}),
     contributions: entry.contributions ?? [],
     blockers,
-    verifiedRollbackTarget: yield* verifiedRollbackTarget(id, entry, {
-      dataDir: options.dataDir,
-      profile: lock.profile,
-      ceiling: options.ceiling ?? lock.policySnapshot.capabilityCeiling,
-      ...(options.verificationCache ? { verificationCache: options.verificationCache } : {}),
-    }),
+    verifiedRollbackTarget: yield* verifiedRollbackTarget(
+      id,
+      entry,
+      {
+        dataDir: options.dataDir,
+        profile: lock.profile,
+        ceiling: options.ceiling ?? lock.policySnapshot.capabilityCeiling,
+        ...(options.verificationCache ? { verificationCache: options.verificationCache } : {}),
+      },
+      verifyObservedDirectory,
+    ),
   }
 }
 
@@ -499,13 +522,20 @@ function finishInventory(profile: string, packages: InstalledPackage[]): Install
 }
 
 function* inventoryReadSteps(lock: Lockfile, options: InventoryOptions): ReadSteps<InstalledInventory> {
+  return yield* scopedInventoryReadSteps(inventoryScope(lock, options))
+}
+
+function* scopedInventoryReadSteps(
+  scope: InventoryScope,
+  verifyObservedDirectory?: VerifyObservedDirectory,
+): ReadSteps<InstalledInventory> {
+  const { lock, options } = scope
   const packages: InstalledPackage[] = []
   const paths = new Set<string>()
-  const scope = inventoryScope(lock, options)
   for (const [id, entry] of orderedEntries(lock)) {
     yield
     const directory = declareStorePath(options.dataDir, lock.profile, id, paths)
-    packages.push(yield* inventoryRowSteps(scope, id, entry, directory))
+    packages.push(yield* inventoryRowSteps(scope, id, entry, directory, verifyObservedDirectory))
   }
   return finishInventory(lock.profile, packages)
 }
@@ -624,6 +654,13 @@ export function readInventoryAsync(
   return purpose === 'asset-delivery'
     ? readAssetInventory(lock, options)
     : collectReadAsync(inventoryReadSteps(lock, options))
+}
+
+export function readObservedInventory(
+  scope: InventoryScope,
+  verifyObservedDirectory: VerifyObservedDirectory,
+) {
+  return collectReadAsync(scopedInventoryReadSteps(scope, verifyObservedDirectory))
 }
 
 /**

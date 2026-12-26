@@ -19,6 +19,7 @@ import {
 
 const baseDir = fileURLToPath(new URL('../../../base/', import.meta.url))
 const parentKey = 'prefix-parent'
+const forkQuestion = 'Which fixture detail should the forked child report?'
 const apis: readonly WireApi[] = ['anthropic-messages', 'openai-completions']
 afterEach(() => vi.unstubAllEnvs())
 
@@ -85,6 +86,48 @@ function withoutScheduleDiscovery(value: unknown, removed: string[]): unknown {
       Object.entries(value).map(([key, item]) => [key, withoutScheduleDiscovery(item, removed)]),
     )
   return value
+}
+
+function forkFollowUp(body: unknown): 'child' | 'parent' | undefined {
+  const { messages } = body as {
+    messages: Array<{
+      role: string
+      content?:
+        | string
+        | Array<{ type: string; text?: string; name?: string; id?: string; tool_use_id?: string }>
+      tool_calls?: Array<{ id: string; function: { name: string } }>
+      tool_call_id?: string
+    }>
+  }
+  // Only the parent's latest assistant turn can contain this fork call. Earlier fixture tool calls
+  // may reuse a wire ID, so look for the corresponding result after that assistant turn.
+  const assistantIndex = messages.findLastIndex((message) => message.role === 'assistant')
+  const assistant = messages[assistantIndex]
+  const anthropicFork = Array.isArray(assistant?.content)
+    ? assistant.content.find((block) => block.type === 'tool_use' && block.name === 'subagent_fork')
+    : undefined
+  const openAiFork = assistant?.tool_calls?.find((call) => call.function.name === 'subagent_fork')
+  const forkId = anthropicFork?.id ?? openAiFork?.id
+  const followUp = messages.slice(assistantIndex + 1)
+  const hasForkResult =
+    forkId !== undefined &&
+    followUp.some(({ role, content, tool_call_id }) => {
+      if (role === 'tool') return tool_call_id === forkId
+      return (
+        role === 'user' &&
+        Array.isArray(content) &&
+        content.some((block) => block.type === 'tool_result' && block.tool_use_id === forkId)
+      )
+    })
+  const hasChildQuestion = followUp.some(
+    ({ role, content }) =>
+      role === 'user' &&
+      (typeof content === 'string'
+        ? content.includes(forkQuestion)
+        : content?.some((block) => block.type === 'text' && block.text?.includes(forkQuestion))),
+  )
+  if (hasChildQuestion === hasForkResult) return undefined
+  return hasChildQuestion ? 'child' : 'parent'
 }
 
 function expectForkExtends(
@@ -175,7 +218,7 @@ describe('delegated child wire prefixes', () => {
         writeFileSync(join(dataDir, 'probe.txt'), 'fixture body')
         let calls = 0
         const names = discoveryNames('subagent_fork')
-        const capture = await startWireCapture(() => {
+        const capture = await startWireCapture((body) => {
           calls++
           if (calls <= names.length)
             return { toolCall: { name: 'tool_describe', args: { name: names[calls - 1] } } }
@@ -184,9 +227,10 @@ describe('delegated child wire prefixes', () => {
           if (taskCall <= precedingReads) return { toolCall: { name: 'read', args: { path: 'probe.txt' } } }
           if (taskCall === precedingReads + 1)
             return {
-              toolCall: { name: 'subagent_fork', args: { question: 'child task', isolation: 'shared' } },
+              toolCall: { name: 'subagent_fork', args: { question: forkQuestion, isolation: 'shared' } },
             }
-          return { text: taskCall === precedingReads + 2 ? 'child answer' : 'parent answer' }
+          const followUp = forkFollowUp(body)
+          return { text: followUp ? `${followUp} answer` : 'unexpected fork follow-up' }
         })
         try {
           const baseUrl = capture.baseUrl(api)
@@ -221,9 +265,11 @@ describe('delegated child wire prefixes', () => {
             await expect.poll(async () => (await session.d.children.list?.())?.[0]?.status).toBe('idle')
             const first = capture.requests[offset]
             const beforeFork = capture.requests[offset + precedingReads]
-            const child = capture.requests
+            const followUps = capture.requests
               .slice(offset + precedingReads + 1)
-              .find((request) => !request.raw.includes('started prefix-parent/'))
+              .map((request) => ({ request, role: forkFollowUp(request.body) }))
+            expect(followUps.map(({ role }) => role).sort()).toEqual(['child', 'parent'])
+            const child = followUps.find(({ role }) => role === 'child')?.request
             if (!first || !beforeFork || !child) throw new Error('missing fork request')
             expectForkExtends(first, child)
             const triggerPart = renderedParts(beforeFork).find(

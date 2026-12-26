@@ -7,6 +7,7 @@ import {
   Select,
   SteppedSlider,
   type SteppedSliderOption,
+  Tooltip,
   type Translate,
   useDocumentLanguage,
 } from '@agnes/web-ui'
@@ -162,25 +163,29 @@ export function LockedFusionPicker({ view, models = [] }: { view: Locked; models
         </section>
       }
     >
-      <Button
-        id="model"
-        data-testid="fusion-locked"
-        data-fusion="locked"
-        htmlType="button"
-        appearance="ghost"
-        aria-expanded={open}
-        aria-label={`${detail} · ${text.locked}`}
-      >
-        <Icon name="lock-keyhole" size={16} />
-        <span data-model-label translate="no">
-          {text.name}
-        </span>
-        {summary ? (
-          <span data-model-level translate={view.pair ? 'no' : undefined}>
-            {summary}
-          </span>
-        ) : null}
-      </Button>
+      <span className="composer-picker-anchor">
+        <Tooltip title={`${detail} · ${text.locked}`}>
+          <Button
+            id="model"
+            data-testid="fusion-locked"
+            data-fusion="locked"
+            htmlType="button"
+            appearance="ghost"
+            aria-expanded={open}
+            aria-label={`${detail} · ${text.locked}`}
+          >
+            <Icon name="lock-keyhole" size={16} />
+            <span data-model-label translate="no">
+              {text.name}
+            </span>
+            {summary ? (
+              <span data-model-level translate={view.pair ? 'no' : undefined}>
+                {summary}
+              </span>
+            ) : null}
+          </Button>
+        </Tooltip>
+      </span>
     </Popover>
   )
 }

@@ -592,6 +592,7 @@ describe('ui data source resolution', () => {
     const dependencies = {}
     const contributions: [] = []
     const integrity = hashDirectory(packageDir, { exclude: [] })
+    const sharedTools = ['finance_status']
     const source = {
       snapshot: {
         packageId,
@@ -601,9 +602,10 @@ describe('ui data source resolution', () => {
         snapshotId: integrity,
         integrity,
         treeIntegrity: integrity,
-        capabilityHash: capabilityHash({ contributions, dependencies, declaredCapabilities }),
+        capabilityHash: capabilityHash({ contributions, dependencies, sharedTools, declaredCapabilities }),
         contributions,
         dependencies,
+        sharedTools,
         declaredCapabilities,
       },
       generation: 1,

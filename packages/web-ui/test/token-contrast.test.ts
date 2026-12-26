@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest'
 const css = readFileSync(new URL('../../web/public/styles/01-tokens.css', import.meta.url), 'utf8')
 const declarations = (body: string) =>
   Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]))
-const light = Object.assign({}, ...[...css.matchAll(/:root\s*\{([^}]+)\}/g)].map((m) => declarations(m[1]!)))
+const base = readFileSync(new URL('../src/tokens.css', import.meta.url), 'utf8')
+const light = Object.assign(
+  declarations(base.match(/--agnes-color-accent-dark-[a-z]*-base:[^;]*;/g)!.join('\n')),
+  ...[...css.matchAll(/:root\s*\{([^}]+)\}/g)].map((m) => declarations(m[1]!)),
+)
 const dark = { ...light, ...declarations(css.match(/\.dark\s*\{([^}]+)\}/)![1]!) }
 type Color = [number, number, number, number]
 function color(name: string, tokens: Record<string, string>, seen: string[] = []): Color {

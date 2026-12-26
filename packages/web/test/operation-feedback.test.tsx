@@ -144,6 +144,20 @@ it('announces the latest confirmed setting next to its group when two controls s
   expect(appearance.querySelector('[role="status"]')).toBeNull()
   expect(personalization.querySelector('[role="status"]')).not.toBeNull()
   expect(modal.querySelectorAll('[role="status"]')).toHaveLength(1)
+  const status = personalization.querySelector('[role="status"]')
+  const finish = (target: Element | null | undefined) =>
+    target?.dispatchEvent(
+      Object.assign(new Event('animationend', { bubbles: true }), { animationName: 'agh-completion-exit' }),
+    )
+  await act(async () => {
+    finish(status?.firstElementChild)
+  })
+  expect(personalization.querySelector('[role="status"]')).toBe(status)
+  await act(async () => {
+    finish(status)
+  })
+  expect(personalization.querySelector('[role="status"]')).toBeNull()
+  expect(feedback.store.getSnapshot().queue).toEqual([])
 })
 
 it('replaces a pending toast from the same scope and restarts its 3 seconds', async () => {

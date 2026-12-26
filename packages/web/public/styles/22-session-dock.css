@@ -676,12 +676,16 @@
   .workbench-file-preview > pre[data-wrap] > code {
     min-width: 0;
   }
+  .workbench-file-preview > pre > code.workbench-code-plain,
   .workbench-code-line {
     display: flex;
   }
   .workbench-code-line::before {
     counter-increment: workbench-line;
     content: counter(workbench-line);
+  }
+  .workbench-code-gutter,
+  .workbench-code-line::before {
     position: sticky;
     left: 0;
     flex: 0 0 auto;
@@ -691,6 +695,23 @@
     color: var(--agnes-text-tertiary);
     background: var(--agnes-bg-page);
     user-select: none;
+  }
+  .workbench-code-gutter {
+    overflow: clip;
+    pointer-events: none;
+  }
+  .workbench-code-ruler {
+    display: block;
+    position: sticky;
+    top: 0;
+    height: 1lh;
+  }
+  .workbench-code-gutter > [data-line] {
+    position: absolute;
+    right: 0.9rem;
+  }
+  .workbench-code-gutter > [data-line]::before {
+    content: attr(data-line);
   }
   .workbench-code-text {
     white-space: pre;

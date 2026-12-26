@@ -70,12 +70,14 @@ async function readModuleSource(url: string, signal: AbortSignal): Promise<strin
 
 export function selectCustomUiModule(
   rows: readonly ClientModuleRosterRow[],
-  props: Pick<CustomUiRenderProps, 'surface' | 'component'>,
+  props: Pick<CustomUiRenderProps, 'surface' | 'component'> & { expectedPackageId?: string | undefined },
 ): (ClientModuleRosterRow & { rendererDataUrl: string }) | undefined {
   const matches = rows.filter(
     (row) =>
       row.enabled &&
       row.phase === 'ready' &&
+      (props.expectedPackageId === undefined ||
+        (row.packageId === props.expectedPackageId && row.binding?.packageId === props.expectedPackageId)) &&
       row.intelligentComponents?.some((item) => item.kind === props.component.kind),
   )
   if (matches.length !== 1) return undefined
@@ -124,7 +126,11 @@ export function selectCustomUiModule(
 
 /** The only bridge out of the opaque-origin frame is a declared surface action id. */
 export function CustomUiHost(
-  props: CustomUiRenderProps & { sessionId: string; source: CustomUiModuleSource },
+  props: CustomUiRenderProps & {
+    sessionId: string
+    source: CustomUiModuleSource
+    expectedPackageId?: string | undefined
+  },
 ) {
   const { locale, t } = useUiText(INTELLIGENT_UI_NAMESPACE, intelligentUiCatalog)
   const theme = useSyncExternalStore(props.source.theme.subscribe, props.source.theme.getSnapshot)
@@ -195,6 +201,7 @@ export function CustomUiHost(
           !current.disabled &&
           current.source === props.source &&
           current.sessionId === props.sessionId &&
+          current.expectedPackageId === props.expectedPackageId &&
           current.surface === props.surface &&
           current.component === props.component &&
           current.component.actionIds.includes(message.id) &&
@@ -229,7 +236,16 @@ export function CustomUiHost(
       clearTimeout(timer)
       window.removeEventListener('message', receive)
     }
-  }, [props.source, props.sessionId, props.component, props.surface, epoch, theme, locale])
+  }, [
+    props.source,
+    props.sessionId,
+    props.expectedPackageId,
+    props.component,
+    props.surface,
+    epoch,
+    theme,
+    locale,
+  ])
   return (
     <div data-testid={`ui-custom-host-${props.component.id}`}>
       {!ready && <CustomUiFallback component={props.component} />}
@@ -244,6 +260,7 @@ export function CustomUiHost(
           title={loaded.label}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
+          tabIndex={props.disabled ? -1 : undefined}
           data-testid={`ui-custom-frame-${props.component.id}`}
           aria-label={t('ui.customFrame')}
           className="agnes-custom-ui-frame"

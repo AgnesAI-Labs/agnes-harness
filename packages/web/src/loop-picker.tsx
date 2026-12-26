@@ -27,6 +27,7 @@ import {
   Popover,
   Select,
   SettingsInput,
+  TextSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -263,7 +264,7 @@ export function LoopPicker() {
     >
       {launchable.length > 0 && (
         <Field label={tr('composer.agent.title')}>
-          <Select<string>
+          <TextSelect<string>
             data-testid="new-session-agent"
             aria-label={tr('composer.agent.title')}
             disabled={state.disabled}
@@ -404,6 +405,7 @@ export function LoopPicker() {
         type="text"
         className="composer-agent"
         data-testid="composer-agent"
+        data-compact={state.loops.length < 2 ? true : undefined}
         hidden={!advancedAvailable}
         disabled={state.disabled}
         aria-expanded={open}

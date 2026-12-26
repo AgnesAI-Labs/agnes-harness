@@ -186,6 +186,8 @@ export const intelligentUiCatalog: LocaleCatalog = {
     'ui.run.delivered': 'Result delivered to the Agent',
     'ui.run.locate': 'Locate approval',
     'ui.required': 'Required',
+    'ui.navigationUnavailable':
+      'Target page is currently unavailable (plugin disabled, UI access revoked, or page removed).',
   },
   'zh-CN': {
     'ui.question.title': '问题',
@@ -368,5 +370,6 @@ export const intelligentUiCatalog: LocaleCatalog = {
     'ui.run.delivered': '结果已投递给智能体',
     'ui.run.locate': '定位审批',
     'ui.required': '必填',
+    'ui.navigationUnavailable': '目标页面当前不可用（插件未启用、增量界面未授权或页面已移除）。',
   },
 }

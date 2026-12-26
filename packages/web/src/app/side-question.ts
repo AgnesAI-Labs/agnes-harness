@@ -17,7 +17,6 @@ type SideContext = Pick<
   | 'connected'
   | 'composerRuntime'
   | 'references'
-  | 'composerDraftKey'
   | 't'
   | 'stopping'
   | 'permissionChangePending'
@@ -29,7 +28,7 @@ type State = {
   view: NonNullable<ComposerView['side']>
 }
 
-export function createSideQuestions(context: SideContext, render: () => void) {
+export function createSideQuestions(context: SideContext, render: () => void, restoreMainDraft: () => void) {
   let active: State | undefined
   function clear() {
     const previous = active
@@ -116,12 +115,7 @@ export function createSideQuestions(context: SideContext, render: () => void) {
     }
     const state: State = { session, controller, view: { busy: true, question } }
     active = state
-    context.composerRuntime.setDraft('')
-    try {
-      sessionStorage.removeItem(context.composerDraftKey)
-    } catch {
-      // The temporary question is never put in draft storage.
-    }
+    restoreMainDraft()
     render()
     void ask(state, session.id, question)
     return true

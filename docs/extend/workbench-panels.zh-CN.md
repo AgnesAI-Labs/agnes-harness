@@ -15,7 +15,7 @@ const dispose = ctx.workbenchPanels.register({
 
 可选 `visibility: 'contextual'` 与 `when(context)` 使面板仅在内容存在时显示，默认值为 `always`。可选 `title(context)` 以内容标题替代 `titleKey`，`icon` 接受共享图标名。这些钩子只控制展示，不做授权判断。内置面板共用右侧工作台；插件仍可使用 `bottom`。超过五个页签时使用「更多」菜单。
 
-注册面板不会授予文件、进程或目标权限。通过已认证宿主客户端的受支持会话 API 操作。内置文件面板使用 `Session.workspaceList(path?)` 和 `Session.workspaceRead(path)`，路径均相对工作区。目录懒加载并遵守 `.gitignore`/`.aghignore`（通配符、目录规则与否定规则）。预览只读，上限为 1 MiB，拒绝二进制文件、符号链接和安装目录。Git 状态标记按可用情况显示。引用只向输入框添加带引号的相对路径，不提交提示词。
+注册面板不会授予文件、进程或目标权限。通过已认证宿主客户端的受支持会话 API 操作。面板可用 `Session.workspaceList(path?)` 列出目录，用 `Session.workspaceRead(path)` 读取文件，路径均相对工作区。内置文件面板在支持批次的连接上使用工作台专用批次，兼容模式则使用 `Session.workspaceList`。目录懒加载并遵守 `.gitignore`/`.aghignore`（通配符、目录规则与否定规则）。预览只读，上限为 1 MiB，拒绝二进制文件、符号链接和安装目录。Git 状态标记按可用情况显示。引用只向输入框添加带引号的相对路径，不提交提示词。详见[查看文件](../guide/workbench.zh-CN.md#查看文件)。
 
 原有 `workbench.panel` 插槽继续挂载在右侧面板中以保持兼容。新浏览器默认关闭停靠区。桌面宽度为 240–480 像素，可主动展开至窗口的 60%；小屏幕使用浮层。尺寸分隔条支持方向键，页签支持方向键及 Home/End，Escape 关闭面板。F6 与 Shift+F6 在可见任务区域间循环；离开浮层工作台时会收起它。
 
@@ -83,3 +83,9 @@ structured: {
 等待中的会话卡片是唯一确认入口；待签署页签显示状态并跳转到该卡片。
 
 内置 `shell` 工具还支持可选的 `description` 参数，用一句话说明本次操作、涉及的文件或范围和目的，在批准前展示；精确命令保留在详情中。
+
+## 只读内联导航卡片
+
+从 Extension API 5.31.0 起，工具与绑定唤醒可附带只读 `NavigationCardPayload`（`{ surface, navigation }`，其中 `navigation` 为包含 `label`、`pageId` 与可选 `selection` 的 `NavigationCardTarget`），引导用户跳转到已声明的插件页面。工具将负载放在 `ToolResult.details.navigationCard`，托管 profile 服务将其放在 `BoundWakeInput.navigationCard`。发出唤醒卡片前，先检查 `BoundWakes.supportsNavigationCard` 与 `BoundWakes.supportsCustomNavigationCard` 能力探针。
+
+卡片支持内置 `detail-card` 组件，或从 Extension API 5.32.0 起支持已声明的只读自定义 Intelligent UI 组件。自定义卡片组件必须声明 `actionIds: []`、空的 `surface.actions: []` 以及按清单 `fallback`、`propsSchema`、`maxPropsBytes` 校验的静态字面数据。未声明的自定义组件会以 `UNDECLARED_CUSTOM_COMPONENT` fail-closed 降级处理，同时不丢弃唤醒投递。

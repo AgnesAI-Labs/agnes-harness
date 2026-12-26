@@ -8,9 +8,18 @@
   .composer-voice-button {
     flex: none;
   }
+  :is(html[data-agh-desktop-chrome], #main-content:has(#empty-state:not([hidden])))
+    #composer
+    [data-testid="voice-wave"]:not([aria-pressed="true"]) {
+    display: none;
+  }
   .composer-voice-button[aria-disabled="true"] {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+  .composer-voice-button[data-testid="voice-mic"][aria-disabled="true"]:hover {
+    color: var(--agnes-icon-secondary);
+    opacity: 1;
   }
   .composer-voice-button[aria-pressed="true"] {
     color: var(--agnes-brand-primary);
@@ -70,6 +79,13 @@
     align-items: center;
     gap: var(--s8);
     font-size: var(--font-size-xs);
+    color: var(--agnes-composer-tooltip-text);
+  }
+  .composer-voice-hint.agnes-ui-popover .ant-popover-container {
+    background: var(--agnes-composer-tooltip-surface);
+  }
+  .composer-voice-hint.agnes-ui-popover .ant-popover-arrow {
+    --antd-arrow-background-color: var(--agnes-composer-tooltip-surface);
   }
   /* Read-aloud in a reply's actions; "click to play" needs room for its words. */
   .voice-read[data-phase="blocked"] {

@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ResolvedPackage } from '@agnes/host-common/profile/types'
 import {
+  APPROVED_COMPANION_RELEASES,
+  type ApprovedCompanionRelease,
+  approvedCompanionRelease,
   bundledPluginSource,
   bundledReleaseEntry,
   DEFAULT_ENABLED_BUNDLED_PACKAGES,
@@ -35,6 +38,7 @@ export function pinOptionalBundledRowGrants(
     ...DEFAULT_ENABLED_BUNDLED_PACKAGES,
     ...OPTIONAL_BUNDLED_PACKAGES,
   ],
+  companions: readonly ApprovedCompanionRelease[] = APPROVED_COMPANION_RELEASES,
 ) {
   const expected = new Map<string, ShippedBundledRelease | undefined>()
   // One proven identity per package entry: an entry never changes the code it grants. A newly
@@ -59,7 +63,7 @@ export function pinOptionalBundledRowGrants(
       pkg.trust !== 'trusted' ||
       !source?.trusted ||
       source.enabled === false ||
-      !declaration ||
+      (!declaration && !companions.some((item) => item.packageId === pkg.id)) ||
       origin.trustTier !== 'third-party'
     )
       return empty
@@ -68,9 +72,8 @@ export function pinOptionalBundledRowGrants(
     const provenance = snapshot.source
     const optional = bundledReleaseEntry(pkg.id, provenance, optionalPackages)
     if (
-      !optional ||
       !provenance ||
-      optional.ref !== pkg.source ||
+      provenance.ref !== pkg.source ||
       snapshot.packageId !== pkg.id ||
       snapshot.snapshotId !== origin.snapshotId ||
       snapshot.version !== pkg.version ||
@@ -91,6 +94,13 @@ export function pinOptionalBundledRowGrants(
         source: provenance,
       })
       if (bindings.has(pkg) && bindings.get(pkg) !== identity) return empty
+      if (!optional || !declaration) {
+        const release = approvedCompanionRelease(snapshot, companions)
+        if (!release || release.rowId !== origin.rowId || release.exportName !== origin.exportName)
+          return empty
+        bindings.set(pkg, identity)
+        return Object.freeze({ companion: release.companion })
+      }
       // Fresh catalogue wrappers are normal. Authority is content-bound; verify this directory and row.
       proof = {
         digest: verifiedDirectoryDigest(snapshot.directory, snapshot),

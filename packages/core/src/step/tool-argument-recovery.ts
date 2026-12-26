@@ -2,6 +2,7 @@ import type { EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import type { SessionImpl, TurnMemory } from './session.js'
+import { formatToolArgumentError, type ToolArgumentDiagnostic } from './tool-args.js'
 
 const EVENT = 'x/core/tool-argument-recovery'
 type State = { name: string; failures: number; limit: number; disabled: boolean }
@@ -58,9 +59,9 @@ export function toolArgumentsDisabled(s: SessionImpl, name: string): boolean {
 export function recordToolArgumentCheck(
   s: SessionImpl,
   def: ToolDef,
-  error: string | undefined,
+  diagnostic: ToolArgumentDiagnostic | undefined,
   toolUseId?: string,
-): { error?: string; events: EventInput[] } {
+): { error?: string; retryable?: boolean; events: EventInput[] } {
   const state = s.turn && states.get(s.turn)
   if (!state) throw new Error('tool argument recovery was not restored')
   const previous = state.get(def.name)
@@ -80,9 +81,9 @@ export function recordToolArgumentCheck(
         ),
       ],
     }
-  if (!error && !previous?.failures) return { events: [] }
+  if (!diagnostic && !previous?.failures) return { events: [] }
   const limit = def.meta.invalidArgumentLimit ?? 2
-  const failures = error ? (previous?.failures ?? 0) + 1 : 0
+  const failures = diagnostic ? (previous?.failures ?? 0) + 1 : 0
   // A read-only tool is never disabled: a bad search pattern costs nothing but the failed call, and
   // losing grep or read for the rest of a turn (all of a `-p` run) costs the task. The model gets the
   // field-specific error each time and may retry, as with any other failed call. This trusts the
@@ -98,21 +99,17 @@ export function recordToolArgumentCheck(
         ...row,
         ...(toolUseId ? { toolUseId } : {}),
         presentational: def.meta.isPresentational === true,
-        ...(error ? { hint: error.slice(0, 2000) } : {}),
+        ...(diagnostic ? { hint: formatToolArgumentError(diagnostic).slice(0, 2000) } : {}),
       },
       { ignorable: true },
     ),
   ]
+  if (!diagnostic) return { events }
+  const error = formatToolArgumentError(diagnostic, !row.disabled)
+  if (row.disabled) return { error: `${error}\n${argumentFallback}`, events }
   return {
-    ...(error
-      ? {
-          error: row.disabled
-            ? `${error.replace(' Retry with complete arguments matching the tool schema.', '')}\n${argumentFallback}`
-            : sticky
-              ? `${error} ${limit - failures} corrective attempt(s) remaining.`
-              : error,
-        }
-      : {}),
+    error: sticky ? `${error} ${limit - failures} corrective attempt(s) remaining.` : error,
+    retryable: diagnostic.retryable,
     events,
   }
 }

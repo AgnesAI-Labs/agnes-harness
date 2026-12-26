@@ -54,6 +54,8 @@ export type EditorOptions = {
   maxRows?(): number
   placeholder?: string
   locale?: string
+  /** Lets the TUI decline a submit while the draft, chips and history are still untouched. */
+  beforeSubmit?(text: string, raw: string): boolean
   /** `raw` is the draft as typed, before chips are expanded; `chips` says whether it holds any. */
   onSubmit(text: string, raw: string, chips: boolean): void
   /** `hadDraft`: the key found text in the editor (idle, it then cleared it). */
@@ -254,6 +256,7 @@ export class Editor implements Component, VimTarget {
         if (!this.text.trim()) return true
         const t = this.expanded()
         const raw = this.text
+        if (this.o.beforeSubmit?.(t, raw) === false) return true
         const chips = this.hasChip()
         this.store.add(t)
         this.clear()

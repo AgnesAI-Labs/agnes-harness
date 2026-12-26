@@ -6,7 +6,6 @@ import {
   fallbackT,
   promptSourceLabel,
   reportSuccess,
-  Select,
   type SessionOption,
   SettingsBlock,
   SettingsCheckbox,
@@ -18,6 +17,7 @@ import {
   SettingsItem,
   SettingsTextArea,
   StateSwitch,
+  TextSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useState } from 'react'
@@ -332,13 +332,12 @@ function PromptPreview({ api }: { api: PromptApi }) {
               />
             </SettingsGroup>
             {view === 'session' && (
-              <Select<string>
+              <TextSelect<string>
                 aria-label={t('session')}
                 data-testid="system-prompt-session-picker"
                 value={sessionId ?? null}
                 placeholder={t('noSessions')}
                 disabled={!options.length}
-                popupMatchSelectWidth={false}
                 onChange={setSessionId}
                 options={options}
               />

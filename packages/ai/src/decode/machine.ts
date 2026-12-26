@@ -1,6 +1,7 @@
 import type { InferenceEvent } from '@agnes/protocol'
 import { sha256Hex } from './hash-sha256.js'
 import { RULES } from './rules/index.js'
+import { type Balance, balancedClose, scanBalanced } from './rules/inline-json.js'
 import {
   CAPTURE_MAX,
   type DecodeContext,
@@ -11,6 +12,15 @@ import {
 } from './types.js'
 
 const FENCE = '```'
+
+// A copied or edited state can rebuild this scan from its public strings.
+const inlineScan = Symbol('inlineScan')
+type MachineState = DecodeState & {
+  // The inactive channel keeps only its fence mode and up to two already emitted backticks.
+  suspendedFence?: { mode: 'IDLE' | 'FENCE'; edge: string }
+  emittedFenceEdge?: string
+  [inlineScan]?: { rule: Rule; opened: string; pending: string; balance: Balance }
+}
 
 export function createState(): DecodeState {
   return { mode: 'IDLE', pending: '', source: 'text' }
@@ -121,6 +131,22 @@ function promote(
   return events
 }
 
+function switchChannel(state: MachineState, input: DecodeInput): MachineState {
+  const incoming = state.suspendedFence
+  const next: MachineState = {
+    mode: incoming?.mode ?? 'IDLE',
+    pending: input.delta,
+    source: input.kind,
+  }
+  if (incoming?.edge) next.emittedFenceEdge = incoming.edge
+  if (state.mode !== 'CAPTURE') {
+    const tail = (state.emittedFenceEdge ?? '') + state.pending
+    const edge = tail.endsWith('``') ? '``' : tail.endsWith('`') ? '`' : ''
+    if (state.mode === 'FENCE' || edge) next.suspendedFence = { mode: state.mode, edge }
+  }
+  return next
+}
+
 /**
  * One chunk of a model's output, as events. Pure: the state it returns is the only thing carried
  * from one chunk to the next, so the same stream decodes identically however it was split.
@@ -130,29 +156,60 @@ export function step(
   input: DecodeInput,
   ctx: DecodeContext,
 ): { state: DecodeState; events: InferenceEvent[] } {
-  const events: InferenceEvent[] = []
-  let s: DecodeState = { ...state, source: input.kind, pending: state.pending + input.delta }
+  const previous = state as MachineState
+  const switching = state.source !== input.kind
+  const events = switching ? flushPending(state, ctx) : []
+  let s = switching ? switchChannel(previous, input) : { ...previous, pending: state.pending + input.delta }
+  if (s.emittedFenceEdge) {
+    // The old edge already left before the channel switch. Use it only to recognize a fence.
+    // Tag and JSON rules must see only fresh input from the resumed channel.
+    const missing = FENCE.slice(s.emittedFenceEdge.length)
+    if (s.pending.startsWith(missing)) {
+      events.push(...deltaEvent(s.source, missing))
+      s.pending = s.pending.slice(missing.length)
+      s.mode = s.mode === 'FENCE' ? 'IDLE' : 'FENCE'
+    } else if (missing.startsWith(s.pending)) {
+      return { state: s, events }
+    }
+    delete s.emittedFenceEdge
+  }
   for (;;) {
     if (s.mode === 'CAPTURE' && s.capture) {
-      const captured = s.capture.opened + s.pending
-      const closeAt = s.capture.rule.closeAt?.(captured)
-      const m = closeAt === undefined ? s.capture.rule.close.exec(s.pending) : undefined
+      const { rule, opened } = s.capture
+      let closeAt: number | undefined
+      if (rule.closeAt === balancedClose) {
+        const saved = s.capture === state.capture ? previous[inlineScan] : undefined
+        const result =
+          saved?.rule === rule && saved.opened === opened && saved.pending === state.pending
+            ? scanBalanced(input.delta, saved.balance)
+            : scanBalanced(opened + s.pending)
+        if (typeof result === 'number') closeAt = result
+        else {
+          Object.defineProperty(s, inlineScan, {
+            value: { rule, opened, pending: s.pending, balance: result },
+          })
+          closeAt = -1
+        }
+      } else closeAt = rule.closeAt?.(opened + s.pending)
+      const m = closeAt === undefined ? rule.close.exec(s.pending) : undefined
       if ((closeAt === undefined && !m) || closeAt === -1) {
         if (s.pending.length > CAPTURE_MAX) {
-          events.push(...deltaEvent(s.source, s.capture.opened + s.pending))
-          s = { mode: 'IDLE', pending: '', source: s.source }
+          events.push(...deltaEvent(s.source, opened + s.pending))
+          s = { ...s, mode: 'IDLE', pending: '' }
+          delete s.capture
           continue
         }
         return { state: s, events }
       }
-      const bodyEnd = closeAt === undefined ? (m?.index ?? 0) : closeAt - s.capture.opened.length
+      const bodyEnd = closeAt === undefined ? (m?.index ?? 0) : closeAt - opened.length
       const closed = closeAt === undefined ? (m?.[0] ?? '') : s.pending.slice(bodyEnd, bodyEnd + 1)
-      events.push(...promote(s, ctx, s.capture.rule, s.capture.opened, s.pending.slice(0, bodyEnd), closed))
+      events.push(...promote(s, ctx, rule, opened, s.pending.slice(0, bodyEnd), closed))
       s = {
+        ...s,
         mode: 'IDLE',
         pending: s.pending.slice(bodyEnd + closed.length),
-        source: s.source,
       }
+      delete s.capture
       continue
     }
     if (s.mode === 'FENCE') {
@@ -191,6 +248,15 @@ export function step(
   }
 }
 
+function flushPending(state: DecodeState, ctx: DecodeContext): InferenceEvent[] {
+  const trailing =
+    state.mode === 'CAPTURE' && state.capture ? state.capture.opened + state.pending : state.pending
+  const events = deltaEvent(state.source, trailing)
+  if (looksLikeCall(trailing, ctx.toolNames))
+    events.push({ type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(trailing) })
+  return events
+}
+
 /**
  * End of stream. Whatever was being held back - a tail that might have been an opening tag, a
  * capture whose closing tag never came - leaves as the text it always was, so nothing the model
@@ -200,12 +266,7 @@ export function finish(
   state: DecodeState,
   ctx: DecodeContext,
 ): { state: DecodeState; events: InferenceEvent[] } {
-  const trailing =
-    state.mode === 'CAPTURE' && state.capture ? state.capture.opened + state.pending : state.pending
-  const events = deltaEvent(state.source, trailing)
-  if (looksLikeCall(trailing, ctx.toolNames))
-    events.push({ type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(trailing) })
-  return { state: createState(), events }
+  return { state: createState(), events: flushPending(state, ctx) }
 }
 
 export type { DecodeContext, DecodeInput, DecodeState } from './types.js'

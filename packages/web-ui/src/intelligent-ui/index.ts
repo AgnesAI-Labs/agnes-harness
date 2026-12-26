@@ -3,6 +3,7 @@ export { IntelligentChart } from './chart.js'
 export { IntelligentSurfaceChip, type IntelligentSurfaceChipProps } from './chip.js'
 export { CustomUiFallback, type CustomUiRenderer, type CustomUiRenderProps } from './custom.js'
 export { INTELLIGENT_UI_NAMESPACE, intelligentUiCatalog } from './locales.js'
+export { NavigationDetailCard, type NavigationDetailCardProps } from './navigation-card.js'
 export {
   answeredAnswers,
   completeAnswers,

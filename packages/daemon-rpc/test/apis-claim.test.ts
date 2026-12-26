@@ -136,6 +136,8 @@ describe('apis.list / auth.claim', () => {
     expect(r.result.families.find((f) => f.name === 'session')?.methods).toContain('_agnes/v1/session.attach')
     for (const method of [
       '_agnes/v1/session.workspace.browse',
+      '_agnes/v1/session.workspace.list',
+      '_agnes/v1/session.workspace.read',
       '_agnes/v1/session.references.searchCancelable',
       '_agnes/v1/session.references.cancel',
     ])
@@ -157,6 +159,10 @@ describe('apis.list / auth.claim', () => {
       const reply = await ep.handle({ jsonrpc: '2.0', id: id++, method, params: {} })
       expect(reply, method).toMatchObject({ error: { code: -32601 } })
     }
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.read.cancel')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.readIfChanged')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.changeSummary')
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.workspace.listBatch')
     await ep.close()
     await h.close()
   })

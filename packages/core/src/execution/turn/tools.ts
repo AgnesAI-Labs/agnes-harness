@@ -7,12 +7,7 @@ import { approvalRefusal } from '@agnes/core-effects/effects/approval-answer'
 import type { EffectHandle, EffectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import type { NestedToolLease } from '@agnes/core-effects/effects/scheduler'
-import {
-  buildToolContext,
-  type FsOps,
-  fetchPorts,
-  type ToolContextDeps,
-} from '@agnes/core-effects/effects/tool-context'
+import type { FsOps, ToolContextDeps } from '@agnes/core-effects/effects/tool-context'
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -21,7 +16,6 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolResult } from '@agnes/extension-api'
 import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { automaticPermissionDecision } from '@agnes/protocol'
-import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
 import { hardBlockedCall, isBuiltInDefault } from '../../command-table/floor.js'
 import { bindDelivery, inheritDelivery } from '../../loop/delivery.js'
@@ -36,18 +30,13 @@ import {
 } from '../../registry/tool-policy.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
-import { readSessionAttachment } from '../../request/session-files.js'
-import { readSessionImages } from '../../request/session-images.js'
-import { imageInput, imageInputPolicy } from '../../request/tool-images.js'
 import { hookedAsk } from '../../step/approval-ask.js'
 import {
-  approvalBindingHash,
   approvalScopesForCall,
   matchingGrants,
   newPermanentGrant,
   permanentGrantId,
   persistedToolApproval,
-  sessionGrantKey,
   sessionPolicyBinding,
 } from '../../step/approval-grants.js'
 import { finishAborted } from '../../step/control.js'
@@ -55,11 +44,9 @@ import type { DecisionSource } from '../../step/decisions.js'
 import { deferredEffectId } from '../../step/deferred.js'
 import { verifiedToolMeta } from '../../step/history.js'
 import { modelAllowsTool } from '../../step/model-tools.js'
-import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
+import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
-import { dispatchable } from '../../step/tool-recovery.js'
-import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
 import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
@@ -67,20 +54,32 @@ import { actionReviewFeedback, NativePreparationFailure, prepareAction } from '.
 import { contextReceipt } from './context-receipt.js'
 import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
-import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
+import { resetLookupRepeat } from './lookup-repeat.js'
+import { catalogDispatch } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
+import { snapshotToolNavigationCard, toolNavigationCardRows } from './navigation-card.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
-import { planPorts } from './plan.js'
 import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
 import { activateRecoveredGrant } from './recovered-grant.js'
-import { withRepeatReminder } from './repeat-reminder.js'
+import { withToolResultReminder } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
+import {
+  assertToolPolicyDecision,
+  durableGrantIdentity,
+  matchesReviewedPermission,
+  persistedApprovalBinding,
+  requiresApprovalInAutomaticMode,
+  requiresHumanApproval,
+  toolApprovalOptions,
+  toolApprovalScope,
+  toolPolicyInput,
+} from './tool-approval-inputs.js'
 import { clearResultImages, deliveredMediaKey, selectResultImages, toolArtifacts } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
@@ -93,7 +92,6 @@ import {
   TOOL_DECISION_OWNER,
   toolDecisionSource,
 } from './tool-decision.js'
-import { discloseTool } from './tool-disclosure.js'
 import {
   afterToolResult,
   hasLoopEffect,
@@ -102,6 +100,13 @@ import {
   toolReminderRows,
   toolReview,
 } from './tool-gate-contract.js'
+import { toolIntentChain } from './tool-intent-chain.js'
+import { toolInvocationContext } from './tool-invocation-context.js'
+import {
+  deferredJobCandidate,
+  deliveredToolMedia,
+  retainDeliveredToolImages,
+} from './tool-result-admission.js'
 import {
   boundedDiagnostic,
   receiptAttempt,
@@ -180,12 +185,6 @@ function dispatchErrorResult(code: string, message: string): ToolResult {
  * process group answers well inside it; a tool still running when it ends is not known to have stopped.
  */
 const STOPPED_CALL_REST_MS = 1500
-
-/** The session owner a tool sees, asked per call: an owner the Host finds later reaches the next call. */
-function principalOf(s: SessionImpl): { principal?: string } {
-  const principal = s.d.sessionPrincipal?.(s.key)
-  return principal ? { principal } : {}
-}
 
 type SyntheticFailure = {
   code: string
@@ -337,8 +336,8 @@ export async function approveAndExecute(
   call: PlannedCall,
   o: ExecOpts,
 ): Promise<CallOutcome> {
-  // biome-ignore format: one declaration keeps this function inside its existing line budget
-  const op = s.op() as OpStateObj, t = s.turn
+  const op = s.op() as OpStateObj
+  const t = s.turn
   if (!t) return { result: errorResult('no open turn') }
   // Bind per-call retention metadata before hooks, approval, or effect intent.
   await reserveToolFrame(s, call)
@@ -420,8 +419,8 @@ export async function approveAndExecute(
       return undefined
     }
   }
-  const invalid = (message: string) =>
-    refuse(s, call.toolUseId, 'APPROVAL_STATE_INVALID', message, decisionId, settled())
+  const refuseAndEndDecisions = (code: string, message: string) =>
+    refuse(s, call.toolUseId, code, message, decisionId, settled())
   const denied = async (code: string, message: string, policyId: string) => ({
     result: await refuse(s, call.toolUseId, code, message, { decisionId, policyId }),
   })
@@ -471,28 +470,12 @@ export async function approveAndExecute(
       o.signal ?? s.ac.signal,
     )
     const selectedPolicy = s.toolPolicy(initialSettings?.policy)
-    const policyInput: import('@agnes/extension-api').ToolPolicyInput = {
-      sessionKey: s.key,
-      workspaceRoot: s.workspaceRoot,
-      cwd: s.d.cwd,
-      actor: s.d.actor,
-      call: {
-        id: call.toolUseId,
-        name: call.name,
-        args: call.args as JsonValue,
-        description: def.description,
-        parameters: def.parameters as JsonValue,
-        definitionFingerprint: call.definitionFingerprint,
-      },
-      policy,
-      category: meta.isOpenWorld ? 'external' : policy.isReadOnly ? 'read' : 'write',
-      tainted: taint,
-      fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
-      approvalMode,
-    }
-    const base = await decideToolPolicy(s, structuredClone(policyInput), o.signal ?? s.ac.signal)
-    if (!base || !['allow', 'ask', 'deny'].includes(base.effect) || typeof base.reason !== 'string')
-      throw new CoreError('E_ENVELOPE', 'invalid ToolPolicy decision')
+    const base = await decideToolPolicy(
+      s,
+      structuredClone(toolPolicyInput(s, call, def, { meta, policy, approvalMode, taint })),
+      o.signal ?? s.ac.signal,
+    )
+    assertToolPolicyDecision(base)
     if (base.effect === 'deny') return denied('POLICY_DENIED', base.reason, selectedPolicy.id)
     const denial = await review.decide(taint)
     if (denial)
@@ -539,16 +522,13 @@ export async function approveAndExecute(
           (value.request.spec.subject as { policyBinding?: string })?.policyBinding !== policyBinding,
       )
     )
-      return { result: await invalid('Action review changed. Check the target again.') }
-    const humanOnly = permission.approval !== undefined
-    if (
-      humanOnly &&
-      (permission.effect !== 'ask' ||
-        permission.approval?.reviewerRequirement !== 'human' ||
-        permission.approval?.grantConstraints !== 'once' ||
-        !/^[a-f0-9]{64}$/.test(permission.approval.subjectRevision))
-    )
-      throw new CoreError('E_ENVELOPE', 'invalid human approval constraints')
+      return {
+        result: await refuseAndEndDecisions(
+          'APPROVAL_STATE_INVALID',
+          'Action review changed. Check the target again.',
+        ),
+      }
+    const humanOnly = requiresHumanApproval(permission)
     const automatic = automaticPermissionDecision(
       s.permissionContext,
       call.name === 'exit_plan_mode' ? 'plan.exit' : 'tool.permission',
@@ -559,10 +539,7 @@ export async function approveAndExecute(
       (await approvalContinuation(s))?.toolUseId === call.toolUseId ||
       (!native &&
         automatic !== undefined &&
-        (policy.requiresApproval === 'always' ||
-          (policy.requiresApproval === 'destructive' && policy.isDestructive) ||
-          (taint && !policy.isReadOnly && !policy.isPresentational) ||
-          decision.effect === 'require_approval')) ||
+        (requiresApprovalInAutomaticMode(policy, taint) || decision.effect === 'require_approval')) ||
       permission.effect === 'ask' ||
       (decision.effect === 'require_approval' && !s.yolo && approvalMode !== 'off')
     // A file that configures or instructs agh is approved one call at a time (no session, lasting or
@@ -593,21 +570,13 @@ export async function approveAndExecute(
       const current = base.approval
         ? await selectedPolicy.decide(
             {
-              ...structuredClone(policyInput),
-              tainted: s.laneTaint(),
-              fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
+              ...toolPolicyInput(s, call, def, { meta, policy, approvalMode }),
               ...(settings?.config === undefined ? {} : { config: settings.config }),
             },
             o.signal ?? s.ac.signal,
           )
         : base
-      if (
-        !current ||
-        current.effect === 'deny' ||
-        (!base.approval && current.approval) ||
-        (base.approval &&
-          (current.effect !== 'ask' || current.approval?.subjectRevision !== base.approval.subjectRevision))
-      )
+      if (!matchesReviewedPermission(current, base, !!base.approval))
         throw new CoreError('E_RELATION', 'DECISION_POLICY_CHANGED')
       if (native && authority.effect !== decision.effect)
         throw new ToolReviewChanged('Action authority changed')
@@ -615,36 +584,13 @@ export async function approveAndExecute(
       toolDecisionSource(s, call).alive()
     }
     for (const scope of needsAsk || configGuarded ? scopes : []) {
-      const bindingHash = approvalBindingHash({
-        sessionKey: s.key,
+      const { bindingHash, grantKey, durableBinding } = toolApprovalScope(s, call, {
         stepId,
-        toolUseId: call.toolUseId,
-        args: call.args,
-        policyHash: call.policyHash,
         scope,
-        ...(permission.approval ? { subjectRevision: permission.approval.subjectRevision } : {}),
-      })
-      const grantKey = sessionGrantKey({
-        actor: s.d.actor,
-        sessionKey: s.key,
-        toolId: call.name,
-        scope,
-        definitionFingerprint: call.definitionFingerprint,
+        policy,
         policyBinding,
+        permission,
       })
-      const policyDigest = s.d.policyDigest ?? null
-      const durableBinding =
-        policyDigest !== null && /^sha256-[a-f0-9]{64}$/.test(policyDigest)
-          ? {
-              actor: s.d.actor,
-              policyDigest,
-              toolId: call.name,
-              scope,
-              policyVersion: policy.policyVersion,
-              definitionFingerprint: call.definitionFingerprint,
-              policyBinding,
-            }
-          : undefined
       const grantSignal = o.signal ?? s.ac.signal
       const durableGrants =
         !onceOnly && durableBinding ? await matchingGrants(s, durableBinding, grantSignal) : []
@@ -656,15 +602,10 @@ export async function approveAndExecute(
             throw new CoreError('E_RELATION', 'DECISION_GRANT_REVOKED')
         })
       }
-      const recorded = await persistedToolApproval(s, {
-        toolUseId: call.toolUseId,
-        args: call.args,
-        scope,
-        policyHash: call.policyHash,
-        policyVersion: policy.policyVersion,
-        policyBinding,
-        ...(permission.approval ? { approval: permission.approval } : {}),
-      })
+      const recorded = await persistedToolApproval(
+        s,
+        persistedApprovalBinding(call, scope, policy.policyVersion, policyBinding, permission.approval),
+      )
       if (
         onceOnly &&
         recorded &&
@@ -684,7 +625,13 @@ export async function approveAndExecute(
       if (recorded?.decisionRef) approvalRefs.push(recorded.decisionRef)
       if (recorded?.verdict === 'allowed-session') sessionActivations.push(grantKey)
       if (recorded?.verdict === 'allow_prefix_session') {
-        if (!recorded.prefixScope) return { result: await invalid('prefix approval has no offered prefix') }
+        if (!recorded.prefixScope)
+          return {
+            result: await refuseAndEndDecisions(
+              'APPROVAL_STATE_INVALID',
+              'prefix approval has no offered prefix',
+            ),
+          }
         prefixActivations.push(prefixActivation(s, call, policyBinding, recorded.prefixScope))
         continue
       }
@@ -692,13 +639,9 @@ export async function approveAndExecute(
         recheckGrant(recorded.grantId)
         if (!durableBinding || !recorded.grantId)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval requires a resolved profile hash',
-              decisionId,
-              settled(),
             ),
           }
         const activated = await activateRecoveredGrant(
@@ -712,13 +655,9 @@ export async function approveAndExecute(
         )
         if (!activated)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval could not be stored',
-              decisionId,
-              settled(),
             ),
           }
         continue
@@ -727,14 +666,7 @@ export async function approveAndExecute(
         if (humanOnly) {
           if (!recorded.answeredBy || !recorded.subjectRevision)
             return {
-              result: await refuse(
-                s,
-                call.toolUseId,
-                'APPROVAL_STATE_INVALID',
-                'human approval proof missing',
-                decisionId,
-                settled(),
-              ),
+              result: await refuseAndEndDecisions('APPROVAL_STATE_INVALID', 'human approval proof missing'),
             }
           approvalProof = {
             requestId: recorded.requestId,
@@ -751,7 +683,7 @@ export async function approveAndExecute(
           s.preset.approval.timeoutMs,
           recorded.userWords,
         )
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
       if (!onceOnly && s.sessionAllows.has(grantKey)) continue
       const shellCommand = prefixCommand({
@@ -772,15 +704,10 @@ export async function approveAndExecute(
         recheckGrant()
         continue
       }
-      let requestId = s.d.ids.requestId()
-      const options = [
-        'allowed-once' as const,
-        ...(!onceOnly ? (['allowed-session'] as const) : []),
-        ...(!onceOnly && durableBinding ? (['allowed-permanent'] as const) : []),
-        'rejected' as const,
-      ]
+      const offeredRequestId = s.d.ids.requestId()
+      const options = toolApprovalOptions(onceOnly, durableBinding)
       const asked = {
-        requestId,
+        requestId: offeredRequestId,
         kind: 'tool' as const,
         toolUseId: call.toolUseId,
         summary:
@@ -841,17 +768,17 @@ export async function approveAndExecute(
           await s.append([delivery.park])
           const refusal = approvalRefusal('rejected', 'subagent_scope', s.preset.approval.timeoutMs)
           return {
-            result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()),
+            result: await refuseAndEndDecisions(refusal.code, refusal.text),
           }
         }
         return { result: errorResult('parked'), park: delivery.park }
       }
       if (hasChildControl(storage)) await transitionChildState(storage, s.key, 'running')
       const snapshot = delivery.snapshot
-      requestId = snapshot.handle.id
+      const requestId = snapshot.handle.id
       if (snapshot.invalidation || snapshot.result?.reason !== 'answered') {
         const refusal = terminalDecisionRefusal(snapshot, s.preset.approval.timeoutMs)
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
       const answer = snapshot.result
       const verdict = answer.response.option
@@ -863,23 +790,15 @@ export async function approveAndExecute(
           : undefined
       if (verdict === 'allowed-permanent') {
         recheckGrant(grantId)
-        const persisted = await persistedToolApproval(s, {
-          toolUseId: call.toolUseId,
-          args: call.args,
-          scope,
-          policyHash: call.policyHash,
-          policyVersion: policy.policyVersion,
-          policyBinding,
-        })
+        const persisted = await persistedToolApproval(
+          s,
+          persistedApprovalBinding(call, scope, policy.policyVersion, policyBinding),
+        )
         if (!grantId || !durableBinding || !persisted || persisted.grantId !== grantId)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_STATE_INVALID',
               'permanent approval ledger binding is missing',
-              decisionId,
-              settled(),
             ),
           }
         const stored = await s.d.runtime.approvalPutGrant(
@@ -910,13 +829,9 @@ export async function approveAndExecute(
             s.op() as OpStateObj,
           )
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval could not be stored',
-              decisionId,
-              settled(),
             ),
           }
         }
@@ -940,7 +855,10 @@ export async function approveAndExecute(
         }
       if (verdict === 'allowed-session') sessionActivations.push(grantKey)
       if (verdict === 'allow_prefix_session') {
-        if (!prefixOffer) return { result: await invalid('prefix approval was not offered') }
+        if (!prefixOffer)
+          return {
+            result: await refuseAndEndDecisions('APPROVAL_STATE_INVALID', 'prefix approval was not offered'),
+          }
         prefixActivations.push(prefixActivation(s, call, policyBinding, prefixOffer.scope))
       }
       if (!verdict.startsWith('allow')) {
@@ -950,19 +868,15 @@ export async function approveAndExecute(
           s.preset.approval.timeoutMs,
           answer.response.value,
         )
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
     }
   }
   if (call.executionDomain === 'workspace' && !policy.isReadOnly && !s.d.runtime.sandboxAllowed())
     return {
-      result: await refuse(
-        s,
-        call.toolUseId,
+      result: await refuseAndEndDecisions(
         'SANDBOX_UNAVAILABLE',
         'sandbox enforcement is none and the preset denies',
-        decisionId,
-        settled(),
       ),
     }
   try {
@@ -996,14 +910,7 @@ export async function approveAndExecute(
       return { result }
     }
     return {
-      result: await refuse(
-        s,
-        call.toolUseId,
-        'HOST_DISPATCH_UNAVAILABLE',
-        'Host dispatch is unavailable',
-        decisionId,
-        settled(),
-      ),
+      result: await refuseAndEndDecisions('HOST_DISPATCH_UNAVAILABLE', 'Host dispatch is unavailable'),
     }
   }
   if (approvalRefs.length || meta.attestsHistory) await s.requireVerifiedHistory()
@@ -1028,14 +935,7 @@ export async function approveAndExecute(
     if (parent.aborted) {
       await s.transition([], (cur) => updateCall(cur, call.toolUseId, { status: 'approved' }))
       return {
-        result: await refuse(
-          s,
-          call.toolUseId,
-          'CANCELLED',
-          'cancelled before dispatch',
-          decisionId,
-          settled(),
-        ),
+        result: await refuseAndEndDecisions('CANCELLED', 'cancelled before dispatch'),
       }
     }
     if (action) {
@@ -1068,40 +968,14 @@ export async function approveAndExecute(
     // the call still planned or the call dispatched with its intent. The intermediate statuses are
     // implied by the intent row and are never stored on their own. A Host call records `dispatched`
     // only once its port has returned, so it stops at dispatch_pending here.
-    const chain: ChainStep[] = [
-      {
-        events: [],
-        next: (cur) => updateCall(dispatchable(cur, call.toolUseId), call.toolUseId, { status: 'approved' }),
-      },
-      {
-        events: [started.intent, ...review.intentRows()],
-        next: (cur) => {
-          chain[1]!.events.push(
-            ...s.decisions.consumptionEvents(
-              approvalRefs,
-              toolDecisionSource(s, call, true),
-              started.effectId,
-            ),
-          )
-          return updateCall(cur, call.toolUseId, {
-            status: 'dispatch_pending',
-            effectId: started.effectId,
-            dispatchAttempt: 1,
-          })
-        },
-      },
-    ]
-    if (call.executionDomain === 'workspace')
-      chain.push({
-        events: [],
-        next: (cur) =>
-          updateCall(cur, call.toolUseId, {
-            status: 'dispatched',
-            effectId: started.effectId,
-            dispatchAttempt: 1,
-            dispatchPhase: 'may_have_sent',
-          }),
-      })
+    const approvalConsumptionRows = () =>
+      s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
+    const chain = toolIntentChain(
+      call,
+      started,
+      [started.intent, ...review.intentRows()],
+      approvalConsumptionRows,
+    )
     // The intent's own seq: the only one a dispatch permit may be bound to.
     const receipt = await s
       .transitionChain(chain, {
@@ -1110,7 +984,7 @@ export async function approveAndExecute(
           action?.commitCheck()
           review.commitCheck()
           actionGuard?.()
-          s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
+          approvalConsumptionRows()
         },
       })
       .catch((error: unknown) => {
@@ -1119,7 +993,7 @@ export async function approveAndExecute(
       })
     if (receipt instanceof ToolReviewChanged)
       return {
-        result: await refuse(s, call.toolUseId, 'HOOK_DENIED', receipt.message, decisionId, settled()),
+        result: await refuseAndEndDecisions('HOOK_DENIED', receipt.message),
       }
     const [, startedSeqs] = receipt
     for (const key of sessionActivations) s.sessionAllows.add(key)
@@ -1174,77 +1048,28 @@ export async function approveAndExecute(
       sideCall = scoped
       const artifacts = toolArtifacts(s, call)
       const context = (fsOps: FsOps, workspace?: ToolContextDeps['workspace']) =>
-        buildToolContext(
+        toolInvocationContext(
+          s,
+          call,
+          def,
           {
-            sessionKey: s.key,
-            lane: s.lane,
-            turn: op.meta.turn,
-            step: op.step,
+            op,
+            turn: t,
             depth: o.depth,
-            generationDepth: s.generationDepth,
-            actor: s.d.actor,
-            decisions: s.decisions.port({
-              owner: def.source.source,
-              sourcePackage: def.packageIdentity ?? def.source.packageIdentity ?? def.source.source,
-              packageVersion: def.packageVersion ?? def.source.packageVersion ?? 'unversioned',
-              operationId: call.toolUseId,
-              alive: () => ac.signal.throwIfAborted(),
-            }),
-            ...(approvalProof ? { approval: approvalProof } : {}),
-            cwd: s.d.cwd,
-            workspaceRoot: s.workspaceRoot,
-            ...principalOf(s),
-            fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
-            runtime: s.d.runtime,
-            preset: s.preset,
-            children: s.d.children,
-            ...review.fileBindings,
-            fsOps,
-            ...(memory && workspace ? { memory } : {}),
-            ...(workspace ? { workspace } : {}),
-            netFetch: s.d.netFetch,
-            ...fetchPorts(s.d.publicFetch, def),
-            ...(hasClarificationCallback(t) ? { clarificationCallback: true as const } : {}),
-            log: s.d.logger,
-            invoke: invokeNested,
-            discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
-            ...searchCatalogAdmission(s, call.name, def),
-            ...(bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) &&
-            s.d.bindHistoryTool
-              ? { historyTool: s.d.bindHistoryTool(s.d.log, s.lane, call.name, ac.signal) }
-              : {}),
-            toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
-            listTools: () =>
-              visibleCatalog(s, t.snapshot, computerUseAllowed).defs.filter(
-                (d) => t.snapshot.byName.get(d.name)?.executionDomain !== 'host-native-action',
-              ),
-            ...planPorts(s),
-            requestCompaction: (i) => {
-              t.compactionRequested = i ?? null
-            },
-            ...(s.d.requestMedia
-              ? { readImages: (input) => readSessionImages(s, input, ac.signal, artifacts.stageResultImage) }
-              : {}),
-            imageInputPolicy: async () => imageInputPolicy(s),
-            imageInput: (input) => imageInput(s, input, ac.signal, artifacts.stageResultImage),
-            readAttachment: (input) => {
-              markAttachmentRead()
-              return readSessionAttachment(s, input, ac.signal)
-            },
-            progress: () => undefined,
-            ...artifacts,
-            // What the writer lease actually has left, not a constant: a tool budgeting its own work
-            // against a number the kernel invented plans against a deadline that is not the real one.
-            lease: { remainingMs: () => s.d.log.leaseRemainingMs() },
-          },
-          {
-            toolUseId: call.toolUseId,
-            dispatchSeq: call.argsSeq,
-            name: call.name,
             signal: ac.signal,
-            ...toolCallLimits(s, t, softTimeoutMs),
-            ...(scoped ? { sideCall: scoped } : {}),
+            approvalProof,
+            fileBindings: review.fileBindings,
+            memory,
+            invokeNested,
+            history,
+            computerUseAllowed,
+            markAttachmentRead,
+            artifacts,
+            softTimeoutMs,
+            scoped,
           },
+          fsOps,
+          workspace,
         )
       const args = structuredClone(call.args)
       const invoke = async (ctx: ReturnType<typeof context>): Promise<HostDispatchObservation> => {
@@ -1480,6 +1305,7 @@ export async function approveAndExecute(
       result = channelResult(observation.result, toolChannel(call.name, meta))
     }
     if (history && s.d.log.contextIdentity) bindDelivery(result, () => history.checkReplayRead(history.deps))
+    const navigationCardSnapshot = snapshotToolNavigationCard(result)
     const terminalSignal = AbortSignal.any([parent, s.ac.signal])
     const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), terminalSignal)
     // A transform hook: an extension may override the result surfaced to the ledger and to the
@@ -1487,20 +1313,12 @@ export async function approveAndExecute(
     // above against the tool's real, unoverridden result — the hook gets the final say over what is
     // recorded and returned, not over what the verifier judged.
     const original = deferredMarker(result)
-    const deliveredMedia = new Set(
-      result.content.flatMap((b) => (b.type === 'text' ? [] : [deliveredMediaKey(b)])),
-    )
+    const deliveredMedia = deliveredToolMedia(result)
     const originallySuccessful = !failed && !cancelled && !result.isError
     const { result: finalResult, reminders } = original.present
       ? { result, reminders: [] }
       : await afterToolResult(s, call, result, terminalSignal)
-    if (['read', 'document_read', 'computer_use'].includes(call.name))
-      finalResult.content = finalResult.content.filter(
-        (b) =>
-          b.type === 'text' ||
-          !(b.type === 'image' || (b.mime ?? b.ref.mime).startsWith('image/')) ||
-          deliveredMedia.has(deliveredMediaKey(b)),
-      )
+    retainDeliveredToolImages(call.name, finalResult, deliveredMedia)
     selectResultImages(
       s,
       call.toolUseId,
@@ -1508,32 +1326,28 @@ export async function approveAndExecute(
       originallySuccessful && !finalResult.isError && verdict.verdict === 'pass',
     )
     const marker = deferredMarker(finalResult)
+    const jobCandidate = deferredJobCandidate(original, marker, originallySuccessful, finalResult)
     const deferred =
-      marker.present &&
-      marker.jobId &&
-      original.present &&
-      original.jobId === marker.jobId &&
-      originallySuccessful &&
-      !finalResult.isError &&
-      verdict.verdict === 'pass' &&
-      (await submittedForCall(s, call.argsSeq, marker.jobId))
-        ? marker.jobId
+      jobCandidate && verdict.verdict === 'pass' && (await submittedForCall(s, call.argsSeq, jobCandidate))
+        ? jobCandidate
         : undefined
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
-    // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
-    const recordedResult = deferred
-      ? settledResult
-      : withRepeatReminder(
-          s,
-          call.name,
-          call.args,
-          settledResult,
-          receiptAttempt(s, call.toolUseId),
-          s.preset.tools.outputMaxBytes,
-        )
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)
+    const recordedResult = deferred
+      ? settledResult
+      : withToolResultReminder(
+          s,
+          call,
+          settledResult,
+          originallySuccessful &&
+            !marker.present &&
+            !settledResult.isError &&
+            verdict.verdict === 'pass' &&
+            !terminalSignal.aborted,
+          receiptAttempt(s, call.toolUseId),
+        )
     const settlement = {
       call,
       effect,
@@ -1541,6 +1355,9 @@ export async function approveAndExecute(
       settledDispatchPhase,
       deferred,
       cancelled,
+      ...(!result.isError && navigationCardSnapshot.present
+        ? { navigationRows: () => toolNavigationCardRows(s, def, call, navigationCardSnapshot) }
+        : {}),
       stopped: () => parent.aborted || s.ac.signal.aborted || !!stopRequestedBy(s),
       reminders: { rows: () => toolReminderRows(s, call, reminders), signal: terminalSignal },
     }
@@ -1563,6 +1380,7 @@ export async function approveAndExecute(
     })
     await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
     cancelled = settlement.cancelled
+    if (cancelled) resetLookupRepeat(s)
     if (!settlement.deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
     return {
       result: inheritDelivery(recordedResult, result),

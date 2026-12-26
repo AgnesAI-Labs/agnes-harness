@@ -52,7 +52,7 @@
 
   .account-model-list {
     overflow: clip;
-    border-radius: var(--radius-panel);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-canvas);
     box-shadow: 0 0 0 1px var(--agnes-line-subtle);
   }
@@ -65,6 +65,7 @@
   .account-model-summary {
     gap: 5px;
     padding-inline-end: var(--s12);
+    border-radius: var(--radius-menu-item);
     transition: background-color var(--transition-model);
   }
   .account-model-summary:hover {

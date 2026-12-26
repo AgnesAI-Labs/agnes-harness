@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createProvider, NullContractStore } from '@agnes/ai'
@@ -128,12 +128,19 @@ describe('local request snapshots', () => {
     if (!profile) throw new Error('expected trace profile')
     const files = await readdir(join(root, 'model-requests', profile))
     expect(files.filter((file) => file.startsWith(result.snapshot!.systemHash))).toHaveLength(1)
-    const callFile = join(root, 'model-requests', profile, `${second.id}.call.json`)
+    const directory = join(root, 'model-requests', profile)
+    const callFile = join(directory, `${second.id}.call.json`)
     const original = await readFile(callFile, 'utf8')
-    // Legacy/external writers do not notify this already warm store.
+    // A legacy writer can replace the same filename without a detectable directory mtime change.
+    const stamp = new Date(30_000)
+    await utimes(directory, stamp, stamp)
+    expect((await reopened.get('owned')).calls).toHaveLength(2)
     const changed = JSON.parse(original)
     changed.sessionHash = createHash('sha256').update('other').digest('hex')
-    await writeFile(callFile, JSON.stringify(changed))
+    const tmp = `${callFile}.old-writer.tmp`
+    await writeFile(tmp, JSON.stringify(changed))
+    await rename(tmp, callFile)
+    await utimes(directory, stamp, stamp)
     expect((await reopened.get('owned')).calls?.map((call) => call.id)).toEqual([first.id])
     expect((await reopened.get('other', second.id)).snapshot?.id).toBe(second.id)
     await writeFile(callFile, '{invalid')
@@ -152,6 +159,51 @@ describe('local request snapshots', () => {
     expect(
       (await readdir(join(root, 'model-requests', profile!))).filter((file) => file.endsWith('.json')),
     ).toEqual([])
+  })
+  it('preserves directory FIFO across stores, reads and clears while isolating batched captures', async () => {
+    const root = await home()
+    let now = Date.now()
+    const limits = { callBytes: 128 * 1024, totalBytes: 1024 * 1024, calls: 2, ttlMs: 60_000 }
+    const a = new RequestTraceStore(root, 'shared', limits, () => now++)
+    const b = new RequestTraceStore(root, 'shared', limits, () => now++)
+    const prior = a.get('owned')
+    const first = a.begin(request())
+    const middle = b.begin(request())
+    const last = a.begin(request())
+    const list = b.get('owned')
+    const [empty, evicted, retained, latest, observed] = await Promise.all([prior, first, middle, last, list])
+    expect(empty.calls).toEqual([])
+    expect(observed.calls?.map(({ id }) => id)).toEqual([retained.id, latest.id])
+
+    const boundary = b.get('owned')
+    const evictedLate = evicted.wire({ system: 'evicted body' })
+    const write = latest.wire({
+      system: request().system,
+      headers: { authorization: 'synthetic-fifo-secret' },
+    })
+    const visible = b.get('owned', latest.id)
+    const denied = b.clear('other', latest.id)
+    const clear = b.clear('owned', latest.id)
+    const late = latest.finish()
+    const [snapshot, refused, deleted] = await Promise.all([
+      visible,
+      denied,
+      clear,
+      boundary,
+      evictedLate,
+      write,
+      late,
+    ])
+    expect(snapshot.snapshot).toMatchObject({
+      redacted: true,
+      wire: { system: request().system, headers: '[REDACTED]' },
+    })
+    expect(refused).toBe(false)
+    expect(deleted).toBe(true)
+    expect((await a.get('owned')).calls?.map(({ id }) => id)).toEqual([retained.id])
+    expect((await a.get('owned', retained.id)).snapshot?.system).toBe(request().system)
+    expect((await b.get('other', retained.id)).snapshot).toBeNull()
+    expect((await new RequestTraceStore(root, 'other').get('owned', retained.id)).snapshot).toBeNull()
   })
   it('keeps unsupported adapter input separate from unavailable wire bodies and provider usage', async () => {
     const store = new RequestTraceStore(await home(), 'local')

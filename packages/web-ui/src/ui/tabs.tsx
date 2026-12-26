@@ -138,7 +138,7 @@ export function Tabs({ className, renderTabBar, ...props }: TabsProps) {
     <AntTabs
       {...props}
       {...(tabBar ? { renderTabBar: tabBar } : {})}
-      {...(mobileHorizontal && props.tabBarGutter === undefined ? { tabBarGutter: 4 } : {})}
+      {...(props.tabBarGutter === undefined ? { tabBarGutter: mobileHorizontal ? 4 : 8 } : {})}
       className={classes}
       onFocusCapture={(event) => {
         props.onFocusCapture?.(event)

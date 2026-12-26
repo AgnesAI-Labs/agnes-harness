@@ -4,7 +4,9 @@
 
 创建本地会话时选择 **ptc** preset，例如 `agh --preset ptc`。它向模型展示 `run_code`，
 并提供工具参数的 TypeScript 类型声明。preset 不决定权限：未另选时会话使用
-`workspace-write`，也可组合其他级别，例如 `agh --preset ptc --permission read-only`，
+`workspace-write`，也可选择其他级别。`workspace-write` 下每个 cell 都要批准，
+因此无人值守的 `agh -p` 会拒绝 cell；这种场景请用交互客户端或
+`--permission full-access`。`read-only` 会拒绝 `run_code`，因为 cell 不是只读调用。
 见[权限与预设](security.zh-CN.md#permissions-and-presets)。
 每个 cell 运行在所选 sandbox provider 管理的独立 Node 进程中，
 支持顶层 await 和 return；变量不会跨 cell 保留。
@@ -91,5 +93,9 @@ Web 运行卡按阶段分组。展开阶段可查看成员状态和子会话链�
 不支持的 provider 会拒绝执行。Windows 和远程 sandbox 当前不支持 PTC。
 自定义 preset 可设置 `code_runtime.language: python` 使用实验性的独立
 CPython cell，需要安装 Python 3 并设置 `raw_io: true`；Python 的
-`raw_io: false` 在 I/O 桥完成前会明确拒绝。它支持顶层 await/return 和相同的工具桥，
-不提供持久 kernel、snapshot 或 restore。
+`raw_io: false` 在 I/O 桥完成前会明确拒绝。它支持顶层 `await` 和 `return` 及相同的工具绑定，
+不提供持久 kernel、snapshot 或 restore。请使用标准 Python 缩进。三引号字符串中的空白原样保留。
+空 cell、仅含空白或注释的 cell 均成功执行且无输出。
+
+Python 工具桥的每条请求和回包均以 UTF-8 JSON 编码，含末尾换行最多 1 MiB。
+工具报错只影响对应调用。连接中断、回包过长或无效时，该 cell 内所有未完成的调用和后续调用都会立即失败。

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
+import { serveCompanionAttestations } from './companion.mjs'
 
 const DEFAULT_PORT = 4182
 // Chromium 156.0.8078.109 (Electron 45.5.0), net/base/port_util.cc, kRestrictedPorts >= 1024.
@@ -13,6 +14,10 @@ const BLOCKED_HTTP_PORTS = new Set([
 // Allow the CLI's 120-second readiness deadline plus time for profile and listener setup.
 const STARTUP_TIMEOUT_MS = 150_000
 const SHUTDOWN_TIMEOUT_MS = 8_000
+const ACTIVE_TASKS_IPC_TIMEOUT_MS = 6_000
+const DAEMON_STOP_TIMEOUT_MS = 45_000
+const DAEMON_STATUS_TIMEOUT_MS = 10_000
+const MAX_CONTROL_OUTPUT_BYTES = 64 * 1024
 const MANAGED_ENV = new Set([
   'AGH_HOME',
   'AGH_DESKTOP_CHILD',
@@ -88,6 +93,44 @@ export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env
   }
 }
 
+function readRuntimeManifest(entryPath) {
+  const manifestPath = join(dirname(entryPath), 'desktop-runtime.json')
+  return JSON.parse(readFileSync(manifestPath, 'utf8'))
+}
+
+export function readDesktopRuntimeInfo(paths) {
+  const fallbackPlatform = process.platform // guards-allow-platform: record host platform when manifest is unavailable.
+  const fallbackArch = process.arch // guards-allow-platform: record host arch when manifest is unavailable.
+  let entryPath = paths.entry
+  try {
+    entryPath = realpathSync(paths.entry)
+  } catch {}
+  try {
+    const manifest = readRuntimeManifest(entryPath)
+    return {
+      version: typeof manifest?.version === 'string' ? manifest.version : '0.0.0',
+      commit:
+        typeof manifest?.commit === 'string' && /^[a-f0-9]{40}$/u.test(manifest.commit)
+          ? manifest.commit
+          : null,
+      platform: typeof manifest?.platform === 'string' ? manifest.platform : fallbackPlatform,
+      arch: typeof manifest?.arch === 'string' ? manifest.arch : fallbackArch,
+      runtimeId:
+        typeof manifest?.runtimeId === 'string' && /^[a-f0-9]{64}$/u.test(manifest.runtimeId)
+          ? manifest.runtimeId
+          : null,
+    }
+  } catch {
+    return {
+      version: '0.0.0',
+      commit: null,
+      platform: fallbackPlatform,
+      arch: fallbackArch,
+      runtimeId: null,
+    }
+  }
+}
+
 function runtimeKey(paths) {
   const entry = realpathSync(paths.entry)
   const node = realpathSync(paths.node)
@@ -111,6 +154,106 @@ function runtimeKey(paths) {
   return createHash('sha256')
     .update(JSON.stringify([node, entry, manifest.runtimeId]))
     .digest('hex')
+}
+
+function sanitizedDesktopEnv(paths, extra = {}) {
+  // Windows resolves environment names case-insensitively, even if the inherited spelling differs.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !MANAGED_ENV.has(name.toUpperCase())),
+  )
+  return {
+    ...inherited,
+    AGH_HOME: paths.home,
+    ...extra,
+  }
+}
+
+function runDaemonControlCommand(paths, subcommand, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      paths.node,
+      [paths.entry, 'daemon', subcommand, '--home', paths.home, '--profile', 'local-dev'],
+      {
+        cwd: paths.workspace,
+        env: sanitizedDesktopEnv(paths),
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const append = (current, chunk) =>
+      current.length < MAX_CONTROL_OUTPUT_BYTES
+        ? (current + chunk.toString('utf8')).slice(0, MAX_CONTROL_OUTPUT_BYTES)
+        : current
+
+    child.stdout?.on('data', (chunk) => {
+      stdout = append(stdout, chunk)
+    })
+    child.stderr?.on('data', (chunk) => {
+      stderr = append(stderr, chunk)
+    })
+    child.once('error', (error) => {
+      finish({ ok: false, code: null, stdout, stderr, reason: error.message || 'spawn-failed' })
+    })
+    child.once('close', (code, signal) => {
+      finish({
+        ok: true,
+        code,
+        signal,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      })
+    })
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM')
+      } catch {}
+      finish({ ok: false, code: null, stdout: stdout.trim(), stderr: stderr.trim(), reason: 'timeout' })
+    }, timeoutMs)
+    timer.unref?.()
+  })
+}
+
+export async function stopDesktopDaemon(paths, { timeoutMs = DAEMON_STOP_TIMEOUT_MS } = {}) {
+  const result = await runDaemonControlCommand(paths, 'stop', timeoutMs)
+  if (!result.ok) {
+    return { ok: false, reason: result.reason === 'timeout' ? 'daemon-stop-timeout' : result.reason }
+  }
+  if (result.code === 0 && (result.stdout === 'stopped' || result.stdout === 'not-running')) {
+    return { ok: true, outcome: result.stdout }
+  }
+  return {
+    ok: false,
+    reason: result.stdout || result.stderr || `daemon-stop-exit-${result.code ?? result.signal ?? 'unknown'}`,
+  }
+}
+
+export async function checkDesktopDaemonStatus(paths, { timeoutMs = DAEMON_STATUS_TIMEOUT_MS } = {}) {
+  const result = await runDaemonControlCommand(paths, 'status', timeoutMs)
+  if (!result.ok) {
+    return { ok: false, reason: result.reason === 'timeout' ? 'daemon-status-timeout' : result.reason }
+  }
+  if (result.code === 0 || result.code === 1) {
+    try {
+      const parsed = JSON.parse(result.stdout)
+      if (typeof parsed?.running === 'boolean') {
+        return { ok: true, running: parsed.running }
+      }
+    } catch {}
+  }
+  return {
+    ok: false,
+    reason: result.stderr || `daemon-status-exit-${result.code ?? result.signal ?? 'unknown'}`,
+  }
 }
 
 export async function rememberPort(portFile, port) {
@@ -173,14 +316,11 @@ export function startWorkbench(paths, port, locale) {
     '--port',
     String(port),
   ]
-  const inherited = inheritedEnvironment()
-  const env = {
-    ...inherited,
+  const env = sanitizedDesktopEnv(paths, {
     AGH_DESKTOP_CHILD: '1',
     AGH_DESKTOP_RUNTIME_KEY: runtimeKey(paths),
-    AGH_HOME: paths.home,
     AGNES_LOCALE: process.env.AGNES_LOCALE ?? locale,
-  }
+  })
 
   const child = spawn(paths.node, [paths.entry, ...args], {
     cwd: paths.workspace,
@@ -189,54 +329,149 @@ export function startWorkbench(paths, port, locale) {
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
+  if (process.platform === 'darwin') serveCompanionAttestations(child) // guards-allow-platform: macOS signed peer.
 
-  const ended = new Promise((resolve) => {
-    child.once('close', (code, signal) => resolve({ code, signal }))
+  const pendingActiveTasks = new Map()
+  const failPendingActiveTasks = (reason) => {
+    for (const [requestId, pending] of pendingActiveTasks) {
+      pendingActiveTasks.delete(requestId)
+      clearTimeout(pending.timer)
+      pending.resolve({ ok: false, reason })
+    }
+  }
+
+  child.on('message', (message) => {
+    if (message?.type !== 'active-tasks-result' || typeof message.requestId !== 'string') return
+    const pending = pendingActiveTasks.get(message.requestId)
+    if (!pending) return
+    pendingActiveTasks.delete(message.requestId)
+    clearTimeout(pending.timer)
+    if (
+      message.ok === true &&
+      typeof message.activeCount === 'number' &&
+      typeof message.runningCount === 'number' &&
+      typeof message.waitingCount === 'number'
+    ) {
+      pending.resolve({
+        ok: true,
+        activeCount: message.activeCount,
+        runningCount: message.runningCount,
+        waitingCount: message.waitingCount,
+      })
+      return
+    }
+    pending.resolve({
+      ok: false,
+      reason:
+        typeof message.reason === 'string' && message.reason ? message.reason : 'active-tasks-check-failed',
+    })
+  })
+  child.once('disconnect', () => failPendingActiveTasks('workbench-ipc-disconnected'))
+
+  const startup = Promise.withResolvers()
+  const { promise: ended, resolve: resolveEnded } = Promise.withResolvers()
+  let hasEnded = false
+  const startupTimer = setTimeout(
+    () => startup.reject(new Error('Timed out waiting for the local Harness workbench')),
+    STARTUP_TIMEOUT_MS,
+  )
+  const ready = startup.promise.finally(() => {
+    clearTimeout(startupTimer)
+    child.off('message', onMessage)
   })
 
-  let startupTimer
-  const ready = new Promise((resolve, reject) => {
-    startupTimer = setTimeout(
-      () => reject(new Error('Timed out waiting for the local Harness workbench')),
-      STARTUP_TIMEOUT_MS,
+  function onMessage(message) {
+    if (message?.type === 'workbench-ready') {
+      if (message.url !== url) {
+        startup.reject(new Error('The local Harness workbench reported an unexpected address'))
+        return
+      }
+      const cloudFrameOrigin =
+        typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
+      startup.resolve({ url, cloudFrameOrigin })
+    } else if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
+      startup.reject(new Error(message.message))
+    }
+  }
+
+  function onEnd(code, signal) {
+    if (hasEnded) return
+    hasEnded = true
+    failPendingActiveTasks('workbench-exited')
+    startup.reject(
+      new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`),
     )
-    child.on('message', (message) => {
-      if (message?.type === 'workbench-ready') {
-        if (message.url !== url) {
-          reject(new Error('The local Harness workbench reported an unexpected address'))
-          return
-        }
-        const cloudFrameOrigin =
-          typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
-        resolve({ url, cloudFrameOrigin })
-      }
-      if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
-        reject(new Error(message.message))
-      }
-    })
-    child.on('error', () => reject(new Error('Could not start the local Harness runtime')))
-    child.once('close', (code, signal) => {
-      reject(new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`))
-    })
-  }).finally(() => clearTimeout(startupTimer))
+    resolveEnded({ code, signal })
+  }
+
+  child.on('message', onMessage)
+  // Disconnecting IPC from the parent can leave 'close' undelivered after 'exit'.
+  child.once('exit', onEnd)
+  child.once('close', onEnd)
+  child.on('error', () => {
+    startup.reject(new Error('Could not start the local Harness runtime'))
+    // Only a failed spawn has no child to wait for. IPC and kill errors can leave it alive.
+    if (child.pid === undefined) onEnd(child.exitCode, child.signalCode)
+  })
 
   let stopping
   function stop() {
-    stopping ??= new Promise((resolve) => {
-      let forcedTimeout
-      const gracePeriod = setTimeout(() => {
-        child.kill('SIGKILL')
-        forcedTimeout = setTimeout(resolve, 1_000)
-      }, SHUTDOWN_TIMEOUT_MS)
-      if (child.connected) child.disconnect()
-      void ended.then(() => {
-        clearTimeout(gracePeriod)
-        clearTimeout(forcedTimeout)
-        resolve()
-      })
+    if (stopping) return stopping
+    // Callers awaiting shutdown first can still observe the rejection from ready later.
+    void ready.catch(() => {})
+    startup.reject(new Error('The local Harness workbench startup was cancelled'))
+    if (hasEnded) {
+      stopping = Promise.resolve()
+      return stopping
+    }
+
+    const stopped = Promise.withResolvers()
+    stopping = stopped.promise
+    let forcedTimeout
+    const gracePeriod = setTimeout(() => {
+      forcedTimeout = setTimeout(stopped.resolve, 1_000)
+      child.kill('SIGKILL')
+    }, SHUTDOWN_TIMEOUT_MS)
+    void ended.then(() => {
+      clearTimeout(gracePeriod)
+      clearTimeout(forcedTimeout)
+      stopped.resolve()
     })
+    if (child.connected) child.disconnect()
     return stopping
   }
 
-  return { ready, ended, stop }
+  function checkActiveTasks(timeoutMs = ACTIVE_TASKS_IPC_TIMEOUT_MS) {
+    if (!child.connected) {
+      return Promise.resolve({ ok: false, reason: 'workbench-ipc-disconnected' })
+    }
+    const requestId = randomUUID()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingActiveTasks.delete(requestId)
+        resolve({ ok: false, reason: 'active-tasks-ipc-timeout' })
+      }, timeoutMs)
+      timer.unref?.()
+      pendingActiveTasks.set(requestId, { resolve, timer })
+      try {
+        child.send({ type: 'check-active-tasks', requestId }, (error) => {
+          if (!error) return
+          const pending = pendingActiveTasks.get(requestId)
+          if (!pending) return
+          pendingActiveTasks.delete(requestId)
+          clearTimeout(pending.timer)
+          resolve({ ok: false, reason: error.message || 'active-tasks-ipc-send-failed' })
+        })
+      } catch (error) {
+        pendingActiveTasks.delete(requestId)
+        clearTimeout(timer)
+        resolve({
+          ok: false,
+          reason: error instanceof Error && error.message ? error.message : 'active-tasks-ipc-send-failed',
+        })
+      }
+    })
+  }
+
+  return { ready, ended, stop, checkActiveTasks }
 }

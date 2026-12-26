@@ -535,6 +535,7 @@ describe('Scheduler', () => {
     repo.insert(row('once', { maxAttempts: 3 }))
     repo.insert(row('repeat', { maxAttempts: 3, schedule: { kind: 'every', everyMs: 60_000 }, createdAt: 1 }))
     repo.insert(row('opened', { maxAttempts: 3, createdAt: 2 }))
+    repo.insert(row('cron', { schedule: { kind: 'cron', expr: '*/5 * * * *' } }))
     const failures: unknown[] = []
     const settled: unknown[] = []
     const failed = fakeRegistry({ fail: true })
@@ -553,17 +554,19 @@ describe('Scheduler', () => {
         // A new session that opened and then failed while it was being set up names itself.
         if (job.idempotencyKey === 'opened')
           throw Object.assign(new Error('model unavailable'), { sessionKey: 'half-set-up' })
+        if (job.idempotencyKey === 'cron') throw new Error('E_CRON: external failure')
         return job.idempotencyKey === 'repeat' ? { sessionKey: 'fresh' } : undefined
       },
       retryable: () => false,
       onFailed: (job: JobRow, info: unknown) => failures.push([job.idempotencyKey, info]),
-      recurAfterFailure: (job: JobRow) => job.idempotencyKey === 'repeat',
+      recurAfterFailure: (job: JobRow) => job.idempotencyKey === 'repeat' || job.schedule.kind === 'cron',
       onSettled: (job: JobRow, info: unknown) => settled.push([job.idempotencyKey, info]),
     } as never)
     await instance.tick()
-    expect(failures).toHaveLength(3)
+    expect(failures).toHaveLength(4)
     expect(failures).toEqual(
       expect.arrayContaining([
+        ['cron', { at: now, error: 'E_CRON: external failure' }],
         ['once', { at: now, error: 'boom' }],
         ['repeat', { at: now, error: 'boom', sessionKey: 'fresh' }],
         ['opened', { at: now, error: 'model unavailable', sessionKey: 'half-set-up' }],
@@ -576,9 +579,10 @@ describe('Scheduler', () => {
       delayUntil: 70_000,
       error: 'boom',
     })
-    expect(settled).toHaveLength(3)
+    expect(settled).toHaveLength(4)
     expect(settled).toEqual(
       expect.arrayContaining([
+        ['cron', { at: now, nextRunAt: 300_000, status: 'waiting' }],
         ['once', { at: now, nextRunAt: null, status: 'completed' }],
         ['repeat', { at: now, nextRunAt: 70_000, status: 'waiting' }],
         ['opened', { at: now, nextRunAt: null, status: 'completed' }],
@@ -596,8 +600,23 @@ describe('Scheduler', () => {
         createdAt: 1,
       }),
     )
+    const schedule = { kind: 'cron', expr: '*-90 * * * *' } as const
+    repo.insert(row('bad', { schedule, status: 'delayed', sessionKey: 'invalid' }))
+    repo.insert(row('good', { schedule: { kind: 'cron', expr: '*/5 * * * *' } }))
     const fake = fakeRegistry()
-    await scheduler(repo, fake.registry, () => now).tick()
+    const emit = vi.fn()
+    const instance = scheduler(repo, fake.registry, () => now, emit)
+    await instance.tick()
+    expect(repo.get('bad')).toMatchObject({
+      status: 'failed',
+      schedule,
+      error: expect.stringContaining('E_CRON'),
+    })
+    expect(repo.get('bad')?.leaseOwner).toBeUndefined()
+    expect(emit).not.toHaveBeenCalledWith('job_dispatched', expect.objectContaining({ sessionId: 'invalid' }))
+    expect(fake.calls.filter((call) => call.kind === 'open')).toHaveLength(3)
+    expect(repo.get('good')).toMatchObject({ status: 'waiting', delayUntil: 300_000 })
+    expect((await instance.tick()).claimed).toBe(0)
     expect(repo.get('every')).toMatchObject({ status: 'waiting', delayUntil: 70_000 })
     expect(repo.get('resume')).toMatchObject({ status: 'completed', result: { reason: 'resumed' } })
     expect(fake.calls.map((call) => call.kind)).toContain('resume')
@@ -687,7 +706,7 @@ describe('Scheduler after an interrupted run', () => {
       },
       retryable: () => options.retryable,
       onFailed: (job: JobRow, info: unknown) => world.failures.push([job.idempotencyKey, info]),
-      recurAfterFailure: (job: JobRow) => job.schedule.kind === 'every',
+      recurAfterFailure: (job: JobRow) => job.schedule.kind === 'every' || job.schedule.kind === 'cron',
       onSettled: (job: JobRow, info: unknown) => world.settled.push([job.idempotencyKey, info]),
     } as never)
   }
@@ -759,6 +778,38 @@ describe('Scheduler after an interrupted run', () => {
     expect(seen.settled).toEqual([
       ['schedule:every', { at: now, nextRunAt: now + 600_000, status: 'waiting' }],
     ])
+  })
+
+  it('isolates invalid due and interrupted cron jobs when a new owner recovers the queue', async () => {
+    const clock = () => 70_000
+    const repo = new JobsRepo(sqliteTables().table('jobs'), clock)
+    const schedule = { kind: 'cron', expr: '1,*-5 * * * *' } as const
+    repo.insert(row('interrupted', { schedule }))
+    repo.insert(row('unstarted', { schedule }))
+    repo.claimDue(0, 'old', 60_000, 2)
+    repo.markDispatched('interrupted', 'old', { at: 1, sessionKey: 'previous', runId: 'run_previous' })
+    repo.insert(row('valid', { schedule: { kind: 'cron', expr: '0-10/2 * * * *' } }))
+    const seen = world()
+    await daemon(repo, clock, seen, { retryable: false }).tick()
+    expect(seen.prompts).toEqual(['agnes:schedule:0'])
+    expect(seen.sessions).toEqual(seen.prompts)
+    expect(repo.get('valid')).toMatchObject({ status: 'waiting', delayUntil: 120_000 })
+    for (const key of ['interrupted', 'unstarted']) {
+      expect(repo.get(key)).toMatchObject({
+        status: 'failed',
+        schedule,
+        error: expect.stringContaining('E_CRON'),
+      })
+      expect(repo.get(key)?.leaseUntil).toBeUndefined()
+      expect(repo.get(key)?.result).toBeUndefined()
+    }
+    expect(seen.failures).toContainEqual([
+      'interrupted',
+      expect.objectContaining({ sessionKey: 'previous', runId: 'run_previous', invalidRule: true }),
+    ])
+    await daemon(repo, clock, seen, { retryable: false }).tick()
+    expect(seen.failures).toHaveLength(2)
+    expect(seen.sessions).toHaveLength(1)
   })
 
   it('runs a non-retryable job again when it was interrupted before its first side effect', async () => {

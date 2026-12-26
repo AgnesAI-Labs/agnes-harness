@@ -10,12 +10,13 @@ import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import {
   type FrontendPublication,
+  PACKAGE_ADDITIVE_UI_HEADER,
   REMOTE_FRONTEND_AUTH,
   REMOTE_FRONTEND_INFO,
   REMOTE_FRONTEND_KEY_VERSION,
   REMOTE_FRONTEND_WS,
 } from '@agnes/protocol'
-import { noncanonicalAssetPath } from './asset-path.js'
+import { noncanonicalAssetPath, originForm } from './asset-path.js'
 import { publicationAuthentication } from './published-auth.js'
 
 const HOP_HEADERS = new Set([
@@ -96,8 +97,12 @@ export async function createPublishedFrontend(input: {
   const forwarded = (source: IncomingHttpHeaders, upgrade = false): IncomingHttpHeaders => {
     const result = headers(source)
     for (const key of Object.keys(result)) {
-      // This is the public stream admission marker, never a worker proof or caller identity.
-      if (!upgrade && key === 'x-agnes-stream-open' && source[key] === '1') continue
+      if (
+        !upgrade &&
+        (key === 'x-agnes-stream-open' || key === PACKAGE_ADDITIVE_UI_HEADER) &&
+        source[key] === '1'
+      )
+        continue
       if (
         /^(?:forwarded|x-forwarded-|x-agnes-|e2b-traffic-access-token$|proxy-authorization|authorization|cookie|referer)/iu.test(
           key,
@@ -130,6 +135,11 @@ export async function createPublishedFrontend(input: {
         res.writeHead(503, cors).end()
         return
       }
+      if (!originForm(req.url)) {
+        req.resume()
+        res.writeHead(400, cors).end()
+        return
+      }
       if (req.method === 'OPTIONS') {
         req.resume()
         res.writeHead(204, cors).end()
@@ -154,6 +164,11 @@ export async function createPublishedFrontend(input: {
         return
       }
       const requestUrl = authorized.url
+      if (!originForm(requestUrl)) {
+        req.resume()
+        res.writeHead(400, cors).end()
+        return
+      }
       const path = new URL(requestUrl, local).pathname
       if (noncanonicalAssetPath(requestUrl.split('?', 1)[0] ?? '/', path)) {
         req.resume()
@@ -190,7 +205,7 @@ export async function createPublishedFrontend(input: {
           hostname: local.hostname,
           port: local.port,
           method: req.method,
-          path: requestUrl.startsWith('/') ? requestUrl : '/',
+          path: requestUrl,
           headers: forwarded(req.headers),
         },
         (reply) => {
@@ -198,15 +213,22 @@ export async function createPublishedFrontend(input: {
           reply.once('aborted', () => res.destroy())
           const output = { ...headers(reply.headers), ...cors }
           // Do not send a browser back to B's loopback address after a local canonical redirect.
-          if (typeof output.location === 'string' && output.location.startsWith(local.origin))
-            output.location = output.location.slice(local.origin.length) || '/'
-          if (
-            authorized &&
-            typeof output.location === 'string' &&
-            output.location.startsWith('/') &&
-            !output.location.startsWith('//')
-          )
-            output.location = `${authorized.prefix}${output.location}`
+          if (typeof output.location === 'string') {
+            const location = output.location.trim()
+            const target = URL.parse(location, new URL(requestUrl, local))
+            if (
+              !target ||
+              !/^https?:$/.test(target.protocol) ||
+              location.startsWith('//') ||
+              location.includes('\\')
+            ) {
+              delete output.location
+            } else if (target.origin === local.origin) {
+              if (originForm(target.pathname))
+                output.location = `${authorized.prefix}${target.pathname}${target.search}${target.hash}`
+              else delete output.location
+            }
+          }
           res.writeHead(reply.statusCode ?? 502, output)
           reply.pipe(res)
         },
@@ -256,6 +278,10 @@ export async function createPublishedFrontend(input: {
         return
       }
       const requestUrl = authorized.url
+      if (!originForm(req.url) || !originForm(requestUrl)) {
+        socket.destroy()
+        return
+      }
       const rpc = new URL(requestUrl, local).pathname === REMOTE_FRONTEND_WS
       const target = rpc ? new URL(input.wsUrl()) : local
       if (!['http:', 'ws:'].includes(target.protocol) || target.hostname !== '127.0.0.1')

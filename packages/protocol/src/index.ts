@@ -132,6 +132,7 @@ export type {
   ModelRequestResult,
   ModelRequestSnapshot,
   ModelRetryAttempt,
+  ModelSwitchRef,
   NewSessionMeta,
   PageSessionMeta,
   ParticipantListResult,
@@ -190,8 +191,11 @@ export type {
   SessionJob,
   SessionJobsControlParams,
   SessionJobsControlResult,
+  SessionJobsReadIfChangedParams,
+  SessionJobsReadIfChangedResult,
   SessionJobsReadParams,
   SessionJobsReadResult,
+  SessionJobsReadVersion,
   SessionLegacyListParams,
   SessionListParams,
   SessionLoadingCancelParams,
@@ -207,6 +211,7 @@ export type {
   SessionProjectUIParams,
   SessionProjectUIPatchParams,
   SessionQueuedControlInput,
+  SessionReadCancelParams,
   SessionReadToolDetailParams,
   SessionReadToolDetailResult,
   SessionReferenceCancelParams,
@@ -225,6 +230,7 @@ export type {
   SessionRevealWorkspaceResult,
   SessionSendNowParams,
   SessionSetModelParams,
+  SessionSetModelResult,
   SessionSetPresetParams,
   SessionSetToolFilterParams,
   SessionSetToolFilterResult,
@@ -251,12 +257,18 @@ export type {
   SessionVoiceTranscribeResult,
   SessionWorkspaceChange,
   SessionWorkspaceChangeEvidence,
+  SessionWorkspaceChangeSummaryParams,
+  SessionWorkspaceChangeSummaryResult,
   SessionWorkspaceChangesParams,
   SessionWorkspaceChangesResult,
   SessionWorkspaceChangesSelected,
   SessionWorkspaceEntry,
+  SessionWorkspaceListBatchParams,
+  SessionWorkspaceListBatchResult,
   SessionWorkspaceListParams,
   SessionWorkspaceListResult,
+  SessionWorkspaceReadIfChangedParams,
+  SessionWorkspaceReadIfChangedResult,
   SessionWorkspaceReadParams,
   SessionWorkspaceReadResult,
   ShareAuditEntry,
@@ -302,6 +314,7 @@ export type {
   VoiceStatusResult,
   WorkspaceAddParams,
   WorkspaceAddResult,
+  WorkspaceEnsureParams,
   WorkspaceEntry,
   WorkspaceListParams,
   WorkspaceListResult,
@@ -354,6 +367,9 @@ export type {
   BundleLaunch,
   Capabilities,
   ClientContribution,
+  ClientHandoffActionId,
+  ClientHandoffDeclaration,
+  ClientHandoffDeclarations,
   DeclaredAgent,
   ExtensionManifest,
   HomeContributionDeclaration,
@@ -443,6 +459,14 @@ export type {
   TokenCounts,
   ToolSchema,
 } from '../gen/ts/model.js'
+export type {
+  NavigationCardPayload,
+  NavigationCardSource,
+  NavigationCardTarget,
+  SessionNavigationCard,
+  SessionNavigationCardsParams,
+  SessionNavigationCardsResult,
+} from '../gen/ts/navigation-card.js'
 export type {
   PluginStreamClose,
   PluginStreamGrant,
@@ -679,6 +703,7 @@ export * from './methods.js'
 export { CURRENT_V, listMigrations, normalize, registerMigration, supportedVersions } from './migrate.js'
 export * from './model.js'
 export * from './model-slots.js'
+export * from './navigation-card.js'
 export * from './package-admin.js'
 export * from './package-admin-dtos.js'
 export {

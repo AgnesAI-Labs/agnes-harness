@@ -1,4 +1,9 @@
 import type {
+  AdditiveUiApproval,
+  AdditiveUiConfirmResult,
+  AdditiveUiListResult,
+  AdditiveUiPreviewResult,
+  AdditiveUiRevokeResult,
   AdminLoop,
   AdminModelAdapter,
   PackageActivationRequest,
@@ -7,6 +12,7 @@ import type {
   PackageDocsGetParams,
   PackageDocsGetResult,
   PackageListResult,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationReceipt,
   PackagePinsInspectResult,
@@ -29,6 +35,7 @@ import {
   isAdminLoop,
   isAdminModelAdapter,
   isSessionDefaultsSnapshot,
+  PACKAGE_ADDITIVE_UI_HEADER,
   PACKAGE_DOCS_CONTEXT_HEADER,
   type PackageAdminMethodName,
   RuntimeAdminSnapshot,
@@ -66,9 +73,11 @@ const METHOD_BY_PATH = {
   'candidates/approve': '_agnes/v1/plugins.candidates.approve',
   'candidates/reject': '_agnes/v1/plugins.candidates.reject',
   'catalog/list': '_agnes/v1/packages.catalog.list',
+  'catalog/refresh': '_agnes/v1/packages.catalog.refresh',
   'catalog/get': '_agnes/v1/packages.catalog.get',
   list: '_agnes/v1/packages.list',
   provenance: '_agnes/v1/packages.provenance',
+  'model-usage': '_agnes/v1/packages.modelUsage',
   'source-policy': '_agnes/v1/packages.sourcePolicy',
   generations: '_agnes/v1/plugins.generations',
   'publication-status': '_agnes/v1/plugins.publicationStatus',
@@ -91,6 +100,11 @@ const METHOD_BY_PATH = {
   'application/preview': '_agnes/v1/applications.preview',
   'application/adopt': '_agnes/v1/applications.adopt',
   'application/clear': '_agnes/v1/applications.clear',
+  'additive-ui/preview': '_agnes/v1/additiveUi.preview',
+  'additive-ui/confirm': '_agnes/v1/additiveUi.confirm',
+  'additive-ui/approve': '_agnes/v1/additiveUi.approve',
+  'additive-ui/list': '_agnes/v1/additiveUi.list',
+  'additive-ui/revoke': '_agnes/v1/additiveUi.revoke',
   'skins/select': '_agnes/v1/skins.select',
   'config/get': '_agnes/v1/plugins.config.get',
   'config/validate': '_agnes/v1/plugins.config.validate',
@@ -215,7 +229,7 @@ export class PluginAdminApi {
         const response = await fetcher(`${ADMIN_API_ROOT}/overview`, {
           method: 'GET',
           credentials: 'same-origin',
-          headers: DOCS_CONTEXT_HEADERS,
+          headers: { ...DOCS_CONTEXT_HEADERS, [PACKAGE_ADDITIVE_UI_HEADER]: '1' },
         })
         const body = await json(response)
         if (!response.ok) throw new AdminApiError(safeError(body))
@@ -265,6 +279,28 @@ export class PluginAdminApi {
   }
   clearApplication(expectedRevision: number): Promise<import('@agnes/protocol').ApplicationState> {
     return this.#effect('application/clear', { expectedRevision })
+  }
+  previewAdditiveUi(packageId: string, inspectOperationId?: string): Promise<AdditiveUiPreviewResult> {
+    return this.#effect('additive-ui/preview', {
+      packageId,
+      ...(inspectOperationId === undefined ? {} : { inspectOperationId }),
+    })
+  }
+
+  confirmAdditiveUi(reviewId: string): Promise<AdditiveUiConfirmResult> {
+    return this.#effect('additive-ui/confirm', { reviewId })
+  }
+
+  approveAdditiveUi(reviewId: string): Promise<AdditiveUiApproval> {
+    return this.#effect('additive-ui/approve', { reviewId })
+  }
+
+  listAdditiveUiApprovals(): Promise<AdditiveUiListResult> {
+    return this.#post('additive-ui/list', { profile: this.#context.profile })
+  }
+
+  revokeAdditiveUiApproval(approvalId: string): Promise<AdditiveUiRevokeResult> {
+    return this.#effect('additive-ui/revoke', { approvalId })
   }
   selectSkin(expectedRevision: number, choice: SkinChoice): Promise<SkinConfigSnapshot> {
     return this.#effect('skins/select', { expectedRevision, choice })
@@ -353,6 +389,10 @@ export class PluginAdminApi {
       'sessions/migrate',
       { sessionId, ...(repin?.length ? { repin } : {}) },
     )
+  }
+
+  async modelUsage(id: string): Promise<PackageModelUsageResult> {
+    return this.#post('model-usage', { profile: this.#context.profile, id })
   }
 
   async generations(): Promise<PluginGenerationStatus> {
@@ -515,21 +555,20 @@ export class PluginAdminApi {
     return result
   }
 
-  async catalog(query?: string, cursor?: string): Promise<AdminCatalogPage> {
+  #communityVersion(): 2 | 3 | undefined {
     const features = this.#context.features
-    const version = features?.includes('packages.community-discovery.v3')
+    return features?.includes('packages.community-discovery.v3')
       ? 3
       : features?.includes('packages.community-discovery.v2')
         ? 2
         : undefined
-    const legacy = version === undefined && features?.includes('packages.community-discovery.v1')
-    const result = await this.#post<PackageCatalogPage>('catalog/list', {
-      profile: this.#context.profile,
-      ...(query ? { query } : {}),
-      ...(cursor ? { cursor } : {}),
-      limit: 50,
-      ...(version !== undefined ? { communityVersion: version } : legacy ? { includeCommunity: true } : {}),
-    })
+  }
+
+  #decodeCatalogPage(
+    result: PackageCatalogPage,
+    version: 2 | 3 | undefined,
+    legacy: boolean,
+  ): AdminCatalogPage {
     const { community, communityIndex, ...page } = result
     if (version !== undefined && communityIndex) {
       // An old overview does not prevent the BFF from downgrading against its live daemon.
@@ -542,6 +581,29 @@ export class PluginAdminApi {
       throw invalidSelection()
     }
     return legacy && community ? { ...page, community } : page
+  }
+
+  async catalog(query?: string, cursor?: string): Promise<AdminCatalogPage> {
+    const version = this.#communityVersion()
+    const legacy =
+      version === undefined && !!this.#context.features?.includes('packages.community-discovery.v1')
+    const result = await this.#post<PackageCatalogPage>('catalog/list', {
+      profile: this.#context.profile,
+      ...(query ? { query } : {}),
+      ...(cursor ? { cursor } : {}),
+      limit: 50,
+      ...(version !== undefined ? { communityVersion: version } : legacy ? { includeCommunity: true } : {}),
+    })
+    return this.#decodeCatalogPage(result, version, legacy)
+  }
+
+  async refreshCatalog(): Promise<AdminCatalogPage> {
+    const version = this.#communityVersion()
+    const result = await this.#post<PackageCatalogPage>('catalog/refresh', {
+      profile: this.#context.profile,
+      ...(version !== undefined ? { communityVersion: version } : {}),
+    })
+    return this.#decodeCatalogPage(result, version, false)
   }
 
   async catalogGet(id: string, version?: string): Promise<PackageCatalogDescriptor> {
@@ -611,11 +673,13 @@ export class PluginAdminApi {
     id: string,
     expectedInstalledIntegrity: string,
     expectedActiveIntegrity: string | null,
+    additiveUiReviewId?: string,
   ): Promise<PackageOperationReceipt> {
     return this.#effect('enable', {
       id,
       expectedInstalledIntegrity,
       expectedActiveIntegrity,
+      ...(additiveUiReviewId === undefined ? {} : { additiveUiReviewId }),
     })
   }
 
@@ -629,6 +693,7 @@ export class PluginAdminApi {
     expectedIntegrity: string,
     activation?: PackageActivationRequest,
     dependents?: import('@agnes/protocol').PackageUpdateParams['dependents'],
+    additiveUiReviewId?: string,
   ): Promise<PackageOperationReceipt> {
     return this.#effect('update', {
       id,
@@ -636,6 +701,7 @@ export class PluginAdminApi {
       expectedIntegrity,
       ...(activation ? { activation } : {}),
       ...(dependents ? { dependents } : {}),
+      ...(additiveUiReviewId === undefined ? {} : { additiveUiReviewId }),
     })
   }
 
@@ -726,6 +792,7 @@ export class PluginAdminApi {
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        ...(path === 'list' || path === 'operation/get' ? { [PACKAGE_ADDITIVE_UI_HEADER]: '1' } : {}),
       },
       body: JSON.stringify(body),
     })

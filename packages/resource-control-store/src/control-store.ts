@@ -6,6 +6,7 @@ import { windowsWritePrivateFile } from '@agnes/system-node'
 import type { McpLifecycleAdapter, SkillCatalogAdapter } from './adapters.js'
 import type { ResourceStateStore } from './handler.js'
 import { McpResourceStore } from './mcp.js'
+import type { McpBootHandoff } from './mcp-startup-recovery.js'
 import type { ResourceAuthority } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 import { createSkillResourceStore, type SkillResourceStore } from './skills.js'
@@ -25,7 +26,11 @@ export class ResourceControlStore implements ResourceStateStore {
   private readonly directory: string
   private readonly tails = new Map<string, Promise<unknown>>()
   private readonly drives = new Map<string, Promise<unknown>>()
-  private readonly snapshotRevisions = new Map<string, string>()
+  private readonly publishedSnapshots = new Map<
+    string,
+    { revision: string; mcp: Awaited<ReturnType<McpResourceStore['workerManaged']>> }
+  >()
+  private readonly snapshotWrites = new Map<string, number>()
   private onSuccessfulSnapshot:
     | ((profile: string, change?: { skillControlRevision: string }) => void)
     | undefined
@@ -82,7 +87,7 @@ export class ResourceControlStore implements ResourceStateStore {
     if (method.startsWith('_agnes/v1/mcp.')) {
       const result = await this.mcp.call(method, params, authority)
       await this.writeWorkerSnapshot(params.profile as string)
-      const afterSuccess =
+      const afterSnapshot =
         method === '_agnes/v1/mcp.servers.test'
           ? undefined
           : () => this.onSuccessfulSnapshot?.(params.profile as string)
@@ -92,7 +97,7 @@ export class ResourceControlStore implements ResourceStateStore {
             params.profile as string,
             (result as { operationId: string }).operationId,
             () => this.writeWorkerSnapshot(params.profile as string),
-            afterSuccess,
+            afterSnapshot,
           )
         })
       return result
@@ -192,7 +197,10 @@ export class ResourceControlStore implements ResourceStateStore {
             this.onSuccessfulSnapshot?.(
               params.profile as string,
               ['_agnes/v1/resources.desired.set', '_agnes/v1/skills.trust.set'].includes(method)
-                ? { skillControlRevision: this.snapshotRevisions.get(params.profile as string) ?? '' }
+                ? {
+                    skillControlRevision:
+                      this.publishedSnapshots.get(params.profile as string)?.revision ?? '',
+                  }
                 : undefined,
             ),
         )
@@ -217,7 +225,36 @@ export class ResourceControlStore implements ResourceStateStore {
       this.mcp.recover((profile) => this.writeWorkerSnapshot(profile)),
     ])
   }
-  /** Called only after a successful effect's latest worker snapshot and terminal operation commit. */
+  /** Local daemon assembly only. The publisher and the journal are checked again at handoff. */
+  async recoverWithMcpBootHandoff(profile: string, handoff: McpBootHandoff): Promise<void> {
+    assertResourceProfile(this.scope, profile)
+    handoff.signal.throwIfAborted()
+    const write = (name: string) => this.writeWorkerSnapshot(name)
+    await this.skills.recoverProfile(profile, write)
+    await this.mcp.recover(write, {
+      ...handoff,
+      profile,
+      publishSnapshot: async () => {
+        await write(profile)
+        const revision = this.publishedSnapshots.get(profile)?.revision
+        if (!revision) throw new Error('missing published resource snapshot')
+        return {
+          revision,
+          currentRevision: () => this.publishedSnapshots.get(profile)?.revision,
+          matchesMcp: (rows) => {
+            const published = this.publishedSnapshots.get(profile)
+            return !!published && !this.snapshotWrites.has(profile) && jcs(published.mcp) === rows
+          },
+          isCurrent: () =>
+            this.publishedSnapshots.get(profile)?.revision === revision &&
+            !this.snapshotWrites.has(profile) &&
+            !this.tails.has(profile) &&
+            !this.drives.has(profile),
+        }
+      },
+    })
+  }
+  /** Called after the worker snapshot and terminal operation commit, including a restored MCP update. */
   setSuccessfulSnapshotHandler(
     handler: (profile: string, change?: { skillControlRevision: string }) => void,
   ): void {
@@ -237,6 +274,16 @@ export class ResourceControlStore implements ResourceStateStore {
   }
   async writeWorkerSnapshot(profile: string): Promise<void> {
     assertResourceProfile(this.scope, profile)
+    this.snapshotWrites.set(profile, (this.snapshotWrites.get(profile) ?? 0) + 1)
+    try {
+      await this.publishWorkerSnapshot(profile)
+    } finally {
+      const remaining = (this.snapshotWrites.get(profile) ?? 1) - 1
+      if (remaining) this.snapshotWrites.set(profile, remaining)
+      else this.snapshotWrites.delete(profile)
+    }
+  }
+  private async publishWorkerSnapshot(profile: string): Promise<void> {
     const snapshot = {
       version: 1,
       profile,
@@ -245,12 +292,12 @@ export class ResourceControlStore implements ResourceStateStore {
       mcpAuthority: 'resource-control' as const,
     }
     const bytes = JSON.stringify(snapshot)
-    const revision = createHash('sha256').update(bytes).digest('hex')
+    const published = { revision: createHash('sha256').update(bytes).digest('hex'), mcp: snapshot.mcp }
     const target = this.snapshotPath(profile)
     const windows = process.platform === 'win32' // guards-allow-platform: select shared Windows persistence; retain POSIX.
     if (windows) {
       await windowsWritePrivateFile(target, Buffer.from(bytes))
-      this.snapshotRevisions.set(profile, revision)
+      this.publishedSnapshots.set(profile, published)
       return
     }
     await mkdir(join(this.directory, 'worker-snapshots'), { recursive: true, mode: 0o700 })
@@ -264,7 +311,7 @@ export class ResourceControlStore implements ResourceStateStore {
         await handle.close()
       }
       await rename(temporary, target)
-      this.snapshotRevisions.set(profile, revision)
+      this.publishedSnapshots.set(profile, published)
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined)
     }

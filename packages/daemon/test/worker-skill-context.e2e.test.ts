@@ -34,7 +34,8 @@ const roots: string[] = []
 // only for when they are offered (#729).
 // present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
 // Includes edit/write guard schemas (#824), session-persistent bash (#815), subagent/MCP discovery (#819, #820), and update_plan (#827).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'fc03a38b1ddfba7f34077830c532eb6d9e8fac6d9ccd6b4e8a87f25bc9224245'
+// skill_read now tells structured callers to continue with nextOffset and pageKey.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '27ba00970396835f1b72b2a4eb0c127d5650057f93f86a5b1b41f72e458087db'
 const expectedToolNames = [
   'ask_user_question',
   'compact',

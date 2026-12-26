@@ -10,7 +10,7 @@
 | `after_model_response` | 观察模型文本、思考内容和停止原因 |
 | `before_tool_call` | 沿用 `tool_call`，允许或拒绝调用 |
 | `after_tool_result` | 沿用 `tool_result`，转换工具结果 |
-| `turn_end` | 观察账本提交后的回合结束原因 |
+| `turn_end` | 观察账本提交后的回合结束原因；自 Extension API 5.23.0 起也是 `HOOK_TABLE` 中的只读观察 hook（携带 `{ turn, reason, endSeq }`） |
 
 ```ts
 import type { LoopEventsPluginContext } from '@agnes/extension-api'

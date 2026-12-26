@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Plugin } from '@agnes/cordis'
-import type { ServiceContext } from '@agnes/extension-api'
+import type { ServiceContext, SideCallPort, SideModelEntry } from '@agnes/extension-api'
 import { ownedStore } from '@agnes/host-extensions/profile/owned-store'
 import { sqlitePersistenceProvider } from '@agnes/host-infrastructure/adapters/storage-provider'
 import { parseAgnesPluginEntries } from '@agnes/package-manager'
@@ -11,8 +11,14 @@ import type { JsonValue, PluginCapabilities } from '@agnes/protocol'
 import { createPluginTestRegistration } from '../plugin-registration.js'
 
 export { fakeModel, fakeRequest, ScriptedProvider } from '@agnes/ai/testkit'
-export type { LoopTestOptions, ModelAdapterTestOptions, ModelReply } from '@agnes/plugin-runtime/testkit'
-export { driveLoop, runModelAdapter, scriptedModel } from '@agnes/plugin-runtime/testkit'
+export type {
+  FakeSideCall,
+  LoopTestOptions,
+  ModelAdapterTestOptions,
+  ModelReply,
+  SideCallReply,
+} from '@agnes/plugin-runtime/testkit'
+export { driveLoop, fakeSideCall, runModelAdapter, scriptedModel } from '@agnes/plugin-runtime/testkit'
 export { createPluginTestRegistration } from '../plugin-registration.js'
 export type { FaultServer, ModelFault } from './fault-server.js'
 export { startModelFaultServer } from './fault-server.js'
@@ -56,15 +62,22 @@ export async function createPluginTestHost(
     packageDir?: string
     /** The `agnes.plugins[].export` under test; defaults to `main`. */
     exportName?: string
+    /**
+     * Stand-ins for the owner's models: `sideCall` as `ctx.sideCall` of the tools (see `fakeSideCall`),
+     * `list` as `ctx.self.sideModels`. As in the Host, the plugin gets them only when its
+     * package.json entry injects `sideCall` and declares `capabilities.model`.
+     */
+    models?: Readonly<{ sideCall: SideCallPort; list?: readonly SideModelEntry[] }>
   } = {},
 ) {
-  const { services, storeDir, packageDir, exportName, ...input } = options
+  const { services, storeDir, packageDir, exportName, models, ...input } = options
   const directory = packageDir ?? process.cwd()
   const inject = await declaredInject(directory, exportName ?? 'main')
   const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8').catch(() => '{}'))
   const capabilities: PluginCapabilities =
     manifest.agnes?.plugins?.find((entry: { export: string }) => entry.export === (exportName ?? 'main'))
       ?.capabilities ?? {}
+  const granted = inject.inject?.includes('sideCall') && capabilities.model === true ? models : undefined
   const persistence = storeDir ? await sqlitePersistenceProvider.open({ dataDir: storeDir }) : undefined
   let disposed = false
   const assertLive = () => {
@@ -79,7 +92,11 @@ export async function createPluginTestHost(
       version: '1.0.0',
       integrity: 'sha256-author',
       declaredCapabilities: capabilities,
+      ...(granted ? { sideCallDeclared: true } : {}),
     }),
+    ...(granted
+      ? { hostGrants: () => ({ sideCall: true as const }), sideModels: () => granted.list ?? [] }
+      : {}),
     ...(persistence ? { store: ({ owner, alive }) => store(owner, true, alive) } : {}),
   })
   const registration = input.registration ?? bridge
@@ -87,6 +104,7 @@ export async function createPluginTestHost(
   try {
     fixture = await mount(plugin, {
       ...input,
+      ...(granted ? { context: { sideCall: granted.sideCall, ...input.context } } : {}),
       inject,
       registration: {
         tools: registration.tools,

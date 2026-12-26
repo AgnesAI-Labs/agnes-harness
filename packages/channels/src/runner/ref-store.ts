@@ -232,10 +232,36 @@ export class RefStore {
   }
 
   forSession(sessionKey: string, sessionId = sessionKey, target?: ChatTarget): Map<string, DeliveryRefRow> {
+    return this.readSessionReceipts(sessionKey, sessionId, target)
+  }
+
+  /** Surface reconciliation still needs full delivery if an intent or partial receipt is present. */
+  forSurfaceReconciliation(
+    sessionKey: string,
+    sessionId: string,
+    target: ChatTarget,
+  ): Map<string, DeliveryRefRow> | undefined {
+    const pending = this.db
+      .prepare('SELECT 1 FROM send_intents WHERE session_key = ? AND session_id = ? LIMIT 1')
+      .get(sessionKey, sessionId)
+    if (pending) return
+    const receipts = this.readSessionReceipts(sessionKey, sessionId, target, true)
+    for (const receipt of receipts.values()) {
+      if (!receipt.complete) return
+    }
+    return receipts
+  }
+
+  private readSessionReceipts(
+    sessionKey: string,
+    sessionId: string,
+    target: ChatTarget | undefined,
+    surfacesOrIncomplete = false,
+  ): Map<string, DeliveryRefRow> {
+    const scope = surfacesOrIncomplete ? " AND (complete = 0 OR node_id GLOB 'surface:*')" : ''
     const rows = this.db
-      .prepare(
-        'SELECT node_id, content_hash, parts_json, complete, is_update FROM refs_v2 WHERE session_key = ? AND session_id = ? ORDER BY node_id',
-      )
+      .prepare(`SELECT node_id, content_hash, parts_json, complete, is_update FROM refs_v2
+        WHERE session_key = ? AND session_id = ?${scope} ORDER BY node_id`)
       .all(sessionKey, sessionId) as Array<StoredRef & { node_id: string }>
     const receipts = new Map<string, DeliveryRefRow>()
     for (const row of rows) {

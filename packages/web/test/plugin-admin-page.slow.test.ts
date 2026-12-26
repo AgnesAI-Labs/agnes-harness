@@ -352,17 +352,21 @@ it('groups real catalog releases and carries the selected version source through
   expect(listText).toContain('@agnes-examples/agent-automation')
   expect(listText).toContain('@agnes-examples/compaction-policy')
   expect(listText).toContain('1.0.0')
-  expect(document.querySelectorAll('[data-testid="plugin-other-versions"]')).toHaveLength(3)
+  expect(document.querySelectorAll('[data-testid="plugin-version-picker"]')).toHaveLength(3)
   expect(listText).not.toContain('1.2.0')
 
   const v2 = document.querySelector<HTMLElement>('[data-plugin-id="@agnes-examples/hot-tool"]')
   expect(v2).not.toBeNull()
   const picker = v2?.querySelector<HTMLElement>('[data-testid="plugin-version-picker"]')
   if (!picker) throw new Error('catalog version picker missing')
-  v2?.querySelector<HTMLElement>('[data-testid="plugin-other-versions-toggle"]')?.click()
-  picker.querySelector('input')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-  await vi.waitFor(() => expect(v2?.querySelectorAll('.ant-select-item-option')).toHaveLength(2))
-  const option = [...(v2?.querySelectorAll<HTMLElement>('.ant-select-item-option') ?? [])].find(
+  const combo = picker.querySelector('[role="combobox"]')
+  combo?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  const list = await vi.waitFor(() => {
+    const listbox = document.getElementById(combo?.getAttribute('aria-controls') ?? '')
+    expect(listbox?.querySelectorAll('[role="option"]')).toHaveLength(2)
+    return listbox
+  })
+  const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
     (entry) => entry.textContent === '1.1.0',
   )
   option?.click()

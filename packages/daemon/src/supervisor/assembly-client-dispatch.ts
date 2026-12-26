@@ -1,7 +1,11 @@
 import type { PackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { executeJournaledEffect } from '@agnes/daemon-rpc/local/methods/extensions'
-import { ActivationInProgressError, type ExtensionActivationBarrier } from '@agnes/host'
+import {
+  ActivationInProgressError,
+  type AdditiveServiceAdmission,
+  type ExtensionActivationBarrier,
+} from '@agnes/host'
 import {
   type ClientModuleEffectCallParams,
   type ExtensionCallParams,
@@ -11,6 +15,7 @@ import {
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
+import { openTaskHandoffs } from './assembly-task-handoffs.js'
 import type { WorkersState } from './assembly-workers.js'
 import { supervisorHostFacade } from './host-facade.js'
 import { workerClientServices } from './service-worker.js'
@@ -33,10 +38,13 @@ export function createClientDispatch(
   const hostFacade = supervisorHostFacade(o.profile, activationBarrier, pool)
   const host = hostFacade.host
   const services = workerClientServices(pool, () => host.profile)
+  const taskHandoffs = openTaskHandoffs(state, host, services, commandQueue)?.create(state.jobsRepo)
   const dispatchClientEffect = async (
     input: ClientModuleEffectCallParams & Readonly<{ packageId: string; extension: string }>,
     authority: PackageAdminAuthority,
+    additive?: AdditiveServiceAdmission,
   ): Promise<ExtensionCallResult> => {
+    if (input.bindingDigest !== additive?.proof.bindingDigest) throw rpcError('CAPABILITY_DENIED')
     const params: ExtensionCallParams & { commandId: string } = {
       sessionId: input.sessionId,
       extension: input.extension,
@@ -65,7 +73,10 @@ export function createClientDispatch(
       return await executeJournaledEffect({
         journal,
         commandQueue,
-        callService: services.callService,
+        callService: additive
+          ? (request, credential, signal, admission) =>
+              services.callAdditiveService(request, credential, signal, admission, additive)
+          : services.callService,
         params,
         credential,
         signal: new AbortController().signal,
@@ -81,7 +92,7 @@ export function createClientDispatch(
     })
   }
 
-  return { commandQueue, hostFacade, host, services, dispatchClientEffect }
+  return { commandQueue, hostFacade, host, services, dispatchClientEffect, taskHandoffs }
 }
 
 export type DispatchState = ReturnType<typeof createClientDispatch>

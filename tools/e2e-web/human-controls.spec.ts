@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.js'
-import { install } from './sdk.js'
+import { install, pluginFilesReady } from './sdk.js'
 import { chooseWorkspace, fresh, preferences, send, turn } from './ui.js'
 
 // Entire scenario uses the offline demo adapter and an AbortSignal-driven synthetic tool.
@@ -11,7 +11,9 @@ test('human controls queue, interrupt, persist pause and stop/continue a child',
   await preferences(page)
   await page.goto(runtime.url)
   await chooseWorkspace(page, runtime)
-  await install(await runtime.connect(), 'tools/e2e-web/fixtures/cancel-tool')
+  const installer = await runtime.connect()
+  await install(installer, 'tools/e2e-web/fixtures/cancel-tool')
+  await pluginFilesReady(installer)
   await fresh(page)
   const original = await send(page, 'call e2e_wait_for_cancel {}')
   await expect(original.getByTestId('tool-detail-toggle')).toBeVisible()
@@ -183,9 +185,10 @@ test('side questions use a temporary card, outside the conversation and saved dr
   await expect(page.getByTestId('conversation-turn')).toHaveCount(1)
   await card.getByRole('button', { name: 'Close side answer' }).click()
   await expect(card).toHaveCount(0)
-  await composer.fill('/btw Second private detail')
+  await composer.pressSequentially('/btw Second private detail')
   await page.locator('#send').click()
   await expect(card.locator('.composer-side-text')).not.toBeEmpty()
+  await expect(composer).toHaveValue('')
   await composer.fill('/btw Unsent private detail')
   await fresh(page)
   await expect(card).toHaveCount(0)
@@ -200,7 +203,9 @@ test('the guidance shortcut asks a side question while a tool is running, withou
   await preferences(page)
   await page.goto(runtime.url)
   await chooseWorkspace(page, runtime)
-  await install(await runtime.connect(), 'tools/e2e-web/fixtures/cancel-tool')
+  const installer = await runtime.connect()
+  await install(installer, 'tools/e2e-web/fixtures/cancel-tool')
+  await pluginFilesReady(installer)
   await fresh(page)
   const original = await send(page, 'call e2e_wait_for_cancel {}')
   await expect(original.getByTestId('tool-detail-toggle')).toBeVisible()

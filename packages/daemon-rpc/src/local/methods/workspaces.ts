@@ -8,6 +8,7 @@ import {
   rpcError,
   type WorkspaceAddParams,
   type WorkspaceAddResult,
+  type WorkspaceEnsureParams,
   type WorkspaceListResult,
   type WorkspaceRemoveParams,
 } from '@agnes/protocol'
@@ -38,6 +39,13 @@ export function registerWorkspaces(
   catalog: WorkspaceCatalog,
   sessions?: { running(id: string): boolean; archive(id: string): void },
 ): void {
+  endpoint.register('_agnes/v1/workspace.ensure', (params, context) => {
+    if (context.conn.authKind !== 'local' || context.conn.credentialKind !== 'local')
+      throw rpcError('CAPABILITY_DENIED', { reason: 'local owner required' })
+    return workspaceCall<WorkspaceAddResult>(context, async () => ({
+      workspace: await catalog.ensure((params as WorkspaceEnsureParams).name),
+    }))
+  })
   endpoint.register('_agnes/v1/workspace.remove', async (params, context) => {
     if (context.conn.authKind !== 'local' || context.conn.credentialKind !== 'local')
       throw rpcError('CAPABILITY_DENIED', { reason: 'local owner required' })

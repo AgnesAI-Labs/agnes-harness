@@ -4,6 +4,12 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+Journal-admitted session effect services of a plugin row declaring `wake: true` receive
+`ServiceContext.wake`. Its target is bound by the Host to the invocation's session, actor,
+producer activation and generation. Queries and profile services receive no binding port;
+retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
+system-input wake path, without owner-identity input or additional approval authority.
+
 - A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
   `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
   Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
@@ -55,6 +61,80 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.35.0
+
+Introduce an opt-in desktop companion contract for host-reviewed releases. The Host
+checks the installed row against its own approved source, revision, tree and capabilities.
+Only the approved managed service receives `ProfileManagedInit.companion.stateDirectory`,
+an owner-only directory stable across restarts in that profile. Use `init.assertCurrent()`
+to verify the release before starting work. During a stream, `init.companion.assertActive()`
+checks the current instance and activation without rereading the release. Register cleanup
+with `init.onShutdown()` to release running resources after revocation.
+The same grant exposes `init.companion.models.catalog()` and `infer(input, signal)`
+for the profile's configured image and tool models. The Host keeps the credentials,
+isolates requests from sessions and cancels calls when the model profile changes.
+Existing plugins and bundled applications require no migration.
+
+## 5.34.0
+
+- Tools and hooks of any installed plugin may use `ctx.sideCall` and `ctx.self.sideModels`. The row
+  injects `sideCall` and declares `model: true`; trusting the plugin is the grant. Calls stop in every
+  open session once the plugin is disabled, updated or no longer trusted (`E_CLOSED`,
+  `plugin-inactive`).
+- That grant covers a row that only a bundle or a preset enables, and enabling the same version again
+  restores it. A failing hook of a plugin whose grant was withdrawn does not block. When the Host
+  cannot read the plugin's state, it refuses only that call (`E_CLOSED`, `plugin-state-unknown`).
+- The hooks of such a plugin may ask for a longer time limit with `timeoutMs`, up to the existing caps:
+  15,000 ms for `turn_stopping` and `tool_result`, 3,500 ms for `tool_call`.
+- Session side calls report `finishReason`, except on a replayed result, and the unparsed `text` of an
+  `invalid-output` failure.
+
+See [Model calls from tools and hooks](../../../docs/extend/tool-models.md).
+
+## 5.33.0
+
+- Added `ProfileModelsPort` as `ProfileManagedInit.models`: a profile-scoped, in-process managed
+  service whose plugin declares `model: true` lists the owner's configured models and calls them
+  with no session open. The Host keeps the credentials, records the usage of each call for the
+  plugin's detail page, runs at most 16 calls of one plugin at once and never retries.
+- `SideModelEntry` may carry `default`, `unavailable`, `contextWindow` and `maxOutputTokens`.
+- `SideCallResult` may carry `finishReason`, the unparsed `text` of an `invalid-output` failure, and
+  `usage.unpriced`. Only `ProfileModelsPort.invoke` reports them; session side calls are unchanged.
+
+See [Background model calls](../../../docs/extend/background-models.md).
+
+## 5.32.0
+
+- Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI
+  components (with empty `actionIds` and `actions`, literal static data, and exact manifest
+  `fallback`/`propsSchema`/`maxPropsBytes` validation) alongside native `detail-card`.
+- Added optional `supportsCustomNavigationCard?: true` capability probe to `BoundWakes`.
+- Added fail-closed `UNDECLARED_CUSTOM_COMPONENT` validation signal so undeclared custom
+  navigation cards downgrade safely without dropping wake delivery.
+
+## 5.31.0
+
+- Re-exported `NavigationCardPayload` and `NavigationCardTarget` from `@agnes/protocol` for read-only
+  inline detail-card navigation cards.
+- Added optional `navigationCard?: NavigationCardPayload` to `BoundWakeInput` and optional
+  `supportsNavigationCard?: true` capability probe to `BoundWakes`.
+- Documented the optional `ToolResult.details.navigationCard` convention while preserving
+  `ToolResult.details?: JsonValue`.
+
+- Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128
+  unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`). Declared shared tools are statically
+  validated against tool-injecting plugin capability declarations, sealed into `capabilityHash`,
+  persisted across lockfile and runtime snapshots, and remain visible in session tool scopes even
+  when none of the package's bundles are active.
+- Built-in `skill_read` and `skill_read_file` tools return structured JSON outputs alongside their
+  readable text.
+
+- Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the
+  declared, server-admitted start effect. It carries the verified task reference and target
+  ordinary session, plus `bindWake()` for that session's first system input. Caller parameters
+  cannot create the port, change its target or authorize later writes. Other service invocations
+  receive no handoff port. Use matching Host and client builds for the reviewed handoff declaration.
 
 ## 5.30.0
 

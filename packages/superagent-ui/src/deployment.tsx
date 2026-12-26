@@ -7,7 +7,7 @@ import { InfoTip } from './controls.js'
 import { usePanel } from './provider.js'
 import { Field, Fields } from './settings-kit.js'
 import { setupText } from './text.js'
-import { CheckSetupButton, Hint, KeyValues, Section, SetupMessage } from './widgets.js'
+import { Hint, KeyValues, Section, SetupNotice } from './widgets.js'
 
 /** The plugins page of AGH, on the Superagent plugin. */
 export const PLUGIN_PAGE = '?page=plugins&tab=plugins&view=plugin%3A%40agnes%2Fsuperagent'
@@ -23,16 +23,9 @@ export function DeploymentPage({ setup }: { setup: SetupView }) {
       : t('deploymentFeishuNone')
   return (
     <div className="dt-form">
+      <Hint>{t('deploymentIntro')}</Hint>
+      {setup.problem && <SetupNotice problem={setup.problem} />}
       <Fields disabled>
-        <Hint>{t('deploymentIntro')}</Hint>
-        {setup.problem && (
-          <div className="dt-row-buttons">
-            <p className="dt-error" role="status">
-              <SetupMessage problem={setup.problem} lead />
-            </p>
-            <CheckSetupButton />
-          </div>
-        )}
         <Section title={t('deploymentDerived')} hint={t('deploymentDerivedHint')}>
           <KeyValues
             rows={[

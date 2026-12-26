@@ -7,6 +7,8 @@ export type WorkbenchContext = {
   terminalBackend?:
     | { platform: string | undefined; remoteOrigin: string | undefined; backend?: string }
     | undefined
+  /** False when the dock hides or covers a mounted panel. Omitted means visible. */
+  panelVisible?: boolean
   session?: Session | undefined
   timeline?: UITimeline | undefined
   workspace?: { name: string; path: string }

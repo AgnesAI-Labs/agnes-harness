@@ -49,12 +49,7 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
     kind === 'video' ? 100 * 1024 * 1024 : kind === 'image' ? 25 * 1024 * 1024 : 1024 * 1024
   const previewable = Boolean(kind) && file.artifact.size <= maxPreviewBytes
   const autoInlineMedia = Boolean(inline && previewable && (isRasterImage || isVideo))
-  // Inline cards carry no action of their own, so the row text must say what clicking does.
-  const unsupported = previewable
-    ? undefined
-    : zh
-      ? '不支持站内预览，点击下载'
-      : 'No in-app preview — click to download'
+  const inlineDownload = inline && !previewable
   async function loadResource() {
     setBusy(true)
     setError(undefined)
@@ -213,27 +208,41 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
       className: 'deliverable-file',
       'data-testid': 'deliverable-file',
       'data-placement': inline ? 'inline' : 'workbench',
+      'data-inline-download': inlineDownload || undefined,
       'data-open': !!preview,
     },
     h(ListRow, {
       variant: 'file',
       title: file.name,
       titleClassName: 'deliverable-target',
-      titleLabel: `${previewable ? (zh ? '打开' : 'Open') : zh ? '下载' : 'Download'}: ${file.name}`,
-      description: [subtitle ?? [file.description, formatted].filter(Boolean).join(' · '), unsupported]
-        .filter(Boolean)
-        .join(' · '),
+      titleLabel: `${zh ? '打开' : 'Open'}: ${file.name}`,
+      description: subtitle ?? [formatted, file.description].filter(Boolean).join(' · '),
+      meta: inlineDownload ? (zh ? '不支持站内预览' : 'No in-app preview') : undefined,
       icon: h('span', { className: 'deliverable-tile', 'data-type': type }, h(Icon, { name: icon })),
       // Workbench titles are labels; the explicit Open action owns preview activation.
-      onOpen: inline
-        ? () => {
-            void open()
-          }
-        : undefined,
-      // A card inside an answer opens on click and shows no trailing action, so no lone menu
-      // chevron floats beside it. The workbench card keeps the Open / Open-with split control.
+      onOpen:
+        inline && previewable
+          ? () => {
+              void open()
+            }
+          : undefined,
       actions: inline
-        ? undefined
+        ? inlineDownload &&
+          h(
+            Button,
+            {
+              size: 'small',
+              appearance: 'ghost',
+              'data-testid': 'deliverable-download',
+              'aria-label': zh ? `下载：${file.name}` : `Download: ${file.name}`,
+              disabled: busy,
+              icon: h(Icon, { name: 'download', size: 14 }),
+              onClick: () => {
+                void download()
+              },
+            },
+            zh ? '下载' : 'Download',
+          )
         : h(
             Fragment,
             null,

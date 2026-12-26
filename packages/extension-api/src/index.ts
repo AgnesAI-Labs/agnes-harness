@@ -1,5 +1,9 @@
-export type { SystemInput, SystemInputPresentation } from '@agnes/protocol'
-
+export type {
+  NavigationCardPayload,
+  NavigationCardTarget,
+  SystemInput,
+  SystemInputPresentation,
+} from '@agnes/protocol'
 // `@agnes/extension-api` author API version (independent semver). Compare the manifest `apiRange`
 // against it; a mismatch yields `E_API_RANGE`.
 
@@ -54,6 +58,7 @@ export * from './persistence.js'
 export * from './plugin-config.js'
 export * from './plugin-context.js'
 export * from './process.js'
+export * from './profile-models.js'
 export * from './profile-runtime.js'
 export * from './profile-services.js'
 export * from './projections.js'

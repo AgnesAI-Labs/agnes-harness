@@ -1,5 +1,7 @@
 import type { EnqueueMsg } from '@agnes/core'
-import type { Actor, SystemInput } from '@agnes/protocol'
+import type { Actor, NavigationCardPayload, SystemInput } from '@agnes/protocol'
+
+export const HANDOFF_SESSION_PREFIX = 'handoff:'
 
 /** All platform notification producers share atomic historical command deduplication. */
 export async function enqueueSystemInput(
@@ -7,7 +9,7 @@ export async function enqueueSystemInput(
     enqueue(
       target: 'next-turn' | 'next-step',
       message: EnqueueMsg,
-      options?: { dedupeByCommandId?: boolean },
+      options?: { dedupeByCommandId?: boolean; requireFirst?: boolean },
     ): Promise<number>
   },
   key: string,
@@ -15,6 +17,8 @@ export async function enqueueSystemInput(
   actor: Actor,
   signal: AbortSignal,
   target: 'next-turn' | 'next-step' = 'next-turn',
+  requireFirst = false,
+  navigationCard?: { packageId: string; card: NavigationCardPayload },
 ): Promise<number> {
   signal.throwIfAborted()
   return session.enqueue(
@@ -27,7 +31,8 @@ export async function enqueueSystemInput(
       kind: 'follow_up',
       trust: 'untrusted',
       origin: 'system',
+      ...(navigationCard ? { navigationCard } : {}),
     },
-    { dedupeByCommandId: true },
+    requireFirst ? { requireFirst: true } : { dedupeByCommandId: true },
   )
 }

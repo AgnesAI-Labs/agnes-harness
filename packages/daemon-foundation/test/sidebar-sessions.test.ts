@@ -299,24 +299,56 @@ it('uses owner SQL capabilities and atomically invalidates pages for an independ
     const t = adapt(reader.tables('@agnes/daemon').table('session_workspaces')),
       s = setup(t)
     pages = new SidebarSessions(t, s.workspaces)
-    for (let i = 0; i < 6; i++) s.add(`s${i}`)
-    const groupId = workspaceIdFor('/repo'),
-      first = await pages.list('owner', { groupId })
     const other = setup(adapt(writer.tables('@agnes/daemon').table('session_workspaces')))
+    const groupId = workspaceIdFor('/repo')
+    const empty = await pages.groups('owner')
+    const repo = empty.items.find((g) => g.groupId === groupId)
+    ok(repo)
+    expect(repo).toMatchObject({ total: 0, lastMessageAt: null, ready: true })
+    other.add('s0')
+    const populated = await pages.groups('owner')
+    const updated = populated.items.find((g) => g.groupId === groupId)
+    expect(updated).toMatchObject({ total: 1, lastMessageAt: '2026-10-16T00:00:00.000Z', ready: true })
+    expect(updated?.revision).not.toBe(repo.revision)
+    expect(await pages.list('owner', { groupId })).toMatchObject({ total: 1, revision: updated?.revision })
+
+    const foreign = await pages.groups('other')
+    other.add('foreign', '/repo', 'other')
+    expect(await pages.groups('owner')).toEqual(populated)
+    const theirs = (await pages.groups('other')).items.find((g) => g.groupId === groupId)
+    expect(theirs?.revision).not.toBe(foreign.items.find((g) => g.groupId === groupId)?.revision)
+    expect(await pages.list('other', { groupId })).toMatchObject({ total: 1, revision: theirs?.revision })
+
+    for (let i = 1; i < 6; i++) s.add(`s${i}`)
+    const first = await pages.list('owner', { groupId })
+    ok(first.next)
     other.add('imported', '/repo', 'owner', '2026-10-17T00:00:00Z')
-    await expect(pages.list('owner', { groupId, cursor: first.next! })).rejects.toMatchObject({
+    await expect(pages.list('owner', { groupId, cursor: first.next })).rejects.toMatchObject({
       data: { code: 'SESSION_SIDEBAR_CURSOR_STALE' },
     })
-    expect((await pages.list('owner', { groupId })).items[0]?.sessionId).toBe('imported')
-    const unassigned = (await pages.groups('owner')).items.find((g) => g.groupId === 'unassigned')!
+    const imported = await pages.list('owner', { groupId })
+    expect(imported.items[0]?.sessionId).toBe('imported')
+    const unassigned = (await pages.groups('owner')).items.find((g) => g.groupId === 'unassigned')
+    ok(unassigned)
     other.add('registered-later', '/later')
-    expect((await pages.groups('owner')).items.find((g) => g.groupId === 'unassigned')?.revision).not.toBe(
-      unassigned.revision,
-    )
-    other.registry.put({ path: '/later', name: 'later' }, '2026-10-15T00:00:00Z')
-    expect(
-      (await pages.list('owner', { groupId: workspaceIdFor('/later') })).items.map((x) => x.sessionId),
-    ).toEqual(['registered-later'])
+    const pending = (await pages.groups('owner')).items.find((g) => g.groupId === 'unassigned')
+    expect(pending?.revision).not.toBe(unassigned.revision)
+    expect(pending?.total).toBe(1)
+    const later = other.registry.put({ path: '/later', name: 'later' }, '2026-10-15T00:00:00Z')
+    const registered = await pages.groups('owner')
+    expect(registered.items.find((g) => g.groupId === groupId)).toMatchObject({
+      total: 7,
+      lastMessageAt: '2026-10-17T00:00:00.000Z',
+      revision: imported.revision,
+    })
+    expect(registered.items.find((g) => g.groupId === 'unassigned')?.total).toBe(0)
+    const moved = await pages.list('owner', { groupId: later.workspaceId })
+    expect(moved.items.map((x) => x.sessionId)).toEqual(['registered-later'])
+    expect(registered.items.find((g) => g.groupId === later.workspaceId)).toMatchObject({
+      total: 1,
+      lastMessageAt: '2026-10-16T00:00:00.000Z',
+      revision: moved.revision,
+    })
   } finally {
     await pages?.close()
     await writer.close()

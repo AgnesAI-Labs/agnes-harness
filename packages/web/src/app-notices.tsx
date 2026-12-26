@@ -1,6 +1,8 @@
 import { presentationRoles } from '@agnes/web-client'
+import { errorNotice, type Translate } from '@agnes/web-conversation/presentation'
 import { tr as t } from '@agnes/web-foundation/locale-bridge'
 import {
+  appServerErrorMessage,
   Banner,
   Button,
   createExternalStore,
@@ -12,9 +14,42 @@ import {
   useDocumentLanguage,
   useStoreSelector,
 } from '@agnes/web-ui'
+import { attachmentErrorMessage } from '@agnes/web-units/composer-errors'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createOperationFeedback } from './operation-feedback.js'
 import type { ReconnectPhase } from './reconnect.js'
+
+export function appErrorMessage(error: unknown, t: Translate, locale: string): string {
+  const attachment = attachmentErrorMessage(error, t)
+  if (attachment) return attachment
+  const publicMessage = appServerErrorMessage(error, locale)
+  if (publicMessage) return publicMessage
+  // Provider values are redacted by settings before leaving that controller.
+  const message = error instanceof Error ? error.message : t('app.error.fallback')
+  const diagnostic =
+    error instanceof Error && 'data' in error && error.data && typeof error.data === 'object'
+      ? (error.data as {
+          code?: unknown
+          reason?: unknown
+          diagnosticId?: unknown
+          diagnosticUnavailable?: unknown
+          modelRoute?: unknown
+          error?: { code?: unknown }
+        })
+      : undefined
+  return errorNotice(
+    message,
+    diagnostic?.diagnosticId,
+    diagnostic?.diagnosticUnavailable,
+    diagnostic?.code === 'CONFIG_CREDENTIAL_REJECTED'
+      ? 'AUTH'
+      : diagnostic?.code === 'TURN_ERROR'
+        ? diagnostic.error?.code
+        : diagnostic?.code,
+    diagnostic?.reason,
+    t,
+  )
+}
 
 export type NoticeText = string | (() => string)
 const noticeText = (value: NoticeText): string => (typeof value === 'function' ? value() : value)
@@ -53,10 +88,10 @@ type ReadOnlyNoticeView = {
   scan?: Readonly<{ fromSeq: number; throughSeq: number }>
 }
 const readOnlyStore = createExternalStore<ReadOnlyNoticeView | undefined>(undefined)
-const presentationReload = createExternalStore(false)
+const presentationReload = createExternalStore<'withdrawn' | 'mount-failed' | undefined>(undefined)
 
-export function requirePresentationReload(): void {
-  presentationReload.set(true)
+export function requirePresentationReload(reason: 'withdrawn' | 'mount-failed' = 'withdrawn'): void {
+  if (presentationReload.getSnapshot() !== 'withdrawn') presentationReload.set(reason)
 }
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed'
 const reconnectStore = createExternalStore<{
@@ -168,9 +203,19 @@ export function AppNotice() {
           data-testid="presentation-reload-required"
           action={{ label: zh ? '重新加载' : 'Reload', onSelect: () => window.location.reload() }}
         >
-          {zh
-            ? '插件界面的授权已失效。重新加载页面，以清除旧界面仍留在本页的代码。'
-            : 'Plugin UI approval is no longer valid. Reload to clear code left in this page by the previous interface.'}
+          {reloadRequired === 'mount-failed'
+            ? zh
+              ? '插件界面未能载入。重新加载可重试，也可以进入恢复页面撤销该界面的批准。'
+              : 'Plugin UI did not load. Reload to retry, or open the recovery page to revoke its approval.'
+            : zh
+              ? '插件界面的授权已失效。重新加载页面，以清除旧界面仍留在本页的代码。'
+              : 'Plugin UI approval is no longer valid. Reload to clear code left in this page by the previous interface.'}
+          {reloadRequired === 'mount-failed' && (
+            <>
+              {' '}
+              <a href="/?admin">{zh ? '应用恢复' : 'Recovery'}</a>
+            </>
+          )}
         </StatusMessage>
       )}
       {diagnostics

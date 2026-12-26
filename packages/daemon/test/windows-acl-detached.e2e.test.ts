@@ -278,7 +278,7 @@ for (const version of ['5.1', '7'] as const)
             text: "'count-' + $count; exit 7\r",
           })
           const result = await settled(session, jobId)
-          expect(result.code).toBe(7)
+          expect(result, JSON.stringify(result)).toMatchObject({ status: 'failed', code: 7 })
           expect(result.stdout).toContain('count-1')
         } finally {
           if ((await session.jobsRead(jobId)).job?.status === 'running')

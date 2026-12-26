@@ -1,4 +1,8 @@
-export { marketplaceSkillDocument, remoteCatalogBase } from '@agnes/package-manager'
+export {
+  APPROVED_COMPANION_RELEASES,
+  marketplaceSkillDocument,
+  remoteCatalogBase,
+} from '@agnes/package-manager'
 export {
   type AdminSurfaceAction,
   type AdminSurfaceLink,
@@ -40,6 +44,12 @@ export {
   packageOperationTerminal,
   type StoredPackageOperation,
 } from './operations.js'
+export type {
+  AdditiveClientServiceProof,
+  ClientModuleHandoffAdmission,
+  ClientModuleHandoffDispatch,
+  ClientModuleHandoffRequest,
+} from './package-client-modules.js'
 export {
   configurationReadOnly,
   denyPackageAdminAuthority,

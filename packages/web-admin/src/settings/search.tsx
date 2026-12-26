@@ -24,8 +24,8 @@ import {
   SettingsList,
   SettingsPageActions,
   SettingsPageDescription,
+  SettingsPickerSelect,
   SettingsSection,
-  SettingsSelect,
   SettingsState,
   SettingsTechnicalDetails,
   SettingsToolbar,
@@ -644,7 +644,7 @@ export function SearchPanel({
         <form id="search-settings-editor" className="capability-form" onSubmit={(event) => void save(event)}>
           <div className="capability-editor-card">
             <Field label={ux('provider')}>
-              <SettingsSelect
+              <SettingsPickerSelect
                 id="search-edit-provider"
                 data-testid="search-edit-provider"
                 aria-label={ux('provider')}
@@ -660,7 +660,7 @@ export function SearchPanel({
                     {row.label}
                   </option>
                 ))}
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </Field>
             <Field
               label={t('searchApiKey')}

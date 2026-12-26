@@ -17,6 +17,7 @@ import type { ChannelAuthProviderEntry } from './channel-auth.js'
 import type { ChannelRuntimeFactory } from './channel-runtime.js'
 import type { ChannelTargets } from './channel-targets.js'
 import type { ProfileManagedResources } from './managed.js'
+import type { CompanionProvision } from './managed-helpers.js'
 import { registerManagedServices } from './managed-services.js'
 import { ownedStore } from './owned-store.js'
 import { markPreSendUnavailable } from './session-channel-hub.js'
@@ -47,6 +48,7 @@ export function installProfileRuntime(
     hostGrants?(origin: Readonly<RowOrigin>): HostCapabilityGrant
     /** Backend inputs for rows whose release grant includes `bundledApp`. */
     bundledApp?: BundledAppHost
+    companion?: Omit<CompanionProvision, 'current'>
     namespace(owner: string, name: string): import('@agnes/extension-api').PersistenceMetadataNamespace
     describe(
       packageId: string,
@@ -327,6 +329,7 @@ export function installProfileRuntime(
         )
       if (!descriptor || descriptor.artifact.kind !== 'in-process' || row.capabilities?.store !== true)
         throw rpcError('CAPABILITY_DENIED')
+      const companionHost = descriptor.id === 'skypilot' ? deps.companion : undefined
       const grants = deps.hostGrants?.(row.origin)
       // An installed snapshot can outlive its release grant during an upgrade.
       // Keep it dormant before it can acquire the managed process marker. A
@@ -345,6 +348,10 @@ export function installProfileRuntime(
         deps.bundledApp && grants?.bundledApp === true
           ? { host: deps.bundledApp, packageId: row.origin.packageId, service: definition.id }
           : undefined
+      const companion =
+        companionHost && grants?.companion === 'skypilot'
+          ? { ...companionHost, current: () => deps.hostGrants?.(row.origin).companion === 'skypilot' }
+          : undefined
       const legacyChannelServices =
         definition.id === 'channel' &&
         channelServiceCapabilities().every((cap) =>
@@ -355,6 +362,7 @@ export function installProfileRuntime(
         ...row,
         packageId: row.origin.packageId,
         wakesAllowed: row.capabilities?.wake === true,
+        ...(row.capabilities?.model === true ? { modelsRow: row.origin.rowId } : {}),
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
@@ -369,6 +377,7 @@ export function installProfileRuntime(
               },
             }
           : {}),
+        ...(companion ? { companion } : {}),
         definition,
         descriptor,
         store: ownedStore(deps.namespace(row.owner, `managed:${definition.id}`), () => {}, true),

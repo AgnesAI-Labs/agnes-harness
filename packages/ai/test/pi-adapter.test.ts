@@ -986,8 +986,9 @@ describe('PiAdapter', () => {
           expect(events).toMatchObject([
             {
               type: 'error',
-              code: outcome === 'cancel' ? 'ABORTED' : 'TIMEOUT',
-              retryable: false,
+              code: outcome === 'cancel' ? 'ABORTED' : 'TRANSPORT',
+              retryable: outcome === 'deadline',
+              dispatched: false,
             },
           ])
           expect(ledger.read(key)?.count).toBe(2)
@@ -1046,6 +1047,26 @@ describe('PiAdapter', () => {
     const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, sleep: async () => {} })
     const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
     expect(events.filter((e) => e.type === 'text_delta')).toEqual([{ type: 'text_delta', delta: 'ready' }])
+    expect(wire.seen).toHaveLength(2)
+  })
+
+  it('counts billed incomplete attempts without forwarding their provisional thinking', async () => {
+    const billed: AssistantMessageEvent = {
+      type: 'error',
+      reason: 'error',
+      error: assistant({ stopReason: 'error', errorMessage: 'unexpected EOF', usage: assistant().usage }),
+    }
+    const wire = fakeStream([
+      [{ type: 'thinking_delta', contentIndex: 0, delta: 'draft', partial }, billed],
+      [billed],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, sleep: async () => {} })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 6, output: 4, cacheRead: 2, cacheWrite: 0 } },
+      { type: 'error', code: 'TRANSPORT', retryable: false },
+    ])
     expect(wire.seen).toHaveLength(2)
   })
 
@@ -1255,7 +1276,9 @@ describe('PiAdapter', () => {
       }),
     )
     expect(over.seen).toHaveLength(1)
-    expect(refused).toMatchObject([{ type: 'error', code: 'RATE_LIMIT', retryAfterMs: 30_000 }])
+    expect(refused).toMatchObject([
+      { type: 'error', code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000 },
+    ])
 
     const waits: number[] = []
     const within = fakeStream([
@@ -1292,6 +1315,33 @@ describe('PiAdapter', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(wire.seen).toHaveLength(2)
       expect((await pending).at(-1)).toMatchObject({ type: 'error', retryable: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an out-of-request server minimum across an early invocation', async () => {
+    vi.useFakeTimers()
+    try {
+      const wire = fakeStream([
+        [err('429 Too Many Requests, retry-after: 30')],
+        [{ type: 'done', reason: 'stop', message: assistant() }],
+      ])
+      const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, maxRetries: 2 })
+      const request = fakeRequest({ route: 'gw', model: 'flash' })
+      const options = { ...opts(), timeoutMs: { firstToken: 100, total: 1000 } }
+      await expect(collect(adapter.stream('gw', request, options))).resolves.toMatchObject([
+        { code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000 },
+      ])
+      await expect(collect(adapter.stream('gw', request, options))).resolves.toMatchObject([
+        { code: 'RATE_LIMIT', retryable: true, retryAfterMs: 30_000, dispatched: false },
+      ])
+      await vi.advanceTimersByTimeAsync(29_999)
+      const pending = collect(adapter.stream('gw', request, options))
+      expect(wire.seen).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await pending).at(-1)).toMatchObject({ type: 'done' })
+      expect(wire.seen).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }
@@ -1409,6 +1459,27 @@ describe('PiAdapter', () => {
     const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
+  })
+
+  it.each(['EOF', 'exception'])('reports %s without resending after a text delta', async (end) => {
+    const wire = fakeStream([
+      [{ type: 'text_delta', contentIndex: 0, delta: 'prefix', partial }],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({
+      manualRoutes: [route],
+      async *streamImpl(...args) {
+        yield* wire.impl(...args)
+        if (end === 'exception') throw new Error('unexpected EOF')
+      },
+      sleep: async () => {},
+    })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events).toMatchObject([
+      { type: 'text_delta', delta: 'prefix' },
+      { type: 'error', code: 'TRANSPORT', retryable: true },
+    ])
+    expect(wire.seen).toHaveLength(1)
   })
 
   // Provider error text quotes request material and sometimes credentials, so what reaches an event

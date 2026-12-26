@@ -3,15 +3,17 @@ import type { Client, Session } from '@agnes/sdk/browser'
 import type { IntelligentUiServer } from './types.js'
 
 export function intelligentUiServer(client: Client, session: Session): IntelligentUiServer {
-  let recoveryNotice = () => {}
+  const sharedSession: Session & { joinEventStream?: () => Promise<void> } = session
+  let listening: { onGap: () => void } | undefined
   return {
     read: (params) => client.call<UiReadResult>('_agnes/v1/ui.read', params),
     refresh: (params) => client.call<UiSurfaceRecord>('_agnes/v1/ui.refresh', params),
     action: (params) => client.call<UiActionReceipt>('_agnes/v1/ui.action', params),
     listen(onEvent, onGap) {
-      recoveryNotice = onGap
+      const subscription = { onGap }
+      listening = subscription
       const listener: Parameters<typeof session.listeners.add>[0] = (method, params) => {
-        if (method !== '_agnes/v1/session.event') return
+        if (listening !== subscription || method !== '_agnes/v1/session.event') return
         const event = params.event
         if (
           !event ||
@@ -28,6 +30,7 @@ export function intelligentUiServer(client: Client, session: Session): Intellige
       const stops = ['reconnecting', 'reconnected', 'closed', 'gap', 'generationChanged'] as const
       const off = stops.map((name) =>
         client.on(name, (payload) => {
+          if (listening !== subscription) return
           if (name === 'gap' || name === 'generationChanged') {
             if (
               !payload ||
@@ -41,18 +44,18 @@ export function intelligentUiServer(client: Client, session: Session): Intellige
         }),
       )
       return () => {
+        if (listening === subscription) listening = undefined
         session.listeners.delete(listener)
         for (const stop of off) stop()
-        recoveryNotice = () => {}
       }
     },
     async attach(afterSeq) {
-      // The conversation owns the shared full event subscription. Never replace its filter or
-      // advance its admitted cursor to the UI watermark: that could drop conversation facts.
-      if (!session.attached) await session.attach({ filter: session.filter })
-      // An initial attach without a generation may start after our read. Re-read its high water
-      // mark rather than claiming that the missing interval is empty.
-      if (session.lastServerSeq > afterSeq) recoveryNotice()
+      const subscription = listening
+      // The UI watermark is for projection recovery. The session owns its event filter and cursor.
+      if (typeof sharedSession.joinEventStream === 'function') await sharedSession.joinEventStream()
+      else if (!session.attached) await session.attach({ filter: session.filter })
+      if (subscription === listening && !session.closed && session.lastServerSeq > afterSeq)
+        subscription?.onGap()
     },
   }
 }

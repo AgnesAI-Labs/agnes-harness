@@ -90,6 +90,7 @@ it('still activates provider setup after the package lock changed in-process', a
     composition: {},
     compositionSources: {},
     bundleCatalog: { 'test/legacy-preset#main': { id: 'test/legacy-preset#main', document: {} } },
+    packageSharedTools: { 'test/legacy-preset': ['legacy_read'] },
     bundlePresets: {},
     adminBundles: [],
     provider: {
@@ -118,6 +119,8 @@ it('still activates provider setup after the package lock changed in-process', a
   expect(application.profile().packages).toEqual(initial.packages)
   expect(application.profile().composition).toBeUndefined()
   expect(application.profile().bundleCatalog).toBeUndefined()
+  expect(application.profile().packageSharedTools).toBeUndefined()
+  expect(application.restartPending()).toBe(false)
 })
 
 it('acknowledges presentation-only CAS revisions without activating an execution profile or reporting restart', async () => {

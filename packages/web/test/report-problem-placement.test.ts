@@ -1,8 +1,8 @@
-import { readUiCss, readWebStyleSource } from '../../../tools/web-style-source.mjs'
 /** @vitest-environment happy-dom */
 
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readUiCss, readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
 
 describe('report-problem button placement', () => {
@@ -44,16 +44,25 @@ describe('report-problem button placement', () => {
     expect(button.getAttribute('aria-label')).toBe('Report a problem')
     // Only the shared Tooltip names this action; a native title would double it up.
     expect(button.getAttribute('title')).toBeNull()
-    expect(button.querySelector('svg[aria-hidden="true"][data-agnes-region="icon"]')).not.toBeNull()
+    expect(
+      button.querySelector('svg[aria-hidden="true"][data-size="20"] path[fill="currentColor"]'),
+    ).not.toBeNull()
   })
 
-  it('draws a hairline and a raised sliding thumb with reduced-motion rules', () => {
+  it('spaces the artwork 28px from its neighbors and uses the shared segmented track', () => {
     const css = readWebStyleSource(resolve(__dirname, '../public/style.css'))
     const shared = readUiCss(resolve(__dirname, '../../web-ui/src/refinement.css'))
     const rule = (selector: string, source = css) =>
       new RegExp(`^\\s*${selector.replace(/[.#]/g, '\\$&')} \\{([^}]*)\\}`, 'm').exec(source)?.[1]
-    expect(rule('.topbar-row')).toMatch(/border-bottom: var\(--hairline\) solid var\(--agnes-line-hairline\)/)
-    // The view switch is a segmented track, not underlined text tabs.
+    expect(rule('.session-tabs-bar')).toContain('--topbar-action-gap: var(--s28)')
+    expect(rule('.session-tabs-bar')).toContain('gap: calc(var(--topbar-action-gap) - var(--s4))')
+    expect(rule('.topbar-actions')).toContain('gap: calc(var(--topbar-action-gap) - var(--s8))')
+    expect(rule('.session-view-switch.agh-segmented')).toContain('grid-auto-columns: 1fr')
+    expect(rule('.session-view-switch.agh-segmented')).toContain('block-size: var(--s32)')
+    expect(rule('.session-view-switch.agh-segmented')).toContain('background: var(--agnes-bg-fill)')
+    expect(rule('.session-view-switch.agh-segmented > .agh-segmented-option')).toContain(
+      'padding-inline: var(--s16)',
+    )
     expect(rule('.agh-segmented', shared)).toMatch(/background: var\(--agnes-segment-track\)/)
     expect(rule('.agh-segmented-thumb', shared)).toContain('background: var(--agnes-bg-control)')
     const reduced = shared.slice(shared.indexOf('@media (prefers-reduced-motion: reduce)'))

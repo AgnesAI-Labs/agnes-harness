@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   estimateTokens,
@@ -7,18 +7,17 @@ import {
   type ModelRequestTrace,
   type ModelRequestTraceHandle,
 } from '@agnes/extension-api'
-import { withConfigurationLock } from '@agnes/host-common/configuration-lock'
 import type { JsonValue, ModelRequestAttempt, ModelRequestSnapshot, RequestBody } from '@agnes/protocol'
 import { validateAgainst } from '@agnes/protocol'
 import {
   ModelRequestAttempt as AttemptSchema,
   ModelRequestSnapshot as SnapshotSchema,
 } from '@agnes/protocol/gen/agnes-v1'
+import { queueTraceOperation } from './request-trace-queue.js'
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 const secretKey =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|headers|credentials?|(?:x[-_]?)?api[-_]?key|password|secret|client[-_]?secret|private[-_]?key|token|access[-_]?token|refresh[-_]?token)$/i
-const queues = new Map<string, Promise<unknown>>()
 // Do not release the process lock while a rejected sibling still writes files or updates the index.
 async function settled<T>(tasks: Promise<T>[]): Promise<T[]> {
   return (await Promise.allSettled(tasks)).map((result) => {
@@ -152,25 +151,28 @@ export class RequestTraceStore implements ModelRequestTrace {
   ) {
     this.dir = join(dataDir, 'model-requests', digest(profile))
   }
-  private async serial<T>(action: () => Promise<T>): Promise<T> {
-    const previous = queues.get(this.dir) ?? Promise.resolve()
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        await mkdir(this.dir, { recursive: true, mode: 0o700 })
-        // Sessions can live in different workers. Hold one crash-released process lock over blob,
-        // record and GC mutations so a collector never removes another worker's pending blobs.
-        return withConfigurationLock(`${this.dir}.lock.sqlite`, async () => {
-          await this.reconcile()
-          this.admissionFailed = false
-          return action()
-        })
-      })
-    queues.set(this.dir, next)
+  private serial<T>(action: () => Promise<T>, write = false): Promise<T> {
+    return queueTraceOperation(
+      this.dir,
+      async () => {
+        await this.reconcile()
+        this.admissionFailed = false
+      },
+      action,
+      write ? { owner: this, reusable: () => !this.admissionFailed } : undefined,
+    )
+  }
+  private writeSerial<T>(action: () => Promise<T>): Promise<T> {
+    return this.serial(action, true)
+  }
+  private async exists(file: string): Promise<boolean> {
     try {
-      return await next
-    } finally {
-      if (queues.get(this.dir) === next) queues.delete(this.dir)
+      await stat(file)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      this.admissionFailed = true
+      throw error
     }
   }
   private async write(file: string, value: CallRecord): Promise<void> {
@@ -189,7 +191,9 @@ export class RequestTraceStore implements ModelRequestTrace {
       throw error
     } finally {
       this.reservedBytes -= Buffer.byteLength(text)
-      await unlink(tmp).catch(() => undefined)
+      await unlink(tmp).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') this.admissionFailed = true
+      })
     }
   }
   private admit(bytes: number): void {
@@ -204,12 +208,7 @@ export class RequestTraceStore implements ModelRequestTrace {
     const text = JSON.stringify(value)
     const hash = digest(text)
     if (Buffer.byteLength(text) > this.limits.callBytes) throw new Error('CAPTURE_LIMIT')
-    try {
-      await stat(join(this.dir, `${hash}.blob.json`))
-      return hash
-    } catch {
-      /* New content. */
-    }
+    if (await this.exists(join(this.dir, `${hash}.blob.json`))) return hash
     this.admit(Buffer.byteLength(text))
     this.reservedBytes += Buffer.byteLength(text)
     try {
@@ -404,8 +403,7 @@ export class RequestTraceStore implements ModelRequestTrace {
     let capturedWireBytes = 0
     if (captureBytes + 1024 <= this.limits.callBytes)
       try {
-        await this.serial(async () => {
-          await mkdir(this.dir, { recursive: true, mode: 0o700 })
+        await this.writeSerial(async () => {
           await this.gc()
           const memory = (safe.sections ?? []).filter(
             (section) => /memory/i.test(section.id) || /memory/i.test(section.source),
@@ -462,13 +460,9 @@ export class RequestTraceStore implements ModelRequestTrace {
       const current = row
       if (!current) return
       try {
-        await this.serial(async () => {
+        await this.writeSerial(async () => {
           // Retention may evict an in-flight record; a late response must not resurrect it.
-          try {
-            await stat(join(this.dir, `${id}.call.json`))
-          } catch {
-            return
-          }
+          if (!(await this.exists(join(this.dir, `${id}.call.json`)))) return
           await persist(current)
           await this.gc()
         })
@@ -533,13 +527,9 @@ export class RequestTraceStore implements ModelRequestTrace {
           return
         }
         try {
-          await this.serial(async () => {
+          await this.writeSerial(async () => {
             if (!row) return
-            try {
-              await stat(join(this.dir, `${id}.call.json`))
-            } catch {
-              return
-            }
+            if (!(await this.exists(join(this.dir, `${id}.call.json`)))) return
             const refs = new Set<string>()
             const pack = async (value: JsonValue, key = ''): Promise<JsonValue> => {
               if (
@@ -736,7 +726,7 @@ export class RequestTraceStore implements ModelRequestTrace {
           if (tag === 'ref' && typeof content === 'string') return this.readBlob(content)
           if (tag === 'value') return content ?? null
           if (tag === 'array' && Array.isArray(content))
-            return Promise.all(content.map((item) => unpack(item, depth + 1)))
+            return settled(content.map((item) => unpack(item, depth + 1)))
           if (tag === 'object' && Array.isArray(content))
             return Object.fromEntries(
               await settled(

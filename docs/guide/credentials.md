@@ -26,15 +26,15 @@ The daemon generates an immutable `secret://generic/<UUID>` id. MCP uses this in
 
 ## Manage credentials in the Web UI
 
-Open **Settings → Permissions → Credentials**. The list shows each name, API-key type, creation date, and the configurations using it. Choose **New credential**, enter a name and secret value, then save. The value starts masked, can be shown while entering it, and is cleared after saving; saved values cannot be retrieved.
+Open **Settings → Permissions & credentials → Credentials**. The list shows each name, API-key type, creation date, and the configurations using it. Choose **New credential**, enter a name and secret value, then save. The value starts masked, can be shown while entering it, and is cleared after saving; saved values cannot be retrieved.
 
 The row menu offers **Rename**, **Replace value**, and **Delete**. Renaming keeps the reference unchanged. To replace the value, enter a new secret and save. The name and reference stay the same. If an MCP service uses the credential, AGH shows a reconnect reminder after saving. Deletion shows the using configurations and is refused while referenced. Remove those references first, or explicitly acknowledge that the configurations will stop working and choose **Delete anyway**. The workbench checks the references again before sending a force-delete request. If the references change, review them and confirm again. If they cannot be refreshed, retry the refresh before confirming.
 
 The MCP add and edit dialog also offers **New credential** beside its saved-credential picker. Saving selects the new credential and preserves the connection draft. Generic credentials are also available in plugin secret-field and trigger credential pickers, alongside existing references. Read-only recovery, insufficient permissions, and an unavailable credential store show an explanation in the page or dialog.
 
-## Public contract
-
 [Cloud connection](remote-frontend.md) Keys also use A's credential store, selected from existing generic credentials through the cloud connection dropdown. A's daemon resolves the reference and verifies it with B without returning the original value to the browser. This exchange requires local administration with `packages.activate`, `credentials.read` and `credentials.write`; metadata-read authority alone is insufficient. The browser retains only the origin/reference binding, currently outside backend configuration-reference counting. Deletion prevents the next cloud authorization; an issued temporary capability remains valid until expiry or disconnection.
+
+## Public contract
 
 | SDK method | App Server method suffix after `_agnes/v1/admin.credentials.` | Input | Result |
 | --- | --- | --- | --- |

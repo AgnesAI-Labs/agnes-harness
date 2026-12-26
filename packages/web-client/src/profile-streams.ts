@@ -50,7 +50,12 @@ export function scopedProfileStreams(
         const stream = await createPluginStreamsClient({
           origin: globalThis.location.origin,
           owner: module.backendOwner,
-          client: { rowId: module.rowId, revision: module.revision, contentDigest: module.contentDigest },
+          client: {
+            rowId: module.rowId,
+            revision: module.revision,
+            contentDigest: module.contentDigest,
+            ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
+          },
           scope: selected?.sessionId
             ? { kind: 'session', profileId: binding.profileId, sessionId: selected.sessionId, laneId: 'main' }
             : { kind: 'profile', profileId: binding.profileId },

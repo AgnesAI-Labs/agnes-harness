@@ -124,10 +124,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
     const client = await runtime.connect()
     const pkg = await install(client, 'tools/e2e-web/fixtures/plugin-config')
     await preferences(page, locale)
-    await page.goto(runtime.url)
-    await chooseWorkspace(page, runtime, locale)
-    await settings(page, locale)
-    await section(page, 'plugins')
+    await page.goto(new URL('/?page=plugins&tab=plugins', runtime.url).href)
     const row = page.locator(`.plugin-row[data-plugin-id="${pkg.id}"]`)
     await expect(row.getByTestId('plugin-summary')).toHaveText(
       locale === 'en' ? 'Coordinates sample work queues for a team.' : '协调团队的样例任务队列。',
@@ -135,6 +132,11 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(row.getByTestId('plugin-declared-provides')).toHaveText(
       locale === 'en' ? 'Includes: Service' : '包含：服务',
     )
+    const badge = row.getByTestId('plugin-purpose-badges')
+    await expect(badge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(badge).toHaveCSS('padding', '0px')
+    await expect(badge).toHaveCSS('font-size', '12px')
+    await expect(row.locator('.agh-list-row-copy > .agh-meta')).toHaveCSS('height', '22px')
     const source = row.getByTestId('plugin-source-badge')
     await expect(source).toHaveAttribute('data-origin', 'local-source')
     await expect(source).toHaveText(locale === 'en' ? 'Local' : '本地')
@@ -143,7 +145,6 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(page.getByTestId('plugin-add-more')).toBeVisible()
     await expect(page.getByTestId('plugin-creator')).toBeVisible()
     await page.keyboard.press('Escape')
-    await page.getByTestId('plugin-filter').click()
     const capability = page.getByRole('combobox', {
       name: locale === 'en' ? 'Capability' : '能力',
       exact: true,
@@ -154,7 +155,6 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await capability.click()
     await page.getByRole('option', { name: locale === 'en' ? 'Service' : '服务', exact: true }).click()
     await expect(row).toHaveCount(1)
-    await page.getByTestId('plugin-filter').click()
     const search = page.locator('#plugin-search')
     await search.fill(locale === 'en' ? 'sample work queues' : '样例任务队列')
     await expect(row).toHaveCount(1)
@@ -213,8 +213,23 @@ for (const locale of ['en', 'zh-CN'] as const) {
     const folders = page.getByTestId('skill-folders')
     await page.getByTestId('skill-folders-toggle').click()
     await folders.getByTestId('context-skill-roots').fill(`${team}\n${missing}`)
-    await folders.getByTestId('skill-folders-save').click()
+    // A resource change re-reads the skill list behind the page; a save made meanwhile must still scan.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const list = '**/admin/resources/api/skills/list'
+    await page.route(list, async (route) => {
+      await held
+      await route.continue()
+    })
+    const reading = page.waitForRequest(list)
+    await page.evaluate(() => window.dispatchEvent(new Event('agnes:resources-changed')))
+    await reading
     const feedback = folders.getByTestId('skill-scan-feedback')
+    await folders.getByTestId('skill-folders-save').click()
+    await expect(feedback).toContainText(locale === 'en' ? 'Scanning folders' : '正在扫描')
+    release()
     await expect(feedback).toContainText(
       locale === 'en' ? 'Found 1 valid skill files; skipped 1.' : '发现 1 项有效技能文件，跳过 1 项。',
     )
@@ -279,3 +294,57 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(page.locator('.agnes-ui-popover')).toBeVisible()
   })
 }
+
+test('a skill switch works while the skills list is read again', async ({ page, runtime }) => {
+  await preferences(page)
+  await page.goto(runtime.url)
+  await chooseWorkspace(page, runtime)
+  await settings(page)
+  await section(page, 'skills')
+  await page.getByTestId('skills-segment-installed').click()
+  const panel = page.locator('[data-plugin-tab]:not([hidden]) .plugins-page-resources')
+  const toggle = panel.locator('.resource-row', { hasText: 'e2e-playbook' }).getByRole('switch')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  /** Holds the replies of one resource API until the returned function is called. */
+  const hold = async (path: string) => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route(`**/admin/resources/api/${path}`, async (route) => {
+      await held
+      await route.continue()
+    })
+    return release
+  }
+  const list = '**/admin/resources/api/skills/list'
+  const readAgain = () => page.evaluate(() => window.dispatchEvent(new Event('agnes:resources-changed')))
+
+  // The list is being read when the switch is clicked.
+  const releaseList = await hold('skills/list')
+  const reading = page.waitForRequest(list)
+  await readAgain()
+  await reading
+  await toggle.click()
+  await expect(page.locator('#admin-confirm')).toBeVisible()
+  await page.locator('#admin-confirm-action').click()
+  releaseList()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(toggle).toBeEnabled()
+
+  // The list is read while the operation runs.
+  const releaseOperation = await hold('operations/get')
+  const polling = page.waitForRequest('**/admin/resources/api/operations/get')
+  await toggle.click()
+  await page.locator('#admin-confirm-action').click()
+  await polling
+  const submitted = page.getByText('Operation submitted. Waiting for the host to confirm')
+  await expect(submitted).toBeVisible()
+  const read = page.waitForResponse(list)
+  await readAgain()
+  await (await read).finished()
+  releaseOperation()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(toggle).toBeEnabled()
+  await expect(submitted).toBeHidden()
+})

@@ -6,7 +6,7 @@ import { homeNavigation } from '@agnes/web-client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { installBackendFrameBridge } from '../src/backends/frame-bridge.js'
 import * as frameContext from '../src/backends/frame-context.js'
-import { executeLocalBackendCommand } from '../src/backends/local-workbench-bus.js'
+import { executeLocalBackendCommand, installWorkbenchHistory } from '../src/backends/local-workbench-bus.js'
 import { bindHomeRouting } from '../src/pages/host.js'
 
 afterEach(() => {
@@ -408,7 +408,7 @@ it('replaces the selected registration lifetime on batched plugin reload, and un
   }
 })
 
-it('a plugin home page cannot call managedInput.decide through HomePageData.call', async () => {
+it('a plugin home page cannot call owner input methods through HomePageData.call', async () => {
   const { Context } = await import('@agnes/cordis')
   const { homeEntries, LocaleService } = await import('@agnes/web-client')
   const { createDocumentLocaleSource } = await import('@agnes/web-ui')
@@ -432,7 +432,11 @@ it('a plugin home page cannot call managedInput.decide through HomePageData.call
     const data = context.data as import('../src/pages/host.js').HomePageData
     if (!outcomes.length)
       for (const call of [data.call, data.channelCall])
-        for (const method of ['_agnes/v1/managedInput.decide', '_agnes/v1/session.list'])
+        for (const method of [
+          '_agnes/v1/managedInput.count',
+          '_agnes/v1/managedInput.decide',
+          '_agnes/v1/session.list',
+        ])
           outcomes.push(
             call?.(method, {}).then(
               () => 'sent',
@@ -466,13 +470,290 @@ it('a plugin home page cannot call managedInput.decide through HomePageData.call
         }),
       ),
     )
-    expect(await Promise.all(outcomes)).toEqual(['CAPABILITY_DENIED', 'sent', 'CAPABILITY_DENIED', 'sent'])
+    expect(await Promise.all(outcomes)).toEqual([
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+    ])
     expect(sent).toEqual(['_agnes/v1/session.list', '_agnes/v1/session.list'])
   } finally {
     await act(async () => {
       remove()
       root.unmount()
     })
+    source.dispose()
+    await ctx.fiber.dispose()
+    host.remove()
+  }
+})
+
+it('preserves full plugin selection in history.state without leaking ?kind=, supports same-page card switches, and keeps cold deep links intact', async () => {
+  const { Context } = await import('@agnes/cordis')
+  const { homeEntries, LocaleService } = await import('@agnes/web-client')
+  const { createDocumentLocaleSource } = await import('@agnes/web-ui')
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { HomePageHost } = await import('../src/pages/host.js')
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+  history.replaceState(null, '', '/?session=s1')
+  const stopRouting = bindHomeRouting()
+  const ctx = new Context()
+  const locale = new LocaleService(ctx, 'en')
+  const source = createDocumentLocaleSource({})
+  const host = document.body.appendChild(document.createElement('main'))
+  const root = createRoot(host)
+  const receivedSelections: unknown[] = []
+  function TasksPage({ context }: { context: import('@agnes/web-client').UiExtensionContext }) {
+    receivedSelections.push(context.selection)
+    return createElement(
+      'div',
+      { 'data-testid': 'plugin-selection' },
+      JSON.stringify(context.selection ?? null),
+    )
+  }
+  const remove = homeEntries.registerAdditive(
+    '@acme/workbench',
+    { id: 'tasks', order: 1, icon: 'activity', titleKey: 'tasks', component: TasksPage },
+    { approvedAt: '2026-01-01T00:00:00.000Z', owner: '@acme/workbench', index: 0 },
+    () => {},
+  )
+  try {
+    await act(async () =>
+      root.render(
+        createElement(HomePageHost, {
+          locale,
+          source: source.source,
+          data: {
+            call: async <T = unknown>() => ({}) as T,
+            sessionId: () => 's1',
+            openSettings: () => undefined,
+            startDraft: () => undefined,
+          },
+          onActive: () => undefined,
+        }),
+      ),
+    )
+
+    const initialLength = history.length
+    const firstSelection = { kind: 'training', projectId: 'p1', taskId: 'j42' }
+    await act(async () => {
+      homeNavigation.openRef('@acme/workbench#tasks', firstSelection)
+    })
+    const params = new URLSearchParams(location.search)
+    expect(params.get('session')).toBe('s1')
+    expect(params.get('page')).toBe('tasks')
+    expect(params.get('pagePackage')).toBe('@acme/workbench')
+    expect(params.get('kind')).toBeNull()
+    expect(history.length).toBe(initialLength + 1)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: firstSelection },
+    })
+    expect(receivedSelections.at(-1)).toEqual(firstSelection)
+
+    const secondSelection = { kind: 'training', projectId: 'p1', taskId: 'j99' }
+    await act(async () => {
+      homeNavigation.openRef('@acme/workbench#tasks', secondSelection)
+    })
+    expect(history.length).toBe(initialLength + 1)
+    expect(new URLSearchParams(location.search).get('kind')).toBeNull()
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: secondSelection },
+    })
+    expect(receivedSelections.at(-1)).toEqual(secondSelection)
+
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+    })
+    expect(homeNavigation.getSnapshot()).toEqual({
+      id: 'tasks',
+      pageRef: '@acme/workbench#tasks',
+      selection: secondSelection,
+    })
+
+    await act(async () => {
+      homeNavigation.close()
+    })
+    const closedParams = new URLSearchParams(location.search)
+    expect(closedParams.get('session')).toBe('s1')
+    expect(closedParams.get('page')).toBeNull()
+    expect(closedParams.get('pagePackage')).toBeNull()
+    expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
+
+    history.replaceState(null, '', '/?page=tasks&pagePackage=%40acme%2Fworkbench&tab=runs&segment=active')
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(homeNavigation.getSnapshot()).toEqual({
+      id: 'tasks',
+      pageRef: '@acme/workbench#tasks',
+      selection: { tab: 'runs', segment: 'active' },
+    })
+
+    await act(async () => {
+      homeNavigation.open('plugins', { tab: 'all', kind: 'mcp' })
+    })
+    expect(new URLSearchParams(location.search).get('kind')).toBe('mcp')
+  } finally {
+    await act(async () => {
+      remove()
+      root.unmount()
+    })
+    stopRouting()
+    source.dispose()
+    await ctx.fiber.dispose()
+    host.remove()
+  }
+})
+
+it('preserves aghHomeSelection across session-controller and local-workbench-bus replaceState calls', () => {
+  history.replaceState(null, '', '/?session=s1')
+  let cloudActive = false
+  const uninstallHistory = installWorkbenchHistory({
+    suspending: () => false,
+    diagnosticsCloud: () => false,
+    cloudActive: () => cloudActive,
+    localRoute: { current: '/?session=s1' },
+    coalesceNextPush: { current: false },
+    onCloudDiagnostics: () => {},
+  })
+  const stopRouting = bindHomeRouting()
+  try {
+    const selection = { kind: 'training', projectId: 'p1', taskId: 'j42' }
+    homeNavigation.openRef('@acme/workbench#tasks', selection)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+    })
+
+    history.replaceState(history.state, '', '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench')
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+      aghLocalRoute: '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench',
+    })
+
+    history.replaceState(null, '', '/?session=s3&page=tasks&pagePackage=%40acme%2Fworkbench')
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+    })
+
+    cloudActive = true
+    const updated = { kind: 'training', projectId: 'p1', taskId: 'j100' }
+    homeNavigation.openRef('@acme/workbench#tasks', updated)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: updated },
+    })
+
+    cloudActive = false
+    const withCustomSegmentA = { segment: 'training', taskId: 'j1' }
+    const withCustomSegmentB = { segment: 'training', taskId: 'j2' }
+    homeNavigation.openRef('@acme/workbench#tasks', withCustomSegmentA)
+    const lengthAfterFirst = history.length
+    expect(new URLSearchParams(location.search).get('segment')).toBeNull()
+    homeNavigation.openRef('@acme/workbench#tasks', withCustomSegmentB)
+    expect(history.length).toBe(lengthAfterFirst)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: withCustomSegmentB },
+    })
+
+    homeNavigation.close()
+    expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
+  } finally {
+    stopRouting()
+    uninstallHistory()
+  }
+})
+
+it('retains the desktop MHS iframe across home switches until a reload is needed', async () => {
+  const { Context } = await import('@agnes/cordis')
+  const { LocaleService } = await import('@agnes/web-client')
+  const { createDocumentLocaleSource } = await import('@agnes/web-ui')
+  const { waitFor } = await import('@testing-library/dom')
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { registerBuiltinHomeEntries } = await import('../src/pages/entries.js')
+  const { HomePageHost } = await import('../src/pages/host.js')
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  const ctx = new Context()
+  const locale = new LocaleService(ctx, 'en')
+  const source = createDocumentLocaleSource({})
+  const host = document.createElement('main')
+  document.body.append(host)
+  const root = createRoot(host)
+  let unregister = registerBuiltinHomeEntries()
+  const getIframe = () => host.querySelector('[data-testid="mhs-embed-frame"]')
+  const settings = (window as unknown as { happyDOM: { settings: { fetch: { interceptor: unknown } } } })
+    .happyDOM.settings
+  const previousInterceptor = settings.fetch.interceptor
+  settings.fetch.interceptor = {
+    beforeAsyncRequest: async () => new Response('<!doctype html><title>MHS fixture</title>'),
+  }
+  document.documentElement.setAttribute('data-agh-desktop-chrome', 'mac')
+  try {
+    homeNavigation.open('mhs')
+    await act(async () =>
+      root.render(
+        createElement(HomePageHost, {
+          locale,
+          source: source.source,
+          data: {
+            call: async () => {
+              throw new Error('unused')
+            },
+            sessionId: () => undefined,
+            openSettings: () => undefined,
+            startDraft: () => undefined,
+          },
+          onActive: () => undefined,
+        }),
+      ),
+    )
+    const original = await waitFor(() => {
+      const frame = getIframe()
+      if (!frame) throw new Error('MHS iframe missing')
+      return frame
+    })
+    await act(async () => homeNavigation.close())
+    expect(getIframe()).toBe(original)
+    expect(original.closest('[hidden]')).not.toBeNull()
+
+    await act(async () => homeNavigation.open('mhs'))
+    expect(getIframe()).toBe(original)
+    expect(original.closest('[hidden]')).toBeNull()
+
+    await act(async () => homeNavigation.open('mhs'))
+    expect(getIframe()).toBe(original)
+
+    await act(async () => homeNavigation.close())
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(getIframe()).toBe(original)
+
+    await act(async () => homeNavigation.open('mhs'))
+    const reconnected = getIframe()
+    expect(reconnected).not.toBeNull()
+    expect(reconnected).not.toBe(original)
+
+    await act(async () => {
+      unregister()
+      unregister = registerBuiltinHomeEntries()
+    })
+    expect(getIframe()).not.toBeNull()
+    expect(getIframe()).not.toBe(reconnected)
+
+    await act(async () => unregister())
+    expect(getIframe()).toBeNull()
+  } finally {
+    await act(async () => {
+      root.unmount()
+      unregister()
+    })
+    document.documentElement.removeAttribute('data-agh-desktop-chrome')
+    settings.fetch.interceptor = previousInterceptor
     source.dispose()
     await ctx.fiber.dispose()
     host.remove()

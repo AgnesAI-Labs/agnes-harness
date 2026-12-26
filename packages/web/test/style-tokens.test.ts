@@ -133,7 +133,9 @@ function collectTokens(): void {
   for (const rule of rules) {
     // 媒体查询里的 :root（reduced-motion 的 --transition）不属于主题 token 层。
     if (rule.atContext !== null) continue
-    const tokens = tokenSources.get(rule.selector)
+    const tokens = tokenSources.get(
+      rule.selector.split(',').some((part) => part.trim() === ':root') ? ':root' : rule.selector,
+    )
     if (!tokens) continue
     for (const { property, value } of declarationsOf(rule)) {
       if (property.startsWith('--')) tokens.set(property, value)
@@ -222,6 +224,7 @@ function contrast(
 const TEXT_PAIRS: Array<[string, string]> = [
   ['--agnes-text-primary', '--agnes-bg-page'],
   ['--agnes-text-secondary', '--agnes-bg-page'],
+  ['--agnes-text-secondary', '--agnes-brand-emphasis-soft'],
   ['--agnes-text-tertiary', '--agnes-bg-page'],
   ['--agnes-text-tertiary', '--agnes-brand-emphasis-soft'],
   ['--agnes-text-tertiary', '--agnes-bg-hover'],
@@ -251,7 +254,7 @@ const TEXT_PAIRS: Array<[string, string]> = [
 const PLACEHOLDER_FLOOR = 2.8
 
 /**
- * `--agnes-text-disabled` 的精确白名单：只允许出现在不可交互的装饰性标签上。
+ * `--agnes-text-disabled` 的精确白名单：只允许出现在装饰性标签和明确禁用的控件上。
  * 新增使用点必须同步改这里——这份摩擦是刻意的。
  * `.user .node-label` 已随 DSH 对齐删除（DSH 的用户回合没有名字标签），故移出白名单。
  */
@@ -276,6 +279,8 @@ const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
  * 新增使用点必须同步改这里——这份摩擦是刻意的。
  */
 const DYNAMIC_CUSTOM_PROPERTIES = new Set([
+  '--agh-desktop-sidebar-width', // navigation-resize.ts writes the live width; CSS falls back to the initial clamp.
+  '--composer-flow-angle', // Registered with @property and animated by the composer border keyframes.
   // Measured native-sidebar width, set by backends/workbench.tsx on the iframe stage.
   '--backend-sidebar-right',
   '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
@@ -291,6 +296,136 @@ const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   '--workbench-gutter', // packages/web-conversation/src/workbench/files-preview.tsx 按行数位数写入，var() 自带 3ch 回退
   '--model-picker-room', // packages/web/src/model-picker.tsx 写入触发器上方的可用高度，var() 自带 100dvh 回退
 ])
+
+function findRule(source: Rule[], selector: string | RegExp): Rule {
+  const rule = source.find((candidate) => {
+    const normalized = candidate.selector.replace(/\s+/g, ' ')
+    return typeof selector === 'string' ? normalized === selector : selector.test(normalized)
+  })
+  if (!rule) throw new Error(`missing rule for ${selector}`)
+  return rule
+}
+
+function checkScopedTokens(): Set<string> {
+  const desktopSource = stripComments(
+    readFileSync(resolve(packageDirectory, '../desktop/src/titlebar.css'), 'utf8'),
+  )
+  const desktopRules = parseRules(desktopSource)
+  const mac = 'html[data-agh-desktop-chrome="mac"]'
+  const macDesktop = desktopRules.filter(({ selector }) => selector.startsWith(mac))
+  const localConversation = findRule(
+    rules.filter(({ selector }) => selector.startsWith(mac)),
+    /#main-content:not\(\[data-home-page\]\).*#conversation-shell:not\(:empty\)/,
+  )
+  const collapsedCaption = findRule(
+    macDesktop,
+    /body\[data-agnes-region="app"\]:where\(:not\(\[data-sidebar-layout="drawer"\]\)\)\.sidebar-collapsed:not\(/,
+  )
+  const dockedCaption = findRule(macDesktop, /:not\(\.sidebar-collapsed\).*#app-root > \.sidebar/)
+  const localPane = findRule(
+    parseRules(
+      findRule(
+        macDesktop,
+        / body\[data-agnes-region="app"\]:where\(:not\(\[data-sidebar-layout="drawer"\]\)\):has\(\s*> #agh-desktop-chrome/,
+      ).body,
+    ),
+    /^&:not\(\[data-agh-active-backend="cloud"\]\):has\(\s*> #app-root > #main-content\s*\)$/,
+  )
+  const homePage = findRule(rules, '.home-page')
+  const settingsButton = findRule(
+    rules,
+    ':is(.settings-shell, .runtime-settings, #account-dialog) .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)',
+  )
+  const addAccount = findRule(
+    rules,
+    '#config #model-settings-pane .config-accounts-welcome #config-add-account',
+  )
+  const composerOutline = findRule(
+    parseRules(
+      findRule(
+        rules,
+        '#main-content:has(:where(#empty-state:not([hidden]) .empty-state-welcome)) #composer:not([data-outline-settled])',
+      ).body,
+    ),
+    '&::before',
+  )
+  const tabs = findRule(rules, '.session-tabs-bar')
+  const compactTabs = rules.find(
+    (rule) =>
+      rule.selector === '.session-tabs-bar' && rule.atContext === '@container topbar-row (max-width: 32rem)',
+  )
+  expect(compactTabs && declarationsOf(compactTabs)).toContainEqual({
+    property: '--topbar-action-gap',
+    value: 'var(--s12)',
+  })
+  expect(homePage.body).toContain('var(--home-page-top-inset, var(--home-page-top))')
+  expect(declarationsOf(settingsButton)).toEqual(
+    expect.arrayContaining([
+      { property: 'padding', value: 'var(--s4) var(--settings-control-inline-padding, var(--s12))' },
+      { property: 'border-radius', value: 'var(--settings-control-radius, var(--radius-sm))' },
+    ]),
+  )
+  const scoped: Array<[string, Rule, Rule[]]> = [
+    [
+      '--agh-mac-caption-center',
+      findRule(desktopRules, mac),
+      [
+        findRule(desktopRules, `${mac} #agh-desktop-chrome .agh-desktop-caption`),
+        collapsedCaption,
+        dockedCaption,
+        localConversation,
+        findRule(macDesktop, /#main-content\[data-home-page="mhs"\].*iframe\[name="agnes-harness-mhs"\]/),
+      ],
+    ],
+    [
+      '--agh-mac-sidebar-toggle-left',
+      collapsedCaption,
+      [
+        collapsedCaption,
+        findRule(
+          parseRules(localConversation.body),
+          '&.sidebar-collapsed > #app-root > #main-content > .topbar-row',
+        ),
+      ],
+    ],
+    [
+      '--home-page-top-inset',
+      findRule(parseRules(localPane.body), '& > #app-root > #main-content[data-home-page]'),
+      [homePage],
+    ],
+    // report-problem-placement.test.ts checks that the rendered actions inherit from the tabs bar.
+    ['--topbar-action-gap', tabs, [tabs, findRule(rules, '.topbar-actions')]],
+    [
+      '--empty-brand-mark-size',
+      findRule(rules, '.empty-state-lockup'),
+      [
+        findRule(rules, '.empty-state-lockup .empty-brand-mark'),
+        findRule(
+          rules,
+          '.empty-state-lockup[data-brand-playing]:has(.agnes-mark.empty-brand-mark) .empty-state-heading',
+        ),
+      ],
+    ],
+    ['--settings-control-inline-padding', addAccount, [settingsButton]],
+    ['--settings-control-radius', addAccount, [settingsButton]],
+    ['--flow-period', composerOutline, [composerOutline]],
+  ]
+  const source = rules.map((rule) => rule.body).join('\n') + desktopSource
+  for (const [name, declaration, consumers] of scoped) {
+    expect(
+      declarationsOf(declaration).some(({ property }) => property === name),
+      declaration.selector,
+    ).toBe(true)
+    const referenceCount = (body: string) =>
+      [...body.matchAll(new RegExp(`var\\(\\s*${name}\\s*(?=[,)])`, 'g'))].length
+    for (const consumer of consumers)
+      expect(referenceCount(consumer.body), consumer.selector).toBeGreaterThan(0)
+    expect(referenceCount(source), `${name} references outside its scope`).toBe(
+      consumers.reduce((count, consumer) => count + referenceCount(consumer.body), 0),
+    )
+  }
+  return new Set(scoped.map(([name]) => name))
+}
 
 /** Extract only `@layer tokens { ... }` from web-ui/src/tokens.css so antd bridge rules stay separate. */
 function readUiTokenLayer(path: string): string {
@@ -330,8 +465,9 @@ describe('style.css token 门禁', () => {
     const buttonFocus = rules.find((rule) =>
       rule.selector.split(',').some((part) => part.trim() === 'button:focus-visible'),
     )
-    const inputFocus = rules.find((rule) =>
-      rule.selector.split(',').some((part) => part.trim() === 'input:focus-visible'),
+    const inputFocus = findRule(
+      rules,
+      ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible',
     )
     expect(declarationsOf(buttonFocus as Rule)).toContainEqual({
       property: 'outline',
@@ -342,7 +478,11 @@ describe('style.css token 门禁', () => {
       property: 'box-shadow',
       value: 'var(--focus-line)',
     })
-    expect(declarationsOf(inputFocus as Rule)).toContainEqual({
+    expect(declarationsOf(inputFocus)).toContainEqual({
+      property: 'border-color',
+      value: 'var(--agnes-input-border-focus)',
+    })
+    expect(declarationsOf(inputFocus)).toContainEqual({
       property: 'box-shadow',
       value: '0 0 0 3px var(--agnes-focus-ring-soft)',
     })
@@ -431,18 +571,20 @@ describe('style.css token 门禁', () => {
     const focusPairs: Array<[string, string]> = [
       ['--agnes-brand-focus-ring', '--agnes-bg-surface'],
       ['--agnes-brand-focus-ring', '--agnes-bg-page'],
+      ['--agnes-brand-mark-content', '--agnes-brand-mark'],
       ['--agnes-input-border-focus', '--agnes-input-surface'],
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
       ['--agnes-switch-checked-bg', '--agnes-bg-surface'],
-      ['--agnes-switch-knob', '--agnes-switch-track'],
-      ['--agnes-switch-track', '--agnes-bg-surface'],
+      // The borderless off state uses the specified gray and white fills, asserted below.
       ['--agnes-brand-primary', '--agnes-bg-selected'],
       ['--agnes-menu-active-bg', '--agnes-bg-popover'],
     ]
     const controlTextPairs: Array<[string, string]> = [
       ['--agnes-text-primary', '--agnes-bg-control'],
       ['--agnes-text-primary', '--agnes-bg-control-hover'],
+      ['--agnes-button-outline-content', '--agnes-bg-control'],
+      ['--agnes-button-outline-content', '--agnes-bg-control-hover'],
       ['--agnes-text-primary', '--agnes-bg-selected'],
       ['--agnes-status-danger-text', '--agnes-status-danger-bg'],
       ['--agnes-text-emphasis', '--agnes-brand-emphasis-soft'],
@@ -451,6 +593,10 @@ describe('style.css token 门禁', () => {
     ]
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
+        expect(resolveColor('--agnes-switch-checked-bg', theme, palette)?.rgb).toEqual([21, 128, 61])
+        expect(resolveColor('--agnes-switch-track', theme, palette)?.rgb).toEqual([177, 177, 177])
+        expect(resolveColor('--agnes-switch-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
+        expect(resolveColor('--agnes-switch-checked-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
         for (const [fg, bg] of focusPairs) {
           const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
           expect(ratio, `${palette}/${theme}: ${fg} on ${bg}`).not.toBeNull()
@@ -503,17 +649,40 @@ describe('style.css token 门禁', () => {
     }
   })
 
-  it('Agnes 色样在深浅主题中均为 #3248af，浅色 Agnes 主色也使用该值', () => {
-    const agnesBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+  it('各套配色共用深浅主题各自的品牌标识色', () => {
+    const lightBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+    const darkBlue: Color = { rgb: [105, 131, 252], alpha: 1 }
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
-        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(agnesBlue)
-        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(
-          theme === 'light' ? agnesBlue : { rgb: [170, 183, 255], alpha: 1 },
-        )
+        const blue = theme === 'light' ? lightBlue : darkBlue
+        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(blue)
+        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(blue)
       }
     }
-    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(agnesBlue)
+    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(lightBlue)
+    for (const palette of ['graphite', 'agnes'] as const) {
+      for (const role of ['brand-primary', 'brand-focus-ring', 'input-border-focus', 'menu-active-bg']) {
+        expect(resolveColor(`--agnes-${role}`, 'dark', palette), `${palette}/${role}`).toEqual(darkBlue)
+      }
+    }
+    expect(resolveColor('--agnes-button-primary-bg', 'dark', 'agnes')).toEqual(darkBlue)
+  })
+
+  it('keeps dark selected skill names readable in every palette', () => {
+    const selectedName = rules.find(
+      (rule) =>
+        rule.selector === '.dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name',
+    )
+    expect(selectedName).toBeDefined()
+    const foreground = declarationsOf(selectedName!).find((rule) => rule.property === 'color')?.value
+    const token = foreground?.match(/^var\((--[\w-]+)\)$/)?.[1]
+    expect(token).toBeDefined()
+    for (const palette of PALETTES) {
+      expect(
+        contrast(token!, '--agnes-brand-emphasis-soft', 'dark', 1, '--agnes-bg-popover', palette),
+        palette,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   it('Agnes 被选中的行保留可读的辅助文字', () => {
@@ -556,7 +725,11 @@ describe('style.css token 门禁', () => {
 
   it('每个语义 token 都有消费点（没有空转词汇）', () => {
     const referenced = new Set<string>()
-    const source = rules.map((rule) => rule.body).join('\n')
+    // The desktop preload forwards workbench colors to the isolated MHS document.
+    const mhs = stripComments(
+      readFileSync(resolve(packageDirectory, '../desktop/src/mhs-presentation.css'), 'utf8'),
+    )
+    const source = [...rules.map((rule) => rule.body), mhs].join('\n')
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       if (name) referenced.add(name)
@@ -570,11 +743,17 @@ describe('style.css token 门禁', () => {
 
   it('组件规则引用的每个 token 都有定义（悬空的 var() 声明失效，background 会静默变全透明）', () => {
     const source = rules.map((rule) => rule.body).join('\n')
+    const scopedTokens = checkScopedTokens()
+    expect(lightTokens.has('--agnes-text-select-min-width')).toBe(true)
+    expect(
+      declarationsOf(findRule(rules, /^:is\(\s*\.agnes-ui-text-select\.ant-select-dropdown,/)),
+    ).toContainEqual({ property: 'min-width', value: 'var(--agnes-text-select-min-width)' })
     const dangling = new Set<string>()
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       // 带回退值的引用同样要求登记：token 缺失时回退会被静默吃掉，语义层形同虚设。
-      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name)) dangling.add(name)
+      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name) && !scopedTokens.has(name))
+        dangling.add(name)
     }
     expect([...dangling].sort().join('\n')).toBe('')
   })
@@ -655,15 +834,29 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
     'background: var(--agnes-action-soft-bg)',
     'box-shadow: none',
   ])
-  // 三个分区标题：12px、中等字重、三级灰。
+  // 分区标题使用普通侧栏文字字号和字重，三级灰区分分区与项目。
   expect(declarationsFor('.sidebar-section > .workspace-heading-row .workspace-heading')).toEqual(
-    expect.arrayContaining(['font-size: var(--font-size-xs)', 'color: var(--agnes-text-tertiary)']),
+    expect.arrayContaining([
+      'font-size: var(--font-size-sm)',
+      'font-weight: var(--font-weight-regular)',
+      'color: var(--agnes-text-tertiary)',
+    ]),
   )
+  expect(lightTokens.get('--font-size-sm')).toBe('0.8125rem')
+  const dockedSidebar = findRule(rules, /^body:is\(.*\[data-sidebar-layout="docked"\]/)
+  expect(
+    declarationsOf(
+      findRule(
+        parseRules(dockedSidebar.body),
+        '& .sidebar .sidebar-section > .workspace-heading-row .workspace-heading',
+      ),
+    ),
+  ).toContainEqual({ property: 'font-size', value: '0.8125rem' })
 })
 
 it('keeps the three sidebar sections apart in both list containers', () => {
   const css = readWebStyleSource(stylePath)
-  // 标题本身就是一条 30px 的安静分隔，分区之间只再留 10px；两种列表容器保持一致。
-  expect(css).toMatch(/#sessions \{[^}]*gap: 0\.625rem;/)
-  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: 0\.625rem;/)
+  // 标题本身是一条安静分隔，分区之间沿用约定的 20px 功能组间距；两种列表容器保持一致。
+  expect(css).toMatch(/#sessions \{[^}]*gap: var\(--s20\);/)
+  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: var\(--s20\);/)
 })

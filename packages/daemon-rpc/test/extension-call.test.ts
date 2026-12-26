@@ -5,7 +5,7 @@ import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { type CommandJournal, MemoryJournal } from '@agnes/daemon-foundation/local/ports'
 import { PersistentCommandJournal } from '@agnes/daemon-foundation/storage/command-journal'
 import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
-import { createExtensionActivationBarrier, type Host } from '@agnes/host'
+import { createExtensionActivationBarrier, type Host, pluginRowSource } from '@agnes/host'
 import { type ExtensionCallResult, rpcError } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
@@ -489,6 +489,8 @@ it('admits profile calls from authenticated source grants and keeps native decis
     undefined,
     activationBarrier,
     readGate,
+    undefined,
+    new Set([pluginRowSource('ext:acme/companion')]),
   )
   try {
     expect(
@@ -547,6 +549,25 @@ it('admits profile calls from authenticated source grants and keeps native decis
     expect(
       await ep.handle({ jsonrpc: '2.0', id: 5, method: '_agnes/v1/profile.decisions.list', params: {} }),
     ).toEqual({ jsonrpc: '2.0', id: 5, result: { decisions: [] } })
+    const extension = pluginRowSource('ext:acme/companion')
+    const scoped = {
+      jsonrpc: '2.0' as const,
+      id: 6,
+      method: '_agnes/v1/extension.callScoped' as const,
+      params: { extension, service: 'companion.launch', operationId: 'launch-1', input: {} },
+    }
+    ep.conn.localListener = 'web'
+    expect(await ep.handle(scoped)).toMatchObject({ error: { data: { code: 'CAPABILITY_DENIED' } } })
+    expect(
+      await ep.handle({
+        ...scoped,
+        id: 7,
+        method: '_agnes/v1/extension.readOperation',
+        params: { extension, service: 'companion.launch', operationId: 'launch-1' },
+      }),
+    ).toMatchObject({ error: { data: { code: 'CAPABILITY_DENIED' } } })
+    ep.conn.localListener = 'unix'
+    expect(await ep.handle({ ...scoped, id: 8 })).toMatchObject({ result: { output: { ready: true } } })
     expect(ep.conn.decisionPrincipal).toEqual({ id: 'resolved-owner', org: 'local' })
   } finally {
     await ep.close()

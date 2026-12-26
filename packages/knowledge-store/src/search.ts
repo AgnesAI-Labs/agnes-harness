@@ -8,9 +8,10 @@ import type { KbHit, Role, SearchQuery, SearchResult } from './types.js'
 import {
   type AnchoredClaim,
   anchoredClaim,
+  type ClaimConflicts,
+  claimConflicts,
   claimView,
   claimViews,
-  conflictSides,
   laterOnlyWhere,
   validAt,
   visibleWhere,
@@ -40,7 +41,14 @@ function versions(db: DatabaseSync) {
 }
 
 /** Steps 3–4: walk the ranking, keep `limit` hits (≤ 3 passages per source unless `sourceId` picks one, one deletion notice per source) and whole conflict groups. */
-function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number, sourceId?: number): Draft[] {
+function pick(
+  db: DatabaseSync,
+  q: SearchQuery,
+  limit: number,
+  t: number,
+  conflicts: ClaimConflicts,
+  sourceId?: number,
+): Draft[] {
   const ranked = kernelSearch(db, q.query, { where: visibleWhere(q.principal, t, sourceId) })
   const version = versions(db)
   const deletion = db.prepare(
@@ -62,7 +70,7 @@ function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number, source
       if (!claim) continue
       addClaim(claim)
       if (sourceId === undefined)
-        for (const side of conflictSides(db, claim, q.principal, t)) if (!claims.has(side.id)) addClaim(side)
+        for (const side of conflicts.sides(claim)) if (!claims.has(side.id)) addClaim(side)
       continue
     }
     const v = version(id)
@@ -98,7 +106,14 @@ function roleAt(db: DatabaseSync, version: Version, line: number): Role {
 type Built = { hit: KbHit; effective: number; sourceId: number }
 
 /** Step 5: version metadata, role, trust, anchored claims and the cite. */
-function build(db: DatabaseSync, draft: Draft, rank: number, q: SearchQuery, t: number): Built {
+function build(
+  db: DatabaseSync,
+  draft: Draft,
+  rank: number,
+  q: SearchQuery,
+  t: number,
+  hasConflict: ClaimConflicts['has'],
+): Built {
   const v = draft.version
   const origin = { kind: v.origin_kind, ...(v.origin === null ? {} : { ref: v.origin }) }
   const common = {
@@ -163,14 +178,12 @@ function build(db: DatabaseSync, draft: Draft, rank: number, q: SearchQuery, t: 
     ...lines,
     claims:
       draft.kind === 'claim'
-        ? [claimView(db, draft.claim, q.principal, t)]
-        : claimViews(db, {
-            versionId: v.id,
-            from: lines.lineStart,
-            to: lines.lineEnd,
-            principal: q.principal,
-            t,
-          }),
+        ? [claimView(db, draft.claim, q.principal, t, hasConflict)]
+        : claimViews(
+            db,
+            { versionId: v.id, from: lines.lineStart, to: lines.lineEnd, principal: q.principal, t },
+            hasConflict,
+          ),
     ...later,
   }
   return { hit, effective: v.effective_at, sourceId: v.source_id }
@@ -219,7 +232,10 @@ export function search(db: DatabaseSync, q: SearchQuery, now: number): SearchRes
       .get(q.principal, t, ...(sourceId === undefined ? [] : [sourceId])) as { n: number }
     if (sourceId !== undefined && q.asOf !== undefined && sources.n === 0)
       return { hits: [], sources: 0, noRecordAtTime: true }
-    const built = pick(db, q, limit, t, sourceId).map((draft, i) => build(db, draft, i + 1, q, t))
+    const conflicts = claimConflicts(db, q.principal, t)
+    const built = pick(db, q, limit, t, conflicts, sourceId).map((draft, i) =>
+      build(db, draft, i + 1, q, t, conflicts.has),
+    )
     built.sort((a, b) => a.effective - b.effective || a.hit.rank - b.hit.rank)
     markNewest(built)
     const result: SearchResult = { hits: built.map((b) => b.hit), sources: sources.n }

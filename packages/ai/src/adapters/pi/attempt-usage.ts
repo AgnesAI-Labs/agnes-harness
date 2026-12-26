@@ -1,4 +1,12 @@
+import type { AssistantMessageEvent } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
+
+/** An empty SDK event corroborates an explicit admission refusal. Missing counts are inconclusive. */
+export function emptyAdmissionError(event: AssistantMessageEvent): boolean {
+  if (event.type !== 'error' || event.error.content.length || !event.error.usage) return false
+  const { input, output, cacheRead, cacheWrite, totalTokens } = event.error.usage
+  return [input, output, cacheRead, cacheWrite, totalTokens].every((count) => count === 0)
+}
 
 type Usage = Extract<WireEvent, { type: 'usage' }>
 /** Charges are independent of whether provisional model content is safe to replay. */

@@ -56,6 +56,7 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -115,17 +116,31 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ### Session content, workspace and surfaces
 
+Negotiate each of these workspace reads separately. Use the capability advertised during `initialize` or, on eligible connections, the `workspaceReadOnAttach` grant returned for the current `session.attach`. Use ordinary reads when the capability is absent.
+
+- `workspaceReadIfChanged` enables `_agnes/v1/session.workspace.readIfChanged` for conditional file reads by revision.
+- `workspaceChangeSummary` enables `_agnes/v1/session.workspace.changeSummary`. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
+- `workspaceListBatch` enables `_agnes/v1/session.workspace.listBatch`. See the [workspace directory batch contract](api.md#workspace-directory-batch-contract).
+
+The workbench uses `workspaceReadScope(session)` from `@agnes/sdk/workspace-read-scope` to obtain the current binding token and `subscribeWorkspaceReadScope` to observe invalidation. Pass the same session’s current token to `workspaceListBatch`. Discard stale results and read again when the token changes. The token is for local comparison only and grants no access.
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
 - `_agnes/v1/session.readToolDetail`
 - `_agnes/v1/session.deliverables`
+- `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
@@ -189,6 +204,8 @@ Package administration, resource control, configuration, scheduling and diagnost
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`
@@ -201,8 +218,11 @@ Package administration, resource control, configuration, scheduling and diagnost
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+The `managedInput.*` methods are private to the authenticated local Web owner page. The count request requires the capability advertised by the current connection. See [Owner Web input count](api.md#owner-web-input-count).
 
 ### Plugin trees, configuration and candidates
 
@@ -227,8 +247,10 @@ Package administration, resource control, configuration, scheduling and diagnost
 ### Package administration
 
 - `_agnes/v1/packages.catalog.list`
+- `_agnes/v1/packages.catalog.refresh`
 - `_agnes/v1/packages.catalog.get`
 - `_agnes/v1/packages.provenance`
+- `_agnes/v1/packages.modelUsage`
 - `_agnes/v1/packages.docs.get`
 - `_agnes/v1/packages.sourcePolicy`
 - `_agnes/v1/packages.skillImport`
@@ -236,6 +258,11 @@ Package administration, resource control, configuration, scheduling and diagnost
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -252,17 +279,21 @@ Package administration, resource control, configuration, scheduling and diagnost
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+Additive UI approval methods require the trusted administration channel. The browser client module connection cannot change approvals.
+
 ### Client modules and skins
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### Resource control
 

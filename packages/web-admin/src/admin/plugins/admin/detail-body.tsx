@@ -36,6 +36,8 @@ import { GenerationDrainSummary, pluginFailureMessage } from '../control-panel.j
 import { PluginDetailCopy } from '../detail-copy.js'
 import { McpRequirements } from '../mcp-requirements.js'
 import { ADMIN_FEATURES, hasFeature } from '../types.js'
+import { AdditiveUiDetail } from './additive-ui-detail.js'
+import { PluginModelUsage } from './model-usage.js'
 import type { PluginAdminViewContext } from './page.js'
 
 type Item = PackageInstalledDescriptor | PackageCatalogDescriptor
@@ -571,6 +573,26 @@ export function PluginDetailBody({
           {t('status.nativeUiNotAdmitted')}
         </SettingsState>
       )}
+      {installed?.additiveUiEligible === true &&
+        api &&
+        context &&
+        view.state.connection === 'connected' &&
+        view.can('packages.activate') &&
+        hasFeature(context, ADMIN_FEATURES.additiveUi) && (
+          <AdditiveUiDetail
+            key={JSON.stringify([
+              context.profile,
+              context.clientId,
+              context.authScope,
+              context.docsConnectionEpoch,
+              installed.integrity,
+            ])}
+            api={api}
+            item={installed}
+            profile={context.profile}
+            view={view}
+          />
+        )}
       <PluginPurposeSections
         item={item}
         value={presentation}
@@ -588,6 +610,9 @@ export function PluginDetailBody({
             <p className="plugin-overview-capability-empty">{t('capability.none')}</p>
           )}
         </section>
+      )}
+      {installed?.declaredCapabilities?.model === true && api && (
+        <PluginModelUsage key={`${item.id}@${installed.integrity}`} api={api} id={item.id} t={t} />
       )}
       {installed && (
         <SettingsTechnicalDetails data-testid="plugin-runtime-technical">

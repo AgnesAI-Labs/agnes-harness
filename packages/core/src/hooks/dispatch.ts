@@ -12,6 +12,8 @@ export type DispatchEntry<T> = {
   /** Close invocation-owned effects even when timeout stops awaiting the handler. */
   close?: () => Promise<void> | undefined
   contextBlocking?: boolean
+  /** The owner took this plugin's access away: what it then fails to do is no reason to block. */
+  withdrawn?: () => boolean
   timeoutMs?: number
   /** Invocation must not commit shared state; commit runs only after successful bounded completion. */
   invoke: (context: { signal: AbortSignal; replayed: boolean }) => T | Promise<T>
@@ -172,7 +174,11 @@ export class HookDispatch {
     for (const entry of snapshot) {
       const outcome = await this.call(event, entry, signal, replayed)
       if (!outcome.ok) {
-        if (spec.failPolicy === 'closed')
+        // An open session still runs the hooks of a plugin the owner switched off, and its model calls
+        // are refused. That failure blocks nothing. A failed `context` hook never blocks, and its
+        // rejection is what drops the text the hook added earlier.
+        const skipped = event !== 'context' && !signal.aborted && entry.withdrawn?.()
+        if (spec.failPolicy === 'closed' && !skipped)
           return {
             kind: 'rejected',
             source: entry.source,

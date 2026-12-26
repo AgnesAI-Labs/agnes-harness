@@ -70,14 +70,15 @@ export function bindAppearance(options: {
   scope: ParentNode
   root: ThemeRoot & FontScaleRoot & Partial<PaletteRoot>
   storage: Pick<Storage, 'getItem' | 'setItem'>
+  readPersisted?: (key: string) => string | null
   prefersDark?: () => boolean
   locale?: AppearanceLocale
 }): AppearanceController {
   const prefersDark = options.prefersDark ?? (() => systemPrefersDark(globalThis))
   const saved = (key: string, value: string) => {
     try {
-      if (options.storage.getItem(key) === value)
-        reportSuccess('settings:appearance', fallbackT('ui.settingsSaved'))
+      const stored = options.readPersisted ? options.readPersisted(key) : options.storage.getItem(key)
+      if (stored === value) reportSuccess('settings:appearance', fallbackT('ui.settingsSaved'))
     } catch {
       // The setting still applies for this visit when preferences cannot be written.
     }

@@ -1,5 +1,5 @@
 /** Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). */
-import { Segmented } from '@agnes/web-ui'
+import { Segmented, Tabs } from '@agnes/web-ui'
 import { useState } from 'react'
 import {
   DECISION_FILTERS,
@@ -157,10 +157,10 @@ function RuleRow({
             />
           </Field>
           <div className="dt-actions">
-            <Button variant="ghost" size="sm" icon={<Icon name="copy" />} onClick={onDuplicate}>
+            <Button variant="ghost" icon={<Icon name="copy" />} onClick={onDuplicate}>
               {t('duplicate')}
             </Button>
-            <Button variant="ghost" size="sm" icon={<Icon name="trash" />} onClick={onRemove}>
+            <Button variant="ghost" icon={<Icon name="trash" />} onClick={onRemove}>
               {t('remove')}
             </Button>
           </div>
@@ -234,7 +234,6 @@ function SourcePart({
         <div className="dt-row-buttons">
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" />}
             disabled={run.busy || !sync.ready}
             onClick={syncNow}
@@ -313,39 +312,46 @@ function AdmissionTable({
   return (
     <Section title={t('admission')} hint={t('admissionHint')}>
       <Hint>{explicit}</Hint>
-      <table className="dt-table dt-admission">
-        <thead>
-          <tr>
-            <th rowSpan={2}>{t('admissionScope')}</th>
-            <th>{t('admissionListed')}</th>
-            <th colSpan={2}>{t('admissionUnlisted')}</th>
-          </tr>
-          <tr>
-            <th>{t('admissionUnaddressed')}</th>
-            <th>{t('admissionAddressed')}</th>
-            <th>{t('admissionUnaddressed')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <td className="dt-admission-scope">
-                {name(row)}
-                <small>{localized(t, row.note)}</small>
-              </td>
-              {CELLS.map((cell) =>
-                row.cells[cell] ? (
-                  select(row, cell)
-                ) : (
-                  <td key={cell} className="dt-admission-na" aria-label={t('admissionNotReceived')}>
-                    —
-                  </td>
-                ),
-              )}
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the wide table. */}
+      <section className="dt-table-scroll" aria-label={t('admission')} tabIndex={0}>
+        <table className="dt-table dt-admission">
+          <thead>
+            <tr>
+              <th scope="col" rowSpan={2}>
+                {t('admissionScope')}
+              </th>
+              <th scope="col">{t('admissionListed')}</th>
+              <th scope="colgroup" colSpan={2}>
+                {t('admissionUnlisted')}
+              </th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+            <tr>
+              <th scope="col">{t('admissionUnaddressed')}</th>
+              <th scope="col">{t('admissionAddressed')}</th>
+              <th scope="col">{t('admissionUnaddressed')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <th scope="row" className="dt-admission-scope">
+                  {name(row)}
+                  <small>{localized(t, row.note)}</small>
+                </th>
+                {CELLS.map((cell) =>
+                  row.cells[cell] ? (
+                    select(row, cell)
+                  ) : (
+                    <td key={cell} className="dt-admission-na" aria-label={t('admissionNotReceived')}>
+                      —
+                    </td>
+                  ),
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
       <Hint>{t('admissionFootnote')}</Hint>
     </Section>
   )
@@ -379,7 +385,19 @@ function PolicyBlock() {
     if (target instanceof Element && target.closest('.dt-rules'))
       setExpanded(new Set(policy.rules.map((rule) => rule.id)))
   }
-  const part = (id: string) => (policy.sources[id] ?? { allowed: [] }) as Part
+  const sourcePart = (source: SourceView) => (
+    <SourcePart
+      key={source.id}
+      source={source}
+      part={(policy.sources[source.id] ?? { allowed: [] }) as Part}
+      saved={(blocks.policy.value.sources[source.id] ?? {}) as Part}
+      dirty={draft.dirty}
+      reload={reload}
+      onChange={(next) =>
+        edit({ sources: { ...policy.sources, [source.id]: next as (typeof policy.sources)[string] } })
+      }
+    />
+  )
   const add = () =>
     insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
   return (
@@ -406,7 +424,7 @@ function PolicyBlock() {
           title={t('rules')}
           hint={t('rulesHint')}
           action={
-            <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={add}>
+            <Button variant="ghost" icon={<Icon name="plus" />} onClick={add}>
               {t('addRule')}
             </Button>
           }
@@ -442,35 +460,25 @@ function PolicyBlock() {
         </Section>
         {current && (
           <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
-            {parts.length > 1 && (
-              <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
-                {parts.map((source) => (
-                  <button
-                    key={source.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={source === current}
-                    className="dt-subtab"
-                    onClick={() => setTab(source.id)}
-                  >
-                    {localized(t, source.title)}
-                  </button>
-                ))}
-              </div>
+            {parts.length > 1 ? (
+              <Tabs
+                id="dt-policy-sources"
+                className="dt-detail-tabs"
+                role="group"
+                aria-label={t('policyPerSource')}
+                activeKey={current.id}
+                destroyOnHidden
+                onChange={setTab}
+                items={parts.map((source) => ({
+                  key: source.id,
+                  label: localized(t, source.title),
+                  disabled: draft.busy,
+                  children: sourcePart(source),
+                }))}
+              />
+            ) : (
+              sourcePart(current)
             )}
-            <SourcePart
-              key={current.id}
-              source={current}
-              part={part(current.id)}
-              saved={(blocks.policy.value.sources[current.id] ?? {}) as Part}
-              dirty={draft.dirty}
-              reload={reload}
-              onChange={(next) =>
-                edit({
-                  sources: { ...policy.sources, [current.id]: next as (typeof policy.sources)[string] },
-                })
-              }
-            />
           </Section>
         )}
       </Fields>

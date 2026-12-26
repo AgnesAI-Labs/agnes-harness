@@ -1,6 +1,6 @@
 import type { WorkspaceEntry } from '@agnes/protocol'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, IconButton, renderRegion, shortenHome } from '@agnes/web-ui'
+import { Button, Icon, IconButton, renderRegion, shortenHome } from '@agnes/web-ui'
 import type { SidebarNavigationOptions } from '@agnes/web-units/shell'
 import { useState, useSyncExternalStore } from 'react'
 import { navigationHistory } from './navigation-history.js'
@@ -24,11 +24,13 @@ export function WorkspaceOptions({
   t,
   select,
   remove,
+  compact = false,
 }: {
   workspaces: readonly WorkspaceEntry[]
   current?: string | undefined
   t: Translate
   select(workspace: WorkspaceEntry): void
+  compact?: boolean
   remove?(workspace: WorkspaceEntry): void
 }) {
   // Removing archives the folder's sessions, so a folder that has any asks once, in place.
@@ -58,19 +60,22 @@ export function WorkspaceOptions({
               onClick={() => select(workspace)}
             >
               <span className="workspace-option-icon">
-                <FolderIcon />
+                {compact ? <Icon name="agnes-workspace-folder" /> : <FolderIcon />}
               </span>
               <span className="workspace-option-copy">
                 <span className="workspace-option-name">{workspaceLabel(workspace)}</span>
-                {workspace.available ? (
+                {compact && workspace.available ? null : workspace.available ? (
                   <span className="workspace-option-path">{shortenHome(workspace.path)}</span>
                 ) : (
                   <span className="workspace-option-reason">{t('index-shell.workspaceGone')}</span>
                 )}
               </span>
-              {selected ? (
+              {selected && compact ? (
+                <Icon name="agnes-workspace-check" className="workspace-option-check" />
+              ) : selected ? (
                 <span className="workspace-option-current">{t('index-shell.currentWorkspace')}</span>
               ) : (
+                !compact &&
                 workspace.available &&
                 Number.isFinite(used) && (
                   <span className="workspace-option-time">
@@ -129,11 +134,8 @@ export function renderWorkspaceOptions(
 
 /**
  * The sidebar list. The default view keeps the host's paged projection: three peer sections
- * (置顶 / 临时会话 / 工作区), archived sessions hidden. Every other combination needs the whole
- * list, so it renders the inventory instead — flattened, mixing archived rows in, or showing only
- * the archived ones. With `leading` and the single-list view, the same data renders just the
- * pinned and chats rows, for the slot above the section heading; the grouped view renders those
- * sections inside the list, so the leading slot stays empty.
+ * (置顶 / 项目 / 临时会话), archived sessions hidden. Other views share the inventory. Only the
+ * main list requests pages; the flat leading slot renders pinned and chat rows from the same data.
  */
 export function SessionNavigation(props: {
   options: SidebarNavigationOptions

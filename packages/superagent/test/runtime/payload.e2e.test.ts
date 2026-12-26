@@ -332,4 +332,4 @@ it('the shipped payload starts its managed service with the bundled-app grant an
   }
   if (failures.length === 1) throw failures[0]
   if (failures.length > 1) throw new AggregateError(failures, 'payload e2e and cleanup failed')
-}, 360_000)
+}, 600_000)

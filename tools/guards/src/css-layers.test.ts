@@ -29,6 +29,9 @@ it('detects unlayered rules inside conditional blocks, without reading strings o
   expect(cssLayerOrders('@layer tokens, base, vendor, ui, app, skin; @layer app, ui;')).toHaveLength(2)
   expect(cssLayerOrders('@layer ui { @layer base, components; }')).toEqual([])
   expect(cssLayerFindings('@layer surprise { .row {} }', ['app'])).toEqual(['@layer surprise'])
+  expect(
+    cssLayerFindings('@property --angle { syntax: "<angle>"; inherits: false; initial-value: 0deg }'),
+  ).toEqual([])
   expect(cssLayerFindings('@keyframes pulse { to {} }')).toEqual(['@keyframes pulse'])
   expect(() => cssLayerFindings('@layer app { .row {}')).toThrow('Unclosed CSS rule')
 })

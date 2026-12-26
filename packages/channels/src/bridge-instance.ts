@@ -7,7 +7,7 @@ import type {
   ChannelProvider,
   ProfileManagedInit,
 } from '@agnes/extension-api'
-import { sessionKeyFor, whitelistCredential } from './adapter.js'
+import { type ConnectOptions, sessionKeyFor, whitelistCredential } from './adapter.js'
 import type { ReadChannelArtifact } from './artifact-delivery.js'
 import {
   finishChannelCredentialRotation,
@@ -509,6 +509,7 @@ export async function startInstanceRow(input: {
         let generationAuthReason: string | undefined
         let generationRunner: Runner | undefined
         let generationAttached = false
+        let publishTarget: (() => void) | undefined
         const guarded = new Proxy(adapter, {
           get(target, prop) {
             const value = Reflect.get(target, prop)
@@ -535,6 +536,16 @@ export async function startInstanceRow(input: {
                 if (READ_IO_METHODS.has(prop) && (activeRow.rowStopping || status?.channel === 'stopped')) {
                   return Promise.reject(new Error('Channel instance is stopped'))
                 }
+              }
+              if (prop === 'connect' && activeRow.router) {
+                const connect = args[0] as ConnectOptions
+                args[0] = {
+                  ...connect,
+                  onStateChange(update) {
+                    connect.onStateChange?.(update)
+                    if (!connect.signal.aborted && update?.status === 'connected') publishTarget?.()
+                  },
+                } satisfies ConnectOptions
               }
               return Reflect.apply(value, target, args)
             }
@@ -604,6 +615,11 @@ export async function startInstanceRow(input: {
           onAuthExpired(reasonCode) {
             generationAuthExpired = true
             generationAuthReason = reasonCode
+            if (publishTarget && activeRow.active === generationRunner) {
+              publishTarget = undefined
+              activeRow.detach?.()
+              activeRow.detach = undefined
+            }
           },
           ...(options.interactions ? { interactions: options.interactions } : {}),
           ...(groupQuestion ? { groupQuestion } : {}),
@@ -665,11 +681,38 @@ export async function startInstanceRow(input: {
         activeRow.active = runner
         current = adapter
         activeRow.detach?.()
-        activeRow.detach = activeRow.router?.attach(runner, provider.manifest)
+        activeRow.detach = undefined
         activeRow.adapter = guarded
         generationAttached = true
         bindings.runner = runner
-        return { client, runner }
+        return {
+          client,
+          runner,
+          // Host resumes watches on attach, so publish once per started runner when both ends are ready.
+          onStarted(isCurrent) {
+            const router = activeRow.router
+            if (!router) return
+            publishTarget = () => {
+              if (!isCurrent() || activeRow.active !== runner) return
+              const status = runner.status()
+              if (status.channel !== 'connected' || status.daemon !== 'connected') return
+              try {
+                assertRowCurrent()
+              } catch {
+                return
+              }
+              publishTarget = undefined
+              activeRow.detach?.()
+              activeRow.detach = router.attach(runner, provider.manifest)
+            }
+            publishTarget()
+            if (publishTarget) {
+              activeRow.detach = client?.on('connectionStateChanged', (state) => {
+                if (state === 'connected') publishTarget?.()
+              })
+            }
+          },
+        }
       } catch (error) {
         await adapter.disconnect().catch(() => {})
         await client?.close().catch(() => {})

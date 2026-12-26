@@ -27,6 +27,11 @@ export function bindConnection(
   ep: RpcEndpoint,
   options: { onClose(): void },
 ): { closed: Promise<void> } {
+  const { handleForSend, finishSend } = ep
+  const lifecycle =
+    typeof handleForSend === 'function' && typeof finishSend === 'function'
+      ? { handle: handleForSend.bind(ep), finish: finishSend.bind(ep) }
+      : undefined
   const decoder = new JsonlDecoder()
   let terminal = false
   let cleaned = false
@@ -72,38 +77,50 @@ export function bindConnection(
     socket.end(encodeFrame({ jsonrpc: '2.0', id: null, error: rpcError(name) }), () => socket.destroy())
   }
   /** False when the socket wants the writer to wait for 'drain' before sending more. */
-  const send = (value: JsonRpcMessage): boolean => {
-    if (terminal) return true
-    let bytes: Buffer
+  const send = (value: JsonRpcMessage, response = false): boolean => {
+    let sent = false
     try {
-      bytes = encodeFrame(value)
-    } catch (error) {
-      // A reply too large for one frame fails that request alone, with a code the caller can act
-      // on; closing the connection would turn it into a bare disconnect for every call in flight.
-      const id = (value as { id?: unknown }).id
+      if (terminal) return true
+      let bytes: Buffer
+      try {
+        bytes = encodeFrame(value)
+      } catch (error) {
+        // A reply too large for one frame fails that request alone, with a code the caller can act
+        // on; closing the connection would turn it into a bare disconnect for every call in flight.
+        const id = (value as { id?: unknown }).id
+        if (
+          error instanceof FrameTooLarge &&
+          !('method' in value) &&
+          (typeof id === 'string' || typeof id === 'number')
+        )
+          return send({
+            jsonrpc: '2.0',
+            id,
+            error: rpcError('INTERNAL_ERROR', { code: 'RESPONSE_TOO_LARGE' }),
+          })
+        stop('INTERNAL_ERROR')
+        return true
+      }
       if (
-        error instanceof FrameTooLarge &&
-        !('method' in value) &&
-        (typeof id === 'string' || typeof id === 'number')
-      )
-        return send({ jsonrpc: '2.0', id, error: rpcError('INTERNAL_ERROR', { code: 'RESPONSE_TOO_LARGE' }) })
-      stop('INTERNAL_ERROR')
-      return true
+        writes >= DEFAULT_LIMITS.subscribeBufferEvents ||
+        socket.writableLength + bytes.length > DEFAULT_LIMITS.subscribeBufferBytes
+      ) {
+        stop('OVERLOADED')
+        return true
+      }
+      const checked = ep.beforeSend?.(value) ?? value
+      if (checked !== value) return send(checked)
+      if (terminal || !socket.writable) return true
+      writes++
+      const ready = socket.write(bytes, (error) => {
+        writes--
+        if (error) stop()
+      })
+      sent = !terminal && socket.errored === null
+      return ready
+    } finally {
+      if (response) lifecycle?.finish(value, sent)
     }
-    if (
-      writes >= DEFAULT_LIMITS.subscribeBufferEvents ||
-      socket.writableLength + bytes.length > DEFAULT_LIMITS.subscribeBufferBytes
-    ) {
-      stop('OVERLOADED')
-      return true
-    }
-    const checked = ep.beforeSend?.(value) ?? value
-    if (checked !== value) return send(checked)
-    writes++
-    return socket.write(bytes, (error) => {
-      writes--
-      if (error) stop()
-    })
   }
   const drained = () =>
     new Promise<void>((resolve) => {
@@ -142,9 +159,9 @@ export function bindConnection(
       pending++
       pendingBytes += bytes
       void Promise.resolve()
-        .then(() => (terminal ? undefined : ep.handle(frame)))
+        .then(() => (terminal ? undefined : (lifecycle?.handle(frame) ?? ep.handle(frame))))
         .then((response) => {
-          if (response) send(response)
+          if (response) send(response, true)
         })
         .catch(() => stop('INTERNAL_ERROR'))
         .finally(() => {

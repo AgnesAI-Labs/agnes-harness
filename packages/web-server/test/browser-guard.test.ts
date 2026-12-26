@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { DELIVERABLE_PREVIEW_PATH, deliverablePreviewFrame } from '../src/deliverable-preview-frame.js'
+import { MERMAID_PREVIEW_PATH, mermaidPreviewFrame } from '../src/mermaid-preview-frame.js'
 import { PDF_PREVIEW_PATH, pdfPreviewFrame } from '../src/pdf-preview-frame.js'
 import { createWebServer, type WebServerOptions } from '../src/server.js'
 import { UI_COMPONENT_FRAME_PATH } from '../src/ui-component-frame.js'
@@ -58,6 +59,7 @@ it('serves the same isolated preview bootstraps from local and cloud page origin
       for (const [path, frame] of [
         [DELIVERABLE_PREVIEW_PATH, deliverablePreviewFrame()],
         [PDF_PREVIEW_PATH, pdfPreviewFrame()],
+        [MERMAID_PREVIEW_PATH, mermaidPreviewFrame()],
       ] as const) {
         for (const method of ['GET', 'HEAD']) {
           const response = await fetch(origin + path, { method })
@@ -130,6 +132,7 @@ it('serves only loopback Host names for its port and sends aliases to the one pa
   const { root, web, port } = await started()
   try {
     expect((await send(port, 'GET', '/', { Host: `127.0.0.1:${port}` })).status).toBe(200)
+    expect((await send(port, 'GET', '//invalid/', { Host: `127.0.0.1:${port}` })).status).toBe(400)
     // An old `localhost` bookmark still lands on the workbench, at the origin every route checks.
     expect(await send(port, 'GET', '/?session=s-1', { Host: `localhost:${port}` })).toEqual({
       status: 307,

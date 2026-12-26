@@ -55,6 +55,21 @@ export function profileOperation(snapshot: DecisionSnapshot, language: string): 
   return localized(record(record(snapshot.request.spec.subject)?.presentation)?.title, language)
 }
 
+// Display only explicit, bounded plain text in the reviewed service presentation.
+export function profileReviewFields(snapshot: DecisionSnapshot, language: string) {
+  const fields = record(record(snapshot.request.spec.subject)?.presentation)?.reviewFields
+  if (!Array.isArray(fields) || fields.length > 16) return []
+  const occurrences = new Map<string, number>()
+  return fields.flatMap((item) => {
+    const label = localized(record(item)?.label, language)
+    const value = localized(record(item)?.value, language)
+    if (!label || label.length > 80 || !value || value.length > 512) return []
+    const count = occurrences.get(label) ?? 0
+    occurrences.set(label, count + 1)
+    return [{ key: `${label}:${count}`, label, value }]
+  })
+}
+
 /** Business object references are readable context; technical owner/service/decision IDs stay in details. */
 export function profileSubject(snapshot: DecisionSnapshot, language: string): string | undefined {
   const zh = language === 'zh-CN'
@@ -63,7 +78,10 @@ export function profileSubject(snapshot: DecisionSnapshot, language: string): st
   const input = record(prepared?.input) ?? record(subject?.input) ?? subject
   const name = input?.label ?? input?.name ?? input?.title ?? input?.ruleId ?? input?.id
   const revision =
-    input?.expectedRevision ?? prepared?.revision ?? subject?.resourceRevision ?? input?.revision
+    input?.expectedRevision ??
+    prepared?.revision ??
+    (profileReviewFields(snapshot, language).length ? undefined : subject?.resourceRevision) ??
+    input?.revision
   const parts: string[] = []
   if (typeof name === 'string' || typeof name === 'number') {
     const kind = input?.kind === 'rule' || input?.ruleId ? (zh ? '规则' : 'Rule') : zh ? '对象' : 'Object'

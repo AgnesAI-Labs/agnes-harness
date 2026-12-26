@@ -22,6 +22,7 @@ import {
   capabilityHash,
   emptyLock,
   hashDirectory,
+  RuntimeGenerationSnapshotStore,
   type RuntimePluginSnapshot,
   writeLock,
 } from '@agnes/package-manager'
@@ -354,6 +355,8 @@ it('drains a disabled business bundle while existing sessions retain their code'
     expect(await fixture.host.sessionBundleCatalog?.()).not.toHaveProperty('acme/a#a')
     expect(normal.currentTools().resolve('fixture_2')).toBeDefined()
     expect(a.loop).toEqual({ id: 'fixture.business', version: '1.0.0' })
+    const generations = new RuntimeGenerationSnapshotStore(join(dataDir, 'profiles', 'local-dev'))
+    expect(generations.session(a.key)?.loop).toEqual(a.loop)
     expect(a.currentTools().resolve('fixture_0')).toBeDefined()
     await expect(
       fixture.host.createSession({ key: 'disabled-business', cwd: dataDir, bundles: ['acme/a#a'] }),
@@ -1673,6 +1676,7 @@ it('follows a role child to the registries its Host binds after opening it', asy
     })
     const session = f.host.kernel.get(child.key)
     if (!session) throw new Error('role child is not open')
+    expect(new RuntimeGenerationSnapshotStore(f.profileDir).session(child.key)?.loop).toEqual(session.loop)
     // The child was announced before its Host bound its runtime registries; this one is the bound one.
     session.currentTools().add(liveProbe(), { source: 'fixture', trust: 'builtin' })
     const expected = f.host.compositionSessions?.().find((entry) => entry.sessionKey === child.key)
@@ -2022,5 +2026,136 @@ it('a failed write is retried on the next change', async () => {
     liveWrites.failures = 0
     await host.close()
     rmSync(root, { recursive: true, force: true })
+  }
+}, 90_000)
+
+it('admits hot-installed, updated, and disabled package sharedTools on new ordinary sessions while preserving existing pins', async () => {
+  const vendor = 'acme/suite'
+  const makeSuiteSource = (snapshotId: string, sharedTools: readonly string[], body: string) => {
+    const base = pluginSourceWith([{ exportName: 'plugin', rowId: `ext:${vendor}`, body }], {
+      vendor,
+      snapshotId,
+    })
+    const file = join(base.snapshot.directory, 'package.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    manifest.agnes.bundles = { specialist: {} }
+    manifest.agnes.sharedTools = [...sharedTools]
+    writeFileSync(file, JSON.stringify(manifest))
+    return {
+      ...base,
+      enabled: true,
+      snapshot: {
+        ...base.snapshot,
+        treeIntegrity: hashDirectory(base.snapshot.directory, { exclude: [] }),
+        sharedTools: [...sharedTools],
+      },
+    }
+  }
+
+  const snap1 = `sha256-${'1'.repeat(64)}`
+  const snap2 = `sha256-${'2'.repeat(64)}`
+  const v1 = makeSuiteSource(
+    snap1,
+    ['suite_shared'],
+    "ctx.tools.register(tool('suite_shared')); ctx.tools.register(tool('suite_exclusive'))",
+  )
+  const v2 = makeSuiteSource(
+    snap2,
+    ['suite_shared_v2'],
+    "ctx.tools.register(tool('suite_shared_v2')); ctx.tools.register(tool('suite_exclusive'))",
+  )
+  let available: RuntimePluginSnapshot[] = []
+  const fixture = await pluginHost([], {
+    script: [],
+    disableSessionTitle: true,
+    extensionLoader: createLoader({ cacheDir: scratch(), hostRoot: process.cwd(), agnesVersion: '0.0.0' }),
+    runtimePluginCatalogue: [],
+    runtimePluginSources: async () => available,
+  })
+  const dataDir = fixture.dataDir
+  const profileDir = join(dataDir, 'profiles', 'local-dev')
+  const suiteRow = (snapshotId: string, disabled = false) =>
+    createPluginRow({
+      ...pluginRow(`ext:${vendor}`, 'plugin', disabled, { vendor, snapshotId }),
+      snapshotDigest: `sha256-${'8'.repeat(64)}`,
+      exportName: 'plugin',
+      inject: ['hooks', 'eventLog', 'self', 'tools'],
+    })
+
+  try {
+    available = [v1]
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap1)]))).ok).toBe(true)
+
+    const ordinary = await fixture.host.createSession({ key: 'ordinary-v1', cwd: dataDir })
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(ordinary.currentTools().resolve('suite_exclusive')).toBeUndefined()
+    const invokeResult = await ordinary
+      .currentTools()
+      .resolve('suite_shared')!
+      .execute({}, {
+        session: { key: ordinary.key, lane: ordinary.lane, workspaceRoot: ordinary.workspaceRoot },
+        signal: new AbortController().signal,
+      } as ToolContext)
+    expect(invokeResult).toMatchObject({ content: [{ type: 'text', text: 'suite_shared' }] })
+    expect(
+      fixture.host.compositionSessions?.().find((session) => session.sessionKey === ordinary.key)?.toolGroups,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          packageId: vendor,
+          reason: 'enabled-plugin',
+          bundles: [],
+          tools: ['suite_shared'],
+        }),
+      ]),
+    )
+    const store = new CompositionSessionStore(profileDir)
+    expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
+
+    const dedicated = await fixture.host.createSession({
+      key: 'dedicated-v1',
+      cwd: dataDir,
+      bundles: [`${vendor}#specialist`],
+    })
+    expect(dedicated.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(dedicated.currentTools().resolve('suite_exclusive')).toBeDefined()
+    expect(
+      fixture.host.compositionSessions?.().find((session) => session.sessionKey === dedicated.key)
+        ?.toolGroups,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          packageId: vendor,
+          reason: 'bundle',
+          bundles: [`${vendor}#specialist`],
+          tools: expect.arrayContaining(['suite_shared', 'suite_exclusive']),
+        }),
+      ]),
+    )
+
+    available = [v2]
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2)]))).ok).toBe(true)
+    const ordinaryV2 = await fixture.host.createSession({ key: 'ordinary-v2', cwd: dataDir })
+    expect(ordinaryV2.currentTools().resolve('suite_shared_v2')).toBeDefined()
+    expect(ordinaryV2.currentTools().resolve('suite_shared')).toBeUndefined()
+    expect(ordinaryV2.currentTools().resolve('suite_exclusive')).toBeUndefined()
+    expect(store.read(ordinaryV2.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared_v2'] })
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
+
+    available = []
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2, true)]))).ok).toBe(true)
+    const ordinaryAfterDisable = await fixture.host.createSession({ key: 'ordinary-disabled', cwd: dataDir })
+    expect(ordinaryAfterDisable.currentTools().resolve('suite_shared')).toBeUndefined()
+    expect(ordinaryAfterDisable.currentTools().resolve('suite_shared_v2')).toBeUndefined()
+    expect(store.read(ordinaryAfterDisable.key)?.tree.toolScope?.sharedTools).toBeUndefined()
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+
+    await ordinaryAfterDisable.close()
+    await ordinaryV2.close()
+    await dedicated.close()
+    await ordinary.close()
+  } finally {
+    await fixture.host.close()
   }
 }, 90_000)

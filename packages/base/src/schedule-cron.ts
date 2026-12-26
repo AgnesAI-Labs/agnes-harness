@@ -42,12 +42,13 @@ function parseField(source: string, range: readonly [number, number]): Set<numbe
   const [minimum, maximum] = range
   const values = new Set<number>()
   for (const part of source.split(',')) {
-    const match = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(part)
+    const match = /^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part)
     if (!match) throw cronError(`bad field ${part}`)
-    const start = match[1] === '*' ? minimum : Number(match[1])
-    const end = match[1] === '*' ? maximum : match[2] === undefined ? start : Number(match[2])
+    const start = match[1] === undefined ? minimum : Number(match[1])
+    const end = match[1] === undefined ? maximum : Number(match[2] ?? match[1])
     const step = match[3] === undefined ? 1 : Number(match[3])
-    if (start < minimum || end > maximum || start > end || step < 1) throw cronError(`out of range ${part}`)
+    if (!Number.isSafeInteger(step) || step < 1) throw cronError(`invalid step ${part}`)
+    if (start < minimum || end > maximum || start > end) throw cronError(`out of range ${part}`)
     for (let value = start; value <= end; value += step) values.add(value)
   }
   return values

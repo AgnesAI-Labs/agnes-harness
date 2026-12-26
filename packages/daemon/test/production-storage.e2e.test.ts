@@ -30,15 +30,18 @@ import { hasPrivateDaclSync } from '@agnes/system-node'
 import { describe, expect, it, vi } from 'vitest'
 import { pendingDecision } from '../../core-ledger/testkit/decision.js'
 import { MemoryTickets } from '../src/storage/lister.js'
+import * as assemblyStores from '../src/supervisor/assembly-stores.js'
 import { buildConfig, type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
 import { encodeFrame, JsonlDecoder } from '../src/supervisor/framing.js'
 import { WorkerRegistry } from '../src/supervisor/registry.js'
+import { artifactHistoryStamp } from '../src/supervisor/session-reads.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
 import {
   deliverWorkerEvent,
   type StartSupervisorOptions,
   startProductionSupervisor,
 } from '../src/supervisor/supervisor.js'
+import * as productionTelemetry from '../src/supervisor/telemetry/production.js'
 import { fixtureDocumentsDirectory } from './managed-documents-fixture.js'
 import { mcpPreparationDiagnostics } from './mcp-preparation-diagnostics.js'
 import { sourceTranspileCache } from './source-transpile-cache.js'
@@ -1202,6 +1205,81 @@ describe('production supervisor storage', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it.each(['default', 'injected factory', 'proxy storage', 'injected reader', 'custom persistence'] as const)(
+    'samples artifact history only from its original production SQLite reader (%s)',
+    async (variant) => {
+      const dir = mkdtempSync(join(tmpdir(), 'agh-artifact-reader-'))
+      const key = 'recorded-session'
+      const workerEntry = join(dir, 'worker.mjs')
+      const o = { ...options(dir), workerEntry }
+      writeFileSync(workerEntry, 'process.exit(1)\n')
+      writeFileSync(o.profileFile, JSON.stringify(o.profile))
+      const seeded = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+      try {
+        await seeded.open(key, { writerRunId: 'seed', ttlMs: 10_000 })
+        await seeded.release(key, 'seed')
+      } finally {
+        await seeded.close()
+      }
+      const assembleTelemetry = vi.spyOn(productionTelemetry, 'openProductionTelemetry')
+      const assembleStores = vi.spyOn(assemblyStores, 'openStores')
+      let supervisor: Awaited<ReturnType<typeof startProductionSupervisor>> | undefined
+      try {
+        if (variant === 'custom persistence') o.profile = { ...o.profile, persistence: { provider: 'jsonl' } }
+        if (variant === 'injected reader') o.sessionFactRead = () => async () => []
+        supervisor = await startProductionSupervisor(o, {
+          ...(variant === 'injected factory' ? { createStorage: createSqliteStorage } : {}),
+          ...(variant === 'proxy storage'
+            ? { createStorage: (opts) => new Proxy(createSqliteStorage(opts), {}) }
+            : {}),
+        })
+        const storage = assembleTelemetry.mock.lastCall?.[3]
+        const read = assembleStores.mock.lastCall?.[0].o.sessionFactRead
+        if (!storage || !read) throw new Error('Production did not assemble its ledger reads')
+        const stamp = artifactHistoryStamp(read, key)
+        if (variant !== 'default') {
+          expect(stamp).toBeUndefined()
+          return
+        }
+        expect(typeof stamp).toBe('symbol')
+        expect(artifactHistoryStamp(read, key)).toBe(stamp)
+        expect(artifactHistoryStamp(new Proxy(read, {}), key)).toBeUndefined()
+        const scan = storage.scan
+        storage.scan = async () => []
+        try {
+          expect(artifactHistoryStamp(read, key)).toBeUndefined()
+        } finally {
+          storage.scan = scan
+        }
+        expect(typeof artifactHistoryStamp(read, key)).toBe('symbol')
+        expect(artifactHistoryStamp(read, 'unknown-session')).toBeUndefined()
+        const borrowedDir = join(dir, 'injected')
+        mkdirSync(borrowedDir)
+        const borrowedOptions = { ...options(borrowedDir), workerEntry, sessionFactRead: read }
+        writeFileSync(borrowedOptions.profileFile, JSON.stringify(borrowedOptions.profile))
+        const borrower = await startProductionSupervisor(borrowedOptions)
+        try {
+          const borrowed = assembleStores.mock.lastCall?.[0].o.sessionFactRead
+          if (!borrowed) throw new Error('Production did not assemble the injected ledger read')
+          expect(typeof artifactHistoryStamp(read, key)).toBe('symbol')
+          expect(artifactHistoryStamp(borrowed, key)).toBeUndefined()
+        } finally {
+          await borrower.close()
+        }
+        await supervisor.close()
+        expect(artifactHistoryStamp(read, key)).toBeUndefined()
+      } finally {
+        try {
+          await supervisor?.close()
+        } finally {
+          assembleTelemetry.mockRestore()
+          assembleStores.mockRestore()
+          rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    },
+  )
 
   it('reads a recorded session view and artifacts across cold restarts without opening its execution worker', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agh-view-no-worker-'))

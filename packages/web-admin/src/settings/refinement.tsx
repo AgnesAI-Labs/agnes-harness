@@ -15,7 +15,7 @@ import {
   SettingsBlock,
   SettingsInput,
   SettingsItem,
-  SettingsSelect,
+  SettingsPickerSelect,
   StateSwitch,
   useAutosave,
   useUiText,
@@ -318,7 +318,7 @@ function RefinementFields(props: {
               endpoints.length === 1 ? 'refinement.endpoint.singleHint' : 'refinement.endpoint.hint',
             )}
           >
-            <SettingsSelect
+            <SettingsPickerSelect
               id="refinement-endpoint"
               data-testid="refinement-endpoint"
               aria-label={t('refinement.endpoint')}
@@ -338,7 +338,7 @@ function RefinementFields(props: {
                   {url}
                 </option>
               ))}
-            </SettingsSelect>
+            </SettingsPickerSelect>
           </SettingsItem>
         )}
         <SettingsItem
@@ -431,7 +431,7 @@ function RefinementFields(props: {
           />
         </SettingsItem>
         <SettingsItem label={t('refinement.mode')} info={t('refinement.mode.hint')}>
-          <SettingsSelect
+          <SettingsPickerSelect
             id="refinement-mode"
             data-testid="refinement-mode"
             aria-label={t('refinement.mode')}
@@ -441,7 +441,7 @@ function RefinementFields(props: {
           >
             <option value="manual">{t('refinement.mode.manual')}</option>
             <option value="auto">{t('refinement.mode.auto')}</option>
-          </SettingsSelect>
+          </SettingsPickerSelect>
         </SettingsItem>
       </SettingsBlock>
       <SettingsBlock label={t('refinement.group.allows')} data-testid="refinement-permissions">

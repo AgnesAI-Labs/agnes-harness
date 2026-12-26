@@ -663,19 +663,28 @@ function usage(terminal: SideCallEffectTerminal): SideCallUsage | undefined {
 /**
  * The result a loop sees for a recorded terminal. `replayed` says whether it is being read back from
  * an earlier call. A no-spend terminal reports zero usage, matching its zero cost row; an estimate
- * without credits (no catalog price) reports no usage.
+ * without credits (no catalog price) reports no usage. `done` is how the model's stream ended. It is
+ * not recorded, because an older reader refuses a terminal with a field it does not know; a replayed
+ * result therefore says nothing about it.
  */
 export function sideCallResult(
   terminal: SideCallEffectTerminal,
-  context: Readonly<{ invocationId: string; output: 'text' | 'json'; replayed: boolean }>,
+  context: Readonly<{
+    invocationId: string
+    output: 'text' | 'json'
+    replayed: boolean
+    done?: string | undefined
+  }>,
 ): SideCallResult {
-  const { invocationId, replayed } = context
+  const { invocationId, replayed, done } = context
+  const finish = done === 'stop' || done === 'length' ? ({ finishReason: done } as const) : {}
   if (terminal.kind === 'known_spend' && terminal.outcome === 'ok')
     return Object.freeze({
       status: 'ok',
       invocationId,
       text: terminal.text,
       ...(context.output === 'json' ? { json: JSON.parse(terminal.text) as JsonValue } : {}),
+      ...finish,
       usage: usage(terminal) as SideCallUsage,
       latencyMs: terminal.latencyMs,
       ...(terminal.response ? { response: terminal.response } : {}),
@@ -683,6 +692,7 @@ export function sideCallResult(
     })
   const failure = RULES['side-call'].reasons[terminal.reason]?.failure as SideCallFailure
   const spent = usage(terminal)
+  const unparsed = 'text' in terminal && terminal.text ? { text: terminal.text } : {}
   return Object.freeze({
     status: 'failed',
     invocationId,
@@ -691,6 +701,7 @@ export function sideCallResult(
     retryable: terminal.retryable ?? failure === 'deadline',
     ...(terminal.retryAfterMs === undefined ? {} : { retryAfterMs: terminal.retryAfterMs }),
     dispatch: terminal.kind === 'no_spend' ? 'not-sent' : 'may-have-sent',
+    ...(failure === 'invalid-output' ? { ...finish, ...unparsed } : {}),
     ...(spent ? { usage: spent } : {}),
     latencyMs: terminal.latencyMs,
     replayed,

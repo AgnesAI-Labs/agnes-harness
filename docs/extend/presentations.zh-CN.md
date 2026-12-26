@@ -62,8 +62,8 @@ export function apply(ctx: ClientContext) {
 `agh plugin pack` 构建客户端资产时使用公开平台列表。发行构建对照实际 import map 校验输出导入，
 保留共享 React 树。其他依赖自行打包，并交付所需许可证/NOTICE。资产须遵循宿主 CSP；导入模块不放宽 CSP。
 
-五个官方呈现客户端的源码归各自插件包所有。生成的 `src/client.js`、`NOTICE` 和 `client-build.json`
-由 Git 忽略。源码 checkout 使用已有构建入口：
+官方 `*-ui` 插件各自维护呈现客户端源码。Git 忽略这些插件生成的 `src/client.js`、`NOTICE` 和
+`client-build.json`。源码 checkout 使用已有构建入口：
 
 ```sh
 mise exec -- node tools/toolchain/run.mjs install --frozen-lockfile
@@ -74,6 +74,8 @@ Web 开发和 Vitest 也会按需构建缺失或陈旧的客户端。每个构�
 local、SEA 和 release 打包也在复制前完成此检查。输入内容、lockfile、构建工具、包 manifest 和 import map
 用于识别源码变化。输入不变的缓存必须与独立编译的记录和输出哈希匹配；同时修改客户端及记录中的哈希也会
 被拒绝。匹配的输出文件保持不动。开发监听插件自有 entry 以及共享 Web 源码。
+
+通过呈现层校验后，CLI 打包在新建的输出目录中生成插件运行时入口和资源，让其他进程能稳定地并发读取源文件。
 
 `client-build.json` 记录格式版本 1、输入 SHA-256、esbuild 版本、源码输入路径、字节数及客户端/NOTICE 的
 SHA-256。local、release 和 SEA payload 将记录与实际字节一起交付。打包验证输出哈希；`gen:check`

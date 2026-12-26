@@ -6,13 +6,13 @@
     /* While a dialog opened from settings owns modal focus, settings is shown non-modally: it keeps
      its place above the page and below that dialog. */
     z-index: calc(var(--agh-z-dropdown) - 1);
-    /* macOS Sequoia System Settings desktop window proportions. */
-    width: min(980px, calc(100vw - 48px));
+    /* Layered settings keep a stable frame; only their content scrolls. */
+    width: min(700px, calc(100vw - 48px));
     max-width: calc(100vw - 48px);
-    height: min(700px, calc(100dvh - 48px));
+    height: min(560px, calc(100dvh - 48px));
     max-height: calc(100dvh - 48px);
     border: 1px solid var(--agnes-line-subtle);
-    border-radius: 16px;
+    border-radius: var(--radius-modal);
     background: transparent;
     box-shadow: var(--shadow-dialog);
   }
@@ -101,7 +101,7 @@
       width: min(19rem, calc(100vw - 2.5rem));
     }
     #transcript-content {
-      padding: var(--s24) var(--s16) 5rem;
+      padding: var(--s28) 0 var(--s28);
     }
     .timeline-node.user {
       max-width: 92%;
@@ -110,19 +110,6 @@
     .application-work-actions,
     .composer-meta {
       width: calc(100% - 1rem);
-    }
-    /* 区域规则紧跟在同一媒体查询内、同一层叠位置：挪到文件末尾会反过来压掉这条响应式覆盖。 */
-    [data-agnes-region="composer"] {
-      border-radius: var(--radius-xl);
-    }
-    #config {
-      width: 100%;
-      max-width: none;
-      height: 100dvh;
-      max-height: none;
-      border: 0;
-      border-radius: 0;
-      background: var(--agnes-bg-page);
     }
   }
   .admin-main {

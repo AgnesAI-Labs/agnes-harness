@@ -5,9 +5,9 @@ export type { Prompter, SeamAdapters } from '@agnes/host-extensions/contracts/ad
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, posix, resolve } from 'node:path'
-import type { ApprovalAnswer, ApprovalRequest, FsPolicy, FsRule, Verdict } from '@agnes/core'
+import type { FsPolicy, FsRule } from '@agnes/core'
 import { validateFsPolicy } from '@agnes/core'
-import type { PersistenceMetadataNamespace, PersistenceProvider, SandboxProvider } from '@agnes/extension-api'
+import type { PersistenceProvider, SandboxProvider } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { assertSessionTreeStorePath } from '@agnes/host-common/session-tree-schema'
@@ -21,7 +21,7 @@ import {
 } from '@agnes/host-infrastructure/adapters/exec'
 import { createRemoteExec } from '@agnes/host-infrastructure/adapters/exec-remote'
 import { resolveFileSecretsDirectory } from '@agnes/host-infrastructure/adapters/file-secrets-dir'
-import { createFs, type FencedFs, type FsBinding, type HostFs } from '@agnes/host-infrastructure/adapters/fs'
+import { createFs, type FencedFs, type FsBinding } from '@agnes/host-infrastructure/adapters/fs'
 import type { FsIo } from '@agnes/host-infrastructure/adapters/fs-io'
 import { localFsIo, localRealpathSync } from '@agnes/host-infrastructure/adapters/fs-io-local'
 import { createRemoteFsIo } from '@agnes/host-infrastructure/adapters/fs-io-remote'
@@ -36,10 +36,7 @@ import {
   resolveConfiguredExecutionPowerShell,
   resolveConfiguredPowerShell,
 } from '@agnes/host-infrastructure/adapters/powershell'
-import {
-  powerShellCommand,
-  powerShellDescription,
-} from '@agnes/host-infrastructure/adapters/powershell-command'
+import { powerShellDescription } from '@agnes/host-infrastructure/adapters/powershell-command'
 import type { RemoteTransport } from '@agnes/host-infrastructure/adapters/remote-transport'
 import {
   composeSecrets,

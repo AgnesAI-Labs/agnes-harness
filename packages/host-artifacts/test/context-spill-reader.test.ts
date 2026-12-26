@@ -102,15 +102,16 @@ it('distinguishes object absence from database faults, validates empty endpoints
     )
     await log.fullVerified()
     await log.append([ev('user/message', { content: [{ type: 'text', text: 'ordinary cut' }] })])
-    await projection.catchUp(key)
     const expected = {
       cut: log.lastSeq,
       incarnation: log.contextIdentity!.incarnation,
       digest: (await storage.integrityDigestAt(key, log.lastSeq))!,
     }
-    const read = (slot: number, reserve: (n: number) => boolean = (n) => n === 4) => {
+    const whole = (target = projection, signal?: AbortSignal) =>
+      target.read(key, 'main', staged.objectSha, async () => () => true, 4, signal)
+    const read = (slot: number, reserve: (n: number) => boolean = (n) => n === 4, target = projection) => {
       const ref = 'r1.1.' + slot
-      return projection.readPage(
+      return target.readPage(
         key,
         'main',
         ref,
@@ -122,6 +123,17 @@ it('distinguishes object absence from database faults, validates empty endpoints
         { ...expected, issuance: log.contextRef('main', ref)!.issuance },
       )
     }
+    const other = await SessionLogImpl.open({
+      storage,
+      key: 'other',
+      ids,
+      clock: Date.now,
+      writerRunId: ids.ulid(),
+      ttlMs: 60000,
+    })
+    const writeOther = () =>
+      other.append([ev('user/message', { content: [{ type: 'text', text: 'other' }] })])
+    let duringScan: (() => Promise<unknown>) | undefined
     const cold = createSpillProjection(dir, storage, { refreshPages: true })
     const cancel = new AbortController()
     let pages = 0
@@ -139,6 +151,9 @@ it('distinguishes object absence from database faults, validates empty endpoints
               value: async (key: string, q: Parameters<typeof prefix.scanIntegrity>[1]) => {
                 const rows = await prefix.scanIntegrity(key, { ...q, limit: 1 })
                 if (++pages === 2) cancel.abort()
+                const write = duringScan
+                duringScan = undefined
+                await write?.()
                 return rows
               },
             },
@@ -164,14 +179,45 @@ it('distinguishes object absence from database faults, validates empty endpoints
       ).toEqual({ code: 'UNAVAILABLE' })
       expect(pages).toBe(2)
       expect(transaction?.isOpen).toBe(false)
+      expect(await whole(cold, cancel.signal)).toEqual({ code: 'UNAVAILABLE' })
+
+      let spent = 0
+      let budget = Infinity
+      const reserve = (bytes: number) => {
+        spent += bytes
+        return spent <= budget
+      }
+      const prior = await read(4, reserve, cold)
+      expect('current' in prior && prior.current()).toBe(true)
+      await writeOther()
+      expect('current' in prior && prior.current()).toBe(false)
+      duringScan = writeOther
+      budget = spent
+      spent = 0
+      expect(await read(4, reserve, cold)).toEqual({ code: 'UNAVAILABLE' })
+      expect(spent).toBeGreaterThan(budget)
+
+      cold.clear(key)
+      duringScan = writeOther
+      expect(await whole(cold)).toHaveProperty('bytes')
+      cold.clear(key)
+      const concurrent = await Promise.all([whole(cold), whole(cold)])
+      for (const result of concurrent) expect(result.caughtUp && (await result.caughtUp())).toBe(true)
+      expect('current' in prior && prior.current()).toBe(false)
+      cold.clear(key)
+      const pending = whole(cold)
+      cold.clear(key)
+      expect(await pending).toEqual({ code: 'UNAVAILABLE' })
     } finally {
       reader.mockRestore()
       cold.close()
+      await other.close()
     }
+    expect(await whole()).toEqual({ code: 'UNAVAILABLE' })
+    await projection.catchUp(key)
     expect(await read(1)).toMatchObject({ text: '', end: 0 })
     expect(await read(2)).toEqual({ code: 'VERSION_MISMATCH' })
     expect(await read(3)).toMatchObject({ text: '', end: 0 })
-    const whole = () => projection.read(key, 'main', staged.objectSha, async () => () => true, 4)
     expect(await whole()).toHaveProperty('bytes')
     using ledger = new DatabaseSync(join(dir, 'sessions.db'))
     const entry = log.contextRef('main', 'r1.1.4')!

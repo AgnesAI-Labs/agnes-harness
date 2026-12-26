@@ -113,5 +113,12 @@
     "declaredLicense": "MIT AND ISC",
     "source": "https://raw.githubusercontent.com/FormidableLabs/victory/v37.3.6/LICENSE.txt and published victory-vendor@37.3.6 lib-vendor/*/LICENSE",
     "file": "victory-vendor.txt"
+  },
+  {
+    "name": "fastdom",
+    "version": "1.0.12",
+    "declaredLicense": "MIT",
+    "source": "fastdom@1.0.12 published npm package README.md, License section",
+    "file": "fastdom.txt"
   }
 ]

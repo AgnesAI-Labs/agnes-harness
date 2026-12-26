@@ -17,3 +17,9 @@ Extension API 已有单独的版本与[变更记录](../../packages/extension-ap
 首次 npm 分发需要明确包集合、正式版本、兼容说明和依赖解析，只对选定包移除 `private`。破坏已发布接口的变化升 major，兼容功能升 minor，兼容修复升 patch；发布标签采用 `<package-name>@v<version>`。`workspace:*` 依赖在发布时解析为兼容版本，仓内锁文件继续固定开发与 CI 的依赖图。
 
 升级前阅读变更说明并保留所需数据。运行数据不迁移。不支持的 home 布局须新建 home；不兼容 SQLite 目录按[数据格式恢复](../guide/install.zh-CN.md#数据格式与升级)处理并保留 profiles。运行时目录替换和 Git 源码切换分别操作，修改版本号不会完成这些步骤。
+
+## 桌面端发布版本
+
+桌面端安装包发布采用严格三位 Semantic Versioning（`<X.Y.Z>`，从 `0.1.1` 起递增），Git 标签格式为 `desktop-v<X.Y.Z>`。[release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 是桌面端发布版本号的唯一真值源。
+
+源码中的 `@agnes/desktop` 保持 `"version": "0.0.0"` 与 `"private": true` 以符合工作区包策略。桌面打包期间，[build-local.ts](../../packages/cli/tools/build-local.ts) 将发布版本号与源码 commit 写入 `desktop-runtime.json`，[package.mjs](../../packages/desktop/scripts/package.mjs) 将同一版本号写入打包应用元数据。`@agnes/protocol` 的 `HARNESS_VERSION` 继续作为独立协议契约版本演进。

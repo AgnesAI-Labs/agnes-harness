@@ -1,5 +1,5 @@
 import { Select as AntSelect, type SelectProps as AntSelectProps } from 'antd'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { fallbackT } from '../locales/index.js'
 
 export type SelectProps<ValueType = unknown> = AntSelectProps<ValueType> & { readOnly?: boolean }
@@ -60,6 +60,27 @@ export function Select<ValueType = unknown>({ className, readOnly, ...props }: S
         if (event.key === 'Escape' && (props.open ?? popupOpen)) event.preventDefault()
         props.onInputKeyDown?.(event)
       }}
+    />
+  )
+}
+
+/** A compact, text-only single choice menu with a content-sized popup. */
+export function TextSelect<ValueType = string>({
+  id,
+  rootClassName,
+  ...props
+}: Omit<SelectProps<ValueType>, 'mode' | 'showSearch' | 'virtual' | 'popupMatchSelectWidth' | 'styles'>) {
+  const selectId = useId()
+  return (
+    <Select<ValueType>
+      placement="bottomLeft"
+      {...props}
+      id={id ?? selectId}
+      rootClassName={['agnes-ui-text-select', rootClassName].filter(Boolean).join(' ')}
+      showSearch={false}
+      virtual={false}
+      popupMatchSelectWidth={false}
+      styles={{ popup: { root: { minWidth: 'var(--agnes-text-select-min-width)' } } }}
     />
   )
 }

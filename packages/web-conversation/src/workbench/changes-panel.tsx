@@ -1,4 +1,5 @@
 import type { SessionWorkspaceChangesResult, SessionWorkspaceReadResult } from '@agnes/protocol'
+import { projectWorkspaceChangeSummary } from '@agnes/protocol/workspace-change-summary'
 import { factChainLinks, type UiExtensionContext } from '@agnes/web-client'
 import {
   appServerErrorMessage,
@@ -9,11 +10,22 @@ import {
   Segmented,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
+import { fileReadScope } from './file-read-scope.js'
 import { fileType } from './file-types.js'
-import { changesCount } from './tab-counts.js'
+import { projectionOpenings } from './projection-opening.js'
+import { observeChangesCount } from './tab-counts.js'
+import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 import { visiblePoll } from './visible-poll.js'
 
 type Selection = { sessionId: string; path: string; revision?: string }
@@ -42,60 +54,145 @@ export function ChangesPanel({ context, headerId }: { context: UiExtensionContex
 
 type Version = 'before' | 'after' | 'current'
 
+function lostWorkspaceReadAuthority(cause: unknown) {
+  const code = (cause as { data?: { code?: unknown } } | null)?.data?.code
+  return (
+    code === 'CAPABILITY_DENIED' ||
+    code === 'AUTH_INVALID' ||
+    code === 'CLAIM_DENIED' ||
+    code === 'SESSION_NOT_FOUND' ||
+    code === 'WORKSPACE_PATH_DENIED'
+  )
+}
+
 function SessionChangesPanel({ context }: { context: UiExtensionContext; headerId?: string }) {
-  const { session, mention } = panelContext(context),
+  const { session, mention, timeline, workspace, panelVisible = true } = panelContext(context),
     { t } = context
+  const visible = useWorkspaceReadVisibility(panelVisible)
+  const scopeSource = useMemo(() => fileReadScope(session), [session])
+  const binding = useSyncExternalStore(scopeSource.subscribe, scopeSource.snapshot)
+  const cwd = session?.cwd
+  const authority = useMemo(
+    () => ({ session, root: workspace?.path ?? cwd, binding }),
+    [session, workspace?.path, cwd, binding],
+  )
+  const opening = timeline && projectionOpenings.get(timeline)
+  const position = useMemo(() => ({ authority, opening }), [authority, opening])
+  const upto = timeline?.upto ?? 0
+  const committedUpto = useRef(upto)
+  useLayoutEffect(() => {
+    committedUpto.current = upto
+  }, [upto])
   const incoming = fileSelection(context.selection, session?.id)
   const [scope, setScope] = useState<'session' | 'turn'>('session')
   const [path, setPath] = useState(incoming?.path ?? '')
   const [expectedRevision, setExpectedRevision] = useState(incoming?.revision)
-  const [snapshot, setSnapshot] = useState<SessionWorkspaceChangesResult>()
-  const [error, setError] = useState(''),
-    [loading, setLoading] = useState(true)
+  const [review, setReview] = useState<{
+    position: typeof position
+    snapshot?: SessionWorkspaceChangesResult
+    confirmedRefresh?: number
+    error?: string
+  }>()
+  const { snapshot, confirmedRefresh = 0, error } = review?.position === position ? review : {}
+  const [loading, setLoading] = useState(true)
   const [outsideHistory, setOutsideHistory] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [version, setVersion] = useState<Version>('after')
-  useEffect(() => {
+  // The exact session handle identifies the same authenticated client. The choice is local UI
+  // state; the result above is still scoped to the current workspace read token.
+  const selection = useMemo(
+    () => ({ session, cwd, root: workspace?.path, path, expectedRevision }),
+    [session, cwd, workspace?.path, path, expectedRevision],
+  )
+  const [choice, setChoice] = useState<{
+    selection: typeof selection
+    value: Version
+    binding: typeof binding
+  }>()
+  const version =
+    choice?.selection === selection && (choice.value !== 'current' || choice.binding === binding)
+      ? choice.value
+      : 'after'
+  const readRefusal = useRef(0)
+  const refuseCurrentFile = useCallback(
+    (cause: unknown) => {
+      if (!lostWorkspaceReadAuthority(cause)) return false
+      // A changes poll may still be returning evidence read before the refusal.
+      readRefusal.current++
+      setChoice(undefined)
+      setReview({
+        position,
+        error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+      })
+      return true
+    },
+    [position, t],
+  )
+  useLayoutEffect(() => {
     setPath(incoming?.path ?? '')
     setExpectedRevision(incoming?.revision)
-    setSnapshot(undefined)
-    setError('')
+    setReview(undefined)
     setOutsideHistory(false)
   }, [incoming?.path, incoming?.revision])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a newly chosen file opens on its recorded change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: discard the old provenance notice on a file or authority change.
   useEffect(() => {
-    setVersion('after')
     setOutsideHistory(false)
-  }, [path])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh invalidates the polling request.
-  useEffect(() => {
-    if (!session) return
-    let alive = true
+  }, [path, authority])
+  useLayoutEffect(() => {
+    const {
+      authority: { session, root, binding },
+      opening,
+    } = position
+    if (!session || !visible || binding === null || session.closed) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const isCurrent = () => !signal.aborted && scopeSource.snapshot() === binding
     const read = async () => {
+      const refusal = readRefusal.current
+      const canApply = () => isCurrent() && refusal === readRefusal.current
+      const count =
+        scope === 'session' && !path && !expectedRevision
+          ? observeChangesCount(
+              { session, root, upto: committedUpto.current, opening, scope: binding },
+              signal,
+            )
+          : undefined
       try {
-        const result = await session.workspaceChanges({
-          scope,
-          ...(path ? { path } : {}),
-          ...(expectedRevision ? { expectedRevision } : {}),
-        })
-        if (!alive) return
-        setSnapshot(result)
-        if (scope === 'session') changesCount.set(session.id, result.files.length)
-        setError('')
+        const result = await session.workspaceChanges(
+          {
+            scope,
+            ...(path ? { path } : {}),
+            ...(expectedRevision ? { expectedRevision } : {}),
+          },
+          { signal },
+        )
+        if (!canApply()) return
+        setReview({ position, snapshot: result, confirmedRefresh: refresh })
+        if (path && (result.selected?.diffStatus !== 'available' || result.selected.kind === 'added'))
+          setChoice((previous) => (previous?.value === 'before' ? undefined : previous))
+        if (count) {
+          const summary = projectWorkspaceChangeSummary(result, 'count')
+          if (summary.ok) count.accept(summary.result.count)
+        }
       } catch (cause) {
-        if (alive)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
+        if (!canApply()) return
+        count?.refuse(cause)
+        if (lostWorkspaceReadAuthority(cause)) setChoice(undefined)
+        setReview({
+          position,
+          error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+        })
+        setOutsideHistory(false)
       } finally {
-        if (alive) setLoading(false)
+        if (isCurrent()) setLoading(false)
       }
     }
     setLoading(true)
     const stop = visiblePoll(read, 3000)
     return () => {
-      alive = false
       stop()
+      controller.abort()
     }
-  }, [session, scope, path, expectedRevision, refresh, t])
+  }, [position, visible, scope, path, expectedRevision, refresh, scopeSource, t])
   if (!session)
     return (
       <section
@@ -144,7 +241,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
           testId="changes-scope"
           onChange={(value) => {
             setScope(value as 'session' | 'turn')
-            setSnapshot(undefined)
+            setReview(undefined)
           }}
           options={(['session', 'turn'] as const).map((value) => ({
             value,
@@ -252,7 +349,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
                 label={t('workbench.changes.version')}
                 value={version}
                 testId="changes-version"
-                onChange={(value) => setVersion(value as Version)}
+                onChange={(value) => setChoice({ selection, value: value as Version, binding })}
                 options={(['before', 'after', 'current'] as const).map((value) => ({
                   value,
                   label: t(`workbench.changes.version.${value}`),
@@ -307,7 +404,14 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
               </p>
             )}
             {version === 'current' ? (
-              <CurrentFile key={`${session.id}:${selected.path}`} context={context} path={selected.path} />
+              <CurrentFile
+                key={`${session.id}:${selected.path}:${selected.currentRevision}`}
+                context={context}
+                path={selected.path}
+                revision={selected.currentRevision}
+                confirmedRefresh={confirmedRefresh}
+                onRefusal={refuseCurrentFile}
+              />
             ) : selected.diffStatus === 'available' ? (
               <DiffView
                 key={`${selected.path}:${selected.afterRevision}:${version}`}
@@ -459,27 +563,58 @@ function DiffView({ rows, label, t }: { rows: DiffRow[]; label: string; t: UiExt
 }
 
 /** The file as it is now, read with the workspace permissions every file read uses. */
-function CurrentFile({ context, path }: { context: UiExtensionContext; path: string }) {
-  const { session } = panelContext(context),
+function CurrentFile({
+  context,
+  path,
+  revision,
+  confirmedRefresh,
+  onRefusal,
+}: {
+  context: UiExtensionContext
+  path: string
+  revision: string
+  confirmedRefresh: number
+  onRefusal(cause: unknown): boolean
+}) {
+  const { session, workspace, panelVisible = true } = panelContext(context),
     { t } = context
-  const [file, setFile] = useState<SessionWorkspaceReadResult>()
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let alive = true
-    if (!session) return
-    void session
-      .workspaceRead(path)
-      .then((value) => {
-        if (alive) setFile(value)
-      })
-      .catch((cause) => {
-        if (alive)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
-      })
+  const visible = useWorkspaceReadVisibility(panelVisible)
+  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const [record, setRecord] = useState<{
+    authority: typeof authority
+    file?: SessionWorkspaceReadResult
+    error?: string
+  }>()
+  const { file, error } = record?.authority === authority ? record : {}
+  // Clear the previous error before starting a read. A fast result can precede passive effects.
+  useLayoutEffect(() => {
+    if (confirmedRefresh > 0) setRecord((previous) => (previous?.error ? undefined : previous))
+  }, [confirmedRefresh])
+  useLayoutEffect(() => {
+    if (!session || !visible || file || error) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let pending = true
+    void session.workspaceRead(path, { signal }).then(
+      (value) => {
+        pending = false
+        if (signal.aborted) return
+        if (value.revision === revision) setRecord({ authority, file: value })
+        else setRecord({ authority, error: t('workbench.error') })
+      },
+      (cause) => {
+        pending = false
+        if (signal.aborted || onRefusal(cause)) return
+        setRecord({
+          authority,
+          error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+        })
+      },
+    )
     return () => {
-      alive = false
+      if (pending) controller.abort()
     }
-  }, [session, path, t])
+  }, [session, visible, authority, path, revision, file, error, t, onRefusal])
   if (error) return <SettingsState tone="error">{error}</SettingsState>
   if (!file) return <SettingsState tone="loading">{t('workbench.files.loading')}</SettingsState>
   if (file.binary) return <SettingsState tone="empty">{t('workbench.files.binary')}</SettingsState>

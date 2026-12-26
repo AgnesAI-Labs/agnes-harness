@@ -1,12 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, sep } from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   decodeRuntimeTargetArtifact,
   encodeRuntimeTargetArtifact,
   type RuntimeTarget,
   type RuntimeTargetArtifact,
 } from '@agnes/plugin-runtime/host'
+import type { LoopSelection } from '@agnes/protocol'
 import {
   mkdirDurablySync,
   publishFileDurablySync,
@@ -39,6 +50,16 @@ import {
   sessionPinFileName,
 } from './runtime-snapshots-decode.js'
 import {
+  ADOPTERS_DIR,
+  type Holder,
+  type HolderRecords,
+  holdersMatch,
+  OWNER_FILE,
+  probeHolders,
+  restoreClaim,
+  UNOWNED_GRACE_MS,
+} from './runtime-snapshots-generation-collect.js'
+import {
   type RuntimeGenerationResourceInput,
   type RuntimeGenerationResourceSnapshot,
   readGenerationResources,
@@ -51,17 +72,14 @@ import { withoutPackageVerification } from './verification-operation.js'
 export { mkdirDurablySync, publishFileDurablySync, removeFileDurablySync } from '@agnes/system-node'
 export { DurableStateError } from './runtime-snapshots-decode.js'
 
-const OWNER_FILE = 'owner.json'
-const ADOPTERS_DIR = 'adopters'
-const UNOWNED_GRACE_MS = 10 * 60_000
 const PIN_LOCK_WAIT_MS = 10_000
 /** Heads this store replaced, per composition, kept as publication reuse candidates (newest first). */
 const REPLACED_HEADS = 8
 /** A generation directory being removed is first renamed to `<id>.deleting-<ms>-<token>`. */
 const CLAIM_PATTERN = /^([a-f0-9-]{36})\.deleting-(\d+)-/
+const CLAIM_BATCH_SIZE = 8
 
-/** A process recorded as holding a generation: its pid, and its start identity when one was known. */
-type Holder = Readonly<{ pid: number; startId?: string }>
+type GenerationClaim = Readonly<{ id: string; path: string; checkOwner: boolean }>
 
 /**
  * How a store tells whether a recorded holder still runs. `startId` identifies this process beyond
@@ -75,19 +93,6 @@ export type ProcessLiveness = Readonly<{
 }>
 
 export type StateProblem = Readonly<{ file: string; reason: string }>
-
-function parseHolder(bytes: string): Holder | undefined {
-  try {
-    const value = JSON.parse(bytes) as { pid?: unknown; startId?: unknown } | null
-    if (!value || !Number.isSafeInteger(value.pid) || (value.pid as number) <= 0) return undefined
-    return {
-      pid: value.pid as number,
-      ...(typeof value.startId === 'string' && value.startId ? { startId: value.startId } : {}),
-    }
-  } catch {
-    return undefined
-  }
-}
 
 function pause(ms: number): void {
   try {
@@ -132,6 +137,8 @@ export type PluginGenerationSnapshot = Readonly<{
   resourcesDigest?: string
   resources?: RuntimeGenerationResourceSnapshot
 }>
+type SessionLoop = Readonly<LoopSelection>
+
 export type SessionGenerationPin = Readonly<{
   /** Monotonic integer of the format the pin was written in. */
   formatVersion: number
@@ -142,7 +149,7 @@ export type SessionGenerationPin = Readonly<{
    * carries them; only the key and generation of a pin written by a newer AGH are decoded.
    */
   seams?: readonly PinnedSeam[]
-  loop?: Readonly<{ id: string; version: string }>
+  loop?: SessionLoop
   resourcesDigest?: string
 }>
 
@@ -378,7 +385,12 @@ export class RuntimeGenerationSnapshotStore {
   }
 
   /** Binds the session's first generation. A pin already published by another worker wins and is returned. */
-  pin(sessionKey: string, generationId: string, seams: readonly PinnedSeam[]): SessionGenerationPin {
+  pin(
+    sessionKey: string,
+    generationId: string,
+    seams: readonly PinnedSeam[],
+    loop?: SessionLoop,
+  ): SessionGenerationPin {
     if (!existsSync(join(this.directory(generationId), 'generation.json')))
       throw new Error(`E_GENERATION_SNAPSHOT_MISSING: generation ${generationId} cannot be bound`)
     this.#ensure('sessions')
@@ -387,9 +399,13 @@ export class RuntimeGenerationSnapshotStore {
       sessionKey,
       generationId,
       seams,
+      ...(loop ? { loop } : {}),
     }
-    if (!publishFileDurablySync(this.pinPath(sessionKey), JSON.stringify(pin)))
-      return this.session(sessionKey) as SessionGenerationPin
+    if (!publishFileDurablySync(this.pinPath(sessionKey), JSON.stringify(pin))) {
+      const winner = this.session(sessionKey)
+      if (!winner) throw new Error('E_GENERATION_PIN_MISSING: session is not bound')
+      return winner
+    }
     this.#confirmPresent(generationId, () => removeFileDurablySync(this.pinPath(sessionKey)))
     return Object.freeze(pin)
   }
@@ -486,7 +502,13 @@ export class RuntimeGenerationSnapshotStore {
    * `E_GENERATION_PIN_BUSY`. Release removes the lock only while it still carries this holder's token.
    */
   #lockedPin<T>(sessionKey: string, body: () => T): T {
-    const release = this.#pinLock(sessionKey)
+    const attempts = this.#pinLockAttempts(sessionKey, false)
+    let attempt = attempts.next()
+    while (!attempt.done) {
+      pause(attempt.value)
+      attempt = attempts.next()
+    }
+    const release = attempt.value
     try {
       return body()
     } finally {
@@ -495,7 +517,15 @@ export class RuntimeGenerationSnapshotStore {
   }
 
   async #lockedPinAsync<T>(sessionKey: string, body: () => Promise<T>): Promise<T> {
-    const release = this.#pinLock(sessionKey)
+    const attempts = this.#pinLockAttempts(sessionKey, true)
+    let attempt = attempts.next()
+    // Start the body in the same turn if the first attempt acquired the lock.
+    while (!attempt.done) {
+      const waitMs = attempt.value
+      await new Promise<void>((resolve) => setTimeout(resolve, waitMs))
+      attempt = attempts.next()
+    }
+    const release = attempt.value
     try {
       return await body()
     } finally {
@@ -503,26 +533,37 @@ export class RuntimeGenerationSnapshotStore {
     }
   }
 
-  #pinLock(sessionKey: string): () => void {
+  *#pinLockAttempts(sessionKey: string, cooperative: boolean): Generator<number, () => void, void> {
+    const now = cooperative ? () => performance.now() : Date.now
     const lock = `${this.pinPath(sessionKey)}.lock`,
-      deadline = Date.now() + this.#lockWaitMs,
+      deadline = now() + this.#lockWaitMs,
       owner = { ...this.#holder(), token: randomUUID() }
     this.#ensure('sessions')
+    // Even a zero wait budget permits one immediate retry after reclaiming a dead owner's lock.
+    let immediateTakeoverRetry = true
     for (;;) {
-      if (acquireOwnerFileLock(lock, owner)) break
+      if (acquireOwnerFileLock(lock, owner)) return () => releaseOwnerFileLock(lock, owner.token)
       const held = readLockOwner(lock)
-      if (held && !pidExists(held.pid)) takeOverOwnerFileLock(lock, held.token)
-      else if (Date.now() > deadline)
-        throw new DurableStateError(
-          'E_GENERATION_PIN_BUSY',
-          held
-            ? `session pin is locked by process ${held.pid}; wait for it, or remove ${lock} once that process is gone`
-            : `session pin lock ${lock} has no readable owner; remove it if no AGH process is running`,
-          lock,
-        )
-      else pause(5)
+      if (held && !pidExists(held.pid) && (!cooperative || immediateTakeoverRetry || now() < deadline)) {
+        takeOverOwnerFileLock(lock, held.token)
+        if (!cooperative || immediateTakeoverRetry) {
+          immediateTakeoverRetry = false
+          continue
+        }
+      }
+      const remaining = deadline - now()
+      if (cooperative ? remaining > 0 : remaining >= 0) {
+        yield cooperative ? Math.min(5, remaining) : 5
+        if (!cooperative || now() < deadline) continue
+      }
+      throw new DurableStateError(
+        'E_GENERATION_PIN_BUSY',
+        held
+          ? `session pin is locked by process ${held.pid}; wait for it, or remove ${lock} once that process is gone`
+          : `session pin lock ${lock} has no readable owner; remove it if no AGH process is running`,
+        lock,
+      )
     }
-    return () => releaseOwnerFileLock(lock, owner.token)
   }
 
   #replacePin(pin: SessionGenerationPin): SessionGenerationPin {
@@ -530,16 +571,13 @@ export class RuntimeGenerationSnapshotStore {
     return Object.freeze(pin)
   }
 
-  /**
-   * Every new session replaces the pin it published moments earlier, which is when Windows readers
-   * (Defender, the search indexer, another process reading pins) tend to hold it: a rename over an open
-   * file fails there. The async rename waits for them (up to 1 s) without blocking this worker's other
-   * sessions, where the sync replace could only spin for 100 ms.
-   */
-  async recordLoop(sessionKey: string, loop: Readonly<{ id: string; version: string }>): Promise<void> {
+  /** Rechecks the binding under its lock and backfills old pins with a cooperative Windows rename. */
+  async recordLoop(sessionKey: string, loop: SessionLoop, expectedGenerationId?: string): Promise<void> {
     await this.#lockedPinAsync(sessionKey, async () => {
       const pin = this.session(sessionKey)
       if (!pin) throw new Error('E_GENERATION_PIN_MISSING: session is not bound')
+      if (expectedGenerationId !== undefined && pin.generationId !== expectedGenerationId)
+        throw new Error('E_GENERATION_BINDING_CONFLICT: session was bound by another worker')
       if (pin.loop && (pin.loop.id !== loop.id || pin.loop.version !== loop.version))
         throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session loop differs from its generation pin')
       if (pin.loop) return
@@ -668,64 +706,6 @@ export class RuntimeGenerationSnapshotStore {
     if (existsSync(file)) removeFileDurablySync(file)
   }
 
-  async #running(holder: Holder): Promise<boolean> {
-    if (holder.startId !== undefined && this.#liveness) {
-      try {
-        return await this.#liveness.isRunning(holder.pid, holder.startId)
-      } catch {
-        return true
-      }
-    }
-    return pidExists(holder.pid)
-  }
-
-  /** Whether a different store (worker) still holds the generation; an unreadable record counts while young. */
-  async #heldByOther(generation: string): Promise<boolean> {
-    const directory = join(generation, ADOPTERS_DIR)
-    let names: string[]
-    try {
-      names = readdirSync(directory)
-    } catch {
-      return false
-    }
-    for (const name of names) {
-      if (name === this.#token) continue
-      const path = join(directory, name)
-      let holder: Holder | undefined
-      try {
-        holder = parseHolder(readFileSync(path, 'utf8'))
-      } catch {
-        continue
-      }
-      if (!holder) {
-        try {
-          if (Date.now() - statSync(path).mtimeMs < UNOWNED_GRACE_MS) return true
-        } catch {}
-        continue
-      }
-      if (await this.#running(holder)) return true
-    }
-    return false
-  }
-
-  /** Unreadable owner metadata counts as live until the directory is old enough that no creator can still be writing it. */
-  private async ownerMayBeLive(directory: string): Promise<boolean> {
-    const young = () => {
-      try {
-        return Date.now() - statSync(directory).mtimeMs < UNOWNED_GRACE_MS
-      } catch {
-        return false
-      }
-    }
-    let holder: Holder | undefined
-    try {
-      holder = parseHolder(readFileSync(join(directory, OWNER_FILE), 'utf8'))
-    } catch {
-      return young()
-    }
-    return holder ? this.#running(holder) : young()
-  }
-
   private headPath(compositionKey: string): string {
     return join(this.root, 'heads', `${createHash('sha256').update(compositionKey).digest('hex')}.json`)
   }
@@ -837,20 +817,36 @@ export class RuntimeGenerationSnapshotStore {
    * unreferenced (a damaged pin or head, listed by `corruptEntries()`) yields undefined.
    */
   #references(): Set<string> | undefined {
-    const referenced = new Set(this.sessions().map((pin) => pin.generationId))
-    // A recorded head outlives the worker that created it; the next worker to start reuses it.
-    const heads = join(this.root, 'heads')
-    for (const name of existsSync(heads)
-      ? readdirSync(heads).filter((entry) => entry.endsWith('.json'))
-      : []) {
-      const file = join(heads, name)
+    this.#problems = []
+    const referenced = new Set<string>()
+    for (const kind of ['sessions', 'heads']) {
+      const directory = join(this.root, kind)
+      let names: string[]
       try {
-        referenced.add(decodeHeadRecord(parseRecord(readFileSync(file, 'utf8'), file), undefined, file))
+        names = readdirSync(directory)
       } catch (error) {
-        this.#problems.push({
-          file,
-          reason: error instanceof DurableStateError ? error.message : `${name}: cannot be read`,
-        })
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      for (const name of names) {
+        if (!name.endsWith('.json')) continue
+        const file = join(directory, name)
+        try {
+          const record = parseRecord(readFileSync(file, 'utf8'), file)
+          referenced.add(
+            kind === 'sessions'
+              ? decodeSessionPin(record, file, {
+                  allowNewer: true,
+                  currentFormat: SESSION_PIN_FORMAT_VERSION,
+                }).generationId
+              : decodeHeadRecord(record, undefined, file),
+          )
+        } catch (error) {
+          this.#problems.push({
+            file,
+            reason: error instanceof DurableStateError ? error.message : `${name}: cannot be read`,
+          })
+        }
       }
     }
     return this.#problems.length > 0 ? undefined : referenced
@@ -867,48 +863,101 @@ export class RuntimeGenerationSnapshotStore {
     retired: ReadonlySet<string> = new Set(),
   ): Promise<readonly string[]> {
     if (!existsSync(this.root)) return []
-    const referenced = this.#references(),
-      removed: string[] = []
-    if (!referenced) return []
+    const initialReferences = this.#references()
+    if (!initialReferences) return []
+    const candidates: Pick<GenerationClaim, 'id' | 'path'>[] = []
     for (const name of readdirSync(this.root)) {
       const abandoned = CLAIM_PATTERN.exec(name)
       if (abandoned) {
-        // A claimer that died between its rename and its verdict; settle it like a fresh claim.
         if (Date.now() - Number(abandoned[2]) > UNOWNED_GRACE_MS)
-          await this.#settleClaim(abandoned[1] as string, join(this.root, name), removed)
+          candidates.push({ id: abandoned[1] as string, path: join(this.root, name) })
         continue
       }
-      const id = name
-      // Another workspace worker may still be accepting sessions on its own snapshot.
-      if (!GENERATION_ID_PATTERN.test(id) || keep.has(id)) continue
-      this.#release(id)
-      const directory = this.directory(id)
-      if (referenced.has(id) || (await this.#heldByOther(directory))) continue
-      if (!this.#created.has(id) && !retired.has(id) && (await this.ownerMayBeLive(directory))) continue
-      const claim = `${directory}.deleting-${Date.now()}-${this.#token}`
-      try {
-        renameSync(directory, claim)
-      } catch {
-        continue
+      if (!GENERATION_ID_PATTERN.test(name) || keep.has(name)) continue
+      // Release this store's old registrations before yielding. A later registration is a live holder.
+      this.#release(name)
+      if (!initialReferences.has(name)) candidates.push({ id: name, path: this.directory(name) })
+    }
+
+    const removed: string[] = []
+    const pending = new Set<GenerationClaim>()
+    try {
+      for (const candidate of candidates) {
+        const { id } = candidate
+        const directory = this.directory(id)
+        // An expired claim reveals nothing about whether the original generation owner is still live.
+        const checkOwner = !this.#created.has(id) && !retired.has(id)
+        if (candidate.path === directory) {
+          if (keep.has(id)) continue
+          if (!(await probeHolders(directory, checkOwner, this.#liveness))) continue
+        }
+        // Renaming abandoned claims again gives one collector ownership of each stale path.
+        const path = `${directory}.deleting-${Date.now()}-${randomUUID()}`
+        try {
+          renameSync(candidate.path, path)
+        } catch (error) {
+          // A missing source lost a race. Leave all other candidates for retry on an uncertain rename.
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+          this.#restoreClaims(pending)
+          break
+        }
+        pending.add({ id, path, checkOwner })
+        if (pending.size < CLAIM_BATCH_SIZE) continue
+        if (!(await this.#settleClaims(pending, keep, removed))) break
+        await nextTurn()
       }
-      await this.#settleClaim(id, claim, removed)
+      if (pending.size) await this.#settleClaims(pending, keep, removed)
+    } finally {
+      this.#restoreClaims(pending)
     }
     if (removed.length) syncDirectorySync(this.root)
     return removed
   }
 
-  async #settleClaim(id: string, claim: string, removed: string[]): Promise<void> {
-    const referenced = this.#references()
-    if (!referenced || referenced.has(id) || (await this.#heldByOther(claim))) {
-      try {
-        renameSync(claim, this.directory(id))
-      } catch {
-        // Left claimed: the next pass settles it again.
-      }
-      return
+  async #settleClaims(
+    pending: Set<GenerationClaim>,
+    keep: ReadonlySet<string>,
+    removed: string[],
+  ): Promise<boolean> {
+    const probed = new Map<GenerationClaim, HolderRecords>()
+    for (const claim of pending) {
+      const records = await probeHolders(claim.path, claim.checkOwner, this.#liveness)
+      if (records) probed.set(claim, records)
     }
-    rmSync(claim, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-    removed.push(id)
-    this.#created.delete(id)
+    // Read every reference after the last rename and liveness wait. All verdicts below are synchronous.
+    const referenced = this.#references()
+    for (const claim of pending) {
+      const records = probed.get(claim)
+      pending.delete(claim)
+      if (
+        !referenced ||
+        referenced.has(claim.id) ||
+        keep.has(claim.id) ||
+        !records ||
+        !holdersMatch(claim.path, claim.checkOwner, records)
+      ) {
+        restoreClaim(claim.path, this.directory(claim.id))
+        continue
+      }
+      try {
+        // A partial removal leaves this claim for recovery; the caller restores the other pending claims.
+        rmSync(claim.path, { recursive: true, maxRetries: 5, retryDelay: 50 })
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+          lstatSync(claim.path, { throwIfNoEntry: false }) !== undefined
+        )
+          throw error
+        continue
+      }
+      removed.push(claim.id)
+      this.#created.delete(claim.id)
+    }
+    return referenced !== undefined
+  }
+
+  #restoreClaims(pending: Set<GenerationClaim>): void {
+    for (const claim of pending) restoreClaim(claim.path, this.directory(claim.id))
+    pending.clear()
   }
 }

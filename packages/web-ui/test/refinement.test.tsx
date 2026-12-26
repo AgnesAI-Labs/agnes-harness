@@ -87,9 +87,28 @@ describe('refinement stylesheet', () => {
 
   it('keeps translucency to menus and option lists', () => {
     const rules = [
-      ...refinement.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*backdrop-filter:[^{}]*\}/g),
-    ].map((match) => match[1]?.replace(/\s+/g, ' ').trim())
-    expect(rules).toEqual(['.agh-menu-popup .agh-menu, .ant-select-dropdown'])
+      ...refinement.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*backdrop-filter:[^{}]*)\}/g),
+    ].map(([, selector = '', body = '']) => ({
+      selector: selector.replace(/\s+/g, ' ').trim(),
+      filters: [...body.matchAll(/(?:^|;)\s*((?:-webkit-)?backdrop-filter):\s*([^;]+)(?=;|$)/g)].map(
+        ([, property, value = '']) => [property, value.trim()],
+      ),
+    }))
+    expect(
+      rules
+        .filter(({ filters }) => filters.some(([, value]) => value !== 'none'))
+        .map(({ selector }) => selector),
+    ).toEqual(['.agh-menu-popup .agh-menu, .ant-select-dropdown:not(.agnes-ui-text-select)'])
+    expect(rules.filter(({ filters }) => filters.every(([, value]) => value === 'none'))).toEqual([
+      {
+        selector:
+          ':is( .agnes-ui-text-select.ant-select-dropdown, .select-picker-panel.agnes-ui-text-menu, .agnes-ui-text-menu .agh-menu )',
+        filters: [
+          ['-webkit-backdrop-filter', 'none'],
+          ['backdrop-filter', 'none'],
+        ],
+      },
+    ])
   })
 
   it('declares every animation and spring transition under prefers-reduced-motion: no-preference', () => {

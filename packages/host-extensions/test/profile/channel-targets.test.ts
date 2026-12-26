@@ -559,29 +559,41 @@ describe('pairing code approval', () => {
   })
 })
 
-it('admits only an owned watched session, revokes its route and scopes message edits to the live pairing', async () => {
-  const { targets, bridge, desk } = paired()
-  desk.abort.abort()
-  let owned = true
-  const abort = new AbortController()
-  const port = targets.port({
-    ...DESK,
-    packageId: '@sample/desk',
-    signal: abort.signal,
-    assertCurrent() {
-      abort.signal.throwIfAborted()
-    },
-    async assertSession(id) {
-      if (!owned || id !== 'child') throw new Error('foreign session')
-    },
-  })
-  const stopped: string[] = []
-  const edited: unknown[] = []
-  const routed: string[][] = []
-  const detach = bridge.attach(
-    'desk-bot',
-    link([], {
+it.each(['unpair', 'abort', 'replace', 'reattach'])(
+  'admits only owned watches and scopes interactions and edits to the live pairing on %s',
+  async (action) => {
+    const { targets, bridge, desk } = paired()
+    desk.abort.abort()
+    let owned = true
+    let hold = false
+    const checking = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const port = targets.port({
+      ...DESK,
+      packageId: '@sample/desk',
+      signal: abort.signal,
+      assertCurrent() {
+        abort.signal.throwIfAborted()
+      },
+      async assertSession(id) {
+        if (!owned || (id !== 'child' && id !== 'second')) throw new Error('foreign session')
+        if (hold && id === 'second') {
+          hold = false
+          checking.resolve()
+          await finish.promise
+        }
+      },
+    })
+    const stopped: string[] = []
+    const edited: unknown[] = []
+    const routed: string[][] = []
+    const opening = Promise.withResolvers<void>()
+    const ready = Promise.withResolvers<void>()
+    const transport = link([], {
       async watchSession(route) {
+        opening.resolve()
+        await ready.promise
         return () => {
           stopped.push(route)
         }
@@ -593,48 +605,273 @@ it('admits only an owned watched session, revokes its route and scopes message e
       async update(ref, block) {
         edited.push({ ...ref, block })
       },
+    })
+    const detach = bridge.attach('desk-bot', transport)
+    await expect(port.watchSession(PAIR_ID, 'foreign')).rejects.toThrow('foreign')
+    const pending = port.watchSession(PAIR_ID, 'child')
+    await opening.promise
+    const pairing = bridge.find('desk-bot', 'dm-1')
+    if (!pairing) throw new Error('pairing missing')
+    const event = {
+      kind: 'cardAction' as const,
+      eventId: 'e',
+      accountId: 'app-1',
+      cardBizId: 'card',
+      value: 'action',
+      chat: { id: 'dm-1', type: 'dm' as const },
+      sender: { userId: 'owner', raw: {} },
+      at: new Date().toISOString(),
+    }
+    await bridge.interact(pairing, { ...event, sender: { userId: 'stranger', raw: {} } })
+    expect(routed).toEqual([])
+    await bridge.interact(pairing, event)
+    expect(routed, 'opening watches do not participate in interactions').toEqual([[]])
+    ready.resolve()
+    await pending
+    await port.watchSession(PAIR_ID, 'child')
+    await bridge.interact(pairing, event)
+    expect(routed.at(1)).toHaveLength(1)
+    owned = false
+    await expect(bridge.interact(pairing, event)).rejects.toThrow('foreign')
+    owned = true
+    await expect(port.update(PAIR_ID, 'not-sent', { text: 'closed' })).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    const sent = await port.send(PAIR_ID, {
+      deliveryKey: 'q',
+      text: 'question',
+      actions: [{ id: 'yes', label: 'Yes' }],
+    })
+    await port.update(PAIR_ID, sent.messageId, { text: 'closed' })
+    expect(edited).toMatchObject([
+      { chatId: 'dm-1', messageId: sent.messageId, block: { kind: 'text', markdown: 'closed' } },
+    ])
+    detach()
+    expect(stopped).toHaveLength(1)
+    const detachAgain = bridge.attach('desk-bot', transport)
+    await port.watchSession(PAIR_ID, 'child')
+    await port.watchSession(PAIR_ID, 'second')
+    hold = true
+    const interaction = bridge.interact(pairing, event)
+    await checking.promise
+    if (action === 'unpair') await port.unpair(PAIR_ID)
+    else if (action === 'abort') abort.abort()
+    else {
+      if (action === 'reattach') detachAgain()
+      bridge.attach('desk-bot', action === 'reattach' ? transport : { ...transport })
+      await port.watchSession(PAIR_ID, 'child')
+      await port.watchSession(PAIR_ID, 'second')
+    }
+    expect(stopped).toHaveLength(3)
+    finish.resolve()
+    await expect(interaction).rejects.toThrow()
+    expect(routed).toHaveLength(2)
+    if (action === 'abort') return
+    if (action !== 'unpair') await port.unpair(PAIR_ID)
+    await expect(port.update(PAIR_ID, sent.messageId, { text: 'late' })).rejects.toMatchObject({
+      data: { code: 'NOT_PAIRED' },
+    })
+  },
+)
+
+function watchingService(
+  owner: ChannelTargets,
+  assertSession = async (id: string) => {
+    if (id !== 'child') throw new Error('foreign')
+  },
+) {
+  const abort = new AbortController()
+  const port = owner.port({
+    ...DESK,
+    packageId: '@sample/desk',
+    signal: abort.signal,
+    assertCurrent() {},
+    assertSession,
+  })
+  return { port, abort }
+}
+
+it.each(['reject', 'resolve'])('restores a pending watch before the old link can %s', async (outcome) => {
+  const { targets, bridge, desk, store } = paired()
+  desk.abort.abort()
+  const { port, abort } = watchingService(targets)
+  const old = Promise.withResolvers<() => void>()
+  const oldStop = vi.fn()
+  const opening = vi.fn(() => old.promise)
+  const detach = bridge.attach('desk-bot', link([], { watchSession: opening }))
+  const watch = () => port.watchSession(PAIR_ID, 'child')
+  const original = watch()
+  await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce())
+  const saved = store.entries().filter(({ key }) => key.startsWith('w:'))
+  expect(saved).toHaveLength(1)
+
+  const next = Promise.withResolvers<() => void>()
+  const stop = vi.fn()
+  const resume = vi.fn(() => next.promise)
+  detach()
+  bridge.attach('desk-bot', link([], { watchSession: resume }))
+  try {
+    await vi.waitFor(() =>
+      expect(resume, 'automatic recovery without another request').toHaveBeenCalledOnce(),
+    )
+    if (outcome === 'resolve') {
+      next.resolve(stop)
+      await watch()
+    }
+  } finally {
+    if (outcome === 'reject') old.reject(new Error('channel stopped'))
+    else old.resolve(oldStop)
+    await Promise.allSettled([original])
+  }
+  if (outcome === 'reject') await expect(original).rejects.toThrow('channel stopped')
+  else {
+    await expect(original).rejects.toMatchObject({ data: { code: 'CHANNEL_UNAVAILABLE' } })
+    expect(oldStop).toHaveBeenCalledOnce()
+  }
+  const concurrent = Promise.all([watch(), watch()])
+  next.resolve(stop)
+  await concurrent
+  await watch()
+  expect(resume).toHaveBeenCalledOnce()
+  expect(store.entries().filter(({ key }) => key.startsWith('w:'))).toEqual(saved)
+  expect(stop).not.toHaveBeenCalled()
+  abort.abort()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(oldStop).toHaveBeenCalledTimes(outcome === 'resolve' ? 1 : 0)
+})
+
+it.each(['reject', 'resolve', 'deny', 'abort'])(
+  'hands off a pending route between services on one link: %s',
+  async (outcome) => {
+    const { targets, bridge, desk } = paired()
+    desk.abort.abort()
+    const first = watchingService(targets)
+    const old = Promise.withResolvers<() => void>()
+    const oldStop = vi.fn()
+    const stop = vi.fn()
+    let active = true
+    const open = vi.fn(async () => {
+      if (!active) return stop
+      return old.promise.then(() => () => {})
+    })
+    open.mockImplementationOnce(() => old.promise)
+    bridge.attach('desk-bot', link([], { watchSession: open }))
+    const original = first.port.watchSession(PAIR_ID, 'child')
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+    first.abort.abort()
+    const authorized = Promise.withResolvers<void>()
+    let allowed = true
+    const second = watchingService(targets, async () => {
+      if (!allowed) throw new Error('foreign')
+      authorized.resolve()
+    })
+    await authorized.promise
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (outcome === 'deny') allowed = false
+    if (outcome === 'abort') second.abort.abort()
+    if (outcome === 'reject') {
+      active = false
+      old.reject(new Error('channel stopped'))
+      await expect(original).rejects.toThrow('channel stopped')
+    } else {
+      old.resolve(() => {
+        active = false
+        oldStop()
+      })
+      await expect(original).rejects.toMatchObject({ data: { code: 'CHANNEL_UNAVAILABLE' } })
+      expect(oldStop).toHaveBeenCalledOnce()
+    }
+    if (outcome === 'deny' || outcome === 'abort') {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(open).toHaveBeenCalledOnce()
+    } else {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+      await second.port.watchSession(PAIR_ID, 'child')
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(stop).not.toHaveBeenCalled()
+      second.abort.abort()
+      expect(stop).toHaveBeenCalledOnce()
+    }
+  },
+)
+
+it.each(['detach', 'disconnect', 'unpair', 'revoke', 'abort'])(
+  'releases a watch on %s during final authorization',
+  async (action) => {
+    const { targets, bridge, desk, store } = paired()
+    desk.abort.abort()
+    const checking = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const stop = vi.fn()
+    let connected = true
+    let attached = false
+    const { port, abort } = watchingService(targets, async () => {
+      if (!attached) return
+      checking.resolve()
+      await finish.promise
+    })
+    const detach = bridge.attach(
+      'desk-bot',
+      link([], {
+        connected: () => connected,
+        async watchSession() {
+          attached = true
+          return stop
+        },
+      }),
+    )
+    const request = port.watchSession(PAIR_ID, 'child')
+    await checking.promise
+    if (action === 'detach') detach()
+    if (action === 'disconnect') connected = false
+    if (action === 'unpair') await port.unpair(PAIR_ID)
+    if (action === 'revoke') targets.revoke(PAIR_ID)
+    if (action === 'abort') abort.abort()
+    finish.resolve()
+    const removed = action === 'unpair' || action === 'revoke'
+    await expect(request).rejects.toMatchObject({
+      data: { code: removed ? 'NOT_PAIRED' : 'CHANNEL_UNAVAILABLE' },
+    })
+    expect(store.entries().filter(({ key }) => key.startsWith('w:'))).toHaveLength(removed ? 0 : 1)
+    expect(stop).toHaveBeenCalledOnce()
+    abort.abort()
+    expect(stop).toHaveBeenCalledOnce()
+  },
+)
+
+it('shares a failed opening, allows retry and restores other sessions after a refusal or failure', async () => {
+  const { targets, bridge, desk } = paired()
+  desk.abort.abort()
+  const allowed = new Set(['revoked', 'failed', 'child'])
+  const { port, abort } = watchingService(targets, async (id) => {
+    if (!allowed.has(id)) throw new Error('foreign')
+  })
+  const opening = vi.fn(async () => () => {})
+  opening.mockRejectedValueOnce(new Error('unavailable'))
+  const detach = bridge.attach('desk-bot', link([], { watchSession: opening }))
+  const requests = [port.watchSession(PAIR_ID, 'revoked'), port.watchSession(PAIR_ID, 'revoked')]
+  await Promise.all(requests.map((request) => expect(request).rejects.toThrow('unavailable')))
+  expect(opening).toHaveBeenCalledOnce()
+  for (const id of allowed) await port.watchSession(PAIR_ID, id)
+  expect(opening).toHaveBeenCalledTimes(4)
+  detach()
+  allowed.delete('revoked')
+  const resumed: string[] = []
+  const stop = vi.fn()
+  bridge.attach(
+    'desk-bot',
+    link([], {
+      async watchSession(_route, id) {
+        resumed.push(id)
+        if (id === 'failed') throw new Error('unavailable')
+        return stop
+      },
     }),
   )
-  await expect(port.watchSession(PAIR_ID, 'foreign')).rejects.toThrow('foreign')
-  await port.watchSession(PAIR_ID, 'child')
-  await port.watchSession(PAIR_ID, 'child')
-  const pairing = bridge.find('desk-bot', 'dm-1')
-  if (!pairing) throw new Error('pairing missing')
-  const event = {
-    kind: 'cardAction' as const,
-    eventId: 'e',
-    accountId: 'app-1',
-    cardBizId: 'card',
-    value: 'action',
-    chat: { id: 'dm-1', type: 'dm' as const },
-    sender: { userId: 'owner', raw: {} },
-    at: new Date().toISOString(),
-  }
-  await bridge.interact(pairing, { ...event, sender: { userId: 'stranger', raw: {} } })
-  expect(routed).toEqual([])
-  await bridge.interact(pairing, event)
-  expect(routed.at(0)).toHaveLength(1)
-  owned = false
-  await expect(bridge.interact(pairing, event)).rejects.toThrow('foreign')
-  owned = true
-  await expect(port.update(PAIR_ID, 'not-sent', { text: 'closed' })).rejects.toMatchObject({
-    data: { code: 'CAPABILITY_DENIED' },
-  })
-  const sent = await port.send(PAIR_ID, {
-    deliveryKey: 'q',
-    text: 'question',
-    actions: [{ id: 'yes', label: 'Yes' }],
-  })
-  await port.update(PAIR_ID, sent.messageId, { text: 'closed' })
-  expect(edited).toMatchObject([
-    { chatId: 'dm-1', messageId: sent.messageId, block: { kind: 'text', markdown: 'closed' } },
-  ])
-  detach()
-  expect(stopped).toHaveLength(1)
-  await port.unpair(PAIR_ID)
-  await expect(port.update(PAIR_ID, sent.messageId, { text: 'late' })).rejects.toMatchObject({
-    data: { code: 'NOT_PAIRED' },
-  })
+  await vi.waitFor(() => expect(resumed).toContain('child'))
+  expect(resumed.sort()).toEqual(['child', 'failed'])
+  abort.abort()
+  expect(stop).toHaveBeenCalledOnce()
 })
 
 it('restores watched children and message edit context without a new inbound event, then revokes both on unpair', async () => {
@@ -642,21 +879,11 @@ it('restores watched children and message edit context without a new inbound eve
   desk.abort.abort()
   const watched: string[] = []
   const edited: unknown[] = []
-  const runtime = (owner: ChannelTargets) =>
-    owner.port({
-      ...DESK,
-      packageId: '@sample/desk',
-      signal: new AbortController().signal,
-      assertCurrent() {},
-      async assertSession(id) {
-        if (id !== 'child') throw new Error('foreign')
-      },
-    })
-  const transport = () =>
+  const transport = (stop: () => void) =>
     link([], {
       async watchSession(route) {
         watched.push(route)
-        return () => {}
+        return stop
       },
       async send() {
         return { messageId: 'm-card', cardBizId: 'biz-card', accountId: 'app-1', chatType: 'dm' }
@@ -665,15 +892,26 @@ it('restores watched children and message edit context without a new inbound eve
         edited.push({ ref, block })
       },
     })
-  bridge.attach('desk-bot', transport())
-  const first = runtime(targets)
+  const firstStop = vi.fn()
+  bridge.attach('desk-bot', transport(firstStop))
+  const { port: first, abort } = watchingService(targets)
   await first.watchSession(PAIR_ID, 'child')
   await first.send(PAIR_ID, { deliveryKey: 'question', text: 'Pick', actions: [{ id: 'a', label: 'A' }] })
+  abort.abort()
+  expect(firstStop).toHaveBeenCalledOnce()
   const restored = new ChannelTargets(store)
-  restored.bridge(CHANNEL).attach('desk-bot', transport())
-  const second = runtime(restored)
+  const restoredBridge = restored.bridge(CHANNEL)
+  const secondStop = vi.fn()
+  const detach = restoredBridge.attach('desk-bot', transport(secondStop))
+  const { port: second } = watchingService(restored)
   await vi.waitFor(() => expect(watched).toHaveLength(2))
   expect(watched.at(0)).toBe(watched.at(1))
+  const replacementStop = vi.fn()
+  restoredBridge.attach('desk-bot', transport(replacementStop))
+  detach()
+  await vi.waitFor(() => expect(watched).toEqual(Array(3).fill(watched[0])))
+  expect(secondStop).toHaveBeenCalledOnce()
+  expect(replacementStop).not.toHaveBeenCalled()
   await second.update(PAIR_ID, 'm-card', { text: 'Closed' })
   expect(edited).toMatchObject([
     {
@@ -681,6 +919,7 @@ it('restores watched children and message edit context without a new inbound eve
     },
   ])
   await second.unpair(PAIR_ID)
+  expect(replacementStop).toHaveBeenCalledOnce()
   expect(store.entries().filter(({ key }) => key.startsWith('w:') || key.startsWith('d:'))).toEqual([])
   const { code } = restored.mint({ channel: CHANNEL, instanceId: 'desk-bot' }, DESK)
   restored.bridge(CHANNEL).confirm('desk-bot', code, chat)

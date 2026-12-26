@@ -9,6 +9,7 @@ import {
   type AgnesClient,
   AgnesClientService,
   type ClientEffectCaller,
+  type ClientHandoffCaller,
   type ClientProfileCaller,
   ClientResourceService,
   type ClientServiceCaller,
@@ -38,12 +39,7 @@ import {
   SERVER_ERROR_LOCALE_NAMESPACE,
   serverErrorCatalog,
 } from '@agnes/web-foundation/locales/server-errors'
-import {
-  readThemePreference,
-  resolveTheme,
-  safeThemeStorage,
-  THEME_STORAGE_KEY,
-} from '@agnes/web-foundation/theme'
+import { readThemePreference, resolveTheme, THEME_STORAGE_KEY } from '@agnes/web-foundation/theme'
 import type { AntdRoot } from '@agnes/web-ui'
 import {
   createRegionHost,
@@ -60,7 +56,9 @@ import {
   webUnitsLocaleCatalog,
 } from '@agnes/web-units/shell'
 import { traceCatalog } from '@agnes/web-units/trace-locale'
+import { appearanceStorage, syncAppearanceStorage } from '../appearance-storage.js'
 import { beginClientUiPreparation } from '../client-ui-preparation.js'
+import { bindCompanion } from '../declarative-ui/companion.js'
 import { LoopPicker } from '../loop-picker.js'
 import { businessAgentSuggestions } from '../pages/business-agents.js'
 import { saveRefinementEntry } from '../refine-save.js'
@@ -138,9 +136,12 @@ export type ClaimResolver = (entry: SlotEntry, extId: string) => boolean
 export async function startClientModules(options: {
   /** Raw, host-owned SDK client. `clientModule()` exposes a narrower facade to each module. */
   agnes: HostAgnesClient
+  /** Refresh host-owned session projections after a module creates or changes a session. */
+  sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5]
   presentation?: PresentationHost
   /** Same-origin BFF only; absent keeps browser service calls fail-closed. */
   clientProfileCaller?: ClientProfileCaller | undefined
+  clientHandoffCaller?: ClientHandoffCaller
   clientServiceCaller?: ClientServiceCaller | undefined
   /** Separate authorized effect relay; absent keeps effect commands fail-closed. */
   clientEffectCaller?: ClientEffectCaller | undefined
@@ -160,6 +161,7 @@ export async function startClientModules(options: {
     | undefined
   transcriptContainer?: HTMLElement | undefined
   transcript?: {
+    pendingPrompt?: import('@agnes/web-ui').SnapshotSource<string | undefined>
     newContentButton?: HTMLButtonElement
     onFork?: (turn: import('@agnes/protocol').UITurn) => Promise<void>
     turnErrorActions?: import('@agnes/web-ui/conversation').TurnErrorActions
@@ -190,9 +192,10 @@ export async function startClientModules(options: {
   new PresentationService(ctx, presentation)
   await ctx.plugin(SlotRegistry)
   const builtinUnits = new BuiltinWebUnitRegistry()
-  const pref = readThemePreference(safeThemeStorage())
+  const pref = readThemePreference(appearanceStorage)
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)')
   const attention = createProfileAttention()
+  const stopCompanion = bindCompanion(attention)
   const theme = new ThemeService(ctx, resolveTheme(pref, prefersDark.matches))
   const session = new SessionService(ctx, undefined, options.agnes)
   new AgnesClientService(
@@ -203,6 +206,8 @@ export async function startClientModules(options: {
     options.clientProfileCaller
       ? profileAttentionCaller(options.clientProfileCaller, attention, session)
       : undefined,
+    options.sessionChanged,
+    options.clientHandoffCaller,
   )
   const stopAttentionPage = homeNavigation.subscribe(attention.reconcile)
   const stopAttentionSession = session.readiness.subscribe(attention.reconcile)
@@ -215,7 +220,7 @@ export async function startClientModules(options: {
     ctx.effect(() => voice.bindSession(session))
     ctx.effect(() => () => voice.dispose())
   }
-  const storedLocale = readLocalePreference(safeThemeStorage())
+  const storedLocale = readLocalePreference(appearanceStorage)
   applyDocumentLocale(document.documentElement, storedLocale)
   const locale = new LocaleService(ctx, storedLocale)
   locale.register(WEB_LOCALE_NAMESPACE, webLocaleCatalog)
@@ -244,31 +249,29 @@ export async function startClientModules(options: {
   // Theme and locale listeners belong to this runtime, including same-page restarts.
   ctx.effect(() => {
     const syncTheme = () =>
-      theme.setTheme(resolveTheme(readThemePreference(safeThemeStorage()), prefersDark.matches))
-    const onThemeStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) syncTheme()
-    }
+      theme.setTheme(resolveTheme(readThemePreference(appearanceStorage), prefersDark.matches))
     const applyLocale = (next: UiLocale): void => {
       applyDocumentLocale(document.documentElement, next)
       locale.setLocale(next)
     }
-    const onLocaleStorage = (event: StorageEvent) => {
-      if (event.key === LOCALE_STORAGE_KEY) applyLocale(readLocalePreference(safeThemeStorage()))
+    const onStorage = (event: StorageEvent) => {
+      if (!syncAppearanceStorage(event)) return
+      if (event.key === null || event.key === THEME_STORAGE_KEY) syncTheme()
+      if (event.key === null || event.key === LOCALE_STORAGE_KEY)
+        applyLocale(readLocalePreference(appearanceStorage))
     }
     const onLocaleChanged = (event: Event) => {
       const next = (event as CustomEvent<unknown>).detail
       if (isUiLocale(next)) applyLocale(next)
     }
     prefersDark.addEventListener('change', syncTheme)
-    window.addEventListener('storage', onThemeStorage)
+    window.addEventListener('storage', onStorage)
     window.addEventListener('agnes:theme-changed', syncTheme)
-    window.addEventListener('storage', onLocaleStorage)
     window.addEventListener('agnes:locale-changed', onLocaleChanged)
     return () => {
       prefersDark.removeEventListener('change', syncTheme)
-      window.removeEventListener('storage', onThemeStorage)
+      window.removeEventListener('storage', onStorage)
       window.removeEventListener('agnes:theme-changed', syncTheme)
-      window.removeEventListener('storage', onLocaleStorage)
       window.removeEventListener('agnes:locale-changed', onLocaleChanged)
     }
   })
@@ -628,6 +631,7 @@ export async function startClientModules(options: {
     dispose: async () => {
       stopAttentionPage()
       stopAttentionSession()
+      stopCompanion()
       attention.dispose()
       conversationChildrenGeneration++
       for (const root of panelRoots) root.unmount()

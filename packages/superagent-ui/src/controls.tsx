@@ -5,7 +5,7 @@
  */
 import {
   SettingsInput,
-  SettingsSelect,
+  SettingsPickerSelect,
   Tabs,
   Tooltip,
   Button as UiButton,
@@ -78,14 +78,12 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 const APPEARANCE = { primary: 'primary', ghost: 'ghost', outline: 'secondary' } as const
 type ButtonProps = {
   variant?: 'primary' | 'ghost' | 'outline'
-  size?: 'md' | 'sm'
   icon?: ReactNode
   className?: string | undefined
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'color'>
-/** The shared AGH button; `variant` and `size` keep the panel's names. */
+/** Panel text actions use AGH's standard button geometry. */
 export function Button({
   variant = 'ghost',
-  size = 'md',
   icon,
   className,
   children,
@@ -96,7 +94,6 @@ export function Button({
     <UiButton
       {...(rest as UiButtonProps)}
       appearance={APPEARANCE[variant]}
-      size={size === 'sm' ? 'small' : 'middle'}
       htmlType={type}
       icon={icon}
       className={cx('dt-btn', className)}
@@ -118,7 +115,6 @@ export function LinkButton({
   return (
     <UiButton
       appearance="secondary"
-      size="small"
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -211,12 +207,12 @@ export function Input({
   )
 }
 
-/** The shared AGH select (a native select, so forms keep their semantics). */
+/** The shared AGH menu, backed by the native form field. */
 export function Select({
   className,
   ...rest
 }: { className?: string | undefined } & SelectHTMLAttributes<HTMLSelectElement>) {
-  return <SettingsSelect {...rest} className={cx('dt-select', className)} />
+  return <SettingsPickerSelect {...rest} className={cx('dt-select', className)} />
 }
 
 /**

@@ -115,6 +115,7 @@ it('moves through enabled menu actions, typeahead and danger-last grouping; rest
   ])
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1)
   expect(menu.closest('.agh-menu-popup--neutral')).not.toBeNull()
+  expect(menu.closest('.agnes-ui-text-menu')).toBeNull()
   expect(menu.querySelector('.agh-menu-icon svg')?.getAttribute('width')).toBe('16')
   key(document.activeElement!, 'ArrowDown')
   expect(document.activeElement?.textContent).toBe('Copy')
@@ -137,6 +138,30 @@ it('moves through enabled menu actions, typeahead and danger-last grouping; rest
   await vi.waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'))
   trigger.click()
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Edit'))
+})
+it.each([
+  ['neutral text actions', { tone: 'neutral' }, {}, true],
+  ['custom sidebar popup', { tone: 'neutral', popupClassName: 'sidebar-action-menu-popup' }, {}, false],
+  ['checked choice', { tone: 'neutral' }, { checked: true }, false],
+  ['unchecked choice', { tone: 'neutral' }, { checked: false }, false],
+  ['default tone', {}, {}, false],
+] as const)('chooses the text popup style for %s', async (_, options, choice, textPopup) => {
+  const host = render(
+    createElement(Menu, {
+      ...options,
+      label: 'Actions',
+      trigger: createElement(Button, null, 'More'),
+      items: [{ id: 'copy', label: 'Copy', ...choice, onSelect: () => {} }],
+    }),
+  )
+  const trigger = host.querySelector('button')
+  if (!trigger) throw new Error('Menu trigger is missing')
+  trigger.focus()
+  key(trigger, 'ArrowDown')
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Copy'))
+  const popup = document.activeElement?.closest('.agh-menu-popup')
+  expect(popup?.classList.contains('agnes-ui-text-menu')).toBe(textPopup)
+  if ('popupClassName' in options) expect(popup?.classList.contains(options.popupClassName)).toBe(true)
 })
 it('dismisses the menu when content scrolls away or the mouse pointer leaves', async () => {
   const host = render(
@@ -396,7 +421,22 @@ it('draws settings icons with the shared Icon geometry and labels icon actions',
   for (const name of Object.keys(icons) as (keyof typeof icons)[]) {
     const svg = render(createElement(Icon, { name, size: 20 })).querySelector('svg')!
     const settings = render(createElement(SettingsIcon, { icon: name })).querySelector('svg')!
-    expect(settings.outerHTML).toBe(svg.outerHTML)
+    if (name.startsWith('nav-')) {
+      expect([...settings.querySelectorAll('path')].map((path) => path.getAttribute('d'))).toEqual(
+        [...svg.querySelectorAll('path')].map((path) => path.getAttribute('d')),
+      )
+      expect(svg.querySelector('g')?.getAttribute('transform')).toBe('scale(1.2)')
+      expect(svg.innerHTML).not.toContain('#676D83')
+      const ids = [...svg.querySelectorAll('[id]')].map((node) => node.id)
+      const settingsIds = [...settings.querySelectorAll('[id]')].map((node) => node.id)
+      expect(ids.some((id) => settingsIds.includes(id))).toBe(false)
+      for (const node of svg.querySelectorAll('*')) {
+        for (const attribute of node.attributes) {
+          const target = attribute.value.match(/^#(.+)$|^url\(#(.+)\)$/)
+          if (target) expect(ids).toContain(target[1] ?? target[2])
+        }
+      }
+    } else expect(settings.outerHTML).toBe(svg.outerHTML)
     expect(svg.getAttribute('data-agnes-region')).toBe('icon')
     expect(svg.getAttribute('viewBox')).toBe('0 0 24 24')
     expect(svg.getAttribute('stroke-width')).toBe('1.5')

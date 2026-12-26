@@ -178,7 +178,7 @@ async function qualifyInstalledSkin(tree: CompositeTargetStore): Promise<void> {
 }
 
 function recordingClientModules(events: ClientModulesChanged[]): ClientModuleRegistry {
-  const empty = { revision: `sha256-${'0'.repeat(64)}`, modules: [], statuses: [], serverTime: now }
+  const empty = { revision: `sha256-${'0'.repeat(64)}`, rows: [], modules: [], statuses: [], serverTime: now }
   return {
     list: async () => empty,
     read: async () => ({ found: false }),
@@ -361,6 +361,22 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
     generationId: '22222222-2222-4222-8222-222222222222',
     changed: true,
   }
+  const usageOf = (route: string, model: string) => ({
+    days: 30,
+    models: [
+      {
+        route,
+        model,
+        calls: 1,
+        input: 10,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        usdMicros: 700,
+        unpricedCalls: 0,
+      },
+    ],
+  })
   const migrate = vi.fn(async (_profile: string, key: string, principalId: string) => {
     if (principalId !== authority.principalId) throw Object.assign(new Error('denied'), { code: -32003 })
     if (key === 'open') throw { code: 'E_COMMAND', message: 'E_GENERATION_SESSION_OPEN: private details' }
@@ -372,6 +388,7 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
       reconcile: async () => ({ actual: 'unavailable' }),
       generations: async () => generations,
       publicationStatus: async () => ({ publication }),
+      modelUsage: async (name, id) => (id === '@acme/broken' ? ({ days: 0 } as never) : usageOf(name, id)),
       migrateSession: migrate,
     },
   })
@@ -385,6 +402,14 @@ it('installs an actual local package, returns a durable idempotent receipt, and 
       ],
     },
   })
+  const usage = '_agnes/v1/packages.modelUsage'
+  expect(await status.call(usage, { profile, id: '@acme/paa' }, authority)).toEqual(
+    usageOf(profile, '@acme/paa'),
+  )
+  await expect(status.call(usage, { profile, id: '@acme/broken' }, authority)).rejects.toBeDefined()
+  await expect(
+    status.call(usage, { profile, id: '@acme/paa' }, { ...authority, permissions: [] }),
+  ).rejects.toMatchObject({ data: { method: usage } })
   const params = { profile, clientId, commandId: 'migrate-1', sessionId: 'closed' }
   await expect(status.call('_agnes/v1/sessions.migrate', params, authority)).resolves.toEqual(migration)
   await expect(
@@ -488,7 +513,6 @@ it('untrusts a package through the admin plane and refreshes its roster authorit
     },
   })
   const run = async (method: Parameters<typeof admin.call>[0], params: Record<string, unknown>) => {
-    console.log('DEBUG_RUN_UNTRUST', method, params)
     const receipt = (await admin.call(method, params, authority)) as { operationId: string }
     expect(await operation(admin, profile, receipt.operationId)).toMatchObject({ state: 'completed' })
   }
@@ -1262,11 +1286,14 @@ it.each(['normal', 'cancelled', 'legacy'] as const)(
     const path = join(root, 'daemon', 'package-operations')
     const operations = new FilePackageOperationStore(path)
     const update = operations.update.bind(operations)
+    let stopped = false
     vi.spyOn(operations, 'update').mockImplementation((operationId, mutate) =>
       update(operationId, (current) => {
         const next = mutate(current)
-        if (next.operation.state === 'switching' || next.operation.state === 'failed')
+        if (next.operation.state === 'switching' || next.operation.state === 'failed') {
+          stopped = true
           throw new Error('process stopped before reporting update')
+        }
         return next
       }),
     )
@@ -1276,9 +1303,10 @@ it.each(['normal', 'cancelled', 'legacy'] as const)(
       { ...command('crash-update-git-tag'), id: first.id, source: tag, expectedIntegrity: first.integrity },
       authority,
     )) as { operationId: string }
-    await expect
-      .poll(async () => (await manager.inventory(profileDir)).packages[0]?.entry.source)
-      .toEqual(pinned)
+    // The inventory changes before the last progress write, so wait for the refused report: a later write
+    // from the stopped process would replace what recovery records.
+    await expect.poll(() => stopped, { timeout: 10_000 }).toBe(true)
+    expect((await manager.inventory(profileDir)).packages[0]?.entry.source).toEqual(pinned)
 
     offline = true
     const recoveredOperations = new FilePackageOperationStore(path)

@@ -2,6 +2,7 @@ import type { ContentBlock, ModelRecord, RequestBody, RouteDecl } from '@agnes/p
 import { createModels, type ImageContent } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { canonicalJson, sha256Hex } from '../../hash.js'
+import { defaultSleep } from './poll-sleep.js'
 import { pollVideoStream, type VideoClient, type VideoStatus } from './video-job.js'
 
 export const IMAGE_ROUTE = 'agnes-media-image'
@@ -27,6 +28,18 @@ function lastUserText(req: RequestBody): string {
     }
   }
   return ''
+}
+
+function mediaFailure(error: unknown, signal: AbortSignal, kind: 'image' | 'video'): WireEvent {
+  const aborted = signal.aborted || (error instanceof Error && error.name === 'AbortError')
+  return {
+    type: 'error',
+    reason: aborted ? 'aborted' : 'error',
+    code: aborted ? 'ABORTED' : 'TRANSPORT',
+    message: error instanceof Error ? error.message : `${kind} generation failed`,
+    // A lost submit reply may already have created a billable video job.
+    retryable: kind === 'image' && !aborted,
+  }
 }
 
 type MediaAdapterConfig = {
@@ -108,13 +121,7 @@ export class MediaAdapter extends WireAdapter {
         // `stopReason: 'error'` result (see its own comment) — this is the one place that
         // distinguishes an aborted request from an actual failure and turns either into the
         // terminal `error` WireEvent every adapter is expected to end a failed stream with.
-        yield {
-          type: 'error',
-          reason: opts.signal.aborted ? 'aborted' : 'error',
-          code: opts.signal.aborted ? 'ABORTED' : 'TRANSPORT',
-          message: e instanceof Error ? e.message : 'image generation failed',
-          retryable: !opts.signal.aborted,
-        }
+        yield mediaFailure(e, opts.signal, 'image')
         return
       }
       for (const img of res.images)
@@ -141,7 +148,13 @@ export class MediaAdapter extends WireAdapter {
       return
     }
     const idempotencyKey = sha256Hex(canonicalJson({ prompt, model: model.id }))
-    const { jobId } = await client.submit({ prompt, idempotencyKey }, opts.signal)
+    let jobId: string
+    try {
+      jobId = (await client.submit({ prompt, idempotencyKey }, opts.signal)).jobId
+    } catch (error) {
+      yield mediaFailure(error, opts.signal, 'video')
+      return
+    }
     let enteredPoll = false
     let last: VideoStatus = 'submitted'
     let result: { status: VideoStatus; url?: string } = { status: 'expired' }
@@ -192,21 +205,6 @@ export class MediaAdapter extends WireAdapter {
   }
 }
 
-const defaultSleep = (ms: number, signal: AbortSignal) => {
-  if (signal.aborted || ms <= 0) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(t)
-      resolve()
-    }
-    const t = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 /**
  * The real pi-ai call, used whenever a caller does not inject its own `imagesImpl` (every test in
  * this package does, since this function talks to a real provider and needs real credentials).
@@ -254,6 +252,7 @@ async function piImages(
     { input: [{ type: 'text', text: input }] },
     { signal: opts.signal, ...(opts.apiKey !== undefined ? { apiKey: opts.apiKey } : {}) },
   )
+  if (result.stopReason === 'aborted') throw new DOMException('Image generation cancelled', 'AbortError')
   if (result.stopReason === 'error') throw new Error(result.errorMessage ?? 'image generation failed')
   return {
     images: result.output

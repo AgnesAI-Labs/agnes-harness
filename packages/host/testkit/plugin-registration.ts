@@ -11,7 +11,7 @@ import type { PluginTestRegistration } from '@agnes/plugin-runtime/testkit'
 
 /** The production row-registration bridge with tool and service registries; persistence is supplied explicitly. */
 export function createPluginTestRegistration(
-  options: Pick<RowExtensionHostOptions, 'store' | 'describePackage'> = {},
+  options: Pick<RowExtensionHostOptions, 'store' | 'describePackage' | 'hostGrants' | 'sideModels'> = {},
 ): PluginTestRegistration & { serviceRegistry: ServiceRegistry } {
   const serviceRegistry = new ServiceRegistry()
   const tools = new Map<string, ToolDef>()

@@ -55,7 +55,7 @@
 下面的可选进程探针包含原生界面准入之前的 profile 名册预期，不作为本教程或会话版本固定的通过标准。
 
 ```sh
-pnpm --filter @agnes/cli build:local
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local
 node --import tsx tools/public-docs/smoke.mjs
 ```
 
@@ -67,8 +67,8 @@ node --import tsx tools/public-docs/smoke.mjs
 PASS page-advertised WebSocket connects directly to daemon and reads session projection
 PASS installed backend tool invoked through CLI/daemon/worker
 PASS real HTTP BFF query and wrong-Origin refusal
-PASS linked service update v1 → v2
-PASS rollback denies calls until explicit trust/enable restores v1
+PASS service package update v1 → v2
+PASS rollback restores v1 through explicit trust and enable
 PASS disable/remove clears roster and denies stale service calls
 ```
 
@@ -85,7 +85,7 @@ node --import tsx tools/public-docs/smoke.mjs --entry "$AGH_BUILD_ROOT/runtime/a
 ## 开发者的快速验证
 
 ```sh
-pnpm exec vitest run tools/public-docs/examples.test.ts --maxWorkers=1
+mise exec -- node tools/toolchain/run.mjs exec vitest run tools/public-docs/examples.test.ts --maxWorkers=1
 ```
 
 这组测试加载实际示例模块，覆盖后端结果、前端挂载与清理、服务联动以及缺少会话/权限时的拒绝。它适合修改示例后的快速反馈；完整进程和真实浏览器仍是不同验证层级。

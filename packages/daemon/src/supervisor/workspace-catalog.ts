@@ -17,7 +17,12 @@ import {
   WorkspaceIndex,
 } from '@agnes/daemon-foundation/storage/workspaces'
 import { resolveDocumentsDirectory, resolveWorkspaceDirectory } from '@agnes/host'
-import { ManagedChatRootError, prepareManagedChatRoot, privateManagedDirectory } from './managed-chat-root.js'
+import {
+  createManagedProject,
+  ManagedChatRootError,
+  prepareManagedChatRoot,
+  privateManagedDirectory,
+} from './managed-chat-root.js'
 
 /** Configured daemon/worker private boundaries; never infer the installation from process HOME. */
 export function managedChatPrivateRoots(input: {
@@ -158,6 +163,10 @@ export async function openWorkspaceCatalog(input: {
     roots,
     { protectedRoots },
     authority,
+    async (name) => {
+      if (!roots.current || roots.currentError) throw new ManagedChatRootError()
+      return createManagedProject(roots.current, name, () => resolve(roots.current!))
+    },
   )
   if (input.workspaceRoot) await catalog.add(input.workspaceRoot)
   if (roots.current && !roots.currentError) await catalog.add(roots.current)

@@ -211,18 +211,36 @@ export class SidebarSessions implements SidebarSessionPort {
          WHERE ${visible} GROUP BY CASE WHEN p.pinned_at IS NULL THEN s.sidebar_group ELSE 'pinned' END`,
         [principal],
       )
-      const groups = this.table.all<{ workspace_id: string }>(
-        'SELECT workspace_id FROM workspace_registry WHERE listed = 1 ORDER BY workspace_id',
-      )
-      const items = ['pinned', ...groups.map((row) => row.workspace_id), 'unassigned']
-        .map((groupId) => {
-          const row = summary.find((item) => item.groupId === groupId)
+      const byGroup = new Map(summary.map((row) => [row.groupId, row]))
+      const groupVersions = `FROM (
+        SELECT workspace_id AS groupId FROM workspace_registry WHERE listed = 1
+        UNION ALL SELECT 'pinned' UNION ALL SELECT 'unassigned'
+      ) g LEFT JOIN sidebar_versions v ON v.principal_id = ? AND v.group_id = g.groupId`
+      const readVersions = () =>
+        this.table.all<{ groupId: string; revision: number | null }>(
+          `SELECT g.groupId, v.revision ${groupVersions}`,
+          [principal],
+        )
+      let groups = readVersions()
+      if (groups.some((group) => group.revision === null)) {
+        // Triggers can only bump existing rows, even for the first session in an empty group.
+        this.table.exec(
+          `INSERT OR IGNORE INTO sidebar_versions (principal_id, group_id)
+           SELECT ?, g.groupId ${groupVersions} WHERE v.revision IS NULL`,
+          [principal, principal],
+        )
+        groups = readVersions()
+      }
+      const items = groups
+        .map(({ groupId, revision }) => {
+          if (revision === null) throw new Error('Missing sidebar group revision')
+          const row = byGroup.get(groupId)
           return {
             groupId,
             ...(groupId !== 'unassigned' && groupId !== 'pinned' ? { workspaceId: groupId } : {}),
             total: row?.total ?? 0,
             lastMessageAt: row ? new Date(row.at).toISOString() : null,
-            revision: `${this.instance}:${this.revision(principal, groupId)}`,
+            revision: `${this.instance}:${revision}`,
             ready: !row?.pending,
             ...(row?.failed ? { initializationError: true } : {}),
           }

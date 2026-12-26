@@ -19,9 +19,12 @@ import {
 
 export type DecisionsChanged = Extract<DaemonNotice, { kind: 'decisions_changed' }>['detail']
 
+export type ProfileOperationBinding = Readonly<{ rowId: string; bindingDigest: string }>
+
 export interface ProfileOperation {
   key: string
   control: { grantId: string; expiresAt: number } | null
+  additive?: ProfileOperationBinding
   requestDigest: string
   digest: string
   actorId: string
@@ -167,6 +170,11 @@ export class ProfileJournal {
       event: (value) => this.decisionEvent(value),
     })
   }
+  async decisionSnapshot(id: string): Promise<DecisionSnapshot | undefined> {
+    await this.log.fullVerified()
+    return this.cells.get(id)?.value
+  }
+
   private decisionEvent(value: DecisionSnapshot): EventInput {
     return {
       type: 'decision/state',

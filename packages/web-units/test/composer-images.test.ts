@@ -518,7 +518,7 @@ describe('composer image attachments', () => {
     expect(hint).toContain('50')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
     await act(async () => attach.focus())
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(hint)
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('上传文件')
     expect(attach.getAttribute('aria-describedby')).toContain('composer-image-hint')
     await act(async () =>
       attach.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
@@ -527,7 +527,7 @@ describe('composer image attachments', () => {
     await act(async () => attach.blur())
     await act(async () => attach.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
     await vi.waitFor(() => expect(attach.getAttribute('aria-describedby')).not.toBe('composer-image-hint'))
-    expect(document.querySelector('.agh-tooltip')?.textContent).toContain(hint)
+    expect(document.querySelector('.agh-tooltip')?.textContent).toBe('上传文件')
   })
 
   it('reports pixel overflow as a size error without enqueuing an invalid-image card', async () => {

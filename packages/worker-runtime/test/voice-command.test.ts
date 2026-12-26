@@ -8,11 +8,6 @@ vi.mock('@agnes/host', async (importOriginal) => ({
   voiceSpeak: host.speak,
   askSideQuestion: host.ask,
 }))
-// An empty-prototype grant table, so the side-call lookup is the only one a prototype name can reach.
-vi.mock('../src/grant-commands.js', () => ({
-  GRANT_COMMANDS: Object.create(null),
-  grantCommand: vi.fn(),
-}))
 const { handleCommand } = await import('../src/commands.js')
 const { SideQuestionError, VoiceError } = await import('@agnes/host')
 
@@ -154,7 +149,7 @@ it('isolates and cancels internal channel group questions through the side-call 
   expect(aborts.size).toBe(0)
 })
 
-it('does not dispatch an inherited object property name as a side call', async () => {
+it('rejects inherited object property names before dispatching worker commands', async () => {
   const aborts = new Map<string, AbortController>()
   for (const method of ['constructor', 'toString', 'hasOwnProperty'])
     await expect(run(method, { runId: 'btw:1', question: 'q' }, aborts)).rejects.toThrow(

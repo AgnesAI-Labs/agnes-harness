@@ -137,6 +137,23 @@ it('exposes publication status and migration only through an assembled Host', as
   ).resolves.toEqual({ publication: null })
 })
 
+it('reads background model usage of one plugin only from an assembled Host', async () => {
+  const modelUsage = vi.fn(async (packageId: string) => ({ days: 30, models: [], packageId }))
+  const frame = {
+    kind: 'command' as const,
+    requestId: 'usage',
+    method: 'profileManaged.modelUsage' as const,
+    params: { packageId: '@acme/paa' },
+  }
+  const host = { profileServices: { modelUsage } } as unknown as Host
+  await expect(handleServiceCommand(host, frame, new Map())).resolves.toMatchObject({
+    packageId: '@acme/paa',
+  })
+  await expect(handleServiceCommand(undefined, frame, new Map())).rejects.toMatchObject({
+    data: { code: 'CAPABILITY_DENIED' },
+  })
+})
+
 it('reads generation status cooperatively when supported and preserves older Host fallback', async () => {
   const status = { generations: [], plugins: [] }
   const frame = {

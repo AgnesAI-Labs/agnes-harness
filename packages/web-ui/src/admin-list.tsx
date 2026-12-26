@@ -7,14 +7,14 @@ import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './loca
 import type { PluginPresentation } from './plugin-presentation.js'
 import { PluginPrimaryStatus } from './plugin-primary-status.js'
 import { PluginPurposeBadges, PluginSourceBadge, pluginIconName, pluginIconTone } from './plugin-purpose.js'
-import { SettingsDetails, SettingsList, SettingsState } from './settings-layout.js'
+import { SettingsList, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { EmptyState } from './ui/empty-state.js'
 import { Icon } from './ui/icon.js'
 import { IconButton } from './ui/icon-button.js'
 import { ListRow } from './ui/list-row.js'
 import { Menu, type MenuItem } from './ui/menu.js'
-import { Select } from './ui/select.js'
+import { TextSelect } from './ui/select.js'
 import { StateSwitch } from './ui/state-lights.js'
 import { Tag } from './ui/tag.js'
 import { useUiText } from './ui-locale.js'
@@ -380,25 +380,15 @@ export function PluginList({
               }
             >
               {alternatives.length > 1 ? (
-                <SettingsDetails
-                  title={t('row.versions', { version: item.version })}
-                  data-testid="plugin-other-versions"
-                >
-                  <label htmlFor={`plugin-version-${encodeURIComponent(item.id)}`}>
-                    {t('row.version')}
-                    <Select<string>
-                      id={`plugin-version-${encodeURIComponent(item.id)}`}
-                      data-testid="plugin-version-picker"
-                      className="plugin-version-picker"
-                      virtual={false}
-                      aria-label={t('row.version')}
-                      value={item.version}
-                      options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
-                      getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
-                      onChange={(value) => setVersions((prior) => ({ ...prior, [item.id]: value }))}
-                    />
-                  </label>
-                </SettingsDetails>
+                <TextSelect<string>
+                  id={`plugin-version-${encodeURIComponent(item.id)}`}
+                  data-testid="plugin-version-picker"
+                  className="plugin-version-picker"
+                  aria-label={t('row.version')}
+                  value={item.version}
+                  options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
+                  onChange={(value) => setVersions((prior) => ({ ...prior, [item.id]: value }))}
+                />
               ) : null}
             </ListRow>
           )

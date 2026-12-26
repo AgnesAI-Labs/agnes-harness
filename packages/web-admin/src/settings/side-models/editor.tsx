@@ -4,8 +4,8 @@ import {
   Icon,
   MetaText,
   SettingsInput,
+  SettingsPickerSelect,
   SettingsSection,
-  SettingsSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -124,7 +124,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
         <div className="side-editor-fields">
           {props.providers.length > 1 && (
             <Field label={t('side.adapter')}>
-              <SettingsSelect
+              <SettingsPickerSelect
                 data-testid="side-adapter"
                 value={draft.providerId}
                 disabled={busy || !draft.isNew}
@@ -138,12 +138,12 @@ export function SideModelEditor(props: SideModelEditorProps) {
                     {t(`side.adapter.${id}`)}
                   </option>
                 ))}
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </Field>
           )}
           {draft.isNew && presets.length > 1 && (
             <Field label={t('side.preset')}>
-              <SettingsSelect
+              <SettingsPickerSelect
                 data-testid="side-preset"
                 value={draft.presetId ?? ''}
                 disabled={busy}
@@ -157,7 +157,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
                     {t(item.nameKey)}
                   </option>
                 ))}
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </Field>
           )}
           <Field
@@ -214,7 +214,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
               )
             }
           >
-            <SettingsSelect
+            <SettingsPickerSelect
               data-testid="side-credential"
               value={draft.credentialRef}
               disabled={busy}
@@ -228,7 +228,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
                   {item.label}
                 </option>
               ))}
-            </SettingsSelect>
+            </SettingsPickerSelect>
           </Field>
           {creating ? (
             <div className="side-editor-new-credential">

@@ -86,6 +86,11 @@ export { factChainLinks, RegistrableLink, workbenchNavigation } from './fact-cha
 export { type GoalCommand, type GoalView, goalCommand, readGoal } from './goals.js'
 export type { IntelligentUiRenderer, IntelligentUiRendererApi } from './intelligent-ui-renderer.js'
 export { slotLocaleCatalog } from './locales.js'
+export {
+  NAVIGATION_CARDS_METHOD,
+  type NavigationCardsSnapshot,
+  NavigationCardsStore,
+} from './navigation-cards.js'
 export type { SlotOutletProps } from './outlet.js'
 export { SlotOutlet, SlotsProvider } from './outlet.js'
 export {
@@ -122,10 +127,12 @@ export type {
   ClientDocumentResource,
   ClientEffectCaller,
   ClientEffectCommand,
+  ClientHandoffCaller,
   ClientImageArtifact,
   ClientImageLoader,
   ClientImageResource,
   ClientProfileCaller,
+  ClientProfileHandoffs,
   ClientProfileServices,
   ClientServiceApi,
   ClientServiceCaller,
@@ -150,6 +157,7 @@ export {
   ThemeService,
   UI_LOCALES,
 } from './services.js'
+export type { ClientModuleSessionChange } from './services-agnes.js'
 export { type PresentationHost, PresentationService } from './services-presentation.js'
 export type {
   ChainRenderOpts,

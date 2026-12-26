@@ -14,6 +14,7 @@ import {
 import { flushSync } from 'react-dom'
 import { ExpandTrack } from './expand-track.js'
 import { Icon } from './icon.js'
+import { Tooltip } from './tooltip.js'
 
 const REQUEST = 'agh:disclosure-request'
 
@@ -43,6 +44,8 @@ export type DisclosureProps = Omit<HTMLAttributes<HTMLDivElement>, 'summary'> & 
   /** Attributes of the summary button, such as its accessible name, class or test id. */
   summaryProps?: ButtonHTMLAttributes<HTMLButtonElement> & { [key: `data-${string}`]: string | undefined }
   summaryRef?: Ref<HTMLButtonElement>
+  /** Shared tooltip shown while the summary is closed. */
+  summaryTooltip?: string | undefined
   /** Controlled state. Without it the disclosure keeps whatever the reader last chose. */
   open?: boolean | undefined
   /** Initial state of an uncontrolled disclosure. */
@@ -77,6 +80,7 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
     summary,
     summaryProps,
     summaryRef,
+    summaryTooltip,
     open: controlled,
     defaultOpen = false,
     onOpenChange,
@@ -138,6 +142,59 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
     doc.addEventListener('click', outside)
     return () => doc.removeEventListener('click', outside)
   }, [dismissible, open, change])
+  const summaryButton = (
+    <button
+      type="button"
+      {...summaryProps}
+      ref={summaryRef}
+      className={['agh-disclosure-summary', summaryProps?.className].filter(Boolean).join(' ')}
+      aria-expanded={open}
+      aria-controls={contentId}
+      // The title names the section; its current value is a description, so the name stays stable.
+      aria-labelledby={describedBy && !summaryProps?.['aria-label'] ? titleId : undefined}
+      aria-describedby={describedBy || undefined}
+      onClick={(event) => {
+        summaryProps?.onClick?.(event)
+        if (!event.defaultPrevented) change(!open)
+      }}
+    >
+      {variant ? (
+        <>
+          {variant !== 'card' && <Icon name="chevron-right" className="agh-disclosure-chevron" />}
+          {icon && variant !== 'plain' && (
+            <span className="agh-icon-tile" aria-hidden="true">
+              {icon}
+            </span>
+          )}
+          {explained ? (
+            <span className="agh-disclosure-heading">
+              <span className="agh-disclosure-title" id={titleId}>
+                {summary}
+              </span>
+              <span className="agh-disclosure-description" id={descriptionId}>
+                {description}
+              </span>
+            </span>
+          ) : (
+            <span className="agh-disclosure-title" id={titleId}>
+              {summary}
+            </span>
+          )}
+          {valued && (
+            <span className="agh-disclosure-meta" id={metaId}>
+              {meta}
+            </span>
+          )}
+          {variant === 'card' && <Icon name="chevron-right" className="agh-disclosure-chevron" />}
+        </>
+      ) : (
+        <>
+          <span className="agh-disclosure-marker" aria-hidden="true" />
+          {summary}
+        </>
+      )}
+    </button>
+  )
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from anywhere inside closes a dismissible panel.
     <div
@@ -151,60 +208,20 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
         if (!dismissible || !open || event.key !== 'Escape' || event.defaultPrevented) return
         event.stopPropagation()
         change(false)
-        root.current?.querySelector<HTMLElement>(':scope > .agh-disclosure-summary')?.focus()
+        root.current
+          ?.querySelector<HTMLElement>(
+            ':scope > .agh-disclosure-summary, :scope > .agh-tooltip-anchor > .agh-disclosure-summary',
+          )
+          ?.focus()
       }}
     >
-      <button
-        type="button"
-        {...summaryProps}
-        ref={summaryRef}
-        className={['agh-disclosure-summary', summaryProps?.className].filter(Boolean).join(' ')}
-        aria-expanded={open}
-        aria-controls={contentId}
-        // The title names the section; its current value is a description, so the name stays stable.
-        aria-labelledby={describedBy && !summaryProps?.['aria-label'] ? titleId : undefined}
-        aria-describedby={describedBy || undefined}
-        onClick={(event) => {
-          summaryProps?.onClick?.(event)
-          if (!event.defaultPrevented) change(!open)
-        }}
-      >
-        {variant ? (
-          <>
-            {variant !== 'card' && <Icon name="chevron-right" className="agh-disclosure-chevron" />}
-            {icon && variant !== 'plain' && (
-              <span className="agh-icon-tile" aria-hidden="true">
-                {icon}
-              </span>
-            )}
-            {explained ? (
-              <span className="agh-disclosure-heading">
-                <span className="agh-disclosure-title" id={titleId}>
-                  {summary}
-                </span>
-                <span className="agh-disclosure-description" id={descriptionId}>
-                  {description}
-                </span>
-              </span>
-            ) : (
-              <span className="agh-disclosure-title" id={titleId}>
-                {summary}
-              </span>
-            )}
-            {valued && (
-              <span className="agh-disclosure-meta" id={metaId}>
-                {meta}
-              </span>
-            )}
-            {variant === 'card' && <Icon name="chevron-right" className="agh-disclosure-chevron" />}
-          </>
-        ) : (
-          <>
-            <span className="agh-disclosure-marker" aria-hidden="true" />
-            {summary}
-          </>
-        )}
-      </button>
+      {summaryTooltip ? (
+        <Tooltip title={summaryTooltip} placement="top">
+          {summaryButton}
+        </Tooltip>
+      ) : (
+        summaryButton
+      )}
       {variant && !dismissible ? (
         <ExpandTrack id={contentId} open={open}>
           <div className="agh-disclosure-body">

@@ -19,6 +19,7 @@ import type { ProviderStage } from './provider-stage.js'
 import type { RefinementHost } from './refinement.js'
 import { authorizeServiceProcess } from './service-process-policy.js'
 import { resolveLegacyChannelService } from './session-channels.js'
+import { bindSessionWake } from './wake-binding.js'
 
 const LOCAL_OWNER = Object.freeze({ kind: 'local' })
 
@@ -41,6 +42,17 @@ export function createHostServices(
   const { services } = host
   const { seams } = input
   const servicesInvocation = serviceInvoker({
+    bindWake: async (entry, session, commandId, handoff) =>
+      bindSessionWake(ctx, proc, {
+        owner: entry.owner,
+        packageId: entry.packageId,
+        version: entry.version,
+        integrity: entry.integrity,
+        ...(entry.activationRevision ? { revision: entry.activationRevision } : {}),
+        session,
+        operationId: `service:${entry.capability.name}:${commandId}${handoff ? ':handoff' : ''}`,
+        ...(handoff ? { handoff } : {}),
+      }),
     authorize: async (entry, params, actor, workspace, signal) => {
       if (
         entry.capability.name === 'jobs.control' &&
@@ -110,6 +122,7 @@ export function createHostServices(
   const profileServices = createProfileServiceRuntime({
     streams: proc.profileStreams,
     managed: proc.profileManaged,
+    modelUsage: (packageId) => proc.pluginModels.usage.read(packageId),
     barrier: ctx.activationBarrier,
     journalKey: `${ctx.dataDir}/profile:${ctx.profile.name}`,
     publishCurrent: input.publishProfileCurrent,

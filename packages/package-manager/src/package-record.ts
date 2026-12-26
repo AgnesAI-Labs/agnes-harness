@@ -122,7 +122,7 @@ export function applyReviewedContract(
   entry: LockEntry,
   preview: import('@agnes/protocol').PackagePreview,
 ): void {
-  for (const key of ['agents', 'application'] as const) {
+  for (const key of ['agents', 'application', 'sharedTools'] as const) {
     if (preview[key] !== undefined) Object.assign(entry, { [key]: structuredClone(preview[key]) })
     else delete entry[key]
   }

@@ -11,6 +11,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -26,13 +27,15 @@ import {
   INITIAL_VIEW,
   pickerState,
 } from './composer/contracts.js'
+import { parseDraftReferences } from './composer/draft-references.js'
 import { ComposerExtras } from './composer/extras.js'
-import { FileMentionLayer, mentionTokens, useFileMentions } from './composer/file-mentions.js'
+import { type DraftMention, FileMentionLayer, useFileMentions } from './composer/file-mentions.js'
 import { useComposerHint } from './composer/hint.js'
 import type { ComposerAttachment } from './composer/image-files.js'
 import { renderComposerQueue } from './composer/queue.js'
+import { ComposerSendControls } from './composer/send-controls.js'
 import { SideQuestionCard } from './composer/side-question.js'
-import { SkillMentionLayer, skillMentionTokens } from './composer/skill-mentions.js'
+import { SkillMentionLayer } from './composer/skill-mentions.js'
 import { SlashPicker } from './composer/slash-picker.js'
 import { ReferencePicker } from './reference-picker.js'
 import { type ComposerSkill, SkillPicker } from './skill-picker.js'
@@ -40,7 +43,7 @@ import { type ComposerSkill, SkillPicker } from './skill-picker.js'
 const INPUT_ATTRIBUTES: SenderInputAttributes = {
   id: 'prompt',
   'data-agnes-region': 'composer-input',
-  'aria-describedby': 'composer-hint composer-suggestion',
+  'aria-describedby': 'composer-hint composer-suggestion composer-reselect-files',
 }
 const AUTO_SIZE = { minRows: 2, maxRows: 8 }
 // Native content sizing follows CSS font/viewport changes without stale pixel measurements.
@@ -141,6 +144,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onError,
   })
 
+  const hasDraft = draft.length > 0
+  const [outlineSettled, setOutlineSettled] = useState(false)
+  useEffect(() => {
+    if (!hasDraft) {
+      setOutlineSettled(false)
+      return
+    }
+    const timeout = window.setTimeout(() => setOutlineSettled(true), 3000)
+    return () => window.clearTimeout(timeout)
+  }, [hasDraft])
+
   const hasAttachments = attachments.length + pendingCount + uploads.chips.length > 0
   const slashCommands = !view.readOnly && !view.input.disabled && !view.loading && view.input.commands
   const example = useComposerHint(
@@ -206,24 +220,28 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [example.visible])
   const mentions = useFileMentions({ prompt, draftRef, editDraft, initial: initialDraftReferences.files })
-  const mentionTokensInDraft = mentionTokens(draft, mentions.mentions)
   const [selectedSkills, setSelectedSkills] = useState<readonly ComposerSkill[]>(
     initialDraftReferences.skills,
   )
   const selectedSkillsRef = useRef(selectedSkills)
   selectedSkillsRef.current = selectedSkills
-  const skillTokensInDraft = skillMentionTokens(
-    draft,
-    selectedSkills.map((skill) => skill.name),
-  )
+  const parseReferences = useMemo(() => {
+    let last: ReturnType<typeof parseDraftReferences> | undefined
+    return (text: string, files: readonly DraftMention[], skills: readonly ComposerSkill[]) => {
+      if (last?.draft !== text || last.files !== files || last.skills !== skills) {
+        last = parseDraftReferences(text, files, skills)
+      }
+      return last
+    }
+  }, [])
+  const { fileTokens, skillTokens } = parseReferences(draft, mentions.mentions, selectedSkills)
+  const currentReferences = (text: string) =>
+    parseReferences(text, mentions.snapshot(), selectedSkillsRef.current)
   const skillKeydown = (event: { key: string; preventDefault(): void; isComposing?: boolean }): void => {
     const input = prompt.current
     if (!input || event.isComposing || input.selectionStart !== input.selectionEnd) return
     const caret = input.selectionStart
-    const token = skillMentionTokens(
-      draftRef.current,
-      selectedSkills.map((skill) => skill.name),
-    ).find((item) =>
+    const token = currentReferences(draftRef.current).skillTokens.find((item) =>
       event.key === 'ArrowLeft' || event.key === 'Backspace'
         ? caret > item.start && caret <= item.end
         : event.key === 'ArrowRight' || event.key === 'Delete'
@@ -303,20 +321,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         return prompt.current?.value ?? draftRef.current
       },
       getDraftReferences() {
-        const current = currentDraft()
-        const seenFiles = new Set<string>()
-        return {
-          files: mentionTokens(current, mentions.snapshot()).flatMap(
-            ({ mention: { path, name, directory } }) => {
-              if (seenFiles.has(path)) return []
-              seenFiles.add(path)
-              return [{ path, name, directory }]
-            },
-          ),
-          skills: selectedSkillsRef.current.filter((skill) =>
-            skillMentionTokens(current, [skill.name]).some((token) => token.name === skill.name),
-          ),
-        }
+        return currentReferences(currentDraft()).references
       },
       getImageBlocks() {
         return attachmentsRef.current
@@ -324,7 +329,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           .map(({ type, data, mimeType }) => ({ type, data, mimeType }))
       },
       getAttachmentBlocks() {
-        const linked = mentions.blocks(currentDraft())
+        const linked = mentions.blocks(currentReferences(currentDraft()).fileTokens)
         return [
           ...attachmentsRef.current.map((block) =>
             block.type === 'resource_link'
@@ -414,7 +419,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     fileInput.current?.click()
   }
   const addButton = (
-    <Tooltip title={imageHint}>
+    <Tooltip
+      title={
+        imageDisabled
+          ? imageHint
+          : attachmentsFull
+            ? t('composer.attachment.tooMany', { count: USER_MESSAGE_ATTACHMENT_LIMITS.maxCount })
+            : t('composer.attachment.add')
+      }
+    >
       <Button
         id="composer-attach"
         htmlType="button"
@@ -425,7 +438,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         aria-disabled={imageDisabled || attachmentsFull}
         onClick={chooseFiles}
       >
-        <Icon name="plus" size={18} />
+        <Icon name="composer-attachment-add" size={16} className="composer-attach-icon" />
       </Button>
     </Tooltip>
   )
@@ -479,6 +492,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         data-agnes-region-owner="builtin"
         data-agnes-region-unit="composer"
         data-example-hint={example.visible || undefined}
+        data-has-draft={hasDraft || undefined}
+        data-outline-settled={(hasDraft && outlineSettled) || undefined}
         data-busy={view.send.mode === 'busy'}
         onDragOver={(event: DragEvent<HTMLFormElement>) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault()
@@ -511,7 +526,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {...(references ? { adapter: references } : {})}
           chooseFile={(id, directory, range) => mentionRelative(id, directory, range)}
           isChip={(index) =>
-            mentionTokens(draftRef.current, mentions.mentions).some((token) => token.start === index)
+            currentReferences(draftRef.current).fileTokens.some((token) => token.start === index)
           }
           t={t}
           disabled={imageDisabled}
@@ -577,17 +592,20 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 return false
               }
               // File and skill references are atomic text: delete and arrow movement skip a whole token.
-              mentions.keydown({
-                key: event.key,
-                isComposing: native.isComposing,
-                preventDefault: () => event.preventDefault(),
-              })
-              if (event.defaultPrevented) return false
-              skillKeydown({
-                key: event.key,
-                isComposing: native.isComposing,
-                preventDefault: () => event.preventDefault(),
-              })
+              if (
+                event.key === 'ArrowLeft' ||
+                event.key === 'ArrowRight' ||
+                event.key === 'Backspace' ||
+                event.key === 'Delete'
+              ) {
+                const keydown = {
+                  key: event.key,
+                  isComposing: native.isComposing,
+                  preventDefault: () => event.preventDefault(),
+                }
+                mentions.keydown(keydown)
+                if (!event.defaultPrevented) skillKeydown(keydown)
+              }
               if (event.defaultPrevented) return false
               if (
                 dependencies.isSubmitShortcut({
@@ -623,6 +641,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   onRemove={removeImage}
                   t={t}
                 />
+                <p
+                  id="composer-reselect-files"
+                  role="status"
+                  data-testid="composer-reselect-files"
+                  hidden={!mentions.reselect || !draft || view.readOnly}
+                >
+                  {mentions.reselect && draft && !view.readOnly ? t('composer.mention.reselect') : ''}
+                </p>
                 {slots?.attachments}
               </div>
             }
@@ -663,7 +689,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     <span className="composer-session-controls">{slots.sessionControls}</span>
                   )}
                 {slots?.model}
-                {/* Context use sits with the model it measures: a ring and a share, details on hover. */}
                 <section id="session-usage" aria-label={t('composer.usage.label')} hidden={!showUsage}>
                   <dependencies.UsagePanel usage={view.usage} connected={view.connected} t={t} />
                 </section>
@@ -707,52 +732,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     />
                   </Tooltip>
                 ) : null}
-                <Button
-                  data-testid="composer-cancel"
-                  id="cancel"
-                  appearance="secondary"
-                  htmlType="button"
-                  hidden={view.cancel.hidden}
-                  disabled={view.cancel.disabled}
-                  aria-label={view.cancel.label}
-                  title={view.cancel.label}
-                  onClick={onCancel}
-                >
-                  <span className="visually-hidden">{view.cancel.label}</span>
-                </Button>
-                {!view.readOnly && slots?.beforeSend}
-                <Button
-                  id="send"
-                  hidden={view.readOnly}
-                  appearance="primary"
-                  htmlType="submit"
-                  disabled={view.send.disabled}
-                  data-mode={view.send.mode}
-                  aria-label={view.send.label}
-                  // The keyboard contract lives in the button's tooltip, not as chips inside the card.
-                  title={view.hint.kind === 'shortcut' ? view.hint.text : view.send.title}
-                >
-                  <span className="visually-hidden">{view.send.label}</span>
-                  <Icon name="arrow-up" size={18} />
-                </Button>
+                <ComposerSendControls view={view} onCancel={onCancel} beforeSend={slots?.beforeSend} />
               </div>
             }
           />
         </XProvider>
-        <FileMentionLayer
-          prompt={prompt}
-          draft={draft}
-          tokens={mentionTokensInDraft}
-          remove={mentions.remove}
-          t={t}
-        />
-        <SkillMentionLayer
-          prompt={prompt}
-          draft={draft}
-          tokens={skillTokensInDraft}
-          skills={selectedSkills}
-          t={t}
-        />
+        <FileMentionLayer prompt={prompt} draft={draft} tokens={fileTokens} remove={mentions.remove} t={t} />
+        <SkillMentionLayer prompt={prompt} draft={draft} tokens={skillTokens} skills={selectedSkills} t={t} />
         <SettingsInput
           ref={fileInput}
           type="file"
@@ -792,23 +778,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {...(onWorkspaceRemove ? { onRemove: onWorkspaceRemove } : {})}
             />
           ) : (
-            <Button
-              id="composer-workspace"
-              className="composer-workspace"
-              appearance="ghost"
-              size="small"
-              hidden={!(view.workspace.visible ?? !view.hasSession)}
-              htmlType="button"
-              aria-haspopup="dialog"
-              title={view.workspace.title}
-              disabled={view.workspace.disabled}
-              onClick={onWorkspace}
+            <Tooltip
+              title={view.workspace.title || view.workspace.label}
+              disabled={view.workspace.disabled && (view.workspace.visible ?? !view.hasSession)}
             >
-              <Icon name="folder" />
-              <span data-workspace-label={true}>{view.workspace.label}</span>
-              {view.workspace.path && <span data-workspace-path={true}>{view.workspace.path}</span>}
-              <Icon name="chevron-down" className="model-chevron" />
-            </Button>
+              <Button
+                id="composer-workspace"
+                className="composer-workspace"
+                appearance="ghost"
+                size="small"
+                hidden={!(view.workspace.visible ?? !view.hasSession)}
+                htmlType="button"
+                aria-haspopup="dialog"
+                disabled={view.workspace.disabled}
+                onClick={onWorkspace}
+              >
+                <Icon name="folder" />
+                <span data-workspace-label={true}>{view.workspace.label}</span>
+                <Icon name="agnes-picker-chevron" className="model-chevron" />
+              </Button>
+            </Tooltip>
           )}
         </div>
         <div className="composer-meta-end">{slots?.dock}</div>

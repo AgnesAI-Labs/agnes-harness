@@ -12,8 +12,9 @@ import {
   resolvePluginSchema,
 } from './plugin-schema-model.js'
 import { PluginSchemaSecret } from './plugin-schema-secret.js'
-import { SettingsInput, SettingsSelect } from './settings-layout.js'
+import { SettingsInput } from './settings-layout.js'
 import { Button } from './ui/button.js'
+import { SettingsPickerSelect } from './ui/picker-select.js'
 import { useUiText } from './ui-locale.js'
 
 export type PluginFormIssue = Readonly<{ path: string; code: string }>
@@ -126,7 +127,7 @@ export function PluginSchemaFields(props: PluginSchemaFieldsProps) {
     control = (
       <div className="plugin-schema-variant">
         <div className="plugin-schema-variant-bar">
-          <SettingsSelect
+          <SettingsPickerSelect
             {...common}
             data-testid={`plugin-config-variant${path || '/'}`}
             aria-label={t('variant')}
@@ -141,7 +142,7 @@ export function PluginSchemaFields(props: PluginSchemaFieldsProps) {
                   : `${t('variant')} ${index + 1}`}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
           <Button
             size="small"
             htmlType="button"
@@ -372,7 +373,7 @@ export function PluginSchemaFields(props: PluginSchemaFieldsProps) {
     const choices = (Array.isArray(node.enum) ? node.enum : [node.const]) as unknown[]
     const selected = choices.findIndex((item) => JSON.stringify(item) === JSON.stringify(value))
     control = (
-      <SettingsSelect
+      <SettingsPickerSelect
         {...common}
         value={selected}
         onChange={(event) => onChange(structuredClone(choices[Number(event.currentTarget.value)]))}
@@ -384,7 +385,7 @@ export function PluginSchemaFields(props: PluginSchemaFieldsProps) {
             {typeof item === 'string' ? item : JSON.stringify(item)}
           </option>
         ))}
-      </SettingsSelect>
+      </SettingsPickerSelect>
     )
   } else if (kind === 'boolean') {
     control = (

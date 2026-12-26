@@ -319,6 +319,7 @@ function sealedSnapshotAtoms(snapshot: RuntimeSnapshot): { hashMatches: boolean;
     ...(snapshot.metadata ? { metadata: snapshot.metadata } : {}),
     ...(snapshot.agents ? { agents: snapshot.agents } : {}),
     ...(snapshot.application ? { application: snapshot.application } : {}),
+    ...(snapshot.sharedTools ? { sharedTools: snapshot.sharedTools } : {}),
     ...(snapshot.declaredCapabilities === undefined
       ? {}
       : { declaredCapabilities: snapshot.declaredCapabilities }),

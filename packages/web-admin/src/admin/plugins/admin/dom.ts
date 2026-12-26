@@ -1,4 +1,4 @@
-import type { PackageAdminError, PackageOperation } from '@agnes/protocol'
+import type { PackageAdminError, PackageOperation, PackagePreview } from '@agnes/protocol'
 import { settingsSections } from '@agnes/web-client'
 import { isPageDialog, showDialogHost } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
@@ -52,6 +52,7 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   ADMIN_RESPONSE_INVALID: 'error.response-invalid',
   RUNTIME_NOT_CONFIRMED: 'notice.runtime-pending',
   RUNTIME_IDENTITY_UNKNOWN: 'error.runtime-unconfirmed',
+  ADDITIVE_UI_REVIEW_CHANGED: 'additive.reviewChanged',
   E_PACKAGE_TRUST: 'error.capability-unconfirmed',
   E_PACKAGE_STATE: 'error.state-changed',
   E_PACKAGE_BLOCKED: 'error.blocked',
@@ -96,7 +97,8 @@ export type PendingConfirm = {
   description: string | (() => string)
   label: string | (() => string)
   run: () => Promise<void>
-  facts?: ReactNode
+  facts?: ReactNode | (() => ReactNode)
+  preview?: PackagePreview
   /** The main action destroys or revokes something. */
   danger?: boolean
   /** A second path beside the main action, e.g. install without enabling. */

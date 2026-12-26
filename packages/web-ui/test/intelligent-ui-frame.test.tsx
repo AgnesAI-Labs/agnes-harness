@@ -6,9 +6,11 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  type CustomUiRenderProps,
   IntelligentSurface,
   type IntelligentSurfaceProps,
   intelligentUiCatalog,
+  NavigationDetailCard,
 } from '../src/intelligent-ui/index.js'
 import { footerActionGroup, latestReceipt } from '../src/intelligent-ui/surface.js'
 import { type UiLocale, UiLocaleProvider, type UiLocaleSource } from '../src/ui-locale.js'
@@ -391,4 +393,163 @@ describe('the card inside an answer', () => {
       )
     },
   )
+})
+
+describe('NavigationDetailCard', () => {
+  const detailNavSurface = (): UiSurface => ({
+    id: 'nav-detail',
+    revision: 1,
+    title: 'Training Job #42',
+    summary: 'Completed on GPU cluster',
+    placement: { inline: true, workbench: false },
+    components: [
+      {
+        id: 'detail',
+        kind: 'detail-card',
+        dataKey: 'detail',
+        statusKey: 'status',
+        fields: [{ key: 'project', label: 'Project' }],
+      },
+    ],
+    data: { detail: { status: 'completed', project: 'Alpha' } },
+    actions: [],
+  })
+
+  const customNavSurface = (actionIds: string[] = []): UiSurface => ({
+    id: 'nav-custom',
+    revision: 1,
+    title: 'Run Summary',
+    summary: 'Two-line metric preview',
+    placement: { inline: true, workbench: false },
+    components: [
+      {
+        id: 'metric',
+        kind: 'acme/run-summary@1',
+        dataKey: 'metric',
+        fallback: 'Run finished with 98.4% accuracy across 12 epochs.',
+        actionIds,
+      },
+    ],
+    data: { metric: { accuracy: 98.4, epochs: 12 } },
+    actions: [],
+  })
+
+  const renderCard = async (props: React.ComponentProps<typeof NavigationDetailCard>) => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () =>
+      root.render(
+        createElement(UiLocaleProvider, { source: source('en') }, createElement(NavigationDetailCard, props)),
+      ),
+    )
+    cleanup = async () => {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+    return host
+  }
+
+  it('renders built-in detail-card unchanged and invokes onOpen on click', async () => {
+    const onOpen = vi.fn()
+    const host = await renderCard({
+      surface: detailNavSurface(),
+      navigationLabel: 'Open job details',
+      onOpen,
+    })
+    expect(host.querySelector('.agnes-navigation-card-custom-body')).toBeNull()
+    expect(host.textContent).toContain('Training Job #42')
+    expect(host.textContent).toContain('Alpha')
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="navigation-card-trigger-nav-detail"]',
+    )
+    expect(trigger?.disabled).toBe(false)
+    await act(async () => trigger?.click())
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
+  it('renders read-only custom components with disabled=true and a no-op onAction', async () => {
+    const onOpen = vi.fn()
+    let received: CustomUiRenderProps | undefined
+    const host = await renderCard({
+      surface: customNavSurface(),
+      navigationLabel: 'Open run report',
+      onOpen,
+      renderCustom: (props) => {
+        received = props
+        return createElement('div', { 'data-testid': 'custom-body-probe' }, 'Rendered custom preview')
+      },
+    })
+    const body = host.querySelector('.agnes-navigation-card-custom-body')
+    expect(body).not.toBeNull()
+    expect(body?.getAttribute('aria-hidden')).toBeNull()
+    expect(host.querySelector('[data-testid="custom-body-probe"]')?.textContent).toBe(
+      'Rendered custom preview',
+    )
+    expect(received?.disabled).toBe(true)
+    expect(received?.component.id).toBe('metric')
+    expect(() => received?.onAction('ignored')).not.toThrow()
+    expect(onOpen).not.toHaveBeenCalled()
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="navigation-card-trigger-nav-custom"]',
+    )
+    expect(trigger?.getAttribute('aria-labelledby')).toBeTruthy()
+    expect(trigger?.getAttribute('aria-describedby')).toBeTruthy()
+    await act(async () => trigger?.click())
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
+  it('degrades to readable CustomUiFallback when renderCustom is omitted or throws while preserving navigation state', async () => {
+    const onOpen = vi.fn()
+    const omittedHost = await renderCard({
+      surface: customNavSurface(),
+      navigationLabel: 'Open run report',
+      onOpen,
+    })
+    const fallback = omittedHost.querySelector('[data-testid="ui-custom-fallback-metric"]')
+    expect(fallback?.textContent).toContain('Run finished with 98.4% accuracy across 12 epochs.')
+    expect(fallback?.closest('[aria-hidden="true"]')).toBeNull()
+    await act(async () =>
+      omittedHost
+        .querySelector<HTMLButtonElement>('[data-testid="navigation-card-trigger-nav-custom"]')
+        ?.click(),
+    )
+    expect(onOpen).toHaveBeenCalledOnce()
+    await cleanup?.()
+    cleanup = undefined
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const disabledOpen = vi.fn()
+    try {
+      const throwingHost = await renderCard({
+        surface: customNavSurface(),
+        navigationLabel: 'Open run report',
+        disabled: true,
+        onOpen: disabledOpen,
+        renderCustom: () => {
+          throw new Error('renderer crash')
+        },
+      })
+      expect(throwingHost.querySelector('[data-testid="ui-custom-fallback-metric"]')?.textContent).toContain(
+        'Run finished with 98.4% accuracy across 12 epochs.',
+      )
+      const trigger = throwingHost.querySelector<HTMLButtonElement>(
+        '[data-testid="navigation-card-trigger-nav-custom"]',
+      )
+      expect(trigger?.disabled).toBe(true)
+      await act(async () => trigger?.click())
+      expect(disabledOpen).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('refuses custom components that declare actionIds', async () => {
+    const host = await renderCard({
+      surface: customNavSurface(['approve']),
+      navigationLabel: 'Open run report',
+      onOpen: vi.fn(),
+    })
+    expect(host.innerHTML).toBe('')
+  })
 })

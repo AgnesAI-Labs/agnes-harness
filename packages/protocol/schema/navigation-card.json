@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agnes.ai/schema/navigation-card.json",
+  "title": "Session navigation cards",
+  "$ref": "#/$defs/NavigationCardPayload",
+  "$defs": {
+    "NavigationCardTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "pageId"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "pageId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9.-]{0,127}$"
+        },
+        "selection": {
+          "$ref": "session-v1.json#/$defs/JsonValue"
+        }
+      }
+    },
+    "NavigationCardPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["surface", "navigation"],
+      "properties": {
+        "surface": {
+          "$ref": "intelligent-ui.json#/$defs/UiSurface"
+        },
+        "navigation": {
+          "$ref": "#/$defs/NavigationCardTarget"
+        }
+      }
+    },
+    "NavigationCardSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "toolUseId", "callSeq"],
+          "properties": {
+            "kind": {
+              "const": "tool"
+            },
+            "toolUseId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "callSeq": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "commandId", "messageId"],
+          "properties": {
+            "kind": {
+              "const": "wake"
+            },
+            "commandId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "messageId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        }
+      ]
+    },
+    "SessionNavigationCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "completedSeq", "turnId", "packageId", "source", "surface", "navigation"],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "completedSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "packageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source": {
+          "$ref": "#/$defs/NavigationCardSource"
+        },
+        "surface": {
+          "$ref": "intelligent-ui.json#/$defs/UiSurface"
+        },
+        "navigation": {
+          "$ref": "#/$defs/NavigationCardTarget"
+        }
+      }
+    },
+    "SessionNavigationCardsParams": {
+      "description": "Read one page of session navigation cards recorded after afterSeq.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100
+        }
+      }
+    },
+    "SessionNavigationCardsResult": {
+      "description": "Session navigation cards in ascending sequence order after the requested afterSeq.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "upto", "items"],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "upto": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/SessionNavigationCard"
+          }
+        },
+        "nextAfterSeq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

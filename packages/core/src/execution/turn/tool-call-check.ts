@@ -4,9 +4,11 @@ import {
   type ResolvedToolPolicyEnvelope,
   resolveValidatedToolCallPolicy,
 } from '../../registry/tool-policy.js'
+import type { RegisteredTool } from '../../registry/tools.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import { modelToolSchema } from '../../request/tool-schema.js'
 import type { SessionImpl } from '../../step/session.js'
-import { toolArgumentError } from '../../step/tool-args.js'
+import { diagnoseToolArguments } from '../../step/tool-args.js'
 import {
   argumentFallback,
   recordToolArgumentCheck,
@@ -17,13 +19,36 @@ import { currentCatalogTool, missingToolMessage } from './mcp-catalog.js'
 import { toolAvailability } from './tool-availability.js'
 import { discloseRefusedCall } from './tool-disclosure.js'
 
-/** The same bound `tool_describe` puts on the parameters it shows. */
-const SCHEMA_MAX_BYTES = 8192
-const capUtf8 = (value: string, bytes: number): string => {
-  const encoded = new TextEncoder().encode(value)
-  return encoded.byteLength <= bytes
-    ? value
-    : new TextDecoder().decode(encoded.slice(0, bytes)).replace(/\ufffd$/, '')
+const SCHEMA_MAX_BYTES = 2048
+const WRAPPER_HINT =
+  'Put parameters directly in the arguments object. Remove the outer key that repeats the tool name.'
+
+function closedParameters(schema: RegisteredTool['parameters']): boolean {
+  return schema.type === 'object' && schema.additionalProperties === false && !schema.patternProperties
+}
+
+function deferredParameterPreview(def: RegisteredTool): string | undefined {
+  if (def.source.trust !== 'builtin' || def.meta.isOpenWorld) return undefined
+  if (!closedParameters(def.parameters) || !closedParameters(def.modelParameters ?? def.parameters))
+    return undefined
+  const schema = JSON.stringify(modelToolSchema(def).parameters)
+  const bytes = new TextEncoder().encode(schema)
+  // Discard any incomplete code point at the preview boundary.
+  return new TextDecoder().decode(bytes.subarray(0, SCHEMA_MAX_BYTES), { stream: true })
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasToolNameWrapper(def: RegisteredTool, args: unknown): boolean {
+  const schema = def.parameters
+  if (!closedParameters(schema) || Object.hasOwn(schema.properties ?? {}, def.name) || !isObject(args))
+    return false
+  const [key, extra] = Object.keys(args)
+  return (
+    key === def.name && extra === undefined && isObject(Object.getOwnPropertyDescriptor(args, key)?.value)
+  )
 }
 
 type Refusal = {
@@ -59,21 +84,28 @@ export function checkModelToolCall(
     }
   if (!offered.has(call.name)) {
     const availability = toolAvailability(s, call.name)
-    if (availability.status === 'deferred' && !usesLayeredAssembly(s))
+    if (availability.status === 'deferred' && !usesLayeredAssembly(s)) {
+      const preview = deferredParameterPreview(def)
       return {
         refusal: {
           code: 'TOOL_NOT_DISCLOSED',
-          text: `tool ${call.name}: not offered in this request, so this call did not run. It is now loaded for the next request; call it again with arguments matching its parameters: ${capUtf8(JSON.stringify(def.parameters), SCHEMA_MAX_BYTES)}. Loading grants no permission.`,
+          text: `tool ${call.name}: not offered in this request, so this call did not run. It is now loaded for the next request; call it again with arguments matching its parameters${preview === undefined ? ' in the next request' : `: ${preview}`}. Loading grants no permission.`,
         },
         events: discloseRefusedCall(s, call.name),
       }
+    }
     return {
       refusal: { code: 'TOOL_NOT_DISCLOSED', text: `tool ${call.name}: ${availability.message}` },
       events: [],
     }
   }
-  const check = recordToolArgumentCheck(s, def, toolArgumentError(def.parameters, call.args), toolUseId)
-  if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
+  const diagnostic = diagnoseToolArguments(def.parameters, call.args)
+  const check = recordToolArgumentCheck(s, def, diagnostic, toolUseId)
+  if (check.error) {
+    const text =
+      check.retryable && hasToolNameWrapper(def, call.args) ? `${check.error} ${WRAPPER_HINT}` : check.error
+    return { refusal: { code: 'TOOL_ARGS_INVALID', text }, events: check.events }
+  }
   try {
     const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)
     const rejected = checkAction(s, def, call.args, offered)

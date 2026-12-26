@@ -82,21 +82,6 @@ export function humanDecisionActorAllowed(
   )
 }
 
-export function clarificationWindow(
-  spec: DecisionSpec,
-  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
-): number | undefined {
-  if (
-    source.owner !== 'agnes/interaction' ||
-    source.sourcePackage !== '@agnes/base' ||
-    spec.purpose !== 'interaction.clarify'
-  )
-    return undefined
-  const subject = spec.subject
-  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
-  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
-}
-
 // Only the issuing session holds the verifier. Neither restoring a ledger
 // nor racing the initial presentation can create evidence of a local click.
 export class LocalPreviews {

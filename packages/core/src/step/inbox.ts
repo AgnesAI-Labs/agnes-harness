@@ -1,6 +1,6 @@
 import type { EventInput } from '@agnes/core-common/types'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
-import type { Actor, ContentBlock, InputDeliverer, SystemInput } from '@agnes/protocol'
+import type { Actor, ContentBlock, InputDeliverer, NavigationCardPayload, SystemInput } from '@agnes/protocol'
 
 import type { SessionImpl } from './session.js'
 
@@ -33,6 +33,7 @@ export type EnqueueMsg = {
    * queueing nor what the model reads. Never from RPC payloads.
    */
   deliveredBy?: InputDeliverer
+  navigationCard?: { packageId: string; card: NavigationCardPayload }
   /** Replaces `budget.per_request_cap` for the one next turn opened by this inbox item. The value
    * is ledger-bound to the item and turn, so worker recovery cannot lose or leak it. */
   budget?: number

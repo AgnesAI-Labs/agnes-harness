@@ -14,8 +14,9 @@ import {
   registerResourceControl,
 } from '@agnes/daemon-admin/resources/index'
 import type { AttachedFeed } from '@agnes/daemon-foundation/local/attached'
-import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import type { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { runQueued } from '@agnes/daemon-rpc/local/command-queue'
+import { WorkspaceReadAttachEndpoint } from '@agnes/daemon-rpc/local/index'
 import { disposeFeeds, type Feed, registerAcp } from '@agnes/daemon-rpc/local/methods/acp'
 import { registerAppServerAdmin } from '@agnes/daemon-rpc/local/methods/admin'
 import { type AgnesContext, registerAgnes, requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
@@ -56,7 +57,7 @@ import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { RuntimeState } from './assembly-runtime.js'
 import type { SessionsState } from './assembly-session-services.js'
-import type { Conn, StoresState } from './assembly-stores.js'
+import { type Conn, readOwnerStamp, type StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
 import { channelAuthEndpoints } from './channel-auth-endpoints.js'
 import { daemonDoctor } from './doctor.js'
@@ -86,14 +87,22 @@ export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime
   lifetime.own(shares)
   const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
-    const ep = new LocalEndpoint({
+    const ep = new WorkspaceReadAttachEndpoint({
       clock,
       principalId: 'local',
       profile: o.profile.name,
       ...(o.audit ? { audit: o.audit } : {}),
     })
     registerRuntimeVersion(ep, o.runtimeVersion, transport === 'unix')
-    registerPluginRuntimeIngress(ep, pool, transport)
+    const releasePluginIngress = registerPluginRuntimeIngress(
+      ep,
+      pool,
+      transport,
+      o.profile.name,
+      state.effectivePackageAdmin?.service,
+      state.runtimeStore,
+    )
+    lifetime.own({ dispose: releasePluginIngress })
     registerSuperagentUpgrade(ep, transport, pool, state.registry, state.sessionOwnership, generations)
     ep.register('_agnes/v1/channels.catalog', async (_params, call) => {
       if (call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
@@ -174,6 +183,9 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   // The ledger workers decide create-or-resume by; this read reaches it only under the default persistence.
   const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
+    referenceFoldersBinding: () => state.pool.businessWorker()?.link.referenceFoldersBinding,
+    sessionReadCancellationWorker: () => state.pool.businessWorker()?.link,
+    workspaceReadOnAttach: o.profile.persistence === undefined && o.ports?.resolveActor === undefined,
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
       activationBarrier,
@@ -210,6 +222,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     // local credential. Any custom principals seam stays closed before a worker exists.
     resolveNewSessionActor,
     sessionOwnership,
+    readOwnerStamp: () => readOwnerStamp(sessionOwnership),
     ...(sidebarSessions ? { sidebarSessions } : {}),
     sessionActivity,
     hasSessionFact: (sessionId: string) =>
@@ -239,6 +252,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     ...(selectedJobs ? { jobs: selectedJobs } : {}),
     ...(schedules ? { schedules } : {}),
     lister,
+    ...state.sessionList,
     ...(o.ports?.directory ? { directory: o.ports.directory } : {}),
     resolveActor,
     ...(o.ports?.verifyApprovalSource ? { verifyApprovalSource: o.ports.verifyApprovalSource } : {}),
@@ -682,6 +696,7 @@ function registerAdminEndpoints(
           o.config.localWeb
           ? (effectivePackageAdmin.webAuthority ?? localWebSkinReadAuthority)
           : (effectivePackageAdmin.webAuthority ?? denyPackageAdminAuthority),
+      transport === 'unix',
     )
   registerSessionSelection(
     ep,
@@ -725,7 +740,20 @@ function registerAdminEndpoints(
       ? (resourceControl.unixAuthority ?? localResourceAuthority())
       : (resourceControl.webAuthority ?? denyResourceAuthority),
   )
-  registerProfileServices(ep, profilePorts.services, boundWakes, activationBarrier, requireSessionOwner(cx))
+  registerProfileServices(
+    ep,
+    profilePorts.services,
+    boundWakes,
+    activationBarrier,
+    requireSessionOwner(cx),
+    transport === 'unix'
+      ? (input) => {
+          const admin = effectivePackageAdmin?.service
+          if (!admin?.authorizeAdditiveClient) throw rpcError('CAPABILITY_DENIED')
+          return admin.authorizeAdditiveClient({ ...input, profile: o.profile.name })
+        }
+      : undefined,
+  )
   registerManagedWorkspaceGrants(
     ep,
     transport === 'unix'

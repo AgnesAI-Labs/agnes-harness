@@ -69,8 +69,8 @@ release build validates emitted imports against the served map, preserving the s
 Bundle other dependencies and ship their required licenses/NOTICE. Keep assets compatible with the
 host CSP; importing a module does not relax it.
 
-The official five presentation clients have package-owned sources. Generated `src/client.js`,
-`NOTICE` and `client-build.json` are ignored by Git. From a source checkout, use the existing build:
+The official `*-ui` plugins own their presentation client sources. Git ignores their generated
+`src/client.js`, `NOTICE` and `client-build.json`. From a source checkout, use the existing build:
 
 ```sh
 mise exec -- node tools/toolchain/run.mjs install --frozen-lockfile
@@ -83,6 +83,9 @@ copying. Input content, the lockfile, build tools, package manifests and the imp
 changes. An unchanged-input cache must match the independently compiled record and output hashes;
 changing the client and its recorded hash together is refused. Matching output files remain untouched.
 Development watches the package-owned entries as well as shared Web sources.
+
+After this check, CLI packaging generates runtime plugin entries and their resources in fresh output
+directories so concurrent readers see stable source files.
 
 `client-build.json` records format version 1, the input SHA-256, esbuild version, source input paths,
 byte count and SHA-256 values for the client and NOTICE. Local, release and SEA payloads carry these

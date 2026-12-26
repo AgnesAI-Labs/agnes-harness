@@ -27,8 +27,8 @@ it('keeps the permission popover compact and never wider than the viewport', asy
 
   // Each row is a name over one short line, so the list stays narrow; both bounds yield to a
   // narrow window, leaving a 16px gutter on each side.
-  expect(panel).toContain('min-width: min(15rem, calc(100vw - 32px))')
-  expect(panel).toContain('max-width: min(20rem, calc(100vw - 32px))')
+  expect(panel).toContain('min-width: min(11.5rem, calc(100vw - 32px))')
+  expect(panel).toContain('max-width: min(15rem, calc(100vw - 32px))')
   for (const bound of panel.match(/(?:min|max)-width: [^;]+/g) ?? [])
     expect(bound).toContain('calc(100vw - 32px)')
 })

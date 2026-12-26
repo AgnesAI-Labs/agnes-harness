@@ -140,7 +140,11 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --dist
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 ```
 
-桌面端在独立窗口打开现有 Web 工作台。开发预览使用当前检出目录下的 `.agnes-scratch/desktop-user-data/`，该目录由 Git 忽略。打包后的应用使用本平台的 `Agnes Harness` 应用数据目录。两种方式都可通过 `AGH_DESKTOP_USER_DATA` 指定另一个私有绝对路径，所在文件系统需支持同目录原子重命名。
+开发桌面 UI 时，修改 Web 或 web-ui 源码后需要重新构建 desktop 分发目录。`@agnes/desktop start` 只启动已有的 `packages/cli/dist/local` 产物，不会自动构建；单独构建 `@agnes/web` 仅更新 `packages/web/dist/web`，桌面启动器不会读取该目录。UI 资源构建完成后，在已打开的工作台窗口重新加载（macOS 为 ⌘R，Windows/Linux 为 Ctrl+R）以加载新资源。
+
+桌面端在独立窗口打开现有 Web 工作台。完成首次设置后，启动桌面端会直接显示带工作区选择器的新对话输入框。开发预览使用当前检出目录下的 `.agnes-scratch/desktop-user-data/`，该目录由 Git 忽略。打包后的应用使用本平台的 `Agnes Harness` 应用数据目录。两种方式都可通过 `AGH_DESKTOP_USER_DATA` 指定另一个私有绝对路径，所在文件系统需支持同目录原子重命名。
+
+本地工作台启动较慢时，桌面端可能会显示一个小型启动窗口，工作台一打开就会关闭该窗口。手动关闭启动窗口会取消本次启动。启动失败会通过单独的对话框提示。
 
 工作台默认监听 `http://127.0.0.1:4182/`。如果首次启动时端口已占用，将 `AGH_DESKTOP_PORT` 设为 1024 至 65535 之间且 Chromium 允许的空闲端口。工作台窗口成功加载后，桌面端才会记住该端口，并在未设置该变量时沿用。工作台偏好和已保存的云端连接按端口存储，沿用原端口即可访问。
 
@@ -172,6 +176,12 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 macOS arm64、x64 和 Windows x64 打包时默认包含 [Computer Use 插件和原生组件](../../packages/computer-use/README.md#desktop-packaging)。首次启动后，在插件页确认已连接。macOS 需为 AGH Computer Use.app 开启辅助功能和屏幕录制，Windows 需保持交互桌面解锁。使用时在对话中授权目标应用。
 
 也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
+
+打包发布的 macOS 与 Windows 桌面端（`0.1.1` 及之后版本）会自动从 GitHub Releases 检查经过 Ed25519 签名的 `desktop-update.json` 更新清单，在后台下载对应平台的安装包并校验字节数与 SHA-256，完成后在侧边栏、**设置 → 诊断**和原生应用菜单中提供**安装并重启**入口：
+
+- 安装前桌面端会查询本地 daemon 是否存在运行中或等待审批/回答的活跃任务。若有活跃任务，更新会被拦截直至任务完成或手动停止；确认空闲后，桌面端会优雅停止本地 daemon，绝不改动 `<userData>/harness` 和 `<userData>/workspace`。
+- 在 macOS 上，若应用运行在只读卷或系统 App Translocation 隔离路径，更新器会打开已校验的 `.dmg` 提示你手动将 `Agnes Harness.app` 拖入“应用程序”文件夹。在尚未配置 Apple Developer ID 签名证书的阶段，替换 `.app` 后 macOS 可能会重置隐私权限（如麦克风授权），需重新允许。
+- 此前安装过 `v0.1.0-desktop-preview.033863d38` 预览版的用户需先手动安装一次 `0.1.1`，从 `0.1.1` 起即可进入自动更新闭环。
 
 ## 独立试用目录
 

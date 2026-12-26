@@ -63,7 +63,8 @@ export function usePluginTabScroll(tab: PluginTab, actionsHost: HTMLElement | nu
     scroller.addEventListener('touchstart', interrupt, { passive: true })
     scroller.addEventListener('pointerdown', interrupt, { passive: true })
     scroller.addEventListener('keydown', interrupt)
-    if (restoring) schedule()
+    // Apply the incoming offset before paint, then retry if its lazy content is still too short.
+    restore()
     return () => {
       observer?.disconnect()
       cancelAnimationFrame(frame)

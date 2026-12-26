@@ -1,11 +1,18 @@
 /** @vitest-environment happy-dom */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { ApplicationPreview, ApplicationState } from '@agnes/protocol'
+import type {
+  AdditiveUiApproval,
+  ApplicationPreview,
+  ApplicationState,
+  PackageInstalledDescriptor,
+} from '@agnes/protocol'
 import { clearResources, createRegionRenderer, SettingsSubpageFrame } from '@agnes/web-ui'
 import { fireEvent, getByRole, waitFor } from '@testing-library/dom'
 import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { AdditiveUiDetail } from '../src/admin/plugins/admin/additive-ui-detail.js'
+import { PluginAdminPage } from '../src/admin/plugins/admin/page.js'
 import type { PluginAdminApi } from '../src/admin/plugins/api.js'
 import { ApplicationPanel } from '../src/settings/application.js'
 
@@ -436,3 +443,79 @@ it.each(['en', 'zh-CN'])(
     ).toBe('false')
   },
 )
+
+it('renders and opens displayed pages in plugin detail for a sidebar-only additive plugin without application metadata', async () => {
+  document.documentElement.lang = 'en'
+  const approval: AdditiveUiApproval = {
+    approvalId: 'approval-sidebar-1',
+    approvedAt: '2026-12-14T00:00:00.000Z',
+    packageId: '@fixture/sidebar-only',
+    moduleClientId: 'sidebar-panel',
+    rowId: 'web:@fixture/sidebar-only:sidebar-panel',
+  }
+  const item: PackageInstalledDescriptor = {
+    id: approval.packageId,
+    version: '1.0.0',
+    source: { type: 'file', ref: 'file:./sidebar-only.tgz' },
+    integrity: `sha256-${'a'.repeat(64)}`,
+    trusted: true,
+    desired: 'enabled',
+    actual: 'running',
+    blockers: [],
+    contributions: [],
+    additiveUiEligible: true,
+  }
+  expect(item.application).toBeUndefined()
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const openAdditiveUiPage = vi.fn(() => true)
+  const closeDetail = vi.fn()
+  const page = new PluginAdminPage({
+    surface: { host, render: () => null },
+    openAdditiveUiPage,
+    hasDisplayedAdditiveUi: (candidate) => candidate.approvalId === approval.approvalId,
+    displayedAdditiveUiPages: (candidate) =>
+      candidate.approvalId === approval.approvalId ? ['sidebar-page', 'second-page'] : [],
+  })
+  const baseView = page.viewContext()
+  const view = {
+    ...baseView,
+    closeDetail,
+    canEffect: () => true,
+    packageBusy: () => false,
+    state: {
+      ...baseView.state,
+      runtime: new Map([
+        [
+          approval.rowId,
+          {
+            rowId: approval.rowId,
+            packageId: item.id,
+            phase: 'active' as const,
+            revision: item.integrity,
+          },
+        ],
+      ]),
+    },
+  }
+  const api = {
+    listAdditiveUiApprovals: vi.fn(async () => ({ approvals: [approval] })),
+  } as unknown as PluginAdminApi
+  const root = createRegionRenderer(document.body)
+  stop = () => {
+    root.unmount()
+    page.dispose()
+  }
+  await act(async () =>
+    root.render(<AdditiveUiDetail api={api} item={item} profile="local-dev" view={view} />),
+  )
+  await waitFor(() => expect(getByRole(document.body, 'button', { name: 'Open sidebar-page' })).toBeDefined())
+  expect(getByRole(document.body, 'button', { name: 'Open second-page' })).toBeDefined()
+  await act(async () => fireEvent.click(getByRole(document.body, 'button', { name: 'Open sidebar-page' })))
+  expect(openAdditiveUiPage).toHaveBeenCalledWith(item.id, 'sidebar-page')
+  expect(closeDetail).toHaveBeenCalledTimes(1)
+})

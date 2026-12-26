@@ -124,31 +124,128 @@ it('owns settings and plan writes behind local admin and registered-workspace au
       { cwd, line: 'hello' },
     ])
       expect(await call('_agnes/v1/admin.plan', params)).toHaveProperty('error')
+    const input = { query: '', title: '', workspace: '' }
+    const requestId = 'read-1'
+    const page = { items: [], truncated: false }
+    const history = [
+      ['_agnes/v1/admin.history.search', input, page],
+      ['_agnes/v1/admin.history.searchCancelable', { requestId, input }, page],
+      ['_agnes/v1/admin.history.cancel', { requestId }, {}],
+    ] as const
+    expect(await call('_agnes/v1/admin.history.search', { ...input, requestId })).toHaveProperty(
+      'error.code',
+      -32602,
+    )
     expect(
-      await call('_agnes/v1/admin.history.search', { query: '', title: '', workspace: '' }),
-    ).toMatchObject({ result: { items: [], truncated: false } })
+      await call('_agnes/v1/admin.history.searchCancelable', { requestId, input: { ...input, grant: {} } }),
+    ).toHaveProperty('error.code', -32602)
+    for (const [method, params, result] of history)
+      expect(await call(method, params)).toHaveProperty('result', result)
     for (const permissions of [['packages.read'], ['packages.activate'], []] as const) {
       authority = localPackageAdminAuthority(permissions)
-      const history = await call('_agnes/v1/admin.history.search', { query: '', title: '', workspace: '' })
-      if (permissions.some((permission) => permission === 'packages.read'))
-        expect(history).toMatchObject({ result: { items: [], truncated: false } })
-      else expect(history).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+      for (const [method, params, result] of history) {
+        const response = await call(method, params)
+        if (permissions.some((permission) => permission === 'packages.read'))
+          expect(response).toHaveProperty('result', result)
+        else expect(response).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+      }
     }
     authority = localWebSkinReadAuthority
-    expect(
-      await call('_agnes/v1/admin.history.search', { query: '', title: '', workspace: '' }),
-    ).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    for (const [method, params] of history)
+      expect(await call(method, params)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
     authority = localPackageAdminAuthority()
     endpoint.conn.authKind = 'jwt'
     expect(
       await call('_agnes/v1/admin.mcp.oauth.get', { profile: 'local-dev', serverId: 'srv-1' }),
     ).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
-    expect(
-      await call('_agnes/v1/admin.history.search', { query: '', title: '', workspace: '' }),
-    ).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    for (const [method, params] of history)
+      expect(await call(method, params)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
   } finally {
     await endpoint.close()
     await rm(fixtureRoot, { recursive: true, force: true })
+  }
+})
+
+it('bounds and isolates pending history searches even without an audit grant callback', async () => {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const page = { items: [], truncated: false }
+  const service = {
+    bindHistoryAudit: async () => undefined,
+    history: async () => {
+      await gate
+      return page
+    },
+  } as unknown as ReturnType<typeof createAppServerAdmin>
+  let authority = localPackageAdminAuthority(['packages.read'])
+  let id = 0
+  const connect = () => {
+    const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'owner' })
+    endpoint.conn.authKind = 'local'
+    endpoint.conn.credentialKind = 'local'
+    endpoint.conn.initialized = true
+    registerAppServerAdmin(endpoint, service, (ctx) => authority(ctx))
+    const call = (method: string, params: unknown) =>
+      endpoint.handle({ jsonrpc: '2.0', id: ++id, method, params })
+    const input = { query: 'needle', title: '', workspace: '' }
+    return {
+      endpoint,
+      search: (requestId: string) => call('_agnes/v1/admin.history.searchCancelable', { requestId, input }),
+      cancel: (requestId: string) => call('_agnes/v1/admin.history.cancel', { requestId }),
+      legacy: () => call('_agnes/v1/admin.history.search', input),
+      identify(principal: string) {
+        endpoint.conn.initialized = false
+        endpoint.establishPrincipal(principal)
+        endpoint.conn.initialized = true
+      },
+    }
+  }
+  const a = connect(),
+    b = connect()
+  const denied = { error: { data: { code: 'CAPABILITY_DENIED' } } }
+  try {
+    const first = a.search('one')
+    const duplicate = a.search('one')
+    const sibling = a.search('two')
+    const others = Array.from({ length: 6 }, (_, i) => a.search(`more-${i}`))
+    const overflow = a.search('ninth')
+    const legacy = a.legacy()
+    const peer = b.search('one')
+    const cancel = a.cancel('one')
+    expect(await duplicate).toHaveProperty('error.data.code', 'INVALID_PARAMS')
+    expect(await overflow).toHaveProperty('error.data.code', 'OVERLOADED')
+    expect(await cancel).toHaveProperty('result', {})
+    expect(await a.cancel('one')).toHaveProperty('result', {})
+    expect(await a.cancel('unknown')).toHaveProperty('result', {})
+    a.identify('other')
+    expect(await a.cancel('two')).toHaveProperty('result', {})
+    a.identify('owner')
+    authority = localPackageAdminAuthority([])
+    expect(await a.cancel('two')).toMatchObject(denied)
+    authority = localPackageAdminAuthority(['packages.read'])
+    release()
+    expect(await first).toMatchObject(denied)
+    for (const result of await Promise.all([sibling, ...others, legacy, peer]))
+      expect(result).toHaveProperty('result', page)
+    expect(await a.cancel('two')).toHaveProperty('result', {})
+    const retry = await a.search('one')
+    expect(retry).toHaveProperty('result', page)
+    const revoked = a.search('two')
+    authority = localPackageAdminAuthority([])
+    expect(await revoked).toMatchObject(denied)
+    expect(retry && a.endpoint.beforeSend(retry)).toMatchObject(denied)
+    authority = localPackageAdminAuthority(['packages.read'])
+    const changed = a.search('two')
+    a.identify('other')
+    expect(await changed).toMatchObject(denied)
+    const disconnected = b.search('one')
+    await b.endpoint.close()
+    expect(await disconnected).toMatchObject(denied)
+  } finally {
+    release()
+    await Promise.all([a.endpoint.close(), b.endpoint.close()])
   }
 })
 

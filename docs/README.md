@@ -53,18 +53,23 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | Topic | What you will learn |
 | --- | --- |
 | [CLI and TUI](guide/cli.md) | Run terminal tasks, hold interactive conversations, and handle approvals |
+| [Fusion dual-model orchestration](guide/cli.md#fusion) | Pair a Planner and Worker model per session in CLI, TUI and Web |
 | [Composer references](extend/references.md) | Pick workspace files and readable sessions as bounded context |
 | [Default context](guide/context.md) | Inspect live repository rules, time context and custom Skill roots |
 | [Feedback and reviewed growth](guide/feedback.md) | Rate messages and draft Skills for human review |
 | [Learned memory](guide/memory.md) | Control learned file preferences, approvals and privacy |
 | [Task experience (RSI)](guide/refinement.md) | Let a background review keep lessons for the rest of a session, withdraw them, and see what it costs |
-| [Official default tools](reference/default-tools.md) | Search, ask questions, present files, manage background jobs, and edit observed files |
+| [Official default tools](reference/default-tools.md) | Search, ask questions, use plan mode, generate media, present files, manage background jobs and edit observed files |
 | [Web workbench](guide/web.md) | Create tasks, inspect history, and manage models and extensions |
+| [Desktop app](guide/install.md#desktop) | Build, launch and package the Windows, macOS and Linux desktop workbench |
 | [Built-in browser](guide/browser.md) | Share a web page with AGH, test local projects and take control |
 | [Programmatic tools and workflows](guide/code-workflows.md) | Run TypeScript cells and durable parallel child workflows |
 | [Code diagnostics (LSP)](guide/lsp.md) | Language-server errors after edits; which servers to install and the safety limits |
 | [Sessions and recovery](guide/sessions.md) | Continue tasks, export records, and handle interruptions |
 | [Plugin lifecycle](guide/packages.md) | Install, trust, enable, update, and remove plugins |
+| [MCP connections](guide/mcp.md) | Add, trust, enable and isolate external MCP tool servers |
+| [Skills](guide/skills.md) | Discover, install, create and manage reusable Skill instructions |
+| [MCP and Skills support](guide/mcp-skills-support.md) | Check protocol compatibility, import sources and current support limits |
 | [Generic credentials](guide/credentials.md) | Save write-only API keys and manage their references |
 | [Automation](guide/web.md#scheduled-tasks) | Schedule tasks, inspect run history and collect results |
 | [Webhook triggers](guide/webhooks.md) | Start normal business-agent sessions from authenticated business events |
@@ -108,7 +113,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 ## Build and explore
 
 - **Scenarios and methods:** [FDE and use cases](guide/why-agh.md).
-- **Exact interfaces:** [CLI reference](reference/cli.md) · [Configuration](reference/configuration.md) · [API and schemas](reference/api.md).
+- **Architecture and contracts:** [System architecture](develop/architecture.md) · [Plugin architecture](develop/architecture-plugins.md) · [Source map](develop/source-map.md) · [Contracts v0.1](develop/contracts-v0.1.md).
+- **Exact interfaces:** [CLI reference](reference/cli.md) · [Configuration](reference/configuration.md) · [API and schemas](reference/api.md) · [Plugin author API](reference/plugin-author-api.md) · [Protocol tiers](reference/protocol-tiers.md).
 - **Side model calls:** [Agnes Sys1 judgment](guide/judgment.md#configure-a-judgment-model-then-enable-detection) · [TypeSafe Jev adapter](guide/typesafe-jev.md) · [Jev agent loop](guide/jev-loop.md) · [Voice input and read-aloud](guide/voice.md) · [Write a loop plugin](develop/plugins.md).
 - **Support and feedback:** [Supported scope](reference/limitations.md) · [Feedback and development](develop/contributing.md) · [Security reports](../SECURITY.md).
 - **More development topics:** [Skins](develop/skins.md) · [Theme](develop/ui-theme.md) · [Build recovery](guide/build-recovery.md) · [Capability matrix](reference/capabilities.md).
@@ -127,8 +133,8 @@ Every page under `docs/` has English and Simplified Chinese editions. Use the la
 
 ## Maintenance and licensing
 
-[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
+[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [First npm release](maintainers/first-npm-release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
 
 Frontend maintainers: [UI consistency](develop/ui-consistency.md), [UI registry APIs](develop/ui-extension-registries.md), [UI coverage](develop/ui-coverage.md), [terminology](develop/ui-glossary.md).
 
-Developer contract (proposed): [Intelligent UI contract](develop/intelligent-ui.md), including [UI data sources](develop/ui-data-source.md).
+Developer contract: [Intelligent UI contract](develop/intelligent-ui.md), including [UI data sources](develop/ui-data-source.md).

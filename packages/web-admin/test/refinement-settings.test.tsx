@@ -593,20 +593,25 @@ it('shows no notice when refinement is off, or turned on here, and works without
   await toggle(host, 'refinement-enabled')
   expect(query(host, 'refinement-workspace-notice')).toBeNull()
   expect(api.save).toHaveBeenCalledTimes(1)
-  const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  const original = storage()
+  const get = vi.fn((key: string) => {
+    if (key !== NOTICE_KEY) return original.getItem(key)
     throw new Error('blocked')
   })
-  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const set = vi.fn((key: string, value: string) => {
+    if (key !== NOTICE_KEY) return original.setItem(key, value)
     throw new Error('blocked')
   })
+  vi.stubGlobal('localStorage', Object.create(original, { getItem: { value: get }, setItem: { value: set } }))
   try {
     const blocked = await mount(fakeApi({ credentialRef, model, enabled: true, mode: 'manual' }))
     const notice = field(blocked, 'refinement-workspace-notice')
+    expect(get).toHaveBeenCalledWith(NOTICE_KEY)
     await act(async () => notice.querySelector<HTMLButtonElement>('button')?.click())
     expect(query(blocked, 'refinement-workspace-notice')).toBeNull()
+    expect(set).toHaveBeenCalledWith(NOTICE_KEY, 'dismissed')
   } finally {
-    get.mockRestore()
-    set.mockRestore()
+    vi.unstubAllGlobals()
   }
 })
 

@@ -76,6 +76,7 @@ The output directory contains `results.jsonl`, `errors.jsonl`, `results.csv`, `s
 ownership marker and `progress.json`. The driver exports settled rows incrementally, including
 skipped rows; pending/running items are omitted from data files. Individual files are atomically
 replaced and the digest marker is written last, so readers can detect an interrupted publication.
+The driver retries failed publications on later passes and continues advancing other batches.
 Reopen resumes publication only into the same batch's claimed directory. Existing unrelated output,
 hidden paths and custom output overlapping the input tree are refused. Explicit `export` requires
 terminal settled state and exclusively claims a fresh destination, writing `complete.json` last.

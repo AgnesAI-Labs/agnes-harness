@@ -16,6 +16,7 @@ export interface PluginWakeBinding {
   laneId: string
   generationId: string
   actorId: string
+  handoff?: true
 }
 /** Durable target facts only. Jobs own delivery; sessions own atomic input deduplication. */
 export class ProfileWakeBindings {
@@ -38,7 +39,8 @@ export class ProfileWakeBindings {
       if (
         previous.activationId !== activationId ||
         previous.generationId !== input.generationId ||
-        previous.producerIntegrity !== input.producerIntegrity
+        previous.producerIntegrity !== input.producerIntegrity ||
+        previous.handoff !== input.handoff
       )
         throw rpcError('CAPABILITY_DENIED')
       return { bindingId }

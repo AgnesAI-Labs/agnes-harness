@@ -7,7 +7,6 @@ import {
   Icon,
   Menu,
   ModelFieldSelect,
-  preserveRouteParams,
   reportSuccess,
   SettingsBlock,
   SettingsDrill,
@@ -20,6 +19,7 @@ import {
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MediaAccountEditor } from './media-account-editor.js'
+import { readModelAccountParam, syncModelAccountParam } from './model-account-param.js'
 import { ModelSlotsPending, type ModelSlotsState, modelSlotsSettings } from './model-slots.js'
 import { failureCode, type SideModelsClient, type SideModelsCredentials } from './side-models/model.js'
 
@@ -135,26 +135,6 @@ function endpointHost(baseUrl: string): string {
 const isZh = () =>
   typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')
 
-function readMediaAccountParam(): string | undefined {
-  if (typeof window === 'undefined') return undefined
-  const value = new URL(window.location.href).searchParams.get('account')?.trim()
-  return value || undefined
-}
-
-function syncMediaAccountParam(accountId: string | undefined): void {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    const current = url.searchParams.get('account') ?? undefined
-    if (current === accountId) return
-    if (accountId) url.searchParams.set('account', accountId)
-    else url.searchParams.delete('account')
-    history.replaceState(history.state, '', preserveRouteParams(url))
-  } catch {
-    // Ignore history restrictions in non-standard environments.
-  }
-}
-
 export type MediaModelsPanelProps = {
   client: SideModelsClient
   configuration: ConfigSnapshot | undefined
@@ -260,20 +240,20 @@ export function MediaModelsPanel({
     const top = subpages.stack.at(-1)
     if (top === SUBPAGE_IDS.image.detail) {
       wasMediaDetailRef.current = true
-      const target = editingAccountId.image ?? readMediaAccountParam() ?? imageDedicated[0]?.accountId
-      if (target) syncMediaAccountParam(target)
+      const target = editingAccountId.image ?? readModelAccountParam() ?? imageDedicated[0]?.accountId
+      if (target) syncModelAccountParam(target)
       return
     }
     if (top === SUBPAGE_IDS.video.detail) {
       wasMediaDetailRef.current = true
-      const target = editingAccountId.video ?? readMediaAccountParam() ?? videoDedicated[0]?.accountId
-      if (target) syncMediaAccountParam(target)
+      const target = editingAccountId.video ?? readModelAccountParam() ?? videoDedicated[0]?.accountId
+      if (target) syncModelAccountParam(target)
       return
     }
     if (wasMediaDetailRef.current) {
       wasMediaDetailRef.current = false
       if (top !== 'account' && top !== 'side-model' && top !== 'voice-account') {
-        syncMediaAccountParam(undefined)
+        syncModelAccountParam(undefined)
       }
     }
     setEditingAccountId((prev) => (Object.keys(prev).length > 0 ? {} : prev))
@@ -405,7 +385,7 @@ export function MediaModelsPanel({
             ? '未配置可用模型'
             : 'No eligible model configured'
 
-    const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
+    const requestedId = editingAccountId[kind] ?? readModelAccountParam()
     const editingAccount = requestedId ? dedicated.find((row) => row.accountId === requestedId) : dedicated[0]
     const modelLabel = isImage
       ? zh
@@ -754,7 +734,7 @@ export function MediaModelsPanel({
       <SettingsDrill
         id={SUBPAGE_IDS.image.list}
         data-testid="media-drill-image"
-        icon="sparkles"
+        icon={embedded ? 'agnes-settings-image' : 'sparkles'}
         label={zh ? '图像模型' : 'Image models'}
         hint={summaryHint('image', imageOptions, imageDedicated)}
         value={
@@ -768,7 +748,7 @@ export function MediaModelsPanel({
       <SettingsDrill
         id={SUBPAGE_IDS.video.list}
         data-testid="media-drill-video"
-        icon="play"
+        icon={embedded ? 'agnes-settings-video' : 'play'}
         label={zh ? '视频模型' : 'Video models'}
         hint={summaryHint('video', videoOptions, videoDedicated)}
         value={

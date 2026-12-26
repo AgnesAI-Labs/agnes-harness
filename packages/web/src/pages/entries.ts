@@ -1,6 +1,5 @@
-import { type HomeEntryBadge, homeEntries, homeNavigation } from '@agnes/web-client'
+import { type HomeEntryBadge, homeEntries, homeNavigation, type reserveOwnerOnly } from '@agnes/web-client'
 import { registerOwnerInputEntry } from '../owner-input-list.js'
-import type { OwnerInputCall } from '../owner-input-panel.js'
 import { homeAdmin } from './admin-api.js'
 import { deferHomePage } from './deferred.js'
 
@@ -70,7 +69,7 @@ function pendingReviewBadge(): HomeEntryBadge & { refresh(): void; dispose(): vo
  * Register the built-in home entries the way a plugin registers its own. With the page's own owner-only
  * caller, the owner input list joins them once something waits on the owner.
  */
-export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => void {
+export function registerBuiltinHomeEntries(ownerCall?: ReturnType<typeof reserveOwnerOnly>): () => void {
   const pending = pendingReviewBadge()
   const disposers = [
     ...(ownerCall ? [registerOwnerInputEntry(ownerCall)] : []),
@@ -78,7 +77,7 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       id: 'agents',
       order: 20,
       placement: 'primary',
-      icon: 'bot',
+      icon: 'nav-agent',
       titleKey: 'home.entry.agents',
       component: AgentsPage,
     }),
@@ -86,7 +85,7 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       id: 'plugins',
       order: 10,
       placement: 'primary',
-      icon: 'puzzle',
+      icon: 'nav-plugins',
       titleKey: 'home.entry.plugins',
       badge: pending,
       component: PluginsPage,
@@ -95,7 +94,7 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       id: 'automation',
       order: 30,
       placement: 'primary',
-      icon: 'clock',
+      icon: 'nav-schedule',
       titleKey: 'home.entry.automation',
       component: AutomationPage,
     }),
@@ -103,7 +102,7 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       id: 'mhs',
       order: 40,
       placement: 'primary',
-      icon: 'route',
+      icon: 'nav-mhs',
       titleKey: 'home.entry.mhs',
       component: MhsPage,
     }),
@@ -111,7 +110,7 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
       id: 'rsi',
       order: 50,
       placement: 'primary',
-      icon: 'refresh-cw',
+      icon: 'nav-rsi',
       titleKey: 'home.entry.rsi',
       component: RsiPage,
     }),

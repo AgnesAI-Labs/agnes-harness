@@ -1,5 +1,6 @@
 /** A bounded plain-text VT screen. SGR/OSC are ignored; terminal bytes never become HTML. */
-export function terminalScreen(text: string, columns = 100, rows = 30): string {
+export function terminalScreen(text: string, requestedColumns = 100, rows = 30): string {
+  const columns = Number.isFinite(requestedColumns) ? Math.max(1, Math.ceil(requestedColumns)) : 100
   const lines: string[][] = [[]]
   let x = 0,
     y = 0,
@@ -13,8 +14,10 @@ export function terminalScreen(text: string, columns = 100, rows = 30): string {
     y = Math.max(0, Math.min(4095, nextY))
   }
   // biome-ignore lint/suspicious/noControlCharactersInRegex: this parser recognizes the VT protocol control bytes.
-  const tokens = text.match(/\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.|[^\x1b]/gs) ?? []
+  const tokens = text.match(/\x1b\].*?(?:\x07|\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.|[^\x1b]/gs) ?? []
   for (const token of tokens) {
+    // At x === columns the cursor is still on the last cell until the next printable character.
+    const cursorX = Math.min(x, columns - 1)
     if (token.startsWith('\x1b[')) {
       const command = token.at(-1),
         args = token
@@ -26,7 +29,7 @@ export function terminalScreen(text: string, columns = 100, rows = 30): string {
       if (command === 'A') move(x, y - n)
       else if (command === 'B') move(x, y + n)
       else if (command === 'C') move(x + n, y)
-      else if (command === 'D') move(x - n, y)
+      else if (command === 'D') move(cursorX - n, y)
       else if (command === 'G') move(n - 1, y)
       else if (command === 'H' || command === 'f') move((args[1] || 1) - 1, n - 1)
       else if (command === 'J' && (args[0] === 2 || args[0] === 3)) {
@@ -34,7 +37,7 @@ export function terminalScreen(text: string, columns = 100, rows = 30): string {
         move(0, 0)
       } else if (command === 'K') {
         if (args[0] === 2) lines[y] = []
-        else if (args[0] === 1) for (let i = 0; i <= x; i++) line()[i] = ' '
+        else if (args[0] === 1) for (let i = 0; i <= cursorX; i++) line()[i] = ' '
         else line().length = Math.min(line().length, x)
       } else if (command === 's') saved = { x, y }
       else if (command === 'u') move(saved.x, saved.y)
@@ -43,18 +46,18 @@ export function terminalScreen(text: string, columns = 100, rows = 30): string {
     if (token.startsWith('\x1b')) continue
     if (token === '\r') x = 0
     else if (token === '\n') {
+      x = cursorX
       y++
       line()
-    } else if (token === '\b') x = Math.max(0, x - 1)
-    else if (token === '\t') x = Math.min(columns - 1, (Math.floor(x / 8) + 1) * 8)
+    } else if (token === '\b') x = Math.max(0, cursorX - 1)
+    else if (token === '\t' && x < columns) x = Math.min(columns - 1, (Math.floor(x / 8) + 1) * 8)
     else if (token >= ' ' && token !== '\x7f') {
-      while (line().length < x) line().push(' ')
-      line()[x++] = token
-      if (x >= columns) {
+      if (x === columns) {
         x = 0
         y++
-        line()
       }
+      while (line().length < x) line().push(' ')
+      line()[x++] = token
     }
     if (lines.length > 4096) {
       lines.shift()

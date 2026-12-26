@@ -1,3 +1,4 @@
+import type { ApprovedCompanionRelease } from './companion-release.js'
 import { freezeData } from './integrity.js'
 
 /** Release assembly policy. These are Host-private inputs, never author manifest permissions. */
@@ -22,9 +23,13 @@ export type HostCapabilityGrant = Readonly<{
   sessionWork?: true
   autoTitle?: true
   sideCall?: true
+  /** `sideCall` comes from the owner's trust in the plugin, so every call checks that it still stands. */
+  sideCallByTrust?: true
   hookTimeoutMs?: number
   /** Bundled application runtime: state directory, owner-level local client and channel access. */
   bundledApp?: true
+  /** Only the approved profile service of this installed companion. */
+  companion?: ApprovedCompanionRelease['companion']
 }>
 
 export type HostGrantDeclaration = Readonly<{

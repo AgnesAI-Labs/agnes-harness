@@ -10,6 +10,7 @@ export interface FakeSession {
   id: string
   options?: NewSessionOptions
   calls: { method: string; args: unknown[] }[]
+  modelSwitch?: { seq: number; id: string } | null
   running: boolean
   /** Its turn waits on a decision: the daemon reports the op as parked, which reads as not running. */
   parked?: boolean
@@ -197,7 +198,20 @@ export function fakeClient(opts: { routes?: { route: string; models: string[]; e
         session.journal.delete(commandId as string)
         accept(entry.method, entry.input, commandId as string)
       }),
-      setModel: record('setModel', () => ({})),
+      setModel: record('setModel', (input: unknown) => {
+        const { ifModelSwitch: expected } = input as Parameters<SessionHandle['setModel']>[0]
+        const current = session.modelSwitch
+        if (expected !== undefined && (expected?.seq !== current?.seq || expected?.id !== current?.id))
+          throw Object.assign(new Error('Model switch conflict'), {
+            code: -32011,
+            data: { code: 'MODEL_SWITCH_CONFLICT' },
+          })
+        session.modelSwitch = { seq: (current?.seq ?? 0) + 1, id: `switch-${++seq}` }
+        return {
+          effectiveFromSeq: session.modelSwitch.seq,
+          ...(expected === undefined ? {} : { modelSwitch: session.modelSwitch }),
+        }
+      }),
       jobsControl: record('jobsControl', (input: unknown) => {
         const { jobId } = input as { jobId: string }
         const job = session.jobs.find((item) => item.id === jobId)

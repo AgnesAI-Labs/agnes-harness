@@ -64,6 +64,7 @@ describe('side model calls through the loop port', () => {
         invocationId: 'call-1',
         text: ANSWER,
         json: JSON.parse(ANSWER),
+        finishReason: 'stop',
         usage: {
           tokens: { input: 120, output: 4, cacheRead: 0, cacheWrite: 0 },
           credits: 0.042,
@@ -555,7 +556,12 @@ describe('side model calls through the loop port', () => {
       await withSession({}, async (t) => {
         const first = await t.port.invoke(await t.port.prepare(options()), signal())
         const replay = await t.port.invoke(await t.port.prepare(options()), signal())
-        expect(replay).toEqual({ ...first, latencyMs: expect.any(Number), replayed: true })
+        expect(replay).toEqual({
+          ...first,
+          finishReason: undefined,
+          latencyMs: expect.any(Number),
+          replayed: true,
+        })
         expect(t.provider.calls).toHaveLength(1)
         const changed = await t.port.prepare(options({ payload: { board: [], questions: ['other'] } }))
         await expect(t.port.invoke(changed, signal())).rejects.toMatchObject({
@@ -634,7 +640,7 @@ describe('side model calls through the loop port', () => {
         invocationId: 'call-1',
         label: 'sample.decide',
         requestHash: prepared.requestHash,
-        result: { ...result, replayed: true },
+        result: { ...result, finishReason: undefined, replayed: true },
       })
     })
   })
@@ -647,6 +653,8 @@ describe('side model calls through the loop port', () => {
         retryable: false,
         dispatch: 'may-have-sent',
         usage: { credits: 0.042, creditSource: 'gateway' },
+        finishReason: 'stop',
+        text: 'not json',
       })
       const rows = await t.rows()
       expect(sideCosts(rows)).toHaveLength(1)
@@ -655,6 +663,28 @@ describe('side model calls through the loop port', () => {
       })
     })
   })
+
+  it.each(['text', 'json'] as const)(
+    'says that the output limit cut a %s answer off, without recording it',
+    async (output) => {
+      const cut = '{"move":"e4"'
+      await withSession({ script: answer(cut, 'length') }, async (t) => {
+        const call = options({ output })
+        const result = await t.port.invoke(await t.port.prepare(call), signal())
+        expect(result).toMatchObject({
+          ...(output === 'json' ? { status: 'failed', reason: 'invalid-output' } : { status: 'ok' }),
+          text: cut,
+          finishReason: 'length',
+          replayed: false,
+        })
+        // An older version refuses a terminal with a field it does not know.
+        expect(JSON.stringify(await t.rows())).not.toContain('finishReason')
+        const again = await t.port.invoke(await t.port.prepare(call), signal())
+        expect(again).toMatchObject({ text: cut, replayed: true })
+        expect(again).not.toHaveProperty('finishReason')
+      })
+    },
+  )
 
   it('writes digests, never the request content, to the ledger', async () => {
     await withSession({}, async (t) => {

@@ -161,7 +161,12 @@ export type ToolResult = CommandReceipt & {
     | { type: 'ref'; ref: ArtifactRef; mime?: string }
   >
   isError?: boolean
-  details?: JsonValue // for the UI and slots only; never enters the model's view
+  /**
+   * For the UI and slots only; never enters the model's view.
+   * Tools may attach a read-only inline navigation card (built-in `detail-card` or a declared
+   * read-only custom component) under `details.navigationCard` matching `NavigationCardPayload`.
+   */
+  details?: JsonValue
   terminate?: boolean // end the turn after this call
   structured?: unknown // machine-readable payload alongside content; mirrors tool/result.data.structured on the wire
 }
@@ -489,13 +494,14 @@ export interface ToolContext {
     disclose?(name: string): Promise<void>
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
-    /** Whether this turn may wait for one MCP server. Builtin discovery only. */
+    /** Whether this turn may discover the server or the specified public tool name. Builtin discovery only. */
     authorizeMcpCatalog?(serverId: string, name?: string): boolean
     /**
-     * Notifies when one server loses scoped discovery authority, including once if it already has.
+     * Watches discovery authority for a public tool name, or for the server when the name is omitted.
+     * If authority is already absent, the callback runs before this method returns.
      * The returned function removes the subscription. Builtin discovery only.
      */
-    watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
+    watchMcpCatalog?(serverId: string, onWithdrawn: () => void, name?: string): () => void
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

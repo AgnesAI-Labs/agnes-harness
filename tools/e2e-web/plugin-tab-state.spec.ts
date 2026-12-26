@@ -1,5 +1,108 @@
 import { expect, test } from './fixtures.js'
-import { chooseWorkspace, homePage, preferences } from './ui.js'
+import { preferences } from './ui.js'
+
+test('plugin tabs align while both catalogs keep sticky controls and the light reference colors', async ({
+  page,
+  runtime,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 640 })
+  await preferences(page, 'zh-CN')
+  await page.goto(new URL('/?page=plugins&tab=plugins', runtime.url).href)
+  const panel = page.locator('.plugins-page-panel[data-plugin-tab="plugins"]')
+  await expect(panel).toBeVisible()
+  await expect(page.getByTestId('plugins-tab-market')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  await expect(panel.getByTestId('plugin-filter')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  const sourceFilter = panel.locator('.plugin-source-filter')
+  await expect(sourceFilter.getByRole('combobox')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  await expect(sourceFilter.locator('.agh-popup-chevrons')).toHaveCSS('color', 'rgb(177, 177, 177)')
+  const toolbar = panel.getByTestId('plugin-toolbar')
+  const searchBox = await toolbar.getByRole('searchbox').boundingBox()
+  const filterBox = await sourceFilter.boundingBox()
+  if (!searchBox || !filterBox) throw new Error('Plugin toolbar controls are missing')
+  expect(Math.abs(searchBox.y - filterBox.y)).toBeLessThan(1)
+  for (const filter of [sourceFilter, panel.getByTestId('plugin-filter')]) {
+    await filter.click()
+    const combo = filter.getByRole('combobox')
+    await expect(combo).toHaveAttribute('aria-expanded', 'true')
+    const listId = await combo.getAttribute('aria-controls')
+    const list = page.locator(`[id="${listId}"]`)
+    const popup = page.locator('.agnes-ui-text-select.ant-select-dropdown').filter({ has: list })
+    const selected = list.getByRole('option', { selected: true })
+    await expect(popup).toHaveCSS('padding', '8px')
+    await expect(popup).toHaveCSS('min-width', '170px')
+    await expect(popup).toHaveCSS('max-width', '320px')
+    await expect(popup).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(selected).toHaveCSS('height', '36px')
+    await expect(selected).toHaveCSS('font-size', '13px')
+    await expect(selected).toHaveCSS('color', 'rgb(25, 28, 29)')
+    await expect(selected).toHaveCSS('background-color', 'rgb(241, 241, 242)')
+    await combo.press('Escape')
+    await expect(combo).toHaveAttribute('aria-expanded', 'false')
+  }
+  await expect(panel.getByRole('button', { name: '网页浏览', exact: true })).toHaveCSS(
+    'color',
+    'rgb(25, 28, 29)',
+  )
+
+  const scrollport = page.locator('#home-page')
+  const tabs = page.locator('.plugins-page-tabs')
+  const tablist = tabs.getByRole('tablist')
+  const scrollTo = (top: number) =>
+    scrollport.evaluate((element, position) => {
+      element.scrollTop = position
+    }, top)
+  const tabTop = async () => (await tablist.boundingBox())?.y ?? -1
+  const installedTabTop = await tabTop()
+  const installedContentTop = (await panel.getByTestId('plugin-browser').boundingBox())?.y ?? -1
+  for (const tab of ['market', 'skills', 'mcp', 'review', 'plugins']) {
+    const button = page.getByRole('tab').filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
+    await button.click()
+    await expect(button).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(tabTop).toBeCloseTo(installedTabTop, 0)
+    if (tab === 'skills') {
+      const selected = page.getByTestId('skills-segment-toolbar').getByRole('tab', { selected: true })
+      const { color, backgroundColor } = await selected.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { color: style.color, backgroundColor: style.backgroundColor }
+      })
+      await selected.hover()
+      await expect(selected).toHaveCSS('color', color)
+      await expect(selected).toHaveCSS('background-color', backgroundColor)
+    }
+    if (tab === 'skills' || tab === 'mcp' || tab === 'review') {
+      const content = page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)
+      await expect.poll(async () => (await content.boundingBox())?.y).toBeCloseTo(installedContentTop, 0)
+    }
+  }
+  for (const tab of ['plugins', 'market']) {
+    const catalog = page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)
+    if (tab === 'market') {
+      await page.getByTestId('plugins-tab-market').click()
+      const titles = catalog.locator('.plugins-page-card-title')
+      await expect(titles.nth(1)).toBeVisible()
+      for (const title of await titles.all()) {
+        await expect(title).toHaveCSS('color', 'rgb(25, 28, 29)')
+      }
+    }
+    const toolbar = catalog.getByTestId('plugin-toolbar')
+    const top = (await scrollport.boundingBox())?.y ?? 0
+    for (const offset of [160, 230]) {
+      // Catalog hydration can finish asynchronously after the active panel first becomes visible.
+      await expect
+        .poll(async () => {
+          await scrollTo(offset)
+          return (await toolbar.boundingBox())?.y
+        })
+        .toBeCloseTo(top, 0)
+      await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBe(offset)
+      expect((await tablist.boundingBox())?.y).toBeLessThan(top + 8)
+    }
+    await expect(catalog.getByTestId('plugin-filter')).toBeInViewport()
+    expect(await tabs.evaluate((element) => getComputedStyle(element, '::after').backgroundColor)).toBe(
+      'rgb(250, 250, 250)',
+    )
+  }
+})
 
 test('plugin tabs preserve search and the reading position across pointer and history navigation', async ({
   page,
@@ -7,9 +110,7 @@ test('plugin tabs preserve search and the reading position across pointer and hi
 }) => {
   await page.setViewportSize({ width: 1440, height: 640 })
   await preferences(page, 'zh-CN')
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime, 'zh-CN')
-  await homePage(page, 'plugins', 'market')
+  await page.goto(new URL('/?page=plugins&tab=market', runtime.url).href)
   const home = page.locator('#home-page')
   const installed = page.getByTestId('plugins-tab-plugins')
   const market = page.getByTestId('plugins-tab-market')

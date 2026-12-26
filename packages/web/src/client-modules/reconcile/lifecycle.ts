@@ -137,6 +137,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
       beforeStart?: (signal: AbortSignal) => Promise<void>
       beforeActivate?: (signal: AbortSignal) => Promise<void>
     },
+    registrationTurn?: Promise<void>,
   ): Promise<void> {
     const epoch = ++state.epoch
     const identity = context.identity()
@@ -161,6 +162,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
     signal.addEventListener('abort', abortStyles, { once: true })
     state.packageId = target.packageId
     state.target = target
+    if (target.documentAdmission.kind === 'approved-additive') state.revision = target.revision
     setPhase(rowId, state, 'loading')
     const shouldStart = () => current() && state.target === target
     const run = async (): Promise<void> => {
@@ -302,6 +304,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
         // so apply never mounts the same package twice.
         let fiber: { dispose(): Promise<void> | void } | undefined
         try {
+          if (registrationTurn) await registrationTurn
           await lifecycle('refresh', rowId)
           if (gates?.beforeActivate) await gates.beforeActivate(signal)
           if (!current()) {
@@ -309,7 +312,18 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
             return
           }
           preparedStyles.activate()
-          const created = ctx.plugin(clientModule(mod as never), {
+          const wrapped = clientModule(
+            mod as never,
+            target.documentAdmission.kind === 'approved-additive'
+              ? () => {
+                  if (state.target === target || state.active === target) fail(rowId, state, 'apply')
+                }
+              : undefined,
+          )
+          const created = ctx.plugin(wrapped, {
+            ...(target.documentAdmission.kind === 'approved-additive'
+              ? { additiveUi: target.documentAdmission }
+              : {}),
             ...(target.exampleOf ? { exampleOf: target.exampleOf } : {}),
             ...(target.pageEntry ? { pageEntry: target.pageEntry } : {}),
             ...(target.binding ? { binding: target.binding } : {}),
@@ -329,6 +343,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
               : { slotCatalogVersion: target.slotCatalogVersion }),
             contentDigest: target.contentDigest,
             ...(target.services === undefined ? {} : { services: target.services }),
+            ...(target.handoffActions === undefined ? {} : { handoffActions: target.handoffActions }),
             ...(target.backendOwner ? { backendOwner: target.backendOwner } : {}),
             ...(target.streams ? { streams: target.streams } : {}),
             ...(target.publicConfig === undefined ? {} : { publicConfig: target.publicConfig }),

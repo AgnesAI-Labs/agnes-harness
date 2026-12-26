@@ -5,6 +5,7 @@ import { canonical, capabilityHash } from './integrity.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 import { runtimeSnapshotId } from './runtime-snapshot-entry.js'
 import type { PinRecord, RuntimePinPurpose, SnapshotRecord } from './runtime-snapshot-types.js'
+import { validSharedToolsDeclaration } from './shared-tools-contract.js'
 
 export const SHA256 = /^sha256-[a-f0-9]{64}$/
 export const INTEGRITY = /^(?:sha256-[a-f0-9]{64}|sha512-[A-Za-z0-9+/]{86}==)$/
@@ -60,6 +61,7 @@ export function validateRecord(raw: unknown): SnapshotRecord {
       ...(value.metadata === undefined ? [] : ['metadata']),
       ...(value.agents === undefined ? [] : ['agents']),
       ...(value.application === undefined ? [] : ['application']),
+      ...(value.sharedTools === undefined ? [] : ['sharedTools']),
       ...(value.declaredCapabilities === undefined ? [] : ['declaredCapabilities']),
     ]) ||
     (value.declaredCapabilities !== undefined &&
@@ -99,6 +101,7 @@ export function validateRecord(raw: unknown): SnapshotRecord {
     !validAgentDeclarations(value.agents, String(value.packageId))
   )
     integrityFailure('snapshot-launch-declarations')
+  if (!validSharedToolsDeclaration(value.sharedTools)) integrityFailure('snapshot-shared-tools')
   const record = value as unknown as SnapshotRecord
   if (
     record.snapshotId !==

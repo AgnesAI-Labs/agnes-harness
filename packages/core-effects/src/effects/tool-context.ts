@@ -291,7 +291,7 @@ export type ToolContextDeps = {
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
   authorizeMcpCatalog?(serverId: string, name?: string): boolean
-  watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
+  watchMcpCatalog?: ToolContext['tools']['watchMcpCatalog']
   appendPlan(items: PlanItem[], change?: import('@agnes/extension-api').PlanChange): Promise<Seq>
   planHistory?: NonNullable<ToolContext['plan']['history']>
   requestCompaction(instructions?: string): void

@@ -119,10 +119,12 @@ function decodeUrlPathSegments(segments: readonly string[]): string[] | null {
 export type NormalizedClientContribution = {
   requiresBackendRows?: ClientContribution['requiresBackendRows']
   lifetime?: ClientContribution['lifetime']
+  supportsAdditiveUi?: ClientContribution['supportsAdditiveUi']
   homeEntries?: ClientContribution['homeEntries']
   examplePages?: ClientContribution['examplePages']
   assets?: ClientContribution['assets']
   streams?: ClientContribution['streams']
+  handoffs?: ClientContribution['handoffs']
   intelligentComponents?: ClientContribution['intelligentComponents']
   id?: string
   entry: string
@@ -145,10 +147,22 @@ export function normalizeClientContribution(client: ClientContribution): Normali
       ? {}
       : { requiresBackendRows: set(client.requiresBackendRows) }),
     ...(client.lifetime === undefined ? {} : { lifetime: client.lifetime }),
+    ...(client.supportsAdditiveUi === undefined ? {} : { supportsAdditiveUi: client.supportsAdditiveUi }),
     ...(client.homeEntries === undefined ? {} : { homeEntries: client.homeEntries }),
     ...(client.examplePages === undefined ? {} : { examplePages: set(client.examplePages) }),
     ...(client.assets === undefined ? {} : { assets: set(client.assets.map(normalizeClientPath)) }),
     ...(client.streams === undefined ? {} : { streams: set(client.streams) }),
+    ...(client.handoffs === undefined
+      ? {}
+      : {
+          handoffs: client.handoffs.map(({ id, workspace, agent, prepare, start }) => ({
+            id,
+            workspace,
+            agent,
+            prepare,
+            start,
+          })),
+        }),
     ...(client.presentationRoles ? { presentationRoles: [...client.presentationRoles].sort() } : {}),
     ...(client.id === undefined ? {} : { id: client.id }),
     entry: normalizeClientPath(client.entry),
@@ -275,8 +289,15 @@ export function resolveClientModuleAsset(snapshotRoot: string, pathname: string)
     const id = segments.slice(0, idSegments).join('/')
     if (!PACKAGE_ID_PATTERN.test(id)) continue
     const revision = segments[idSegments] as string
-    // Reject revisions starting with `_` (including reserved `_api`), `.`, `..` and empty segments
-    // under either split, so `/plugins/<id>/_api/…` cannot pass as a one-segment id and normal revision.
+    // An unscoped package's digest can also parse as a second name segment.
+    // In that split an asset directory such as _chunks is mistaken for a revision.
+    if (
+      idSegments === 2 &&
+      revision.startsWith('_') &&
+      revision !== '_api' &&
+      /^sha256-[a-f0-9]{64}$/.test(segments[1] ?? '')
+    )
+      continue
     if (revision === '' || revision === '.' || revision === '..' || revision.startsWith('_')) return null
     let base: string
     try {

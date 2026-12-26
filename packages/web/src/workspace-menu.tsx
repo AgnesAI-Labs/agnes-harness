@@ -92,6 +92,7 @@ export function WorkspaceMenu({
         ) : (
           <Menu
             tone="neutral"
+            popupClassName="sidebar-action-menu-popup"
             label={t('workspace.menu.label', { name })}
             trigger={button}
             items={[

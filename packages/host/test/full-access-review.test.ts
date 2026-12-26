@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { loadPreset } from '@agnes/code'
 import { ownedStore } from '@agnes/host-extensions/profile/owned-store'
 import { sqlitePersistenceProvider } from '@agnes/host-infrastructure/adapters/storage-provider'
+import type { InferenceEvent } from '@agnes/protocol'
 import { expect, it } from 'vitest'
-import { createTestHost } from '../testkit/index.js'
+import { baseSeamFactories, createTestHost } from '../testkit/index.js'
 
 it('business consent: narrowing before commit and revocation inside SQLite roll back the signed write', async () => {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agh-business-commit-')))
@@ -253,6 +254,72 @@ it('review: full access protects private paths and blind overwrites while admitt
         expect(readFileSync(join(dataDir, relative), 'utf8')).toBe('synthetic-private-value')
       }
     })
+  } finally {
+    await h.host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('reports both refused overwrites after a read when the original exceeds the checkpoint limit', async () => {
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agh-checkpoint-overwrite-')))
+  const original = 'text over the checkpoint limit\n'.padEnd(10 * 1024 * 1024 + 5, `${'x'.repeat(127)}\n`)
+  const utf16 = Buffer.from('\uFEFFhello', 'utf16le')
+  writeFileSync(join(dataDir, 'large.txt'), original)
+  writeFileSync(join(dataDir, 'small.txt'), 'short')
+  writeFileSync(join(dataDir, 'utf16.txt'), utf16)
+  const call = (name: 'read' | 'write', args: Record<string, string | number>): InferenceEvent[] => [
+    { type: 'toolcall_end', call: { toolUseId: '', name, args, ordinal: 0 }, via: 'native' },
+    { type: 'done', reason: 'toolUse' },
+  ]
+  const h = await createTestHost({
+    dataDir,
+    allowed: ['standard'],
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    presets: { 'permission-full-access': loadPreset('permission-full-access') },
+    seamFactories: { checkpoint: baseSeamFactories.checkpoint },
+    script: [
+      call('read', { path: 'large.txt', limit: 2 }),
+      call('write', { path: 'large.txt', content: 'first attempt' }),
+      call('write', { path: 'large.txt', content: 'second attempt' }),
+      call('read', { path: 'small.txt' }),
+      call('write', { path: 'small.txt', content: 'updated' }),
+      call('read', { path: 'utf16.txt' }),
+      call('write', { path: 'utf16.txt', content: 'replacement' }),
+      [
+        { type: 'text_delta', delta: 'done' },
+        { type: 'done', reason: 'stop' },
+      ],
+    ],
+  })
+  try {
+    const session = await h.host.createSession({
+      cwd: dataDir,
+      preset: 'standard',
+      permission: 'full-access',
+    })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'read and replace the sample files' }],
+      actor: session.d.actor,
+    })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const results = await session.scan({ type: 'tool/result', limit: 10 })
+    const result = (isError: boolean, text: RegExp) => ({
+      isError,
+      content: expect.arrayContaining([{ type: 'text', text: expect.stringMatching(text) }]),
+    })
+    const refused = result(true, /^(?!.*binary).*File not written: file exceeds checkpoint size limit\./is)
+    expect(results.map((row) => row.data)).toMatchObject([
+      result(false, /text over the checkpoint limit/),
+      refused,
+      refused,
+      result(false, /short/),
+      result(false, /overwrote small\.txt/),
+      result(true, /binary file/i),
+      result(true, /read "utf16\.txt" .*before overwriting/i),
+    ])
+    expect(readFileSync(join(dataDir, 'large.txt'), 'utf8')).toBe(original)
+    expect(readFileSync(join(dataDir, 'small.txt'), 'utf8')).toBe('updated')
+    expect(readFileSync(join(dataDir, 'utf16.txt'))).toEqual(utf16)
   } finally {
     await h.host.close()
     rmSync(dataDir, { recursive: true, force: true })

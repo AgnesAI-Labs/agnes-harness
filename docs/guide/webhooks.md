@@ -4,11 +4,15 @@ English | [简体中文](webhooks.zh-CN.md)
 
 [Documentation](../README.md) · [Web settings](web.md) · [Deployment](deployment.md)
 
-Business events can start business agents. Open **Automation → Triggers** to create a rule, choose an existing workspace, agent preset and bundles, and select a `secret://namespace/name` reference. This form accepts references only. Provision the secret through the configured secret adapter; file secrets require owner-only permissions. Environment references can be entered manually (for example `secret://webhooks/github` resolves to `AGNES_SECRET_WEBHOOKS_GITHUB` with the environment adapter).
+Business events can start business agents. Open **Scheduled tasks → Triggers** to create a rule, choose an existing workspace, agent preset and bundles, and select a `secret://namespace/name` reference. This form accepts references only. Provision the secret through the configured secret adapter; file secrets require owner-only permissions. Environment references can be entered manually (for example `secret://webhooks/github` resolves to `AGNES_SECRET_WEBHOOKS_GITHUB` with the environment adapter).
 
 The endpoint is **off by default**. Save an explicit path such as `/hooks/events`, a payload byte ceiling (default 256 KiB, maximum 1 MiB), and enable the endpoint. The HTTP listener belongs to `serve` and forwards to the shared daemon. Keep both running. Rules and receipts persist in the daemon data directory.
 
 ## Rules and prompts
+
+The `agent` field names a session preset, not a permission level. New rules in the Web editor use `standard`. Only the exact legacy value `workspace-write` in saved rules or older clients maps to `standard` for both live and test deliveries. Both use `permission: default` and keep the rule's workspace, bundles and approval settings.
+
+Use a preset available in your deployment, including custom presets. Without selected bundles, the daemon checks the deployment's allowed presets on save. A selected bundle can supply its own preset, which the Host checks when opening the session. Invalid names, `read-only`, `full-access` and `permission-*` overlays are rejected, never replaced with a default preset.
 
 Rules match the provider event type and all field matches, choosing the first matching rule in ascending rule-id order. Supported field paths are `$.issue.title`, `$.repository.full_name` and array indexes such as `$.commits[0].message`; evaluation, wildcards and recursive descent are unsupported. Field-match values use exact JSON equality.
 

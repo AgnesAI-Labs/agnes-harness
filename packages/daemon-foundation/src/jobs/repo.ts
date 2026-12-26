@@ -107,6 +107,14 @@ export class JobsRepo {
     return this.table.transaction(() => this.insertRow(job))
   }
 
+  /** Both writes use the daemon owner's same database transaction. */
+  insertHandoffWake(job: JobRow, transition: () => void): void {
+    this.table.transaction(() => {
+      this.insertRow(job)
+      transition()
+    })
+  }
+
   /** Inserts a job, or checks it against the stored one. Runs in the caller's transaction. */
   private insertRow(job: JobRow): boolean {
     const existing = this.get(job.idempotencyKey)
@@ -205,6 +213,29 @@ export class JobsRepo {
     return raw ? toRow(raw) : undefined
   }
 
+  /** Requeue the original bound job after its handoff owner confirms the first slot is empty. */
+  retryBoundWake(key: string, sessionKey: string, transition: () => void): boolean {
+    return this.table.transaction(() => {
+      const wake = this.get(key)
+      if (
+        !wake?.protected ||
+        !('pluginNotification' in wake.payload) ||
+        wake.sessionKey !== sessionKey ||
+        !['failed', 'dead', 'cancelled'].includes(wake.status)
+      )
+        return false
+      const now = this.clock()
+      this.table.exec(
+        `UPDATE jobs SET status = 'waiting', attempts = 0, stalled_counter = 0,
+         lease_owner = NULL, lease_until = NULL, heartbeat = NULL, error = NULL, result = NULL,
+         delay_until = ?, updated_at = ? WHERE idempotency_key = ?`,
+        [now, now, key],
+      )
+      transition()
+      return true
+    })
+  }
+
   claimDue(now: number, owner: string, lockMs: number, max: number): JobRow[] {
     if (max <= 0) return []
     const due = this.table.all<{ idempotency_key: string }>(
@@ -290,16 +321,17 @@ export class JobsRepo {
   }
 
   promoteDelayed(now: number): number {
-    const due = this.table.all<{ idempotency_key: string }>(
-      "SELECT idempotency_key FROM jobs WHERE status = 'delayed' AND delay_until <= ?",
-      [now],
-    )
-    if (due.length === 0) return 0
+    const due =
+      this.table.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM jobs WHERE status = 'delayed' AND delay_until <= ?",
+        [now],
+      )?.count ?? 0
+    if (due === 0) return 0
     this.table.exec(
       "UPDATE jobs SET status = 'waiting', updated_at = ? WHERE status = 'delayed' AND delay_until <= ?",
       [now, now],
     )
-    return due.length
+    return due
   }
 
   /**

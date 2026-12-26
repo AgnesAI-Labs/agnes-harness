@@ -145,19 +145,17 @@ it('groups catalog versions and reviews the selected version without opening the
   )
   expect(host.querySelectorAll('[data-plugin-id]')).toHaveLength(1)
   const picker = host.querySelector<HTMLElement>('[data-testid="plugin-version-picker"]')!
-  await act(async () =>
-    picker.querySelector('input')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
-  )
-  const option = [...host.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
+  const combo = picker.querySelector('[role="combobox"]')!
+  await act(async () => combo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+  const list = document.getElementById(combo.getAttribute('aria-controls') ?? '')
+  const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
     (entry) => entry.textContent === '2.0.0',
   )
   expect(option).toBeDefined()
   await act(async () => option?.click())
   expect(chosen).toBeUndefined()
   expect(host.querySelector('.plugin-source')).toBeNull()
-  expect(
-    host.querySelector('[data-testid="plugin-other-versions"] .agh-disclosure-summary')?.textContent,
-  ).toContain('2.0.0')
+  expect(picker.textContent).toContain('2.0.0')
   expect(host.querySelector('.plugin-compatibility')?.textContent).toBe('Unsupported')
   host.querySelector<HTMLButtonElement>('.agh-list-row-actions button')?.click()
   expect(chosen).toBe('2.0.0')

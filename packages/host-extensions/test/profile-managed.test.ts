@@ -609,6 +609,85 @@ it('hands a working sessions port only to a reviewed declaration that sets sessi
   }
 })
 
+it('hands a working models port only to a row whose reviewed declaration sets model', async () => {
+  const { store } = storage()
+  const callers: import('../src/profile/managed-models.js').ManagedModelsCaller[] = []
+  const manager = new ProfileManagedResources(
+    'synthetic-models',
+    () => ({
+      async enqueue() {
+        throw new Error('unbound-target')
+      },
+      async read() {
+        throw new Error('unbound-target')
+      },
+    }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (caller) => {
+      callers.push(caller)
+      return { list: async () => [], invoke: async () => Promise.reject(new Error('unused')) }
+    },
+  )
+  const definition = (
+    id: string,
+  ): ProfileManagedDefinition<import('@agnes/extension-api').ProfileModelsPort> => ({
+    id,
+    configSchema: { type: 'object', properties: {}, additionalProperties: false },
+    defaultConfig: {},
+    async start(init) {
+      init.onShutdown(async () => ({ state: 'settled' }))
+      init.ready()
+      return init.models
+    },
+  })
+  const register = (id: string, row: { modelsRow?: string }) =>
+    manager.register({
+      owner: 'plugin/row',
+      packageId: '@example/driver',
+      integrity: 'sha256-x',
+      revision: 'r1',
+      store,
+      assert() {},
+      ...row,
+      descriptor: {
+        id,
+        scope: 'profile',
+        artifact: { kind: 'in-process' },
+        healthPath: '/health',
+        apiVersion: '1.0.0',
+        listeners: [],
+        startupTimeoutMs: 1000,
+        shutdownTimeoutMs: 1000,
+        requires: [],
+      },
+      definition: definition(id),
+    })
+  const declared = register('driver', { modelsRow: 'ext:example/driver' })
+  const undeclared = register('plain', {})
+  const denied = { data: { code: 'CAPABILITY_DENIED' } }
+  try {
+    await manager.publish()
+    expect(await (await declared.get()).list()).toEqual([])
+    const port = await undeclared.get()
+    await expect(port.list()).rejects.toMatchObject(denied)
+    await expect(
+      port.invoke({ label: 'x', target: { route: 'r', model: 'm' } }, new AbortController().signal),
+    ).rejects.toMatchObject(denied)
+    expect(callers).toMatchObject([
+      { packageId: '@example/driver', integrity: 'sha256-x', rowId: 'ext:example/driver' },
+    ])
+    expect(() => callers[0]!.assertCurrent()).not.toThrow()
+    expect(callers[0]!.signal.aborted).toBe(false)
+  } finally {
+    await manager.close()
+  }
+  expect(callers[0]!.signal.aborted).toBe(true)
+  expect(() => callers[0]!.assertCurrent()).toThrow()
+})
+
 it('never hands a plugin admitResolved, and resolves an ownerMessage receipt on the Host side', async () => {
   const { store } = storage()
   const admitResolved = vi.fn(async () => ({ state: 'absent', historyCoverage: 'complete' }) as const)

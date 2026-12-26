@@ -58,7 +58,7 @@ On SiliconFlow, a voice is named `<speech model>:<name>`; typing only the name, 
 
 ## Dictate
 
-Two buttons sit beside the send button. They are also on the blank new-chat page: the first recording opens the session for you, as attaching a file does.
+Two buttons sit beside the send button. They are also on the blank new-chat page: the first recording opens the session for you, as attaching a file does. Cloud sessions hide the dictation and voice-conversation buttons in the composer; see [cloud workbench integration](remote-frontend.md).
 
 1. Click the microphone. The button shows the elapsed seconds and the volume. The browser asks for microphone access the first time.
 2. Click it again to stop, or let it stop on its own when the longest recording is reached. Press Esc to cancel; Esc then does not also close the side panel.
@@ -68,7 +68,7 @@ If nothing was recognized, the message "Didn't catch that, please say it again" 
 
 ## Voice conversation
 
-Click the wave button. The button shows it is active and a status word beside it follows the loop:
+In the browser, open an existing conversation and click the wave button. The desktop composer shows the dictation microphone. The button shows it is active and a status word beside it follows the loop:
 
 1. **Listening.** Recording starts by itself and the wave follows your volume. When you start speaking and then pause for the configured time (1.2 seconds by default), the utterance is finished.
 2. **Transcribing.** The text is sent at once, whatever **Send when done speaking** says. If nothing was recognized, it goes back to listening.

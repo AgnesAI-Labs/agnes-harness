@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
+import { TOOL_NAME_PATTERN, type ToolContext, type ToolDef } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { scoreToolIndexRows, type ToolIndexReader } from '../../../src/mcp/index-table.js'
+import { mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpCatalogHub, McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { modelVisibleSkill, type SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 
@@ -117,38 +119,37 @@ function hardCatalogError(error: unknown): boolean {
 type DiscoveryIndex = ToolIndexReader &
   Partial<Pick<McpCatalogHub, 'discoverySources' | 'ownerOf' | 'retiredBy' | 'adjustments'>>
 
-type CatalogPorts = {
-  admitMcpCatalog?(serverId: string): Promise<void>
-  authorizeMcpCatalog?(serverId: string, name?: string): boolean
-  watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
-}
+type CatalogPorts = Pick<ToolContext['tools'], 'admitMcpCatalog' | 'authorizeMcpCatalog' | 'watchMcpCatalog'>
 
 /**
- * Wait for one connecting catalog. A live authority subscription ends this search's wait only:
+ * Wait for one connecting catalog. A live authority subscription ends this caller's wait only:
  * the caller signal, the catalog connection, and that connection's original deadline stay as they were.
  */
 async function waitForNamedCatalog(
   match: McpDiscoverySource,
   signal: AbortSignal,
   tools: CatalogPorts,
-): Promise<void> {
-  if (match.state() !== 'connecting' || !match.waitForCatalog) return
+  name?: string,
+): Promise<boolean> {
+  if (match.state() !== 'connecting' || !match.waitForCatalog) return true
   const watch = tools.watchMcpCatalog
   if (!watch) {
     await match.waitForCatalog(signal)
-    return
+    return true
   }
   let withdrawn = false
   let wake: (() => void) | undefined
-  const stop = watch(match.id, () => {
+  const onWithdrawn = () => {
     withdrawn = true
     wake?.()
-  })
+  }
+  const stop = name === undefined ? watch(match.id, onWithdrawn) : watch(match.id, onWithdrawn, name)
   const release = new AbortController()
   let finish = (): void => undefined
   try {
-    const stillAuthorized = !tools.authorizeMcpCatalog || tools.authorizeMcpCatalog(match.id)
-    if (withdrawn || !stillAuthorized) return
+    const authorized =
+      name === undefined ? tools.authorizeMcpCatalog?.(match.id) : tools.authorizeMcpCatalog?.(match.id, name)
+    if (withdrawn || authorized === false) return false
     const child = AbortSignal.any([signal, release.signal])
     const lost = new Promise<void>((resolve) => {
       finish = () => {
@@ -168,6 +169,7 @@ async function waitForNamedCatalog(
     // The loser can still reject after the race returns. Observe it so withdrawal cannot surface later.
     void waiting.catch(() => undefined)
     await Promise.race([waiting, lost])
+    return !withdrawn
   } finally {
     wake = undefined
     finish()
@@ -414,6 +416,59 @@ function mcpToolsNamed(name: string, visible: readonly string[], index: ToolInde
     .sort()
 }
 
+async function describeConnectingMcpTool(index: DiscoveryIndex, name: string, ctx: ToolContext) {
+  const { signal, tools } = ctx
+  if (!tools.admitMcpCatalog || !index.ownerOf || !name.startsWith('mcp__') || !TOOL_NAME_PATTERN.test(name))
+    return
+  // Resolve ambiguity across all mounted sources before considering readiness or session authority.
+  const matches = (index.discoverySources?.() ?? []).filter(({ id }) => {
+    const prefix = mcpStablePrefix(id)
+    return name.length > prefix.length && name.startsWith(prefix)
+  })
+  const [match, other] = matches
+  if (
+    !match ||
+    other ||
+    match.state() !== 'connecting' ||
+    !match.waitForCatalog ||
+    tools.authorizeMcpCatalog?.(match.id, name) !== true
+  )
+    return
+
+  signal.throwIfAborted()
+  let joined: boolean
+  try {
+    joined = await waitForNamedCatalog(match, signal, tools, name)
+  } catch (error) {
+    if (hardCatalogError(error)) throw error
+    signal.throwIfAborted()
+    return
+  }
+  signal.throwIfAborted()
+  // The same id may now refer to another mount. A live exact owner is required even if the
+  // connection became ready, since the tool could be unknown or withheld pending review.
+  const isCurrent = () =>
+    match.state() === 'ready' &&
+    index.discoverySources?.().includes(match) &&
+    index.ownerOf?.(name) === match.id &&
+    tools.authorizeMcpCatalog?.(match.id, name) === true
+  if (!joined || !isCurrent()) return
+  await tools.admitMcpCatalog(match.id)
+  signal.throwIfAborted()
+  const visible = () => isCurrent() && tools.list().find((tool) => tool.name === name)
+  if (!visible()) return
+  await tools.disclose?.(name)
+  signal.throwIfAborted()
+  const tool = visible()
+  if (tool) return describeVisibleTool(tool)
+}
+
+function describeVisibleTool(tool: ToolDef) {
+  return textResult(
+    `${tool.name}: ${tool.description}\n${describeParameters(JSON.stringify(tool.parameters), tool.modelParameters)}`,
+  )
+}
+
 export const toolDescribeTool = (index: DiscoveryIndex) =>
   defineTool({
     name: 'tool_describe',
@@ -439,6 +494,8 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
                 ),
               ]),
             ]
+      if (!candidates.length && !index.retiredBy?.(raw))
+        return (await describeConnectingMcpTool(index, raw, ctx)) ?? textResult(`unknown tool: ${raw}`, true)
       const owners = new Set(
         candidates.filter((name) => !visibleNames.has(name)).map((name) => index.ownerOf?.(name)),
       )
@@ -456,11 +513,11 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
         )
       const name = named[0] ?? raw
       const visible = admitted.get(name)
-      const row = visible
-        ? { name: visible.name, description: visible.description, schema: JSON.stringify(visible.parameters) }
-        : ctx.tools.availability
-          ? undefined
-          : index.get(name)
+      if (visible) {
+        await ctx.tools.disclose?.(visible.name)
+        return describeVisibleTool(visible)
+      }
+      const row = ctx.tools.availability ? undefined : index.get(name)
       if (!row) {
         const retired = index.retiredBy?.(name)
         if (retired && ctx.tools.authorizeMcpCatalog?.(retired, name) === true)
@@ -470,9 +527,6 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
           )
         return textResult(`unknown tool: ${args.name}`, true)
       }
-      if (visible) await ctx.tools.disclose?.(visible.name)
-      return textResult(
-        `${row.name}: ${row.description}\n${describeParameters(row.schema, visible?.modelParameters)}`,
-      )
+      return textResult(`${row.name}: ${row.description}\n${describeParameters(row.schema)}`)
     },
   })

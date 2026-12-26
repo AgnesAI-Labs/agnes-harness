@@ -10,8 +10,8 @@ import {
   pluginIconName,
   pluginIconTone,
   pluginPresentationCatalog,
-  Select,
   Tag,
+  TextSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { memo, useEffect, useState } from 'react'
@@ -368,14 +368,12 @@ export function CommunityDetails({
           {row.versions && (
             <label className="community-market-version-picker" htmlFor="community-version">
               <span>{t('community.version')}</span>
-              <Select<string>
+              <TextSelect<string>
                 id="community-version"
                 data-testid="community-version-picker"
                 aria-label={t('community.version')}
-                virtual={false}
                 value={selected?.version ?? null}
                 options={row.versions.map((entry) => ({ value: entry.version, label: entry.version }))}
-                getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
                 onChange={(version) => {
                   if (version) setChoice({ id: row.id, version })
                 }}

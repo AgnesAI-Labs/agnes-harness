@@ -6,7 +6,8 @@ type Section = { level: number; text: string; body: boolean }
 type Item = Chunk & { path: string; heading?: Section }
 
 const HEADING = /^[ \t]{0,3}(#{1,6})(?:\s|$)/u
-const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/u
+const OPEN_FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/u
+const CLOSE_FENCE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\r?\n)?$/u
 
 /** A heading line without its opening `#` run, an optional closing `#` run and surrounding whitespace. */
 function section(line: string, marks: string): Section {
@@ -24,8 +25,9 @@ function section(line: string, marks: string): Section {
  */
 export function chunkView(file: MemoryFile, view: MemoryView): Array<Chunk & { path: string }> {
   const items: Item[] = []
-  // The heading path continues across segments; inserted notices (no raw text) never change it.
+  // Only visible raw segments can change the heading path or fence state.
   const stack: Section[] = []
+  let fence: string | undefined
   for (const segment of view.segments) {
     if (segment.raw === undefined || !segment.length) continue
     const first = mapViewSpanToRawLines(file.content, view, segment.view, segment.view + 1)
@@ -63,11 +65,9 @@ export function chunkView(file: MemoryFile, view: MemoryView): Array<Chunk & { p
     }
     // Consecutive nonblank body lines form one paragraph; a heading line ends it. Inside a fenced
     // code block a `#` line still ends the paragraph, but it is body text and leaves the path alone.
-    let fence: string | undefined
     for (const line of content.matchAll(/[^\n]*(?:\n|$)/gu)) {
-      const opener = FENCE.exec(line[0])?.[1]
-      if (opener && (fence === undefined || (opener[0] === fence[0] && opener.length >= fence.length)))
-        fence = fence === undefined ? opener : undefined
+      if (fence === undefined) fence = OPEN_FENCE.exec(line[0])?.[1]
+      else if (CLOSE_FENCE.exec(line[0])?.[1]?.startsWith(fence)) fence = undefined
       const marks = HEADING.exec(line[0])?.[1]
       if (line[0].trim() && marks === undefined) continue
       emit(line.index)

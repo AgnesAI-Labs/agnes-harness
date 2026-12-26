@@ -174,6 +174,24 @@ export function currentTurn(tops: readonly number[], viewportHeight: number): nu
   return current
 }
 
+export function turnLocator(tops: readonly number[]) {
+  // Suffix minima stay sorted and preserve the last qualifying index even across gaps or reordered rows.
+  const bounds = Array.from(tops, (top) => (top < Infinity ? top : Infinity))
+  for (let i = bounds.length - 2; i >= 0; i--) {
+    bounds[i] = Math.min(bounds[i] ?? Infinity, bounds[i + 1] ?? Infinity)
+  }
+  return (scrollTop: number, viewportHeight: number) => {
+    let low = 0
+    let high = bounds.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if ((bounds[mid] ?? Infinity) - scrollTop < viewportHeight * 0.45) low = mid + 1
+      else high = mid
+    }
+    return Math.max(0, low - 1)
+  }
+}
+
 export function railHidden(input: { count: number; viewportWidth: number; gutter: number }): boolean {
   return input.count < 2 || input.viewportWidth < RAIL_MIN_VIEWPORT || input.gutter < RAIL_MIN_GUTTER
 }

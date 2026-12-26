@@ -16,7 +16,7 @@ Clients present state, the daemon manages sessions and the control plane, Host a
 
 Business Loops, tools, model adapters and personas are replaceable plugins composed by Host. The official default Loop lives in [loop-default](../../packages/loop-default/src/index.ts), using public LoopContext ports; Core owns authorization, durable facts and recovery. [File memory](../guide/memory.md) stores learned preferences, while the ledger retains execution history.
 
-Jev remains an exploratory structured-decision integration, without an installed Jev adapter.
+For structured-decision runs, `@agnes/ai` includes the built-in `typesafe-systemone` (`JevAdapter`) payload-only adapter, and `@agnes/jev-loop` ([loop-jev](../../packages/loop-jev/src) and [bundled jev-loop](../../packages/package-manager/bundled-plugins/jev-loop)) ships as an optional bundled plugin.
 
 ## Runtime request path
 
@@ -100,6 +100,8 @@ This supports incremental updates for eligible changes. Transactions do not cove
 
 The MCP control plane stores definitions, trust, and enablement. Session workers mount a Host `ext:` row per eligible server from resource snapshots. Startup and turn-boundary reloads use the same apply path; the dedicated resource-management service worker uses the manager. An OAuth server's connection reads the stored sign-in for every request; see [MCP runtime behavior](../guide/mcp.md#runtime-behavior-and-versions) for the call chain and limits.
 
+Enabled servers that still need trust review remain unavailable during restart. A reconnect cancelled before dispatch can accept a fresh observation from the previously confirmed installation on the current worker. If the reconnect was dispatched and the reply is uncertain, the daemon uses ordinary snapshot apply to confirm the active worker's actual installation. Status and catalog still follow the current definition, trust and observation sequence.
+
 Skills combine disk/package resource governance with runtime Cordis contributions. The shared worker handles Skill scan/deletion commands, and Host's Skills row can refresh incrementally after resource changes. The session workspace determines visible disk Skills. This lifecycle differs from per-server MCP rows; do not assume each Skill source has its own Host row.
 
 <a id="app-server-与客户端"></a>
@@ -111,6 +113,8 @@ Each `AGH_HOME` has one authenticated daemon endpoint. The [App Server v1 contra
 AGH's App Server provides shared task execution: the daemon manages sessions and the control plane, workers execute tasks, and the SDK provides communication entry points. Choose an integration path from the repository's [API contracts](../reference/api.md) when building a client.
 
 Daemon assembly proceeds through the home owner lock, stores and snapshots, worker pool, private worker listener, runtime adapters, client-module rebuild, boot-verification end, client listeners and discovery. Each resource owner registers one lifecycle record in [AssemblyLifetime](../../packages/daemon/src/supervisor/assembly-lifetime.ts). Startup abort and normal shutdown use the same reverse list: stop intake and timers, drain within the worker grace period, force overdue workers, then dispose resources and release ownership after exit recovery. Bootstrap-only request/reference ports refuse calls before initialization and after close.
+
+When Desktop starts a new local Web daemon through its IPC launcher, it can request a one-start MCP scheduling hint. The production daemon recovers Skills and unfinished MCP operations, publishes the resource snapshot and restores non-remote MCP rows before it tries to adopt observations from the newly started shared worker. It serves clients after confirming those observations, even if a remote MCP catalog is still connecting. The worker owns the existing first-use wait for that catalog. If the worker lacks handoff support or a complete registration, the first-attempt budget expires on the same verified installations during confirmation or reply delivery, or durable state supersedes the recovery batch, startup makes one synchronous recovery pass. Each remaining row must still be eligible in the journal, and the published snapshot must reflect current MCP settings before the worker can reload it. A contradictory proof, worker identity mismatch or control-plane storage failure refuses startup. Shutdown cancels and drains the handoff. The hint confers no Desktop identity, permissions or MCP availability. Ordinary CLI and Web starts and remote daemons use ordinary recovery. Reusing or reattaching to a daemon leaves its startup schedule alone.
 
 <a id="可复用场景的范围"></a>
 

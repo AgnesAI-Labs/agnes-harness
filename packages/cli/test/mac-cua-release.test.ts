@@ -176,7 +176,7 @@ it('pairs the Windows Desktop release with a signed x64 helper and rejects subst
     writeFileSync(join(dir, 'manifest.json'), bytes)
     writeFileSync(join(dir, 'manifest.sig'), sign(null, bytes, privateKey))
     writeFileSync(join(dir, 'helper.zip'), 'fixture')
-    await writeDesktopRuntimeManifest(root, '1.0.0', false, false, 'release')
+    await writeDesktopRuntimeManifest(root, '1.0.0', null, false, false, 'release')
     const runtime = JSON.parse(readFileSync(join(root, 'desktop-runtime.json'), 'utf8'))
     Object.assign(runtime, { platform: 'win32', arch: 'x64' })
     expect(runtime.windowsCua).toMatchObject({ channel: 'release', publisher, releaseSequence: 12 })

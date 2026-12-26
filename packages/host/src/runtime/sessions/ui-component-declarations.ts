@@ -4,11 +4,16 @@ import { decodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import { compositionModuleAllowed } from '../profile/composition-visibility.js'
 
+export type OwnedUiComponentDeclaration = Readonly<{
+  packageId: string
+  declaration: UiComponentDeclaration
+}>
+
 /** No current installation fallback: the durable session pin is the authority for payload schemas. */
-export function readUiComponentDeclarations(
+export function readOwnedUiComponentDeclarations(
   profileDir: string,
   sessionKey: string,
-): readonly UiComponentDeclaration[] {
+): readonly OwnedUiComponentDeclaration[] {
   const store = new RuntimeGenerationSnapshotStore(profileDir)
   const pin = store.session(sessionKey)
   if (!pin) return []
@@ -50,7 +55,27 @@ export function readUiComponentDeclarations(
         !target.tree.rows.some((row) => row.id === entry.backendRowId && !row.disabled)
       )
         return []
-      return entry.client.intelligentComponents ?? []
+      const prefix = `${snapshot.packageId}/`
+      return (entry.client.intelligentComponents ?? [])
+        .filter((item) => item.kind.startsWith(prefix))
+        .map((declaration) => ({ packageId: snapshot.packageId, declaration }))
     })
   })
+}
+
+export function readPackageUiComponentDeclarations(
+  profileDir: string,
+  sessionKey: string,
+  packageId: string,
+): readonly UiComponentDeclaration[] {
+  return readOwnedUiComponentDeclarations(profileDir, sessionKey)
+    .filter((entry) => entry.packageId === packageId)
+    .map((entry) => entry.declaration)
+}
+
+export function readUiComponentDeclarations(
+  profileDir: string,
+  sessionKey: string,
+): readonly UiComponentDeclaration[] {
+  return readOwnedUiComponentDeclarations(profileDir, sessionKey).map((entry) => entry.declaration)
 }

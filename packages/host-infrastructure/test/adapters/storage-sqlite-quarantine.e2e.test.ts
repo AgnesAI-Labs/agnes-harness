@@ -28,11 +28,14 @@ it('seals an uncaptured database for existing handles and future processes', asy
         }
       })
       .toContain('offline recovery')
+    expect(db.isOpen).toBe(false)
     expect(() => b.use(file, held, (c) => c.exec('INSERT INTO items VALUES(1)'))).toThrow('offline recovery')
     const module = new URL('../../src/adapters/sqlite-guard.ts', import.meta.url).href
     const probe = spawnSync(
       process.execPath,
       [
+        '--import',
+        'tsx',
         '--input-type=module',
         '-e',
         'const {ownerConnections}=await import(process.argv[1]);ownerConnections().open(process.argv[2],db=>db.exec("INSERT INTO items VALUES(2)"))',
@@ -46,7 +49,7 @@ it('seals an uncaptured database for existing handles and future processes', asy
   } finally {
     await b.close()
     await a.close()
-    db.close()
+    if (db.isOpen) db.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

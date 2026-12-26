@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.55',
+    version: '0.2.60',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -38,7 +38,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'deliverables-ui',
     id: '@agnes/deliverables-ui',
-    version: '0.1.9',
+    version: '0.1.10',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/deliverables-ui',
     optionalUnderCeiling: true,
@@ -129,7 +129,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'superagent',
     id: '@agnes/superagent',
-    version: '0.2.6',
+    version: '0.2.7',
     // The payload is Apache-2.0; its NOTICE carries the MIT license of the ported code and of zod.
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/superagent',

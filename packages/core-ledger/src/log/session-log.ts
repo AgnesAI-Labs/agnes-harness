@@ -42,6 +42,7 @@ import {
   LedgerIntegrityFailure,
   prepareIntegrity,
 } from './integrity.js'
+import { NavigationCardMarkerIndex } from './navigation-card.js'
 import { checkOpenedLog, failLogOpen, retainedOptions } from './open-log.js'
 import {
   type CommitReceipt,
@@ -72,6 +73,7 @@ export class SessionLogImpl {
   private faultCause: CoreError | undefined
   /** Each queued item's delivery marker, so a claim reads it without a scan (see delivery-marker.ts). */
   readonly deliveryMarkers = new DeliveryMarkerIndex((q) => this.scan(q))
+  readonly navigationCards = new NavigationCardMarkerIndex((q) => this.scan(q))
 
   /**
    * Privileged post-commit observation; `'*'` observes every type. Copies isolate observers from the
@@ -708,6 +710,7 @@ export class SessionLogImpl {
       }
       publish?.()
       this.deliveryMarkers.observe(stamped)
+      this.navigationCards.observe(stamped)
       this.lastSeqValue = committed.seqs[committed.seqs.length - 1] as Seq
       if (op) {
         this.registersCache.apply({

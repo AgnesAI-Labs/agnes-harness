@@ -8,9 +8,14 @@ import {
   sortSessionsByRecency,
 } from '@agnes/web-units/shell'
 import {
+  createContext,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useContext,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
@@ -43,6 +48,7 @@ import {
   untitled,
   workspaceNames,
 } from './sidebar-rendering.js'
+import { useInventoryPaging } from './use-inventory-paging.js'
 import { WorkspaceMenu } from './workspace-menu.js'
 
 /**
@@ -557,11 +563,29 @@ export function WorkspaceSessions({ options, t }: { options: SidebarNavigationOp
   )
 }
 
-/**
- * The full-list views: a flat list, everything including archived sessions, or the archived ones
- * alone. These modes need the whole list to get the order right, so they read it once and then
- * follow the inventory's invalidation instead of the paged projection.
- */
+function useArchiveSearchState() {
+  return useState<{ history: typeof navigationHistory; query: string }>()
+}
+
+const ArchiveSearchContext = createContext<ReturnType<typeof useArchiveSearchState> | null>(null)
+
+export function ArchiveSearchProvider({ children }: { children: ReactNode }) {
+  const state = useArchiveSearchState()
+  return <ArchiveSearchContext.Provider value={state}>{children}</ArchiveSearchContext.Provider>
+}
+
+function useArchiveSearch(history: typeof navigationHistory, leading: boolean, searching: boolean) {
+  const localSearch = useArchiveSearchState()
+  const [search, setSearch] = useContext(ArchiveSearchContext) ?? localSearch
+  const query = searching && search?.history === history ? search.query : ''
+  useLayoutEffect(() => {
+    if (leading || !searching) return
+    return () => setSearch((current) => (current?.history === history ? undefined : current))
+  }, [history, leading, searching, setSearch])
+  return [query, (value: string) => setSearch({ history, query: value })] as const
+}
+
+/** Flat and archive-inclusive views order the currently available rows by activity. */
 export function InventorySessions({
   options,
   t,
@@ -583,17 +607,35 @@ export function InventorySessions({
     channelBindingsStore.getSnapshot,
   )
   const channelBadges = channelBindings.available ? channelBindings.bySession : undefined
-  const [query, setQuery] = useState('')
   const [, redraw] = useState(0)
   const { nameOf } = workspaceNames(options, t)
-  // Read the list once and again whenever the inventory publishes a fresh (stale) snapshot;
-  // `ensureLoaded` itself does nothing while a read is in flight, loaded, or failed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the snapshot is the invalidation signal
-  useEffect(() => {
-    void history.ensureLoaded?.()
-  }, [history, view])
   const searching = mode === 'archived'
-  const needle = searching ? query.trim().toLocaleLowerCase() : ''
+  const [query, setQuery] = useArchiveSearch(history, leading, searching)
+  const needle = query.trim().toLocaleLowerCase()
+  const { section, failed, more, loadMore, retry, complete } = useInventoryPaging(
+    history,
+    view,
+    leading,
+    !!needle,
+  )
+  const busy = view.status === 'loading' || (!!needle && !failed && !complete)
+  const action = useRef<HTMLButtonElement>(null)
+  const actionFocused = useRef(false)
+  const actionFocus = {
+    ref: action,
+    onFocus: () => {
+      actionFocused.current = true
+    },
+    onBlur: () => {
+      actionFocused.current = false
+    },
+  }
+  useLayoutEffect(() => {
+    if (!actionFocused.current || document.activeElement !== document.body) return
+    actionFocused.current = false
+    const target = more || failed ? action.current : section.current
+    target?.focus({ preventScroll: true })
+  }, [more, failed, section])
   const chatsPaths = new Set(
     options.workspaces.filter((workspace) => workspace.kind === 'chats').map((workspace) => workspace.path),
   )
@@ -655,12 +697,14 @@ export function InventorySessions({
       </div>
     )
   }
-  const empty = view.status !== 'loading' && !view.error && rows.length === 0
+  const empty = complete && !view.hasMore && !busy && !failed && rows.length === 0
   return (
     <section
+      ref={section}
+      tabIndex={-1}
       className="sidebar-inventory"
       data-testid="session-inventory"
-      aria-busy={view.status === 'loading'}
+      aria-busy={busy}
     >
       {searching && (
         <div className="sidebar-inventory-search">
@@ -676,15 +720,15 @@ export function InventorySessions({
           />
         </div>
       )}
-      {firstRead && (
+      {(firstRead || (busy && !!needle)) && (
         <p className="sidebar-inventory-loading" role="status">
           {t(mode === 'archived' ? 'home.archived.loading' : 'home.archived.loadingAll')}
         </p>
       )}
-      {view.error && (
+      {failed && (
         <p className="sidebar-inventory-error" role="alert">
           {view.error}{' '}
-          <Button size="small" onClick={() => void history.reload()}>
+          <Button {...actionFocus} size="small" onClick={retry}>
             {t('home.archived.retry')}
           </Button>
         </p>
@@ -711,6 +755,18 @@ export function InventorySessions({
           )
         )}
       </XProvider>
+      {more && (
+        <Button
+          appearance="ghost"
+          className="session-list-toggle"
+          aria-disabled={busy}
+          aria-busy={busy}
+          {...actionFocus}
+          onClick={loadMore}
+        >
+          {t('nav.loadMore')}
+        </Button>
+      )}
       {empty &&
         (mode === 'archived' ? (
           <EmptyState

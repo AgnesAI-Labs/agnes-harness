@@ -1,4 +1,5 @@
 """Exercise the embedded caller's stdio and keep ownership of peer timing."""
+from contextlib import ExitStack
 import errno
 import fcntl
 import json
@@ -10,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from admission_pipe import open_pipe
 
 name, *cmd = sys.argv[1:]
 line = b'agh: Redirected Linux FIFO output requires the current @agnes/system-node native addon. Rebuild @agnes/system-node or update the runtime.\n'
@@ -32,7 +35,8 @@ def drain(fd):
         data.extend(part)
     raise TimeoutError('writer still open')
 
-with tempfile.TemporaryFile() as log:
+with ExitStack() as resources, tempfile.TemporaryFile() as log:
+    host_fifo = open_pipe(resources, named=True) if sys.platform == 'darwin' and name == 'host-slow-full' else None
     named_reader = None
     if name.startswith('file-frame-'): os.mkfifo('frames')
     if name.startswith('filehandle-') and not name.endswith('regular'): os.mkfifo('handle-fifo')
@@ -64,6 +68,8 @@ with tempfile.TemporaryFile() as log:
         sock, peer = socket.socketpair()
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2048)
         err, errread = sock.detach(), peer.detach()
+    elif host_fifo is not None:
+        errread, err = (end.fileno() for end in host_fifo)
     elif name.startswith(('host-', 'decorator-fifo-', 'custom-method-', 'audit-', 'stock-fifo-', 'preimport-', 'physical-fake-', 'unpipe-', 'pass-', 'kernel-', 'transform-', 'shared-')) or name in ('pending', 'writestream-custom-fs', 'opaque-timer'):
         errread, err = os.pipe()
     else:
@@ -109,6 +115,9 @@ with tempfile.TemporaryFile() as log:
                     except BlockingIOError:
                         break
             os.set_blocking(err, True)
+        if host_fifo is not None:
+            # The slow reader can consume at most 46 chunks of 32 bytes.
+            assert fill >= 4096, (name, fill)
         if 'normal-alias' in name: os.set_blocking(err, True)
         child.stdin.write(b'!')
         child.stdin.close()
@@ -182,9 +191,13 @@ with tempfile.TemporaryFile() as log:
             while time.monotonic() - started < 11.5:
                 time.sleep(.25)
                 slow.extend(os.read(errread, 32))
-            os.close(err)
+            if host_fifo is None:
+                os.close(err)
+            else:
+                host_fifo[1].close()
             assert slow + drain(errread) == b'P' * fill + b'[[HOST]]'
-            os.close(errread)
+            if host_fifo is None:
+                os.close(errread)
             errread = None
         if name == 'audit-full':
             waitfile('host-writing', child)
@@ -289,5 +302,5 @@ with tempfile.TemporaryFile() as log:
         os.close(recv)
         if out is not None:
             os.close(out)
-        if errread is not None:
+        if errread is not None and host_fifo is None:
             os.close(errread)

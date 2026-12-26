@@ -495,7 +495,11 @@ it('confirms only matching, visible complete file reads and retains each origina
   const { receipts, records, requests, log, session } = await run(
     read,
     scripts,
-    { fsOps, preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } } },
+    {
+      contextRecall: true,
+      fsOps,
+      preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } },
+    },
     {
       builtin: true,
       drive: async (s) => {
@@ -528,7 +532,9 @@ it('confirms only matching, visible complete file reads and retains each origina
     expect(texts[i]!.length).toBeLessThan(texts[0]!.length / 10)
     expect(JSON.stringify(receipts[i]!.data)).toContain('old value')
     expect(log.contextRef('main', record.stamp.archive!)?.origin.seq).toBe(receipts[i]!.seq)
-    expect(texts[i]).toContain('[resource artifact://')
+    expect(JSON.stringify(receipts[i]?.data)).toContain('artifact://')
+    expect(texts[i]).not.toContain('artifact://')
+    expect(texts[i]).toContain(`[session_ref_read ref=${record.stamp.archive} mode=snapshot]`)
     expect(log.contextRef('main', record.stamp.archive!)?.spanSha).toBe(
       log.contextRef('main', records[0]!.stamp.archive!)?.spanSha,
     )
@@ -827,6 +833,10 @@ it('keeps undeclared 8192 and 8193 byte observations inline across the Host arch
     })
   }
   expect(records[1]).toMatchObject({ decision: 'protected', archiveState: 'verified' })
+  expect(JSON.stringify(receipts[1]?.data)).toContain('artifact://')
+  const messages = requests[2]?.messages
+  if (!messages?.length) throw new Error('missing third request messages')
+  expect(JSON.stringify(messages)).not.toMatch(/artifact:\/\/|session_ref_read/)
   const signal = new AbortController().signal
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Keep working.' }] })
   await session.run({ until: 'turn-end', signal })
@@ -842,30 +852,56 @@ it('keeps undeclared 8192 and 8193 byte observations inline across the Host arch
 })
 
 it('refuses to replace a one-time receipt when an approved text attachment has no inline copy', async () => {
-  const extra = 'separate evidence'
-  const ref = { sha256: sha256Hex(extra), size: Buffer.byteLength(extra), mime: 'text/plain' }
-  const { session, log, records, receipts } = await run(
+  const evidence = ['separate evidence', 'second observation']
+  const refs = evidence.map((text) => ({
+    sha256: sha256Hex(text),
+    size: Buffer.byteLength(text),
+    mime: 'text/plain',
+  }))
+  const { session, log, records, receipts, requests } = await run(
     readTool(async () => ({
       content: [
         { type: 'text', text: 'inline evidence' },
-        { type: 'ref', ref },
+        ...refs.map((ref) => ({ type: 'ref' as const, ref })),
       ],
     })),
     [toolTurn('read', {}), textTurn('noted '.repeat(1200)), textTurn('done')],
-    {},
+    { contextRecall: true },
     {
-      review: () => async () => ({
-        object: Buffer.from(extra),
-        codec: 'utf8',
-        block: 0,
-        bytes: [0, ref.size],
-        spanSha: ref.sha256,
-        current: () => true,
-      }),
+      review:
+        () =>
+        async ({ ref }) => {
+          const text = evidence.find((value) => sha256Hex(value) === ref.sha256)
+          if (text === undefined) throw new Error('missing attachment evidence')
+          return {
+            object: Buffer.from(text),
+            codec: 'utf8',
+            block: 0,
+            bytes: [0, ref.size],
+            spanSha: ref.sha256,
+            current: () => true,
+          }
+        },
     },
   )
   expect(records[0]).toMatchObject({ decision: 'protected', archiveState: 'verified' })
-  expect(JSON.stringify(receipts[0])).toContain(ref.sha256)
+  const body = requests[1]?.messages.find((m) => m.role === 'tool_result')?.content[0]
+  if (body?.type !== 'text') throw new Error('missing receipt')
+  expect(body.text).toContain('inline evidence')
+  expect(body.text).not.toContain('artifact://')
+  const hints = [...body.text.matchAll(/\[session_ref_read ref=(r1\.[0-9a-z]+\.\d+) mode=snapshot\]/g)]
+  expect(hints).toHaveLength(refs.length)
+  const eventId = receipts[0]?.id
+  if (!eventId) throw new Error('missing receipt event id')
+  for (const [i, ref] of refs.entries()) {
+    expect(JSON.stringify(receipts[0])).toContain(ref.sha256)
+    const hint = hints[i]?.[1]
+    if (!hint) throw new Error('missing attachment reference')
+    expect(log.contextRef('main', hint as `r1.${number}.${number}`)).toMatchObject({
+      objectDigest: ref.sha256,
+      origin: { eventId },
+    })
+  }
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Keep working.' }] })
   await session.run({ until: 'turn-end', signal: new AbortController().signal })
   await compactReceiptTurn(session, receipts[0]!.seq)

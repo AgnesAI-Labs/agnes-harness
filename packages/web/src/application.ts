@@ -8,6 +8,7 @@ import {
   presentationDefault,
   resolveHomeEntry,
   selectPresentationRoles,
+  workbenchPanels,
 } from '@agnes/web-client'
 import { safeThemeStorage } from '@agnes/web-foundation/theme'
 import { preserveRouteParams } from '@agnes/web-ui'
@@ -47,6 +48,9 @@ export function projectApplication(state: ApplicationState | undefined): void {
     assets[key] = url
   }
   const projected = state ? { ...state, assets } : undefined
+  if (projected?.status === 'active')
+    for (const { id } of projected.effective?.workbench?.tabs ?? [])
+      workbenchPanels.rejectAdditive(`application.${id}`)
   applicationIdentity.set(projected)
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (icon) {

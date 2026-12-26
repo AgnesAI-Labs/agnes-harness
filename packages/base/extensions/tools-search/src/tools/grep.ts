@@ -1,5 +1,4 @@
 import { isAbsolute, join } from 'node:path'
-import type { ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { scrubFeedback } from '../../../tools-core/src/guards/feedback.js'
 import { cutHead, guardedResult } from '../../../tools-core/src/guards/output.js'

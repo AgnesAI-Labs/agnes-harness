@@ -780,6 +780,9 @@ describe('turn timeline', () => {
     const shells = [...host.querySelectorAll<HTMLElement>('.conversation-turn')]
     expect(shells.map((shell) => shell.dataset.latest)).toEqual([undefined, 'true'])
     for (const shell of shells) {
+      const avatar = shell.querySelector('.process-identity > svg.process-avatar')
+      expect(avatar?.getAttribute('aria-hidden')).toBe('true')
+      expect(avatar?.querySelector('circle')?.getAttribute('fill-opacity')).toBe('0.05')
       expect(shell.querySelector<HTMLElement>('.turn-status')?.hidden).toBe(true)
       expect(shell.querySelector<HTMLElement>('.turn-process')?.hidden).toBe(true)
       expect(shell.querySelector('.turn-done-check')).toBeNull()

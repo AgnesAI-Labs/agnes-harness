@@ -57,3 +57,9 @@ export const panelAuthoringGuidance =
         authorReference,
         `${authorReference.slice(0, skinReferenceAt)}\n\nSkin tokens and region selectors: call plugin_helper_guide(kind: skin). / 皮肤 token 与区域选择器见 plugin_helper_guide(kind: skin)。`,
       )
+
+// Non-panel templates need the complete files in the model's 32 KiB text budget.
+export const templateAuthoringGuidance = authoringGuidance.replace(
+  /\n\nApplication workbench \/ [\s\S]*?(?=\n\nSkin tokens \/ )/,
+  '\n\nApplication workbench / 应用业务工作台: plugin_helper_guide(kind: tool-with-panel).',
+)

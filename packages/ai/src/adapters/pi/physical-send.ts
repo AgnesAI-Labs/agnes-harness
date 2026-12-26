@@ -10,6 +10,9 @@ export const guardedApis = new Set([
   'google-vertex',
 ])
 
+/** Whether every request of this wire calls `onPhysicalDispatch` at the moment it leaves. */
+export const reportsPhysicalDispatch = (api: string): boolean => guardedApis.has(api)
+
 export const sendRefused = {
   type: 'error',
   reason: 'error',

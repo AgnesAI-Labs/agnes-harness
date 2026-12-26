@@ -177,12 +177,7 @@ export function ConfirmButton({
   const confirm = useAction(onConfirm)
   return (
     <>
-      <Button
-        variant={variant}
-        size="sm"
-        icon={icon && <Icon name={icon} size={14} />}
-        onClick={() => setOpen(true)}
-      >
+      <Button variant={variant} icon={icon && <Icon name={icon} size={14} />} onClick={() => setOpen(true)}>
         {label}
       </Button>
       <ConfirmDialog
@@ -216,7 +211,6 @@ export function SessionButton({
   return (
     <Button
       variant={variant}
-      size="sm"
       icon={<Icon name="session" size={14} />}
       onClick={() => {
         openSession(sessionId).catch((error) => notify(errorText(error)))
@@ -291,7 +285,7 @@ export function LoadState({ error, loading }: { error?: Error | undefined; loadi
 export function LoadMore({ onMore }: { onMore: () => void }) {
   const { t } = usePanel()
   return (
-    <Button variant="outline" size="sm" icon={<Icon name="chevron-down" size={14} />} onClick={onMore}>
+    <Button variant="outline" icon={<Icon name="chevron-down" size={14} />} onClick={onMore}>
       {t('loadMore')}
     </Button>
   )
@@ -308,7 +302,6 @@ export function StatusHead({ hint, settings }: { hint: string; settings?: Settin
       {settings && (
         <Button
           variant="ghost"
-          size="sm"
           icon={<Icon name="settings" />}
           onClick={() => navigate(settingsRoute(settings))}
         >
@@ -322,7 +315,7 @@ export function PageHead({ title, children }: { title: ReactNode; children?: Rea
   const { back, backLabel } = usePanel()
   return (
     <div className="dt-page-head">
-      <Button variant="ghost" size="sm" icon={<Icon name="chevron-left" />} onClick={back}>
+      <Button variant="ghost" icon={<Icon name="chevron-left" />} onClick={back}>
         {backLabel}
       </Button>
       <div className="dt-page-title">
@@ -332,6 +325,14 @@ export function PageHead({ title, children }: { title: ReactNode; children?: Rea
     </div>
   )
 }
+export function SetupNotice({ problem }: { problem: SetupProblem }) {
+  return (
+    <Banner tone="error" action={<CheckSetupButton />}>
+      <SetupMessage problem={problem} lead />
+    </Banner>
+  )
+}
+
 /** Trigger a host setup re-check and restart, prompting for confirmation when running Assignments would be interrupted. */
 export function CheckSetupButton() {
   const { t, call, notify, restart } = usePanel()
@@ -359,7 +360,6 @@ export function CheckSetupButton() {
   return (
     <Button
       variant="outline"
-      size="sm"
       icon={icon}
       disabled={action.busy}
       onClick={() => {

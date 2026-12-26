@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
   canonicalRowRevision,
   createTreeSnapshot,
+  pluginConfigDigest,
   type RowState,
   type RuntimeConvergenceReport,
   type TreeSnapshot,
@@ -89,16 +90,28 @@ describe('Task 7 convergence contracts', () => {
   })
 
   it('sorts row and record keys by Unicode code point without locale dependence', () => {
+    const keys = {
+      '\u{10000}x': 'prefix extension',
+      '\u{10000}': 'non-BMP',
+      '\uffff': 'BMP',
+      a: 'lowercase',
+      Z: 'uppercase',
+    }
     const snapshot = createTreeSnapshot([
-      row('\u{1f600}', { '\u{1f600}': 1, '\ue000': 1, a: 1, Z: 1 }),
-      row('\ue000'),
+      row('\u{10000}x'),
+      { ...row('\u{10000}', keys), isolate: keys },
+      row('\uffff'),
       row('a'),
       row('Z'),
     ])
 
-    expect(snapshot.rows.map(({ id }) => id)).toEqual(['Z', 'a', '\ue000', '\u{1f600}'])
-    const configured = snapshot.rows.find(({ id }) => id === '\u{1f600}')
-    expect(Object.keys(configured?.config as object)).toEqual(['Z', 'a', '\ue000', '\u{1f600}'])
+    const order = ['Z', 'a', '\uffff', '\u{10000}', '\u{10000}x']
+    const configured = snapshot.rows.find(({ id }) => id === '\u{10000}')
+    expect(snapshot.rows.map(({ id }) => id)).toEqual(order)
+    expect(Object.keys(configured?.config ?? {})).toEqual(order)
+    expect(Object.keys(configured?.isolate ?? {})).toEqual(order)
+    expect(snapshot.hash).toBe('83445ded1efd7b69c4a7ef8056475cda132b2b4656417a0de8c9159fa43374b4')
+    expect(pluginConfigDigest(keys)).toBe('b8c73d0229d15039a3888b522dc36d2659a620319a5e25540155957f52a88873')
   })
 
   it('keeps the Task 7 report independent from Task 8 runtime targets', () => {

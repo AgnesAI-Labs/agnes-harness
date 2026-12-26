@@ -60,6 +60,7 @@ describe('Node package admin client', () => {
     const endpoint = fakeEndpoint({
       initialize: fakeEndpoint({}).initialize,
       '_agnes/v1/packages.catalog.list': () => ({ items: [], nextCursor: null }),
+      '_agnes/v1/packages.catalog.refresh': () => ({ items: [], nextCursor: null }),
       '_agnes/v1/packages.catalog.get': () => ({
         id: 'example',
         version: '1.0.0',
@@ -95,6 +96,7 @@ describe('Node package admin client', () => {
     })
     try {
       await client.packages.catalog.list({ profile })
+      await client.packages.catalog.refresh({ profile })
       await client.packages.catalog.get({ profile, id: 'example' })
       await client.packages.list({ profile })
       expect(
@@ -175,6 +177,7 @@ describe('Node package admin client', () => {
       expect(endpoint.calls.map((call) => call.method)).toEqual([
         'initialize',
         '_agnes/v1/packages.catalog.list',
+        '_agnes/v1/packages.catalog.refresh',
         '_agnes/v1/packages.catalog.get',
         '_agnes/v1/packages.list',
         '_agnes/v1/packages.skillImport',

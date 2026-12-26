@@ -116,7 +116,7 @@ it.each([
     })
     expect(result.entries.find((entry) => entry.id === '@agnes/deliverables-ui')).toMatchObject({
       id: '@agnes/deliverables-ui',
-      version: '0.1.9',
+      version: '0.1.10',
       source: { ref: 'file:./bundled-plugins/deliverables-ui' },
     })
     for (const id of ['navigation-ui', 'conversation-ui'])

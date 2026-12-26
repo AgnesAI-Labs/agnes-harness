@@ -67,7 +67,7 @@ Complete the [build prerequisites](install.md). Use the three browser tutorials 
 The optional process probe below includes legacy profile-roster expectations that predate native UI admission. It is not a pass criterion for this tutorial or for session-pinned upgrades.
 
 ```sh
-pnpm --filter @agnes/cli build:local
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local
 node --import tsx tools/public-docs/smoke.mjs
 ```
 
@@ -79,8 +79,8 @@ The following are expected check labels. Use the actual exit code and `result.js
 PASS page-advertised WebSocket connects directly to daemon and reads session projection
 PASS installed backend tool invoked through CLI/daemon/worker
 PASS real HTTP BFF query and wrong-Origin refusal
-PASS linked service update v1 → v2
-PASS rollback denies calls until explicit trust/enable restores v1
+PASS service package update v1 → v2
+PASS rollback restores v1 through explicit trust and enable
 PASS disable/remove clears roster and denies stale service calls
 ```
 
@@ -99,7 +99,7 @@ See [verification](../maintainers/verification.md) for the full stages and basel
 ## Quick checks for developers
 
 ```sh
-pnpm exec vitest run tools/public-docs/examples.test.ts --maxWorkers=1
+mise exec -- node tools/toolchain/run.mjs exec vitest run tools/public-docs/examples.test.ts --maxWorkers=1
 ```
 
 These tests load the actual example modules and cover backend results, frontend mounting/cleanup, service integration, and refusal when a session or permission is missing. They give quick feedback after an example change. Full process tests and real browser acceptance remain separate checks.

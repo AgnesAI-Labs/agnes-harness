@@ -21,6 +21,8 @@ describe('protocol method tiers', () => {
 
   it('classifies every method and nothing else', () => {
     expect(Object.keys(METHOD_TIERS).sort()).toEqual(Object.keys(METHODS).sort())
+    expect(METHOD_TIERS['_agnes/v1/admin.history.searchCancelable']).toBe('admin')
+    expect(METHOD_TIERS['_agnes/v1/admin.history.cancel']).toBe('admin')
   })
 
   it.each([

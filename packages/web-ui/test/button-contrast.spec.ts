@@ -139,12 +139,30 @@ for (const theme of ['light', 'dark'])
       `<html class="${theme}"><head><style>${css}</style></head><body><main id="fixture"></main></body></html>`,
     )
     await page.addScriptTag({ content: fixture })
-    const primary = page.locator('.agh-btn--primary').first()
-    const secondary = page.locator('button.secondary-button')
-    const nativePrimary = page.locator('button.primary-button')
-    const defaultFill = theme === 'light' ? 'rgb(239, 241, 247)' : 'rgb(43, 48, 64)'
-    for (const button of [primary, nativePrimary, secondary])
-      await expect(button).toHaveCSS('background-color', defaultFill)
+    const primaryButtons = [
+      page.getByRole('button', { name: 'primary/outlined', exact: true }),
+      page.locator('button.primary-button'),
+    ]
+    const secondaryButtons = [
+      page.getByRole('button', { name: 'default/outlined', exact: true }),
+      page.locator('button.secondary-button'),
+    ]
+    const defaults =
+      theme === 'light'
+        ? (['rgb(50, 72, 175)', 'rgb(255, 255, 255)', 'rgba(50, 72, 175, 0.05)', 'rgb(50, 72, 175)'] as const)
+        : (['rgb(105, 131, 252)', 'rgb(32, 37, 36)', 'rgb(37, 46, 73)', 'rgb(180, 196, 255)'] as const)
+    const [primaryFill, primaryText, secondaryFill, secondaryText] = defaults
+    const expectDefaults = async () => {
+      for (const button of primaryButtons) {
+        await expect(button).toHaveCSS('background-color', primaryFill)
+        await expect(button).toHaveCSS('color', primaryText)
+      }
+      for (const button of secondaryButtons) {
+        await expect(button).toHaveCSS('background-color', secondaryFill)
+        await expect(button).toHaveCSS('color', secondaryText)
+      }
+    }
+    await expectDefaults()
 
     const skin = {
       '--agnes-button-primary-bg': '#137253',
@@ -157,20 +175,28 @@ for (const theme of ['light', 'dark'])
       for (const [name, value] of Object.entries(tokens))
         document.documentElement.style.setProperty(name, value)
     }, skin)
-    for (const button of [primary, nativePrimary]) {
+    for (const button of primaryButtons) {
       await expect(button).toHaveCSS('background-color', 'rgb(19, 114, 83)')
       await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)')
       await button.hover()
       await expect(button).toHaveCSS('background-color', 'rgb(8, 89, 65)')
     }
-    await expect(secondary).toHaveCSS('background-color', 'rgb(226, 245, 236)')
-    await expect(secondary).toHaveCSS('color', 'rgb(21, 73, 51)')
-    await secondary.hover()
-    await expect(secondary).toHaveCSS('color', 'rgb(21, 73, 51)')
+    for (const button of secondaryButtons) {
+      await expect(button).toHaveCSS('background-color', 'rgb(226, 245, 236)')
+      await expect(button).toHaveCSS('color', 'rgb(21, 73, 51)')
+      await button.hover()
+      await expect(button).toHaveCSS('color', 'rgb(21, 73, 51)')
+    }
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)))
+    const scan = await new AxeBuilder({ page })
+      .include('button.secondary-button')
+      .withRules(['color-contrast'])
+      .analyze()
+    expect([...scan.violations, ...scan.incomplete], `${theme}/skinned secondary hover`).toEqual([])
+    expect(scan.passes.find(({ id }) => id === 'color-contrast')?.nodes).toHaveLength(1)
     await page.mouse.move(0, 0)
     await page.evaluate((names) => {
       for (const name of names) document.documentElement.style.removeProperty(name)
     }, Object.keys(skin))
-    for (const button of [primary, nativePrimary, secondary])
-      await expect(button).toHaveCSS('background-color', defaultFill)
+    await expectDefaults()
   })

@@ -83,8 +83,15 @@ const inspectCalls = (fetcher: Fetcher) =>
 
 async function openSourceDialog(): Promise<void> {
   ;(document.getElementById('install-source') as HTMLButtonElement).click()
-  await vi.waitFor(() => expect(document.querySelector('[data-testid=plugin-install-source]')).not.toBeNull())
-  ;(document.querySelector('[data-testid=plugin-install-source]') as HTMLButtonElement).click()
+  const item = await vi.waitFor(() => {
+    const action = document.querySelector<HTMLElement>('[data-testid=plugin-install-source]')
+    if (!action) throw new Error('Missing install source action')
+    return action
+  })
+  const menu = item.closest('.agnes-ui-text-menu [role="menu"]')
+  expect(menu).not.toBeNull()
+  expect(menu?.querySelector('[aria-selected="true"], [data-checked="true"]')).toBeNull()
+  item.click()
 }
 
 /** React 的 value tracker 会忽略「直接赋值」的字段变更：必须用原型原生 setter 写值再派发事件。 */

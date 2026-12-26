@@ -1,27 +1,43 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { SEAM_KINDS } from '@agnes/extension-api/seams'
 import { buildRuntimeTarget, encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { matchesGenerationBuildInputs, sameGenerationCodeAndSources } from '../src/generation-equivalence.js'
 import type { RuntimePluginSnapshot } from '../src/package-plugin-loader.js'
 import { RuntimeGenerationSnapshotStore } from '../src/runtime-snapshots-generations.js'
 import { generationResourcesDigest } from '../src/runtime-snapshots-resources.js'
 
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    readdirSync: vi.fn(actual.readdirSync),
+    renameSync: vi.fn(actual.renameSync),
+    rmSync: vi.fn(actual.rmSync),
+  }
+})
+const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+
 const homes: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
+  vi.mocked(readdirSync).mockReset()
+  vi.mocked(renameSync).mockReset()
+  vi.mocked(rmSync).mockReset()
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
@@ -29,6 +45,31 @@ const SELECTIONS = Object.fromEntries(
   SEAM_KINDS.map((kind) => [kind, { provider: `${kind}-provider`, version: '1.0.0' }]),
 )
 const holder = (pid: number): string => JSON.stringify({ pid })
+const HOUR_MS = 60 * 60_000
+
+function publishReference(
+  root: string,
+  kind: 'sessions' | 'heads',
+  key: string,
+  generationId: string,
+  damaged = false,
+): string {
+  const directory = join(root, kind)
+  mkdirSync(directory, { recursive: true })
+  const file = join(directory, `${createHash('sha256').update(key).digest('hex')}.json`)
+  writeFileSync(
+    file,
+    damaged
+      ? '{'
+      : JSON.stringify({
+          ...(kind === 'sessions'
+            ? { sessionKey: key, formatVersion: 1, seams: [] }
+            : { compositionKey: key }),
+          generationId,
+        }),
+  )
+  return file
+}
 
 function deadPid(): number {
   const child = spawnSync(process.execPath, ['-e', ''])
@@ -42,7 +83,7 @@ function fixture() {
   const generation = (files: Record<string, string>, ageMs = 0): string => {
     const id = randomUUID(),
       directory = join(store.root, id)
-    mkdirSync(directory, { recursive: true })
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(directory, name), bytes)
     const when = new Date(Date.now() - ageMs)
     utimesSync(directory, when, when)
@@ -78,6 +119,266 @@ describe('generation collection with unreadable owner metadata', () => {
     const id = generation({ 'generation.json': '{"id":' }, 60 * 60_000)
     store.pin('session-a', id, [])
     expect(await store.collect(new Set())).toEqual([])
+  })
+})
+
+describe('generation claim batches', () => {
+  const expiredClaim = (root: string, id: string) => join(root, `${id}.deleting-${Date.now() - HOUR_MS}-old`)
+
+  it.each(['vacant', 'occupied'])(
+    'protects an expired claim with a live owner when the destination is %s',
+    async (destination) => {
+      const { store, generation } = fixture()
+      const owner = holder(process.pid)
+      const id = generation({ 'owner.json': owner, 'generation.json': 'original' })
+      const directory = join(store.root, id)
+      renameSync(directory, expiredClaim(store.root, id))
+      if (destination === 'occupied') mkdirSync(directory)
+
+      expect(await store.collect(new Set())).toEqual([])
+      if (destination === 'vacant') {
+        expect(readdirSync(store.root)).toEqual([id])
+        expect(readFileSync(join(directory, 'owner.json'), 'utf8')).toBe(owner)
+      } else {
+        expect(readdirSync(directory)).toEqual([])
+        const claims = readdirSync(store.root).filter((name) => name.startsWith(`${id}.deleting-`))
+        expect(claims).toHaveLength(1)
+        const [claim] = claims
+        if (!claim) throw new Error('The expired claim was lost')
+        expect(readFileSync(join(store.root, claim, 'owner.json'), 'utf8')).toBe(owner)
+        expect(readFileSync(join(store.root, claim, 'generation.json'), 'utf8')).toBe('original')
+      }
+    },
+  )
+
+  it('protects an unknown owner while collecting a dead owner in the same batch', async () => {
+    const { store, generation } = fixture()
+    const unknownOwner = JSON.stringify({ pid: process.pid, startId: 'unverifiable' })
+    const unknown = generation({ 'owner.json': unknownOwner })
+    const dead = generation({ 'owner.json': holder(deadPid()) })
+    for (const id of [unknown, dead]) renameSync(join(store.root, id), expiredClaim(store.root, id))
+    const collector = new RuntimeGenerationSnapshotStore(join(store.root, '..'), {
+      liveness: {
+        startId: 'collector',
+        isRunning: async () => {
+          throw new Error('process identity unavailable')
+        },
+      },
+    })
+
+    expect(await collector.collect(new Set())).toEqual([dead])
+    expect(readdirSync(store.root)).toEqual([unknown])
+    expect(readFileSync(join(store.root, unknown, 'owner.json'), 'utf8')).toBe(unknownOwner)
+  })
+
+  it('rechecks the owner record after probing an expired claim', async () => {
+    const { store, generation } = fixture()
+    const id = generation({ 'owner.json': JSON.stringify({ pid: deadPid(), startId: 'exited' }) })
+    renameSync(join(store.root, id), expiredClaim(store.root, id))
+    const liveOwner = holder(process.pid)
+    const collector = new RuntimeGenerationSnapshotStore(join(store.root, '..'), {
+      liveness: {
+        startId: 'collector',
+        isRunning: async () => {
+          const claim = readdirSync(store.root).find((name) => name.startsWith(`${id}.deleting-`))
+          if (!claim) throw new Error('The generation was not claimed')
+          writeFileSync(join(store.root, claim, 'owner.json'), liveOwner)
+          return false
+        },
+      },
+    })
+
+    expect(await collector.collect(new Set())).toEqual([])
+    expect(readFileSync(join(store.root, id, 'owner.json'), 'utf8')).toBe(liveOwner)
+  })
+
+  it('honors both grace periods when recovering empty claims', async () => {
+    const { store, generation } = fixture()
+    const freshClaim = generation({}, HOUR_MS)
+    const recent = join(store.root, `${freshClaim}.deleting-${Date.now()}-recent`)
+    renameSync(join(store.root, freshClaim), recent)
+    const freshDirectory = generation({})
+    renameSync(join(store.root, freshDirectory), expiredClaim(store.root, freshDirectory))
+    const stale = generation({}, HOUR_MS)
+    renameSync(join(store.root, stale), expiredClaim(store.root, stale))
+
+    expect(await store.collect(new Set())).toEqual([stale])
+    expect(readdirSync(store.root).sort()).toEqual([freshDirectory, basename(recent)].sort())
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HOUR_MS)
+    expect([...(await store.collect(new Set()))].sort()).toEqual([freshClaim, freshDirectory].sort())
+    expect(readdirSync(store.root)).toEqual([])
+  })
+
+  it('honors keep and permits explicitly retired owners when recovering expired claims', async () => {
+    const { store, generation } = fixture()
+    const id = generation({ 'owner.json': holder(process.pid) })
+    const directory = join(store.root, id)
+    const retired = new Set([id])
+    renameSync(directory, expiredClaim(store.root, id))
+
+    expect(await store.collect(new Set([id]), retired)).toEqual([])
+    expect(readdirSync(store.root)).toEqual([id])
+    renameSync(directory, expiredClaim(store.root, id))
+    expect(await store.collect(new Set(), retired)).toEqual([id])
+    expect(readdirSync(store.root)).toEqual([])
+  })
+
+  it('rereads both kinds of reference after the last claim in each batch', async () => {
+    const { store, generation } = fixture()
+    const owner = holder(deadPid())
+    const ids = Array.from({ length: 9 }, () => generation({ 'owner.json': owner, 'generation.json': '{}' }))
+    const claimed: string[] = []
+    let restoredBeforeNextBatch = false
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      fs.renameSync(from, to)
+      if (!String(to).includes('.deleting-')) return
+      const id = basename(String(from))
+      claimed.push(id)
+      const [first] = claimed
+      if (first && claimed.length === 2) publishReference(store.root, 'sessions', 'first-batch', first)
+      if (first && claimed.length === 9) {
+        restoredBeforeNextBatch = existsSync(join(store.root, first))
+        publishReference(store.root, 'heads', 'next-batch', id)
+      }
+    })
+
+    const removed = await store.collect(new Set())
+    expect(restoredBeforeNextBatch).toBe(true)
+    const kept = [store.session('first-batch')?.generationId, store.headId('next-batch')]
+    expect(kept).toEqual([claimed[0], claimed[8]])
+    expect([...removed].sort()).toEqual(ids.filter((id) => !kept.includes(id)).sort())
+    expect(readdirSync(store.root).sort()).toEqual([...kept, 'heads', 'sessions'].sort())
+  })
+
+  it.each(['one store', 'separate instances'])(
+    'counts each successful deletion once with concurrent collectors sharing %s',
+    async (mode) => {
+      const { store, generation } = fixture()
+      const other = mode === 'one store' ? store : new RuntimeGenerationSnapshotStore(join(store.root, '..'))
+      const owner = holder(deadPid())
+      const first = generation({ 'owner.json': owner })
+      const stale = generation({ 'owner.json': owner })
+      renameSync(join(store.root, stale), expiredClaim(store.root, stale))
+      const live = generation({ 'owner.json': holder(process.pid) })
+      renameSync(join(store.root, live), expiredClaim(store.root, live))
+
+      const results = await Promise.all([store.collect(new Set()), other.collect(new Set())])
+      expect(results.flat().sort()).toEqual([first, stale].sort())
+      expect(readdirSync(store.root)).toEqual([live])
+      expect(readFileSync(join(store.root, live, 'owner.json'), 'utf8')).toBe(holder(process.pid))
+      expect(await store.collect(new Set())).toEqual([])
+    },
+  )
+
+  it.each(['damaged pin', 'unreadable heads directory'])(
+    'restores the entire pending batch when it encounters %s',
+    async (reason) => {
+      const { store, generation } = fixture()
+      const owner = holder(deadPid())
+      const ids = Array.from({ length: 3 }, () =>
+        generation({ 'owner.json': owner, 'generation.json': '{}' }),
+      )
+      const [stale] = ids
+      if (!stale) throw new Error('The expired claim fixture was not created')
+      renameSync(join(store.root, stale), expiredClaim(store.root, stale))
+      const error = Object.assign(new Error('cannot list heads'), { code: 'EIO' })
+      let damage: string | undefined
+      let claims = 0
+      vi.mocked(renameSync).mockImplementation((from, to) => {
+        fs.renameSync(from, to)
+        if (String(to).includes('.deleting-') && ++claims === 2) {
+          if (reason === 'damaged pin')
+            damage = publishReference(store.root, 'sessions', 'damaged', basename(String(from)), true)
+          else
+            vi.mocked(readdirSync).mockImplementation((path, options) => {
+              if (path === join(store.root, 'heads')) throw error
+              return fs.readdirSync(path, options)
+            })
+        }
+      })
+
+      const collecting = store.collect(new Set())
+      if (reason === 'damaged pin') {
+        await expect(collecting).resolves.toEqual([])
+        if (!damage) throw new Error('The damaged pin was not published')
+        expect(store.corruptEntries()).toEqual([expect.objectContaining({ file: damage })])
+        rmSync(damage)
+      } else {
+        await expect(collecting).rejects.toBe(error)
+        vi.mocked(readdirSync).mockReset()
+      }
+      expect(readdirSync(store.root).filter((name) => name.includes('.deleting-'))).toEqual([])
+      expect(ids.map((id) => readFileSync(join(store.root, id, 'generation.json'), 'utf8'))).toEqual([
+        '{}',
+        '{}',
+        '{}',
+      ])
+      vi.mocked(renameSync).mockReset()
+      expect([...(await store.collect(new Set()))].sort()).toEqual(ids.sort())
+    },
+  )
+
+  it('restores the pending batch and leaves later candidates for retry after a claim error', async () => {
+    const { store, generation } = fixture()
+    const owner = holder(deadPid())
+    const ids = Array.from({ length: 3 }, () => generation({ 'owner.json': owner, 'generation.json': '{}' }))
+    vi.mocked(renameSync)
+      .mockImplementationOnce(fs.renameSync)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('cannot claim generation'), { code: 'EIO' })
+      })
+
+    expect(await store.collect(new Set())).toEqual([])
+    expect(readdirSync(store.root).sort()).toEqual([...ids].sort())
+    expect([...(await store.collect(new Set()))].sort()).toEqual(ids.sort())
+  })
+
+  it('leaves a failed removal recoverable and restores every other pending claim', async () => {
+    const { store, generation } = fixture()
+    const owner = holder(deadPid())
+    const ids = Array.from({ length: 3 }, () => generation({ 'owner.json': owner, 'generation.json': '{}' }))
+    const error = Object.assign(new Error('cannot finish removing claim'), { code: 'EBUSY' })
+    vi.mocked(rmSync).mockImplementationOnce((path) => {
+      fs.rmSync(join(String(path), 'generation.json'))
+      throw error
+    })
+    await expect(store.collect(new Set())).rejects.toBe(error)
+    const left = readdirSync(store.root)
+    const claims = left.filter((name) => name.includes('.deleting-'))
+    expect(claims).toHaveLength(1)
+    const [failedClaim] = claims
+    if (!failedClaim) throw new Error('The partial claim was lost')
+    expect(existsSync(join(store.root, failedClaim, 'owner.json'))).toBe(true)
+    expect(left.filter((name) => !claims.includes(name)).sort()).toEqual(
+      ids.filter((id) => !failedClaim.startsWith(id)).sort(),
+    )
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HOUR_MS)
+    expect([...(await store.collect(new Set()))].sort()).toEqual(ids.sort())
+  })
+
+  it('leaves the claim intact when restoration would replace a new empty directory', async () => {
+    const { store, generation } = fixture()
+    const id = generation({ 'owner.json': holder(deadPid()), 'generation.json': 'original' })
+    const original = join(store.root, id)
+    let claim: string | undefined
+    vi.mocked(renameSync).mockImplementationOnce((from, to) => {
+      fs.renameSync(from, to)
+      claim = String(to)
+      mkdirSync(original, { mode: 0o700 })
+      publishReference(store.root, 'sessions', 'in-flight', id)
+    })
+
+    expect(await store.collect(new Set())).toEqual([])
+    expect(readdirSync(original)).toEqual([])
+    if (!claim) throw new Error('The generation was not claimed')
+    expect(readFileSync(join(claim, 'generation.json'), 'utf8')).toBe('original')
+    rmSync(original, { recursive: true })
+    expect(await store.collect(new Set())).toEqual([])
+    expect(existsSync(original)).toBe(false)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HOUR_MS)
+    expect(await store.collect(new Set())).toEqual([])
+    expect(readFileSync(join(original, 'generation.json'), 'utf8')).toBe('original')
+    expect(readdirSync(store.root).sort()).toEqual([id, 'sessions'].sort())
   })
 })
 
@@ -122,7 +423,7 @@ describe('durable composition head', () => {
     const next = create(store, 'c')
     store.setHead('composition-a', next.id)
     expect(await other.collect(new Set())).toEqual([snapshot.id])
-    writeFileSync(join(store.root, 'heads', readdirSync(join(store.root, 'heads'))[0]!), '{')
+    publishReference(store.root, 'heads', 'composition-a', next.id, true)
     expect(other.reusableHead('composition-a', expected('c'))).toBeUndefined()
   })
 
@@ -322,7 +623,8 @@ describe('adopt, pin and collect across stores', () => {
     const collector = new RuntimeGenerationSnapshotStore(home, {
       liveness: {
         startId: 'collector',
-        isRunning: async () => {
+        isRunning: async (_pid, startId) => {
+          if (startId === 'collector') return true
           const entry = stop(++probes)
           entry.mark()
           await entry.gate
@@ -343,32 +645,67 @@ describe('adopt, pin and collect across stores', () => {
     return { worker, collector, old, newer, stop }
   }
 
-  it('keeps a generation another worker adopted after the collector checked it', async () => {
-    const { worker, collector, old, newer, stop } = scenario()
-    const collecting = collector.collect(new Set())
-    await stop(1).reached
-    // The head returns to the old generation, another worker adopts it, then the head moves on again.
-    worker.setHead('composition-a', old.id)
-    expect(
-      new RuntimeGenerationSnapshotStore(join(worker.root, '..')).reusableHead('composition-a', expected('a'))
-        ?.id,
-    ).toBe(old.id)
-    worker.setHead('composition-a', newer.id)
-    // Whether the verdict probes the recorded adopter again depends on which adopter it meets first.
-    stop(1).open()
-    stop(2).open()
-    expect(await collecting).toEqual([])
-    expect(worker.read(old.id).id).toBe(old.id)
-  })
+  it.each(['the collector', 'another store'])(
+    'keeps a generation adopted by %s after the first holder check',
+    async (mode) => {
+      const { worker, collector, old, newer, stop } = scenario()
+      const adopter =
+        mode === 'the collector' ? collector : new RuntimeGenerationSnapshotStore(join(worker.root, '..'))
+      const collecting = collector.collect(new Set())
+      await stop(1).reached
+      // The head returns to the old generation long enough for the adopter to bind it.
+      worker.setHead('composition-a', old.id)
+      expect(adopter.reusableHead('composition-a', expected('a'))?.id).toBe(old.id)
+      worker.setHead('composition-a', newer.id)
+      // Whether the verdict probes the dead adopter again depends on which adopter it meets first.
+      stop(1).open()
+      stop(2).open()
+      expect(await collecting).toEqual([])
+      expect(worker.read(old.id).id).toBe(old.id)
+    },
+  )
 
   it('keeps a generation another worker pinned after the collector checked it', async () => {
     const { worker, collector, old, stop } = scenario()
     const collecting = collector.collect(new Set())
     await stop(1).reached
-    worker.pin('session-a', old.id, [])
+    const loop = { id: 'loop', version: '1.0.0' }
+    worker.pin('session-a', old.id, [], loop)
     stop(1).open()
+    stop(2).open()
     expect(await collecting).toEqual([])
-    expect(worker.read(worker.session('session-a')!.generationId).id).toBe(old.id)
+    expect(worker.session('session-a')).toMatchObject({ generationId: old.id, loop })
+    expect(worker.read(old.id).id).toBe(old.id)
+  })
+
+  it.each(['sessions', 'heads'] as const)(
+    'keeps a claimed generation when an in-flight writer publishes to %s during the holder probe',
+    async (kind) => {
+      const { worker, collector, old, stop } = scenario()
+      const collecting = collector.collect(new Set())
+      await stop(1).reached
+      stop(1).open()
+      await stop(2).reached
+      // The writer already checked the generation before the rename and is about to confirm it.
+      publishReference(worker.root, kind, 'in-flight', old.id)
+      stop(2).open()
+      expect(await collecting).toEqual([])
+      expect(worker.read(old.id).id).toBe(old.id)
+    },
+  )
+
+  it('keeps a claimed generation when an adopter record arrives during the final holder probe', async () => {
+    const { worker, collector, old, stop } = scenario()
+    const collecting = collector.collect(new Set())
+    await stop(1).reached
+    stop(1).open()
+    await stop(2).reached
+    const claim = readdirSync(worker.root).find((name) => name.startsWith(`${old.id}.deleting-`))
+    if (!claim) throw new Error('The generation was not claimed')
+    writeFileSync(join(worker.root, claim, 'adopters', 'new-holder'), holder(process.pid))
+    stop(2).open()
+    expect(await collecting).toEqual([])
+    expect(worker.read(old.id).id).toBe(old.id)
   })
 
   it('refuses every new reference once the generation is claimed, and removes it', async () => {
@@ -378,7 +715,9 @@ describe('adopt, pin and collect across stores', () => {
     stop(1).open()
     // The claim is made; the verdict (second probe) has not been reached.
     await stop(2).reached
-    expect(() => worker.pin('session-a', old.id, [])).toThrow('E_GENERATION_SNAPSHOT_MISSING')
+    expect(() => worker.pin('session-a', old.id, [], { id: 'loop', version: '1.0.0' })).toThrow(
+      'E_GENERATION_SNAPSHOT_MISSING',
+    )
     expect(worker.session('session-a')).toBeUndefined()
     expect(() => worker.setHead('composition-b', old.id)).toThrow('E_GENERATION_SNAPSHOT_MISSING')
     expect(worker.headId('composition-b')).toBeUndefined()

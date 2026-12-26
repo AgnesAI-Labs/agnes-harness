@@ -137,6 +137,7 @@ export {
   type TraceRow,
   traceRowBuilder,
 } from './trace.js'
+export { createTraceViewPreferences } from './trace-view-memory.js'
 export type { TranscriptHandle, TranscriptMeta, TranscriptRefinementActions } from './transcript.js'
 
 /** The contribution half of one built-in `web:` row. */

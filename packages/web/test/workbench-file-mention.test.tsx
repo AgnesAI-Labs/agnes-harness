@@ -22,20 +22,26 @@ it('opens Windows resource links through the real Dock and FilesPanel request pa
   const message = document.getElementById('message') as HTMLElement
   const session = {
     id: 'windows-mention',
-    workspaceList: vi.fn(async (path: string) => ({
-      path,
-      truncated: false,
-      entries: path === '' ? [{ name: 'src', kind: 'directory' }] : [{ name: '中文 #%.ts', kind: 'file' }],
-    })),
-    workspaceRead: vi.fn(async (path: string) => ({
-      path,
-      text: 'const opened = true',
-      binary: false,
-      truncated: false,
-      size: 19,
-      revision: 'r',
-      observedAt: '2026-10-15T00:00:00Z',
-    })),
+    workspaceList: vi.fn(async (path: string, { signal }: { signal?: AbortSignal } = {}) => {
+      signal?.throwIfAborted()
+      return {
+        path,
+        truncated: false,
+        entries: path === '' ? [{ name: 'src', kind: 'directory' }] : [{ name: '中文 #%.ts', kind: 'file' }],
+      }
+    }),
+    workspaceRead: vi.fn(async (path: string, { signal }: { signal?: AbortSignal } = {}) => {
+      signal?.throwIfAborted()
+      return {
+        path,
+        text: 'const opened = true',
+        binary: false,
+        truncated: false,
+        size: 19,
+        revision: 'r',
+        observedAt: '2026-10-15T00:00:00Z',
+      }
+    }),
   }
   try {
     renderRegion(
@@ -56,12 +62,17 @@ it('opens Windows resource links through the real Dock and FilesPanel request pa
       const mention = fileMentionOf(fileMentionBlock(original))!
       renderRegion(message, <FileMentionChip mention={mention} onOpen={fileMentionLinks.open} />)
       flushSync(() => message.querySelector<HTMLButtonElement>('button')!.click())
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('true'),
-      )
-      expect(session.workspaceList).toHaveBeenCalledWith('src')
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-path="src/中文 #%.ts"]')).not.toBeNull()
+      })
+      expect(session.workspaceList).toHaveBeenCalledWith('src', { signal: expect.any(AbortSignal) })
       if (!directory) {
-        await vi.waitFor(() => expect(session.workspaceRead).toHaveBeenCalledWith('src/中文 #%.ts'))
+        await vi.waitFor(() =>
+          expect(session.workspaceRead).toHaveBeenCalledWith('src/中文 #%.ts', {
+            signal: expect.any(AbortSignal),
+          }),
+        )
         await vi.waitFor(() =>
           expect(document.getElementById('workbench-right')?.textContent).toContain('const opened = true'),
         )

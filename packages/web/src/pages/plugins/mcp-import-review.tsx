@@ -7,7 +7,7 @@ import {
   SettingsCheckbox,
   SettingsDetails,
   SettingsInput,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsState,
 } from '@agnes/web-ui'
 
@@ -50,6 +50,8 @@ export function McpImportReview({
   const preview = result.mcp
   if (!preview) return null
   const reviewing = result.state === 'prepared'
+  // Credential fields follow the current server selection. Testing and committing use the checked
+  // configuration, so server or sandbox changes need a fresh preview first.
   const credentials = preview.servers
     .filter((server) => selectedServers.includes(server.serverId))
     .flatMap((server) => server.requiredCredentials ?? [])
@@ -104,7 +106,7 @@ export function McpImportReview({
         <>
           <label className="mcp-import-credential" htmlFor="mcp-import-sandbox">
             {t('mcp.import.sandbox')}
-            <SettingsSelect
+            <SettingsPickerSelect
               id="mcp-import-sandbox"
               disabled={busy}
               value={sandboxProfile}
@@ -119,7 +121,7 @@ export function McpImportReview({
                   {t(`mcp.import.sandbox.${value}`)}
                 </option>
               ))}
-            </SettingsSelect>
+            </SettingsPickerSelect>
           </label>
           {sandboxProfile === 'off-with-warning' && (
             <SettingsState tone="error">{t('mcp.import.sandboxWarning')}</SettingsState>

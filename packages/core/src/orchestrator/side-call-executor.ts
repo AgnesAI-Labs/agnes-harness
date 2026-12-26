@@ -92,7 +92,8 @@ export type SideCallPlan = Readonly<{
 }>
 
 /** What the stream showed: the text, the latest usage, and how it ended. */
-type Observed = { text: string; usage?: Usage; error?: Failure; done: boolean }
+type Done = Extract<InferenceEvent, { type: 'done' }>['reason']
+type Observed = { text: string; usage?: Usage; error?: Failure; done?: Done }
 
 /** How a call ended, decided before its rows are built; the spend comes from the cost row. */
 type Ending = Readonly<{
@@ -588,7 +589,7 @@ async function dispatch(
   const elapsed = () => Math.max(0, Math.round(performance.now() - started))
   const projected = audit.projectedCredits
   const adapter = prepared.adapter
-  const seen: Observed = { text: '', done: false }
+  const seen: Observed = { text: '' }
   const paid = binding.compaction
     ? paidTransport(s, binding, projected, hold, permit, independent)
     : undefined
@@ -758,6 +759,7 @@ async function dispatch(
       invocationId: prepared.invocationId,
       output: audit.output,
       replayed: false,
+      done: seen.done,
     })
   }
 
@@ -770,7 +772,7 @@ async function dispatch(
         else if (event.type === 'usage') {
           seen.usage = event
         } else if (event.type === 'done') {
-          seen.done = true
+          seen.done = event.reason
           reasons.push(event.reason)
         } else if (event.type === 'toolcall_end' || event.type === 'toolcall_delta') toolCall = true
         else if (event.type === 'deviation') deviation = true

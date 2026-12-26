@@ -62,7 +62,12 @@ describe('conversation leaf renderers', () => {
     const details = required<HTMLElement>(actions.element, '.turn-usage')
     const summary = required<HTMLElement>(details, '.turn-meta')
     try {
-      actions.update({ turn: completedTurn(), finalText: 'answer', settled: true })
+      const turn = completedTurn({ finalModel: 'demo-model' })
+      actions.update({ turn, finalText: 'answer', settled: true })
+      const meta = required(actions.element, '.turn-meta-text')
+      expect(summary.textContent).toBe('demo-model')
+      expect(summary.querySelector('time')).toBeNull()
+      expect(meta.querySelector('time')?.getAttribute('datetime')).toBe(turn.endedAt)
       setDisclosureOpen(details, true)
       summary.focus()
       actions.update({ turn: completedTurn({ durationMs: 4000 }), finalText: 'answer', settled: true })

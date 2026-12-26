@@ -61,6 +61,8 @@ Web session diagnostic ZIPs redact cloud Keys and the ticket segment of cloud co
 | Browser disconnected / task still running after stopping a client | Closing a client and canceling/stopping backend work are different actions; inspect backend history for the final state |
 | Import failure | Preserve input and error and reproduce with a redacted minimal fixture; do not directly edit the database |
 
+When a retryable main-model `RATE_LIMIT` includes a valid positive wait hint, AGH uses the longer of the provider's wait and its exponential backoff. The session preset's `model.timeout_ms` (600,000 ms by default) caps each such wait. A wait equal to the cap can proceed if the next request can start before the turn deadline. If the wait exceeds the cap, the turn ends with `RATE_LIMIT` and reports the wait and the cap. A soft or hard turn deadline that falls at or before both the required wait and the cap takes precedence and ends the turn with `TIMEOUT`. The provider's earliest retry time still applies.
+
 Catalog output capacity and a request's output allowance are different. The [DeepSeek Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) defaults to 8K in non-thinking mode when `max_tokens` is omitted. AGH therefore sends an explicit default of 32768 tokens for direct DeepSeek routes (root, `/v1` or `/beta`), capped by the model's catalog capacity. A model in AGH's known-model table (DeepSeek V4 flash and pro, and V4.1 flash builds such as `deepseek-v4.1-flash-1017`) served through any other OpenAI-compatible endpoint is sent the table's output limit, 256,000 tokens (DeepSeek lists 384K as the maximum), capped the same way, in the `max_tokens` field unless the model's `compat.maxTokensField` names another: a gateway that is sent no allowance applies its own default, and may ignore `max_completion_tokens`. A preset's explicit `model.max_tokens`, request hook, tree permit or compaction limit still takes precedence. This does not raise catalog capacity, conservative child-budget holds or compaction reservations. For a different allowance, use a supported value in the [preset definition](../reference/configuration.md).
 
 macOS daemon identity uses the kernel boot-session UUID, PID and the process's saved start timestamp; calendar-clock adjustments do not change it. Old owner/discovery records remain readable. An exact legacy identity match creates a private boot-bound migration witness without rewriting the old daemon's records. After that verification, status and stop remain valid across clock adjustments. If an old record has already drifted before verification, its boot cannot be established: status conservatively reports running and discovery/stop refuse unknown identity. No PID-only match, time tolerance or lock bypass is used.
@@ -75,7 +77,7 @@ If a worker fails before `hello` three consecutive times with the same determini
 
 Unexpected daemon errors may include a `diagnosticId`. Match it against `audit/daemon.jsonl` under the selected dataDir. Failed audit writes may instead return `diagnosticUnavailable`; this does not prove there was no error. Records should contain safe method/code/time fields, but still review them for private context before sharing.
 
-The supported home layout is described in [first run](getting-started.md). If AGH reports an unsupported layout, choose a new empty private directory with AGH_HOME; existing files remain untouched. `agh doctor --json` performs local checks; `agh doctor --probe` additionally contacts configured model services only when requested.
+If AGH reports an unsupported layout, choose a new empty private directory with AGH_HOME; existing files remain untouched.
 
 <a id="linux-diagnostics"></a>
 
@@ -86,6 +88,10 @@ The supported home layout is described in [first run](getting-started.md). If AG
 Linux daemon identity binds `/proc/sys/kernel/random/boot_id`, PID and `/proc/<pid>/stat` start ticks. Clock adjustments cannot change that identity. PID reuse and reboot change it; unreadable or malformed records remain unknown. Zombies/dead tasks retain a PID but cannot run a daemon and are reported dead. Never repair an unknown identity by matching only PID or by deleting locks.
 
 Missing native helpers require a rebuild for the current Node and architecture. Linux development builds use the host compiler; portable builds explicitly select `AGNES_NATIVE_BUILDER=glibc228` and require Docker; see [Linux builds](install.md#linux-build). A system-node GLIBC loader failure identifies the native cause; install a compatible build rather than upgrading system libc in place. For a browser launch failure, provision Chromium with `playwright install --with-deps chromium` before the gate; do not download a browser during tests. Native Computer Use is unavailable on Linux.
+
+## First-run checks
+
+See [first run](getting-started.md) for the single supported home layout. `agh home info` inspects that layout read-only. `agh doctor --json` runs local checks without contacting model services, and `agh doctor --probe` contacts configured model services only when requested.
 
 ## Deferred invocation chain corruption
 
@@ -101,7 +107,7 @@ Restore a known-good backup to an isolated directory, or recover a separate copy
 
 ## Check runtime status and version
 
-Open **Settings → Runtime diagnostics → Status check**. A full-width row above the four diagnostic groups shows the running build's embedded commit and the version-check status, with the same indicator dots as the diagnostic groups. The row does not display a check timestamp. There is no separate version card or check button. Changing the source checkout does not change the identity of an already running daemon; builds without Git metadata show an unknown commit.
+Open **Settings → Advanced & diagnostics → Status check**. A full-width row above the four diagnostic groups shows the running build's embedded commit and the version-check status, with the same indicator dots as the diagnostic groups. The row does not display a check timestamp. There is no separate version card or check button. Changing the source checkout does not change the identity of an already running daemon; builds without Git metadata show an unknown commit.
 
 Choose **Check** to run the status checks and compare the full running commit with official `AgnesAI-Labs/agnes-harness` `main`. The local backend anonymously reads Git's HTTPS reference advertisement; checking requires neither an installed Git executable nor a GitHub Token. It does not use the GitHub REST API, though network failures and Git service limits remain possible. Both checks run independently; each result remains visible if the other check fails. The shared button stays busy until both finish. The version result appears in the top row. A **Visit the official repository** link appears alongside the message only for different or unknown commits, or a failed check. It is hidden before checking and after a matching result. There is no update-notes dialog or credential selector. A difference does not determine which branch is newer.
 

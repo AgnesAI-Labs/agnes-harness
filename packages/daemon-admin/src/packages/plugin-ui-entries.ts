@@ -1,4 +1,8 @@
-import { type InstalledInventory, isRuntimePackageEligible } from '@agnes/package-manager'
+import {
+  type InstalledInventory,
+  installedCompanionRelease,
+  isRuntimePackageEligible,
+} from '@agnes/package-manager'
 import { PLUGIN_UI_ENTRIES_MAX_BYTES, type PluginUiEntriesResult, rpcError } from '@agnes/protocol'
 
 function compare(a: string, b: string): number {
@@ -26,8 +30,16 @@ export function projectPluginUiEntries(
   for (const row of packages.sort((a, b) => compare(a.id, b.id))) {
     const declared = row.uiEntries?.toSorted((a, b) => compare(a.rowId, b.rowId) || compare(a.id, b.id))
     if (!declared) continue
+    const release = installedCompanionRelease(row)
     for (const data of declared) {
-      const entry = { ...data, packageId: row.id, integrity: row.entry.integrity }
+      const entry = {
+        ...data,
+        packageId: row.id,
+        integrity: row.entry.integrity,
+        ...(release?.rowId === data.rowId && data.id === 'desktop-companion' && data.placement === 'sidebar'
+          ? { companion: release.companion }
+          : {}),
+      }
       bytes += Buffer.byteLength(JSON.stringify(entry)) + (entries.length ? 1 : 0)
       if (bytes > PLUGIN_UI_ENTRIES_MAX_BYTES) return { entries }
       entries.push(entry)

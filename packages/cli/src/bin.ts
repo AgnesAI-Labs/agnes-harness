@@ -316,6 +316,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
             ? {
                 desktopShutdown: desktop.shutdown,
                 ...(desktop.runtimeKey ? { desktopRuntimeKey: desktop.runtimeKey } : {}),
+                setDesktopActiveTasksChecker: (checker) => desktop.setActiveTasksChecker(checker),
                 onWebServerReady: (web) =>
                   desktop.reportReady({
                     url: `${web.url}/`,

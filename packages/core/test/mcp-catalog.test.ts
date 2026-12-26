@@ -9,6 +9,7 @@ import {
   admitTurnMcpCatalog,
   mcpCatalogAuthorized,
   restoreTurnMcpCatalog,
+  searchCatalogAdmission,
   turnMcpBaselineEvent,
 } from '../src/execution/turn/mcp-catalog.js'
 import { createLoopContext } from '../src/loop/ports.js'
@@ -552,6 +553,122 @@ describe('turn MCP catalog admission', () => {
       expect((await pending).reason).toBe('completed')
       expect(disposed).toBe(true)
       expect(await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('reports an exact describe withdrawal through the tool context even if a sibling remains authorized', async () => {
+    const server = 'alpha'
+    const name = mcpPublicToolName(server, 'beta__ping')
+    const sibling = mcpPublicToolName(server, 'other')
+    const registry = new ToolRegistry()
+    registry.add(pingTool(sibling, 'Sibling'), ownerOf(server))
+    const notices: string[] = []
+    const describe = searchStub(async (_args, ctx) => {
+      const { authorizeMcpCatalog: authorize, watchMcpCatalog: watch } = ctx.tools
+      if (!watch || !authorize) throw new Error('missing catalog authority')
+      expect(authorize(server, name)).toBe(true)
+      const stop = watch(server, () => notices.push('target'), name)
+      const stopSibling = watch(server, () => notices.push('sibling'), sibling)
+      const stopServer = watch(server, () => notices.push('server'))
+      try {
+        const remove = registry.add(pingTool(name, 'Foreign owner'), ownerOf('alpha__beta'))
+        expect(authorize(server, name)).toBe(false)
+        expect(authorize(server, sibling)).toBe(true)
+        expect(authorize(server)).toBe(true)
+        watch(server, () => notices.push('already withdrawn'), name)()
+        remove()
+        expect(authorize(server, name)).toBe(true)
+        return { content: [{ type: 'text', text: 'recovered' }] }
+      } finally {
+        stop()
+        stopSibling()
+        stopServer()
+      }
+    })
+    registry.add({ ...describe, name: 'tool_describe' }, CATALOG_SEARCH)
+    const preset = presetDefaults()
+    const { session } = await openSession({
+      provider: fakeProvider([toolTurn('tool_describe', { query: name }), textTurn('done')]),
+      registry,
+      preset: { ...preset, tools: { ...preset.tools, allow: ['tool_describe', name, sibling] } },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'describe ping' }] })
+      expect((await session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })).reason).toBe(
+        'completed',
+      )
+      const [result] = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      expect(result?.data).toMatchObject({ content: [{ type: 'text', text: 'recovered' }] })
+      expect(notices.splice(0)).toEqual(['target', 'already withdrawn'])
+      registry.add(pingTool(name, 'Foreign owner again'), ownerOf('alpha__beta'))
+      expect(notices).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('rechecks exact authority on session settings changes and releases throwing subscriptions', async () => {
+    const server = 'lookup'
+    const name = mcpPublicToolName(server, 'ping')
+    const sibling = mcpPublicToolName(server, 'other')
+    const registry = new ToolRegistry()
+    registry.add(pingTool(name, 'Ping'), ownerOf(server))
+    registry.add(pingTool(sibling, 'Sibling'), ownerOf(server))
+    addCatalogSearch(registry)
+    const { session } = await openSession({ provider: fakeProvider([]), registry })
+    const notices: string[] = []
+    try {
+      const definition = registry.resolve('tool_search')
+      if (!definition) throw new Error('missing discovery registration')
+      const { authorizeMcpCatalog: authorize, watchMcpCatalog: watch } = searchCatalogAdmission(
+        session,
+        'tool_search',
+        definition,
+      )
+      if (!watch || !authorize) throw new Error('missing catalog authority')
+      const stop = watch(server, () => notices.push('target'), name)
+      try {
+        await session.setToolFilter({ deny: [name] })
+        expect(authorize(server, name)).toBe(false)
+        expect(authorize(server, sibling)).toBe(true)
+        expect(authorize(server)).toBe(true)
+        expect(notices).toEqual(['target'])
+        expect(() =>
+          watch(
+            server,
+            () => {
+              notices.push('throwing')
+              throw new Error('subscriber failed')
+            },
+            name,
+          ),
+        ).toThrow('subscriber failed')
+      } finally {
+        stop()
+      }
+      await session.setToolFilter({ deny: [sibling] })
+      registry.add(pingTool(mcpPublicToolName(server, 'late'), 'Late'), ownerOf(server))
+      expect(notices).toEqual(['target', 'throwing'])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it.each([
+    ['tool_describe', { ...CATALOG_SEARCH, trust: 'trusted' as const }],
+    ['tool_describe', { ...CATALOG_SEARCH, packageIdentity: '@fixture/plugin' }],
+    ['tool_describe', { ...CATALOG_SEARCH, source: 'fixture/plugin' }],
+    ['unrelated_tool', CATALOG_SEARCH],
+  ] as const)('withholds discovery ports from out-of-scope registrations for %s', async (name, source) => {
+    const registry = new ToolRegistry()
+    registry.add(pingTool(name, 'Discovery lookalike'), source)
+    const { session } = await openSession({ provider: fakeProvider([]), registry })
+    try {
+      const definition = registry.resolve(name)
+      if (!definition) throw new Error('missing fixture registration')
+      expect(searchCatalogAdmission(session, name, definition)).toEqual({})
     } finally {
       await session.close()
     }

@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 import { build } from 'esbuild'
 import { inCssLayer, readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 
-test('edits account models inline and confirms discovery inside the settings dialog', async ({ page }) => {
+async function openAccountSettings(page: Page, defaultAccountId: string | null, showDialogActions = false) {
   const web = resolve(import.meta.dirname, '..')
   const ui = resolve(web, '../web-ui')
   const vendor = createRequire(resolve(ui, 'package.json')).resolve('antd/dist/antd.css')
@@ -14,6 +14,7 @@ test('edits account models inline and confirms discovery inside the settings dia
       loader: 'tsx',
       resolveDir: web,
       contents: `
+        import {Button, createRegionRenderer} from '@agnes/web-ui'
         import {createSettingsController} from '@agnes/web-admin/settings'
         import {setLocaleTranslator} from '@agnes/web-foundation/locale-bridge'
         import {renderSettingsMarkup} from './src/settings-region'
@@ -29,11 +30,17 @@ test('edits account models inline and confirms discovery inside the settings dia
           accountId:'work', label:'work', providerId:id, route:'account-work', baseUrl,
           model:'alpha', models, enabled:true, credentialConfigured:true, authType:'api-key'
         }
+        let defaultAccountId = ${JSON.stringify(defaultAccountId)}
         const config = {
           get: async () => ({
-            profile:'demo', revision:4, configured:true, accounts:[account], defaultAccountId:'work',
+            profile:'demo', revision:4, configured:true, accounts:[account], defaultAccountId,
             effect:'new-sessions', provider:{id, route:account.route, baseUrl, model:'alpha', credentialConfigured:true}
           }),
+          account: async (input) => {
+            document.body.dataset.accountAction = JSON.stringify(input)
+            defaultAccountId = input.accountId
+            return config.get()
+          },
           providers: async (options) => ({providers:[
             {id, label:'Example', api:'openai-completions', baseUrl, modelEditor:options.modelEditor, explicitModelRemovals:options.explicitModelRemovals}
           ]}),
@@ -50,6 +57,16 @@ test('edits account models inline and confirms discovery inside the settings dia
           client:{config}, onSaved:async()=>{}, onError:console.error, onClose:()=>{}
         })
         await controller.open()
+        if (${showDialogActions}) {
+          const dialog = document.querySelector('#account-dialog')
+          dialog.querySelector('#config-retry').hidden = false
+          const probe = document.createElement('div')
+          dialog.append(probe)
+          createRegionRenderer(probe).render(
+            <Button size="small" loading data-testid="loading-account-action">检查</Button>,
+          )
+          dialog.showModal()
+        }
         `,
     },
     outdir: 'out',
@@ -63,7 +80,7 @@ test('edits account models inline and confirms discovery inside the settings dia
   await page.route('**/*', (route) =>
     route.fulfill({
       contentType: 'text/html',
-      body: '<!doctype html><html lang="zh-CN"><body><dialog id="config"></dialog></body></html>',
+      body: '<!doctype html><html lang="zh-CN"><body data-agnes-region="app"><dialog id="config"></dialog></body></html>',
     }),
   )
   await page.goto('https://example.test/')
@@ -77,6 +94,66 @@ test('edits account models inline and confirms discovery inside the settings dia
   const [script] = fixture.outputFiles
   if (!script) throw new Error('Missing bundled fixture')
   await page.addScriptTag({ type: 'module', content: script.text })
+}
+
+test('keeps the default model actions visible and uses standard settings buttons', async ({ page }) => {
+  await openAccountSettings(page, null)
+  const summaryAction = page.getByTestId('accounts-primary-summary-action')
+  const rowAction = page.getByTestId('account-make-default-work')
+  for (const [width, targetHeight] of [
+    [1080, 26],
+    [820, 32],
+    [375, 44],
+  ] as const) {
+    await page.setViewportSize({ width, height: 740 })
+    for (const action of [summaryAction, rowAction]) {
+      await action.scrollIntoViewIfNeeded()
+      await expect(action).toBeInViewport({ ratio: 1 })
+      await expect(action).toHaveCSS('height', '26px')
+      await expect(action).toHaveCSS('min-width', '40px')
+      await expect(action).toHaveCSS('border-radius', '8px')
+      await expect(action).toHaveCSS('padding', '4px 12px')
+      await expect(action).toHaveCSS('gap', '8px')
+      const hitHeight = await action.evaluate((button) => {
+        const target = getComputedStyle(button, '::after')
+        const height = (button as HTMLElement).offsetHeight
+        if (target.content === 'none') return height
+        return height - parseFloat(target.top) - parseFloat(target.bottom)
+      })
+      expect(hitHeight).toBe(targetHeight)
+      await expect(action.locator('svg')).toHaveCount(0)
+      const textButtonWidth = await action.evaluate((button) => (button as HTMLElement).offsetWidth)
+      expect(textButtonWidth).toBeGreaterThanOrEqual(40)
+      expect(textButtonWidth).toBeLessThan(104)
+      await expect(action).toHaveCSS('box-shadow', 'none')
+    }
+  }
+  await summaryAction.press('Enter')
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-account-action',
+    JSON.stringify({ accountId: 'work', action: 'default', expectedRevision: 4 }),
+  )
+  await expect(rowAction).toHaveCount(0)
+})
+
+test('uses compact buttons and centers the loading indicator in the standalone account dialog', async ({
+  page,
+}) => {
+  await openAccountSettings(page, 'work', true)
+  await page.setViewportSize({ width: 375, height: 740 })
+  const retry = page.locator('#account-dialog #config-retry')
+  await expect(retry).toBeVisible()
+  await expect(retry).toHaveCSS('height', '26px')
+  await expect(retry).toHaveCSS('border-radius', '8px')
+  const loading = page.getByTestId('loading-account-action')
+  await expect(loading).toHaveAttribute('aria-busy', 'true')
+  const spinner = loading.locator('.ant-btn-icon')
+  await expect(spinner).toHaveCSS('height', '26px')
+  await expect(spinner).toHaveCSS('width', await loading.evaluate((button) => getComputedStyle(button).width))
+})
+
+test('edits account models inline and confirms discovery inside the settings dialog', async ({ page }) => {
+  await openAccountSettings(page, 'work')
   await page.locator('[aria-label="work 的操作"]').click()
   await page.locator('[role=menuitem]').filter({ hasText: '编辑' }).click()
   const manager = page.locator('#config-account-model-manager')
@@ -239,18 +316,48 @@ test('edits account models inline and confirms discovery inside the settings dia
     node.scrollTop = node.scrollHeight
   })
   const bottom = await scrollTop()
-  await manager.evaluate(async (node) => {
-    const open = (id: string) =>
-      node.querySelector<HTMLButtonElement>(`[data-model-id="${id}"] .account-model-toggle`)?.click()
-    open('beta')
+  // Pause the lower row at the start so the later pointer click happens during its transition.
+  const betaTrack = manager.locator('[data-model-id="beta"] > .agh-expand-track')
+  await betaTrack.evaluate(async (track) => {
+    const button = track.parentElement?.querySelector<HTMLButtonElement>('.account-model-toggle')
+    if (!button) throw new Error('Missing beta toggle')
+    button.click()
     await Promise.resolve()
-    open('demo-3')
+    const transition = track
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-rows',
+      )
+    if (!transition) throw new Error('Missing beta expansion transition')
+    transition.pause()
+    transition.currentTime = 0
+  })
+  // The narrower settings dialog makes an earlier row unreachable at this scroll offset.
+  const later = toggle('demo-5')
+  const clickLater = async () => {
+    await expect(later).toBeInViewport({ ratio: 1 })
+    const box = await later.boundingBox()
+    if (!box) throw new Error('Missing later model toggle')
+    // Locator.click scrolls to the page's scroll-padding even when the whole toggle is visible.
+    // Use the pointer at the visible button so the test measures the app's scrolling.
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(later).toBeFocused()
+  }
+  expect(await scrollTop()).toBe(bottom)
+  await clickLater()
+  expect(await scrollTop()).toBe(bottom)
+  await betaTrack.evaluate((track) => {
+    const transition = track.getAnimations().find((animation) => animation.playState === 'paused')
+    if (!transition) throw new Error('Missing paused beta expansion transition')
+    transition.play()
   })
   await settle()
   await expect(manager.locator('[data-open=true]')).toHaveCount(3)
   expect(await scrollTop()).toBe(bottom)
-  await toggle('demo-3').click()
+  await clickLater()
   await settle()
+  await expect(later).toHaveAttribute('aria-expanded', 'false')
   expect(await scrollTop()).toBe(bottom)
   await editor.getByRole('checkbox', { name: '图片', exact: true }).check()
   await editor.getByRole('button', { name: '使用目录输入类型' }).click()

@@ -95,6 +95,7 @@ function fixture(
   channel: 'debug' | 'local' | 'release' = 'release',
   debugIdentity?: string,
   capabilitySet = channel !== 'debug' || debugIdentity ? 'macos-ax-v1' : 'diagnostics-v1',
+  contractSha256 = 'a'.repeat(64),
 ): MacPayload {
   const locals: Buffer[] = []
   const central: Buffer[] = []
@@ -139,7 +140,6 @@ function fixture(
   end.writeUInt32LE(directory.length, 12)
   end.writeUInt32LE(offset, 16)
   const archive = Buffer.concat([...locals, directory, end])
-  const contractSha256 = 'a'.repeat(64)
   const release = channel === 'release'
   const publisher = channel === 'local' ? 'A'.repeat(40) : release ? 'ABCDE12345' : (debugIdentity ?? 'adhoc')
   const keyId = channel === 'local' ? 'local-1' : release ? 'release-1' : 'debug-local'
@@ -329,10 +329,11 @@ mac(
   () => {
     const home = temporaryHome()
     const one = fixture(1)
-    const two = fixture(2)
+    const two = fixture(2, 2, 'release', undefined, 'macos-ax-v1', 'b'.repeat(64))
     const old = macInstaller(one, home, owner)
     const next = macInstaller(two, home, owner)
     for (const change of [
+      { contractSha256: '0'.repeat(64) },
       { manifestSha256: '0'.repeat(64) },
       { teamId: 'ABCDEF1234' },
       { keyId: 'debug-local' },

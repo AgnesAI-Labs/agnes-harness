@@ -9,7 +9,7 @@ import {
   PluginSchemaFields,
   pluginSchemaDefault,
   reportSuccess,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsState,
   StatusMessage,
   useUiText,
@@ -294,7 +294,7 @@ export function PluginConfigPanel({
                     {entry.rowId}
                   </span>
                 ) : snapshot.entries.length > 1 ? (
-                  <SettingsSelect
+                  <SettingsPickerSelect
                     aria-label={t('row')}
                     data-testid="plugin-config-entry"
                     className="plugin-config-entry-select"
@@ -318,7 +318,7 @@ export function PluginConfigPanel({
                         {item.rowId}
                       </option>
                     ))}
-                  </SettingsSelect>
+                  </SettingsPickerSelect>
                 ) : null}
                 <span
                   className="plugin-config-reload-pill"

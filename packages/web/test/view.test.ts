@@ -1,6 +1,6 @@
 import type { EventEnvelope, UITimeline } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { durableApprovalActions, nodeText, recordRunEvent, webView } from '../src/view.js'
+import { durableApprovalActions, isTimelineBusy, nodeText, recordRunEvent, webView } from '../src/view.js'
 import { enT, zhT } from './helpers/locale.js'
 
 const timeline = (nodes: UITimeline['nodes'], phase: string | null = null): UITimeline => ({
@@ -51,7 +51,8 @@ describe('web projection adapter', () => {
     expect(webView(timeline([]), replay, zhT).status).not.toBe('已完成')
     const failure = recordRunEvent(active, event(10, 'turn/end', { reason: 'error', lastAssistantSeq: null }))
     expect(webView(timeline([]), failure, zhT).status).toBe('执行失败')
-    expect(webView(timeline([]), undefined, zhT).status).toBe('准备就绪')
+    expect(isTimelineBusy(undefined)).toBe(false)
+    expect(webView(timeline([]), undefined, zhT)).toMatchObject({ busy: false, status: '准备就绪' })
     const current = {
       id: 'turn:1',
       turn: 1,
@@ -132,9 +133,11 @@ describe('web projection adapter', () => {
       options: ['allow_once'],
       decisionRef: { sessionId: 's', id: 'opaque-ticket', revision: 1 },
     }
-    expect(webView(timeline([pending], 'parked'), undefined, zhT).approval?.decisionRef?.id).toBe(
-      'opaque-ticket',
-    )
+    expect(webView(timeline([pending], 'parked'), undefined, zhT)).toMatchObject({
+      busy: true,
+      approval: { decisionRef: { id: 'opaque-ticket' } },
+    })
+    expect(webView(timeline([pending]), undefined, zhT)).toMatchObject({ busy: false, approval: pending })
     const parked = timeline([pending], 'tools')
     parked.opState = {
       turn: 1,

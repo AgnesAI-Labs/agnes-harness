@@ -6,7 +6,7 @@ import {
   Button,
   SettingsBlock,
   SettingsItem,
-  SettingsSelect,
+  SettingsPickerSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useState } from 'react'
@@ -141,7 +141,7 @@ export function SavedSkillsBlock({ api }: { api: SavedSkillsApi }) {
       )}
       {available.length > 1 && (
         <SettingsItem label={t('skills.workspace')}>
-          <SettingsSelect
+          <SettingsPickerSelect
             id="refinement-skills-workspace"
             data-testid="refinement-skills-workspace"
             aria-label={t('skills.workspace')}
@@ -154,7 +154,7 @@ export function SavedSkillsBlock({ api }: { api: SavedSkillsApi }) {
                 {workspace.path}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
         </SettingsItem>
       )}
       {Boolean(error) && (

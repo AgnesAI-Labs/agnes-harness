@@ -10,7 +10,7 @@ import {
 import type { AntdRoot } from '@agnes/web-ui'
 import { AnimatedTagline, createRegionRenderer } from '@agnes/web-ui'
 import { Welcome, XProvider } from '@agnes/web-ui/x'
-import { type ReactElement, useEffect, useReducer, useSyncExternalStore } from 'react'
+import { type ReactElement, useEffect, useReducer, useState, useSyncExternalStore } from 'react'
 import { onBroadcast } from '../app/global-events.js'
 import { EMPTY_STATE_DSH_CHILDREN, EMPTY_STATE_SLOT, type EmptyStateRegionMount } from './contracts.js'
 
@@ -26,6 +26,7 @@ function DraftTagline({ text }: { text: string }) {
 export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }): ReactElement {
   const identity = useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
   const brand = applicationBrand(document.documentElement.lang)
+  const [brandPlaying, setBrandPlaying] = useState(true)
   return (
     <div data-agnes-region-owner="builtin" data-agnes-region-unit="empty-state">
       <div className="conversation-hero-dsh" data-agnes-conversation-hero={true}>
@@ -50,7 +51,26 @@ export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }):
           variant="borderless"
           rootClassName="empty-state-welcome"
           title={
-            <span className="empty-state-lockup">
+            <span
+              className="empty-state-lockup"
+              data-brand-playing={brandPlaying || undefined}
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'touch') return
+                for (const animation of event.currentTarget.getAnimations({ subtree: true })) {
+                  if (animation instanceof CSSAnimation && animation.animationName === 'home-brand-flow') {
+                    animation.currentTime = 0
+                  }
+                }
+                setBrandPlaying(true)
+              }}
+              onAnimationEnd={(event) => {
+                if (
+                  event.target === event.currentTarget.lastElementChild &&
+                  event.animationName === 'home-brand-flow'
+                )
+                  setBrandPlaying(false)
+              }}
+            >
               <SlotOutlet
                 name="conversation.hero.brand.mark"
                 fallback={

@@ -82,20 +82,15 @@ it('shows the current mode on the trigger, lists the three modes and reports the
 
   trigger.click()
   await opened()
-  expect([...listbox().children].map((child) => child.getAttribute('role'))).toEqual([
-    'option',
-    'option',
-    'option',
-  ])
+  expect(listbox().querySelectorAll('[role="option"]')).toHaveLength(3)
   expect(option('可修改工作区').getAttribute('aria-selected')).toBe('true')
-  // Owner decision: full-access permission auto-allows; chosen modes and hard refusals remain.
   // The row carries one short line; the full explanation is its tooltip.
   expect(option('完全访问').textContent).toBe(
     '完全访问普通工具操作自动允许。批量删除需逐次确认。业务签署需本人确认。部分操作无法撤销。',
   )
-  expect(option('完全访问').getAttribute('title')).toContain('部分操作无法撤销')
-  expect(option('完全访问').getAttribute('title')).not.toContain('安装信任确认')
-  expect(option('可修改工作区').getAttribute('title')).toContain('命令需审批。命令隔离取决于平台')
+  expect(option('完全访问').getAttribute('aria-description')).toContain('部分操作无法撤销')
+  expect(option('完全访问').getAttribute('aria-description')).not.toContain('安装信任确认')
+  expect(option('可修改工作区').getAttribute('aria-description')).toContain('命令需审批。命令隔离取决于平台')
 
   // While the host is applying a change the list stays readable and refuses another choice.
   render({ disabled: false, pending: true, selected: 'workspace' })
@@ -189,7 +184,7 @@ it('lists only the three modes', async () => {
   trigger.click()
   await opened()
   const panel = document.querySelector('#permission-picker-popover')
-  // No heading or links around the list: the panel is the mode rows.
+  // The menu exposes only permission choices.
   expect(panel?.querySelectorAll('button, a')).toHaveLength(0)
   // Each mode: its own glyph, a name and one short line; the long explanation is the tooltip.
   const rows = [...document.querySelectorAll<HTMLElement>('.permission-picker-option')]
@@ -201,7 +196,7 @@ it('lists only the three modes', async () => {
   ])
   for (const row of rows) {
     expect(row.querySelector('svg.permission-picker-icon')).not.toBeNull()
-    expect(row.getAttribute('title')).toBeTruthy()
+    expect(row.getAttribute('aria-description')).toBeTruthy()
   }
   expect(rows.map((row) => row.querySelector('.permission-picker-check svg') !== null)).toEqual([
     false,
@@ -259,10 +254,10 @@ it.each([
     )
     trigger.click()
     await opened()
-    expect(option(view).title).toContain(publicWeb)
-    expect(option(view).title).toContain(denied)
-    expect(option(workspace).title).toContain(approval)
-    expect(option(full).title).toContain(exceptions)
+    expect(option(view).getAttribute('aria-description')).toContain(publicWeb)
+    expect(option(view).getAttribute('aria-description')).toContain(denied)
+    expect(option(workspace).getAttribute('aria-description')).toContain(approval)
+    expect(option(full).getAttribute('aria-description')).toContain(exceptions)
   },
 )
 

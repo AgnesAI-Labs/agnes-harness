@@ -12,7 +12,7 @@
   }
   .settings-nav-group {
     display: grid;
-    gap: var(--s4);
+    gap: var(--s2);
   }
   .settings-nav-label {
     display: none;
@@ -23,8 +23,8 @@
     align-items: center;
     justify-content: flex-start;
     gap: var(--s8);
-    padding: 0.5625rem var(--s16) 0.5625rem var(--s12);
-    border-radius: var(--radius-control);
+    padding: 0.5625rem var(--s16);
+    border-radius: var(--radius-menu-item);
     font-size: var(--font-size-body);
     font-weight: 400;
     text-align: start;
@@ -79,15 +79,15 @@
     padding: var(--s16) 0 var(--s12);
     border-top: 0;
   }
-  #model-settings-pane .config-accounts-heading h3 {
-    font-size: var(--font-size-sm);
-    font-weight: 600;
-    letter-spacing: 0;
-  }
   .config-accounts-heading h3,
   .config-detail-heading h3 {
     color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
+    letter-spacing: 0;
+  }
+  #model-settings-pane .config-accounts-heading h3 {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
     letter-spacing: 0;
   }
   /* Inside a card the card's own padding frames the heading. */
@@ -109,6 +109,8 @@
   }
   /* An account is one row: monochrome squircle, name + inline badge over model summary, then toggle + menu. */
   .config-account {
+    flex-wrap: wrap;
+    border-radius: var(--radius-menu-item);
     background: transparent;
     transition: background-color var(--transition-fast);
   }
@@ -121,6 +123,9 @@
   }
   .config-account:hover {
     background: var(--agnes-bg-hover);
+  }
+  .config-account > .agnes-settings-item-copy {
+    flex-basis: 9rem;
   }
   .config-account-title {
     display: flex;
@@ -137,7 +142,7 @@
     justify-content: flex-start;
     gap: var(--s8);
     padding: 0;
-    overflow: hidden;
+    max-width: 100%;
     border: 0;
     border-radius: var(--radius-sm);
     color: var(--agnes-text-primary);
@@ -146,8 +151,8 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
     text-align: start;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
   .config-account .agnes-ui-button.config-account-select {
     height: auto;
@@ -169,17 +174,11 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s2) 0.375rem;
-    overflow: hidden;
+    gap: var(--s2) var(--s8);
+    overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-caption);
     line-height: 1.5;
-  }
-  .config-account-meta > :first-child {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .config-account-status {
     flex: 0 0 auto;
@@ -190,7 +189,8 @@
     line-height: 1.125rem;
   }
   .config-account-actions {
-    flex: 0 0 auto;
+    max-width: 100%;
+    margin-inline-start: auto;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -241,84 +241,6 @@
   #account-dialog {
     width: min(30rem, calc(100vw - 3rem));
   }
-  .select-picker-panel {
-    pointer-events: auto;
-    position: fixed;
-    inset: auto;
-    z-index: var(--agh-z-dropdown);
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0.375rem;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--agnes-line-emphasis) transparent;
-    border: 0;
-    border-radius: var(--radius-popover);
-    /* This panel spans areas of the page it covers, so it needs its own opaque surface: the shared
-       94% material only hides them while the backdrop blur composites, and runtimes that skip the
-       filter leave the text underneath readable (menus keep that material). */
-    background: var(--agnes-bg-popover);
-    color: var(--agnes-text-primary);
-    box-shadow: var(--shadow-popover);
-    font-size: var(--font-size-sm);
-  }
-  .select-picker-group + .select-picker-group {
-    margin-top: var(--s8);
-  }
-  .select-picker-heading {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.625rem 0.625rem var(--s8);
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
-    font-weight: 400;
-    letter-spacing: 0;
-    line-height: 1.25rem;
-    text-transform: none;
-    cursor: default;
-    user-select: none;
-  }
-  .select-picker-heading::after {
-    content: "";
-    flex: 1;
-    border-top: 1px solid var(--agnes-line-primary);
-  }
-  .select-picker-option {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s12);
-    min-height: var(--control-height-form);
-    box-sizing: border-box;
-    padding: var(--s2) var(--s8);
-    border-radius: var(--radius-menu-item);
-    line-height: var(--line-sm);
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-  .select-picker-option[aria-selected="true"] {
-    color: var(--agnes-action-soft-text);
-    background: var(--agnes-action-soft-bg);
-    font-weight: var(--font-weight-medium);
-  }
-  .select-picker-option:hover,
-  .select-picker-option:active,
-  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
-    color: var(--agnes-menu-active-text);
-    background: var(--agnes-menu-active-bg);
-  }
-  .select-picker-check {
-    flex: 0 0 1rem;
-    color: inherit;
-    text-align: center;
-  }
-  @media (max-width: 767px) {
-    .select-picker-option {
-      min-height: var(--control-height-touch);
-    }
-  }
   :is(#account-dialog, .account-page-host) .account-dialog-close {
     position: absolute;
     top: 0.75rem;
@@ -364,15 +286,6 @@
     line-height: 1.6;
     text-align: start;
   }
-  :is(#account-dialog, .account-page-host) .config-detail-footer {
-    position: static;
-    flex: 0 0 auto;
-  }
-  /* 模型账户页的字段整行铺开（用户要求改成上下结构）；
-   设置弹窗整体在 #config-form 内，故用面板 id 收窄作用范围。 */
-  #config-form #model-settings-pane .config-section {
-    grid-template-columns: minmax(0, 1fr);
-  }
   :is(#config-form, #account-dialog) .config-section {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -382,6 +295,10 @@
     margin-top: var(--s20);
     padding-top: var(--s20);
     border-top: 1px solid var(--agnes-line-primary);
+  }
+  /* 模型账户页的字段在设置弹窗内整行铺开。 */
+  #config-form #model-settings-pane .config-section {
+    grid-template-columns: minmax(0, 1fr);
   }
   :is(#config-form, #account-dialog) .config-section legend {
     grid-column: 1 / -1;
@@ -432,7 +349,7 @@
     gap: var(--s12);
     padding: 0.875rem;
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
   }
   :is(#account-dialog, .account-page-host) .oauth-controls[hidden] {
@@ -499,6 +416,10 @@
     border-top: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
+  :is(#account-dialog, .account-page-host) .config-detail-footer {
+    position: static;
+    flex: 0 0 auto;
+  }
   /* Actions end at the trailing edge whether or not a status sits on the left. */
   .config-detail-footer > .agnes-settings-actions {
     margin-inline-start: auto;
@@ -520,15 +441,10 @@
     min-width: 7rem;
     min-height: var(--control-height);
     flex: 0 0 auto;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-control);
   }
 
   @media (max-width: 900px) {
-    #config {
-      width: calc(100vw - 1.25rem);
-      height: calc(100dvh - 1.25rem);
-      max-height: calc(100dvh - 1.25rem);
-    }
     #config-form {
       grid-template-columns: 13rem minmax(0, 1fr);
     }
@@ -545,16 +461,6 @@
   }
 
   @media (max-width: 840px) {
-    #config {
-      width: 100vw;
-      max-width: none;
-      height: 100dvh;
-      max-height: 100dvh;
-      margin: 0;
-      border: 0;
-      border-radius: 0;
-      background: var(--agnes-bg-page);
-    }
     #config-form {
       grid-template-columns: 1fr;
       grid-template-rows: auto minmax(0, 1fr);
@@ -584,7 +490,7 @@
     .settings-nav-item {
       min-height: 2.25rem;
       width: auto;
-      padding: var(--s8) 0.625rem;
+      padding: var(--s8) var(--s16);
     }
     .settings-content {
       overflow-y: auto;
@@ -738,6 +644,16 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  .feedback-reasons .appearance-option {
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s8);
+  }
+  .feedback-reasons .appearance-option-name {
+    font-size: var(--font-size-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
   .agnes-settings-choices--inline .appearance-option-name {
     color: inherit;
     font-size: var(--font-size-xs);
@@ -774,7 +690,8 @@
     color: var(--agnes-text-tertiary);
   }
   #config-form .appearance-option input,
-  .runtime-settings .appearance-option input {
+  .runtime-settings .appearance-option input,
+  .feedback-reasons .appearance-option input {
     flex: 0 0 auto;
     width: 1rem;
     height: 1rem;
@@ -817,7 +734,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s8);
-    font-weight: var(--font-weight-semibold);
   }
   .agnes-settings-modes .appearance-option:has(input:disabled) .appearance-option-name {
     color: var(--agnes-text-secondary);
@@ -850,7 +766,7 @@
     min-height: var(--control-height-xs);
     box-sizing: border-box;
     padding: 0 var(--s12);
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
   }
   .appearance-choices .appearance-option-name {
@@ -858,7 +774,8 @@
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
-  /* The hint stays for assistive tech; a segment is self-explanatory. */
+  /* Segments and thumbnails keep their hints available to assistive tech. */
+  .appearance-thumbs .appearance-option-hint,
   .appearance-choices .appearance-option .appearance-option-hint {
     position: absolute;
     width: 1px;
@@ -906,9 +823,6 @@
     flex: 1 1 0;
     justify-content: center;
   }
-  .agnes-settings-item-control > .appearance-thumbs {
-    justify-content: space-between;
-  }
   .appearance-picker p.appearance-option-hint {
     margin: 0;
     text-align: end;
@@ -946,6 +860,9 @@
     justify-content: flex-end;
     gap: var(--s10);
   }
+  .agnes-settings-item-control > .appearance-thumbs {
+    justify-content: space-between;
+  }
   .appearance-thumbs .appearance-option {
     flex-direction: column;
     align-items: center;
@@ -967,15 +884,6 @@
   }
   .appearance-thumbs .appearance-option:has(input:checked) .appearance-option-name {
     font-weight: var(--font-weight-medium);
-  }
-  /* The thumbnail already says what the choice is; the hint stays for assistive tech. */
-  .appearance-thumbs .appearance-option-hint {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
   .agh-scheme-thumbnail {
     display: block;
@@ -1015,8 +923,8 @@
     gap: var(--s2);
     width: fit-content;
     max-width: 100%;
-    padding: 3px;
-    border: 1px solid var(--agnes-line-subtle);
+    padding: var(--s2);
+    border: 0;
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: none;
@@ -1026,9 +934,9 @@
   }
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
     align-items: center;
-    min-height: 1.875rem;
-    padding: var(--s4) var(--s10);
-    border-radius: calc(var(--radius-segmented) - 3px);
+    min-height: var(--control-height-xs);
+    padding: 0 var(--s12);
+    border-radius: var(--radius-segmented);
     gap: 0.375rem;
     color: var(--agnes-text-secondary);
   }
@@ -1039,8 +947,8 @@
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
-    font-weight: var(--font-weight-semibold);
+    box-shadow: none;
+    font-weight: var(--font-weight-medium);
   }
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:focus-visible) {
     outline-offset: 1px;
@@ -1061,24 +969,6 @@
     }
   }
 
-  /* On a settings page the page header names the account form, so the form drops its own title
-   bar and the dialog's dividers: the steps follow the page description, 取消 / 继续 close the page. */
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-heading {
-    display: none;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] {
-    max-height: none;
-    overflow: visible;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-grid {
-    padding: 0;
-    overflow: visible;
-  }
-  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-footer {
-    padding: var(--s16) 0 0;
-    border-top: 0;
-    background: transparent;
-  }
   /* Account setup shares one stable native region in settings and the first-run guide. */
   #account-dialog {
     width: min(560px, calc(100vw - var(--s32)));
@@ -1124,6 +1014,24 @@
     max-height: none;
     overflow: visible;
   }
+  /* On a settings page the page header names the account form, so the form drops its own title
+   bar and the dialog's dividers: the steps follow the page description, 取消 / 继续 close the page. */
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-heading {
+    display: none;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] {
+    max-height: none;
+    overflow: visible;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-grid {
+    padding: 0;
+    overflow: visible;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-footer {
+    padding: var(--s16) 0 0;
+    border-top: 0;
+    background: transparent;
+  }
   /* Primary model summary row: serene top row inside the unified SettingsGroup card. */
   .config-accounts-summary {
     display: flex;
@@ -1147,8 +1055,9 @@
   .config-accounts-summary-title {
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
+    gap: var(--s8);
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
@@ -1158,8 +1067,9 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.375rem;
+    gap: var(--s8);
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     line-height: 1.45;
@@ -1244,7 +1154,7 @@
   }
   .account-quick-models-list .agh-btn {
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-control);
     background: var(--agnes-bg-surface);
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
@@ -1252,7 +1162,7 @@
   .account-quick-models-list .agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-brand-primary);
     color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    background: var(--agnes-bg-hover);
   }
   /* Grouped inset action row at the foot of the account card: hairline separated, quiet neutral text. */
   .config-account-add.agnes-ui-button {
@@ -1263,7 +1173,7 @@
     gap: var(--s8);
     padding: var(--s10) var(--s16);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-control);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-sm);
@@ -1309,12 +1219,6 @@
     .config-accounts-summary-controls .select-picker-trigger {
       flex: 1 1 9rem;
       max-width: none;
-    }
-    .config-account {
-      flex-wrap: wrap;
-    }
-    .config-account-actions {
-      margin-inline-start: auto;
     }
   }
   .config-account-list {
@@ -1362,7 +1266,7 @@
   }
   .config-accounts-empty-copy {
     min-width: 0;
-    color: var(--agnes-text-secondary);
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
     line-height: var(--line-sm);
@@ -1370,17 +1274,33 @@
   .config-accounts-demo {
     display: inline-flex;
   }
-  .config-accounts-actions .agnes-ui-button {
-    min-height: var(--control-height-form);
-    padding-inline: var(--s10);
+  .config-accounts-demo .agnes-ui-button {
+    min-height: 26px;
+    height: auto;
+    padding: var(--s4) var(--s12);
     gap: var(--s8);
+    font-size: 13px;
+    font-weight: var(--font-weight-regular);
+    line-height: 18px;
+  }
+  .config-accounts-actions #config-add-account:not(:disabled) {
+    border: 0;
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    box-shadow: none;
+  }
+  .config-accounts-actions #config-add-account:hover:not(:disabled) {
+    background: var(--agnes-bg-hover);
+  }
+  #settings-primary-default-model .model-field-trigger,
+  .config-accounts-demo .agnes-ui-button {
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
-    line-height: var(--line-sm);
+    font-weight: var(--font-weight-regular);
   }
   .config-accounts-actions .icon {
-    width: 1rem;
-    height: 1rem;
+    width: var(--s16);
+    height: var(--s16);
   }
   .config-auxiliary-disabled {
     opacity: 0.55;
@@ -1465,7 +1385,7 @@
     gap: var(--s12);
     padding: var(--s10) var(--s16);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-menu-item);
     background: transparent;
     box-shadow: none;
     text-align: start;
@@ -1489,7 +1409,7 @@
     display: inline-grid;
     place-items: center;
     border: 1px solid var(--agnes-line-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-tile);
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-fill);
     font-size: 0.6875rem;
@@ -1650,7 +1570,7 @@
   #config-account-advanced {
     margin-block: var(--s8) 0;
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
   }
   #config-account-advanced > .agh-disclosure-summary,
   .agnes-first-run .agh-disclosure-summary {
@@ -1733,7 +1653,7 @@
     box-sizing: border-box;
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
   }
   .account-dialog-body[data-inline="true"] .account-provider-card {
@@ -1950,7 +1870,7 @@
 
   @media (max-width: 767px) {
     dialog[data-agnes-region="dialog"]:has(.account-dialog-body) {
-      border-radius: var(--radius-surface) var(--radius-surface) 0 0;
+      border-radius: var(--radius-modal) var(--radius-modal) 0 0;
     }
   }
 
@@ -2011,15 +1931,6 @@
     padding-inline: var(--s10);
     font-size: var(--font-size-xs);
   }
-  /* Inline expanding side-model editor: framed as an Apple Grouped Inset Card right inside the section. */
-  .side-models .side-editor {
-    margin-top: var(--s8);
-    padding: var(--s16) var(--s20);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
-  }
   .side-editor-header {
     display: flex;
     align-items: center;
@@ -2034,19 +1945,6 @@
     font-size: var(--font-size-body);
     font-weight: var(--font-weight-semibold);
     line-height: 1.35;
-  }
-  .side-models .side-editor > .agnes-settings-section {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s12);
-    padding: var(--s16) 0;
-  }
-  .side-models .side-editor > .side-editor-header + .agnes-settings-section {
-    padding-top: var(--s16);
-  }
-  .side-models .side-editor > .side-editor-footer {
-    position: static;
-    padding: var(--s16) 0 0;
-    background: transparent;
   }
   .side-models-empty-actions {
     display: flex;
@@ -2150,17 +2048,31 @@
     overflow-wrap: anywhere;
   }
 
-  /* The side-model page: three titled groups, each its note on the left and fields on the right. */
   .side-editor {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
   }
+  /* An inline editor is framed as a card within the model list. */
+  .side-models .side-editor {
+    margin-top: var(--s8);
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  /* The full page puts the section note on the left and fields on the right. */
   .side-editor > .agnes-settings-section {
     display: grid;
     grid-template-columns: minmax(9rem, 12.5rem) minmax(0, 1fr);
     gap: var(--s24);
     padding: var(--s20) 0;
     border-bottom: 1px solid var(--agnes-line-primary);
+  }
+  .side-models .side-editor > .agnes-settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    padding: var(--s16) 0;
   }
   .side-editor-fields {
     display: grid;
@@ -2239,6 +2151,11 @@
     padding: var(--s16) 0;
     border-top: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-surface);
+  }
+  .side-models .side-editor > .side-editor-footer {
+    position: static;
+    padding: var(--s16) 0 0;
+    background: transparent;
   }
   :is(#settings-sections-pane, .settings-shell)
     .agnes-settings-subpage-body:not([hidden]):has(> .side-model-page-host > .side-editor) {

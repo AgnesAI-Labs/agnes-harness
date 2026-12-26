@@ -147,8 +147,18 @@ function InlineSettingsFeedback({ label, onDismiss }: { label: string; onDismiss
     return () => clearTimeout(timer)
   }, [onDismiss, reduced])
   return (
-    <span ref={ref} className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
-      <CompletionCheck label={label} animated>
+    <span
+      ref={ref}
+      className="settings-save-feedback"
+      role="status"
+      data-testid="settings-saved-feedback"
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget && event.animationName === 'agh-completion-exit') {
+          onDismiss()
+        }
+      }}
+    >
+      <CompletionCheck label={label}>
         <span aria-hidden="true">{label}</span>
       </CompletionCheck>
     </span>

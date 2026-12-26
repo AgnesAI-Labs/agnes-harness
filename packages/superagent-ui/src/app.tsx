@@ -46,6 +46,7 @@ function Glossary({ open, onClose }: { open: boolean; onClose: () => void }) {
     <Dialog
       className="dt-modal dt-glossary-modal"
       size="lg"
+      width={640}
       open={open}
       onCancel={onClose}
       title={t('glossary')}
@@ -171,13 +172,7 @@ function SearchResults({
             ? t(setup?.accounts?.feishu ? 'searchNone' : 'searchNoneGithub')
             : t(result.items.length >= 20 ? 'searchFoundCapped' : 'searchFound', counts)}
         </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<Icon name="close" size={14} />}
-          aria-label={t('close')}
-          onClick={onClose}
-        />
+        <IconButton name="x" label={t('close')} onClick={onClose} />
       </div>
       {!empty && (
         <ul className="dt-list">
@@ -315,7 +310,6 @@ function Header({ masterId }: { masterId: string | undefined }) {
           />
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="session" size={14} />}
             disabled={!masterId}
             onClick={() => {

@@ -196,7 +196,7 @@ export function SkillPicker({
       {opened && !disabled && (
         <div className="skill-popup">
           <div className="skill-popup-header">
-            <Icon name="sparkles" size={18} />
+            <Icon name="sparkles" size={16} />
             <div>
               <strong>{t('composer.skill.title')}</strong>
               <p>{t('composer.skill.subtitle')}</p>

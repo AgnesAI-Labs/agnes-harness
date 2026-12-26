@@ -6,6 +6,7 @@ import {
   ModelSelect,
   SessionAuxiliaryModels,
   type SessionAuxiliarySnapshot,
+  Tooltip,
   type Translate,
   useDocumentLanguage,
 } from '@agnes/web-ui'
@@ -72,39 +73,42 @@ export function ModelPickerControl(props: PickerProps): ReactElement {
   }
   return (
     <>
-      <Button
-        ref={trigger}
-        id="model"
-        data-fusion={pair ? 'draft' : undefined}
-        onClick={() => {
-          if (!busy) setOpen(!open)
-        }}
-        appearance="ghost"
-        htmlType="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? 'model-picker-popover' : undefined}
-        aria-label={accessibleName}
-        aria-busy={state.pending || busy || !!(fusion?.active && fusion.loading)}
-        title={accessibleName}
+      <Tooltip
+        title={disabled && state.disabledReason ? state.disabledReason : accessibleName}
         disabled={disabled}
-        {...(state.disabledReason ? { disabledReason: state.disabledReason } : {})}
-        onKeyDown={(event) => {
-          if (disabled || open) return
-          if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
-          event.preventDefault()
-          setOpen(true)
-        }}
       >
-        {pair && <Icon name="route" size={16} />}
-        <span data-model-label={true}>{pair ? text.name : state.label}</span>
-        {badge ? (
-          <span data-model-level={true} translate={pair && fusion.pair ? 'no' : undefined}>
-            {badge}
-          </span>
-        ) : null}
-        <Icon name="chevron-down" className="model-chevron" />
-      </Button>
+        <Button
+          ref={trigger}
+          id="model"
+          data-fusion={pair ? 'draft' : undefined}
+          onClick={() => {
+            if (!busy) setOpen(!open)
+          }}
+          appearance="ghost"
+          htmlType="button"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? 'model-picker-popover' : undefined}
+          aria-label={accessibleName}
+          aria-busy={state.pending || busy || !!(fusion?.active && fusion.loading)}
+          disabled={disabled}
+          onKeyDown={(event) => {
+            if (disabled || open) return
+            if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
+            event.preventDefault()
+            setOpen(true)
+          }}
+        >
+          {pair && <Icon name="route" size={16} />}
+          <span data-model-label={true}>{pair ? text.name : state.label}</span>
+          {badge ? (
+            <span data-model-level={true} translate={pair && fusion.pair ? 'no' : undefined}>
+              {badge}
+            </span>
+          ) : null}
+          <Icon name="agnes-picker-chevron" className="model-chevron" />
+        </Button>
+      </Tooltip>
       {open && trigger.current && (
         <ModelPanel {...props} t={t} close={close} onBusy={setBusy} anchor={trigger.current} />
       )}

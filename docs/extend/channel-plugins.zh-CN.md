@@ -8,7 +8,7 @@
 
 从 `@agnes/plugin-runtime/channel-contract` 导入适配器合同、`channelKind` 和
 `CHANNEL_CONFIG_SCHEMA`。在包清单中将此模块声明为宿主提供的 external，保持 kind token
-唯一。Extension API 5.5 增加可选入口
+唯一。Extension API 5.11.0 增加可选入口
 `ctx.profileRuntime.registerChannel(provider, { instances: [] })`。
 
 提供者包含 `id`、`version`、通过校验的协议 `ChannelManifest`，以及返回 `ChannelAdapter` 的

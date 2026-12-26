@@ -240,3 +240,115 @@ it('renders only the host own declared example page and removes it on scope revo
   expect(() => pages.register({ id: 'scene', component: () => null })).toThrow('Undeclared')
   for (const off of cleanup) off()
 })
+
+it('isolates additive home entries by package ref while preserving built-in and same-package precedence', () => {
+  const registry = new HomeEntryRegistry()
+  const entry = (id: string, titleKey: string, order = 10): HomeEntry => ({
+    id,
+    order,
+    icon: 'plug',
+    titleKey,
+    component: () => null,
+  })
+  const order = (owner: string, approvedAt = '2026-12-08T00:00:00Z', index = 0) => ({
+    owner,
+    approvedAt,
+    index,
+  })
+
+  const firstConflict = vi.fn()
+  const disposeFirst = registry.registerAdditive(
+    'acme/additive-a',
+    entry('tasks', 'additive-a.tasks', 20),
+    order('web:additive-a', '2026-12-08T00:00:00Z', 0),
+    firstConflict,
+  )
+  const disposeOwned = registry.registerOwned('acme/app', entry('tasks', 'app.tasks', 10))
+  expect(firstConflict).not.toHaveBeenCalled()
+  const ownedEntry = registry.resolve('acme/app#tasks')
+  const firstAdditive = registry.resolve('acme/additive-a#tasks')
+  expect(ownedEntry?.titleKey).toBe('app.tasks')
+  expect(firstAdditive?.titleKey).toBe('additive-a.tasks')
+  expect(registry.get('tasks')?.titleKey).toBe('app.tasks')
+  expect(firstAdditive ? registry.isAdditive(firstAdditive) : false).toBe(true)
+  expect(ownedEntry ? registry.isAdditive(ownedEntry) : true).toBe(false)
+
+  const secondConflict = vi.fn()
+  const disposeSecond = registry.registerAdditive(
+    'acme/additive-b',
+    entry('tasks', 'additive-b.tasks', 30),
+    order('web:additive-b', '2026-12-08T01:00:00Z', 0),
+    secondConflict,
+  )
+  expect(secondConflict).not.toHaveBeenCalled()
+  expect(registry.resolve('acme/additive-b#tasks')?.titleKey).toBe('additive-b.tasks')
+  expect(registry.additivePages().map(({ ref }) => ref)).toEqual([
+    'acme/additive-a#tasks',
+    'acme/additive-b#tasks',
+  ])
+
+  disposeOwned()
+  expect(registry.get('tasks')).toBeUndefined()
+  expect(registry.resolve('acme/additive-a#tasks')?.titleKey).toBe('additive-a.tasks')
+  expect(registry.resolve('acme/additive-b#tasks')?.titleKey).toBe('additive-b.tasks')
+
+  const changed = vi.fn()
+  const unsubscribe = registry.subscribe(changed)
+  const versionBefore = registry.getSnapshot()
+  disposeSecond()
+  expect(registry.getSnapshot()).toBeGreaterThan(versionBefore)
+  expect(changed).toHaveBeenCalledOnce()
+  expect(registry.get('tasks')?.titleKey).toBe('additive-a.tasks')
+  const disposeReloaded = registry.registerAdditive(
+    'acme/additive-b',
+    entry('tasks', 'additive-b.reloaded', 35),
+    order('web:additive-b', '2026-12-08T02:00:00Z', 0),
+    () => {},
+  )
+  disposeSecond()
+  expect(registry.resolve('acme/additive-b#tasks')?.titleKey).toBe('additive-b.reloaded')
+  disposeReloaded()
+  unsubscribe()
+
+  let disposeOwnAdditive = () => {}
+  const ownConflict = vi.fn(() => disposeOwnAdditive())
+  disposeOwnAdditive = registry.registerAdditive(
+    'acme/dual',
+    entry('tasks', 'dual.additive', 40),
+    order('web:dual', '2026-12-08T03:00:00Z', 0),
+    ownConflict,
+  )
+  const disposeDualOwned = registry.registerOwned('acme/dual', entry('tasks', 'dual.owned', 15))
+  expect(ownConflict).toHaveBeenCalledOnce()
+  expect(firstConflict).not.toHaveBeenCalled()
+  expect(registry.resolve('acme/dual#tasks')?.titleKey).toBe('dual.owned')
+  expect(registry.resolve('acme/additive-a#tasks')?.titleKey).toBe('additive-a.tasks')
+  expect(() =>
+    registry.registerAdditive('acme/dual', entry('tasks', 'dual.again'), order('web:dual'), () => {}),
+  ).toThrow('already registered')
+  disposeDualOwned()
+
+  let disposeBeforeBuiltin = () => {}
+  const builtinConflict = vi.fn(() => disposeBeforeBuiltin())
+  disposeBeforeBuiltin = registry.registerAdditive(
+    'acme/additive-c',
+    entry('agents', 'additive-c.agents'),
+    order('web:additive-c'),
+    builtinConflict,
+  )
+  const disposeBuiltin = registry.register(entry('agents', 'builtin.agents', 1))
+  expect(builtinConflict).toHaveBeenCalledOnce()
+  expect(registry.resolve('acme/additive-c#agents')).toBeUndefined()
+  expect(registry.get('agents')?.titleKey).toBe('builtin.agents')
+  expect(() =>
+    registry.registerAdditive(
+      'acme/additive-d',
+      entry('agents', 'additive-d.agents'),
+      order('web:d'),
+      () => {},
+    ),
+  ).toThrow('already registered')
+
+  disposeBuiltin()
+  disposeFirst()
+})

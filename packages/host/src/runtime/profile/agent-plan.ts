@@ -8,14 +8,18 @@ import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
 import { expandBundles, loopPatch, resolveComposition } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { materializeRoutes, pinPresetModelDefaults } from '@agnes/host-providers/assemble/routes'
-import { readRuntimeBundles } from '@agnes/host-providers/profile/bundles-reader'
+import { readRuntimeBundleCatalog } from '@agnes/host-providers/profile/bundles-reader'
 import type { CompositionBinding } from '@agnes/host-providers/profile/composition-state'
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import { parseAgnesPluginEntries, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { AgentPlan, LoopSelection, SessionCapabilitySet } from '@agnes/protocol'
 import type { Host, HostOptions } from '../lifecycle/host.js'
 import { profileForComposition } from './composition-selection.js'
-import { admitSessionBundlePresets, sessionBundleCatalog } from './session-bundle-presets.js'
+import {
+  admitSessionBundlePresets,
+  sessionBundleCatalog,
+  sessionPackageSharedTools,
+} from './session-bundle-presets.js'
 
 function admittedPermission(capabilities: SessionCapabilitySet | undefined, plan: AgentPlan['permission']) {
   if (!capabilities) throw new HostError('E_PRESET_UNSUPPORTED', 'agent capabilities unavailable')
@@ -131,8 +135,23 @@ export async function sessionAdmission(
   const sourceIds = new Set(sources.map((source) => source.snapshot.packageId))
   if (sourceIds.size !== sources.length)
     throw new HostError('E_PRESET_UNSUPPORTED', 'ambiguous active package sources')
+  const runtimePackages = new Set(
+    [...available, ...(options.runtimePluginSnapshots ?? []), ...(options.runtimePluginCatalogue ?? [])].map(
+      (source) => source.snapshot.packageId,
+    ),
+  )
+  const runtimeCatalog =
+    sources.length || activePackages || options.runtimePluginSources
+      ? await readRuntimeBundleCatalog(sources)
+      : undefined
+  const packageSharedTools = sessionPackageSharedTools(
+    profile,
+    runtimeCatalog?.packageSharedTools,
+    runtimePackages,
+  )
+  const { packageSharedTools: _priorSharedTools, ...baseModelProfile } = modelProfile
   const current = {
-    ...modelProfile,
+    ...baseModelProfile,
     // Empty admin selection has the same authority before and after configuration is persisted.
     adminBundles: modelProfile.adminBundles ?? [],
     packages: [
@@ -148,19 +167,8 @@ export async function sessionAdmission(
         enabled: true,
       })),
     ],
-    bundleCatalog: sessionBundleCatalog(
-      profile,
-      sources.length || activePackages || options.runtimePluginSources
-        ? await readRuntimeBundles(sources)
-        : undefined,
-      new Set(
-        [
-          ...available,
-          ...(options.runtimePluginSnapshots ?? []),
-          ...(options.runtimePluginCatalogue ?? []),
-        ].map((source) => source.snapshot.packageId),
-      ),
-    ),
+    bundleCatalog: sessionBundleCatalog(profile, runtimeCatalog?.bundles, runtimePackages),
+    ...(packageSharedTools ? { packageSharedTools } : {}),
   }
   return { current, sources }
 }

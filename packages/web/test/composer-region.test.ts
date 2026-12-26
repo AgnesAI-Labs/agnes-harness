@@ -152,7 +152,6 @@ describe('rendered composer region', () => {
     expect(usage?.closest('.composer-meta')).toBeNull()
     expect(usage?.nextElementSibling?.classList.contains('model-field')).toBe(true)
     expect(usage?.querySelector('.usage-ring')).toBeTruthy()
-    expect(document.querySelector('.usage-percent')?.textContent).toBe('2%')
     const readOnlyPlaceholder = 'Describe what you want to do, @ to reference files'
     handle?.render({
       ...readyView,
@@ -526,7 +525,9 @@ describe('rendered composer region', () => {
     const { voice } = fakeVoice()
     runtime = await mountRenderedIndex({ voice })
     runtime.composer?.render(readyView)
-    const group = document.querySelector('#send')?.previousElementSibling
+    const group = document.querySelector('.composer-voice')
+    const send = required(document.querySelector('#send'))
+    expect((group?.compareDocumentPosition(send) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(group?.querySelector('[data-testid="voice-mic"]')).toBeTruthy()
     expect(group?.querySelector('[data-testid="voice-wave"]')).toBeTruthy()
     document.querySelector<HTMLButtonElement>('[data-testid="voice-mic"]')?.click()

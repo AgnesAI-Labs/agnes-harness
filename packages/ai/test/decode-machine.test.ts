@@ -25,12 +25,18 @@ function run(
   n = 1,
   c: DecodeContext = ctx(),
 ): InferenceEvent[] {
+  return runChunks([{ kind, delta: text }], n, c)
+}
+
+function runChunks(chunks: readonly DecodeInput[], n: number, c = ctx()): InferenceEvent[] {
   let state = createState()
   const out: InferenceEvent[] = []
-  for (let i = 0; i < text.length; i += n) {
-    const r = step(state, { kind, delta: text.slice(i, i + n) } satisfies DecodeInput, c)
-    state = r.state
-    out.push(...r.events)
+  for (const { kind, delta } of chunks) {
+    for (let i = 0; i < delta.length; i += n) {
+      const r = step(state, { kind, delta: delta.slice(i, i + n) }, c)
+      state = r.state
+      out.push(...r.events)
+    }
   }
   out.push(...finish(state, c).events)
   return out
@@ -52,6 +58,36 @@ describe('decode machine', () => {
   it('does not scan inside a triple-backtick fence', () => {
     const text = 'see:\n```\n<think>not thinking</think>\n```\nafter'
     expect(merge(run(text))).toEqual([{ type: 'text_delta', delta: text }])
+
+    const fence = '```'
+    const example = '<function=read><parameter=path>example.ts</parameter></function>'
+    const real = '<function=read><parameter=path>real.ts</parameter></function>'
+    for (const split of [1, 2, 3]) {
+      const before = `see:\n${fence.slice(0, split)}`
+      const inside = `${fence.slice(split)}\n${example}\n${fence.slice(0, split)}`
+      const after = `${fence.slice(split)}\nafter\n`
+      const chunks: DecodeInput[] = [
+        { kind: 'text', delta: before },
+        { kind: 'thinking', delta: 'aside' },
+        { kind: 'text', delta: inside },
+        { kind: 'thinking', delta: 'another aside' },
+        { kind: 'text', delta: after + real },
+      ]
+      for (const n of [1, 4, 1000]) {
+        expect(merge(runChunks(chunks, n)), `split=${split}, chunk=${n}`).toEqual([
+          { type: 'text_delta', delta: before },
+          { type: 'thinking_delta', delta: 'aside' },
+          { type: 'text_delta', delta: inside },
+          { type: 'thinking_delta', delta: 'another aside' },
+          { type: 'text_delta', delta: after },
+          {
+            type: 'toolcall_end',
+            call: { toolUseId: 'dc-0', name: 'read', args: { path: 'real.ts' }, ordinal: 0 },
+            via: 'qwen3_coder',
+          },
+        ])
+      }
+    }
   })
 
   it('turns <think> blocks into thinking deltas', () => {
@@ -77,6 +113,25 @@ describe('decode machine', () => {
     const r2 = step(r1.state, { kind: 'text', delta: 'ngs are fine' }, c)
     expect(merge(r2.events)).toEqual([{ type: 'text_delta', delta: '<things are fine' }])
     expect(finish(r2.state, c).events).toEqual([])
+
+    const prefix = '<function='
+    const suffix = 'read><parameter=path>a</parameter></function>'
+    expect(
+      merge(
+        runChunks(
+          [
+            { kind: 'text', delta: prefix },
+            { kind: 'thinking', delta: suffix + prefix },
+            { kind: 'text', delta: suffix },
+          ],
+          1,
+        ),
+      ),
+    ).toEqual([
+      { type: 'text_delta', delta: prefix },
+      { type: 'thinking_delta', delta: suffix + prefix },
+      { type: 'text_delta', delta: suffix },
+    ])
   })
 
   // TAIL_MAX is named "at most 32 characters" and the only case above ever builds a 4-character
@@ -102,6 +157,15 @@ describe('decode machine', () => {
 
   it('thinking input stays thinking', () => {
     expect(merge(run('pondering', 'thinking'))).toEqual([{ type: 'thinking_delta', delta: 'pondering' }])
+    for (const delta of ['<think>note', 'note`', '```note']) {
+      const c = ctx()
+      const start = step(createState(), { kind: 'thinking', delta }, c)
+      const end = step(start.state, { kind: 'text', delta: '<think>next</think>answer' }, c)
+      expect(merge([...start.events, ...end.events, ...finish(end.state, c).events])).toEqual([
+        { type: 'thinking_delta', delta: `${delta}next` },
+        { type: 'text_delta', delta: 'answer' },
+      ])
+    }
   })
 
   // qwen3_coder, pulled forward from the full-chain task. Before this rule existed here the
@@ -144,6 +208,8 @@ describe('decode machine', () => {
   it('does not promote a call to a tool that was not disclosed', () => {
     const raw = '<function=rm_rf><parameter=path>/</parameter></function>'
     expect(merge(run(raw))).toEqual([{ type: 'text_delta', delta: raw }])
+    const inline = '{"name":"other","args":{"path":"}"}}'
+    expect(run(inline)).toEqual([{ type: 'text_delta', delta: inline }])
   })
 
   // Reasoning is where a model weighs a call it may decline, so the same syntax there stays reasoning,
@@ -153,6 +219,48 @@ describe('decode machine', () => {
     expect(merge(run(raw, 'thinking'))).toEqual([
       { type: 'thinking_delta', delta: raw },
       { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(raw) },
+    ])
+
+    const c = ctx()
+    const start = step(createState(), { kind: 'thinking', delta: 'note:\n`' }, c)
+    const text = step(start.state, { kind: 'text', delta: `\`${raw}` }, c)
+    const edge = step(structuredClone(text.state), { kind: 'thinking', delta: '`' }, c)
+    const between = step(edge.state, { kind: 'text', delta: 'between' }, c)
+    const inside = `\`\n${raw}\n\``
+    const resumed = step(structuredClone(between.state), { kind: 'thinking', delta: inside }, c)
+    const end = step(resumed.state, { kind: 'text', delta: raw }, c)
+    const closed = step(structuredClone(end.state), { kind: 'thinking', delta: '``\nafter``' }, c)
+    const last = step(closed.state, { kind: 'text', delta: 'tail' }, c)
+    expect(
+      merge([
+        ...start.events,
+        ...text.events,
+        ...edge.events,
+        ...between.events,
+        ...resumed.events,
+        ...end.events,
+        ...closed.events,
+        ...last.events,
+        ...finish(last.state, c).events,
+      ]),
+    ).toEqual([
+      { type: 'thinking_delta', delta: 'note:\n`' },
+      { type: 'text_delta', delta: '`' },
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-0', name: 'read', args: { path: 'a' }, ordinal: 0 },
+        via: 'qwen3_coder',
+      },
+      { type: 'thinking_delta', delta: '`' },
+      { type: 'text_delta', delta: 'between' },
+      { type: 'thinking_delta', delta: inside },
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-1', name: 'read', args: { path: 'a' }, ordinal: 1 },
+        via: 'qwen3_coder',
+      },
+      { type: 'thinking_delta', delta: '``\nafter``' },
+      { type: 'text_delta', delta: 'tail' },
     ])
   })
 
@@ -174,6 +282,71 @@ describe('decode machine', () => {
       { type: 'text_delta', delta: qwen },
       { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(qwen) },
     ])
+
+    const inline = "{'name':'read','args':{'path':'a\\\\}}'}}"
+    expect(run(inline, 'text', 1, native)).toEqual([
+      { type: 'text_delta', delta: inline },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(inline) },
+    ])
+    expect(run(inline, 'text', 1, { ...ctx(), recover: ['lenient_json'] })).toEqual([
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-0', name: 'read', args: { path: 'a\\}}' }, ordinal: 0 },
+        via: 'lenient_json',
+      },
+    ])
+  })
+
+  it('continues or finishes the same inline capture independently across an escape', () => {
+    const prefix = '  {"name":"read","args":{"nested":{"path":"a\\'
+    const { state } = step(createState(), { kind: 'text', delta: prefix }, ctx())
+    Object.freeze(state.capture)
+    Object.freeze(state)
+    const branch = step(state, { kind: 'text', delta: '"}}}' }, ctx())
+    expect(branch.events).toEqual([])
+    expect(finish(state, ctx()).events).toEqual([
+      { type: 'text_delta', delta: prefix },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(prefix) },
+    ])
+    const suffix = 'n}"}}}'
+    const switched = step(state, { kind: 'thinking', delta: suffix }, ctx())
+    expect(switched.events).toEqual([
+      { type: 'text_delta', delta: prefix },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(prefix) },
+      { type: 'thinking_delta', delta: suffix },
+    ])
+    expect(step(switched.state, { kind: 'text', delta: suffix }, ctx()).events).toEqual([
+      { type: 'text_delta', delta: suffix },
+    ])
+    expect(step(branch.state, { kind: 'text', delta: '"}}}tail' }, ctx()).events).toEqual([
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-0', name: 'read', args: { nested: { path: 'a"}}}' } }, ordinal: 0 },
+        via: 'inline_json',
+      },
+      { type: 'text_delta', delta: 'tail' },
+    ])
+  })
+
+  it('uses the current public capture and pending text when resuming an inline call', () => {
+    const { state } = step(createState(), { kind: 'text', delta: '{"name":"read"' }, ctx())
+    const { capture } = state
+    if (!capture) throw new Error('expected an inline capture')
+    const expected = run('{"name":"read"}', 'text', 100)
+    expect(step({ ...state, capture: { ...capture } }, { kind: 'text', delta: '}' }, ctx()).events).toEqual(
+      expected,
+    )
+    const pending = ' "read'
+    const end = { kind: 'text', delta: '"}' } as const
+    expect(step({ ...state, pending }, end, ctx()).events).toEqual(expected)
+    state.pending = pending
+    expect(step(state, end, ctx()).events).toEqual(expected)
+    state.pending = '"read"'
+    capture.opened = '{{"key":'
+    expect(step(state, { kind: 'text', delta: '}' }, ctx()).events).toEqual([])
+    capture.opened = '{"name":'
+    capture.rule = { ...capture.rule, closeAt: (text) => text.indexOf('!') }
+    expect(step(state, { kind: 'text', delta: '!' }, ctx()).events).toEqual(expected)
   })
 
   // Text that carried a call shape past every rule is the case a deviation exists to count: the
@@ -202,6 +375,19 @@ describe('decode machine', () => {
     const out = merge(run(raw, 'text', 4096))
     expect(out.map((e) => e.type)).toEqual(['text_delta'])
     expect(out).toEqual([{ type: 'text_delta', delta: raw }])
+
+    const opened = '{"name":'
+    const pending = '"read"'.padEnd(CAPTURE_MAX)
+    const atLimit = step(createState(), { kind: 'text', delta: opened + pending }, ctx())
+    expect(atLimit.events).toEqual([])
+    expect(step(atLimit.state, { kind: 'text', delta: '}' }, ctx()).events).toEqual(
+      run('{"name":"read"}', 'text', 100),
+    )
+    const over = step(atLimit.state, { kind: 'text', delta: ' ' }, ctx())
+    expect(over.events).toEqual([{ type: 'text_delta', delta: `${opened}${pending} ` }])
+    expect(step(over.state, { kind: 'text', delta: '}' }, ctx()).events).toEqual([
+      { type: 'text_delta', delta: '}' },
+    ])
   })
 
   // PARSER_VERSION is stamped into every format/deviation ledger row and was asserted nowhere.
@@ -214,7 +400,7 @@ describe('decode machine', () => {
       'hermes_tool_call',
       'inline_json',
     ])
-    expect(PARSER_VERSION).toBe('4')
+    expect(PARSER_VERSION).toBe('5')
   })
 })
 

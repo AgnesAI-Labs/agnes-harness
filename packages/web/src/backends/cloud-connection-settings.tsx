@@ -5,7 +5,7 @@ import {
   reportSuccess,
   SettingsGroup,
   SettingsItem,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsToolbar,
   useDocumentLanguage,
 } from '@agnes/web-ui'
@@ -73,11 +73,11 @@ export function CloudConnectionSettings({
           <CloudConnectionIndicator status={state.status} t={t} />
         </SettingsItem>
         <SettingsItem label={<label htmlFor="cloud-service-credential">{t('cloudKey')}</label>} stacked>
-          <SettingsSelect
+          <SettingsPickerSelect
             id="cloud-service-credential"
             value={credentialRef}
             disabled={!state.credentialOptions || connecting}
-            onFocus={() => onAction({ action: 'refresh-credentials' })}
+            onTriggerFocus={() => onAction({ action: 'refresh-credentials' })}
             onChange={(event) => {
               setSelecting(true)
               setCredentialRef(event.target.value)
@@ -93,7 +93,7 @@ export function CloudConnectionSettings({
                   : ''}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
           <SettingsToolbar>
             <Button
               appearance="ghost"

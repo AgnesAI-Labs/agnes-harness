@@ -1,11 +1,20 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { HostSession } from '@agnes/host'
-import { rpcError, type SessionDeliverablesParams, type SessionReadToolDetailParams } from '@agnes/protocol'
+import {
+  rpcError,
+  type SessionDeliverablesParams,
+  type SessionNavigationCardsParams,
+  type SessionReadToolDetailParams,
+} from '@agnes/protocol'
 import {
   DELIVERABLES_DEFAULT_LIMIT,
   type DeliverablesRead,
   type DeliverablesReadResult,
+  NAVIGATION_CARDS_DEFAULT_LIMIT,
+  type NavigationCardsRead,
+  type NavigationCardsReadResult,
   readDeliverablesPage,
+  readNavigationCardsPage,
   readToolDetailPage,
   TOOL_DETAIL_PAGE_BYTES,
   type ToolDetailRead,
@@ -16,6 +25,7 @@ import {
 type RecordReads = HostSession & {
   readToolDetailPage?: (input: ToolDetailRead) => Promise<ToolDetailReadResult>
   readDeliverablesPage?: (input: DeliverablesRead) => Promise<DeliverablesReadResult>
+  readNavigationCardsPage?: (input: NavigationCardsRead) => Promise<NavigationCardsReadResult>
 }
 
 /** Owner-only reads of durable tool records, served from the ledger without a UI projection. */
@@ -63,6 +73,17 @@ export function registerToolRecordReads(
     const outcome = session.readDeliverablesPage
       ? await session.readDeliverablesPage(input)
       : await readDeliverablesPage(session, input)
+    if (!outcome.ok) throw rpcError('INVALID_PARAMS', { reason: outcome.reason })
+    return { sessionId: p.sessionId, ...outcome.page }
+  })
+  ep.register('_agnes/v1/session.navigationCards', async (params, c) => {
+    const p = params as SessionNavigationCardsParams
+    requireOwner('session.navigationCards', p.sessionId, c)
+    const input = { afterSeq: p.afterSeq ?? 0, limit: p.limit ?? NAVIGATION_CARDS_DEFAULT_LIMIT }
+    const session = cx.registry.require(p.sessionId).session as RecordReads
+    const outcome = session.readNavigationCardsPage
+      ? await session.readNavigationCardsPage(input)
+      : await readNavigationCardsPage(session, input)
     if (!outcome.ok) throw rpcError('INVALID_PARAMS', { reason: outcome.reason })
     return { sessionId: p.sessionId, ...outcome.page }
   })

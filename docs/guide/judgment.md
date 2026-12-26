@@ -4,13 +4,13 @@ English | [简体中文](judgment.zh-CN.md)
 
 [Documentation](../README.md) · [Plugins](packages.md) · [TypeSafe Jev](typesafe-jev.md) · [Local models](local-model.md)
 
-The optional **Judgment** plugin (`@agnes/judgment`) checks whether an assistant's final text promises to do something next but ends before doing it. For example, a reply that ends with “I'll inspect the failing test now” may receive one reminder to continue in the same turn.
+The optional **sys1** plugin (`@agnes/judgment`) checks whether an assistant's final text promises to do something next but ends before doing it. For example, a reply that ends with “I'll inspect the failing test now” may receive one reminder to continue in the same turn.
 
 Unexpected-stop detection is **off by default**. Real-session effectiveness evaluation has not been completed. Installing the plugin and selecting a model do not turn this check on: you must enable it explicitly.
 
 ## Install from the Marketplace
 
-1. Open **Plugins → Marketplace**, find **Judgment**, and select **Install**. The package ships with AGH but is not installed by default.
+1. Open **Plugins → Plugin marketplace**, find **sys1**, and select **Install**. The package ships with AGH but is not installed by default.
 2. Review the package source, its side model calling capability (`sideCall`), its access to conversation messages, and the excerpts it sends for judgment.
 3. Finish installation, enable the plugin, then open its settings.
 
@@ -18,7 +18,7 @@ If the package is not installed, it performs no checks. If it is installed but d
 
 ## Configure a judgment model, then enable detection
 
-Open **Settings → Models & accounts → Advanced: decision models and task models → Decision models**. A new entry starts with **Agnes Sys1**, using the domestic test gateway preset. You can switch to the international gateway before selecting the matching credential. You can also choose Jev and follow the [Jev setup guide](typesafe-jev.md).
+Open **Settings → Models & accounts → Specialized models → Decision models**. A new entry starts with **Agnes Decision**, using the **Agnes AI** gateway preset. You can switch presets before selecting the matching credential. You can also choose Jev and follow the [Jev setup guide](typesafe-jev.md).
 
 Automatic selection uses a uniquely configured Sys1 model first. If no Sys1 model is configured, it selects a unique Jev candidate. An explicit judgment route or model takes precedence. If several candidates remain at the applicable priority, choose the route and model in plugin settings. A native model may have one explicitly configured native fallback.
 
@@ -97,7 +97,7 @@ Each of up to 32 rules selects up to 16 exact tool names and supplies up to 1,00
 
 Set `uses.rules.enforceOnToolCall` to true to enable synchronous vetoes in parent and child sessions. For calls under review the judge receives recent trusted prompts and steers, proposed arguments, normalized paths and bounded evidence from the current lane and turn. Delegated agent instructions carry no human authorization. Reviewed calls need complete text from the same human and session. When the eight retained inputs omit part of the current authorization, the gate first replays the current lane from the ledger to recover the request and earlier restrictions. It refuses if the replay cannot establish complete, unmasked evidence within its size and time budgets. A fresh human request can follow a completed request longer than 2,000 characters when the gate retains its entire clean text, including any earlier restrictions. An incomplete automated trigger applies to that delivery. An image-only request supplies no text authorization. A later text request can proceed after an earlier image or mixed text-and-image turn. Scores at or above `denyThreshold` (default 0.7), unavailable evidence and failed decisions deny dispatch. The total `budgetMs` defaults to 3,500 ms, including at most one transient retry and its server-requested delay.
 
-The installed package also contributes **Judgment** under Settings → Plugins. The page shows bounded current-instance cache and use counters, model availability and the active configuration fingerprint. It queries only the package's read-only status service. Granted hook deadlines remain **unknown** without host authorization evidence. Configuration changes take effect for new sessions through the existing plugin configuration editor. Disabling, withdrawing trust or uninstalling removes the page and its visible statistics.
+The installed package also contributes **sys1** under **Settings → Extensions**. The page shows bounded current-instance cache and use counters, model availability and the active configuration fingerprint. It queries only the package's read-only status service. Granted hook deadlines remain **unknown** without host authorization evidence. Configuration changes take effect for new sessions through the existing plugin configuration editor. Disabling, withdrawing trust or uninstalling removes the page and its visible statistics.
 
 Usage details identify **Judgment** only for side calls with the exact judgment caller identity. A committed audit for the same effect supplies the use label; missing or unfamiliar labels show an unknown use. This changes neither recorded charges nor credit totals. Synthetic integration tests establish wiring and lifecycle behavior, not real-session judgment effectiveness.
 

@@ -153,6 +153,14 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
       requireSafe(!previous && !('teamId' in payload) && !('manifestSha256' in payload))
       if (!debug) requireSafe(!('debugSequence' in payload) && !('debugIdentity' in payload))
     }
+    // An installed tree is evidence for replacement or rollback only. Its pinned,
+    // signed manifest can predate the current tool contract. Launch and incoming
+    // installs always use the contract compiled into this runtime.
+    let contractSha256 = payload.contractSha256
+    if (previous) {
+      requireSafe(manifest.byteLength <= 64 * 1024 && sha(manifest) === previous.digest)
+      contractSha256 = (JSON.parse(manifest.toString('utf8')) as Manifest).contractSha256
+    }
     const bundle = validateDistribution(
       { manifest, signature: decode(source.signature), archive: decode(source.archive) },
       {
@@ -173,7 +181,7 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
                   publisher: payload.debugIdentity ?? 'adhoc',
                 },
         protocol: { min: nativeProtocol, max: nativeProtocol },
-        contractSha256: payload.contractSha256,
+        contractSha256,
         pairedManifestSha256:
           previous?.digest ??
           (payload.channel === 'release' || payload.channel === 'local'

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { type FileHandle, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
   type ResourceOperation,
@@ -10,6 +10,7 @@ import {
   validateResourceControlData,
 } from '@agnes/protocol'
 import { renameWriteThrough, renameWriteThroughSync } from '@agnes/system-node'
+import { loadJournal, serializeJournal } from './journal-io.js'
 import type { ResourceEffectAdmission } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 
@@ -45,6 +46,22 @@ export type SkillJournal = Readonly<{
   roots: readonly SkillRootStatus[]
 }>
 
+type OperationRow = Pick<ResourceOperationRecord, 'operation' | 'owner'>
+type OperationLookup = (id: string) => OperationRow | undefined
+type OperationReader = (profile: string, id: string) => Promise<OperationRow | undefined>
+
+// SkillResourceStore is the only caller. Keep the optimized lookup off SkillJournalStore's public API.
+const operationReaders = new WeakMap<SkillJournalStore, OperationReader>()
+export function findSkillJournalOperation(store: SkillJournalStore, profile: string, id: string) {
+  const read = operationReaders.get(store)
+  if (!read) throw new TypeError('Invalid Skill journal store')
+  return read(profile, id)
+}
+
+// Retain one raw journal (up to 1 MiB) and only its validated operation and owner fields.
+const operationIndexByteLimit = 1024 * 1024
+const operationReadChunkBytes = 64 * 1024
+const operationUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const limit = 1_000
 const revisionPattern = /^[a-f0-9]{64}$/
 const initial = (): SkillJournal => ({
@@ -61,6 +78,12 @@ const initial = (): SkillJournal => ({
 })
 const bad = (): never => {
   throw rpcError('INTERNAL_ERROR', { code: 'RESOURCE_JOURNAL_CORRUPT' })
+}
+function checkJournalReadError(error: unknown): void {
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'ENOENT') return
+  if (code === 'INTERNAL_ERROR') throw error
+  bad()
 }
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
@@ -198,24 +221,114 @@ function decode(value: unknown): SkillJournal {
 export class SkillJournalStore {
   private readonly root: string
   private readonly tails = new Map<string, Promise<unknown>>()
+  private readonly operationReads = new Map<string, Promise<OperationLookup | undefined>>()
+  private operationIndex: { profile: string; bytes: Buffer; find: OperationLookup } | undefined
+  private operationReadChunk: Buffer | undefined
+  private operationReadChunkInUse = false
   constructor(
     dir: string,
     private readonly scope: ResourceProfileScope,
   ) {
     this.root = resolve(dir)
+    operationReaders.set(this, (profile, id) => this.findOperation(profile, id))
   }
   private path(profile: string): string {
     assertResourceProfile(this.scope, profile)
     return join(this.root, `${profile}.skills.json`)
   }
-  private async load(profile: string): Promise<SkillJournal> {
+  private load(profile: string): Promise<SkillJournal> {
+    return loadJournal(
+      () => this.path(profile),
+      decode,
+      (error) => {
+        checkJournalReadError(error)
+        return initial()
+      },
+    )
+  }
+  private dropOperationIndex(profile: string): void {
+    if (this.operationIndex?.profile === profile) this.operationIndex = undefined
+  }
+  private invalidateOperationReads(profile: string): void {
+    this.operationReads.delete(profile)
+    this.dropOperationIndex(profile)
+  }
+  private async matchesOperationBytes(handle: FileHandle, expected: Buffer): Promise<boolean> {
+    // An overlapping read can finish independently using the full-read path.
+    if (this.operationReadChunkInUse) return false
+    this.operationReadChunk ??= Buffer.allocUnsafe(operationReadChunkBytes)
+    const chunk = this.operationReadChunk
+    this.operationReadChunkInUse = true
+    try {
+      let offset = 0
+      while (offset < expected.length) {
+        const length = Math.min(chunk.length, expected.length - offset)
+        const { bytesRead } = await handle.read(chunk, 0, length, offset)
+        if (bytesRead === 0 || expected.compare(chunk, 0, bytesRead, offset, offset + bytesRead) !== 0)
+          return false
+        offset += bytesRead
+      }
+      return (await handle.read(chunk, 0, 1, offset)).bytesRead === 0
+    } finally {
+      chunk.fill(0)
+      this.operationReadChunkInUse = false
+    }
+  }
+  private async loadOperationLookup(
+    profile: string,
+    isCurrent: () => boolean,
+  ): Promise<OperationLookup | undefined> {
     const path = this.path(profile)
     try {
-      return decode(JSON.parse(await readFile(path, 'utf8')))
+      const handle = await open(path, 'r')
+      let bytes: Buffer
+      try {
+        const index = this.operationIndex
+        if (index?.profile === profile && (await this.matchesOperationBytes(handle, index.bytes)))
+          return index.find
+
+        // Positional comparisons leave the handle at byte zero. Keep it open so the
+        // full read and its EOF check see the same file even if the path is replaced.
+        bytes = await handle.readFile()
+        if ((await handle.read(Buffer.allocUnsafe(1), 0, 1, bytes.length)).bytesRead !== 0) bad()
+      } finally {
+        await handle.close()
+      }
+
+      const current = isCurrent()
+      if (current) this.dropOperationIndex(profile)
+      const { operations } = decode(JSON.parse(operationUtf8.decode(bytes)))
+      if (!operations.length) return undefined
+      if (!current || bytes.length > operationIndexByteLimit)
+        return (id) => operations.find((row) => row.operation.operationId === id)
+
+      const byId = new Map<string, OperationRow>()
+      for (const { operation, owner } of operations) {
+        if (!byId.has(operation.operationId)) byId.set(operation.operationId, { operation, owner })
+      }
+      const find = byId.get.bind(byId)
+      this.operationIndex = { profile, bytes, find }
+      return find
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return initial()
-      if ((error as { code?: unknown }).code === 'INTERNAL_ERROR') throw error
-      return bad()
+      if (isCurrent()) this.dropOperationIndex(profile)
+      checkJournalReadError(error)
+      return undefined
+    }
+  }
+  private async findOperation(profile: string, id: string): Promise<OperationRow | undefined> {
+    assertResourceProfile(this.scope, profile)
+    const pending = this.operationReads.get(profile)
+    if (pending) return (await pending)?.(id)
+
+    // A read separated from new callers by a transaction must never publish its older index.
+    const isCurrent = (): boolean => this.operationReads.get(profile) === run
+    const load = () => this.loadOperationLookup(profile, isCurrent)
+    const run = windows ? this.serialize(profile, load) : load()
+    this.operationReads.set(profile, run)
+    try {
+      return (await run)?.(id)
+    } finally {
+      if (isCurrent()) this.operationReads.delete(profile)
     }
   }
   private async write(
@@ -255,30 +368,30 @@ export class SkillJournalStore {
     ) => Promise<{ next: SkillJournal; result: T }> | { next: SkillJournal; result: T },
     admission?: ResourceEffectAdmission,
   ): Promise<T> {
+    // Readers can observe the last durable cut while this transaction runs. Separate readers
+    // on both sides of the transaction from reads whose file handles may still hold older bytes.
+    this.invalidateOperationReads(profile)
     return this.serialize(profile, async () => {
-      const current = await this.load(profile)
-      if (admission) {
-        await admission.verify()
-        admission.assertActive()
+      try {
+        const current = await this.load(profile)
+        if (admission) {
+          await admission.verify()
+          admission.assertActive()
+        }
+        const out = await fn(current)
+        if (admission) {
+          await admission.verify()
+          admission.assertActive()
+        }
+        await this.write(profile, out.next, admission)
+        return out.result
+      } finally {
+        this.invalidateOperationReads(profile)
       }
-      const out = await fn(current)
-      if (admission) {
-        await admission.verify()
-        admission.assertActive()
-      }
-      await this.write(profile, out.next, admission)
-      return out.result
     })
   }
-  private async serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
-    const prior = this.tails.get(profile) ?? Promise.resolve()
-    const run = prior.catch(() => undefined).then(action)
-    this.tails.set(profile, run)
-    try {
-      return await run
-    } finally {
-      if (this.tails.get(profile) === run) this.tails.delete(profile)
-    }
+  private serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
+    return serializeJournal(this.tails, profile, action)
   }
   async read<T>(profile: string, fn: (current: SkillJournal) => T | Promise<T>): Promise<T> {
     // guards-allow-platform: do not hold an asynchronous read handle across a Windows replacement.

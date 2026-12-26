@@ -1228,36 +1228,94 @@ describe('small info commands', () => {
       { scope: 'session', path: 'a.ts' },
       { scope: 'session', path: 'c.ts' },
     ])
-    await runSlash(app, '/diff turn')
-    expect(workspaceChanges.mock.calls[3]?.[0]).toEqual({ scope: 'turn' })
     workspaceChanges.mockClear()
-    await runSlash(app, '/diff turn src/a b.ts')
-    expect(workspaceChanges.mock.calls[0]?.[0]).toEqual({ scope: 'turn', path: 'src/a b.ts' })
+    const path = 'src/a  b.ts'
+    const selected = (await runSlash(app, `  /diff   turn  ${path}  `)).text ?? ''
+    const sessionPath = 'turn/two  spaces.txt'
+    const session = await runSlash(app, `  /diff  ${sessionPath}  `)
+    expect(workspaceChanges.mock.calls).toEqual([
+      [{ scope: 'turn', path }],
+      [{ scope: 'session', path: sessionPath }],
+    ])
+    expect(session.text).toContain(`── ${sessionPath}\n`)
+    expect(selected).toContain(tt('diff.header', 'en', { n: 1, added: 2, removed: 1 }))
+    expect(selected).toContain(`  +2 -1 ${path}`)
+    expect(selected).toContain(`── ${path}\n@@ -1 +1,2 @@\n-old\n+new[2J\n+more`)
+    expect(selected).not.toMatch(/a\.ts|bin|c\.ts/)
+    expect(selected).not.toContain('\u001b')
+    expect(selected).toContain(tt('diff.truncated', 'en'))
+    expect(selected).toContain(tt('diff.unrecorded', 'en'))
+
+    for (const [diffStatus, key] of [
+      ['binary', 'diff.binary'],
+      ['too-large', 'diff.tooLarge'],
+      ['diff-limit', 'diff.limit'],
+    ] as const) {
+      const file = change('x\u001b[1m.dat', {
+        diffStatus,
+        freshness: 'changed',
+        added: undefined,
+        removed: undefined,
+      })
+      const read = vi.fn(async () => ({ files: [file, change('other.ts')], selected: file }))
+      const result = await runSlash(
+        appWith({}, { workspaceChanges: read }, { locale: 'zh-CN' }),
+        `/diff ${file.path}`,
+      )
+      expect(read.mock.calls).toEqual([[{ scope: 'session', path: file.path }]])
+      expect(result.text).toContain('+? -? x[1m.dat')
+      expect(result.text).toContain(tt(key, 'zh-CN'))
+      expect(result.text).toContain(tt('diff.changed', 'zh-CN'))
+      expect(result.text).not.toContain('other.ts')
+      expect(result.text).not.toContain('\u001b')
+    }
   })
 
-  it('/diff says so when nothing changed, and keeps a long diff to its first rows', async () => {
+  it('/diff reports missing changes and limits previews only when no path is given', async () => {
     const none = (unrecorded: boolean) =>
       appWith({}, { workspaceChanges: async () => ({ files: [], truncated: false, unrecorded }) })
     expect((await runSlash(none(false), '/diff')).text).toBe(tt('diff.none', 'en'))
     expect((await runSlash(none(false), '/diff turn')).text).toBe(tt('diff.noneTurn', 'en'))
     expect((await runSlash(none(true), '/diff')).text).toContain(tt('diff.unrecorded', 'en'))
     const long = Array.from({ length: 150 }, (_, i) => `+line ${i}`).join('\n')
-    const app = appWith(
-      {},
-      {
-        workspaceChanges: async (q: { path?: string }) => ({
-          files: [change('a.ts')],
-          truncated: false,
-          unrecorded: false,
-          ...(q.path ? { selected: { ...change('a.ts'), diff: long } } : {}),
-        }),
-      },
-    )
-    const text = (await runSlash(app, '/diff')).text ?? ''
-    expect(text).toContain('+line 119')
-    expect(text).not.toContain('+line 120')
-    expect(text).toContain(tt('diff.more', 'en', { n: 30 }))
-    expect((await runSlash(app, '/diff a.ts')).text).toContain('+line 149')
+    const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((path) => change(path))
+    const workspaceChanges = vi.fn(async (q: { scope: string; path?: string }) => {
+      const file = files.find((f) => f.path === q.path)
+      return {
+        files,
+        truncated: true,
+        unrecorded: true,
+        ...(file ? { selected: { ...file, diff: long } } : {}),
+      }
+    })
+    const app = appWith({}, { workspaceChanges })
+    for (const scope of ['session', 'turn']) {
+      workspaceChanges.mockClear()
+      const text = (await runSlash(app, scope === 'turn' ? '/diff turn' : '/diff')).text ?? ''
+      expect(text).toContain(tt('diff.header', 'en', { n: 4, added: 8, removed: 4 }))
+      expect(text).toContain('  +2 -1 d.ts')
+      expect(text.match(/\+line 119/g)).toHaveLength(3)
+      expect(text).not.toContain('+line 120')
+      expect(text).toContain(tt('diff.more', 'en', { n: 30 }))
+      expect(workspaceChanges.mock.calls.map(([q]) => q)).toEqual([
+        { scope },
+        { scope, path: 'a.ts' },
+        { scope, path: 'b.ts' },
+        { scope, path: 'c.ts' },
+      ])
+    }
+    workspaceChanges.mockClear()
+    const missing = (await runSlash(app, '/diff turn missing.ts')).text
+    expect(workspaceChanges.mock.calls).toEqual([[{ scope: 'turn', path: 'missing.ts' }]])
+    expect(missing).toContain(tt('diff.noMatch', 'en'))
+    expect(missing).toContain(tt('diff.truncated', 'en'))
+    expect(missing).toContain(tt('diff.unrecorded', 'en'))
+    expect(missing).not.toMatch(/[abcd]\.ts|\+line/)
+    workspaceChanges.mockClear()
+    const full = (await runSlash(app, '/diff a.ts')).text
+    expect(workspaceChanges.mock.calls).toEqual([[{ scope: 'session', path: 'a.ts' }]])
+    expect(full).toContain(long)
+    expect(full).not.toContain('b.ts')
   })
 
   /** The output rows of a local command, without the faint rail each starts with. */

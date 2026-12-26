@@ -6,17 +6,30 @@ import { ScriptedProvider } from '@agnes/ai/testkit'
 import { approvalKind } from '@agnes/extension-api/seams'
 import { HostError } from '@agnes/host-common/errors'
 import { buildCompleteRuntimeTarget } from '@agnes/host-providers/runtime-target-builder'
-import { RuntimeGenerationSnapshotStore } from '@agnes/package-manager'
+import { RuntimeGenerationSnapshotStore, type SessionGenerationPin } from '@agnes/package-manager'
 import {
   decodeRuntimeTargetArtifact,
   encodeRuntimeTargetArtifact,
   normalizePluginExport,
 } from '@agnes/plugin-runtime/host'
-import { afterEach, expect, it } from 'vitest'
+import { publishFileDurablySync, renameWriteThrough } from '@agnes/system-node'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createTestHost, type TestHostOptions } from '../../testkit/index.js'
+
+vi.mock('@agnes/system-node', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agnes/system-node')>()
+  return {
+    ...actual,
+    publishFileDurablySync: vi.fn(actual.publishFileDurablySync),
+    renameWriteThrough: vi.fn(actual.renameWriteThrough),
+  }
+})
+const { publishFileDurablySync: publishPin, renameWriteThrough: replacePin } =
+  await vi.importActual<typeof import('@agnes/system-node')>('@agnes/system-node')
 
 const roots: string[] = []
 afterEach(() => {
+  vi.clearAllMocks()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 const scratch = () => {
@@ -67,6 +80,7 @@ it('records the pinned seam implementations when a session is bound and the sele
     const store = snapshotsOf(root)
     const pin = store.session('pinned')
     expect(pin?.formatVersion).toBe(1)
+    expect(pin?.loop).toEqual(session.loop)
     expect(pin?.seams?.map((seam) => seam.kind)).toEqual([
       'approval',
       'principals',
@@ -86,6 +100,11 @@ it('records the pinned seam implementations when a session is bound and the sele
       formatVersion: 1,
       selections: { approval: { provider: 'local-prompt' }, repair: { provider: 'default' } },
     })
+    const file = pinPathOf(root)
+    const firstPublications = vi.mocked(publishFileDurablySync).mock.calls.filter(([path]) => path === file)
+    const replacements = vi.mocked(renameWriteThrough).mock.calls.filter(([, path]) => path === file)
+    expect(firstPublications.length + replacements.length).toBe(1)
+    expect(firstPublications.map(([, bytes]) => JSON.parse(bytes))).toEqual([pin])
     await session.close()
   } finally {
     await host.close()
@@ -245,6 +264,85 @@ const hostOptions = (composition: boolean) => ({
 })
 const presetOf = (composition: boolean) => (composition ? { preset: 'writer' } : {})
 
+it('binds the resolved loop in a composition even when replacement would fail on a busy pin', async () => {
+  const root = scratch()
+  const { host } = await createTestHost({ dataDir: root, ...hostOptions(true) })
+  const replace = vi.mocked(renameWriteThrough)
+  const sessions = join(snapshotsOf(root).root, 'sessions')
+  try {
+    await replace.withImplementation(
+      async (from, to, options) => {
+        if (to.startsWith(sessions)) throw Object.assign(new Error('pin is held open'), { code: 'EBUSY' })
+        await replacePin(from, to, options)
+      },
+      async () => {
+        const session = await host.createSession({ key: 'busy-pin', cwd: root, ...presetOf(true) })
+        expect(snapshotsOf(root).session(session.key)?.loop).toEqual(session.loop)
+        await session.close()
+      },
+    )
+  } finally {
+    await host.close()
+  }
+})
+
+it.each([
+  ['generationId', 'E_GENERATION_BINDING_CONFLICT'],
+  ['seams', 'E_SEAM_PIN_MISMATCH'],
+  ['loop', 'E_GENERATION_LOOP_INCOMPATIBLE'],
+] as const)(
+  'refuses a concurrent first publication with different %s and keeps the winner',
+  async (field, code) => {
+    const root = scratch()
+    const { host } = await createTestHost({ dataDir: root, disableSessionTitle: true })
+    const store = snapshotsOf(root)
+    try {
+      await (await host.createSession({ key: 'seed', cwd: root })).close()
+      const seed = store.session('seed')
+      if (!seed) throw new Error('seed session is not pinned')
+      const snapshot = store.read(seed.generationId)
+      const other = store.create(
+        decodeRuntimeTargetArtifact(snapshot.artifact),
+        snapshot.sources,
+        snapshot.compatibility,
+        snapshot.packages,
+        snapshot.resources,
+        snapshot.seams,
+      )
+      const winner: SessionGenerationPin = {
+        ...seed,
+        sessionKey: 'raced',
+        ...{
+          generationId: { generationId: other.id },
+          seams: { seams: [] },
+          loop: { loop: { id: 'different.loop', version: '1.0.0' } },
+        }[field],
+      }
+      let file: string | undefined
+      await vi.mocked(publishFileDurablySync).withImplementation(
+        (path, bytes, options) => {
+          if (
+            path.startsWith(join(store.root, 'sessions')) &&
+            JSON.parse(bytes).sessionKey === winner.sessionKey
+          ) {
+            file = path
+            publishPin(path, JSON.stringify(winner))
+          }
+          return publishPin(path, bytes, options)
+        },
+        async () => {
+          await expect(host.createSession({ key: winner.sessionKey, cwd: root })).rejects.toThrow(code)
+        },
+      )
+      expect(store.session(winner.sessionKey)).toEqual(winner)
+      if (!file) throw new Error('competing pin was not published')
+      expect(readFileSync(file, 'utf8')).toBe(JSON.stringify(winner))
+    } finally {
+      await host.close()
+    }
+  },
+)
+
 /** One closed, pinned session whose stored records the case then damages in a named way. */
 async function pinnedSessionRoot(composition = false) {
   const root = scratch()
@@ -395,6 +493,7 @@ it('starts a later worker on the recorded head instead of snapshotting the same 
     await store.collect(new Set())
     const resumed = await second.host.createSession({ key: 'equivalent', cwd: root })
     expect(resumed.pluginGenerationId).toBe(duplicate.id)
+    expect(store.session(resumed.key)?.loop).toEqual(resumed.loop)
     expect(resumed.d.provider).toBeDefined()
     expect(resumed.d.provider).toBe(fresh.d.provider)
     const child = await second.host.createSession({
@@ -403,7 +502,7 @@ it('starts a later worker on the recorded head instead of snapshotting the same 
       parent: { key: resumed.key, boundarySeq: resumed.lastSeq },
     })
     expect(child.pluginGenerationId).toBe(duplicate.id)
-    expect(store.session(child.key)?.generationId).toBe(duplicate.id)
+    expect(store.session(child.key)).toMatchObject({ generationId: duplicate.id, loop: child.loop })
     await child.close()
     await second.host.releaseSessionGeneration?.(child.key)
     await resumed.close()

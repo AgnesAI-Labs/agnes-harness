@@ -17,6 +17,13 @@ import {
 import type { SessionLister, SessionMetaRow } from '../local/ports.js'
 import { sidebarMessageTime } from './sidebar-message.js'
 import { ensure, type TableHandle } from './table.js'
+import {
+  type ActivityQuery,
+  type ActivityRow,
+  activeLiveKey,
+  durableActivityPage,
+  ensureActivityIndexes,
+} from './workspace-activity.js'
 
 type EventGroupRow = { session_key: string; first_ts: number; last_seq: number }
 type StartRow = { data: string }
@@ -241,6 +248,8 @@ export interface SessionWorkspacePort {
   get(sessionKey: string): string | undefined
   /** All durable session keys, in stable order, including sessions with no live worker. */
   keys(): string[]
+  /** Undefined requests code-unit ordering in the caller's authorized candidate set. */
+  activityPage?(query: ActivityQuery): ActivityRow[] | undefined
   aggregate?(): Map<string, { count: number; lastUsedAt: string | null }>
   /** Fold observed ledger rows into the bounded listing projection. */
   observe(sessionKey: string, event: EventEnvelope, generation?: number): void
@@ -417,6 +426,28 @@ export class SessionWorkspaceIndex implements SessionWorkspacePort {
         sidebar_target_seq INTEGER NOT NULL DEFAULT 0
       )`,
     )
+    ensureActivityIndexes(t)
+  }
+
+  activityPage(query: ActivityQuery): ActivityRow[] | undefined {
+    const { principalId, scope, q, cwd, after, limit, live } = query
+    if (!query.archivedOnly && 'principalId' in query && !principalId) return []
+    const rows = durableActivityPage(this.t, query)
+    if (!rows || cwd !== undefined || (rows.length === limit && rows.at(-1)?.at)) return rows
+
+    // Unbound workers tie with unprojected rows at ''. Bound workers may be outside this page.
+    for (const key of new Set(live)) {
+      if ((scope && !scope.has(key)) || (q && !key.includes(q))) continue
+      if (after?.at === '' && key <= after.key) continue
+      const last = rows.at(-1)
+      if (rows.length === limit && last && key >= last.key) continue
+      if (principalId !== undefined && !activeLiveKey(this.t, principalId, key, query.archivedOnly)) continue
+      if (this.get(key) !== undefined) continue
+      const next = rows.findIndex((row) => row.at === '' && key < row.key)
+      rows.splice(next < 0 ? rows.length : next, 0, { key, at: '' })
+      if (rows.length > limit) rows.pop()
+    }
+    return rows
   }
 
   put(sessionKey: string, cwd: string): void {
@@ -514,21 +545,23 @@ export class SessionWorkspaceIndex implements SessionWorkspacePort {
     if (pin !== undefined)
       this.t.exec('UPDATE session_workspaces SET loop_pin = ? WHERE session_key = ?', [pin, sessionKey])
     if (row === before) return
+    // Naming unchanged timestamps in SET still makes SQLite maintain the activity indexes.
+    const activityChanged = row.createdAt !== before.createdAt || row.lastActiveAt !== before.lastActiveAt
     // The high-water columns stay monotonic even if another writer advanced them since the read.
     this.t.exec(
       `UPDATE session_workspaces
-       SET created_at = ?, last_seq = MAX(last_seq, ?), generation = MAX(generation, ?),
-           preset = ?, profile_hash = ?, title = ?, last_active_at = ?,
+       SET ${activityChanged ? 'created_at = ?, last_active_at = ?,' : ''}
+           last_seq = MAX(last_seq, ?), generation = MAX(generation, ?),
+           preset = ?, profile_hash = ?, title = ?,
            message_at = ?, sidebar_sort_at = ?, message_seq = MAX(message_seq, ?)
        WHERE session_key = ?`,
       [
-        row.createdAt,
+        ...(activityChanged ? [row.createdAt, row.lastActiveAt] : []),
         row.lastSeq,
         row.generation,
         row.preset,
         row.profileHash,
         row.title,
-        row.lastActiveAt,
         row.messageAt,
         row.sortAt,
         row.messageSeq,

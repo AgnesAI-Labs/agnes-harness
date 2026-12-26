@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { parseSemver } from '@agnes/extension-api'
 import { AGH_DIR } from '@agnes/protocol'
 import { type BuildOptions, type BuildResult, build, type Plugin } from 'esbuild'
+import { buildMermaidPreview } from '../../../tools/mermaid-preview-build.mjs'
 import { checkGlibc } from '../../../tools/native/check-glibc.mjs'
 import { buildPdfPreview, copyPdfPreviewNotice } from '../../../tools/pdf-preview-build.mjs'
 import { collectThirdPartyNotices } from '../../../tools/third-party-notices.mjs'
@@ -130,7 +131,11 @@ async function textMap(directory: string, extension: string): Promise<Record<str
 const extensionManifests = async (packageDirectory: string): Promise<readonly unknown[]> =>
   bundledManifests(packageDirectory)
 
-async function runtimeDefines(version: string, distribution: string): Promise<Record<string, string>> {
+async function runtimeDefines(
+  version: string,
+  distribution: string,
+  info = buildInfo(join(repoPackages, '..'), version, distribution),
+): Promise<Record<string, string>> {
   const base = join(repoPackages, 'base')
   const code = join(repoPackages, 'code')
   const ai = join(repoPackages, 'ai')
@@ -154,7 +159,7 @@ async function runtimeDefines(version: string, distribution: string): Promise<Re
     readFile(join(code, 'presets', 'minimal-rl.sha256'), 'utf8'),
   ])
   return {
-    AGNES_BUILD_INFO: JSON.stringify(buildInfo(join(repoPackages, '..'), version, distribution)),
+    AGNES_BUILD_INFO: JSON.stringify(info),
     AGNES_VERSION: JSON.stringify(version),
     AGNES_DISTRIBUTION: JSON.stringify(distribution),
     AGNES_BUNDLED_RIPGREP_PATH: JSON.stringify(`./ripgrep/${process.platform === 'win32' ? 'rg.exe' : 'rg'}`), // guards-allow-platform: target native executable
@@ -249,7 +254,15 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'web-client': join(repoPackages, 'web', 'tools', 'vendor', 'web-client-entry.js'),
       'web-ui': join(repoPackages, 'web', 'tools', 'vendor', 'web-ui-entry.js'),
       protocol: join(repoPackages, 'web', 'tools', 'vendor', 'protocol-entry.js'),
+      'workspace-change-summary': join(
+        repoPackages,
+        'web',
+        'tools',
+        'vendor',
+        'workspace-change-summary-entry.js',
+      ),
       'sdk-browser': join(repoPackages, 'web', 'tools', 'vendor', 'sdk-browser-entry.js'),
+      'workspace-read-scope': join(repoPackages, 'web', 'tools', 'vendor', 'workspace-read-scope-entry.js'),
       'web-units-shell': join(repoPackages, 'web', 'tools', 'vendor', 'web-units-shell-entry.js'),
       'web-locale-catalog': join(repoPackages, 'web', 'tools', 'vendor', 'web-locale-catalog-entry.js'),
       'goal-renderers': join(repoPackages, 'web', 'tools', 'vendor', 'goal-renderers-entry.js'),
@@ -307,9 +320,19 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
     logLevel: 'warning',
   })
   await Promise.all(
-    ['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png'].map((file) =>
-      copyFile(join(repoPackages, 'web', 'public', file), join(webOut, file)),
-    ),
+    [
+      'index.html',
+      'admin.html',
+      'resources.html',
+      'brand-mark.png',
+      'skypilot.png',
+      'welcome-brand-mark.svg',
+      'schedules-empty.svg',
+      'favicon.png',
+      'settings-close.svg',
+      'settings-chevron.svg',
+      'settings-add.svg',
+    ].map((file) => copyFile(join(repoPackages, 'web', 'public', file), join(webOut, file))),
   )
   await writeFile(join(webOut, 'style.css'), readWebStyleSource(join(webRoot, 'public', 'style.css')))
   const webUi = join(repoPackages, 'web-ui')
@@ -339,6 +362,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
     `\n${inCssLayer(`${core}\n${light}\n${dark}`, 'vendor')}\n${overrides}`,
   )
   metafiles.push(await buildPdfPreview(webOut))
+  metafiles.push(await buildMermaidPreview(webOut))
   await collectThirdPartyNotices(webRoot, webOut, metafiles)
   await copyPdfPreviewNotice(webOut)
   return metafiles
@@ -359,26 +383,31 @@ async function buildLocal(
     windowsCua?: boolean | 'release'
   },
   nativeOutput?: string,
+  info = buildInfo(join(repoPackages, '..'), version, distribution),
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
-  const pair = macRelease
-    ? stageComputerUse(out, macRelease === 'local' ? 'local' : 'release')
-    : macCua
-      ? buildMacPayload(repoPackages, out)
-      : windowsCua
-        ? buildWindowsPayload(repoPackages, out, windowsCua === 'release')
-        : undefined
+  const stage = () =>
+    macRelease
+      ? stageComputerUse(out, macRelease === 'local' ? 'local' : 'release')
+      : macCua
+        ? buildMacPayload(repoPackages, out)
+        : windowsCua
+          ? buildWindowsPayload(repoPackages, out, windowsCua === 'release')
+          : undefined
+  let pair: ReturnType<typeof stage>
+  await copyRipgrep(out)
+  const digests = await copyBundledPlugins(out, payloadVersion, () => {
+    pair = stage()
+  })
   if (pair) {
     const { platform, arch } = process // guards-allow-platform: build the animator for the target runtime.
     buildAnimator({ outputDirectory: join(out, 'native', 'bin', `${platform}-${arch}`), platform, arch })
   }
-  await copyRipgrep(out)
-  const digests = await copyBundledPlugins(out, payloadVersion)
   const integrity = digests[computerUsePayload]
   if (pair && !integrity) throw Error('Missing Computer Use package digest')
   await copyBundledExamples(out, payloadVersion)
-  const defines = await runtimeDefines(version, distribution)
+  const defines = await runtimeDefines(version, distribution, info)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })
 
   // This is the normal package executable. SEA keeps its own build path and embedded-manifest
@@ -393,8 +422,27 @@ async function buildLocal(
   const backendBuilds = [
     await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), cliDefines),
   ]
+  const historyWorker = await build({
+    absWorkingDir: cliRoot,
+    entryPoints: [join(repoPackages, 'daemon-admin', 'src', 'history-worker.ts')],
+    write: false,
+    metafile: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'esm',
+    bundle: true,
+    packages: 'bundle',
+    legalComments: 'eof',
+  })
+  const [script] = historyWorker.outputFiles
+  if (!script || historyWorker.outputFiles.length !== 1) throw new Error('Expected one history worker bundle')
+  const historyWorkerUrl = `data:text/javascript;base64,${Buffer.from(script.contents).toString('base64')}`
   backendBuilds.push(
-    await bundle(join(cliRoot, 'launch', 'daemon-entry.ts'), join(out, 'daemon-main.mjs'), defines),
+    historyWorker,
+    await bundle(join(cliRoot, 'launch', 'daemon-entry.ts'), join(out, 'daemon-main.mjs'), {
+      ...defines,
+      'import.meta.AGNES_HISTORY_WORKER_URL': JSON.stringify(historyWorkerUrl),
+    }),
   )
   const workerSource = existsSync(join(cliRoot, 'launch', 'worker-entry.ts'))
     ? join(cliRoot, 'launch', 'worker-entry.ts')
@@ -548,6 +596,7 @@ export function resolveBuildTarget(
 export async function writeDesktopRuntimeManifest(
   directory: string,
   version: string,
+  commit: string | null = null,
   macCua = false,
   macRelease: boolean | 'local' = false,
   windowsCua: boolean | 'release' = false,
@@ -557,6 +606,7 @@ export async function writeDesktopRuntimeManifest(
   const { platform, arch } = process // guards-allow-platform: record native desktop build target.
   const manifest = {
     version,
+    commit: typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit) ? commit : null,
     nodeVersion: process.version,
     platform,
     arch,
@@ -594,14 +644,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     macCua: 'macCua' in target && target.macCua === true,
     windowsCua: target.windowsCua ?? false,
   }
+  const info = buildInfo(join(repoPackages, '..'), metadata.version, metadata.distribution)
   const transaction = await beginRuntimeDirectory(out)
   try {
-    await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
+    await withBuiltSystemRuntime(repoPackages, (native) =>
+      buildLocal(transaction.staging, metadata, native, info),
+    )
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
     if (metadata.distribution === 'desktop' || metadata.macCua || metadata.macRelease || metadata.windowsCua)
       await writeDesktopRuntimeManifest(
         transaction.staging,
         metadata.version,
+        info.commit,
         metadata.macCua,
         metadata.macRelease,
         metadata.windowsCua,

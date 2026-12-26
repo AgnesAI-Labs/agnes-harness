@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PluginWakeBinding } from '@agnes/host-extensions/profile/wakes'
-import { rpcError } from '@agnes/protocol'
+import { type NavigationCardPayload, rpcError } from '@agnes/protocol'
+import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import { describe, expect, it } from 'vitest'
 import { BoundWakeService, deliverBoundWake } from '../src/jobs/bound-wakes.js'
 import { JobsRepo } from '../src/jobs/repo.js'
@@ -24,6 +25,32 @@ const input = {
   target: { bindingId: 'target' },
   idempotencyKey: 'operation-one/result-one',
   event: { name: 'report.done', summary: 'Synthetic report finished', data: { result: 'done' } },
+}
+
+function sampleNavigationCard(id = 'report-card'): NavigationCardPayload {
+  return {
+    surface: {
+      id,
+      revision: 1,
+      title: 'Synthetic Report',
+      placement: { inline: true, workbench: false, preferred: 'inline' },
+      components: [
+        {
+          id: 'summary',
+          kind: 'detail-card',
+          dataKey: 'summary',
+          fields: [{ key: 'status', label: 'Status' }],
+        },
+      ],
+      data: { summary: { status: 'Ready' } },
+      actions: [],
+    },
+    navigation: {
+      label: 'Open Report',
+      pageId: 'reports.detail',
+      selection: { reportId: id },
+    },
+  }
 }
 
 describe('durable bound notifications', () => {
@@ -148,6 +175,362 @@ describe('durable bound notifications', () => {
           { local: true },
         ),
       ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('validates, preserves wakeId, omits absent navigationCard, and delivers or safely ignores cards', async () => {
+    const tables = sqliteTables()
+    const repo = new JobsRepo(tables.table('jobs'), () => 1000)
+    const service = new BoundWakeService({
+      repo,
+      profileHash: 'profile',
+      clock: () => 1000,
+      resolve: async () => ({ binding, active: true }),
+    })
+    const card = sampleNavigationCard('wake-card-1')
+    try {
+      const plain = await service.enqueue({ ...input, idempotencyKey: 'plain-key' }, 'producer')
+      const plainJob = repo.get(plain.wakeId)
+      if (!plainJob) throw new Error('missing plain wake job')
+      expect(
+        'pluginNotification' in plainJob.payload && plainJob.payload.pluginNotification,
+      ).not.toHaveProperty('navigationCard')
+      let seenPlainCard: NavigationCardPayload | undefined = card
+      expect(
+        await deliverBoundWake(plainJob, new AbortController().signal, {
+          requireTarget: async () => binding,
+          deliver: async (_target, _cmd, _event, _signal, deliveredCard) => {
+            seenPlainCard = deliveredCard
+            return 11
+          },
+        }),
+      ).toEqual({ reason: 'delivered', seq: 11 })
+      expect(seenPlainCard).toBeUndefined()
+
+      await expect(
+        service.enqueue({ ...input, idempotencyKey: 'plain-key', navigationCard: card }, 'producer'),
+      ).rejects.toMatchObject({ data: { reason: 'JOB_IDENTITY_CONFLICT' } })
+
+      const withCard = await service.enqueue(
+        { ...input, idempotencyKey: 'card-key', navigationCard: card },
+        'producer',
+      )
+      expect(
+        await service.enqueue({ ...input, idempotencyKey: 'card-key', navigationCard: card }, 'producer'),
+      ).toEqual(withCard)
+      const cardJob = repo.get(withCard.wakeId)
+      if (!cardJob) throw new Error('missing card wake job')
+      let deliveredCard: NavigationCardPayload | undefined
+      expect(
+        await deliverBoundWake(cardJob, new AbortController().signal, {
+          requireTarget: async () => binding,
+          deliver: async (_target, _cmd, _event, _signal, navCard) => {
+            deliveredCard = navCard
+            return 12
+          },
+        }),
+      ).toEqual({ reason: 'delivered', seq: 12 })
+      expect(deliveredCard).toEqual(card)
+
+      const invalidWorkbench: NavigationCardPayload = {
+        ...card,
+        surface: { ...card.surface, placement: { inline: true, workbench: true } },
+      }
+      await expect(
+        service.enqueue(
+          { ...input, idempotencyKey: 'bad-placement', navigationCard: invalidWorkbench },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        data: { code: 'INVALID_PARAMS', reason: expect.stringContaining('inline-only') },
+      })
+      const invalidSecret: NavigationCardPayload = {
+        ...card,
+        navigation: { ...card.navigation, selection: { access_token: 'sensitive-value' } },
+      }
+      await expect(
+        service.enqueue(
+          { ...input, idempotencyKey: 'bad-secret', navigationCard: invalidSecret },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        data: { code: 'INVALID_PARAMS', reason: expect.stringContaining('credential') },
+      })
+
+      const damagedJob = {
+        ...cardJob,
+        payload: {
+          pluginNotification: {
+            ...('pluginNotification' in cardJob.payload ? cardJob.payload.pluginNotification : {}),
+            navigationCard: invalidWorkbench,
+          },
+        },
+      } as typeof cardJob
+      let damagedDeliveredCard: NavigationCardPayload | undefined = card
+      expect(
+        await deliverBoundWake(damagedJob, new AbortController().signal, {
+          requireTarget: async () => binding,
+          deliver: async (_target, _cmd, _event, _signal, navCard) => {
+            damagedDeliveredCard = navCard
+            return 13
+          },
+        }),
+      ).toEqual({ reason: 'delivered', seq: 13 })
+      expect(damagedDeliveredCard).toBeUndefined()
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('authorizes custom navigation cards against session-pinned package declarations without poisoning wakeId retries', async () => {
+    const tables = sqliteTables()
+    const repo = new JobsRepo(tables.table('jobs'), () => 1000)
+    const packageBinding: PluginWakeBinding = {
+      ...binding,
+      producerPackageId: '@acme/reports',
+    }
+    const reportDecl: UiComponentDeclaration = {
+      kind: '@acme/reports/status-card@1',
+      propsSchema: {
+        type: 'object',
+        properties: { status: { type: 'string' } },
+        required: ['status'],
+        additionalProperties: false,
+      },
+      maxPropsBytes: 512,
+      fallback: 'Report status',
+      accessibility: { label: 'Report status', keyboard: true },
+    }
+    const customCard = (
+      id: string,
+      overrides: {
+        kind?: string
+        props?: Record<string, unknown>
+        fallback?: string
+        actionIds?: string[]
+      } = {},
+    ): NavigationCardPayload => ({
+      surface: {
+        id,
+        revision: 1,
+        title: 'Custom Report',
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'custom',
+            kind: overrides.kind ?? '@acme/reports/status-card@1',
+            dataKey: 'card',
+            fallback: overrides.fallback ?? 'Report status',
+            actionIds: overrides.actionIds ?? [],
+          },
+        ],
+        data: { card: (overrides.props ?? { status: 'Ready' }) as never },
+        actions: [],
+      },
+      navigation: {
+        label: 'Open Custom Report',
+        pageId: 'reports.detail',
+        selection: { reportId: id },
+      },
+    })
+
+    let sessionDeclarations: readonly UiComponentDeclaration[] = [reportDecl]
+    const lookedUp: Array<{ sessionId: string; packageId: string }> = []
+    const service = new BoundWakeService({
+      repo,
+      profileHash: 'profile',
+      clock: () => 1000,
+      resolve: async (bindingId, credential) => {
+        if (credential !== 'producer' || bindingId !== packageBinding.bindingId)
+          throw rpcError('CAPABILITY_DENIED')
+        return { binding: packageBinding, active: true }
+      },
+      uiComponentDeclarations: async (sessionId, packageId) => {
+        lookedUp.push({ sessionId, packageId })
+        return sessionDeclarations
+      },
+    })
+
+    try {
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'unauth-invalid',
+            navigationCard: customCard('unauth', { actionIds: ['submit'] }),
+          },
+          'wrong-credential',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(lookedUp).toEqual([])
+
+      const acceptedCard = customCard('custom-ok')
+      const receipt = await service.enqueue(
+        { ...input, idempotencyKey: 'custom-ok-key', navigationCard: acceptedCard },
+        'producer',
+      )
+      expect(receipt.state).toBe('queued')
+      expect(lookedUp).toEqual([{ sessionId: 'original', packageId: '@acme/reports' }])
+      const storedJob = repo.get(receipt.wakeId)
+      if (!storedJob) throw new Error('missing custom wake job')
+      let deliveredCard: NavigationCardPayload | undefined
+      expect(
+        await deliverBoundWake(storedJob, new AbortController().signal, {
+          requireTarget: async () => packageBinding,
+          deliver: async (_target, _cmd, _event, _signal, navCard) => {
+            deliveredCard = navCard
+            return 21
+          },
+        }),
+      ).toEqual({ reason: 'delivered', seq: 21 })
+      expect(deliveredCard).toEqual(acceptedCard)
+
+      sessionDeclarations = []
+      await expect(
+        service.enqueue(
+          { ...input, idempotencyKey: 'fallback-retry-key', navigationCard: acceptedCard },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      })
+      const nativeFallback = sampleNavigationCard('fallback-native')
+      const retried = await service.enqueue(
+        { ...input, idempotencyKey: 'fallback-retry-key', navigationCard: nativeFallback },
+        'producer',
+      )
+      expect(retried.state).toBe('queued')
+
+      sessionDeclarations = [reportDecl]
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'cross-pkg-key',
+            navigationCard: customCard('cross', { kind: '@other/reports/status-card@1' }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'UNDECLARED_CUSTOM_COMPONENT' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'tampered-fallback-key',
+            navigationCard: customCard('tampered', { fallback: 'Tampered fallback' }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'bad-props-key',
+            navigationCard: customCard('bad-props', { props: { status: 123 } }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'action-ids-key',
+            navigationCard: customCard('with-actions', { actionIds: ['click'] }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('skips uiComponentDeclarations for native detail-card wakes and fails closed when declaration lookup throws for custom wakes', async () => {
+    const tables = sqliteTables()
+    const repo = new JobsRepo(tables.table('jobs'), () => 1000)
+    const packageBinding: PluginWakeBinding = {
+      ...binding,
+      producerPackageId: '@acme/reports',
+    }
+    const lookedUp: Array<{ sessionId: string; packageId: string }> = []
+    const service = new BoundWakeService({
+      repo,
+      profileHash: 'profile',
+      clock: () => 1000,
+      resolve: async () => ({ binding: packageBinding, active: true }),
+      uiComponentDeclarations: async (sessionId, packageId) => {
+        lookedUp.push({ sessionId, packageId })
+        throw new Error('pruned generation snapshot')
+      },
+    })
+    const customWakeCard: NavigationCardPayload = {
+      surface: {
+        id: 'custom-throw',
+        revision: 1,
+        title: 'Custom Report',
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'custom',
+            kind: '@acme/reports/status-card@1',
+            dataKey: 'card',
+            fallback: 'Report status',
+            actionIds: [],
+          },
+        ],
+        data: { card: { status: 'Ready' } },
+        actions: [],
+      },
+      navigation: {
+        label: 'Open Custom Report',
+        pageId: 'reports.detail',
+      },
+    }
+    try {
+      const nativeReceipt = await service.enqueue(
+        {
+          ...input,
+          idempotencyKey: 'native-pruned-key',
+          navigationCard: sampleNavigationCard('native-pruned'),
+        },
+        'producer',
+      )
+      expect(nativeReceipt.state).toBe('queued')
+      expect(lookedUp).toEqual([])
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'custom-pruned-retry-key',
+            navigationCard: customWakeCard,
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      })
+      expect(lookedUp).toEqual([{ sessionId: 'original', packageId: '@acme/reports' }])
+
+      const retried = await service.enqueue(
+        {
+          ...input,
+          idempotencyKey: 'custom-pruned-retry-key',
+          navigationCard: sampleNavigationCard('native-retry-after-throw'),
+        },
+        'producer',
+      )
+      expect(retried.state).toBe('queued')
+      expect(lookedUp).toHaveLength(1)
     } finally {
       await tables.close()
     }

@@ -2,13 +2,18 @@ import { collectPackageSkillFiles } from '@agnes/base'
 import { RUN_PROGRESS_EVENT_TYPES } from '@agnes/base/schedule'
 import type { SessionLister } from '@agnes/daemon-foundation/local/ports'
 import { CompositeTargetStore } from '@agnes/daemon-foundation/storage/composite-target-store'
+import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
 import {
   SessionPreferencesStore,
   withSessionPreferences,
 } from '@agnes/daemon-foundation/storage/session-preferences'
 import { MemorySidebarSessions } from '@agnes/daemon-foundation/storage/sidebar-memory'
 import { SidebarSessions, withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
-import { APPROVAL_TICKET_EVENT_TYPES, indexApprovalTicket } from '@agnes/daemon-rpc/local/methods/agnes'
+import {
+  type AgnesContext,
+  APPROVAL_TICKET_EVENT_TYPES,
+  indexApprovalTicket,
+} from '@agnes/daemon-rpc/local/methods/agnes'
 import { PrompterRouter } from '@agnes/daemon-rpc/local/prompter'
 import { createFeedbackOwner, type FeedbackOwner } from '@agnes/host'
 import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
@@ -28,7 +33,12 @@ import {
   deliverDesiredToWorkers,
 } from './publication/composite-runtime-delivery.js'
 import { type RegistryOptions, WorkerRegistry } from './registry.js'
-import { SupervisorRegistry, supervisorLister } from './registry-facade.js'
+import {
+  SupervisorRegistry,
+  sessionPageCandidates,
+  supervisorArchivedList,
+  supervisorLister,
+} from './registry-facade.js'
 import { wireResourceSnapshotNotifications } from './resource-snapshot-notifications.js'
 import { createInProcessRuntimeTargetProbe } from './runtime-target-probe.js'
 import { createSessionActivity, SESSION_ACTIVITY_EVENT_TYPES } from './session-activity.js'
@@ -101,7 +111,68 @@ function handleWorkerLifecycle(
     })
 }
 
-export async function openWorkers(state: AssemblyBase & StoresState, lifetime: AssemblyLifetime) {
+function openWorkerResourceAdapters(
+  {
+    o,
+    localResourceStore,
+    resourceWorkerRoot,
+    resourceWorkerWorkspaceId,
+    workspaceCatalog,
+    packageSkillSnapshotPath,
+  }: AssemblyBase & StoresState,
+  pool: WorkerPool,
+  registry: WorkerRegistry,
+  lifetime: AssemblyLifetime,
+  desktopBoot: AbortSignal | undefined,
+) {
+  // Resource lifecycle owns a profile-scoped service generation, independent of chat workers.
+  if (!localResourceStore) return undefined
+  const resourceAdapters = installResourceServiceAdapters({
+    store: localResourceStore,
+    pool,
+    profile: o.profile,
+    workspaceRoot: resourceWorkerRoot,
+    resolveWorkspace: (workspaceId) => {
+      if (!o.workspaceRoot && (!workspaceId || workspaceId === resourceWorkerWorkspaceId))
+        return Promise.resolve({ workspaceId: resourceWorkerWorkspaceId, path: resourceWorkerRoot })
+      return workspaceCatalog.bind(workspaceId, resourceWorkerRoot)
+    },
+    refreshPackageSkills: () =>
+      writePackageSkillInventory(o.profile, o.profileDir, packageSkillSnapshotPath, collectPackageSkillFiles),
+  })
+  if (desktopBoot) {
+    let stopped = false
+    let drained: Promise<void> | undefined
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      resourceAdapters.stopMcpBootRecovery()
+    }
+    const drain = () => (drained ??= resourceAdapters.drainMcpBootRecovery())
+    const interruptStartup = () => {
+      stop()
+      pool.stopWorkers()
+    }
+    lifetime.own({
+      stop,
+      drain,
+      dispose: async () => {
+        desktopBoot.removeEventListener('abort', interruptStartup)
+        await drain()
+      },
+    })
+    desktopBoot.addEventListener('abort', interruptStartup, { once: true })
+    if (desktopBoot.aborted) interruptStartup()
+  }
+  wireResourceSnapshotNotifications({ localResourceStore, registry, pool, log: console })
+  return resourceAdapters
+}
+
+export async function openWorkers(
+  state: AssemblyBase & StoresState & { defaultArchiveList: boolean },
+  lifetime: AssemblyLifetime,
+  desktopBoot?: AbortSignal,
+) {
   const {
     o,
     workerEntry,
@@ -113,8 +184,6 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     sessionOwnership,
     managedSessionRecords,
     workspaceCatalog,
-    resourceWorkerRoot,
-    resourceWorkerWorkspaceId,
     localResourceStore,
     packageSkillSnapshotPath,
     resourceSkillLkgDirectory,
@@ -190,6 +259,9 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
       if (detail.profile === o.profile.name) notices.emit('decisions_changed', { detail })
     },
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
+    ...(localResourceStore
+      ? { mcpObservationBoot: () => localResourceStore.mcp.workerObservations.boot(o.profile.name) }
+      : {}),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
     onLifecycle: (phase, id) =>
@@ -246,29 +318,6 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     originOf: (key) => inflightConn.get(key),
     clock,
   })
-  // Resource lifecycle owns a profile-scoped service generation, independent of chat workers.
-  const resourceAdapters = localResourceStore
-    ? installResourceServiceAdapters({
-        store: localResourceStore,
-        pool,
-        profile: o.profile,
-        workspaceRoot: resourceWorkerRoot,
-        resolveWorkspace: (workspaceId) => {
-          if (!o.workspaceRoot && (!workspaceId || workspaceId === resourceWorkerWorkspaceId))
-            return Promise.resolve({ workspaceId: resourceWorkerWorkspaceId, path: resourceWorkerRoot })
-          return workspaceCatalog.bind(workspaceId, resourceWorkerRoot)
-        },
-        refreshPackageSkills: () =>
-          writePackageSkillInventory(
-            o.profile,
-            o.profileDir,
-            packageSkillSnapshotPath,
-            collectPackageSkillFiles,
-          ),
-      })
-    : undefined
-  if (localResourceStore)
-    wireResourceSnapshotNotifications({ localResourceStore, registry, pool, log: console })
   const feedbackOwner: WorkerFeedbackOwner = createFeedbackOwner(o.profile.name)
   lifetime.own({ dispose: () => feedbackOwner.close() })
   lifetime.own({
@@ -281,6 +330,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
       await pool.waitForExitRecovery()
     },
   })
+  const resourceAdapters = openWorkerResourceAdapters(state, pool, registry, lifetime, desktopBoot)
   const supervisorRegistry = new SupervisorRegistry(registry, workspaces)
   const sessionFactRead = o.sessionFactRead
   const sidebarSessions = jobTables
@@ -294,6 +344,19 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
   const rawLister = o.ports?.lister ?? supervisorLister(supervisorRegistry, workspaces)
 
   const lister = ownSessionLister(lifetime, rawLister, preferences, sessionFactRead)
+  const sessionList: Pick<AgnesContext, 'sessionPageCandidates' | 'sessionArchivedList'> = {
+    ...(jobTables && !o.ports?.lister
+      ? { sessionPageCandidates: sessionPageCandidates(supervisorRegistry, workspaces) }
+      : {}),
+    ...(state.defaultArchiveList &&
+    jobTables &&
+    !o.ports?.lister &&
+    !o.ports?.resolveActor &&
+    workspaces.activityPage &&
+    sessionOwnership instanceof SessionPrincipalOwnershipIndex
+      ? { sessionArchivedList: supervisorArchivedList(supervisorRegistry, workspaces, sessionOwnership) }
+      : {}),
+  }
 
   return {
     feedbackOwner,
@@ -317,6 +380,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     sidebarSessions,
     rawLister,
     lister,
+    sessionList,
   }
 }
 

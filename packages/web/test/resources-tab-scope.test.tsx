@@ -128,6 +128,9 @@ it('keeps MCP creation available while a package change re-syncs a list it has a
 
   // A package inventory refresh can withdraw write access while the menu is already open.
   await act(async () => actionsHost.querySelector<HTMLButtonElement>('[data-testid="mcp-actions"]')?.click())
+  const menu = document.querySelector('.agnes-ui-text-menu [role="menu"]')
+  expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(2)
+  expect(menu?.querySelector('[aria-selected="true"], [data-checked="true"]')).toBeNull()
   const actions = () =>
     ['mcp-add-service-action', 'mcp-add-preset-action'].map((id) =>
       document.querySelector(`[data-testid="${id}"]`)?.getAttribute('aria-disabled'),

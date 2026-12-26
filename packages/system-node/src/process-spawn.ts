@@ -395,10 +395,12 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
       } else fail(error('EPROTO', 'Unexpected process gate reply'))
     })
     broker.once('exit', () => {
-      stop()
+      // A running PTY's final IPC reply can arrive after broker exit but before close.
+      if (!terminal || !started) stop()
       terminate()
     })
     broker.once('close', (code, signal) => {
+      stop()
       clearTimeout(timer)
       clearTimeout(stopTimer)
       clearInterval(observation)

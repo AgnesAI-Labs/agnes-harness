@@ -32,7 +32,6 @@ import {
   isolateSessionOverlay,
   syncHotPolicyFromTarget,
 } from '@agnes/host-providers/runtime-hot-policy'
-import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import { sessionOverlayDesired } from '@agnes/host-providers/runtime-session-overlay'
 import { buildCompleteRuntimeTarget } from '@agnes/host-providers/runtime-target-builder'
 import { RuntimeTargetPublisher } from '@agnes/host-providers/runtime-target-publisher'

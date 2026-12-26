@@ -8,7 +8,6 @@ import {
   IconButton,
   ListRow,
   Menu,
-  type SessionOption,
   SessionPicker,
   SettingsCode,
   SettingsDetails,
@@ -18,33 +17,63 @@ import {
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { captureRequest, useRequestScope } from './async-request.js'
-import { type JobsSessionSource, type JobsSnapshot, jobsSessions, sessionJobsApi } from './jobs-api.js'
+import type { JobsSessionSource, JobsSnapshot, sessionJobsApi } from './jobs-api.js'
 import { JOBS_NAMESPACE, jobsCatalog } from './jobs-locales.js'
+import { jobsBindings } from './jobs-source.js'
 import { useSettingsOverlay } from './overlay.js'
+import { useJobsSessions } from './use-jobs-sessions.js'
 
-const defaultApi = sessionJobsApi()
-const defaultSessions = jobsSessions()
-const SESSION_STORAGE_KEY = 'agnes.jobs.session'
-export function JobsPanel({
-  api = defaultApi,
-  sessions = defaultSessions,
-  onBackToDiagnostics,
-}: {
+type JobsPanelProps = {
   api?: ReturnType<typeof sessionJobsApi>
   sessions?: JobsSessionSource
   onBackToDiagnostics?: () => void
+}
+
+export function JobsPanel(props: JobsPanelProps) {
+  const { api, sessions } = props
+  const [pair, setPair] = useState({ api, sessions, generation: 0 })
+  // Retire the whole view before a replacement API can see the previous selection.
+  if (pair.api !== api || pair.sessions !== sessions) {
+    setPair({ api, sessions, generation: pair.generation + 1 })
+  }
+  if (api && sessions) return <JobsView key={pair.generation} {...props} api={api} sessions={sessions} />
+  return <BoundJobsPanel key={pair.generation} {...props} />
+}
+
+function BoundJobsPanel(props: JobsPanelProps) {
+  const binding = useSyncExternalStore(jobsBindings.subscribe, jobsBindings.getSnapshot)
+  return (
+    <JobsView
+      {...props}
+      key={binding.generation}
+      api={props.api ?? binding.api}
+      sessions={props.sessions ?? binding.sessions}
+      isCurrent={binding.isCurrent}
+    />
+  )
+}
+
+const alwaysCurrent = () => true
+
+function JobsView({
+  api,
+  sessions,
+  onBackToDiagnostics,
+  isCurrent = alwaysCurrent,
+}: JobsPanelProps & {
+  api: ReturnType<typeof sessionJobsApi>
+  sessions: JobsSessionSource
+  isCurrent?: () => boolean
 }) {
   const { t, locale } = useUiText(JOBS_NAMESPACE, jobsCatalog)
-  const [choices, setChoices] = useState<SessionOption[]>()
-  const [sessionId, setSessionId] = useState('')
+  const { choices, selected, failed, select, onOpenChange, retry } = useJobsSessions(sessions, api, isCurrent)
+  const sessionId = selected?.id ?? ''
   const [snapshot, setSnapshot] = useState<JobsSnapshot>()
   const [jobId, setJobId] = useState<string>()
   const [error, setError] = useState(false)
-  const [sessionsError, setSessionsError] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState<string>()
   const [updatedAt, setUpdatedAt] = useState<Date>()
   useSettingsOverlay(!!pending)
@@ -54,69 +83,32 @@ export function JobsPanel({
     setBusy(false)
     setPending(undefined)
   }, [api, sessionId, jobId])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the retry counter explicitly starts a fresh read.
-  useEffect(() => {
-    let active = true
-    void sessions
-      .list()
-      .then(async (rows) => {
-        if (!active) return
-        const sorted = [...rows].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        setChoices(sorted)
-        setSessionsError(false)
-        const current = sessions.current()
-        const saved = localStorage.getItem(SESSION_STORAGE_KEY)
-        let selected =
-          sorted.find((row) => row.id === current)?.id ?? sorted.find((row) => row.id === saved)?.id
-        if (!selected) {
-          // A bounded recent scan favors sessions with actual work without loading every output.
-          for (const row of sorted.slice(0, 7)) {
-            try {
-              if ((await api.read(row.id)).jobs.length) {
-                selected = row.id
-                break
-              }
-            } catch {
-              /* Try the next recent session. */
-            }
-            if (!active) return
-          }
-        }
-        if (active) setSessionId(selected ?? sorted[0]?.id ?? '')
-        if (saved && !sorted.some((row) => row.id === saved)) localStorage.removeItem(SESSION_STORAGE_KEY)
-      })
-      .catch(() => {
-        if (active) setSessionsError(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [sessions, api, revision])
   useEffect(() => {
     if (!sessionId) return
-    let active = true
+    let disposed = false
+    const active = () => !disposed && isCurrent()
     let timer: ReturnType<typeof setTimeout> | undefined
     let inFlight = false
     let attempts = 0
     let hasRunning = false
     const visible = () => document.visibilityState !== 'hidden'
     async function refresh() {
-      if (!active || inFlight || !visible()) return
+      if (!active() || inFlight || !visible()) return
       inFlight = true
       let running = hasRunning
       try {
         const value = await api.read(sessionId, jobId)
-        if (!active) return
+        if (!active()) return
         running = value.jobs.some((job) => job.status === 'running')
         hasRunning = running
         setSnapshot(value)
         setError(false)
         setUpdatedAt(new Date())
       } catch {
-        if (active) setError(true)
+        if (active()) setError(true)
       } finally {
         inFlight = false
-        if (active && running && visible())
+        if (active() && running && visible())
           timer = setTimeout(() => void refresh(), Math.min(30_000, 1000 * 2 ** Math.min(5, attempts++)))
       }
     }
@@ -130,13 +122,14 @@ export function JobsPanel({
     return () => {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('agnes:jobs-changed', wake)
-      active = false
+      disposed = true
       clearTimeout(timer)
     }
-  }, [sessionId, jobId, api])
+  }, [sessionId, jobId, api, isCurrent])
   async function stop() {
-    if (busy || !pending || !sessionId) return
+    if (busy || !pending || !sessionId || !isCurrent()) return
     const request = captureRequest(lifetime)
+    const active = () => isCurrent() && request.isCurrent()
     const scope = sessionId
     const id = pending
     if (!snapshot?.jobs.some((job) => job.id === id && job.owner === 'human' && job.status === 'running'))
@@ -146,32 +139,39 @@ export function JobsPanel({
       const result = await api.control(scope, { operation: 'kill', jobId: id })
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false)
         throw new Error('Stop refused')
-      if (!request.isCurrent()) return
+      if (!active()) return
       setPending(undefined)
       const value = await api.read(scope, jobId)
-      if (!request.isCurrent()) return
+      if (!active()) return
       setSnapshot(value)
       setError(false)
     } catch {
-      if (request.isCurrent()) setError(true)
+      if (active()) setError(true)
     } finally {
-      if (request.isCurrent()) setBusy(false)
+      if (active()) setBusy(false)
     }
   }
-  const sessionChoice = (
+  const sessionChoice = failed ? (
+    <Banner tone="error" action={<Button onClick={retry}>{t('retry')}</Button>}>
+      {t('sessionsUnavailable')}
+    </Banner>
+  ) : !choices ? (
+    <SettingsState tone="loading">{t('loading')}</SettingsState>
+  ) : (
     <Field label={t('session')} htmlFor="jobs-session">
       <SessionPicker
         id="jobs-session"
         testId="jobs-session"
-        sessions={choices ?? []}
+        sessions={choices}
         value={sessionId}
         onChange={(id) => {
-          setSessionId(id)
+          if (busy || !isCurrent() || id === sessionId) return
+          select(id)
           setSnapshot(undefined)
           setJobId(undefined)
           setPending(undefined)
+          setUpdatedAt(undefined)
           setError(false)
-          localStorage.setItem(SESSION_STORAGE_KEY, id)
         }}
         label={t('session')}
         locale={locale}
@@ -184,20 +184,13 @@ export function JobsPanel({
       {t('updated')} {new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(updatedAt)}
     </time>
   ) : undefined
-  const currentSession = sessions.current() === sessionId
+  const showContext = selected && (!choices || sessions.current() === sessionId)
   return (
     <section className="agnes-settings-stack" data-testid="jobs-panel">
       <SettingsPageDescription>{t('jobsHelp')}</SettingsPageDescription>
-      {sessionsError ? (
-        <Banner
-          tone="error"
-          action={<Button onClick={() => setRevision((value) => value + 1)}>{t('retry')}</Button>}
-        >
-          {t('sessionsUnavailable')}
-        </Banner>
-      ) : !choices ? (
-        <SettingsState tone="loading">{t('loading')}</SettingsState>
-      ) : !choices.length ? (
+      {!selected && !choices ? (
+        sessionChoice
+      ) : choices?.length === 0 ? (
         <EmptyState
           data-testid="jobs-no-sessions"
           icon={<Icon name="clock" size={48} />}
@@ -231,14 +224,15 @@ export function JobsPanel({
       ) : (
         <SettingsToolbar
           filters={
-            currentSession ? (
+            showContext ? (
               <SettingsDetails
                 compact
+                onOpenChange={onOpenChange}
                 // The stamp rides in the title's own line box: the toolbar aligns its cells by their
                 // bottom edge, which leaves the title and a smaller stamp off one baseline.
                 title={
                   <>
-                    {`${t('session')}: ${choices.find((row) => row.id === sessionId)?.title ?? ''}`}
+                    {`${t('session')}: ${selected.title}`}
                     {updatedLabel && <span className="jobs-session-updated">{updatedLabel}</span>}
                   </>
                 }
@@ -250,7 +244,7 @@ export function JobsPanel({
               sessionChoice
             )
           }
-          controls={currentSession ? undefined : updatedLabel}
+          controls={showContext ? undefined : updatedLabel}
         />
       )}
       {error && (

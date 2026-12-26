@@ -1,7 +1,7 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JournalResult } from '@agnes/daemon-foundation/local/ports'
 import { ToolFilterError, toolFilterRejection } from '@agnes/host'
-import { rpcError, type ThinkingLevel, validateAgainst } from '@agnes/protocol'
+import { rpcError, type SessionSetModelParams, validateAgainst } from '@agnes/protocol'
 import { SessionToolFilterRequest } from '@agnes/protocol/gen/agnes-v1'
 import { runQueued } from '../command-queue.js'
 import { checkPermissionConfiguration } from '../permission-resume.js'
@@ -90,31 +90,41 @@ export function registerSessionSwitches(
     }
   })
   ep.register('_agnes/v1/session.setModel', async (params, c) => {
-    const p = params as {
-      sessionId: string
-      slot: string
-      route: string
-      model: string
-      thinking?: ThinkingLevel | null
-      contextWindow?: number | null
-    }
-    const receipt = (params as { permissionReceipt?: string }).permissionReceipt
-    const sel = {
-      slot: p.slot,
-      route: p.route,
-      model: p.model,
-      ...(p.thinking === undefined ? {} : { thinking: p.thinking }),
-      ...(p.contextWindow === undefined ? {} : { contextWindow: p.contextWindow }),
-    }
-    requireOwner('session.setModel', p.sessionId, c)
+    const { sessionId, permissionReceipt, ...sel } = params as SessionSetModelParams
+    const conditional = sel.ifModelSwitch !== undefined
+    requireOwner('session.setModel', sessionId, c)
     try {
-      cx.host.validateModelSwitch(sel, p.sessionId)
-      return {
-        effectiveFromSeq: await runQueued(cx.commandQueue, p.sessionId, neverAbort(), () => {
-          checkPermissionConfiguration(c.conn, p.sessionId, receipt)
-          return cx.registry.require(p.sessionId).session.setModel(sel)
-        }),
-      }
+      if (conditional) checkPermissionConfiguration(c.conn, sessionId, permissionReceipt)
+      else cx.host.validateModelSwitch(sel, sessionId)
+      return await runQueued(cx.commandQueue, sessionId, neverAbort(), async () => {
+        if (conditional) requireOwner('session.setModel', sessionId, c)
+        checkPermissionConfiguration(c.conn, sessionId, permissionReceipt)
+        if (conditional) cx.host.validateModelSwitch(sel, sessionId)
+        const { session } = cx.registry.require(sessionId)
+        const effectiveFromSeq = await session.setModel(sel).catch((error: unknown) => {
+          const failure = error as { code?: string; detail?: { reason?: string } }
+          if (conditional && failure?.code === 'E_CAS' && failure.detail?.reason === 'model-switch-conflict')
+            throw rpcError('SEMANTIC_REJECTED', { code: 'MODEL_SWITCH_CONFLICT' })
+          throw error
+        })
+        if (!conditional) return { effectiveFromSeq }
+        const [event] = await session.scan({
+          type: 'x/core/model-switch',
+          fromSeq: effectiveFromSeq,
+          toSeq: effectiveFromSeq,
+          limit: 1,
+        })
+        if (
+          event?.seq !== effectiveFromSeq ||
+          event.type !== 'x/core/model-switch' ||
+          !event.id ||
+          event.origin !== 'system' ||
+          event.trust !== 'trusted' ||
+          (event.data as { slot?: string } | null)?.slot !== sel.slot
+        )
+          throw rpcError('INTERNAL_ERROR')
+        return { effectiveFromSeq, modelSwitch: { seq: event.seq, id: event.id } }
+      })
     } catch (e) {
       return mapCore(e)
     }

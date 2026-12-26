@@ -2,11 +2,11 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { fallbackT } from '../locales/index.js'
-import { createSelectPicker, type SelectPicker } from '../select-picker.js'
 import { SettingsGroup, SettingsInput, SettingsSelect } from '../settings-layout.js'
 import { presetChoice, type SettingsPreset } from '../settings-values.js'
 import { Icon } from './icon.js'
 import { Loadable } from './loadable.js'
+import { createSelectPicker, type SelectPicker } from './select-picker.js'
 
 type DataAttributes = { [name: `data-${string}`]: string | number | boolean | undefined }
 

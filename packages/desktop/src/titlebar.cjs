@@ -1,6 +1,17 @@
-const { ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
 const channel = 'agh:desktop:caption'
+const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
+const updaterChannels = {
+  getState: 'agh:desktop:updater:get-state',
+  checkForUpdates: 'agh:desktop:updater:check',
+  cancelDownload: 'agh:desktop:updater:cancel',
+  installAndRestart: 'agh:desktop:updater:install',
+  openManualInstaller: 'agh:desktop:updater:open-manual',
+  openReleasePage: 'agh:desktop:updater:open-release',
+  state: 'agh:desktop:updater:state',
+  navigateDiagnostics: 'agh:desktop:updater:navigate-diagnostics',
+}
 const originArgument = '--agh-desktop-origin='
 const trustedOrigin = process.argv
   .find((argument) => argument.startsWith(originArgument))
@@ -48,7 +59,6 @@ function historyIcon(direction) {
 function mountCaption() {
   if (document.getElementById('agh-desktop-chrome')) return
   const root = document.documentElement
-  const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
   const header = document.createElement('header')
   header.id = 'agh-desktop-chrome'
   const caption = document.createElement('div')
@@ -142,7 +152,124 @@ function mountCaption() {
   updateHistory()
 }
 
+function installMhsReveal() {
+  const origin = 'https://agh.agnes-ai.cn'
+  const selector =
+    '#main-content .mhs-embed-page > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]'
+  const readyAttribute = 'data-agh-mhs-ready'
+
+  const pending = new WeakMap()
+
+  function reveal(frame) {
+    window.clearTimeout(pending.get(frame))
+    pending.delete(frame)
+    if (frame.isConnected && frame.matches(selector)) frame.setAttribute(readyAttribute, '')
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== origin) return
+    const frame = document.querySelector(selector)
+    if (!frame || event.source !== frame.contentWindow) return
+    if (event.data === 'agh:mhs-colors-applied') reveal(frame)
+    if (event.data !== 'agh:mhs-presentation-ready') return
+    // Astro uses a fixed light canvas even when the workbench is dark.
+    const colors = {
+      '--agnes-mhs-navigation': '#424656',
+      '--agnes-mhs-outline': '#e2e4ed',
+      '--agnes-mhs-control-icon': '#686f84',
+      '--agnes-mhs-indicator': '#000',
+      '--agnes-bg-subtle': '#f3f3f1',
+      '--agnes-bg-page': '#fff',
+      '--agnes-bg-surface': '#fff',
+      '--agnes-icon-secondary': '#4b4f58',
+      '--agnes-line-primary': '#e4e4e0',
+      '--agnes-text-primary': '#1b1d22',
+      '--agnes-text-secondary': '#4b4f58',
+      '--agnes-text-inverse': '#fff',
+    }
+    frame.contentWindow.postMessage({ type: 'agh:mhs-colors', colors }, origin)
+  })
+
+  window.addEventListener(
+    'load',
+    (event) => {
+      const frame = event.target
+      if (!(frame instanceof HTMLIFrameElement) || !frame.matches(selector)) return
+      // Fail open if the site could not load its expected markup or the injection failed.
+      if (frame.hasAttribute(readyAttribute)) return
+      window.clearTimeout(pending.get(frame))
+      pending.set(
+        frame,
+        window.setTimeout(() => reveal(frame), 750),
+      )
+    },
+    true,
+  )
+}
+
+function installDesktopLinks() {
+  const send = (href) => ipcRenderer.send('agh:desktop:open-link', href)
+  const follow = (event) => {
+    if (!event.isTrusted || event.defaultPrevented || event.altKey) return
+    const middle = event.type === 'auxclick' && event.button === 1
+    if (!middle && (event.type !== 'click' || event.button !== 0)) return
+    const link = event
+      .composedPath()
+      .find((node) => node instanceof HTMLAnchorElement && node.hasAttribute('href'))
+    if (!link || link.hasAttribute('download')) return
+    if (
+      !middle &&
+      link.target.toLowerCase() !== '_blank' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    )
+      return
+    event.preventDefault()
+    send(link.href)
+  }
+  window.addEventListener('click', follow)
+  window.addEventListener('auxclick', follow)
+
+  // Link buttons can use this dedicated bridge from a user gesture.
+  contextBridge.exposeInMainWorld('agnesDesktopOpenLink', (href) => {
+    if (typeof href !== 'string' || !window.navigator.userActivation?.isActive) return
+    const target = URL.parse(href, document.baseURI)
+    if (target) send(target.href)
+  })
+}
+
 if (process.isMainFrame && location.origin === trustedOrigin) {
+  if (mac) contextBridge.exposeInMainWorld('agnesMacDesktop', true)
+  installDesktopLinks()
+  installMhsReveal()
+  contextBridge.exposeInMainWorld(
+    'aghDesktopUpdater',
+    Object.freeze({
+      getState: () => ipcRenderer.invoke(updaterChannels.getState),
+      checkForUpdates: () => ipcRenderer.invoke(updaterChannels.checkForUpdates),
+      cancelDownload: () => ipcRenderer.invoke(updaterChannels.cancelDownload),
+      installAndRestart: () => ipcRenderer.invoke(updaterChannels.installAndRestart),
+      openManualInstaller: () => ipcRenderer.invoke(updaterChannels.openManualInstaller),
+      openReleasePage: () => ipcRenderer.invoke(updaterChannels.openReleasePage),
+      subscribe: (listener) => {
+        if (typeof listener !== 'function') return () => {}
+        const wrapped = (_event, snapshot) => listener(snapshot)
+        ipcRenderer.on(updaterChannels.state, wrapped)
+        return () => {
+          ipcRenderer.removeListener(updaterChannels.state, wrapped)
+        }
+      },
+      onNavigateDiagnostics: (listener) => {
+        if (typeof listener !== 'function') return () => {}
+        const wrapped = () => listener()
+        ipcRenderer.on(updaterChannels.navigateDiagnostics, wrapped)
+        return () => {
+          ipcRenderer.removeListener(updaterChannels.navigateDiagnostics, wrapped)
+        }
+      },
+    }),
+  )
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()

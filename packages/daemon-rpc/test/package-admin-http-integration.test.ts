@@ -16,6 +16,7 @@ import type {
   PackageAdminContext,
   PackageCatalogListParams,
   PackageCatalogPage,
+  PackageCatalogRefreshParams,
   PackageDocsGetParams,
   PackageInspectParams,
   PackageInstallParams,
@@ -76,6 +77,40 @@ it.each([false, true])(
         },
       ],
     })
+    let refreshed = false
+    const communitySnapshot = (): CommunitySnapshot => ({
+      state: 'ready',
+      error: null,
+      items: [
+        {
+          id: 'acme/plugin',
+          fullName: 'acme/plugin',
+          description: '',
+          versions: [
+            { ...first, aghEngine: { kind: 'range', range: '^5.0.0' } },
+            {
+              ...second,
+              provides: ['ui', 'skills'],
+              publishTimestamp: 1,
+              aghEngine: { kind: 'range', range: '>=2.2.0-rc.1 <3.0.0' },
+            },
+          ],
+        },
+        ...(refreshed
+          ? [
+              {
+                id: 'acme/fresh',
+                fullName: 'acme/fresh',
+                description: 'Freshly published',
+                versions: [first],
+              },
+            ]
+          : []),
+      ],
+      totalReported: refreshed ? 2 : 1,
+      lastSuccessAt: null,
+      nextAttemptAt: null,
+    })
     const service = () =>
       createPackageAdminService({
         manager,
@@ -84,29 +119,11 @@ it.each([false, true])(
         ...(communityEnabled
           ? {
               agnesVersion: '2.2.0-rc.2+local',
-              community: (): CommunitySnapshot => ({
-                state: 'ready',
-                error: null,
-                items: [
-                  {
-                    id: 'acme/plugin',
-                    fullName: 'acme/plugin',
-                    description: '',
-                    versions: [
-                      { ...first, aghEngine: { kind: 'range', range: '^5.0.0' } },
-                      {
-                        ...second,
-                        provides: ['ui', 'skills'],
-                        publishTimestamp: 1,
-                        aghEngine: { kind: 'range', range: '>=2.2.0-rc.1 <3.0.0' },
-                      },
-                    ],
-                  },
-                ],
-                totalReported: 1,
-                lastSuccessAt: null,
-                nextAttemptAt: null,
-              }),
+              community: communitySnapshot,
+              refreshCommunity: async () => {
+                refreshed = true
+                return communitySnapshot()
+              },
             }
           : {}),
       })
@@ -131,6 +148,8 @@ it.each([false, true])(
           return client.packages.list(params as PackageListParams)
         case 'catalog/list':
           return client.packages.catalog.list(params as PackageCatalogListParams)
+        case 'catalog/refresh':
+          return client.packages.catalog.refresh(params as PackageCatalogRefreshParams)
         case 'provenance':
           return client.request('_agnes/v1/packages.provenance', params as PackageProvenanceParams)
         case 'source-policy':
@@ -177,7 +196,11 @@ it.each([false, true])(
     }
     try {
       const info = await client.initialize()
-      const catalogFeatures = ['packages.community-discovery.v2', 'packages.community-discovery.v3']
+      const catalogFeatures = [
+        'packages.community-discovery.v2',
+        'packages.community-discovery.v3',
+        'packages.community-discovery.refresh.v1',
+      ]
       expect(info.features).toContain('packages.docs.v1')
       for (const feature of catalogFeatures)
         expect(info.features?.includes(feature) ?? false).toBe(communityEnabled)
@@ -236,6 +259,20 @@ it.each([false, true])(
           expect(inspectedGit).toEqual([second.source.ref])
           expect(await client.packages.list({ profile: identity.profile })).toEqual({ packages: [] })
         }
+      }
+      const refreshResponse = await post('catalog/refresh', {
+        profile: identity.profile,
+        communityVersion: 3,
+      })
+      if (!communityEnabled) {
+        expect(refreshResponse.status).toBe(403)
+      } else {
+        expect(refreshResponse.status).toBe(200)
+        const refreshedPage = (await refreshResponse.json()) as PackageCatalogPage
+        expect(refreshedPage.communityIndex?.items.map((item) => item.id)).toEqual([
+          'acme/plugin',
+          'acme/fresh',
+        ])
       }
       const previewResponse = await post('inspect', { ...identity, commandId: 'preview-1', source })
       expect(previewResponse.status).toBe(200)
@@ -302,6 +339,11 @@ it.each([false, true])(
       })
       try {
         await expect(denied.request('_agnes/v1/packages.docs.get', docsParams)).rejects.toMatchObject({
+          rpc: { data: { code: 'CAPABILITY_DENIED' } },
+        })
+        await expect(
+          denied.packages.catalog.refresh({ profile: identity.profile, communityVersion: 3 }),
+        ).rejects.toMatchObject({
           rpc: { data: { code: 'CAPABILITY_DENIED' } },
         })
       } finally {

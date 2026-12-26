@@ -12,7 +12,6 @@ import type {
   SandboxExecBackend,
   SandboxSeam,
   SandboxWorkspaceBackend,
-  SeamName,
   WorkspaceHookSandbox,
 } from '@agnes/core'
 import type {
@@ -32,7 +31,6 @@ import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { AgnesPluginManifestEntry, RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PackageSnapshotCandidateRef, VerifiedRowEntry } from '@agnes/plugin-runtime/host'
-import type { JsonValue } from '@agnes/protocol'
 import type { SkillRuntimeInput } from '@agnes/resource-control-runtime'
 import type { SeamAdapters } from './adapters.js'
 

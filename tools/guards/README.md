@@ -5,6 +5,13 @@ English | [简体中文](README.zh-CN.md)
 Run `mise exec -- node tools/toolchain/run.mjs test:guards` from the repository root to check all
 guards and their positive and negative fixtures. See the [pinned toolchain guide](../../docs/maintainers/verification.md).
 
+## Product source selection
+
+The ledger, package storage and native import guards look for a `src` directory within `packages/`,
+not in the checkout path. They skip `.test.ts`, `.test.mts`, `.test.cts` and `.test.tsx` files.
+Only `packages/package-manager/src/` may write the package store. The native import guard also
+skips `test`, `tests`, `testkit`, `fixtures`, `tools` and `bench` directories.
+
 ## Source size: three different contracts
 
 - `scope-line-count.test.ts` is **report-only**. `scope-line-count.json` is a reference snapshot of

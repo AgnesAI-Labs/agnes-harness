@@ -1,22 +1,32 @@
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, read, readSync } from 'node:fs'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { HostSession } from '@agnes/host'
-import { type RpcError, rpcError, WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
+import {
+  type RpcError,
+  rpcError,
+  type SessionWorkspaceReadIfChangedResult,
+  WORKSPACE_SECRET_DIRS,
+} from '@agnes/protocol'
 import { listCanonicalDirectorySync, openCanonicalFileSync } from '@agnes/system-node'
 
+import type { SessionCommandFrame } from './frames.js'
 import { assertDocumentPath, type DocumentReadScope } from './workspace-document-access.js'
 
 import { type GitMark, type GitStatus, readGitStatus } from './workspace-git.js'
+import { requireWorkspaceReadCondition } from './workspace-read-condition.js'
 
 export { type GitMark, gitMark, parseGitPorcelain } from './workspace-git.js'
 
 /** Workbench reads stop at 1 MiB. Larger files report their size and omit text. */
 export const MAX_READ_BYTES = 1024 * 1024
 export const BINARY_SCAN_BYTES = 8192
+const WORKSPACE_READ_CHUNK_BYTES = 128 * 1024
 export const MAX_LIST_ENTRIES = 500
 const MAX_SCAN_ENTRIES = 5000
+const CLASSIFY_CONCURRENCY = 4
+const nameCollator = new Intl.Collator('en', { numeric: true })
 const MAX_IGNORE_BYTES = 256 * 1024
 
 export type WorkspaceKind = 'file' | 'directory' | 'other'
@@ -91,30 +101,47 @@ async function canonicalRoot(cwd: string): Promise<string> {
   }
 }
 
-async function resolveInside(root: string, rel: string, authority: WorkspaceAuthority): Promise<string> {
+export async function resolveInside(
+  root: string,
+  rel: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+  preservePathFailure = false,
+): Promise<string> {
   const abs = rel === '' ? root : join(root, ...rel.split('/'))
   try {
+    signal?.throwIfAborted()
     await assertDocumentPath(authority.readScope, abs)
     let current = root
     for (const part of rel.split('/').filter(Boolean)) {
+      signal?.throwIfAborted()
       current = join(current, part)
       if ((await lstat(current)).isSymbolicLink()) throw denied()
     }
+    signal?.throwIfAborted()
     const real = await realpath(abs)
     if (!inside(root, real)) throw denied()
     await assertDocumentPath(authority.readScope, real)
+    signal?.throwIfAborted()
     await authority.stat(real)
+    signal?.throwIfAborted()
     return real
   } catch (error) {
-    if (isRpc(error)) throw error
+    if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
+    if (!preservePathFailure) signal?.throwIfAborted()
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing()
     throw denied()
   }
 }
 
 /** Historical review receipts also require current root authority, even for an empty result. */
-export async function assertWorkspacePublicRoot(cwd: string, authority: WorkspaceAuthority): Promise<void> {
-  await resolveInside(await canonicalRoot(cwd), '', authority)
+export async function assertWorkspacePublicRoot(
+  cwd: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
+  await resolveInside(await canonicalRoot(cwd), '', authority, signal)
 }
 
 function compileLine(line: string): IgnoreRule | undefined {
@@ -222,25 +249,31 @@ async function readInsideText(
   rel: string,
   name: string,
   authority: WorkspaceAuthority,
-  strict = false,
+  mode: 'list' | 'strict' | 'batch' = 'list',
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const abs = rel === '' ? join(root, name) : join(root, rel, name)
   try {
     const link = await lstat(abs)
-    if (!link.isFile() && !link.isSymbolicLink()) return undefined
+    signal?.throwIfAborted()
     if (link.isSymbolicLink()) {
-      if (strict) throw denied()
+      if (mode === 'strict') throw denied()
       return undefined
     }
-    const result = await readWorkspace(root, rel === '' ? name : `${rel}/${name}`, authority)
-    if (result.binary || result.truncated || result.size > MAX_IGNORE_BYTES) {
-      if (strict) throw denied()
+    if (!link.isFile()) return undefined
+    const path = rel === '' ? name : `${rel}/${name}`
+    const { file, body } = await readWorkspaceBytes(root, path, authority, signal, mode === 'batch')
+    signal?.throwIfAborted()
+    if (file.binary || file.truncated || file.size > MAX_IGNORE_BYTES) {
+      if (mode === 'strict') throw denied()
       return undefined
     }
-    return result.text
+    return body.toString('utf8')
   } catch (error) {
+    if (signal?.aborted && error === signal.reason) throw error
+    if (mode === 'batch' && unreadableFile(error)) return undefined
     if (
-      strict &&
+      mode !== 'list' &&
       (error as NodeJS.ErrnoException).code !== 'ENOENT' &&
       (error as RpcError).data?.code !== 'WORKSPACE_PATH_NOT_FOUND'
     )
@@ -249,11 +282,12 @@ async function readInsideText(
   }
 }
 
-async function ignoreFiles(
+export async function ignoreFiles(
   root: string,
   rel: string,
   authority: WorkspaceAuthority,
-  strict = false,
+  mode: 'list' | 'strict' | 'batch' = 'list',
+  signal?: AbortSignal,
 ): Promise<IgnoreFile[]> {
   const chain = ['']
   if (rel !== '') {
@@ -262,61 +296,111 @@ async function ignoreFiles(
   }
   const files: IgnoreFile[] = []
   for (const base of chain) {
+    if (mode === 'batch' && base && ignoredBy(base, true, files)) throw denied()
     for (const name of ['.gitignore', '.aghignore']) {
-      const text = await readInsideText(root, base, name, authority, strict)
+      signal?.throwIfAborted()
+      const text = await readInsideText(
+        root,
+        base,
+        name,
+        authority,
+        mode,
+        mode === 'strict' ? undefined : signal,
+      )
+      signal?.throwIfAborted()
       if (text !== undefined) files.push(compileIgnore(base, text))
     }
   }
   return files
 }
 
-async function gitStatus(root: string, authority: WorkspaceAuthority): Promise<GitStatus> {
+export async function readWorkspaceListGit(
+  root: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+  ownerSignal = signal,
+): Promise<GitStatus> {
   try {
     // This fixed Host metadata operation authorizes the root, not document reads of .git.
-    await resolveInside(root, '', authority)
-    return await readGitStatus(root)
+    await resolveInside(root, '', authority, signal)
+    return await readGitStatus(root, signal, ownerSignal)
   } catch {
+    signal?.throwIfAborted()
     return { marks: new Map(), status: 'unavailable' }
   }
 }
 
-function directoryBadge(
+function applyDirectoryBadges(
   rel: string,
-  marks: Map<string, GitMark>,
+  directories: ReadonlyMap<string, WorkspaceEntry>,
+  marks: ReadonlyMap<string, GitMark>,
   files: readonly IgnoreFile[],
-): GitMark | undefined {
+  signal?: AbortSignal,
+): void {
+  if (!directories.size) return
   const prefix = rel === '' ? '' : `${rel}/`
-  let saw = false
-  let allUntracked = true
   for (const [path, mark] of marks) {
-    if (prefix !== '' && path !== rel && !path.startsWith(prefix)) continue
-    if (hiddenFromTree(path, files)) continue
-    saw = true
-    if (mark !== 'untracked') allUntracked = false
+    signal?.throwIfAborted()
+    if (!path.startsWith(prefix)) continue
+    const slash = path.indexOf('/', prefix.length)
+    const directory = directories.get(slash === -1 ? path : path.slice(0, slash))
+    if (!directory || directory.git === 'modified' || hiddenFromTree(path, files)) continue
+    directory.git = mark === 'untracked' ? 'untracked' : 'modified'
   }
-  if (!saw) return undefined
-  return allUntracked ? 'untracked' : 'modified'
 }
 
 function compareEntries(left: WorkspaceEntry, right: WorkspaceEntry): number {
   if (left.kind === 'directory' && right.kind !== 'directory') return -1
   if (right.kind === 'directory' && left.kind !== 'directory') return 1
-  return left.name.localeCompare(right.name, 'en', { numeric: true })
+  return nameCollator.compare(left.name, right.name)
 }
 
-async function classify(dirAbs: string, name: string, authority: WorkspaceAuthority): Promise<WorkspaceKind> {
+async function classify(
+  dirAbs: string,
+  name: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<WorkspaceKind> {
   const abs = join(dirAbs, name)
   try {
     const info = await lstat(abs)
     await assertDocumentPath(authority.readScope, abs)
+    signal?.throwIfAborted()
     await authority.stat(abs)
     if (info.isSymbolicLink()) return 'other'
     if (info.isDirectory()) return 'directory'
     if (info.isFile()) return 'file'
     return 'other'
   } catch {
+    signal?.throwIfAborted()
     return 'other'
   }
+}
+
+async function classifyEntries(
+  dirAbs: string,
+  names: readonly string[],
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+) {
+  const pending = names.entries()
+  const kinds: (WorkspaceKind | undefined)[] = []
+  const worker = async () => {
+    for (const [index, name] of pending) {
+      signal?.throwIfAborted()
+      try {
+        await assertDocumentPath(authority.readScope, join(dirAbs, name))
+      } catch {
+        continue
+      }
+      kinds[index] = await classify(dirAbs, name, authority, signal)
+    }
+  }
+  const workers = Array.from({ length: Math.min(CLASSIFY_CONCURRENCY, names.length) }, worker)
+  for (const result of await Promise.allSettled(workers)) {
+    if (result.status === 'rejected') throw result.reason
+  }
+  return kinds
 }
 
 export async function listWorkspace(
@@ -325,43 +409,62 @@ export async function listWorkspace(
   authority: WorkspaceAuthority,
   includeGit = true,
   strictIgnore = false,
+  signal?: AbortSignal,
 ): Promise<WorkspaceList> {
+  signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   const root = await canonicalRoot(cwd)
-  const dirAbs = await resolveInside(root, rel, authority)
+  const dirAbs = await resolveInside(root, rel, authority, signal, includeGit)
+  signal?.throwIfAborted()
   const info = await stat(dirAbs)
   if (!info.isDirectory()) throw invalid()
-  const files = await ignoreFiles(root, rel, authority, strictIgnore)
+  const files = await ignoreFiles(root, rel, authority, strictIgnore ? 'strict' : 'list', signal)
   const gitState: GitStatus = includeGit
-    ? await gitStatus(root, authority)
+    ? await readWorkspaceListGit(root, authority, signal)
     : { marks: new Map(), status: 'unavailable' }
+  return collectWorkspaceList(dirAbs, rel, authority, files, gitState, signal, includeGit ? root : undefined)
+}
+
+export async function collectWorkspaceList(
+  dirAbs: string,
+  rel: string,
+  authority: WorkspaceAuthority,
+  files: readonly IgnoreFile[],
+  gitState: GitStatus,
+  signal?: AbortSignal,
+  recheckRoot?: string,
+): Promise<WorkspaceList> {
   const marks = gitState.marks
-  const listed = listCanonicalDirectorySync(dirAbs)
-  const names = listed
-    .map((entry) => entry)
+  signal?.throwIfAborted()
+  const names = listCanonicalDirectorySync(dirAbs)
     .filter((name) => name !== '.' && name !== '..' && name.length <= 255 && !name.includes('\0'))
-    .sort((left, right) => left.localeCompare(right, 'en', { numeric: true }))
+    .sort(nameCollator.compare)
   const scanned = names.length > MAX_SCAN_ENTRIES
+  if (scanned) names.length = MAX_SCAN_ENTRIES
+  const kinds = await classifyEntries(dirAbs, names, authority, signal)
+  signal?.throwIfAborted()
   const entries: WorkspaceEntry[] = []
-  for (const name of names.slice(0, MAX_SCAN_ENTRIES)) {
+  const directories = new Map<string, WorkspaceEntry>()
+  for (const [index, name] of names.entries()) {
+    signal?.throwIfAborted()
+    const kind = kinds[index]
+    if (!kind) continue
     const child = rel === '' ? name : `${rel}/${name}`
-    try {
-      await assertDocumentPath(authority.readScope, join(dirAbs, name))
-    } catch {
-      continue
-    }
-    const kind = await classify(dirAbs, name, authority)
     if (ignoredBy(child, kind === 'directory', files)) continue
-    const exact = marks.get(child)
-    const git =
-      kind === 'directory'
-        ? directoryBadge(child, marks, files)
-        : exact && exact !== 'deleted'
-          ? exact
-          : undefined
-    entries.push(git ? { name, kind, git } : { name, kind })
+    const entry: WorkspaceEntry = { name, kind }
+    if (kind === 'directory') {
+      if (marks.size) directories.set(child, entry)
+    } else {
+      const exact = marks.get(child)
+      if (exact && exact !== 'deleted') entry.git = exact
+    }
+    entries.push(entry)
   }
+  applyDirectoryBadges(rel, directories, marks, files, signal)
   entries.sort(compareEntries)
+  // Recheck the workbench directory after assembling its entries and Git badges.
+  if (signal && recheckRoot) await resolveInside(recheckRoot, rel, authority, signal, true)
+  signal?.throwIfAborted()
   return {
     path: rel,
     observedAt: new Date().toISOString(),
@@ -372,18 +475,60 @@ export async function listWorkspace(
   }
 }
 
+/** Internal recheck of the shared browse directory and its disclosed entries after resolver work. */
+export default async function recheckWorkspaceReferenceBrowse(
+  cwd: string,
+  requested: string,
+  entries: readonly WorkspaceEntry[],
+  authority: WorkspaceAuthority,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted()
+  const rel = normalizeWorkspacePath(requested)
+  const root = await canonicalRoot(cwd)
+  const dirAbs = await resolveInside(root, rel, authority)
+  if (!(await stat(dirAbs)).isDirectory()) throw invalid()
+  const files = await ignoreFiles(root, rel, authority, 'strict', signal)
+  const kinds = await classifyEntries(
+    dirAbs,
+    entries.map((entry) => entry.name),
+    authority,
+    signal,
+  )
+  for (const [index, entry] of entries.entries()) {
+    const child = rel === '' ? entry.name : `${rel}/${entry.name}`
+    if (kinds[index] !== entry.kind || ignoredBy(child, entry.kind === 'directory', files)) throw denied()
+  }
+  await resolveInside(root, rel, authority)
+  signal.throwIfAborted()
+}
+
+type WorkspaceReferenceCandidates = { paths: readonly string[] | AsyncIterable<string>; truncated: boolean }
+
 /** Validate name-only search candidates with the same ignore and workspace authority as exact reads. */
 export async function authorizeWorkspaceReferenceCandidates(
   cwd: string,
   authority: WorkspaceAuthority,
   signal: AbortSignal,
-  candidates: readonly string[],
+  candidates: readonly string[] | ((root: string) => Promise<WorkspaceReferenceCandidates>),
   limit: number,
 ): Promise<{ paths: string[]; truncated: boolean }> {
+  signal.throwIfAborted()
   const root = await canonicalRoot(cwd)
   await resolveInside(root, '', authority)
+  signal.throwIfAborted()
+  let ranked: WorkspaceReferenceCandidates
+  if (typeof candidates === 'function') {
+    ranked = await candidates(root)
+    // The enumeration can outlive root authority. Recheck it before admitting names.
+    signal.throwIfAborted()
+    await resolveInside(root, '', authority)
+    signal.throwIfAborted()
+  } else {
+    ranked = { paths: candidates, truncated: false }
+  }
   const cached = new Map<string, IgnoreFile[] | null>()
-  let truncated = false
+  let truncated = ranked.truncated
   const rulesFor = async (dir: string): Promise<IgnoreFile[] | null> => {
     if (cached.has(dir)) return cached.get(dir) ?? null
     const parent = dir ? dir.split('/').slice(0, -1).join('/') : ''
@@ -405,7 +550,7 @@ export async function authorizeWorkspaceReferenceCandidates(
       const local: IgnoreFile[] = []
       for (const name of ['.gitignore', '.aghignore']) {
         signal.throwIfAborted()
-        const content = await readInsideText(root, dir, name, authority, true)
+        const content = await readInsideText(root, dir, name, authority, 'strict')
         if (content !== undefined) local.push(compileIgnore(dir, content))
       }
       const rules = [...inherited, ...local]
@@ -420,7 +565,7 @@ export async function authorizeWorkspaceReferenceCandidates(
     }
   }
   const paths: string[] = []
-  for (const candidate of candidates) {
+  for await (const candidate of ranked.paths) {
     signal.throwIfAborted()
     let rel: string
     try {
@@ -446,86 +591,205 @@ export async function authorizeWorkspaceReferenceCandidates(
       signal.throwIfAborted()
     }
   }
+  signal.throwIfAborted()
   return { paths, truncated }
 }
 
-export async function readWorkspace(
+type WorkspaceReadBytes = { file: WorkspaceRead; body: Buffer }
+
+function unreadableFile(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined | null)?.code
+  return code === 'EACCES' || code === 'EPERM'
+}
+
+async function readWorkspaceBytes(
   cwd: string,
   requested: string,
   authority: WorkspaceAuthority,
-): Promise<WorkspaceRead> {
+  signal?: AbortSignal,
+  preserveUnreadable = false,
+): Promise<WorkspaceReadBytes> {
+  signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   if (rel === '') throw invalid()
   const root = await canonicalRoot(cwd)
-  const abs = await resolveInside(root, rel, authority)
+  const abs = await resolveInside(root, rel, authority, signal, true)
   const expected = await stat(abs)
+  signal?.throwIfAborted()
   let fd: number
   try {
     fd = openCanonicalFileSync(abs)
-  } catch {
+  } catch (error) {
+    if (preserveUnreadable && unreadableFile(error)) throw error
     throw denied()
   }
   try {
     const info = fstatSync(fd)
     if (expected.dev !== info.dev || expected.ino !== info.ino) throw denied()
     if (!info.isFile()) throw invalid()
-    const checked = await resolveInside(root, rel, authority)
+    const checked = await resolveInside(root, rel, authority, signal, true)
     const identity = await stat(checked)
     if (identity.dev !== info.dev || identity.ino !== info.ino) throw denied()
+    signal?.throwIfAborted()
     const bytes = Buffer.alloc(
       Math.min(info.size > MAX_READ_BYTES ? BINARY_SCAN_BYTES : MAX_READ_BYTES + 1, info.size + 1),
     )
     let size = 0
     while (size < bytes.length) {
-      const next = readSync(fd, bytes, size, bytes.length - size, size)
+      signal?.throwIfAborted()
+      const length = Math.min(WORKSPACE_READ_CHUNK_BYTES, bytes.length - size)
+      let next: number
+      try {
+        // Wait for the read callback before cancellation can reach closeSync below.
+        next = await new Promise<number>((resolve, reject) => {
+          read(fd, bytes, size, length, size, (error, count) => {
+            if (error) reject(error)
+            else resolve(count)
+          })
+        })
+      } finally {
+        signal?.throwIfAborted()
+      }
       if (next === 0) break
       size += next
     }
     const after = fstatSync(fd)
     if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs)
       throw denied()
-    await resolveInside(root, rel, authority)
+    await resolveInside(root, rel, authority, signal, true)
+    // Recheck the requested path without following links introduced during final authorization.
+    let finalPath = root
+    for (const part of rel.split('/')) {
+      signal?.throwIfAborted()
+      const parent = await lstat(finalPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') throw missing()
+        throw denied()
+      })
+      if (!parent.isDirectory()) throw denied()
+      finalPath = join(finalPath, part)
+    }
+    signal?.throwIfAborted()
+    const finalIdentity = lstatSync(finalPath, { throwIfNoEntry: false })
+    if (!finalIdentity) throw missing()
+    if (!finalIdentity.isFile() || finalIdentity.dev !== info.dev || finalIdentity.ino !== info.ino)
+      throw denied()
+    const finalInfo = fstatSync(fd)
+    if (
+      info.size !== finalInfo.size ||
+      info.mtimeMs !== finalInfo.mtimeMs ||
+      info.ctimeMs !== finalInfo.ctimeMs
+    )
+      throw denied()
     const binary = bytes.subarray(0, Math.min(size, BINARY_SCAN_BYTES)).includes(0)
     const truncated = info.size > MAX_READ_BYTES || size > MAX_READ_BYTES
+    const body = bytes.subarray(0, size)
     return {
-      path: rel,
-      observedAt: new Date().toISOString(),
-      revision: truncated
-        ? `weak:${info.mtimeMs}:${info.size}`
-        : createHash('sha256').update(bytes.subarray(0, size)).digest('hex'),
-      size: Math.max(info.size, size),
-      binary,
-      truncated,
-      ...(!binary && !truncated ? { text: bytes.subarray(0, size).toString('utf8') } : {}),
+      file: {
+        path: rel,
+        observedAt: new Date().toISOString(),
+        revision: truncated
+          ? `weak:${info.mtimeMs}:${info.size}`
+          : createHash('sha256').update(body).digest('hex'),
+        size: Math.max(info.size, size),
+        binary,
+        truncated,
+      },
+      body,
     }
   } finally {
     closeSync(fd)
   }
 }
 
+function workspaceReadWithText({ file, body }: WorkspaceReadBytes): WorkspaceRead {
+  return file.binary || file.truncated ? file : { ...file, text: body.toString('utf8') }
+}
+
+export async function readWorkspace(
+  cwd: string,
+  requested: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<WorkspaceRead> {
+  const read = await readWorkspaceBytes(cwd, requested, authority, signal)
+  signal?.throwIfAborted()
+  return workspaceReadWithText(read)
+}
+
 /** Use the same revocable workspace capability as tools; the cwd alone grants no access. */
+export async function withWorkspaceFilesAccess<T>(
+  session: HostSession,
+  browse: boolean,
+  signal: AbortSignal | undefined,
+  read: (
+    root: string,
+    authority: WorkspaceAuthority,
+    documentReadScope: () => DocumentReadScope,
+  ) => Promise<T>,
+): Promise<T> {
+  signal?.throwIfAborted()
+  const port = session.d.workspaceInvocation
+  if (!port) throw denied()
+  const invoke = async (view: Parameters<Parameters<typeof port.run>[0]>[0]) => {
+    signal?.throwIfAborted()
+    const authority = { stat: view.fs().stat, readScope: view.documentReadScope() }
+    try {
+      return await read(view.root, authority, () => view.documentReadScope())
+    } catch (error) {
+      if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
+      if (browse) signal?.throwIfAborted()
+      throw denied()
+    }
+  }
+  const pending = session.d.workspacePublication
+    ? session.d.workspacePublication.workspace(() => {
+        signal?.throwIfAborted()
+        return { port, handler: invoke }
+      })
+    : port.run(invoke)
+  if (!signal) return pending
+  const result = await pending
+  signal.throwIfAborted()
+  return result
+}
+
 export async function sessionWorkspaceFiles(
   session: HostSession,
   operation: 'list' | 'read',
   path: string,
   browse = false,
+  signal?: AbortSignal,
 ) {
-  const port = session.d.workspaceInvocation
-  if (!port) throw denied()
-  const invoke = async (view: Parameters<Parameters<typeof port.run>[0]>[0]) => {
-    const authority = { stat: view.fs().stat, readScope: view.documentReadScope() }
-    try {
-      return operation === 'list'
-        ? await listWorkspace(view.root, path, authority, !browse, browse)
-        : await readWorkspace(view.root, path, authority)
-    } catch (error) {
-      if (isRpc(error)) throw error
-      throw denied()
-    }
-  }
-  return session.d.workspacePublication
-    ? session.d.workspacePublication.workspace(() => ({ port, handler: invoke }))
-    : port.run(invoke)
+  return withWorkspaceFilesAccess<WorkspaceList | WorkspaceRead>(
+    session,
+    browse,
+    signal,
+    (root, authority) =>
+      operation === 'list'
+        ? listWorkspace(root, path, authority, !browse, browse, signal)
+        : readWorkspace(root, path, authority, signal),
+  )
+}
+
+export async function sessionWorkspaceReadIfChanged(
+  session: HostSession,
+  frame: Pick<SessionCommandFrame, 'params'>,
+  registeredSignal?: AbortSignal,
+): Promise<SessionWorkspaceReadIfChangedResult> {
+  const { path, revision, signal } = requireWorkspaceReadCondition(frame, session.key, registeredSignal)
+  return withWorkspaceFilesAccess<SessionWorkspaceReadIfChangedResult>(
+    session,
+    false,
+    signal,
+    async (root, authority) => {
+      const read = await readWorkspaceBytes(root, path, authority, signal)
+      signal.throwIfAborted()
+      const { file } = read
+      if (!file.binary && !file.truncated && file.path === path && file.revision === revision)
+        return { unchanged: true, path, revision }
+      return { unchanged: false, file: workspaceReadWithText(read) }
+    },
+  )
 }
 
 /** Reference exact read: ignore and current sandbox authority apply again at send, not only search. */
@@ -538,7 +802,7 @@ export async function readWorkspaceReference(
   const rel = normalizeWorkspacePath(requested)
   if (!rel) throw invalid()
   const root = await canonicalRoot(cwd)
-  const files = await ignoreFiles(root, rel.split('/').slice(0, -1).join('/'), authority, true)
+  const files = await ignoreFiles(root, rel.split('/').slice(0, -1).join('/'), authority, 'strict')
   if (hiddenFromTree(rel, files)) throw denied()
   const abs = await resolveInside(root, rel, authority)
   const expected = await stat(abs)

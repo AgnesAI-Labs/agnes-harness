@@ -1,5 +1,6 @@
 import type { RegistrySnapshot } from '@agnes/core'
 import { PY_RESERVED, pythonBinding } from './bindings.js'
+import { resultShape } from './render-typescript.js'
 import { pyString, SchemaRenderer } from './schema.js'
 
 export { PY_RESERVED, pythonBinding } from './bindings.js'
@@ -11,6 +12,7 @@ export function renderPython(
 ): string {
   const schema = new SchemaRenderer(),
     methods: string[] = [],
+    rendered: string[] = [],
     taken = new Set<string>()
   for (const tool of [...snapshot.defs].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (snapshot.byName.get(tool.name)?.executionDomain === 'host-native-action') continue
@@ -33,6 +35,7 @@ export function renderPython(
     }
     if (!binding) continue
     taken.add(binding.binding)
+    rendered.push(binding.binding)
     const properties = tool.parameters.properties as Record<string, unknown> | undefined
     const entries = Object.entries(properties ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     const required = new Set(tool.parameters.required as string[] | undefined)
@@ -58,5 +61,6 @@ export function renderPython(
     ...(methods.length ? methods : ['    pass']),
     '',
     '# Use await tools.<name>(...) with keyword arguments only; schema validation stays in the harness.',
+    `# ${resultShape(rendered)}`,
   ].join('\n')
 }

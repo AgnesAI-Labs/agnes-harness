@@ -343,5 +343,6 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'bundled app e2e and cleanup failed')
   },
-  180_000,
+  // The source daemon boots before enabling the plugin starts a fresh worker.
+  3 * SOURCE_WORKER_STARTUP_MS + 2 * STEP_MS,
 )

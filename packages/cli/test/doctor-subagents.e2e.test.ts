@@ -163,5 +163,6 @@ describe('doctor subagents', () => {
     expect(repaired.code).toBe(2)
     expect(`${repaired.stdout}\n${repaired.stderr}`).toMatch(/disabled|refused/)
     expect(readFileSync(join(dirtyPath, 'dirty.txt'), 'utf8')).toBe('keep\n')
-  }, 20_000)
+    // Seven Git commands and two source CLI starts: up to 14 s on a hosted Windows runner at its usual speed.
+  }, 60_000)
 })

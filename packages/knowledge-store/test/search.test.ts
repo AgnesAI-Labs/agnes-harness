@@ -194,10 +194,10 @@ describe('conflicts', () => {
     const { store } = open()
     store.ingest({ uri: 'policy-a', text: 'Returns accepted for 30 days.', origin: text }, me)
     store.ingest({ uri: 'policy-b', text: 'Returns accepted for 14 days.', origin: text }, me)
-    const add = (uri: string, days: string) =>
+    const add = (uri: string, days: string, subject = 'Refund window') =>
       store.addClaim(
         {
-          subject: 'Refund window',
+          subject,
           text: `refund window is ${days} days`,
           origin: 'source',
           cite: `[kb:${uri}@v1#L1-1]`,
@@ -207,10 +207,14 @@ describe('conflicts', () => {
       )
     add('policy-a', '30')
     add('policy-b', '14')
+    store.ingest({ uri: 'copy', text: 'Returns accepted for 30 days.', origin: text }, me)
+    store.ingest({ uri: 'other-subject', text: 'Returns accepted for 90 days.', origin: text }, me)
+    add('copy', '30')
+    add('other-subject', '90', 'Exchange window')
     const { hits } = store.search({ query: 'refund window', ...me, limit: 1 })
-    expect(hits.map((h) => [h.kind, h.uri, h.claims[0]?.conflict])).toEqual([
-      ['claim', 'policy-a', 'refund window'],
-      ['claim', 'policy-b', 'refund window'],
+    expect(hits.map((h) => [h.kind, h.cite, h.rank, h.claims[0]?.conflict])).toEqual([
+      ['claim', '[kb:policy-a@v1#L1-1]', 1, 'refund window'],
+      ['claim', '[kb:policy-b@v1#L1-1]', 2, 'refund window'],
     ])
     store.close()
   })

@@ -46,9 +46,17 @@ export function checkpointedFiles(d: ToolContextDeps, effects: ToolEffectScope, 
         })
       throw error
     }
-    if (!create || !attestPolicy) effects.beginEffect()
+    if (!attestPolicy) effects.beginEffect()
     const snap = await d.runtime.checkpointSnapshot([path], stepId, d.workspace?.checkpoint, d.sessionKey)
-    if (!snap.ok) throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
+    if (!snap.ok) {
+      if (!attestPolicy) throw new CoreError('E_SEAM_MISSING', 'checkpoint unavailable', { path })
+      let message = 'File not written: checkpoint unavailable.'
+      if (snap.checkpointReason === 'size') message = 'File not written: file exceeds checkpoint size limit.'
+      if (snap.checkpointReason === 'binary')
+        message = 'File not written: checkpoint does not support binary content.'
+      effects.reject({ code: snap.code ?? 'E_SEAM_MISSING', message })
+    }
+    if (attestPolicy && !create) effects.beginEffect()
     checkpoints.set(path, snap.id)
     if (create) checkpoints.set(create.lexical, snap.id)
   }

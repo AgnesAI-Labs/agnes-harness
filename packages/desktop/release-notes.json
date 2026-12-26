@@ -1,0 +1,14 @@
+{
+  "0.1.1": {
+    "en": [
+      "Add signed desktop auto-update with Ed25519 manifest verification and SHA-256 integrity checks.",
+      "Check active local daemon tasks before installing updates and stop local services cleanly.",
+      "Display semantic version alongside short commit in Diagnostics, sidebar footer, and native menus."
+    ],
+    "zh-CN": [
+      "新增桌面端签名自动更新，支持 Ed25519 清单验签与 SHA-256 完整性校验。",
+      "安装更新前检测本地 daemon 活跃任务，空闲后优雅停止本地服务。",
+      "在诊断页、侧边栏底部和原生菜单中统一展示语义化版本号与短提交。"
+    ]
+  }
+}

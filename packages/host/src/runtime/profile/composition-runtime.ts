@@ -28,7 +28,7 @@ import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../gen
 import { generationPackages, selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
 import { translateSessionFailure } from '../generation/seam-pins.js'
-import { liveResourceRow, pluginWorkspaceLayers, targetRows } from '../generation/target-code.js'
+import { liveResourceRow, pluginWorkspaceLayers } from '../generation/target-code.js'
 import { assertGenerationTrust } from '../generation/trust.js'
 import { combinedSecurityStatus } from '../lifecycle/admin-security-status.js'
 import type { Host, HostOptions } from '../lifecycle/host.js'
@@ -375,8 +375,13 @@ export async function createCompositionHost(
     undefined,
   )
   let displayedBundles = bootProfile.bundleCatalog
+  const { packageSharedTools: _profileSharedTools, ...baseProfile } = profile
   const initialTree = resolveComposition(
-    { ...profile, bundleCatalog: bootProfile.bundleCatalog },
+    {
+      ...baseProfile,
+      bundleCatalog: bootProfile.bundleCatalog,
+      ...(bootProfile.packageSharedTools ? { packageSharedTools: bootProfile.packageSharedTools } : {}),
+    },
     {
       preset: resolvePreset(profile.presets.default, presets, { limits: profile.limits }).doc,
       packageCatalog: bootProfile.packages,
@@ -537,7 +542,7 @@ export async function createCompositionHost(
               const tree =
                 parent?.tree ??
                 resolveComposition(
-                  { ...profile, ...admitted.scope },
+                  { ...baseProfile, ...admitted.scope },
                   {
                     packageCatalog: admissionProfile.packages,
                     preset: admitted.preset,
@@ -666,6 +671,9 @@ export async function createCompositionHost(
       }),
     applyRuntimeTarget: (target) =>
       calls.enqueue(async () => {
+        // The lock already holds the owner's decision. A package whose rows only a bundle or preset
+        // enables changes nothing the boot composition publishes, so ask its open sessions to look.
+        initial.host.profileServices?.recheckGrants()
         const sources = await refreshTrust()
         const { current: nextCatalog } = await admission(target.tree.rows)
         const publication = await broadcast('runtime-target', async (container) => {

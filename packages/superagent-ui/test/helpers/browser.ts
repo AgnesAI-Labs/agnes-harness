@@ -28,7 +28,8 @@ interface PluginBuild {
 }
 type Build = (options: Record<string, unknown>) => Promise<{ outputFiles: { path: string; text: string }[] }>
 const { build } = webUi('esbuild') as { build: Build }
-const ORIGIN = 'http://agh.test'
+// Profile mutations use crypto.randomUUID(), which is only available in a secure context.
+const ORIGIN = 'https://agh.test'
 const NONCE = 'superagent-panel-test'
 /** The page's policy: styles only from the server or under the page's nonce, scripts only from the server. */
 export const PAGE_CSP = `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'nonce-${NONCE}'; script-src 'self'`
