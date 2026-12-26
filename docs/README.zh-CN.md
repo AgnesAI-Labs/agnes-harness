@@ -4,7 +4,7 @@
 
 使用支持云端连接的部署时，请参阅[云端工作台对接预览](guide/remote-frontend.zh-CN.md)。
 
-从旧版 `main` 升级请先看[旧版升级指南](guide/upgrade-from-previous.zh-CN.md)：备份、清理旧环境，再重新配置。
+> **从桌面版 0.1.0 升级？** 请先备份，再[手动安装 0.1.1](guide/install.zh-CN.md#数据格式与升级)，保留现有数据目录。只有插件内核推出前的旧环境才需要按[旧版升级指南](guide/upgrade-from-previous.zh-CN.md)另建运行目录。
 
 **AGH 把业务能力交付为可安装的插件、可启动的智能体和可采纳的应用。**
 
@@ -44,6 +44,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## 使用者
 
+[快速开始](guide/quickstart.zh-CN.md) · [无需模型账号的演示](guide/demos.zh-CN.md) · [社区项目](community/hackathons/README.zh-CN.md)
+
 | 主题 | 你会学到 |
 | --- | --- |
 | [CLI 与 TUI](guide/cli.zh-CN.md) | 运行终端任务、使用交互会话、处理审批 |
@@ -75,6 +77,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [使用知识库](guide/knowledge.zh-CN.md) | 安装可选插件，按版本保存来源和论断，供 Agent 检索并引用 |
 | [判断插件](guide/judgment.zh-CN.md) | 手动开启意外收工检测，了解发送内容及限制 |
 | [和智能体说话](guide/voice.zh-CN.md) | 通过语音设置里的语音账户，用话筒听写、进行语音对话并让回复被朗读出来 |
+| [SkyPilot 桌面伴侣](guide/skypilot.zh-CN.md) | 在 Mac 上配置并测试实时语音、屏幕共享和执行模型 |
 | [安全与信任](guide/security.zh-CN.md) | 选择工作目录，理解授权和执行边界 |
 | [沙箱提供者](guide/sandbox-providers.zh-CN.md) | 在启动时选择进程沙箱，并阅读声明的能力 |
 | [可观测性与诊断](guide/observability.zh-CN.md) | 开启 OTLP 遥测并导出脱敏问题包 |
@@ -104,10 +107,15 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## 构建与深入了解
 
+- 插件开发示例 · [后端](develop/backend.zh-CN.md) · [前端](develop/frontend.zh-CN.md) · [全栈](develop/fullstack.zh-CN.md) · [开发夹具](guide/demo.zh-CN.md)
+- 运行时 · [状态归属](develop/state-ownership.zh-CN.md) · [配置档服务](develop/profile-services.zh-CN.md) · [延迟调用](develop/deferred-invocations.zh-CN.md) · [消息渠道](develop/channel-plugins.zh-CN.md)
+- 工作台实现 · [智能界面](develop/intelligent-ui-web.zh-CN.md) · [侧栏菜单](develop/sidebar-action-menu-ui.zh-CN.md)
+
 - **场景与方法**：[FDE 与应用场景](guide/why-agh.zh-CN.md)。
 - **架构与合同**：[系统架构](develop/architecture.zh-CN.md) · [插件架构](develop/architecture-plugins.zh-CN.md) · [源码地图](develop/source-map.zh-CN.md) · [v0.1 合同](develop/contracts-v0.1.zh-CN.md)。
 - **精确接口**：[命令参考](reference/cli.zh-CN.md) · [配置参考](reference/configuration.zh-CN.md) · [API 与 Schema](reference/api.zh-CN.md) · [插件作者 API](reference/plugin-author-api.zh-CN.md) · [协议分层](reference/protocol-tiers.zh-CN.md)。
 - **决策模型调用**：[Agnes Sys1 判断](guide/judgment.zh-CN.md#配置判断模型再打开检测) · [TypeSafe Jev 适配器](guide/typesafe-jev.zh-CN.md) · [Jev Agent Loop](guide/jev-loop.zh-CN.md) · [语音输入与朗读](guide/voice.zh-CN.md) · [编写循环插件](develop/plugins.zh-CN.md)。
+| [SkyPilot 桌面伴侣](guide/skypilot.zh-CN.md) | 在 Mac 上配置并测试实时语音、屏幕共享和执行模型 |
 - **支持与反馈**：[支持范围](reference/limitations.zh-CN.md) · [反馈与开发协作](develop/contributing.zh-CN.md) · [安全报告](../SECURITY.md)。
 - **更多开发主题**：[皮肤开发](develop/skins.zh-CN.md) · [主题](develop/ui-theme.zh-CN.md) · [构建恢复](guide/build-recovery.zh-CN.md) · [能力清单](reference/capabilities.zh-CN.md)。
 

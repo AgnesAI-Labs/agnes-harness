@@ -25,8 +25,8 @@ start/stop deadlines, and the services returned by
 in the catalog does not create a live connection; use `registerChannel` for the owned lifecycle.
 Embedder Hosts without a daemon channel bridge reject registration.
 
-Each configured instance specifies a unique id, an existing absolute workspace, an installed
-agent reference (or `default` for the general assistant), `allowFrom`, `requireMention`, and credential name-to-`secret://` references.
+Each instance requires a unique `id`, `credentialRefs`, `allowFrom` and `requireMention`. The `workspace` and `agent` fields are usually optional. For `unboundPolicy: "auto-create"` supply a nonempty `allowFrom`, an absolute workspace path and an agent reference (`default` for the general assistant).
+Map credential names to `secret://` references in `credentialRefs`.
 Only credentials declared by the platform manifest can be resolved. Keep adapter `config`
 non-sensitive: secrets belong in the credential reference mapping. Package configuration is the
 initial value; a native `channel.configure` override takes precedence until changed through the

@@ -79,7 +79,9 @@ Host 必须提供对应注册服务，循环或适配器插件才能加载。安
 
 [记忆 providers](memory.zh-CN.md) · 单选记忆与多个知识源共存。
 
-## 待实现提案
+## 更多集成方式
+
+[展示插件](presentations.zh-CN.md) · [输入框引用](references.zh-CN.md) · [消息渠道](channel-plugins.zh-CN.md) · [渠道桥接示例](channel-bridge-integration.zh-CN.md)
 
 
 [用途元数据](plugin-metadata.zh-CN.md)定义可选的插件用途双语文案。

@@ -16,6 +16,8 @@ it('keeps the shipped author reference and bilingual docs matched to the public 
   expect([...authorContract.declaredFacets].sort()).toEqual([...PLUGIN_FACET_NAMES].sort())
   expect(authorContract.facets.some((s: string) => /readonly sideCall/.test(s))).toBe(false)
   expect(authorReference).toContain('sideCall is declaration-only')
+  expect(authorReference).toContain('skills.register')
+  expect(authorReference).toContain('loopEvents.on')
   expect(authorContract.toolMembers).toContain('fs')
   expect(authorContract.toolMembers).toContain('store')
   expect(authorContract.execute).toBe('execute(args: Static<P>, ctx: ToolContext): Promise<ToolResult>')

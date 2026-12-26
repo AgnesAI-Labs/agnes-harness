@@ -47,13 +47,13 @@ The preview Agnes SDK packages are not on npm. Use an installed source checkout 
 AGH_SOURCE="/absolute/path/to/agnes-harness"
 AGH_PLUGIN="/absolute/path/to/${leaf}"
 cd "$AGH_SOURCE"
-mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/resource-control-runtime
+mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/web-client
 node templates/link-local.mjs "$AGH_PLUGIN"
 npm --prefix "$AGH_PLUGIN" run build
 node "$AGH_SOURCE/agnes.mjs" plugin test "$AGH_PLUGIN"
 \`\`\`
 
-The linker is safe to repeat and uses the checkout's dependencies and built declarations. Edit \`agnes.provides\` and each plugin's \`capabilities\` when you add functionality or side effects. See the [extension quickstart](https://github.com/AgnesAI-Labs/agnes-harness/blob/feat/agh-plugin-core/docs/extend/quickstart.md).
+The linker is safe to repeat and uses the checkout's dependencies and built declarations. Edit \`agnes.provides\` and each plugin's \`capabilities\` when you add functionality or side effects. See the [extension quickstart](https://github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/extend/quickstart.md).
 `
   const replacements = {
     __PACKAGE_NAME__: name,

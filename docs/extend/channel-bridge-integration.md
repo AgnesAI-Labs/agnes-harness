@@ -91,7 +91,7 @@ Names are presentation only. Never change provider/channel IDs, instance IDs, cr
 
 ## 5. Register through the managed bridge
 
-Implement the platform factory in `src/adapter.ts`; this is the entry point:
+Implement `createExampleAdapter` in `src/adapter.ts` as shown in the next section. Import it from the entry point, `src/index.ts`.
 
 ```ts
 import type { PluginContextFacets } from '@agnes/plugin-runtime'
@@ -113,7 +113,6 @@ export const provider: ChannelProvider = {
 }
 
 export const main = {
-  inject: ['profileRuntime', 'services', 'providers'],
   apply(ctx: Pick<PluginContextFacets, 'profileRuntime'>, config: Partial<ChannelConfiguration> = {}) {
     if (!ctx.profileRuntime.registerChannel) throw new Error('Channel bridge unavailable')
     ctx.profileRuntime.registerChannel(provider, { instances: config.instances ?? [] })
@@ -132,7 +131,7 @@ Save as `scripts/write-manifest.mjs`, execute from the plugin root with the matc
 ```js
 import { readFile, writeFile } from 'node:fs/promises'
 import { managedServiceCapabilities } from '@agnes/plugin-runtime'
-import { CHANNEL_CONFIG_SCHEMA, channelServiceCapabilities } from '@agnes/plugin-runtime/channel-contract'
+import { CHANNEL_CONFIG_SCHEMA } from '@agnes/plugin-runtime/channel-contract'
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
 pkg.name = '@your-org/channel-example'

@@ -6,9 +6,9 @@ English | [简体中文](quickstart.zh-CN.md)
 
 [Documentation](../README.md) · Prerequisite: [Build AGH](install.md)
 
-Previous-version users: follow the [upgrade guide](upgrade-from-previous.md) to back up and clean up first. The fresh-environment steps below do not migrate old data.
+Already using AGH? Check [upgrade and data format guidance](install.md#data-format-and-upgrade) first. An isolated trial home is for a fresh setup.
 
-Configure a model, run a small task, and find the Web session from the CLI. Complete the [source build](install.md) first; use its isolated home setup for your first trial. Without a model account, start with the [local simulated-model demo](demo.md#run-locally-without-a-model-account).
+Configure a model, run a small task, and find the Web session from the CLI. Complete the [source build](install.md) first; use its isolated home setup for your first trial. Without a model account, start with the [local simulated-model demo](demos.md#run-from-a-clone).
 
 <a id="第一次打开-web"></a>
 
@@ -20,7 +20,7 @@ node agnes.mjs serve
 
 The default address is `http://127.0.0.1:4177`; use the actual URL printed by your terminal. Local mode opens a normal URL. You do not need to copy a connection token from the address bar or paste daemon credentials into the page.
 
-With no saved model account or previous session, AGH opens the [first-run guide](getting-started.md). You can skip it at any step. Account setup uses the existing model settings. Choose an account/provider, check the Base URL, enter the API key in the password field, test the connection, select a model from the returned catalog, and save. The page displays configuration status without reading saved plaintext keys back to the browser. Connection tests and conversations may contact the provider and incur charges. Use the [local demo](demo.md) if you do not have a model account.
+With no saved model account or previous session, AGH opens the [first-run guide](getting-started.md). You can skip it at any step. Account setup uses the existing model settings. Choose an account/provider, check the Base URL, enter the API key in the password field, test the connection, select a model from the returned catalog, and save. The page displays configuration status without reading saved plaintext keys back to the browser. Connection tests and conversations may contact the provider and incur charges. Use the [local demo](demos.md) if you do not have a model account.
 
 You can choose Agnes AI, Kimi, Kimi Coding Plan, GLM, Qwen, DeepSeek, OpenAI, Anthropic, Google, OpenRouter, MiniMax, xAI, Groq, Together AI, Cerebras, NVIDIA, Hugging Face, Moonshot / Kimi (moonshot.cn), or GLM Coding (bigmodel.cn). Web lists Agnes AI first, followed by **Agnes AI International**: the same provider at the international gateway `https://apihub.agnes-ai.com/v1`. Agnes issues keys per gateway, so use a China key with Agnes AI and an international key with Agnes AI International; you can also change an Agnes account's Base URL yourself. Next comes **llm.sg**, a gateway that serves many vendors' models behind one OpenAI-compatible address, `https://api.llm.sg/v1`; it is set up as an OpenAI-compatible endpoint, and its `/models` lists the models your key can use. For these three, **Where do I get one?** opens the page that issues the key: `https://api.agnes-ai.cn/`, `https://apihub.agnes-ai.com/` and `https://www.llm.sg/`. Available models, routes, and capabilities come from the current catalog and account configuration; a provider's name alone does not establish tool, vision, or reasoning support. Test custom endpoints through the configuration service and select their models without disguising incompatible endpoints as a known model. For a relay, aggregator or self-hosted gateway that speaks OpenAI `/chat/completions`, choose **OpenAI-compatible endpoint** or one of the relays under it (OpenRouter, SiliconFlow, 302.AI, AiHubMix, Volcengine Ark, Alibaba Cloud Model Studio): enter its address, usually ending in `/v1`, an API key if it needs one, and the models its `/models` lists or ids you type. Fetching the list selects every model it returns for a new account; on a saved account, **Select all** adds the ones left out. Those models chat with native tool calls, and no reasoning capability is assumed. A model whose id a built-in catalogue knows starts with that catalogue's input types and capacity, such as image input and a 200K context window for `agnes-3.0-flash`; any other model starts as text only with a 128K window, unless the endpoint reports its own. Change either under **Input types**. A keyless account sends the placeholder bearer `no-key`.
 
@@ -62,10 +62,10 @@ The last command starts the TUI in a real TTY; redirected stdin or stdout select
 To select a model explicitly, obtain its current route/model from Web or TUI `/model`:
 
 ```sh
-node "$AGH_ENTRY" -p --model main=ROUTE/MODEL "Hello"
+node "$AGH_ENTRY" -p --model primary=ROUTE/MODEL "Hello"
 ```
 
-`ROUTE` is an actual route ID and may identify an account; it is not necessarily a provider brand. Unknown routes or models are rejected. There is no `--api-key` or legacy `--session` option.
+`ROUTE` is a route ID and may identify an account. Unknown routes and models are rejected. Configure credentials with `config`. To send one prompt in a named session, use `agh -p --session ID "Hello"`.
 
 <a id="确认共享与退出"></a>
 

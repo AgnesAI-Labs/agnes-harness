@@ -54,7 +54,7 @@
 
 - [ ] `packages.private` — 选定公开包集合、赋予非占位版本，并仅对这些包移除 `private`；工具包继续保持私有发布标记。
 
-按[首次 npm 发布清单](first-npm-release.zh-CN.md)准备；首次发布尚未完成。执行 `pnpm release:pack` 生成并审计宿主平台 tarball 集合。执行 `pnpm release:npx-smoke`，仅发布到临时本地 registry，在仓库外通过 npx 安装，检查版本、doctor、Web 健康/资源及干净停机，并记录安装体积和冷启动时间。执行 `pnpm release:external-examples --keep`，用打包后的公开 API 验证外部作者示例。这些 TypeScript 入口均使用锁定的 tsx。
+按[首次 npm 发布清单](first-npm-release.zh-CN.md)准备；首次发布尚未完成。执行 `mise exec -- node tools/toolchain/run.mjs release:pack` 生成并审计宿主平台 tarball 集合。执行 `mise exec -- node tools/toolchain/run.mjs release:npx-smoke`，仅发布到临时本地 registry，在仓库外通过 npx 安装，检查版本、doctor、Web 健康/资源及干净停机，并记录安装体积和冷启动时间。执行 `mise exec -- node tools/toolchain/run.mjs release:external-examples --keep`，用打包后的公开 API 验证外部作者示例。这些 TypeScript 入口均使用锁定的 tsx。
 
 npm 打包时将遥测分发渠道编译为 `npm`。tarball 审计要求三个运行时 bundle 齐全，并核对守护进程中编译后的渠道。
 

@@ -13,8 +13,8 @@ The bridge reuses the existing channel runner and the daemon's current-profile m
 admission, package trust, activation checks and shutdown confirmation. The daemon composes the
 bridge factory; embedders without that factory refuse channel registration.
 
-Configuration contains an `instances` array. Every instance has a unique id, an absolute workspace,
-an agent reference and credential references. Credentials must be `secret://` references, resolved
+For required `instances` fields and the extra conditions for automatic session creation, see [channel configuration](../extend/channel-plugins.md).
+Credentials must be `secret://` references, resolved
 by the backend only when starting the instance and only within the plugin's reviewed `secrets`
 grants. The credential mapping never accepts raw secrets; adapter options must remain non-sensitive.
 Each instance owns its SDK journal and outbound references. The instance id namespaces session
@@ -37,9 +37,9 @@ guard records the exact moved `RuntimeTarget` references rather than relaxing an
 
 Extension API 5.11.0 adds channel configuration and management services. Configuration uses native
 `channel.configure` approval and provider `configSchema` describes non-sensitive options.
-Packages must declare `channelServiceCapabilities()` for Host-owned session query/bind/unbind services.
+Since API 5.26.0 the Host handles session attachment via `_agnes/v1/session.channels.*`. New plugins can omit `channelServiceCapabilities()`. Declaring the full set still enables legacy session services.
 Only authenticated, observed chat targets in the session's canonical workspace can be bound.
-Unbound chats do not create sessions. Binding exports only projection nodes after its watermark.
+Unbound chats follow `unboundPolicy`. Only `auto-create` requests automatic creation. Binding exports only projection nodes after its watermark.
 On restart, an active binding resumes when its workspace is allowed and its confirmed chat or thread
 target still matches its stored account and route. Provisional or unconfirmed targets require fresh
 confirmation. Each instance has at most one target per session and one session per target.
@@ -73,7 +73,7 @@ reauthorization and approved removal. The backend checks ownership, workspace, n
 and binding versions. The overview projects only readable conversation links and connection
 status. Removing an instance prunes routing metadata while retaining conversation history.
 
-Bound sessions mirror new AGH user text, labeled as an AGH user message, alongside assistant replies through the same durable outbound queue. Channel ingress uses a `channel:<sha256>` command correlation, preserved from the native inbox into `user/message.commandId` and the projected user node. All channel inputs are suppressed on outbound to prevent echoes. Correlation is presentation and deduplication metadata, never authorization. Only messages after the binding baseline are eligible; legacy user nodes without correlation are not backfilled. System inputs and reference material are omitted. User attachments produce an open-in-AGH notice rather than exporting their contents. Existing logs need no migration, and adapter interfaces and plugin permissions are unchanged.
+See the [channel plugin guide](../extend/channel-plugins.md) for message mirroring, echo suppression and outbound ordering after attachment.
 
 Pending approval requests can be shown on the channel. Decisions and expiry update the original approval card when the adapter supports editing. The plan text already sent stays in place. Approval outcomes remain in the session history. Clicking a closed card with a matching delivery record can receive a generic reply on the original card. The reply does not include the decision outcome.
 

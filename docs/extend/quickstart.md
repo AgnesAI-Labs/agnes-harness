@@ -99,7 +99,7 @@ To compile a starter or run its author tests, build the preview SDK declarations
 ```sh
 AGH_PLUGIN="$PWD/.agh/plugins/hello-tool"
 cd "$AGH_SOURCE"
-mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/resource-control-runtime
+mise exec -- node tools/toolchain/run.mjs exec tsc -b packages/plugin-runtime packages/protocol packages/web-client
 node templates/link-local.mjs "$AGH_PLUGIN"
 npm --prefix "$AGH_PLUGIN" run build
 npm --prefix "$AGH_PLUGIN" test
@@ -139,4 +139,4 @@ node "$AGH_SOURCE/agnes.mjs" daemon stop
 rm -rf "$AGH_HOME" "$AGH_WORKSPACE"
 ```
 
-For a staged business agent, scaffold `--template loop` and start from [`defineWorkflowLoop`](workflow-loops.md). Write business stages; the official helper owns confirmation, checkpoints and approval continuation.
+For a staged business agent, run `node "$AGH_SOURCE/templates/create-agh-plugin.mjs" loop staged-agent .agh/plugins/staged-agent --local` and start from [`defineWorkflowLoop`](workflow-loops.md). Write business stages; the official helper owns confirmation, checkpoints and approval continuation.

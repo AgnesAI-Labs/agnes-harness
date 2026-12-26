@@ -59,7 +59,7 @@ export function apply(ctx: ClientContext) {
 打包前将源码编译为浏览器 ESM entry。将精确的
 [`CLIENT_PLATFORM_IMPORTS`](../../packages/protocol/src/client-platform-imports.ts) 标为 external；
 实际使用的其他已映射 UI 子路径也保留为 external。不要假定任意包子路径都能解析。
-`agh plugin pack` 构建客户端资产时使用公开平台列表。发行构建对照实际 import map 校验输出导入，
+`agh plugins pack` 构建客户端资产时使用公开平台列表。发行构建对照实际 import map 校验输出导入，
 保留共享 React 树。其他依赖自行打包，并交付所需许可证/NOTICE。资产须遵循宿主 CSP；导入模块不放宽 CSP。
 
 官方 `*-ui` 插件各自维护呈现客户端源码。Git 忽略这些插件生成的 `src/client.js`、`NOTICE` 和

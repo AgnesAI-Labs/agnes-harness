@@ -62,7 +62,7 @@ The [release-readiness guard](../../tools/guards/src/release-readiness.test.ts) 
 
 - [ ] `packages.private` — Select public packages, assign non-placeholder versions, and remove `private` only from those packages. Tooling packages remain private to package registries.
 
-Follow [How to cut the first npm release](first-npm-release.md), which is still pending. Run `pnpm release:pack` to generate and audit the host-platform tarball set. Run `pnpm release:npx-smoke` to publish only to a temporary local registry, install through npx outside the checkout, and check version, doctor, Web health/assets and clean shutdown, recording install size and cold-start time. Run `pnpm release:external-examples --keep` to verify external author examples against packed public APIs. These TypeScript entrypoints use the pinned tsx runner.
+Follow [How to cut the first npm release](first-npm-release.md), which is still pending. Run `mise exec -- node tools/toolchain/run.mjs release:pack` to generate and audit the host-platform tarball set. Run `mise exec -- node tools/toolchain/run.mjs release:npx-smoke` to publish only to a temporary local registry, install through npx outside the checkout, and check version, doctor, Web health/assets and clean shutdown, recording install size and cold-start time. Run `mise exec -- node tools/toolchain/run.mjs release:external-examples --keep` to verify external author examples against packed public APIs. These TypeScript entrypoints use the pinned tsx runner.
 
 The npm packer fixes the compiled telemetry distribution to `npm`. The tarball audit requires all three runtime bundles and verifies the daemon's compiled channel.
 

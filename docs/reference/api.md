@@ -31,6 +31,8 @@ do not echo rejected values.
 | Backend Cordis plugin row | `@agnes/plugin-runtime` / Cordis Context | Config, inject/provide, effect, and the `tools`/`hooks`/`projections`/`services`/`slots`/`resources`/`eventLog`/`providers`/`profileRuntime`/`sessionWork`/`self` facets (plus declaration-only `sideCall`) |
 | Plugin context facets | `PluginContextFacets` from `@agnes/extension-api` | Tools, hooks (all 17 events), projections, services, slots, resources, ledger events (`eventLog`), providers, `profileRuntime`, `sessionWork`, plugin identity (`self`), and declaration-only `sideCall` |
 
+A manifest row can also request Host-provided Cordis services through `inject`, including `skills` for skill registration and `loopEvents` for loop event subscriptions. Declare each service the row uses. `PluginContextFacets` describes the shared context interface. Additional services depend on Host assembly.
+
 Current SDK exports: [index.node.ts](../../packages/sdk/src/index.node.ts) and [index.browser.ts](../../packages/sdk/src/index.browser.ts). Consume only package `exports`; source links explain behavior and do not authorize deep imports.
 
 <a id="sdk-调用顺序"></a>
@@ -53,7 +55,7 @@ async function listSessions(options: CreateClientOptions) {
 }
 ```
 
-Create sessions with `client.session.new({ cwd, preset?, sessionKey? })`, or load them with `client.session.load(id, { cwd? })`. Execute with `session.prompt(text)` and cancel with `session.cancel()`. `session.prompt(input, { creditLimit?, maxSteps?, timeLimitMs? })` lowers that one turn's credit ceiling and model-step ceiling, and tells the model its wall-clock limit (the caller still cancels at the deadline); each needs the matching server capability and is refused otherwise (see [app server](app-server.md)). Register the workspace and handle permission requests according to current server requirements before business use. Closing the client cleans up the connection; it does not cancel backend tasks.
+Create sessions with `client.session.new({ cwd, preset?, sessionKey? })`, or load them with `client.session.load(id, { cwd? })`. Execute with `session.prompt(text)` and cancel with `session.cancel()`. `session.prompt(input, { creditLimit?, maxSteps?, timeLimitMs? })` lowers that one turn's credit ceiling and model-step ceiling, and sets a server-tracked deadline. The server can interrupt active work at the deadline. Each limit needs the matching server capability and is refused otherwise (see [app server](app-server.md)). Register the workspace and handle permission requests according to current server requirements before business use. Closing the client cleans up the connection; it does not cancel backend tasks.
 
 Use `await session.joinEventStream()` when an additional view needs the event subscription on the same SDK `Session`. The method takes no arguments and returns `Promise<void>`. It reuses an active subscription or shares the success or failure of a pending attach. If neither exists, it starts an attach with the default filter and the saved journal cursor, if present. If `events(options)` begins while the SDK is choosing that starting position, the iterator can supply the opening cursor and filter. Callers that choose a cursor or filter still use `attach(options)` or `events(options)`.
 

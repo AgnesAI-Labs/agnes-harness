@@ -10,7 +10,7 @@ Use this page to decide whether AGH fits your trial or integration. It distingui
 
 | Area | Current boundary |
 | --- | --- |
-| Release | Pre-alpha; project-authored code uses [Apache-2.0](../../LICENSE), with third-party exceptions in [NOTICE](../../NOTICE). No public npm release, consumer installer, or automatic-update commitment |
+| Release | Pre-alpha; project-authored code uses [Apache-2.0](../../LICENSE), with third-party exceptions in [NOTICE](../../NOTICE). Desktop installers are available. No public npm release yet |
 | Platforms | macOS and Linux have maintained native, process and Chromium gates; neither has a pixel gate, and screenshots are evidence only. Windows end-to-end acceptance is unverified; clean-machine installers, signing and upgrade delivery remain separate release gates |
 | Windows Web assets | Mainline uses posix URL-path normalization to fix vendor asset routing. Passing related tests on macOS does not establish a real Windows browser pass |
 | Windows security | No L1 command sandbox. Read-only and workspace-write commands run under a partial Windows ACL write restriction (restricted token, Low integrity, NTFS ACLs): it limits file writes only, reads and network stay unrestricted, and it needs NTFS and the native module. Network isolation remains unavailable. Private credential ACLs do not establish macOS/Linux parity |
@@ -26,8 +26,8 @@ Use this page to decide whether AGH fits your trial or integration. It distingui
 | Hooks / extension migration | 17 hook categories through ctx.hooks; ordinary filesystem backend entries require agnes.plugins with apiRange. Legacy third-party agnes.extensions entries are refused |
 | Models | Provider catalogs and contracts determine capabilities. Automated documentation demos use local model fixtures; external-model quality and tool selection need separate verification |
 | Programmatic tools | Local macOS/Linux PTC is supported; Windows and remote execution are unavailable. Stateless CPython is experimental; see [code workflows](../guide/code-workflows.md) |
-| Computer Use | The local macOS development build supports attended pairing and limited Accessibility actions. Windows and Linux are unavailable. |
-| Desktop / system integration | No desktop client, system-login startup registration, or automatic updates |
+| Computer Use | Desktop builds for macOS and Windows x64 include the plugin and native helper. Access requires authorization. Linux is unsupported. |
+| Desktop / system integration | Packaged macOS and Windows builds support signed updates from 0.1.1, with user confirmation to install. Linux requires manual updates. No registration for startup at login. See [upgrades](../guide/install.md#data-format-and-upgrade). |
 | Domain / enterprise | Business APIs, identity, data, and deployment policies need scenario-specific integration and acceptance; see [FDE](../guide/why-agh.md) |
 | Performance / evaluation | No leadership or improvement figures without fixed models, budgets, tasks, and reproducible measurement |
 

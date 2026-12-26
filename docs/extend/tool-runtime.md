@@ -11,6 +11,8 @@ Completion checks preserve an explicit `RepairSeam.decide` result of `complete` 
 - `ToolRuntimeProvider.create({ maxParallel }): ToolRuntime` creates a session-owned instance with `execute(call, execution, signal)`, `batch(calls, execution, signal)`, `cancel()` and `dispose()`.
 - `ToolPolicy.decide(input, signal, ports?)` returns `{ effect: 'allow' | 'ask' | 'deny', reason, review?, approval? }`. Input includes the resolved tool policy, actor, workspace, taint and full-access setting.
 
+A provider can implement `ToolPolicy.settings(context, signal)` to select a policy and interpret its own JSON settings. The Host passes deployment context and forwards that selection. The official approval policy uses `AutoReviewSettingsStore` for automatic review settings.
+
 Ordinary Cordis plugins inject `providers` and call `providers.register(toolRuntimeKind, provider)` or `providers.register(toolPolicyKind, policy)`. Registration belongs to the calling plugin fiber. Read `providers.catalog()` and filter by `kind`; entries include id, version, sourcePackage, capabilities and selection/lifecycle metadata. Selection is by id; duplicate ids and missing selections fail explicitly. Unloading a selected provider cancels its lifetime and refuses later calls.
 
 ```yaml
