@@ -64,7 +64,7 @@ relative imports into another package's source.
 Compile your source to a browser ESM entry before packing. Mark the exact
 [`CLIENT_PLATFORM_IMPORTS`](../../packages/protocol/src/client-platform-imports.ts) as external; retain
 other mapped UI subpaths you actually import as external too. Do not assume arbitrary package
-subpaths resolve. `agh plugin pack` uses the public platform list when building client assets. The
+subpaths resolve. `agh plugins pack` uses the public platform list when building client assets. The
 release build validates emitted imports against the served map, preserving the shared React tree.
 Bundle other dependencies and ship their required licenses/NOTICE. Keep assets compatible with the
 host CSP; importing a module does not relax it.

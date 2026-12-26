@@ -91,7 +91,9 @@ Drop a source plugin into the [local plugins folder](local-plugins.md), or [buil
 
 [Memory providers](memory.md) · Single selected memory with multiple knowledge sources.
 
-## Proposals
+## More integrations
+
+[Presentation plugins](presentations.md) · [Composer references](references.md) · [Messaging channels](channel-plugins.md) · [Channel bridge walkthrough](channel-bridge-integration.md)
 
 
 [Purpose metadata](plugin-metadata.md) defines optional localized plugin purpose text.

@@ -2,7 +2,7 @@
 
 [English](feedback.md) | 简体中文
 
-反馈是 daemon 安装的、workspace 作用域、按请求建实例、每个 profile 单选的提供者（`agh.feedback`）。`@agnes/host` 导出 `feedbackKind`、`FEEDBACK_DESCRIPTOR`、`createFeedbackOwner`、`createFeedbackService` 与 `FeedbackAuthority`。线路 DTO `FeedbackRequest`、`FeedbackResult`、`FeedbackItem`、`FeedbackTarget`、`FeedbackGrowth` 来自 `@agnes/protocol` 与 `@agnes/protocol/gen/app-server`。保留事实仍是 `x/feedback/item` 与 `x/feedback/growth`。
+反馈由 daemon 在工作区范围内提供。每个配置档使用一个 `agh.feedback` 提供者，每次请求创建一个实例。下面的类型用于说明宿主内部的执行过程。客户端使用下文的 App Server 方法，无需导入 `@agnes/host`。
 
 ```ts
 interface FeedbackInstance {
@@ -29,5 +29,3 @@ append 端口对所有调用方只接受这两个固定事件名。写入绑定�
 参见[用户流程](../guide/feedback.zh-CN.md)与[候选评审](agent-built-plugins.zh-CN.md)。默认生成新 Skill；记忆仍走已有的显式差异审批流程。
 
 增长重试先按服务端绑定的 profile/principal/session/反馈 revision command key 恢复 candidate，再决定是否生成草稿。candidate 已保存但账本链接失败时，即使重连也补写同一份完整性校验后的 candidate 链接，不重新生成草稿。`FeedbackAuthority.recoverCandidate` 在推理之前执行。
-
-Tool-policy provider 可实现 `ToolPolicy.settings(context, signal)`，选择策略并解释 provider 自己管理的 JSON 设置。Host 传递部署上下文并转发选择，不辨认官方策略 ID。官方 approval provider 通过 `@agnes/base/approval-policy` 管理 `AutoReviewSettingsStore`。

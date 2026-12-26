@@ -21,7 +21,7 @@
 
 <a href="https://trendshift.io/repositories/280995" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/280995" alt="AgnesAI-Labs%2Fagnes-harness | Trendshift" style="width: 250px; height: 55px;" width="250" height="55" /></a>
 
-[快速开始](docs/guide/quickstart.zh-CN.md) · [安装指南](docs/guide/install.zh-CN.md) · [架构](#architecture) · [写一个插件](#写一个插件) · [体验示例](docs/guide/demo.zh-CN.md) · [黑客松项目](docs/community/hackathons/README.zh-CN.md) · [完整文档](docs/README.zh-CN.md)
+[快速开始](docs/guide/quickstart.zh-CN.md) · [安装指南](docs/guide/install.zh-CN.md) · [架构](#architecture) · [写一个插件](#写一个插件) · [体验示例](docs/guide/demos.zh-CN.md) · [黑客松项目](docs/community/hackathons/README.zh-CN.md) · [完整文档](docs/README.zh-CN.md)
 
 开发者预览（pre-alpha） · [源码构建](#从源码开始) · [Apache-2.0](LICENSE)
 
@@ -33,7 +33,7 @@
 
 </div>
 
-> **从旧版升级？** 本次按新产品发布，不迁移旧数据。请先阅读[旧版升级指南](docs/guide/upgrade-from-previous.zh-CN.md)，备份并清理旧环境后再全新开始。
+> **从桌面版 0.1.0 升级？** 请先备份，再[手动安装 0.1.1](docs/guide/install.zh-CN.md#数据格式与升级)，保留现有数据目录。只有插件内核推出前的旧环境才需要按[旧版升级指南](docs/guide/upgrade-from-previous.zh-CN.md)另建运行目录。
 
 <p align="center">
   <img src="docs/assets/readme/trailer.zh-CN.webp" alt="Agnes Harness 架构动画，展示 LLM 推理、Agnes Sys1 判断、Harness 记忆，以及 MHS 通过 AgnesHub 接入设备。" width="100%" />
@@ -191,7 +191,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [一个面板](docs/develop/frontend.zh-CN.md) | 在工作台侧栏加载自己的面板，更新版本 | 为岗位展示任务信息和业务状态 |
 | [一套联动](docs/develop/fullstack.zh-CN.md) | 面板读取后端服务结果，观察升级与回滚 | 把业务服务与操作界面组合成插件 |
 
-[插件快速开始](docs/extend/quickstart.zh-CN.md) · [插件开发](docs/develop/plugins.zh-CN.md) · [不配置模型账号先体验](docs/guide/demo.zh-CN.md#不配置模型账号先跑通本地链路)
+[插件快速开始](docs/extend/quickstart.zh-CN.md) · [插件开发](docs/develop/plugins.zh-CN.md) · [不配置模型账号先体验](docs/guide/demos.zh-CN.md#从源码运行)
 
 **分享你的插件。** 把插件单独放一个 GitHub 仓库，`package.json` 放在仓库根目录，用 `vX.Y.Z` tag 发版，再给仓库加上 GitHub 话题 `agh-plugin`，它就会出现在 [github.com/topics/agh-plugin](https://github.com/topics/agh-plugin)。别人用 `agh plugins add git:https://github.com/<owner>/<repo>#vX.Y.Z` 即可安装某个版本。官方插件同时收录在 [AGH 插件市场索引](https://github.com/AgnesAI-Labs/agh-plugin-market)。
 
@@ -245,7 +245,7 @@ mise exec -- node agnes.mjs serve
 
 ## 新产品与旧环境
 
-旧产品的会话、插件、设置和账户不继承。请按[旧版升级指南](docs/guide/upgrade-from-previous.zh-CN.md)停止旧后台、备份并移走旧 home 及适用的外部目录，再配置新环境；指南包含 macOS、Linux、Windows 的路径、操作和准确拒绝文案。启动不会自动删除或转换旧环境。
+先确认当前版本。桌面版 0.1.0 升至 0.1.1 时，保留原来的运行目录。使用插件内核推出前的版本时，请按[旧版升级指南](docs/guide/upgrade-from-previous.zh-CN.md)停止旧后台、备份并另建运行目录。旧架构的会话、账号和插件无法自动迁移。
 
 `E_HOME_VERSION` 是 home 布局拒绝；受支持 home 内的 `E_DATA_DIR_STALE`／`E_DATA_DIR_NEWER` 则使用独立的[数据格式恢复](docs/guide/install.zh-CN.md#数据格式与升级)流程。
 
@@ -276,7 +276,7 @@ AGH 当前为开发者预览。
 暂时还不能。AGH 是开发者预览版，已提供 macOS 与 Windows 桌面端安装包，暂未承诺生产环境支持与升级兼容性。部署、审计与隔离要求需要在你自己的环境中验证。
 
 **旧版的会话和设置能带过来吗？**
-不能。本版本从全新的 home 开始，见[新产品与旧环境](#新产品与旧环境)。
+桌面版 0.1.0 升级到 0.1.1 可沿用原目录。更早的环境请先核对[版本与数据格式](docs/guide/install.zh-CN.md#数据格式与升级)，再决定如何处理。
 
 **插件运行在沙箱里吗？**
 普通后端插件作为受信代码在进程内运行，所以只安装你信任的插件包。审批与命令沙箱作用于相应的受支持执行路径，并不隔离任意插件代码。

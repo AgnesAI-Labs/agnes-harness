@@ -4,9 +4,7 @@ English | [简体中文](demo.zh-CN.md)
 
 <a id="体验-agh一个工具一个面板一套联动"></a>
 
-[Project home](../../README.md) · [Documentation](../README.md) · [Installation](install.md)
-
-Build up from one business function to a workbench. This guide introduces three examples included in the repository: let an agent call your tool, add a panel, then connect that panel to a backend service.
+Use these developer fixtures to check tool loading, UI admission and frontend integration. Demo 2 deliberately uses a legacy panel that the workbench refuses to display. For runnable product flows, start with the [product demos](demos.md).
 
 [Demo 1: tool](#demo-1-give-an-agent-a-new-capability) · [Demo 2: panel](#demo-2-adapt-the-workbench-to-a-role) · [Demo 3: integration](#demo-3-connect-the-interface-to-a-backend-service)
 

@@ -60,7 +60,6 @@ AGH 使用仓内 `@agnes/cordis` 的 Context、服务依赖和 fiber 生命周�
 
 ```js
 export const example = {
-  inject: ['skills'],
   apply(ctx) {
     ctx.skills.register({
       name: 'review-notes',
@@ -116,7 +115,7 @@ export const example = {
 
 [联动教程](fullstack.zh-CN.md)使用同一受信 Cordis 行上的 `ctx.services.register()` 和 `agnes.clientDescriptors`。它不把 `ctx.provide()` 伪装成远程方法。
 
-官方包和第三方包共用一种插件形态：`defineAgnesPlugin({ inject, apply })`，按名字注入上表的 facet。内置包由 Host 在后端 API 之上挂载，安装的包作为 Cordis 行挂载，但 `apply` 是同一份代码。具体注册和授权仍以当前源码、包预览与实际行状态为准。
+官方包和第三方包共用一种插件形态：`defineAgnesPlugin({ apply })`，在 `agnes.plugins[].inject` 按名称声明依赖。内置包由 Host 在后端 API 之上挂载，安装的包作为 Cordis 行挂载，但 `apply` 是同一份代码。具体注册和授权仍以当前源码、包预览与实际行状态为准。
 
 ## 前后端生命周期
 

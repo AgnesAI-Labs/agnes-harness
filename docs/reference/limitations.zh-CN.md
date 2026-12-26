@@ -8,7 +8,7 @@
 
 | 领域 | 当前边界 |
 | --- | --- |
-| 发布 | pre-alpha；项目自有代码采用 [Apache-2.0](../../LICENSE)，第三方例外见 [NOTICE](../../NOTICE)；没有公共 npm 发布、消费者安装器或自动更新承诺 |
+| 发布 | pre-alpha；项目自有代码采用 [Apache-2.0](../../LICENSE)，第三方例外见 [NOTICE](../../NOTICE)；已有桌面安装包，尚未在公共 npm 发布 |
 | 平台 | macOS 与 Linux 已有持续维护的原生、进程及 Chromium 检查；两个平台都没有像素门禁，截图只作为证据。Windows 完整端到端验收未验证；全新机器安装、签名与升级交付仍需独立发行检查 |
 | Windows Web 静态资源 | 主线已将 URL 路径规范化改为 posix 路径，修复 vendor 资源路由；相关测试在 macOS 通过不等于真实 Windows 浏览器通过 |
 | Windows 安全 | 没有 L1 命令沙箱。只读和可修改工作区的命令使用部分的 Windows ACL 写限制（受限令牌、Low 完整性、NTFS ACL）：只限制文件写入，读取与网络不受限，并需要 NTFS 和原生模块。网络隔离仍不可用。私有凭据 ACL 不代表达到 macOS/Linux 等价支持 |
@@ -25,7 +25,7 @@
 | 模型 | 提供方目录与合同决定能力；文档自动演示使用本地模型夹具，外部模型效果和工具选择能力需另行验证 |
 | 程序化工具 | 本地 macOS/Linux 支持 PTC，Windows 和远程执行不支持。独立 CPython 为实验功能，见[代码工作流](../guide/code-workflows.zh-CN.md) |
 | Computer Use | 固定驱动锁中的 Linux 准入关闭，安装桌面不能启用。Windows 驱动准入不代表 Windows 产品全链路或命令沙箱已验收 |
-| Desktop/系统集成 | 不包含桌面客户端、系统登录启动注册、自动更新 |
+| 桌面端与系统集成 | macOS 和 Windows 打包桌面版自 0.1.1 起支持签名更新，用户确认后安装。Linux 需手动更新。未提供登录自启动注册。见[升级说明](../guide/install.zh-CN.md#数据格式与升级) |
 | 行业/企业 | 业务接口、身份、数据与部署政策需要按[FDE 场景](../guide/why-agh.zh-CN.md)分别集成和验收 |
 | 性能/Eval | 不提供未经固定模型、预算、任务与测量验证的领先/提升数字 |
 
