@@ -169,6 +169,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 
 在 `packages/desktop/dist/bundles/` 的对应平台目录中，打开 macOS 的 `.app`，或运行 Windows 的 `Agnes Harness.exe` 和 Linux 的 `Agnes Harness`。搬运时保留整个应用包，其中包含匹配的 Node 运行时以及本地 CLI、daemon、worker 和 Web 资源。打包命令生成供本地使用的独立应用，发布者签名、公证和安装器分发是独立的发布步骤。
 
+macOS arm64、x64 和 Windows x64 打包时默认包含 [Computer Use 插件和原生组件](../../packages/computer-use/README.md#desktop-packaging)。首次启动后，在插件页确认已连接。macOS 需为 AGH Computer Use.app 开启辅助功能和屏幕录制，Windows 需保持交互桌面解锁。使用时在对话中授权目标应用。
+
 也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
 
 ## 独立试用目录

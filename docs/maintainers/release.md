@@ -28,6 +28,12 @@ Release from an explicit source revision and a reviewed distribution tree. Publi
 - Enable and verify Security → Advisories → Report a vulnerability on the public repository. Keep [SECURITY.md](../../SECURITY.md) accurate about the reporting channel.
 - About, topics, documentation links, and version notes point to usable content. Demonstration material comes from real runs.
 
+## Desktop Computer Use checks
+
+Use the [standard packaging commands](../guide/install.md). Preserve the complete runtime on macOS arm64, macOS x64 and Windows x64. Reuse the [macOS signing keys](../../packages/computer-use/README.md#desktop-packaging) and increment the build sequence for each release. Preserve the Desktop signature when creating the disk image. Omit the previous `codesign --force --deep --sign -` step because replacing that identity breaks the Helper's Desktop peer check.
+
+Verify a fresh installation and an upgrade in a clean account. Check plugin activation and the Helper connection in Plugins. Grant Accessibility and Screen Recording to AGH Computer Use on macOS. Use an unlocked interactive desktop on Windows. Approve a test application and verify a read-only operation.
+
 <a id="npm-分发门"></a>
 
 ## npm distribution gate

@@ -8,12 +8,25 @@ import { duplexPair } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { macApproval } from '../../computer-use/computer-use/src/platforms/macos/approval.js'
 import { desktopApproval } from '../../computer-use/computer-use/src/runtime/desktop-approval.js'
+import { defaultHelper } from '../scripts/bundle-cu.mjs'
 import { computerAccess } from '../src/computer-access.mjs'
 import { computerTransport } from '../src/computer-transport.mjs'
 import { computerUseController } from '../src/computer-use.mjs'
 
+it('selects a native Desktop helper only for supported targets and respects explicit channels', () => {
+  for (const arch of ['x64', 'arm64']) {
+    expect(defaultHelper('darwin', arch)).toBe('mac')
+    expect(defaultHelper('linux', arch)).toBeUndefined()
+    expect(defaultHelper('darwin', arch, 'release')).toBeUndefined()
+  }
+  expect(defaultHelper('win32', 'x64')).toBe('windows')
+  expect(defaultHelper('win32', 'arm64')).toBeUndefined()
+  expect(defaultHelper('win32', 'x64', 'off')).toBeUndefined()
+})
+
 it.each([
   'first-install',
+  'windows-install',
   'staged',
   'helper-unavailable',
   'disabled',
@@ -34,7 +47,7 @@ it.each([
   'disable',
   'disable-cancel',
   'wrong-build',
-])('keeps Mac permission grants separate from plugin activation (%s)', async (mode) => {
+])('keeps Desktop permission grants separate from plugin activation (%s)', async (mode) => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-control-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const digest = 'sha256-' + 'a'.repeat(64)
@@ -45,7 +58,8 @@ it.each([
   const paths = {
     entry: join(dir, 'agnes.mjs'),
     node: process.execPath,
-    macDevelopment: true,
+    macDevelopment: mode !== 'windows-install',
+    windowsRelease: mode === 'windows-install',
     home: dir,
     workspace: dir,
   }
@@ -109,7 +123,11 @@ it.each([
         }
         return {
           stdout: JSON.stringify({
-            packages: (mode === 'first-install' || mode === 'helper-unavailable') && !activated ? [] : [row],
+            packages:
+              (mode === 'first-install' || mode === 'windows-install' || mode === 'helper-unavailable') &&
+              !activated
+                ? []
+                : [row],
           }),
         }
       }
@@ -130,6 +148,17 @@ it.each([
           }),
         }
       }
+      if (mode === 'windows-install' && args[1] === 'status')
+        return {
+          stdout: JSON.stringify({
+            installed: true,
+            available: true,
+            ready: true,
+            connection: 'verified',
+            desktopPeer: 'verified',
+            permissions: { accessibility: true, screenRecording: true },
+          }),
+        }
       if (args[1] === 'status' && mode === 'input-isolated')
         throw Object.assign(new Error(), {
           code: 1,
@@ -201,12 +230,12 @@ it.each([
   }
   if (mode !== 'mismatch' && mode !== 'wrong-build') await controller.defaults()
   const activate = 'plugins add file:./bundled-plugins/computer-use --yes'
-  if (mode === 'first-install' || mode === 'staged' || mode === 'upgrade') {
+  if (mode === 'first-install' || mode === 'windows-install' || mode === 'staged' || mode === 'upgrade') {
     expect(await controller.status()).toMatchObject({
       installed: true,
       enabled: true,
       requested: true,
-      ready: false,
+      ready: mode === 'windows-install',
       grants: [],
     })
     expect(commands).toContain(activate)

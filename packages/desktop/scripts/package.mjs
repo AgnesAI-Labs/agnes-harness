@@ -20,10 +20,12 @@ import { assertRuntime, root as repositoryRoot } from '../../../tools/toolchain/
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.ts'
 import { buildComputerPreload } from '../../web/tools/build-computer-preload.ts'
 
+import { bundleWithHelper, defaultHelper } from './bundle-cu.mjs'
 import { desktopId, signDesktop, verifyRuntime } from './mac-release.mjs'
 
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
-const cliRuntime = fileURLToPath(new URL('../../cli/dist/local/', import.meta.url))
+const cliRuntime =
+  process.env.AGH_CU_DESKTOP_RUNTIME ?? fileURLToPath(new URL('../../cli/dist/local/', import.meta.url))
 const { arch, platform } = process // guards-allow-platform: build the native bundle for the current host.
 const windows = platform === 'win32'
 const nodeFilename = windows ? 'node.exe' : 'node'
@@ -72,6 +74,9 @@ async function packageDesktop() {
   const sourceRuntime = await realpath(cliRuntime)
   const sourceIdentity = await stat(sourceRuntime)
   const { version, appVersion, runtimeManifest } = await desktopRuntimeVersion(sourceRuntime)
+
+  const target = defaultHelper(platform, arch, process.env.AGH_CU_BUILD)
+  if (target) return bundleWithHelper(target, version)
 
   const nodeBin = await realpath(process.execPath)
   const nodeInstallRoot = windows ? dirname(nodeBin) : dirname(dirname(nodeBin))

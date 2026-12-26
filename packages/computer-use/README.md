@@ -85,49 +85,37 @@ For a failed chat step, the harness reports only the matching settled action, pu
 error code and outcome from the session timeline. Missing or inconsistent evidence
 is inconclusive. Never infer a dispatch from a model-visible message.
 
-## Desktop installers
+## Desktop packaging
 
-[Desktop with Computer Use](../../.github/workflows/desktop-cu.yml) builds macOS
-arm64 and x64 DMGs and a per-user Windows x64 installer. Each contains the
-plugin, matching native Helper archive, signed manifest and Animator. The Windows
-Helper and Animator include their .NET runtime. Linux packaging stays unchanged.
+Use the [standard Desktop build](../../docs/guide/install.md#desktop-app-on-windows-macos-and-linux).
+The package step builds a private copy of the CLI and worker with the verified
+plugin digest and native pins. It leaves the development runtime in place.
+On macOS arm64/x64 and Windows x64, the bundle includes the plugin, native
+Helper archive, signed manifest and Animator. Linux packaging is unchanged.
+Set `AGH_CU_BUILD=off` explicitly to package without the Helper.
+
+- macOS builders need Xcode and OpenSSL 3. Desktop and the Helper use the same
+  code-signing identity. Keep `AGH_CU_LOCAL_KEYS` in a private directory (0700)
+  outside the checkout. The default is `~/.local/share/agnes-local-cu` or a
+  temporary directory on a hosted runner. The first build creates the keys.
+  Reuse the directory across releases. This channel has no Apple notarization.
+  Preserve the app signature when distributing the bundle. Replacing it with
+  an ad hoc signature breaks the Helper's Desktop peer check.
+- Windows builders need PowerShell 7, .NET SDK 8.0.4xx and Windows SDK SignTool.
+  The Helper and Animator include their .NET runtimes. By default a temporary
+  code-signing identity and Ed25519 manifest key are created for the build.
+  To use an existing identity, set `AGH_CU_WINDOWS_IDENTITY` to the certificate
+  thumbprint and point `AGH_CU_MANIFEST_KEY` and `AGH_CU_PUBLIC_KEY` at the
+  corresponding Ed25519 private and public PEM files.
+- For reproducible upgrade ordering, set `AGH_CU_RELEASE_SEQUENCE` to a strictly
+  increasing positive integer of at most nine digits. Local builds default to
+  elapsed seconds since 2020-01-01 UTC.
 
 On first launch Desktop activates the trusted bundle and installs the matching
 Helper. Keep the interactive desktop unlocked. On macOS grant Accessibility and
 Screen Recording to **AGH Computer Use** in Plugins. Development builds use
 **AGH Computer Use Dev**. On Windows check the interactive desktop and integrity
-level. On both platforms approve the target app in the conversation.
-
-### GitHub Actions
-
-- Pull requests touching build inputs and pushes to main, develop and
-  feat/computer-use-plugin use disposable signing identities. Use these test
-  artifacts only on clean machines. They cannot provide a stable upgrade path.
-- For distribution, protect the GitHub environment `desktop-cu` with reviewers
-  and restrict it to trusted release refs. Leave `desktop-cu-test` empty.
-  Configure these environment secrets using dedicated release keys, outside the checkout.
-
-| Secret | Value |
-| --- | --- |
-| CU_MAC_CODE_PEM_B64 | Base64 of the unencrypted RSA private key PEM for macOS code signing |
-| CU_MAC_CERT_PEM_B64 | Base64 of its self-signed code-signing certificate PEM with digitalSignature usage |
-| CU_MANIFEST_PEM_B64 | Base64 of an Ed25519 private key PEM used to sign the platform manifests |
-| CU_WINDOWS_PFX_B64 | Base64 of a Windows code-signing PFX containing one private key |
-| CU_WINDOWS_PFX_PASSWORD | Password for that PFX |
-
-Run the workflow manually on the reviewed commit with a strictly increasing
-positive `sequence` of at most nine digits, including for rollback builds.
-Keep all identities stable. A missing release secret fails the corresponding job.
-Leaving the sequence empty selects test signing. Select `draft` to create a
-draft release with all three installers and SHA256SUMS.txt after all checks pass.
-Publication requires separate review. The macOS local channel has no Apple
-notarization. Self-signed identities do not confer public system trust.
-
-CI starts Desktop from the mounted image's installed copy or the silent Windows
-installation on a disposable runner. It checks activation, integrity, the native
-probe and Desktop status without granting permissions. Before publishing, also
-check a clean download and upgrade on each target, authorize the Helper, verify
-the ready state and approve a harmless read in a test application.
+level. On both platforms approve the target application in the conversation.
 
 ## What runs here
 

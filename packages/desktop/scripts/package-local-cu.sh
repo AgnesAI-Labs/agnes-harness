@@ -4,6 +4,9 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
+if command -v brew >/dev/null && [[ -x "$(brew --prefix openssl@3)/bin/openssl" ]]; then
+  export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+fi
 keys=${AGH_CU_LOCAL_KEYS:?Set AGH_CU_LOCAL_KEYS to a private absolute path outside the checkout}
 [[ $(uname -s) == Darwin && "$keys" == /* && ! -L "$keys" ]] || exit 1
 mkdir -p "$keys"
@@ -12,7 +15,6 @@ keys=$(cd "$keys" && pwd -P)
 export AGH_CU_PUBLIC_KEY="$keys/manifest.pub"
 export AGH_CU_LOCAL_MANIFEST_KEY="$keys/manifest.pem"
 if [[ ! -e "$keys/code.pem" ]]; then
-  [[ "${GITHUB_ACTIONS:-}" != true || "${AGH_CU_EPHEMERAL:-}" == true ]] || exit 1
   [[ ! -e "$keys/cert.pem" && ! -e "$AGH_CU_LOCAL_MANIFEST_KEY" && ! -e "$AGH_CU_PUBLIC_KEY" ]] || exit 1
   openssl req -new -newkey rsa:3072 -nodes -x509 -days 1825 -subj '/CN=Agnes Harness Local Desktop' \
     -addext 'basicConstraints=critical,CA:false' -addext 'keyUsage=critical,digitalSignature' \
@@ -24,14 +26,7 @@ fingerprint=$(openssl x509 -in "$keys/cert.pem" -noout -fingerprint -sha1 | cut 
 export AGH_CU_LOCAL_IDENTITY="$fingerprint"
 export AGH_CU_BUILD=local
 : "${AGH_CU_RELEASE_SEQUENCE:?Set a strictly increasing build number}"
-run() (
-  umask 022
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    node tools/toolchain/run.mjs "$@"
-  else
-    mise exec -- node tools/toolchain/run.mjs "$@"
-  fi
-)
+run() (umask 022; node tools/toolchain/run.mjs "$@")
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 export AGH_CU_LOCAL_KEYCHAIN="$work/sign.keychain-db"
@@ -45,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # On hosted macOS the user search list may exclude newly created keychains.
-if [[ "${GITHUB_ACTIONS:-}" == true && "${CU_RUNNER:-}" == github-hosted ]]; then
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
   while IFS= read -r path; do
     [[ -n "$path" ]] && previous+=("$path")
   done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//;s/"$//')
@@ -68,14 +63,11 @@ if [[ -n "${previous[0]:-}" ]]; then
   echo "int main(void) { return 0; }" | /usr/bin/clang -x c - -o "$work/probe"
   codesign --force --sign "$fingerprint" --timestamp=none "$work/probe"
 fi
-case ${1:-build} in
-  build) run --filter @agnes/cua-macos build:native --configuration local ;;
-  restage|repack) ;;
-  *) exit 1 ;;
-esac
-if [[ ${1:-build} != repack ]]; then
-  run --filter @agnes/cua-macos stage --configuration local
-  run --filter @agnes/cua-macos verify --configuration local
-  run --filter @agnes/cli build:local --distribution desktop
-fi
-run --filter @agnes/desktop package
+run --filter @agnes/cua-macos build:native --configuration local
+run --filter @agnes/cua-macos stage --configuration local
+run --filter @agnes/cua-macos verify --configuration local
+args=(--distribution desktop --output-dir "${AGH_CU_DESKTOP_RUNTIME:?}")
+if [[ -n "${AGH_CU_DESKTOP_VERSION:-}" ]]; then args+=(--version "$AGH_CU_DESKTOP_VERSION"); fi
+run --filter @agnes/cli build:local "${args[@]}"
+umask 022
+node packages/desktop/scripts/package.mjs

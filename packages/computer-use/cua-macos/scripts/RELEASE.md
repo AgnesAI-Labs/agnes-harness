@@ -1,6 +1,6 @@
 # Signed AGH Computer Use builds for macOS
 
-For the self-signed GitHub Actions pipeline see [Desktop packaging](../../README.md#desktop-installers). The steps below cover the separate Apple Developer ID channel.
+For the default self-signed Desktop build see [Desktop packaging](../../README.md#desktop-packaging). The steps below cover the separate Apple Developer ID channel.
 
 Use a clean, isolated macOS runner for each architecture. The following release steps
 write build outputs. Both stage and Desktop packaging submit software to Apple.
@@ -57,7 +57,7 @@ helperBuild, teamId, keyId, releaseSequence and manifestSha256 in the macCua fie
 of desktop-runtime.json. Desktop verifies the runtime before and after copying
 and after external signing. The outer app must also pass notarization and Gatekeeper.
 
-`AGH_CU_BUILD` is build-only. Default off excludes the helper. Debug is confined to
+`AGH_CU_BUILD` is build-only. Explicit off excludes the helper. Debug is confined to
 local workspace dev builds. The legacy `--with-mac-cua` flag selects debug and
 cannot override explicit off or release. Debug has a separate bundle ID ending in
 `.debug`, an ephemeral key and mac-development-runtime.json. This procedure covers

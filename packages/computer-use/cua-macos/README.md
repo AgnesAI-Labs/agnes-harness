@@ -1,6 +1,6 @@
 # 在 macOS 上使用新版 Computer Use
 
-安装 [Desktop 安装包](../../../.github/workflows/desktop-cu.yml) 后，首次启动会安装并启用内置插件及 `~/Applications/AGH Computer Use.app`。在插件页为该应用开启辅助功能与屏幕录制，再回到 AGH 检查连接。用户安装无需 Xcode 或 Python。
+安装 [Desktop 应用](../README.md#desktop-packaging) 后，首次启动会安装并启用内置插件及 `~/Applications/AGH Computer Use.app`。在插件页为该应用开启辅助功能与屏幕录制，再回到 AGH 检查连接。用户安装无需 Xcode 或 Python。
 
 以下说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 的应用授权包含单窗截图，仅供视觉模型临时使用。
 

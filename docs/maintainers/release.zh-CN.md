@@ -22,6 +22,12 @@
 - 公开后启用并实测 Security → Advisories → Report a vulnerability，再按 [SECURITY.md](../../SECURITY.md) 更新报告入口状态。
 - About、topics、文档入口与版本说明指向实际可用内容；演示素材来自真实运行。
 
+## Desktop 的 Computer Use 验收
+
+按[标准命令](../guide/install.zh-CN.md)打包。macOS arm64、x64 和 Windows x64 均要保留完整运行目录。macOS 发布构建应复用[签名密钥](../../packages/computer-use/README.md#desktop-packaging)，每次发布递增构建序号。生成磁盘映像时保留 Desktop 原签名，跳过原有的 `codesign --force --deep --sign -`，否则 Helper 会拒绝 Desktop 连接。
+
+在干净的用户环境验证首次安装和升级。进入插件页，检查内置插件已启用且 Helper 已连接。macOS 为 AGH Computer Use 开启辅助功能和屏幕录制，Windows 使用已解锁的交互桌面。授权测试应用后验证一次只读操作。
+
 ## npm 分发门
 
 以下条目由 [release-readiness guard](../../tools/guards/src/release-readiness.test.ts) 与[机器清单](../../tools/guards/release-readiness-todos.json)保持一致。它约束 npm 分发，源码许可按根 LICENSE 生效。
