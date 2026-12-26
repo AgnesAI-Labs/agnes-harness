@@ -32,6 +32,7 @@ export type State = {
   mode: 'app' | 'step'
   history?: { id: string; until: number }[]
   grants: { id: string; name: string; bundle: string; term: 'session' | 'persistent' }[]
+  platform?: 'darwin' | 'win32' | 'linux'
 }
 
 export type ControlState = State & { checked: boolean }
@@ -51,7 +52,7 @@ type DeviceValue = Pick<
   | 'inputIsolated'
   | 'guiding'
 >
-type PreferenceValue = Pick<State, 'animation' | 'mode' | 'history' | 'grants'>
+type PreferenceValue = Pick<State, 'animation' | 'mode' | 'history' | 'grants' | 'platform'>
 
 export type Query<T> = Readonly<{ value: T | null; busy: boolean; error: boolean }>
 export type ControlSnapshot = Readonly<{
@@ -86,11 +87,16 @@ function packageOf(state: State): PackageValue {
 }
 
 function preferencesOf(state: State): PreferenceValue {
+  const platform =
+    state.platform === 'darwin' || state.platform === 'win32' || state.platform === 'linux'
+      ? state.platform
+      : undefined
   return {
     animation: state.animation !== false,
     mode: state.mode === 'step' ? 'step' : 'app',
     ...(state.history ? { history: state.history } : {}),
     grants: Array.isArray(state.grants) ? state.grants : [],
+    ...(platform ? { platform } : {}),
   }
 }
 

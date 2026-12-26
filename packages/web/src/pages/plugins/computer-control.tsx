@@ -102,25 +102,27 @@ function useControl(view: PluginView | undefined, details = false) {
   const disabled = !view?.canEffect('packages.activate') || !view.state.inventoryAuthoritative
   const name = t('电脑控制', 'Computer Use')
   const guiding = requested ?? state?.guiding
+  const windows = state?.platform === 'win32'
   const connection =
-    busy === 'status'
-      ? t('正在连接…', 'Connecting…')
-      : state?.connection === 'verified'
-        ? t('本次握手成功', 'Last handshake succeeded')
-        : state?.connection === 'version'
-          ? t(
-              '版本不匹配，请成套更新 Desktop 和组件',
-              'Version mismatch. Update Desktop and the helper together.',
-            )
-          : state?.connection === 'timeout'
-            ? t('连接超时', 'Connection timed out')
-            : t('组件未响应或连接验证失败', 'No response or connection verification failed')
+    state?.connection === 'version'
+      ? t(
+          '版本不匹配，请成套更新 Desktop 和组件',
+          'Version mismatch. Update Desktop and the helper together.',
+        )
+      : state?.connection === 'timeout'
+        ? t('连接超时', 'Connection timed out')
+        : t('组件未响应或连接验证失败', 'No response or connection verification failed')
   const unavailable = state?.inputIsolated
     ? t(
         '无法确认上次输入已释放。请松开按键和鼠标按钮，等控制结束后重新检查输入释放状态。',
         'Input release is unconfirmed. Release keys and mouse buttons, then check again for input release after control ends.',
       )
-    : t('请解锁 Mac，关闭其他权限窗口后重试', 'Unlock the Mac and close other permission windows')
+    : windows
+      ? t(
+          '请解锁桌面并确认存在交互式桌面后重试。',
+          'Unlock the desktop and retry in an interactive desktop session.',
+        )
+      : t('请解锁 Mac，关闭其他权限窗口后重试', 'Unlock the Mac and close other permission windows')
   const status = failed
     ? failed === 'revoke'
       ? t('撤销结果未确认，请重新检查当前许可。', 'Revocation unconfirmed. Check current permissions again.')
@@ -150,18 +152,23 @@ function useControl(view: PluginView | undefined, details = false) {
                       : t('权限检测失败', 'Permission check failed')
                     : !state.helper
                       ? t('需要安装或更新本机组件', 'Install or update the helper')
-                      : state.ready && state.desktopPeer === 'verified'
-                        ? t('检查通过，操作仍需授权', 'Checks passed. Actions require approval.')
-                        : guiding
-                          ? t('正在等待系统授权', 'Waiting for system access')
-                          : !state.available
-                            ? unavailable
-                            : state.permissions.accessibility && state.permissions.screenRecording
-                              ? t(
-                                  '系统已授权，但执行组件不可用。请确认 Mac 已解锁、Desktop 与组件版本匹配后重新检查。',
-                                  'Access granted, but the helper is unavailable. Check that the Mac is unlocked and the helper matches Desktop, then check again.',
-                                )
-                              : t('需要配置权限', 'Permissions required')
+                      : state.desktopPeer === 'mismatch'
+                        ? t(
+                            '电脑控制组件与当前桌面客户端不匹配，请使用同一版本的组件和客户端。',
+                            'The helper does not match this Desktop. Use a matching build of both.',
+                          )
+                        : state.ready && state.desktopPeer === 'verified'
+                          ? t('检查通过，操作仍需授权', 'Checks passed. Actions require approval.')
+                          : guiding
+                            ? t('正在等待系统授权', 'Waiting for system access')
+                            : !state.available
+                              ? unavailable
+                              : state.permissions.accessibility && state.permissions.screenRecording
+                                ? t(
+                                    '系统已授权，但执行组件不可用。请确认桌面已解锁、Desktop 与组件版本匹配后重新检查。',
+                                    'Access granted, but the helper is unavailable. Check that the desktop is unlocked and the helper matches Desktop, then try again.',
+                                  )
+                                : t('需要配置权限', 'Permissions required')
   const toggle = (
     <StateSwitch
       label={name}
@@ -177,7 +184,6 @@ function useControl(view: PluginView | undefined, details = false) {
   )
   return {
     name,
-    connection,
     status,
     toggle,
     busy,
@@ -256,7 +262,6 @@ export function ComputerRow({ view }: { view: PluginView }) {
 export function ComputerPage({ view }: { view: PluginView | undefined }) {
   const {
     name,
-    connection,
     status,
     toggle,
     t,
@@ -285,6 +290,20 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
       ),
     ],
   ]
+  const windows = state?.platform === 'win32'
+  const runtimeProblem =
+    !!state?.enabled &&
+    state.checked &&
+    (state.connection !== 'verified' ||
+      !state.helper ||
+      state.probeFailed ||
+      state.inputIsolated ||
+      !state.available ||
+      state.desktopPeer === 'mismatch')
+  const attention = failed !== undefined || queryError || !!state?.update || runtimeProblem
+  const updateAction =
+    !queryError &&
+    (!!state?.update || (!!state?.enabled && state.checked && !state.probeFailed && !state.helper))
   return (
     <PushPage id="computer-control" title={name} description={status}>
       <div className="agnes-settings-stack" data-testid="computer-control-settings">
@@ -299,156 +318,119 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
           >
             {toggle}
           </SettingsItem>
-          {(failed || queryError || state?.update || state?.enabled) && (
-            <SettingsItem
-              label={t('本机组件连接', 'Helper connection')}
-              description={state?.helper && !failed && !queryError ? connection : status}
-            >
-              {!queryError && (state?.update || (state?.enabled && !state.probeFailed && !state.helper)) ? (
-                <Button disabled={disabled} onClick={() => void run('enable')}>
-                  {t('更新并启用', 'Update and enable')}
-                </Button>
-              ) : (
-                <Button disabled={!!busy} onClick={() => void run('status')}>
-                  {state?.helper && state.connection !== 'verified'
-                    ? t('重新连接', 'Reconnect')
-                    : t('重新检查', 'Check again')}
-                </Button>
-              )}
-            </SettingsItem>
-          )}
-          {state?.enabled && state.helper && !failed && !queryError && state.connection === 'verified' && (
-            <SettingsItem
-              label={t('桌面客户端连接', 'Desktop connection')}
-              description={
-                state.desktopPeer === 'verified'
-                  ? t('已验证当前桌面客户端', 'Desktop identity verified')
-                  : state.desktopPeer === 'mismatch'
-                    ? t(
-                        '电脑控制组件与当前桌面客户端不匹配，请使用同一版本的组件和客户端。',
-                        'The helper does not match this Desktop. Use a matching build of both.',
-                      )
-                    : t('无法验证桌面客户端，请重新检查。', 'Cannot verify Desktop. Check again.')
-              }
-            />
-          )}
-          {state?.enabled && state.helper && (
-            <SettingsItem
-              label={t('当前可执行能力', 'Current capabilities')}
-              description={
-                !failed &&
-                !queryError &&
-                state.ready &&
-                state.connection === 'verified' &&
-                state.desktopPeer === 'verified'
-                  ? t(
-                      '可以申请操作，执行前将复查权限和目标。',
-                      'Actions can be requested. Access and target are checked again before execution.',
-                    )
-                  : state.inputIsolated
-                    ? status
-                    : t(
-                        '暂不可执行。请检查连接和下方系统权限。',
-                        'Unavailable. Check the connection and system permissions below.',
-                      )
-              }
-            />
-          )}
         </SettingsGroup>
-        {(failed || (busy && busy !== 'status' && busy !== 'permissions' && busy !== 'summary')) && (
-          <SettingsState tone={failed ? 'error' : 'loading'}>
-            {failed ? status : t('正在应用更改…', 'Applying changes…')}
-          </SettingsState>
-        )}
-        <h3 className="plugins-page-builtin-label">{t('系统权限', 'System permissions')}</h3>
-        {!state?.enabled && (
-          <SettingsState>
-            {t(
-              '启用电脑控制后，请在系统设置中亲自开启所需权限。',
-              'Enable Computer Use, then grant the required permissions in System Settings.',
+        {attention && (
+          <SettingsState tone="error">
+            <span>{status}</span>
+            {updateAction ? (
+              <Button size="small" disabled={disabled || !!busy} onClick={() => void run('enable')}>
+                {t('更新并启用', 'Update and enable')}
+              </Button>
+            ) : (
+              <Button size="small" disabled={!!busy} onClick={() => void run('status')}>
+                {state?.helper && state.connection !== 'verified'
+                  ? t('重新连接', 'Reconnect')
+                  : t('重新检查', 'Check again')}
+              </Button>
             )}
           </SettingsState>
         )}
-        <SettingsGroup>
-          {permissions.map(([key, label, description]) => (
-            <SettingsItem
-              key={key}
-              label={label}
-              description={
-                <>
-                  <strong>{helperName}</strong> · {description}
-                </>
-              }
-            >
-              {!failed &&
-              !queryError &&
-              state?.connection === 'verified' &&
-              state.permissions[key] === true ? (
-                <>
-                  <Badge tone="ok">
-                    <Icon name="check" size={16} /> {t('已允许', 'Allowed')}
-                  </Badge>
-                  <IconButton
-                    name="settings"
-                    label={t('管理', 'Manage ') + label}
-                    disabled={disabled}
-                    onClick={() => void run('settings', key)}
-                  />
-                </>
-              ) : guiding === key ? (
-                <span role="status">{t('等待授权', 'Waiting for access')}</span>
-              ) : !state || (busy === 'status' && !state.helper) ? (
-                <span role="status">{t('检测中…', 'Checking…')}</span>
-              ) : state.probeFailed ||
-                failed ||
-                queryError ||
-                (state.helper && state.connection !== 'verified') ? (
-                <Button disabled={!!busy} onClick={() => void run('status')}>
-                  {t('重新检测', 'Retry check')}
-                </Button>
-              ) : (
-                <Button
-                  disabled={
-                    disabled ||
-                    !state.enabled ||
-                    !state.helper ||
-                    !state.available ||
-                    state.permissions[key] !== false
+        {busy && busy !== 'status' && busy !== 'permissions' && busy !== 'summary' && (
+          <SettingsState tone="loading">{t('正在应用更改…', 'Applying changes…')}</SettingsState>
+        )}
+        {!windows && (
+          <>
+            <h3 className="plugins-page-builtin-label">{t('系统权限', 'System permissions')}</h3>
+            {!state?.enabled && (
+              <SettingsState>
+                {t(
+                  '启用电脑控制后，请在系统设置中亲自开启所需权限。',
+                  'Enable Computer Use, then grant the required permissions in System Settings.',
+                )}
+              </SettingsState>
+            )}
+            <SettingsGroup>
+              {permissions.map(([key, label, description]) => (
+                <SettingsItem
+                  key={key}
+                  label={label}
+                  description={
+                    <>
+                      <strong>{helperName}</strong> · {description}
+                    </>
                   }
-                  onClick={() => void run('permissions', key)}
                 >
-                  {t('申请权限', 'Request access')}
-                </Button>
+                  {!failed &&
+                  !queryError &&
+                  state?.connection === 'verified' &&
+                  state.permissions[key] === true ? (
+                    <>
+                      <Badge tone="ok">
+                        <Icon name="check" size={16} /> {t('已允许', 'Allowed')}
+                      </Badge>
+                      <IconButton
+                        name="settings"
+                        label={t('管理', 'Manage ') + label}
+                        disabled={disabled}
+                        onClick={() => void run('settings', key)}
+                      />
+                    </>
+                  ) : guiding === key ? (
+                    <span role="status">{t('等待授权', 'Waiting for access')}</span>
+                  ) : !state || (busy === 'status' && !state.helper) ? (
+                    <span role="status">{t('检测中…', 'Checking…')}</span>
+                  ) : state.probeFailed ||
+                    failed ||
+                    queryError ||
+                    (state.helper && state.connection !== 'verified') ? (
+                    <Button disabled={!!busy} onClick={() => void run('status')}>
+                      {t('重新检测', 'Retry check')}
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={
+                        disabled ||
+                        !state.enabled ||
+                        !state.helper ||
+                        !state.available ||
+                        state.permissions[key] !== false
+                      }
+                      onClick={() => void run('permissions', key)}
+                    >
+                      {t('申请权限', 'Request access')}
+                    </Button>
+                  )}
+                </SettingsItem>
+              ))}
+            </SettingsGroup>
+            {state?.enabled &&
+              state.helper &&
+              state.connection === 'verified' &&
+              !state.probeFailed &&
+              !failed &&
+              !queryError &&
+              Object.values(state.permissions).includes(false) && (
+                <Disclosure
+                  variant="plain"
+                  summary={t('系统设置中已开启？', 'Already enabled in System Settings?')}
+                >
+                  <SettingsItem
+                    label={t('检查当前版本的授权', 'Check access for this version')}
+                    description={t(
+                      '请先按系统提示退出并重新打开应用。若更新后仍未生效，开关可能对应旧版本。请仅在未生效的权限列表中移除 AGH Computer Use，再添加 ~/Applications/AGH Computer Use.app 并打开开关。',
+                      'Follow any macOS prompts to quit and reopen the app. After an update, the switch may still refer to an older build. In the affected permission list only, remove AGH Computer Use, then add ~/Applications/AGH Computer Use.app and turn it on.',
+                    )}
+                  >
+                    {!guiding && (
+                      <Button disabled={!!busy} onClick={() => void run('status')}>
+                        {t('重新检测权限', 'Recheck permissions')}
+                      </Button>
+                    )}
+                  </SettingsItem>
+                </Disclosure>
               )}
-            </SettingsItem>
-          ))}
-        </SettingsGroup>
-        {state?.enabled &&
-          state.helper &&
-          state.connection === 'verified' &&
-          !state.probeFailed &&
-          !failed &&
-          !queryError &&
-          Object.values(state.permissions).includes(false) && (
-            <Disclosure
-              variant="plain"
-              summary={t('系统设置中已开启？', 'Already enabled in System Settings?')}
-            >
-              <SettingsItem
-                label={t('检查当前版本的授权', 'Check access for this version')}
-                description={t(
-                  '请先按系统提示退出并重新打开应用。若更新后仍未生效，开关可能对应旧版本。请仅在未生效的权限列表中移除 AGH Computer Use，再添加 ~/Applications/AGH Computer Use.app 并打开开关。',
-                  'Follow any macOS prompts to quit and reopen the app. After an update, the switch may still refer to an older build. In the affected permission list only, remove AGH Computer Use, then add ~/Applications/AGH Computer Use.app and turn it on.',
-                )}
-              >
-                {!guiding && (
-                  <Button disabled={!!busy} onClick={() => void run('status')}>
-                    {t('重新检测权限', 'Recheck permissions')}
-                  </Button>
-                )}
-              </SettingsItem>
-            </Disclosure>
-          )}
+          </>
+        )}
         <h3 className="plugins-page-builtin-label">{t('偏好设置', 'Preferences')}</h3>
         {errors.preferences && (
           <SettingsState tone="error">

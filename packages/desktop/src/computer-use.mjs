@@ -96,6 +96,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       probeFailed: false,
       helperUnverified: false,
       inputIsolated: false,
+      platform: process.platform,
       ...access.snapshot(),
     }
   }
@@ -162,6 +163,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         permissions.screenRecording === true,
       available: verified && device.available === true,
       permissions,
+      platform: process.platform,
       ...access.snapshot(),
     }
   }
