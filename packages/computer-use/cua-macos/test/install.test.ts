@@ -207,12 +207,14 @@ it('reports absence without creating a directory and refuses a redirected Applic
   expect(installer.app).toBe(
     join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app'),
   )
-  expect(installer.verify).toThrow(/^NOT_INSTALLED$/)
+  // Without a POSIX uid the installer cannot establish ownership even of an empty home.
+  const absent = typeof process.getuid === 'function' ? /^NOT_INSTALLED$/ : /^UNVERIFIED_HELPER$/
+  expect(installer.verify).toThrow(absent)
   expect(installer.install).toThrow()
   expect(readdirSync(home)).toEqual([])
   const foreign = temporaryHome()
   mkdirSync(join(home, 'Library'))
-  symlinkSync(foreign, join(home, 'Library/Application Support'))
+  symlinkSync(foreign, join(home, 'Library/Application Support'), 'junction')
   expect(installer.verify).toThrow('UNVERIFIED_HELPER')
   expect(installer.uninstall).toThrow('UNVERIFIED_HELPER')
   expect(readdirSync(foreign)).toEqual([])

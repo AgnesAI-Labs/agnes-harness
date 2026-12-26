@@ -40,12 +40,18 @@ function readPart(
 ) {
   requireSafe(supportsTarget(triple))
   const directory = verifiedDirectory(root, ['native', 'agh-cu', triple])
-  const fd = openSync(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const path = join(directory, name)
+  // Windows lacks O_NOFOLLOW. Reject links and bind the opened file to the checked entry.
+  const entry = lstatSync(path, { bigint: true })
+  requireSafe(entry.isFile() && entry.nlink === 1n)
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
-    const file = fstatSync(fd)
-    requireSafe(file.isFile() && file.nlink === 1 && file.size > 0 && file.size <= limit)
-    if (exact !== undefined) requireSafe(file.size === exact)
-    const bytes = Buffer.alloc(file.size)
+    const file = fstatSync(fd, { bigint: true })
+    requireSafe(file.isFile() && file.dev === entry.dev && file.ino === entry.ino && file.nlink === 1n)
+    requireSafe(file.size > 0n && file.size <= limit)
+    const size = Number(file.size)
+    if (exact !== undefined) requireSafe(size === exact)
+    const bytes = Buffer.alloc(size)
     let offset = 0
     while (offset < bytes.length) {
       const count = readSync(fd, bytes, offset, bytes.length - offset, offset)

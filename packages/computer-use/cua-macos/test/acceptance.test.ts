@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { acceptance } from '../scripts/acceptance.mjs'
 
@@ -134,7 +134,7 @@ it('runs 47C only with offline fixtures and rejects skipped, missing or empty re
     'native-client',
     'action-matrix',
   ])
-    expect(args.some((file) => file.endsWith(`/${suite}.test.ts`))).toBe(true)
+    expect(args.some((file) => basename(file) === `${suite}.test.ts`)).toBe(true)
   expect(Object.keys(child).filter((key) => /^AGH_CUA?_/i.test(key))).toEqual([])
   expect(fake.verify).not.toHaveBeenCalled()
   for (const fault of ['missing', 'empty', 'skipped', 'failed']) {
