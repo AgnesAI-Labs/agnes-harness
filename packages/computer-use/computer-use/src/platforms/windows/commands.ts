@@ -48,7 +48,7 @@ export async function runWindowsCommand(command: Command, payload: WindowsPayloa
   const env = io.env ?? process.env
   const home = env.AGH_HOME?.trim() ? env.AGH_HOME : join(userInfo().homedir, AGH_DIR)
   const profile = env.AGNES_PROFILE || 'local-dev'
-  const installer = windowsInstaller(payload, home, { home, profile })
+  const installer = windowsInstaller(payload, { home, profile }, env)
   const print = (line: string) => {
     io.stdout.write(`${line}\n`)
   }

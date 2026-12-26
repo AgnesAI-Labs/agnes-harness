@@ -78,7 +78,7 @@ export async function acquireWindowsDevice(
   _catalog = false,
 ) {
   windowsArchitecture()
-  const installer = windowsInstaller(payload, owner.home, owner)
+  const installer = windowsInstaller(payload, owner)
   const verified = installer.verify()
   function inspect() {
     const current = installer.verify()

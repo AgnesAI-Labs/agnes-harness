@@ -1,7 +1,8 @@
-import { lstatSync, mkdirSync, unlinkSync } from 'node:fs'
+import { lstatSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { directory, executable, idle, moveExclusive, name, present, requireSafe, stage } from './files.js'
+import { supportDirectory } from './lock.js'
 import { type MacPayload, paired, sha, verifyApp } from './pair.js'
 import {
   type Copy,
@@ -43,14 +44,12 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
   const debugIdentity =
     embedded.channel === 'release' || embedded.channel === 'local' ? undefined : embedded.debugIdentity
   const owner = ownerRef(scope)
-  const parent = join(home, 'Applications')
-  const app = join(parent, channel === 'debug' ? 'AGH Computer Use Dev.app' : name)
+  const folders = ['Agnes Harness', 'Computer Use']
+  const filename = channel === 'debug' ? 'AGH Computer Use Dev.app' : name
+  const app = join(home, 'Library', 'Application Support', ...folders, filename)
 
   function installed() {
-    directory(home)
-    if (!present(parent)) return false
-    directory(parent)
-    return present(app)
+    return !!supportDirectory(home, false, ...folders) && present(app)
   }
 
   function checker(target: ReturnType<typeof paired>) {
@@ -150,16 +149,20 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
           if (sequence === highWater.sequence && digest !== highWater.digest)
             throw new Error('RELEASE_CONFLICT')
         }
-        // Installed builds used to share the development filename. Only move
-        // the registered, idle copy under the installer lock, never a namesake.
-        if (channel === 'debug' && !initial.pending && initial.current && !present(app)) {
-          const original = join(parent, name)
-          if (present(original) && rootId(original) === initial.current.root) {
-            if (!initial.owners.includes(owner) || initial.owners.length !== 1)
-              throw new Error('UPDATE_DEFERRED')
-            check(original, initial.current)
-            idle(original)
-            moveExclusive(original, app)
+        // Preserve the registered inode when upgrading an idle ~/Applications copy.
+        // Older development builds also used the production filename.
+        supportDirectory(home, true, ...folders)
+        const legacy = join(home, 'Applications')
+        if (current && !present(app) && present(legacy)) {
+          directory(legacy)
+          for (const oldName of new Set([filename, name])) {
+            const old = join(legacy, oldName)
+            if (!present(old) || rootId(old) !== current.root) continue
+            if (!owners.includes(owner) || owners.length !== 1) throw new Error('UPDATE_DEFERRED')
+            check(old, current)
+            idle(old)
+            moveExclusive(old, app)
+            break
           }
         }
         const repair = !!current && !installed()
@@ -199,8 +202,6 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
           save(next(verifyApp(app, target)))
           return
         }
-        if (!present(parent)) mkdirSync(parent, { mode: 0o700 })
-        directory(parent)
         const candidate = stage(dir, target.tree, (path) => verifyApp(path, target))
         activate(dir, app, state, save, check, candidate, next(rootId(candidate)), signal, repair)
       })

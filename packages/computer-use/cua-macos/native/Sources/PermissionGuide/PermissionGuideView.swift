@@ -64,7 +64,7 @@
           Text("系统设置 → 隐私与安全性 → \(kind == .screen ? "录屏与系统录音" : kind.name)")
             .font(.callout.bold())
           Text("可用“＋”添加此应用。若没有添加入口，请按系统提示操作。若系统要求重启，请退出并重新打开配套应用。受管理的设备请联系管理员。")
-          Text("~/Applications/" + InstalledApp.filename).font(.caption.monospaced())
+          Text("~/" + InstalledApp.relativePath).font(.caption.monospaced())
           HStack {
             Button("在 Finder 中显示") {
               guard let url = state.current() else { return }

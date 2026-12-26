@@ -1289,7 +1289,9 @@ it('offers only missing Mac grants and manages approved permissions without anot
     if (!recovery) throw Error('Missing permission recovery after revocation')
     await act(async () => recovery.click())
     expect(recovery.getAttribute('aria-expanded')).toBe('true')
-    expect(panel.textContent).toContain('~/Applications/AGH Computer Use.app')
+    expect(panel.textContent).toContain(
+      '~/Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app',
+    )
     const recheck = Array.from(panel.querySelectorAll('button')).find((b) =>
       /重新检测权限|Recheck permissions/.test(b.textContent ?? ''),
     )

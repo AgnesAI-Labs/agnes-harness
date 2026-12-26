@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { verifyDebug } from '../scripts/artifact.mjs'
 import { capabilityStatus, probe } from '../src/device.js'
@@ -72,7 +72,7 @@ it.skipIf(!live)('requires the embedded pair and preserves foreign apps and link
     expect(readdirSync(home)).toEqual([])
   }
   const installer = macInstaller(payload, home)
-  mkdirSync(join(home, 'Applications'))
+  mkdirSync(dirname(installer.app), { recursive: true, mode: 0o700 })
   symlinkSync(join(home, 'missing'), installer.app)
   expect(installer.install).toThrow('UNVERIFIED_HELPER')
   expect(lstatSync(installer.app).isSymbolicLink()).toBe(true)
@@ -144,7 +144,7 @@ it.skipIf(!live)(
     writeFileSync(plist, original)
     installer.uninstall()
     expect(installer.verify).toThrow('NOT_INSTALLED')
-    expect(readdirSync(join(home, 'Applications'))).toEqual([])
+    expect(readdirSync(dirname(app))).toEqual([])
     expect(readFileSync(alias)).toEqual(original)
   },
   15000,

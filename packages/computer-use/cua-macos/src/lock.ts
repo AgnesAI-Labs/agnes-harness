@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { directory, present, requireSafe } from './files.js'
 
-export function management(home: string, create: boolean) {
+export function supportDirectory(home: string, create: boolean, ...parts: string[]) {
   directory(home)
   let dir = home
-  for (const part of ['Library', 'Application Support', 'AGH Computer Use']) {
+  for (const part of ['Library', 'Application Support', ...parts]) {
     dir = join(dir, part)
     if (!present(dir)) {
       if (!create) return
@@ -14,6 +14,12 @@ export function management(home: string, create: boolean) {
     }
     directory(dir)
   }
+  return dir
+}
+
+export function management(home: string, create: boolean) {
+  const dir = supportDirectory(home, create, 'AGH Computer Use')
+  if (!dir) return
   requireSafe((directory(dir).mode & 0o077n) === 0n)
   return dir
 }

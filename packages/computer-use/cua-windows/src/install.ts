@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type OwnerScope, ownerRef } from '@agnes/cua/owner'
 import { executable, requireSafe } from './files.js'
@@ -36,7 +36,7 @@ type RecordState = {
   highWater: { sequence: number; digest: string; debugIdentity?: string } | null
 }
 
-const appDirectory = 'AGH Computer Use'
+const product = 'Agnes Harness'
 
 function checked<T>(operation: () => T): T {
   try {
@@ -58,10 +58,10 @@ function present(path: string) {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined
 }
 
-function management(home: string, create: boolean) {
-  directory(home)
-  let dir = home
-  for (const part of ['Applications', '.agh-computer-use']) {
+function management(localAppData: string, create: boolean) {
+  directory(localAppData)
+  let dir = localAppData
+  for (const part of [product, '.agh-computer-use']) {
     dir = join(dir, part)
     if (!present(dir)) {
       if (!create) return
@@ -72,8 +72,8 @@ function management(home: string, create: boolean) {
   return dir
 }
 
-function withLock<T>(home: string, exclusive: boolean, operation: () => T): T {
-  const dir = management(home, true)
+function withLock<T>(localAppData: string, exclusive: boolean, operation: () => T): T {
+  const dir = management(localAppData, true)
   requireSafe(dir)
   const path = join(dir, 'installation.lock')
   const db = new DatabaseSync(path)
@@ -94,8 +94,8 @@ function registryPath(dir: string, channel: 'debug' | 'release') {
   return join(dir, `registry-${channel}.json`)
 }
 
-function readState(home: string, channel: 'debug' | 'release') {
-  const dir = management(home, false)
+function readState(localAppData: string, channel: 'debug' | 'release') {
+  const dir = management(localAppData, false)
   if (!dir) return { dir: undefined, state: undefined }
   const path = registryPath(dir, channel)
   if (!present(path)) return { dir, state: undefined }
@@ -165,13 +165,19 @@ type Removal = {
   expires: number
 }
 
-export function windowsInstaller(payload: WindowsPayload, home: string, scope: OwnerScope) {
+export function windowsInstaller(
+  payload: WindowsPayload,
+  scope: OwnerScope,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const localAppData = env.LOCALAPPDATA ?? ''
+  requireSafe(localAppData && isAbsolute(localAppData))
   const embedded = { ...payload }
   const channel = embedded.channel === 'release' ? 'release' : 'debug'
   const debugIdentity =
     channel === 'release' ? undefined : 'debugIdentity' in embedded ? embedded.debugIdentity : undefined
   const owner = ownerRef(scope)
-  const app = join(home, 'Applications', appDirectory)
+  const app = join(localAppData, product, 'Computer Use')
   let cached: ReturnType<typeof paired> | undefined
 
   function target() {
@@ -194,10 +200,10 @@ export function windowsInstaller(payload: WindowsPayload, home: string, scope: O
 
   function verify() {
     return checked(() => {
+      const { state } = readState(localAppData, channel)
       if (!present(app)) throw new Error('NOT_INSTALLED')
       const bundle = target()
       verifyTree(app, bundle)
-      const { state } = readState(home, channel)
       if (state) {
         requireSafe(
           state.current?.digest === bundle.digest &&
@@ -227,10 +233,14 @@ export function windowsInstaller(payload: WindowsPayload, home: string, scope: O
       signal?.throwIfAborted()
       windowsArchitecture()
       const bundle = target()
-      withLock(home, true, () => {
-        const dir = management(home, true)
+      withLock(localAppData, true, () => {
+        const dir = management(localAppData, true)
         requireSafe(dir)
-        const { state: existing } = readState(home, channel)
+        const { state: existing } = readState(localAppData, channel)
+        if (present(app)) {
+          directory(app)
+          requireSafe(existing?.current)
+        }
         const owners = existing?.owners.includes(owner)
           ? existing.owners
           : [...(existing?.owners ?? []), owner]
@@ -314,7 +324,7 @@ export function windowsInstaller(payload: WindowsPayload, home: string, scope: O
   function removal() {
     return checked(() => {
       verify()
-      const { state } = readState(home, channel)
+      const { state } = readState(localAppData, channel)
       requireSafe(state)
       return registration(state)
     })
@@ -324,10 +334,10 @@ export function windowsInstaller(payload: WindowsPayload, home: string, scope: O
     return checked(() => {
       verify()
       const bundle = target()
-      return withLock(home, true, () => {
-        const dir = management(home, true)
+      return withLock(localAppData, true, () => {
+        const dir = management(localAppData, true)
         requireSafe(dir)
-        const { state } = readState(home, channel)
+        const { state } = readState(localAppData, channel)
         requireSafe(state?.current)
         const scope = registration(state)
         if (

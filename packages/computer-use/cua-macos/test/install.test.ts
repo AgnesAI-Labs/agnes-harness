@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -199,16 +200,19 @@ function fixture(
 
 const owner = { home: '/fixture/a', profile: 'local-dev' }
 
-it('reports absence without creating a directory and refuses a redirected Applications folder', () => {
+it('reports absence without creating a directory and refuses a redirected Application Support folder', () => {
   const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
   const home = temporaryHome()
   const installer = macInstaller(empty, home, owner)
-  expect(installer.app).toBe(join(home, 'Applications/AGH Computer Use Dev.app'))
+  expect(installer.app).toBe(
+    join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app'),
+  )
   expect(installer.verify).toThrow(/^NOT_INSTALLED$/)
   expect(installer.install).toThrow()
   expect(readdirSync(home)).toEqual([])
   const foreign = temporaryHome()
-  symlinkSync(foreign, join(home, 'Applications'))
+  mkdirSync(join(home, 'Library'))
+  symlinkSync(foreign, join(home, 'Library/Application Support'))
   expect(installer.verify).toThrow('UNVERIFIED_HELPER')
   expect(installer.uninstall).toThrow('UNVERIFIED_HELPER')
   expect(readdirSync(foreign)).toEqual([])
@@ -227,6 +231,7 @@ mac('retires only the verified history owner before releasing a shared app', () 
   for (const scope of [a, b]) writeFileSync(epoch(scope), Buffer.alloc(32), { mode: 0o600 })
   first.install()
   const stale = first.removal()
+  mkdirSync(join(home, 'Applications'))
   const legacy = join(home, 'Applications/AGH Computer Use.app')
   renameSync(first.app, legacy)
   expect(() => second.install()).toThrow('UPDATE_DEFERRED')
@@ -236,8 +241,24 @@ mac('retires only the verified history owner before releasing a shared app', () 
   const packaged = macInstaller(local, home, a)
   packaged.install()
   expect(packaged.verify()).toMatchObject({ channel: 'local', capabilitySet: 'macos-ax-v1' })
-  expect(first.verify().app).toBe(join(home, 'Applications/AGH Computer Use Dev.app'))
-  expect(packaged.app).toBe(join(home, 'Applications/AGH Computer Use.app'))
+  expect(first.verify().app).toBe(
+    join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app'),
+  )
+  expect(packaged.app).toBe(
+    join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app'),
+  )
+  const root = lstatSync(packaged.app).ino
+  renameSync(packaged.app, legacy)
+  system.busy = true
+  try {
+    expect(packaged.install).toThrow('HELPER_RUNNING')
+    expect(existsSync(legacy)).toBe(true)
+  } finally {
+    system.busy = false
+  }
+  packaged.install()
+  expect(lstatSync(packaged.verify().app).ino).toBe(root)
+  expect(existsSync(legacy)).toBe(false)
   for (const change of [{ certificate: 'B'.repeat(40) }, { channel: 'release' }, { keyId: 'debug-local' }])
     expect(macInstaller({ ...local, ...change } as MacPayload, home, a).verify).toThrow(
       'UNTRUSTED_DISTRIBUTION',

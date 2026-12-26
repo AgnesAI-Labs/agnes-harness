@@ -17,6 +17,7 @@
     #else
       static let filename = "AGH Computer Use.app"
     #endif
+    static let relativePath = "Library/Application Support/Agnes Harness/Computer Use/" + filename
     private let app: URL
     private let executable: URL
     private let bundleFile: FileID
@@ -41,7 +42,7 @@
         throw Refusal.forbidden
       }
       app = URL(fileURLWithPath: String(cString: home), isDirectory: true)
-        .appendingPathComponent("Applications/" + Self.filename, isDirectory: true)
+        .appendingPathComponent(Self.relativePath, isDirectory: true)
       executable = app.appendingPathComponent("Contents/MacOS/AGH Computer Use", isDirectory: false)
       guard Bundle.main.bundleURL.path == app.path,
         Bundle.main.executableURL?.path == executable.path,

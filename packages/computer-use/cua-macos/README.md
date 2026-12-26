@@ -1,6 +1,6 @@
 # 在 macOS 上使用新版 Computer Use
 
-安装 [Desktop 应用](../README.md#desktop-packaging) 后，首次启动会安装并启用内置插件及 `~/Applications/AGH Computer Use.app`。在插件页为该应用开启辅助功能与屏幕录制，再回到 AGH 检查连接。用户安装无需 Xcode 或 Python。
+安装 [Desktop 应用](../README.md#desktop-packaging) 后，首次启动会安装并启用内置插件及 `~/Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app`。在插件页为该应用开启辅助功能与屏幕录制，再回到 AGH 检查连接。用户安装无需 Xcode 或 Python。
 
 以下说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 的应用授权包含单窗截图，仅供视觉模型临时使用。
 
@@ -21,7 +21,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 ```
 
 - 只需构建一次。此构建把本机架构的调试应用、签名和验证材料打入工作树的 CLI。默认调试构建使用临时签名。需要跨版本保留授权时，按[签名说明](scripts/RELEASE.md)固定开发证书，每次更新递增构建序号。调试应用未做 Developer ID 签名和公证，请勿分发。
-- 安装目标是登录用户的 `~/Applications/AGH Computer Use Dev.app`。发布文件时需要 Xcode 或命令行工具自带的 Python 3。安装和每次启动均核对签名和文件内容。同一版本可重复安装，只有通过来源、登记和版本校验的同签名升级才可替换已有副本。
+- 安装目标是登录用户的 `~/Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app`。发布文件时需要 Xcode 或命令行工具自带的 Python 3。安装和每次启动均核对签名和文件内容。同一版本可重复安装，只有通过来源、登记和版本校验的同签名升级才可替换已有副本。
 - 请使用这份工作树的 `./packages/cli/bin/agh`。本机专用构建的 `computer-use` 和 `doctor computer-use` 直接使用新版。也可以显式写 `computer-use native status`。它不沿用旧版授权，失败后不会调用旧驱动。全局命令、其他构建及既有 profile 不受影响。
 - `install`、`status`、`demo` 和 `doctor computer-use` 支持 `--json`。安装成功后仍需查看 `ready`。状态检查在未就绪时返回非零退出码。
 
@@ -54,7 +54,7 @@ node tools/toolchain/run.mjs install --frozen-lockfile
 
 先按 macOS 提示退出并重新打开应用，在电脑控制详情页展开“系统设置中已开启？”并点击“重新检测权限”。如果引导仍在运行，页面会自动检测。
 
-调试构建更新后，旧授权可能仍绑定之前的临时签名。若重新检测仍未生效，在“系统设置 → 隐私与安全性”中打开未生效的权限列表，选中旧的 AGH Computer Use 并点减号移除。点加号，按 ⇧⌘G 输入 `~/Applications/AGH Computer Use Dev.app`，添加当前版本并开启开关。只处理未生效的项目。Desktop 和 CLI 共用该授权，可运行 `./packages/cli/bin/agh computer-use status` 复核。
+调试构建更新后，旧授权可能仍绑定之前的临时签名。若重新检测仍未生效，在“系统设置 → 隐私与安全性”中打开未生效的权限列表，选中旧的 AGH Computer Use 并点减号移除。点加号，按 ⇧⌘G 输入 `~/Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app`，添加当前版本并开启开关。只处理未生效的项目。Desktop 和 CLI 共用该授权，可运行 `./packages/cli/bin/agh computer-use status` 复核。
 
 ## 本机应用管理（仅开发版）
 

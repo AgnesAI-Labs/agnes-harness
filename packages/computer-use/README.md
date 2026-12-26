@@ -94,6 +94,11 @@ On macOS arm64/x64 and Windows x64, the bundle includes the plugin, native
 Helper archive, signed manifest and Animator. Linux packaging is unchanged.
 Set `AGH_CU_BUILD=off` explicitly to package without the Helper.
 
+Windows Desktop installs the Helper at
+`%LOCALAPPDATA%\Agnes Harness\Computer Use\AGH Computer Use.exe` on first launch.
+The installation lock and registry live in the sibling `.agh-computer-use` directory.
+Profiles share this per-user installation. Older copies under `AGH_HOME` are left untouched.
+
 - macOS builders need Xcode and OpenSSL 3. Desktop and the Helper use the same
   code-signing identity. Keep `AGH_CU_LOCAL_KEYS` in a private directory (0700)
   outside the checkout. The default is `~/.local/share/agnes-local-cu` or a

@@ -199,7 +199,7 @@
       ]
       #if AGH_LOCAL_SIGNED
         XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use.local")
-        XCTAssertEqual(InstalledApp.filename, "AGH Computer Use.app")
+        XCTAssertEqual(InstalledApp.relativePath, "Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app")
         XCTAssertNoThrow(try bootstrap(build))
         XCTAssertThrowsError(try bootstrap(build, sample: true, review: review))
         XCTAssertThrowsError(try bootstrap("1.3.1+release"))
@@ -210,7 +210,7 @@
         XCTAssertNoThrow(try bootstrap("1.3.1+release"))
         XCTAssertThrowsError(try bootstrap("1.3.1+debug"))
       #else
-        XCTAssertEqual(InstalledApp.filename, "AGH Computer Use Dev.app")
+        XCTAssertEqual(InstalledApp.relativePath, "Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app")
         XCTAssertThrowsError(try bootstrap("1.3.1+debug", review: review))
         let source = try bootstrap("1.3.1+debug", sample: true, review: review).sampleReview
         XCTAssertEqual(source?.challenge.count, 64)
