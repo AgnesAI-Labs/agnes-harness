@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import { expect, it } from 'vitest'
@@ -51,10 +51,12 @@ it('partitions aliased roots around missing and later-created private trees on e
 it('keeps a repository .git directory denied and masks a linked worktree .git as a file', () => {
   const root = nativeRealpathSync(mkdtempSync(join(tmpdir(), 'agh-git-masks-')))
   try {
+    const gitConfig = join(root, '.gitconfig')
+    writeFileSync(gitConfig, '')
     const git = (...args: string[]) =>
       execFileSync('git', args, {
         cwd: root,
-        env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull },
+        env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig },
         stdio: 'pipe',
       })
     const worktree = join(root, 'linked')

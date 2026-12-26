@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readTool, testFsPolicy } from '@agnes/core/testkit'
+import { readTool } from '@agnes/core/testkit'
 import type { Host, HostSession } from '@agnes/host'
 import { buildCompleteRuntimeTarget } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
@@ -522,6 +522,9 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     await t.prompt(parent.key, 'finish the parent turn')
     await t.run(parent.key)
     expect(parent.turn).toBeNull()
+    const sandbox = parent.commandSandboxPolicy?.()
+    if (!sandbox) throw new Error('Parent workspace policy snapshot is unavailable')
+    const filesystem = structuredClone(sandbox.policy)
     const role = { ref: '@fixture/roles#reader', title: { en: 'Reader' } }
     t.host.kernel.o.childRoles = {
       list: async () => [role],
@@ -544,7 +547,7 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
               approvalPolicy: 'never',
               parentPolicy: 'default',
               sandboxRequired: true,
-              filesystem: testFsPolicy(t.root),
+              filesystem,
             },
           }),
       }),

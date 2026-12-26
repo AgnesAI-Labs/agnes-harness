@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bundledExtensionManifest, type Disposer } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
@@ -92,12 +92,8 @@ describe('servers', () => {
 })
 
 describe('gopls workspace cache', () => {
-  const marker = '.agnes-lsp/.gitignore'
-  const setup = (installed: boolean, existing = false) => {
-    const ctx = lspContext(undefined, {
-      'main.go': 'package main\n',
-      ...(existing ? { [marker]: '*\n' } : {}),
-    })
+  const setup = (installed: boolean) => {
+    const ctx = lspContext(undefined, { 'main.go': 'package main\n' })
     const open = vi.fn(async () => {
       throw new Error('E_WORKSPACE_CLOSED: workspace invocation is closed')
     })
@@ -141,8 +137,12 @@ describe('gopls workspace cache', () => {
   it.each(['existing', 'writable', 'concurrent create', 'closed', 'cancelled'])(
     'requests a confined gopls process with a prepared cache: %s',
     async (mode) => {
-      const { ctx, open, lsp, install } = setup(true, mode === 'existing')
+      const { ctx, open, lsp, install } = setup(true)
       try {
+        const workspaceRoot = resolve(ctx.session.workspaceRoot)
+        const cacheDir = join(workspaceRoot, '.agnes-lsp')
+        const marker = join(cacheDir, '.gitignore')
+        if (mode === 'existing') await ctx.fs.write(marker, new TextEncoder().encode('*\n'))
         const create = ctx.fs.create
         if (!create) throw new Error('missing fs.create')
         const spy = vi.fn(create)
@@ -164,15 +164,15 @@ describe('gopls workspace cache', () => {
         }
         await lsp.check(ctx, ['main.go'])
         if (mode === 'existing') expect(spy).not.toHaveBeenCalled()
-        expect(new TextDecoder().decode(await ctx.fs.read(join(ctx.cwd, marker)))).toBe('*\n')
+        expect(new TextDecoder().decode(await ctx.fs.read(marker))).toBe('*\n')
         expect(open).toHaveBeenCalledWith({
           argv: [join(install.searchPath, 'gopls')],
-          cwd: ctx.cwd,
+          cwd: workspaceRoot,
           env: {
             ...serverEnv(),
             PATH: install.searchPath,
-            GOPLSCACHE: join(ctx.cwd, '.agnes-lsp', 'gopls'),
-            GOCACHE: join(ctx.cwd, '.agnes-lsp', 'go-build'),
+            GOPLSCACHE: join(cacheDir, 'gopls'),
+            GOCACHE: join(cacheDir, 'go-build'),
             GOPATH: expect.any(String),
             GOMODCACHE: expect.any(String),
             GOENV: 'off',
