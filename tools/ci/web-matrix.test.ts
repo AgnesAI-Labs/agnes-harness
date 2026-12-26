@@ -43,6 +43,9 @@ it('packs every canonical selector once into sixteen Mac pairs and six Linux tri
   expect(new Set(extended.map((batch) => batch.id))).toEqual(
     new Set(['main-1', 'main-2', 'main-4', 'main-5', 'main-7', 'main-12', 'main-16']),
   )
+  expect(
+    source.macos.batches.filter((batch) => batch.timeoutMinutes !== 10).map((batch) => batch.id),
+  ).toEqual(['main-10'])
 })
 
 it('refuses missing, repeated or unknown batch references and unsafe selector changes', () => {

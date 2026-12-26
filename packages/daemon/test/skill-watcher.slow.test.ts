@@ -928,14 +928,18 @@ describe('startSkillWatcher context configuration polling', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     const replacement = `${file}.new`
     await writeFile(replacement, config(rootA))
-    await writeFile(file, config(rootB))
+    // Windows file times advance in steps of about 15 ms. A write of the same size within one step looks
+    // unchanged until the watcher's periodic re-read, so these writes also change the size.
+    const changed = `${config(rootB)}\n`
+    await writeFile(file, changed)
     contextIo.duringRead = () => {
       contextIo.duringRead = undefined
       renameSync(replacement, file)
     }
     await vi.advanceTimersByTimeAsync(2_000)
+    expect(contextIo.duringRead).toBeUndefined()
     expect(refresh).toHaveBeenCalledTimes(1)
-    await writeFile(file, config(rootB))
+    await writeFile(file, changed)
     await vi.advanceTimersByTimeAsync(configRefreshMs)
     expect(refresh).toHaveBeenCalledTimes(2)
   })

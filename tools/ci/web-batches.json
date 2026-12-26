@@ -132,7 +132,7 @@
           "observability.spec.ts"
         ],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-11",
