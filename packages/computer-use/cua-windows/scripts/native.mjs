@@ -144,7 +144,11 @@ function extract(temp) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ./helper.zip -DestinationPath ./payload",
+      [
+        "$ErrorActionPreference='Stop'",
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        "[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $PWD 'helper.zip'), (Join-Path $PWD 'payload'))",
+      ].join('; '),
     ],
     temp,
   )
