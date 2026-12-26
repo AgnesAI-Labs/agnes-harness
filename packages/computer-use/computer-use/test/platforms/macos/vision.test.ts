@@ -96,7 +96,10 @@ vi.mock('../../../src/platforms/macos/approval.js', () => ({
   }),
 }))
 
-it('binds direct methods to the reviewed app, session, grant and one-use permit', async () => {
+// The Mac provider opens the owner-only POSIX handoff store before dispatch.
+const mac = it.skipIf(typeof process.getuid !== 'function')
+
+mac('binds direct methods to the reviewed app, session, grant and one-use permit', async () => {
   const { origin, id } = setup()
   const dir = home()
   writeFileSync(join(dir, 'desktop-access.json'), '{}', { mode: 0o600 })
@@ -601,7 +604,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   }
 })
 
-it.each([
+mac.each([
   ['version', 'DESKTOP_UPDATE_REQUIRED'],
   ['timeout', 'TIMEOUT'],
   ['exit', 'DESKTOP_UNAVAILABLE'],

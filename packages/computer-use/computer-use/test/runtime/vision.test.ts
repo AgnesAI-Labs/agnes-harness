@@ -1,11 +1,20 @@
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
 import { desktopHistoryPorts, openDesktopHistory } from '../../src/runtime/history-store.js'
 import { epochFor, home, png } from '../fixtures/history.js'
+
+// Only the macOS provider opens this POSIX store. Windows must fail closed
+// before creating a database or key, even when the caller can see the chat.
+const posix = it.skipIf(typeof process.getuid !== 'function')
+it.runIf(typeof process.getuid !== 'function')('refuses the history store without POSIX ownership', () => {
+  const dir = home()
+  expect(() => openDesktopHistory(dir, () => true)).toThrow('UNVERIFIED_HELPER')
+  expect(readdirSync(dir)).toEqual([])
+})
 
 const step = {
   toolUseId: 'tool',
@@ -20,7 +29,7 @@ const step = {
   targetDigest: 'target',
 } as const
 
-it('separates history from publishing, protects the hourly budget and retires in-flight tickets offline', async () => {
+posix('separates history from publishing, enforces hourly limits and retires offline tickets', async () => {
   const dir = home()
   const owner = syntheticCall
   const id = 'a'.repeat(64)
@@ -107,7 +116,7 @@ it('separates history from publishing, protects the hourly budget and retires in
   }
 })
 
-it('shares a rolling device allowance and reserves both wait samples or neither', () => {
+posix('shares a rolling device allowance and reserves both wait samples or neither', () => {
   const dir = home()
   const a = syntheticCall
   const b = { ...a, actor: 'other', profile: 'other', session: 'second' }
@@ -155,7 +164,7 @@ it('shares a rolling device allowance and reserves both wait samples or neither'
   }
 })
 
-it('retains old capture debt and refuses a competing SQLite writer without a partial debit', () => {
+posix('retains old capture debt and refuses a competing SQLite writer without a partial debit', () => {
   const dir = home()
   openDesktopHistory(dir, () => true).close()
   const db = new DatabaseSync(join(dir, 'mac-history', 'history.sqlite'))
@@ -192,7 +201,7 @@ it('retains old capture debt and refuses a competing SQLite writer without a par
   }
 })
 
-it('keeps screenshot, wait and write limits independent inside the shared capture allowance', () => {
+posix('keeps screenshot, wait and write limits independent inside the shared capture allowance', () => {
   const dir = home()
   const a = syntheticCall
   const b = { ...a, session: 'second' }
@@ -230,7 +239,7 @@ it('keeps screenshot, wait and write limits independent inside the shared captur
   }
 })
 
-it('bounds sealed history across chats, rechecks concurrent saves and frees only retired bytes', async () => {
+posix('bounds sealed history across chats, rechecks concurrent saves and frees retired bytes', async () => {
   const dir = home()
   const a = syntheticCall
   const b = { ...a, session: 'second' }
@@ -299,7 +308,7 @@ it('bounds sealed history across chats, rechecks concurrent saves and frees only
   }
 })
 
-it('rejects a history receipt from another chat in the same profile', async () => {
+posix('rejects a history receipt from another chat in the same profile', async () => {
   const dir = home()
   const owner = syntheticCall
   const other = { ...owner, session: `${owner.session}-other` }

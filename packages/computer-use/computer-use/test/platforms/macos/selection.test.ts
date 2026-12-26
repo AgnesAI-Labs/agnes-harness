@@ -35,7 +35,10 @@ vi.mock('@agnes/cua-macos/device', () => ({
 }))
 vi.mock('@agnes/cua-macos/install', () => ({ macArchitecture: () => 'arm64' }))
 
-it('reviews a global summary without pairing, selecting an app, launching or reusing its permit', async () => {
+// The Mac provider opens the owner-only POSIX handoff store before dispatch.
+const mac = it.skipIf(typeof process.getuid !== 'function')
+
+mac('reviews a global summary without pairing, app selection, launch or permit reuse', async () => {
   const { origin, id } = setup()
   const mount = macNativeAction(
     {
@@ -106,7 +109,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     await lifecycle.close('exit')
   }
 })
-it('passes the reviewed discovery method and original query to the Mac catalog', async () => {
+mac('passes the reviewed discovery method and original query to the Mac catalog', async () => {
   const { origin, id } = setup()
   const root = home()
   writeFileSync(
@@ -184,7 +187,7 @@ it('passes the reviewed discovery method and original query to the Mac catalog',
   }
 })
 
-it('binds a debug chat to the isolated sample without a Desktop grant or a second picker', async () => {
+mac('binds a debug chat to the isolated sample without a Desktop grant or a second picker', async () => {
   const { origin, id } = setup()
   fake.screen = true
   const seen: string[] = []

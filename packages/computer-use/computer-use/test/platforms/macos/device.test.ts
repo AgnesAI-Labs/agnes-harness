@@ -101,7 +101,18 @@ beforeEach(() => {
 
 const operation = { method: 'getApp', params: { selector: 'app' } } as const
 
-it('keeps signed diagnostic builds out of the execution path even with AX and screen permissions', async () => {
+// The fixture acquires the Mac device through its POSIX user identity check.
+const mac = it.skipIf(typeof process.getuid !== 'function')
+
+it.runIf(typeof process.getuid !== 'function')(
+  'rejects Mac device acquisition without a user ID',
+  async () => {
+    await expect(connectDesktop(platform, scope(operation), signal)).rejects.toThrow('UNVERIFIED_HELPER')
+    expect(state.leases).toBe(0)
+  },
+)
+
+mac('blocks signed diagnostics from execution even with AX and screen permissions', async () => {
   install.capabilitySet = 'diagnostics-v1'
   worker.screen = true
   try {
@@ -121,7 +132,7 @@ it('keeps signed diagnostic builds out of the execution path even with AX and sc
   }
 })
 
-it('admits an authenticated AX session while management still requires both grants', async () => {
+mac('admits an authenticated AX session while management still requires both grants', async () => {
   expect((await probe(install, '/fixture/socket')).ready).toBe(false)
   const device = await platform.acquire(scope(operation), signal)
   try {
@@ -142,7 +153,7 @@ it('admits an authenticated AX session while management still requires both gran
   expect(state.leases).toBe(0)
 })
 
-it('projects AX reads and writes independently of screen capture in the unpaired summary', async () => {
+mac('projects AX reads and writes independently of screen capture in the unpaired summary', async () => {
   const session = await connectDesktop(platform, scope({ method: 'getCapabilities', params: {} }), signal)
   try {
     const { discovery } = session.methods
@@ -180,7 +191,7 @@ it('projects AX reads and writes independently of screen capture in the unpaired
   }
 })
 
-it.each(['listApps', 'findApps'] as const)(
+mac.each(['listApps', 'findApps'] as const)(
   'checks the dedicated catalog route for AX-only %s',
   async (method) => {
     state.guide = 'input-isolated'
@@ -200,7 +211,7 @@ it.each(['listApps', 'findApps'] as const)(
   },
 )
 
-it.each([
+mac.each([
   ['denied', 'PERMISSION_REQUIRED'],
   ['locked', 'SESSION_LOCKED'],
   ['mismatch', 'DESKTOP_PEER_MISMATCH'],

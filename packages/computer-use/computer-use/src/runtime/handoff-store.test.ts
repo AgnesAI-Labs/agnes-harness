@@ -39,7 +39,16 @@ async function fixture(source?: { org: string; seq(tool: string): number | undef
   return { home, id: result.handoffId, open, grant, store: open() }
 }
 
-it('keeps the original input fence across restarts and rejects unsafe handoff storage', async () => {
+// The Mac provider opens the owner-only POSIX handoff store before dispatch.
+const posix = it.skipIf(typeof process.getuid !== 'function')
+
+it.runIf(typeof process.getuid !== 'function')('refuses a handoff store without POSIX ownership', () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'handoff-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  expect(() => createSessionHandoffs(home, () => 1)).toThrow('UNVERIFIED_HELPER')
+})
+
+posix('keeps the original input fence across restarts and rejects unsafe handoff storage', async () => {
   const owner = { ...call, org: 'org' }
   const { home, store, open } = await fixture({ org: owner.org, seq: () => 12 })
   store.close()
@@ -62,7 +71,7 @@ it('keeps the original input fence across restarts and rejects unsafe handoff st
   expect(() => allowed(13)).toThrow('STALE_HANDOFF')
 })
 
-it('persists one claim across connections and never replays an indeterminate wake', async () => {
+posix('persists one claim across connections and never replays an indeterminate wake', async () => {
   const { id, store, open } = await fixture()
   for (const change of [{ actor: 'other' }, { rootId: 'other' }, { generation: 'new' }, { lane: 'other' }])
     await expect(store.loadHandoff({ ...call, ...change }, id)).rejects.toThrow()
@@ -79,7 +88,7 @@ it('persists one claim across connections and never replays an indeterminate wak
   await expect(store.advance(call, id, 2, 0, 'completed')).resolves.toMatchObject({ state: 'completed' })
 })
 
-it.each(['paused', 'cancelled', 'expired', 'revoked'] as const)(
+posix.each(['paused', 'cancelled', 'expired', 'revoked'] as const)(
   'fences late login notifications when %s',
   async (state) => {
     const { id, store, open, grant } = await fixture()
@@ -105,7 +114,7 @@ it.each(['paused', 'cancelled', 'expired', 'revoked'] as const)(
   },
 )
 
-it('invalidates a claimed continuation during asynchronous rebinding', async () => {
+posix('invalidates a claimed continuation during asynchronous rebinding', async () => {
   const { id, store, open } = await fixture()
   const wake = store.resolver(call, async (claim, abort, current) => {
     expect(await current()).toBe(true)
@@ -116,7 +125,7 @@ it('invalidates a claimed continuation during asynchronous rebinding', async () 
   expect(await wake(id, 1, 'continue', signal)).toMatchObject({ state: 'cancelled' })
 })
 
-it('rejects injected login data, stale grants and aborted parks', async () => {
+posix('rejects injected login data, stale grants and aborted parks', async () => {
   const { id, store, grant } = await fixture()
   const h = { ...(await store.loadHandoff(call, id)), id: 'second' }
   const extra = { ...h, credentials: 'private' }
@@ -127,7 +136,7 @@ it('rejects injected login data, stale grants and aborted parks', async () => {
   await expect(store.loadHandoff(call, h.id)).rejects.toThrow()
 })
 
-it('extends only the live snapshot, fences the old deadline and cannot revive expiry', async () => {
+posix('extends only the live snapshot, fences the old deadline and cannot revive expiry', async () => {
   const { id, grant, store, open } = await fixture()
   const h = await store.loadHandoff(call, id)
   expect(() => store.extend(call, { ...h, expiresAt: new Date(grant.now).toISOString() })).toThrow()
@@ -142,7 +151,7 @@ it('extends only the live snapshot, fences the old deadline and cannot revive ex
   expect((await open().loadHandoff(call, id)).state).toBe('expired')
 })
 
-it('stops a claimed read on concurrent pause and rejects the old control epoch', async () => {
+posix('stops a claimed read on concurrent pause and rejects the old control epoch', async () => {
   const { id, store, open } = await fixture()
   const other = open()
   const resolve = store.resolver(call, async (h, abort, current) => {
@@ -154,7 +163,15 @@ it('stops a claimed read on concurrent pause and rejects the old control epoch',
   expect(await resolve(id, 3, 'continue', signal)).toEqual({ revision: 3, state: 'paused' })
 })
 
-it.each(['lost-exit', 'wrong-app', 'lost-initial-view', 'lost-choice-view', 'lost-recheck-view', 'manual'])(
+const interruptions = [
+  'lost-exit',
+  'wrong-app',
+  'lost-initial-view',
+  'lost-choice-view',
+  'lost-recheck-view',
+  'manual',
+]
+posix.each(interruptions)(
   'requires the old session to exit and the original view to stay current through handoff (%s)',
   async (scenario) => {
     const { store, id } = await fixture()
@@ -219,7 +236,7 @@ it.each(['lost-exit', 'wrong-app', 'lost-initial-view', 'lost-choice-view', 'los
   },
 )
 
-it('scopes a live viewer to one tool and allows exactly one response per revision', async () => {
+posix('scopes a live viewer to one tool and allows exactly one response per revision', async () => {
   const { store, id } = await fixture()
   type Source = Parameters<HandoffViewer>[1]
   const shown: Source[] = []
@@ -266,7 +283,7 @@ it('scopes a live viewer to one tool and allows exactly one response per revisio
   expect(checks).toBe(1)
 })
 
-it('does not attach a finding to a newer paused revision or replay the closed check', async () => {
+posix('does not attach a finding to a newer paused revision or replay the closed check', async () => {
   const { store, id, open } = await fixture()
   const peer = open()
   let probes = 0
@@ -292,7 +309,7 @@ it('does not attach a finding to a newer paused revision or replay the closed ch
   expect(probes).toBe(1)
 })
 
-it('never probes after a cancellation commits while Desktop confirmation is pending', async () => {
+posix('never probes after a cancellation commits while Desktop confirmation is pending', async () => {
   const { store, id, open } = await fixture()
   let observed = false
   const result = await controlHandoff(
@@ -316,7 +333,7 @@ it('never probes after a cancellation commits while Desktop confirmation is pend
   expect(observed).toBe(false)
 })
 
-it('discards a late notification when a viewer leaves the session', async () => {
+posix('discards a late notification when a viewer leaves the session', async () => {
   const { store, id } = await fixture()
   const life = new AbortController()
   const h = await store.loadHandoff(call, id)

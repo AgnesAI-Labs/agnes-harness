@@ -13,7 +13,8 @@ import { computerAccess } from '../src/computer-access.mjs'
 
 // Protocol 4 grants no longer issue history receipts. Seed an old receipt on
 // disk to exercise the same offline reader and Desktop revocation boundary.
-it('binds legacy Desktop history to the original app, actor and chat across revocation', async () => {
+const posix = it.skipIf(typeof process.getuid !== 'function')
+posix('binds legacy Desktop history to the original app, actor and chat across revocation', async () => {
   const home = historyHome()
   const owner = syntheticCall
   const access = computerAccess(
