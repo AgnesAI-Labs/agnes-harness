@@ -6,6 +6,8 @@ The [working rules](../packages/code/prompts/minimal-doctrine.md) are part of th
 
 The preset offers `edit`, `read`, `shell` and `write`. It turns off post-turn title and suggestion requests. The agent receives the supplied time limit and threshold updates. The final countdown starts when at most 60 seconds and at most half the initial time remain. The value is measured per request, stored as `x/core/turn-time` and excluded from later conversation history. Other audit events describe image labels, the text following compaction, a tool-free closing request and changes to the requested thinking level.
 
+For timed runs with the built-in unattended prompt, the existing 50%, 75% and 90% time notices cover saving a working candidate, reserving time to verify refinements and preserving the last checked result. They use the same recorded `core:turn-limits` note across tasks. No separate model call or automatic rollback is involved.
+
 ## Keep evidence before the container is removed
 
 Use a fresh private run directory and an isolated AGH home per session. Keep launch scripts, proxy logs, credentials and verifier inputs outside the agent workspace. Capture `--mode stream-json` into `agh-stream.jsonl`. For a fresh session confirm that the first event is `session/start`, with the expected preset, version, platform and available model settings. A build from a Git checkout or a commit archive records its commit. An unversioned source copy cannot supply that value. An existing session reports its original opening row. The CLI clears `systemPrompt.config` in the streamed copy and keeps the provider and digest. Other text and the separate prompt file still require a privacy review.

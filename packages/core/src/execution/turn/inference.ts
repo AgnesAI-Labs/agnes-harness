@@ -314,13 +314,14 @@ export async function assembleRequestPrefix(
     })
   // A live note rather than a stable section: it changes with each turn's trigger, so the system
   // prompt stays cacheable and an attended turn after it clears the note instead of rebuilding.
-  if (isUnattended(t)) {
-    const binding = s.d.systemPrompt
-    const includeSourceContract =
-      s.preset.name === 'minimal-code' &&
-      s.preset.model.promptSections?.includes('minimal-doctrine') === true &&
-      (!binding ||
-        (binding.provider.id === 'agnes.system-prompt' && binding.config.fullOverride === undefined))
+  const unattended = isUnattended(t)
+  const binding = s.d.systemPrompt
+  const minimalCode =
+    unattended &&
+    s.preset.name === 'minimal-code' &&
+    s.preset.model.promptSections?.includes('minimal-doctrine') === true &&
+    (!binding || (binding.provider.id === 'agnes.system-prompt' && binding.config.fullOverride === undefined))
+  if (unattended) {
     contribs.push({
       op: 'core:unattended',
       promptSections: [
@@ -328,7 +329,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t), includeSourceContract),
+          text: unattendedNote(language, hasClarificationCallback(t), minimalCode),
           delivery: 'live-note',
         },
       ],
@@ -336,7 +337,7 @@ export async function assembleRequestPrefix(
   }
   // Limits the turn runs under (time, steps, a prompt's credit cap), and how much of the nearest is
   // used: a live note for the same reason as above, re-sent only when it crosses a threshold.
-  const limits = turnLimitSection(s, t, language)
+  const limits = turnLimitSection(s, t, language, minimalCode)
   if (limits) contribs.push({ op: 'core:turn-limits', promptSections: [limits] })
   const merged = mergeContributions(contribs, t.snapshot)
   if (mode === 'request')

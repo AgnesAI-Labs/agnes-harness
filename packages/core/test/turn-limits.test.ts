@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { REQUEST_NOTE_CLOSE, REQUEST_NOTE_OPEN } from '../src/request/derive.js'
 import { NOTE_LANGUAGE, noteLanguageLine } from '../src/request/note-language.js'
+import type { PinnedSystemPrompt } from '../src/request/system-prompt.js'
 import { requestTimeout, turnTimeLimit } from '../src/step/time-limit.js'
 import { turnRefusesApproval } from '../src/step/turn-restore.js'
 import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -26,7 +27,7 @@ async function limitNotes(log: Log): Promise<string[]> {
 }
 
 /** A session whose clock moves by the next delta each time the model calls `read`. */
-async function clocked(deltasMs: number[], preset = presetDefaults()) {
+async function clocked(deltasMs: number[], preset = presetDefaults(), systemPrompt?: PinnedSystemPrompt) {
   let now = T0
   const deltas = [...deltasMs]
   const registry = new ToolRegistry()
@@ -48,7 +49,13 @@ async function clocked(deltasMs: number[], preset = presetDefaults()) {
     textTurn('done'),
     textTurn('next'),
   ])
-  const opened = await openSession({ provider, registry, preset, clock: () => now })
+  const opened = await openSession({
+    provider,
+    registry,
+    preset,
+    clock: () => now,
+    ...(systemPrompt ? { systemPrompt } : {}),
+  })
   return {
     ...opened,
     provider,
@@ -108,6 +115,48 @@ const lastTime = (request: Request | undefined): string | undefined =>
     ?.slice(FRAMED.length, -REQUEST_NOTE_CLOSE.length)
 
 describe('turn limits the model is told about', () => {
+  it.each(['default', 'attended', 'standard', 'sections', 'override', 'custom', 'steps'])(
+    'uses delivery advice only on unattended minimal-code time thresholds (%s)',
+    async (mode) => {
+      const preset = presetDefaults()
+      preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
+      preset.model.promptSections = mode === 'sections' ? ['tools-direct'] : ['minimal-doctrine']
+      const { session, log, provider } = await clocked([50_000, 25_000, 15_000], preset, {
+        config: mode === 'override' ? { fullOverride: 'User instructions' } : {},
+        provider: {
+          id: mode === 'custom' ? 'custom' : 'agnes.system-prompt',
+          version: '1.0.0',
+          defaults: () => [],
+          compose: (_config, sections) => sections,
+        },
+      })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'do it' }],
+        actor: mode === 'attended' ? actor : { ...actor, attrs: { interaction: 'unattended' } },
+        ...(mode === 'steps' ? { maxSteps: 6 } : { timeLimitMs: 100_000 }),
+      })
+      await session.acceptInput()
+      expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+      const notes = await limitNotes(log)
+      expect(notes).toHaveLength(mode === 'steps' ? 2 : 4)
+      if (mode === 'default') {
+        expect(notes[1]).toContain('For a requested file, save a working candidate')
+        expect(notes[2]).toContain('time to test the change')
+        expect(notes[3]).toContain('Keep the last verified result')
+        for (const [i, note] of notes.entries()) {
+          expect(JSON.stringify(provider.requests[i]?.messages)).toContain(JSON.stringify(note).slice(1, -1))
+        }
+      } else {
+        expect(notes[1]).toContain('Prioritise the core requirement')
+        expect(JSON.stringify(provider.requests)).not.toContain('save a working candidate')
+      }
+      for (const note of notes) expect(note.endsWith(ENGLISH)).toBe(true)
+      expect(provider.requests).toHaveLength(4)
+      for (const request of provider.requests) expect(request.system).toBe(provider.requests[0]?.system)
+      await session.close()
+    },
+  )
+
   it('states the limits at turn start, then once each at 50%, 75% and 90% of the nearest, as live notes', async () => {
     // Fractions of the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97 per cent.
     const { session, log, provider } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
