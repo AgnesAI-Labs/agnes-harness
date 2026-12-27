@@ -380,6 +380,8 @@ export function windowsInstaller(
   }
 
   return {
+    // Explicit removal retains the channel registry, including its rollback protection.
+    firstInstall: () => checked(() => !readState(localAppData, channel).state),
     get app() {
       return generation()
     },

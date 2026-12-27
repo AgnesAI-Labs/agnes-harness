@@ -25,6 +25,175 @@ it('selects a native Desktop helper only for supported targets and respects expl
 })
 
 it.each([
+  'timeout',
+  'pending',
+  'restart',
+  'removed',
+  'disabled',
+  'foreign',
+  'untrusted',
+  'wrong-digest',
+  'cancel',
+  'failure',
+  'probe-failure',
+  'slow-probe',
+  'switching-version',
+  'disabled-during-probe',
+  'wrong-channel',
+])(
+  'recovers only confirmed Windows CU activation (%s)',
+  async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-cu-recovery-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const digest = `sha256-${'a'.repeat(64)}`
+    writeFileSync(
+      join(dir, 'bundled-plugin-digests.json'),
+      JSON.stringify({ 'bundled-plugins/computer-use': digest }),
+    )
+    const commands: string[] = []
+    const existing = [
+      'restart',
+      'removed',
+      'probe-failure',
+      'slow-probe',
+      'switching-version',
+      'disabled-during-probe',
+      'wrong-channel',
+    ].includes(mode)
+    const probing = Promise.withResolvers<void>()
+    const resumeProbe = Promise.withResolvers<void>()
+    let holdRead = false
+    const resumeRead = Promise.withResolvers<void>()
+    const installing = Promise.withResolvers<void>()
+    const finishInstall = Promise.withResolvers<void>()
+    let installed = false
+    let reads = 0
+    const controller = computerUseController(
+      {
+        entry: join(dir, 'agnes.mjs'),
+        home: dir,
+        workspace: dir,
+        node: process.execPath,
+        windowsRelease: true,
+      },
+      {},
+      true,
+      { snapshot: () => ({}) },
+      async (_node: string, [_entry, ...args]: string[], options: { timeout: number }) => {
+        const cmd = args.slice(0, 2).join(' ')
+        commands.push(cmd)
+        if (cmd === 'plugins add') {
+          if (mode === 'failure') throw Object.assign(Error('DENIED'), { code: 1, stderr: 'DENIED' })
+          if (mode === 'pending')
+            throw Object.assign(Error('pending'), {
+              code: 1,
+              stderr: 'command failed',
+            })
+          if (mode === 'cancel') controller.dispose()
+          expect(options.timeout).toBeGreaterThan(60_000)
+          throw Object.assign(Error('timeout'), { killed: true, signal: 'SIGTERM', code: null })
+        }
+        if (cmd === 'package status') {
+          reads++
+          if (holdRead) {
+            holdRead = false
+            await resumeRead.promise
+          }
+          const row = {
+            id: '@agnes/computer-use',
+            source: {
+              type: 'file',
+              ref: mode === 'foreign' ? 'file:./other' : 'file:./bundled-plugins/computer-use',
+            },
+            desired:
+              mode === 'disabled' || (mode === 'disabled-during-probe' && reads > 1)
+                ? 'installed-disabled'
+                : 'enabled',
+            actual: mode === 'timeout' && reads === 2 ? 'starting' : 'running',
+            trusted: mode !== 'untrusted',
+            integrity:
+              mode === 'switching-version' && reads === 1
+                ? 'previous'
+                : mode === 'wrong-digest'
+                  ? 'different'
+                  : digest,
+            actualIntegrity: mode === 'switching-version' ? (reads < 3 ? 'previous' : digest) : undefined,
+          }
+          return {
+            stdout: JSON.stringify({
+              packages: mode === 'failure' || (!existing && reads === 1) ? [] : [row],
+            }),
+          }
+        }
+        if (cmd === 'computer-use status') {
+          if (mode === 'probe-failure') throw Error('UNVERIFIED_HELPER')
+          if (mode === 'slow-probe') {
+            probing.resolve()
+            await resumeProbe.promise
+          }
+          if (!installed)
+            throw Object.assign(Error('missing'), {
+              code: 1,
+              stdout: JSON.stringify({
+                installed: false,
+                ready: false,
+                channel: mode === 'wrong-channel' ? 'debug' : 'release',
+                firstInstall: mode !== 'removed',
+              }),
+            })
+          return { stdout: '{"installed":true}' }
+        }
+        if (cmd !== 'computer-use install') throw Error(cmd)
+        if (mode === 'slow-probe') {
+          installing.resolve()
+          await finishInstall.promise
+        }
+        if (mode === 'switching-version') expect(reads).toBeGreaterThanOrEqual(3)
+        installed = true
+        return { stdout: '{"installed":true}' }
+      },
+    )
+    if (mode === 'slow-probe') {
+      const startup = controller.defaults()
+      await probing.promise
+      expect(await controller.enabled()).toBe(true)
+      expect((await controller.handle('summary')).enabled).toBe(true)
+      holdRead = true
+      const inFlight = controller.enabled()
+      resumeProbe.resolve()
+      await installing.promise
+      resumeRead.resolve()
+      expect(await inFlight).toBe(false)
+      expect(await controller.enabled()).toBe(false)
+      finishInstall.resolve()
+      await startup
+      expect(await controller.enabled()).toBe(true)
+    } else if (
+      mode === 'timeout' ||
+      mode === 'restart' ||
+      mode === 'pending' ||
+      mode === 'switching-version'
+    ) {
+      await Promise.all([controller.defaults(), controller.defaults()])
+      await controller.defaults()
+      expect(commands.filter((c) => c === 'computer-use install')).toHaveLength(1)
+      expect(await controller.enabled()).toBe(true)
+    } else {
+      if (existing) await controller.defaults()
+      else await expect(controller.defaults()).rejects.toThrow()
+      if (mode === 'probe-failure') expect(await controller.enabled()).toBe(true)
+      expect(commands).not.toContain('computer-use install')
+    }
+    expect(commands.filter((c) => c === 'plugins add')).toHaveLength(
+      existing && mode !== 'switching-version' ? 0 : 1,
+    )
+    if (mode === 'cancel') expect(reads).toBe(1)
+    if (mode === 'failure') expect(reads).toBe(7)
+  },
+  15_000,
+)
+
+it.each([
   'first-install',
   'windows-install',
   'staged',
