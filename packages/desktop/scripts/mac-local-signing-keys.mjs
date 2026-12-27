@@ -168,7 +168,7 @@ export function validateSigningFiles(files, { now = new Date(), warnDays = DEFAU
     throw new Error('RSA private key (code.pem) does not match X.509 certificate (cert.pem).')
   }
 
-  if (Array.isArray(cert.keyUsage) && !cert.keyUsage.includes(CODE_SIGNING_EKU_OID)) {
+  if (!Array.isArray(cert.keyUsage) || !cert.keyUsage.includes(CODE_SIGNING_EKU_OID)) {
     throw new Error('Certificate in cert.pem does not include the codeSigning extended key usage.')
   }
 
@@ -499,6 +499,10 @@ export function verifySignedAppBundle({
   }
 }
 
+function parseNonNegativeInt(value) {
+  return /^\d+$/u.test(value) ? Number(value) : Number.NaN
+}
+
 export function parseCliArgs(argv) {
   const options = {
     command: null,
@@ -534,8 +538,8 @@ export function parseCliArgs(argv) {
     else if (arg === '--out-dir') options.outDir = next()
     else if (arg === '--dir') options.dir = next()
     else if (arg === '--out-file') options.outFile = next()
-    else if (arg === '--days') options.days = Number.parseInt(next(), 10)
-    else if (arg === '--warn-days') options.warnDays = Number.parseInt(next(), 10)
+    else if (arg === '--days') options.days = parseNonNegativeInt(next())
+    else if (arg === '--warn-days') options.warnDays = parseNonNegativeInt(next())
     else if (arg === '--env-name') options.envName = next()
     else if (arg === '--app') options.appPath = next()
     else if (arg === '--expected-fingerprint') options.expectedFingerprint = next()

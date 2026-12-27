@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -192,6 +193,45 @@ describe('macOS fixed local signing keys script', () => {
 
     const mismatchedEd25519 = { ...filesA, 'manifest.pub': filesB['manifest.pub'] }
     expect(() => encodeSigningBundle(mismatchedEd25519)).toThrow(/manifest\.pem.*manifest\.pub/)
+
+    const noEkuDir = join(work, 'no-eku')
+    await mkdir(noEkuDir, { recursive: true })
+    const openssl =
+      (process.platform === 'darwin'
+        ? ['/opt/homebrew/opt/openssl@3/bin/openssl', '/usr/local/opt/openssl@3/bin/openssl'].find((p) =>
+            existsSync(p),
+          )
+        : undefined) ?? 'openssl'
+    execFileSync(
+      openssl,
+      [
+        'req',
+        '-new',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-x509',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=No Code Signing EKU',
+        '-addext',
+        'basicConstraints=critical,CA:false',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-keyout',
+        join(noEkuDir, 'code.pem'),
+        '-out',
+        join(noEkuDir, 'cert.pem'),
+      ],
+      { stdio: 'pipe' },
+    )
+    const noEkuFiles = {
+      ...filesA,
+      'code.pem': await readFile(join(noEkuDir, 'code.pem'), 'utf8'),
+      'cert.pem': await readFile(join(noEkuDir, 'cert.pem'), 'utf8'),
+    }
+    expect(() => encodeSigningBundle(noEkuFiles)).toThrow(/codeSigning extended key usage/)
   })
 
   it('rejects expired certificates and warns when fewer than 90 days remain', async () => {
