@@ -1,6 +1,6 @@
+import { ANSI_RE, createAnsi, TuiTheme } from '@agnes/cli-tui'
 import type { UsageView } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { ANSI_RE, createAnsi } from '../src/tui/ansi.js'
 import {
   contextPressure,
   formatContextUsage,
@@ -13,7 +13,6 @@ import {
   formatUsdMicros,
 } from '../src/tui/format-usage.js'
 import { displayWidth } from '../src/tui/terminal.js'
-import { TuiTheme } from '../src/tui/theme.js'
 
 const PLAIN = new TuiTheme('mono').ansi(createAnsi('none'))
 

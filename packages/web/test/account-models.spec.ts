@@ -17,7 +17,7 @@ async function openAccountSettings(page: Page, defaultAccountId: string | null, 
         import {Button, createRegionRenderer} from '@agnes/web-ui'
         import {createSettingsController} from '@agnes/web-admin/settings'
         import {setLocaleTranslator} from '@agnes/web-foundation/locale-bridge'
-        import {renderSettingsMarkup} from './src/settings-region'
+        import {renderSettingsMarkup} from '@agnes/web-units/shell'
         import {zhT} from './test/helpers/locale'
 
         setLocaleTranslator(zhT)

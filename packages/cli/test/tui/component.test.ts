@@ -1,5 +1,5 @@
+import { createAnsi, TuiTheme } from '@agnes/cli-tui'
 import { describe, expect, it } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
 import {
   type Component,
   CURSOR_MARKER,
@@ -13,7 +13,6 @@ import {
 } from '../../src/tui/component.js'
 import { tt } from '../../src/tui/locale-extended.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { Composer } from '../../src/tui/views/composer.js'
 import { UserMessage } from '../../src/tui/views/message.js'
 

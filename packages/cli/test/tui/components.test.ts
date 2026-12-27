@@ -1,6 +1,5 @@
-import { FilterSelect } from '@agnes/cli-tui'
+import { createAnsi, FilterSelect, TuiTheme } from '@agnes/cli-tui'
 import { expect, it, vi } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
 import { Text } from '../../src/tui/component.js'
 import { Box, dialogBox } from '../../src/tui/components/box.js'
 import { fitLine } from '../../src/tui/components/line.js'
@@ -9,7 +8,6 @@ import { Loader } from '../../src/tui/components/loader.js'
 import { Select } from '../../src/tui/components/select.js'
 import { Renderer } from '../../src/tui/renderer.js'
 import { displayWidth, FakeTerminal } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 import { screenOf } from './harness.js'
 
 it('expands Box by default with exact borders and blocks hidden child input when collapsed', () => {

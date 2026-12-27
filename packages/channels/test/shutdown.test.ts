@@ -1,9 +1,7 @@
-import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type { MessageRef } from '../src/adapter.js'
 import type { RunnerConfig } from '../src/runner/config.js'
 import { createRunner } from '../src/runner/runner.js'
-import { installShutdown } from '../src/runner/shutdown.js'
 import { createFakeClient, FakeChannel } from '../testkit/index.js'
 
 const config: RunnerConfig = {
@@ -35,83 +33,6 @@ const inboundMessage = {
 }
 
 const log = { info() {}, warn() {}, error() {} }
-
-describe('installShutdown', () => {
-  it('stops intake, drains, and exits zero once', async () => {
-    const calls: string[] = []
-    const exits: number[] = []
-    const signals = new EventEmitter()
-    const shutdown = installShutdown(
-      {
-        stopIntake() {
-          calls.push('intake')
-        },
-        async stop(options) {
-          calls.push(`stop:${options?.drainMs}`)
-        },
-      },
-      { drainMs: 50, exit: (code) => exits.push(code), signalSource: signals },
-    )
-
-    signals.emit('SIGTERM')
-    await vi.waitFor(() => expect(exits).toEqual([0]))
-    signals.emit('SIGINT')
-
-    expect(calls).toEqual(['intake', 'stop:50'])
-    expect(exits).toEqual([0])
-    shutdown.dispose()
-    expect(signals.listenerCount('SIGTERM')).toBe(0)
-    expect(signals.listenerCount('SIGINT')).toBe(0)
-  })
-
-  it('exits 130 immediately on a second signal and suppresses the late zero exit', async () => {
-    const calls: string[] = []
-    const exits: number[] = []
-    let resolveStop!: () => void
-    const shutdown = installShutdown(
-      {
-        stopIntake() {
-          calls.push('intake')
-        },
-        stop() {
-          calls.push('stop')
-          return new Promise<void>((resolve) => {
-            resolveStop = resolve
-          })
-        },
-      },
-      { drainMs: 5_000, exit: (code) => exits.push(code), signals: [] },
-    )
-
-    shutdown.trigger('SIGTERM')
-    await vi.waitFor(() => expect(calls).toEqual(['intake', 'stop']))
-    shutdown.trigger('SIGTERM')
-    expect(exits).toEqual([130])
-    resolveStop()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(exits).toEqual([130])
-    shutdown.dispose()
-  })
-
-  it('bounds a stuck runner and clears its timer', async () => {
-    vi.useFakeTimers()
-    try {
-      const exits: number[] = []
-      const shutdown = installShutdown(
-        { stopIntake() {}, stop: () => new Promise<void>(() => undefined) },
-        { drainMs: 10, exit: (code) => exits.push(code), signals: [] },
-      )
-
-      shutdown.trigger('SIGINT')
-      await vi.advanceTimersByTimeAsync(10)
-      expect(exits).toEqual([0])
-      expect(vi.getTimerCount()).toBe(0)
-      shutdown.dispose()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
 
 describe('runner shutdown drain', () => {
   it('rejects new intake but flushes work admitted before shutdown', async () => {

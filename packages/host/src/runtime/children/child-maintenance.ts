@@ -12,12 +12,6 @@ export type ChildCandidate = {
   keepReason?: string
 }
 
-export type RepairResult = {
-  childKey: string
-  action: 'processed' | 'skipped' | 'blocked'
-  reason: string
-}
-
 const KEEP_PHASES = new Set(['kept_dirty', 'kept_unmerged', 'inspection_failed', 'cleanup_failed'])
 
 export function sessionsDbPath(dataDir: string): string {
@@ -60,18 +54,4 @@ export function listChildCandidates(dbPath: string): ChildCandidate[] {
   } finally {
     db.close()
   }
-}
-
-export function repairChildCandidates(_dbPath: string, _limit = 50, _now = Date.now()): RepairResult[] {
-  return [
-    {
-      childKey: '_v1',
-      action: 'skipped',
-      reason: 'automatic repair is disabled in this release',
-    },
-  ]
-}
-
-export function maintenanceTick(dbPath: string): RepairResult[] {
-  return repairChildCandidates(dbPath, 50)
 }

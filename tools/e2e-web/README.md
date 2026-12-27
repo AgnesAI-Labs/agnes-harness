@@ -66,7 +66,7 @@ separate from this gate.
 
 The required GitHub status is **Web E2E gate** from `.github/workflows/e2e-web.yml`. It aggregates
 all thirty-two macOS 15 and eighteen Linux Web jobs, all six Linux fast-test shards and the separate
-Linux contracts job (including `pnpm test:story`) and three migrated-heavy shards; a failed or
+Linux contracts job (including `pnpm test:story`); a failed or
 cancelled dependency fails the aggregate. macOS uses twenty-eight explicit file/flow lists for regular
 cases, plus two candidate-review jobs and two narrow jobs. Linux uses sixteen explicit lists plus the
 same two narrow jobs; Playwright's count-based `--shard` cannot balance cases that range from two
@@ -123,9 +123,7 @@ The local command shares two workers with per-test scheduling. CI runs the platf
 listed above with one worker per runner, so concurrent daemon/worker/Chromium trees do not
 compete on the same small runner. The complete `pnpm test` fast tier runs in six independent
 Vitest shards with one worker each; typechecks, structural guards and kernel regressions run
-once in a separate contracts job. The process/data-heavy files listed in
-`tools/ci/heavy-migrations.json` run in three additional required shards, retaining all coverage
-when a file is moved out of fast. Fast shards upload per-case JSON durations and list cases above
+once in a separate contracts job. Fast shards upload per-case JSON durations and list cases above
 two seconds in the job summary, with runner capacity and peak RSS in the log. CI uses one isolated
 fork so Vite and dependency transforms have CPU headroom; test deadlines are unchanged.
 All shards and contracts remain required by the aggregate,

@@ -1,5 +1,5 @@
+import { CURSOR_MARKER, createAnsi } from '@agnes/cli-tui'
 import { describe, expect, it, vi } from 'vitest'
-import { CURSOR_MARKER, createAnsi } from '../../src/tui/ansi.js'
 import { Renderer } from '../../src/tui/renderer.js'
 import {
   detectCapabilities,

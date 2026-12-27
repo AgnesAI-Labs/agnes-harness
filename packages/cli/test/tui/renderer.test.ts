@@ -1,7 +1,7 @@
+import { FooterRenderer } from '@agnes/cli-tui'
 import type { UINode } from '@agnes/protocol'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type Component, CURSOR_MARKER, Text, VStack } from '../../src/tui/component.js'
-import { FooterRenderer } from '../../src/tui/footer-renderer.js'
 import { Renderer, type ScreenRenderer } from '../../src/tui/renderer.js'
 import { FakeTerminal } from '../../src/tui/terminal.js'
 import { Timeline } from '../../src/tui/views/timeline.js'
