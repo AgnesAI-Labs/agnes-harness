@@ -26,6 +26,8 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   let busy = false
   let guide
   let initializing
+  let probingHelper = false
+  const blockingStartup = () => !!initializing && !probingHelper
   let setupFailed = false
   const lifetime = new AbortController()
   const windows = paths.windowsDevelopment || paths.windowsRelease
@@ -53,6 +55,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   const active = (row) =>
     bundled(row) &&
     row.integrity === digest &&
+    (row.actualIntegrity === undefined || row.actualIntegrity === digest) &&
     row.trusted === true &&
     row.desired === 'enabled' &&
     row.actual === 'running'
@@ -92,6 +95,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         throw error
       })
       .finally(() => {
+        probingHelper = false
         initializing = undefined
       })
     return initializing
@@ -107,15 +111,20 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     if (staged || upgrade) return enable(true)
     if (!windows || !active(row)) return
     // A previous launch may have stopped between activation and the first install.
-    const device = await helperStatus()
+    // A running bundle stays usable during this optional probe. A failed probe
+    // cannot establish a missing helper and must not latch a setup failure.
+    probingHelper = true
+    const device = await helperStatus().catch(() => {
+      lifetime.signal.throwIfAborted()
+    })
     if (
-      device?.installed === false &&
-      device.firstInstall === true &&
-      device.channel === (paths.windowsRelease ? 'release' : 'debug') &&
-      active(await plugin())
-    ) {
-      await run('computer-use', 'install', '--json')
-    }
+      device?.installed !== false ||
+      device.firstInstall !== true ||
+      device.channel !== (paths.windowsRelease ? 'release' : 'debug')
+    )
+      return
+    probingHelper = false
+    if (active(await plugin())) await run('computer-use', 'install', '--json')
   }
   async function helperStatus() {
     return JSON.parse(
@@ -312,10 +321,16 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     cancelGuide: () => guide?.cancel(),
     status,
     summary,
-    enabled: async () => !initializing && !setupFailed && active(await plugin()),
+    async enabled() {
+      if (blockingStartup() || setupFailed) return false
+      const row = await plugin()
+      // The probe may have confirmed a missing helper while status was in flight.
+      return !blockingStartup() && !setupFailed && active(row)
+    },
     async handle(action, value) {
-      // Only control requests wait for startup. Keep settings available for repair after a failure.
-      if (initializing) await initializing.catch(() => {})
+      // Serialize changes with recovery, but allow reads during the optional probe.
+      const reading = action === 'status' || action === 'summary'
+      if (initializing && (!reading || !probingHelper)) await initializing.catch(() => {})
       if (action === 'status') return status()
       if (action === 'summary') return summary()
       if (busy) throw Error('Busy')

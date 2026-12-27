@@ -36,6 +36,8 @@ it.each([
   'cancel',
   'failure',
   'probe-failure',
+  'slow-probe',
+  'switching-version',
   'disabled-during-probe',
   'wrong-channel',
 ])(
@@ -53,9 +55,17 @@ it.each([
       'restart',
       'removed',
       'probe-failure',
+      'slow-probe',
+      'switching-version',
       'disabled-during-probe',
       'wrong-channel',
     ].includes(mode)
+    const probing = Promise.withResolvers<void>()
+    const resumeProbe = Promise.withResolvers<void>()
+    let holdRead = false
+    const resumeRead = Promise.withResolvers<void>()
+    const installing = Promise.withResolvers<void>()
+    const finishInstall = Promise.withResolvers<void>()
     let installed = false
     let reads = 0
     const controller = computerUseController(
@@ -85,6 +95,10 @@ it.each([
         }
         if (cmd === 'package status') {
           reads++
+          if (holdRead) {
+            holdRead = false
+            await resumeRead.promise
+          }
           const row = {
             id: '@agnes/computer-use',
             source: {
@@ -97,7 +111,13 @@ it.each([
                 : 'enabled',
             actual: mode === 'timeout' && reads === 2 ? 'starting' : 'running',
             trusted: mode !== 'untrusted',
-            integrity: mode === 'wrong-digest' ? 'different' : digest,
+            integrity:
+              mode === 'switching-version' && reads === 1
+                ? 'previous'
+                : mode === 'wrong-digest'
+                  ? 'different'
+                  : digest,
+            actualIntegrity: mode === 'switching-version' ? (reads < 3 ? 'previous' : digest) : undefined,
           }
           return {
             stdout: JSON.stringify({
@@ -107,6 +127,10 @@ it.each([
         }
         if (cmd === 'computer-use status') {
           if (mode === 'probe-failure') throw Error('UNVERIFIED_HELPER')
+          if (mode === 'slow-probe') {
+            probing.resolve()
+            await resumeProbe.promise
+          }
           if (!installed)
             throw Object.assign(Error('missing'), {
               code: 1,
@@ -120,21 +144,49 @@ it.each([
           return { stdout: '{"installed":true}' }
         }
         if (cmd !== 'computer-use install') throw Error(cmd)
+        if (mode === 'slow-probe') {
+          installing.resolve()
+          await finishInstall.promise
+        }
+        if (mode === 'switching-version') expect(reads).toBeGreaterThanOrEqual(3)
         installed = true
         return { stdout: '{"installed":true}' }
       },
     )
-    if (mode === 'timeout' || mode === 'restart' || mode === 'pending') {
+    if (mode === 'slow-probe') {
+      const startup = controller.defaults()
+      await probing.promise
+      expect(await controller.enabled()).toBe(true)
+      expect((await controller.handle('summary')).enabled).toBe(true)
+      holdRead = true
+      const inFlight = controller.enabled()
+      resumeProbe.resolve()
+      await installing.promise
+      resumeRead.resolve()
+      expect(await inFlight).toBe(false)
+      expect(await controller.enabled()).toBe(false)
+      finishInstall.resolve()
+      await startup
+      expect(await controller.enabled()).toBe(true)
+    } else if (
+      mode === 'timeout' ||
+      mode === 'restart' ||
+      mode === 'pending' ||
+      mode === 'switching-version'
+    ) {
       await Promise.all([controller.defaults(), controller.defaults()])
       await controller.defaults()
       expect(commands.filter((c) => c === 'computer-use install')).toHaveLength(1)
       expect(await controller.enabled()).toBe(true)
     } else {
-      if (existing && mode !== 'probe-failure') await controller.defaults()
+      if (existing) await controller.defaults()
       else await expect(controller.defaults()).rejects.toThrow()
+      if (mode === 'probe-failure') expect(await controller.enabled()).toBe(true)
       expect(commands).not.toContain('computer-use install')
     }
-    expect(commands.filter((c) => c === 'plugins add')).toHaveLength(existing ? 0 : 1)
+    expect(commands.filter((c) => c === 'plugins add')).toHaveLength(
+      existing && mode !== 'switching-version' ? 0 : 1,
+    )
     if (mode === 'cancel') expect(reads).toBe(1)
     if (mode === 'failure') expect(reads).toBe(7)
   },
