@@ -438,23 +438,26 @@ describe('macOS fixed local signing keys script', () => {
     }
   })
 
-  it('rejects malformed CLI integer flags and non-darwin codesign without --skip-codesign', async () => {
+  it('rejects malformed CLI integer flags, invalid warnDays before side effects, and non-darwin codesign', async () => {
     for (const badDays of ['30days', '-1', '1.5', 'abc']) {
-      const parsed = parseCliArgs(['--generate', '--out-dir', '/tmp/unused', '--days', badDays])
-      expect(Number.isNaN(parsed.days)).toBe(true)
-      expect(() => generateLocalSigningKeys({ outDir: '/tmp/unused', days: parsed.days })).toThrow(
-        /Invalid certificate validity days/,
+      expect(() => parseCliArgs(['--generate', '--out-dir', '/tmp/unused', '--days', badDays])).toThrow(
+        /Invalid value for --days/,
       )
     }
     for (const badWarn of ['90days', '-5', '1.5', 'abc']) {
-      const parsed = parseCliArgs(['--validate-env', '--warn-days', badWarn])
-      expect(Number.isNaN(parsed.warnDays)).toBe(true)
-      expect(() =>
-        validateSigningEnv({ env: { [DEFAULT_ENV_NAME]: 'unused' }, warnDays: parsed.warnDays }),
-      ).toThrow()
+      expect(() => parseCliArgs(['--validate-env', '--warn-days', badWarn])).toThrow(
+        /Invalid value for --warn-days/,
+      )
     }
 
     const work = await makeTempDir()
+    const untouchedDir = join(work, 'must-not-be-created')
+    expect(() => generateLocalSigningKeys({ outDir: untouchedDir, warnDays: -1 })).toThrow(/Invalid warnDays/)
+    expect(existsSync(untouchedDir)).toBe(false)
+    expect(() => validateSigningEnv({ env: { [DEFAULT_ENV_NAME]: 'unused' }, warnDays: Number.NaN })).toThrow(
+      /Invalid warnDays/,
+    )
+
     const fakeApp = join(work, 'Agnes Harness.app')
     const runtimeDir = join(fakeApp, 'Contents', 'Resources', 'runtime')
     await mkdir(runtimeDir, { recursive: true })

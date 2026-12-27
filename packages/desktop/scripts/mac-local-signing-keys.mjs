@@ -114,10 +114,14 @@ function resolveOpenSslBinary(platform) {
   return 'openssl'
 }
 
-export function validateSigningFiles(files, { now = new Date(), warnDays = DEFAULT_WARN_DAYS } = {}) {
+function assertWarnDays(warnDays) {
   if (!Number.isInteger(warnDays) || warnDays < 0) {
     throw new Error(`Invalid warnDays "${String(warnDays)}". Expected a non-negative integer.`)
   }
+}
+
+export function validateSigningFiles(files, { now = new Date(), warnDays = DEFAULT_WARN_DAYS } = {}) {
+  assertWarnDays(warnDays)
   if (!files || typeof files !== 'object' || Array.isArray(files)) {
     throw new Error('Signing bundle "files" must be an object.')
   }
@@ -257,6 +261,7 @@ export function encodeSigningBundle(files, options = {}) {
 }
 
 export function parseSigningBundle(rawBase64, options = {}) {
+  assertWarnDays(options.warnDays ?? DEFAULT_WARN_DAYS)
   if (typeof rawBase64 !== 'string') {
     throw new Error('Signing bundle value must be a non-empty base64 string.')
   }
@@ -326,6 +331,7 @@ export function generateLocalSigningKeys({
   now,
   warnDays = DEFAULT_WARN_DAYS,
 } = {}) {
+  assertWarnDays(warnDays)
   if (!Number.isInteger(days) || days < 1 || days > 36500) {
     throw new Error(
       `Invalid certificate validity days "${String(days)}". Expected an integer from 1 to 36500.`,
@@ -403,6 +409,7 @@ export function packLocalSigningKeys({
   now = new Date(),
   warnDays = DEFAULT_WARN_DAYS,
 } = {}) {
+  assertWarnDays(warnDays)
   const targetFile = assertSafeExternalPath(outFile, { repoRoot, kind: 'file' })
   const files = readSigningDirectory(dir)
   const { bundleBase64, meta } = encodeSigningBundle(files, { now, warnDays })
@@ -425,6 +432,7 @@ export function validateSigningEnv({
   now = new Date(),
   warnDays = DEFAULT_WARN_DAYS,
 } = {}) {
+  assertWarnDays(warnDays)
   const raw = env[envName]
   if (typeof raw !== 'string' || raw.trim().length === 0) {
     throw new Error(`Missing required environment variable ${envName}.`)
@@ -441,6 +449,7 @@ export function restoreLocalSigningKeys({
   now = new Date(),
   warnDays = DEFAULT_WARN_DAYS,
 } = {}) {
+  assertWarnDays(warnDays)
   const targetDir = assertSafeExternalPath(outDir, { repoRoot, kind: 'directory' })
   const raw = env[envName]
   if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -517,8 +526,11 @@ export function verifySignedAppBundle({
   }
 }
 
-function parseNonNegativeInt(value) {
-  return /^\d+$/u.test(value) ? Number(value) : Number.NaN
+function parseNonNegativeInt(flag, value) {
+  if (!/^\d+$/u.test(value)) {
+    throw new Error(`Invalid value for ${flag}: expected a non-negative integer.`)
+  }
+  return Number(value)
 }
 
 export function parseCliArgs(argv) {
@@ -556,8 +568,8 @@ export function parseCliArgs(argv) {
     else if (arg === '--out-dir') options.outDir = next()
     else if (arg === '--dir') options.dir = next()
     else if (arg === '--out-file') options.outFile = next()
-    else if (arg === '--days') options.days = parseNonNegativeInt(next())
-    else if (arg === '--warn-days') options.warnDays = parseNonNegativeInt(next())
+    else if (arg === '--days') options.days = parseNonNegativeInt(arg, next())
+    else if (arg === '--warn-days') options.warnDays = parseNonNegativeInt(arg, next())
     else if (arg === '--env-name') options.envName = next()
     else if (arg === '--app') options.appPath = next()
     else if (arg === '--expected-fingerprint') options.expectedFingerprint = next()
