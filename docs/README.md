@@ -141,7 +141,7 @@ Every page under `docs/` has English and Simplified Chinese editions. Use the la
 
 ## Maintenance and licensing
 
-[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [First npm release](maintainers/first-npm-release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
+[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [Desktop release guide](maintainers/desktop-release.md) · [First npm release](maintainers/first-npm-release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
 
 Frontend maintainers: [UI consistency](develop/ui-consistency.md), [UI registry APIs](develop/ui-extension-registries.md), [UI coverage](develop/ui-coverage.md), [terminology](develop/ui-glossary.md).
 
