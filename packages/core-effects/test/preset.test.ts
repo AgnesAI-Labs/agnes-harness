@@ -59,7 +59,7 @@ describe('preset view', () => {
     )
     expect(d.progressCheck).toEqual({ everySteps: 0 })
     expect(d.telemetry).toEqual({ invariants: false, timing: false })
-    expect(d.recovery).toEqual({ unknownChild: 'model' })
+    expect(d).not.toHaveProperty('recovery')
     expect(d.deferred).toEqual({ pollMs: 2000 })
     expect(d.depthLimit).toBe(2)
     expect(d.generationLimit).toBe(1)
@@ -184,7 +184,6 @@ describe('preset view', () => {
       progressCheck: { everySteps: 7 },
       compaction: { enabled: false, reserveTokens: 47, keepRecentTokens: 53, agentCallable: false },
       telemetry: { invariants: 'strict', timing: true },
-      recovery: { unknownChild: 'human' },
       deferred: { pollMs: 59 },
       depthLimit: 5,
       generationLimit: 4,

@@ -60,14 +60,13 @@ describe('host assembly stays split into stages', () => {
     ).find((fn) => fn.name === 'assemble')
     expect(assemble?.lines).toBeLessThanOrEqual(MAX_ASSEMBLE_FUNCTION_LINES)
   })
-  it('only the Computer Use module (and the public export barrel) names an OS driver backend', () => {
+  it('does not import retired Computer Use drivers anywhere in Host', () => {
     const osBackend = /@agnes\/host-computer-use\/computer-use\/(?:windows|macos|linux)-driver-/
     const hostSrc = join(root, 'packages/host/src')
     expect(existsSync(hostSrc)).toBe(true)
     const offenders = listSourceFiles(hostSrc)
       .filter((file) => osBackend.test(readFileSync(file, 'utf8')))
       .map((file) => relative(hostSrc, file).split(sep).join('/'))
-      .filter((file) => file !== 'index.ts' && !file.startsWith('runtime/computer-use/'))
     expect(offenders).toEqual([])
   })
 })

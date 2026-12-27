@@ -112,7 +112,10 @@ export function toolInvocationContext(
         ? { historyTool: s.d.bindHistoryTool(s.d.log, s.lane, call.name, signal) }
         : {}),
       toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
-      listTools: () => visibleCatalog(s, t.snapshot, computerUseAllowed).defs.slice(),
+      listTools: () =>
+        visibleCatalog(s, t.snapshot, computerUseAllowed).defs.filter(
+          (d) => t.snapshot.byName.get(d.name)?.executionDomain !== 'host-native-action',
+        ),
       ...planPorts(s),
       requestCompaction: (i) => {
         t.compactionRequested = i ?? null

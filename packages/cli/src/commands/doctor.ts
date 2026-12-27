@@ -106,12 +106,6 @@ export async function doctorCommand(
   parsed: ParsedArgs,
   deps: DoctorCommandDeps,
 ): Promise<{ text: string; json: Section[]; exitCode: number }> {
-  if (parsed.include !== undefined || parsed.skip !== undefined)
-    return {
-      text: '--include and --skip are only supported by doctor computer-use',
-      json: [],
-      exitCode: 2,
-    }
   if (parsed.positional[0] === 'subagents') {
     const result = await doctorSubagents(deps, { repair: parsed.repair, json: parsed.json })
     return { text: result.text, json: [result.section], exitCode: result.exitCode }

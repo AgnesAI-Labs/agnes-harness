@@ -9,7 +9,7 @@ export const DEFAULT_SEGMENT: Readonly<Partial<Record<PluginTab, PluginSegment>>
   skills: 'market',
 }
 /** Built-in capabilities that are not packages; each opens a detail whose settings tab holds its configuration. */
-export const CAPABILITIES = ['search', 'computer-use', 'subagents'] as const
+export const CAPABILITIES = ['search', 'subagents'] as const
 export type Capability = (typeof CAPABILITIES)[number]
 export type PluginsRoute = Readonly<{
   tab: PluginTab
@@ -91,7 +91,7 @@ export type PluginPage =
         | 'install'
       id: string
     }>
-  | Readonly<{ kind: 'add-plugin' | 'add-mcp' | 'operations' | 'search-engine' }>
+  | Readonly<{ kind: 'computer-control' | 'add-plugin' | 'add-mcp' | 'operations' | 'search-engine' }>
 
 const ITEM_KINDS = [
   'plugin',
@@ -106,7 +106,7 @@ const ITEM_KINDS = [
   'run',
   'install',
 ] as const
-const FORM_KINDS = ['add-plugin', 'add-mcp', 'operations', 'search-engine'] as const
+const FORM_KINDS = ['computer-control', 'add-plugin', 'add-mcp', 'operations', 'search-engine'] as const
 
 /** The route segment for a page: `search`, `plugin:<id>`, `skill-market:<id>`, `add-plugin`. */
 export function pluginPageId(page: PluginPage): string {
@@ -135,6 +135,7 @@ export function pluginPage(segment: string): PluginPage | undefined {
 /** The tab a page is opened from; its list stays under it. Undefined keeps the current tab. */
 export function pluginPageTab(page: PluginPage): PluginTab | undefined {
   switch (page.kind) {
+    case 'computer-control':
     case 'capability':
     case 'plugin':
     case 'external':

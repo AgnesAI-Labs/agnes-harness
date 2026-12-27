@@ -26,14 +26,10 @@ import {
   type Ack,
   type Actor,
   type AdminModelAdapter,
-  type ComputerUseDoctorParams,
-  type ComputerUseDoctorResult,
-  type ComputerUseOperationResult,
-  type ComputerUsePermissionsStatusResult,
-  type ComputerUseStatusResult,
   type CostLedger,
   type EventEnvelope,
   type ExtUiResponseParams,
+  isRetiredOutcomeDecision,
   type ParticipantListResult,
   type ParticipantParams,
   publicRejectionRpc,
@@ -54,7 +50,6 @@ import {
   SessionUndoParams,
 } from '@agnes/protocol/gen/agnes-v1'
 import { runQueued } from '../command-queue.js'
-import { createBlockedComputerUseControlPlane } from '../computer-use-control.js'
 import { authenticatedInputActor } from '../delivered-by.js'
 import { registerFileUpload } from '../file-upload.js'
 import { enqueueFollowUp } from '../follow-up-runner.js'
@@ -123,17 +118,6 @@ export type AgnesContext = LocalContext & {
    * what it takes. Absent, or failing, the list of models is left whole.
    */
   modelAdapters?: () => Promise<readonly Pick<AdminModelAdapter, 'id' | 'capabilities'>[]>
-  /** Host-owned, read-only locked-package mutation readiness. Absence is reported as unknown. */
-  lockedPackageMutations?: Readonly<{ status(): unknown }>
-  /** Present only when Host completed platform-scoped production admission. */
-  computerUse?: Readonly<{
-    status(): unknown
-    doctor?(params: ComputerUseDoctorParams): Promise<unknown>
-    operationStart?(kind: 'install' | 'update' | 'restart'): unknown
-    operationStatus?(operationId?: string): unknown
-    operationCancel?(operationId: string): unknown
-    setSessionYolo(session: Readonly<{ key: string; lane: string }>, enabled: boolean): Promise<void>
-  }>
   forkSession: (
     sessionId: string,
     at: number,
@@ -175,6 +159,7 @@ export function indexApprovalTicket(
   const value = event.data as import('@agnes/protocol').DecisionSnapshot
   if (
     value.handle.sessionId !== sessionKey ||
+    isRetiredOutcomeDecision(value.request) ||
     value.result ||
     value.invalidation ||
     value.consumption ||
@@ -317,24 +302,6 @@ async function serializeSessionMutation<T>(session: object, key: string, work: (
 }
 
 const FAMILIES: Array<Family & { when?: (cx: AgnesContext) => boolean }> = [
-  {
-    name: 'computer-use',
-    methods: ['_agnes/v1/computerUse.status'],
-    guidance: 'read-only admission status; blocked reports never start or repair a driver',
-  },
-  {
-    name: 'computer-use',
-    methods: [
-      '_agnes/v1/computerUse.permissions.status',
-      '_agnes/v1/computerUse.permissions.grant',
-      '_agnes/v1/computerUse.doctor',
-      '_agnes/v1/computerUse.operation.start',
-      '_agnes/v1/computerUse.operation.status',
-      '_agnes/v1/computerUse.operation.cancel',
-    ],
-    guidance: 'local-owner diagnostics and explicit macOS system permission setup',
-    when: (cx) => cx.authKind === 'local' && cx.credentialKind === 'local',
-  },
   {
     name: 'diagnostics',
     methods: [
@@ -586,7 +553,6 @@ export function registerAgnes(
   registerSessionJobs(ep, cx.sessionServices, requireOwner, cx.registry.permissionScope ?? cx.registry)
   registerSessionGrants(ep, cx, requireOwner)
   registerToolRecordReads(ep, cx, requireOwner)
-  const computerUseControl = createBlockedComputerUseControlPlane(cx.lockedPackageMutations, cx.computerUse)
   type GrantBindingParams = {
     sessionId: string
     toolId: string
@@ -650,41 +616,6 @@ export function registerAgnes(
     if (!grant) throw rpcError('APPROVAL_REJECTED', { reason: 'grant unavailable' })
     return grant
   })
-  ep.register('_agnes/v1/computerUse.status', async (_params, c): Promise<ComputerUseStatusResult> => {
-    // This handler is deliberately an admission-evidence gate report, not a probe. Authentication must have been
-    // established by initialize/authGate, and answering it must never resolve, install or start a
-    // driver. When the production evidence gate is complete a later contract may widen these closed states.
-    return computerUseControl.status(c.conn, _params)
-  })
-  ep.register(
-    '_agnes/v1/computerUse.permissions.status',
-    async (params, c): Promise<ComputerUsePermissionsStatusResult> =>
-      computerUseControl.permissionsStatus(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.permissions.grant',
-    async (params, c): Promise<ComputerUsePermissionsStatusResult> =>
-      computerUseControl.permissionsGrant(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.doctor',
-    async (params, c): Promise<ComputerUseDoctorResult> => computerUseControl.doctor(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.start',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationStart(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.status',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationStatus(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.cancel',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationCancel(c.conn, params),
-  )
   const neverAbort = (): AbortSignal => new AbortController().signal
   const generationGuard =
     (sessionId: string, generation?: number): (() => void) =>
@@ -736,7 +667,10 @@ export function registerAgnes(
     return {
       decisions: values.filter(
         (value) =>
-          !value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered'),
+          !isRetiredOutcomeDecision(value.request) &&
+          !value.consumption &&
+          !value.invalidation &&
+          (!value.result || value.result.reason === 'answered'),
       ),
     }
   })
@@ -757,6 +691,14 @@ export function registerAgnes(
         throw rpcError('CAPABILITY_DENIED', { code: 'APPROVAL_SOURCE_UNVERIFIED' })
       })
     const actor = await actorFor()
+    // Old clients may still have a ticket. Reject before delivering an answer
+    // or scheduling a continuation, including when a worker hosts the session.
+    const snapshots = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
+    const current = snapshots?.find(
+      (value) => value.handle.id === p.id && value.handle.sessionId === p.sessionId,
+    )
+    if (!current || isRetiredOutcomeDecision(current.request))
+      throw rpcError('APPROVAL_REJECTED', { code: 'APPROVAL_REJECTED', cause: { code: 'E_RELATION' } })
     const command = {
       handle: { id: p.id, sessionId: p.sessionId },
       revision: p.revision,
@@ -792,7 +734,13 @@ export function registerAgnes(
       const entry = cx.registry.require(p.sessionId)
       const values = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
       const target = values?.find((value) => value.handle.id === p.id)
-      if (!entry.inflight && (!target || (!target.consumption && !target.invalidation)))
+      if (
+        !entry.inflight &&
+        target &&
+        !isRetiredOutcomeDecision(target.request) &&
+        !target.consumption &&
+        !target.invalidation
+      )
         cx.continueFollowUps?.(entry, undefined, true)
       return receipt
     } catch (error) {
@@ -871,32 +819,7 @@ export function registerAgnes(
     return {
       effectiveFromSeq: await runQueued(cx.commandQueue, p.sessionId, neverAbort(), async () => {
         const session = cx.registry.require(p.sessionId).session
-        const computerUseSession = { key: session.key, lane: session.lane }
-        if (!cx.computerUse) return session.setYolo(p.enabled, actor)
-        if (!p.enabled) {
-          // Tighten the driver before publishing approval enforcement. A ledger failure can then
-          // only leave the native driver in the stricter standard mode.
-          await cx.computerUse.setSessionYolo(computerUseSession, false)
-          return session.setYolo(false, actor)
-        }
-        const effectiveFromSeq = await session.setYolo(true, actor)
-        try {
-          await cx.computerUse.setSessionYolo(computerUseSession, true)
-          return effectiveFromSeq
-        } catch (error) {
-          const failures: unknown[] = [error]
-          try {
-            await cx.computerUse.setSessionYolo(computerUseSession, false)
-          } catch (rollbackError) {
-            failures.push(rollbackError)
-          }
-          try {
-            await session.setYolo(false, actor)
-          } catch (rollbackError) {
-            failures.push(rollbackError)
-          }
-          throw new AggregateError(failures, 'Computer Use session YOLO mode switch failed')
-        }
+        return session.setYolo(p.enabled, actor)
       }),
     }
   })

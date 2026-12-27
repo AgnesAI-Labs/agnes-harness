@@ -114,8 +114,8 @@ export function checkTemplateShape(doc: unknown, name: string): asserts doc is R
     computerUse === undefined ||
     typeof computerUse !== 'object' ||
     computerUse === null ||
-    computerUse.enabled !== (name === 'local-dev') ||
-    computerUse.appAccess !== (name === 'local-dev' ? 'all' : 'allowlist') ||
+    computerUse.enabled !== false ||
+    computerUse.appAccess !== 'allowlist' ||
     !Array.isArray(computerUse.appAllowlist) ||
     computerUse.appAllowlist.length !== 0 ||
     typeof computerUse.capture !== 'object' ||
@@ -123,9 +123,7 @@ export function checkTemplateShape(doc: unknown, name: string): asserts doc is R
     typeof computerUse.retention !== 'object' ||
     computerUse.retention === null
   )
-    bad(
-      'computerUse must declare the reviewed local automatic or enterprise disabled defaults with an empty appAllowlist',
-    )
+    bad('computerUse must declare the reviewed disabled defaults with an empty appAllowlist')
   const reconcile = m.reconcile as
     | { point?: unknown; maxWaitMs?: unknown; [key: string]: unknown }
     | undefined

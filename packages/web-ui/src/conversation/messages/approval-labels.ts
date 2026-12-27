@@ -32,21 +32,10 @@ export const reasonLabelKeys: Record<string, string> = {
   subagent_scope: 'timeline.reason.subagentScope',
 }
 
-/** A reconciliation (did a call that lost its result run?) reads as the fact the person confirmed. */
-function reconcileStatus(node: ApprovalNode, t: Translate): string | undefined {
-  if (!node.reconcile) return undefined
-  if (node.state === 'pending') return t('activity.reconcile.pending')
-  if (node.state !== 'decided' || !node.decision || node.decision.reason === 'stopped') return undefined
-  if (node.decision.verdict.startsWith('allow')) return t('activity.reconcile.ran')
-  if (node.decision.verdict === 'rejected') return t('activity.reconcile.notRan')
-  return undefined
-}
-
 export const approvalStatus = (node: ApprovalNode, t: Translate) =>
   (node.purpose === 'business.confirm' && node.decision?.reason === 'full-access'
     ? `${t('timeline.reason.fullAccessBusiness')} · ${node.decision.byLabel ?? ''}`
     : undefined) ??
-  reconcileStatus(node, t) ??
   ((node.state === 'decided' || (node.state === 'expired' && node.decision?.reason === 'stopped')) &&
   node.decision
     ? (() => {

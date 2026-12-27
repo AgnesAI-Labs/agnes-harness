@@ -10,7 +10,6 @@ const hosts = [
   'host',
   'host-common',
   'host-infrastructure',
-  'host-computer-use',
   'host-artifacts',
   'host-extensions',
   'host-providers',

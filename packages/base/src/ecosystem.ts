@@ -5,7 +5,6 @@ import { gitWorktreeKind } from '@agnes/git-worktree-contract'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { type BundledPlugin, extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import compactionExtension from '../extensions/compaction/src/index.js'
-import { createComputerUseExtension } from '../extensions/computer-use/src/index.js'
 import contextRulesExtension from '../extensions/context-rules/src/index.js'
 import deliverablesExtension from '../extensions/deliverables/src/index.js'
 import { createFollowUpHintExtension } from '../extensions/follow-up-hint/src/index.js'
@@ -224,11 +223,6 @@ const bundled = {
   'agnes/plan-mode': (): BundledPlugin => planModeExtension,
   'agnes/mcp-resources': (): BundledPlugin => mcpResourcesExtension,
   'agnes/schedule': (): BundledPlugin => createScheduleExtension(),
-  'agnes/computer-use': (init: SeamInitContext): BundledPlugin => {
-    if (!init.computerUseBackendProvider)
-      throw new Error('computer-use extension requires the Host-owned backend provider')
-    return createComputerUseExtension(init.computerUseBackendProvider, init.computerUseOptions)
-  },
   'agnes/session-query': (init: SeamInitContext): BundledPlugin =>
     createSessionQueryExtension({
       dataDir: init.profile.dataDir,

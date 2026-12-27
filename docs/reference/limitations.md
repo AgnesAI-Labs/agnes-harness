@@ -26,7 +26,7 @@ Use this page to decide whether AGH fits your trial or integration. It distingui
 | Hooks / extension migration | 17 hook categories through ctx.hooks; ordinary filesystem backend entries require agnes.plugins with apiRange. Legacy third-party agnes.extensions entries are refused |
 | Models | Provider catalogs and contracts determine capabilities. Automated documentation demos use local model fixtures; external-model quality and tool selection need separate verification |
 | Programmatic tools | Local macOS/Linux PTC is supported; Windows and remote execution are unavailable. Stateless CPython is experimental; see [code workflows](../guide/code-workflows.md) |
-| Computer Use | Linux admission is disabled in the pinned driver lock; installing a desktop does not enable it. Windows driver admission is separate from full Windows product and command-sandbox acceptance |
+| Computer Use | Desktop builds for macOS and Windows x64 include the plugin and native helper. Access requires authorization. Linux is unsupported. |
 | Desktop / system integration | Packaged macOS and Windows builds support signed updates from 0.1.1, with user confirmation to install. Linux requires manual updates. No registration for startup at login. See [upgrades](../guide/install.md#data-format-and-upgrade). |
 | Domain / enterprise | Business APIs, identity, data, and deployment policies need scenario-specific integration and acceptance; see [FDE](../guide/why-agh.md) |
 | Performance / evaluation | No leadership or improvement figures without fixed models, budgets, tasks, and reproducible measurement |

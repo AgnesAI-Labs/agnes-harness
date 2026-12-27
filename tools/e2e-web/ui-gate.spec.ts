@@ -42,7 +42,6 @@ const pages = [
   'application',
   'history',
   'archived',
-  'computer-use',
   'general',
 ]
 

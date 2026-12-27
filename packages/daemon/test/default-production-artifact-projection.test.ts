@@ -227,7 +227,12 @@ describe('default durable production artifact projection', () => {
       {
         o: {
           config: { dataDir: item.dataDir },
-          profile: { name: 'p' },
+          profile: {
+            name: 'p',
+            get computerUse(): never {
+              throw Error('Ordinary artifact reads cannot require a Computer Use profile')
+            },
+          },
           sessionFactRead: (key: string) => async (q: { fromSeq?: number }) =>
             q.fromSeq !== 2
               ? [registration]

@@ -1,6 +1,7 @@
 import type { Event, Seq } from '@agnes/core-common/types'
 import type { ToolResult, UINode } from '@agnes/protocol'
 import { clipUtf16 } from './clip.js'
+import { settleComputerAction } from './computer-action.js'
 
 type ToolNode = Extract<UINode, { kind: 'tool' }>
 /** Apply tool outcomes and trusted argument refusals without changing the underlying audit rows. */
@@ -32,19 +33,41 @@ export function applyToolResultEvent(
     return
   }
   const result = event.data as ToolResult
+  const beforeDispatch =
+    event.origin === 'system' &&
+    event.trust === 'trusted' &&
+    node.status !== 'running' &&
+    node.computerAction?.phase !== 'executing' &&
+    node.computerAction?.phase !== 'settled'
   node.status =
     result.code === 'CANCELLED' || result.code === 'ABORTED' || result.cancelledBy
       ? 'cancelled'
       : result.isError
         ? 'failed'
         : 'completed'
-  node.resultPreview = clipUtf16(
-    result.content
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text ?? '')
-      .join(''),
-    4096,
-  )
+  if (node.computerAction) {
+    node.computerAction = settleComputerAction(node.computerAction, result, node.status, beforeDispatch)
+    // These public causes have no ComputerAction enum member. Only project
+    // the constant from a Core failure, never the tool's text or arguments.
+    const detail = result.structured
+    const code = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail.code : result.code
+    if (
+      event.origin === 'system' &&
+      event.trust === 'trusted' &&
+      result.isError &&
+      node.computerAction.phase === 'settled' &&
+      !node.computerAction.errorCode &&
+      (code === 'UNSUPPORTED' || code === 'TIMEOUT')
+    )
+      node.resultPreview = code
+  } else
+    node.resultPreview = clipUtf16(
+      result.content
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text ?? '')
+        .join(''),
+      4096,
+    )
   const details = result.structured
   // A failed child is an error result that still created a child: it names the child, a refusal
   // before creation does not. The delegation card follows the child, not the result's success.

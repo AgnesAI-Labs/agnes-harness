@@ -3,6 +3,7 @@ import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { ToolDef } from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
 import { userImagePolicy } from '@agnes/protocol-validation'
 import { sessionIdentity } from '../../loop/scope.js'
@@ -31,7 +32,9 @@ import { renderImage } from '../../request/image-rendition.js'
 import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
 import { originalToolNode, pendingLegacyImages } from '../../request/legacy-image-surface.js'
 import { restrictedToolImages } from '../../request/tool-image-policy.js'
+import { computerFrameRoute, computerFrames } from '../../request/transient-computer-frames.js'
 import type { SessionImpl } from '../../step/session.js'
+import { currentActionTool } from './computer-action.js'
 
 /** Truncation reasons already reported per session in this process: one diagnostic row each. */
 const reportedMediaWindows = new WeakMap<object, Set<RequestMediaScanTruncation['reason']>>()
@@ -101,6 +104,85 @@ function auxiliaryAxSomText(events: readonly Event[], media: LedgerPreparedReque
 
 type Turn = NonNullable<SessionImpl['turn']>
 type MediaRuntime = NonNullable<SessionImpl['d']['requestMedia']>
+type Prefix = NonNullable<Turn['lastPrefix']>
+export type FrameOffer = Readonly<{ key: string; tools: ReadonlyMap<string, string> }>
+
+// Keep the selecting request's destination in memory only. A later capture may still have
+// a live grant even though the model, endpoint or tool view changed since that request.
+const sentOffers = new WeakMap<Prefix, FrameOffer>()
+
+export function frameOffer(s: SessionImpl, offered: readonly ToolDef[]): FrameOffer | undefined {
+  if (!s.d.requestMedia?.toolImages) return
+  const tools = new Map<string, string>()
+  for (const view of offered) {
+    const source = currentActionTool(s, view.name)
+    if (source?.tool.meta.isOpenWorld !== true) continue
+    const { tool } = source
+    // The text projection replaces the model schema without changing the execution schema.
+    if ((view.modelParameters ?? view.parameters) === (tool.modelParameters ?? tool.parameters))
+      tools.set(view.name, source.binding)
+  }
+  if (!tools.size) return
+  const route = computerFrameRoute(s)
+  if (route) return { key: route.key, tools }
+}
+
+export function recordFrameOffer(prefix: Prefix, offer: FrameOffer | undefined) {
+  if (offer) sentOffers.set(prefix, offer)
+  return prefix
+}
+
+export function transientToolImages(
+  s: SessionImpl,
+  surface: readonly SurfaceNode[],
+  model: Prefix['model'],
+  offer: FrameOffer | undefined,
+) {
+  const runtime = s.d.requestMedia
+  const prefix = s.turn?.lastPrefix
+  const previous = prefix && sentOffers.get(prefix)
+  if (
+    !runtime?.toolImages ||
+    !offer ||
+    !previous ||
+    previous.key !== offer.key ||
+    prefix.model.route !== model.route ||
+    prefix.model.model !== model.model
+  )
+    return {}
+  const turn = s.op()?.meta.turn
+  const frames = []
+  const origins = new Set<string>()
+  for (const frame of computerFrames(s).candidates(surface)) {
+    const call = s.state.toolCalls.get(frame.toolUseId)
+    const result = surface.find((node) => node.seq === frame.seq)?.event
+    if (!call || call.turn !== turn || call.lane !== s.lane || !result) continue
+    const binding = offer.tools.get(call.name)
+    if (
+      !binding ||
+      previous.tools.get(call.name) !== binding ||
+      currentActionTool(s, call.name)?.binding !== binding ||
+      result.type !== 'tool/result' ||
+      result.origin !== `tool:${call.name}` ||
+      result.trust !== 'untrusted' ||
+      (result.lane ?? 'main') !== s.lane ||
+      result.sourceEventSeqs?.length !== 1 ||
+      result.sourceEventSeqs[0] !== call.seq
+    )
+      continue
+    frames.push(frame)
+    origins.add(result.origin)
+  }
+  if (!frames.length) return {}
+  return {
+    computer: {
+      frames,
+      limits: runtime.mediaLimits,
+      maxCaptures: runtime.toolImages.capture.maxImagesPerModelRequest,
+      captureSeqs: new Set(surface.filter((n) => origins.has(n.event.origin)).map((n) => n.seq)),
+    },
+  }
+}
 
 function mediaRoute(
   s: SessionImpl,

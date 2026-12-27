@@ -2,14 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
 import type { ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
 import { createDeploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
-import type {
-  Api,
-  AssistantMessageEvent,
-  Context,
-  Model,
-  ModelAuth,
-  ProviderStreamOptions,
-} from '@earendil-works/pi-ai'
+import type { AssistantMessageEvent, Context, ModelAuth, ProviderStreamOptions } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { isChatModelId } from '../../chat-model.js'
 import { estimatedUsage } from '../../output-budget.js'
@@ -33,6 +26,7 @@ import {
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage, emptyAdmissionError } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
+import { framePayload, registerFrameRoute } from './computer-frames.js'
 import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
@@ -55,7 +49,7 @@ import {
   StreamWatchdog,
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
-import { compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
+import { compatiblePayload, geminiToolSignatures, type PiStream, streamOverApi } from './wire.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -125,17 +119,9 @@ export type ManualRoute = RouteDecl & {
   keyless?: boolean
 }
 
-export { requireAbsoluteHttpUrl } from './route-url.js'
-
-// Only the async iteration is used, so that is all this asks for: a test can hand in a plain async
-// generator, and the real function satisfies it because its stream is one.
-export type PiStream = (
-  model: Model<Api>,
-  context: Context,
-  options?: ProviderStreamOptions,
-) => AsyncIterable<AssistantMessageEvent>
-
 export { toPiModel } from './request-output.js'
+export { requireAbsoluteHttpUrl } from './route-url.js'
+export type { PiStream } from './wire.js'
 
 const DEFAULT_MAX_RETRIES = 5
 
@@ -224,7 +210,10 @@ export class PiAdapter extends WireAdapter {
   }
 
   routes(): RouteDecl[] {
-    return [...this.manual.values()].map(({ models: _models, keyless: _keyless, ...decl }) => decl)
+    return [...this.manual.values()].map(({ models: _models, keyless: _keyless, ...decl }) => {
+      if (this.streamImpl === streamOverApi) registerFrameRoute(decl, this)
+      return decl
+    })
   }
 
   models(route: string): ModelRecord[] {
@@ -305,8 +294,10 @@ export class PiAdapter extends WireAdapter {
     const requestHeaders = this.requestHeaders(route, req)
     const dropThinking = record.thinkingReplay === 'drop'
     let context: Context
+    let frames: ReturnType<typeof framePayload>
     try {
       context = renderedContext(decl, record, req, this.providerId)
+      frames = framePayload(req, this, context, record)
     } catch (error) {
       yield {
         type: 'error',
@@ -335,10 +326,11 @@ export class PiAdapter extends WireAdapter {
       yield sendRefused
       return
     }
-    const prefix = physicalPrefixCapture(opts.observeTerminal, req, route)
+    // Prefix comparisons retain the previous serialized body. Keep terminal usage independent.
+    const prefix = frames ? undefined : physicalPrefixCapture(opts.observeTerminal, req, route)
     const localLimit =
       opts.beforePhysicalSend || decl.api === 'openai-codex-responses'
-        ? this.localBounds(route, req)?.requestBytes
+        ? piLocalBounds(decl, req, this.providerId, context)?.requestBytes
         : undefined
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
@@ -396,9 +388,10 @@ export class PiAdapter extends WireAdapter {
     } = attemptTransport(
       opts,
       transforms,
-      (bytes) => {
+      (bytes, extraBytes) => {
         checkPayloadBytes(bytes)
-        if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit) {
+        // The local envelope includes the image markers. Only their exact Base64 delta is additional.
+        if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit + extraBytes) {
           payloadError = 'Request exceeded its local transport bound'
           throw new Error(payloadError)
         }
@@ -407,6 +400,7 @@ export class PiAdapter extends WireAdapter {
       isOpenAIStream ? idleMs : undefined,
       captureMinimum,
       { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+      frames,
     )
     try {
       const pending = this.ledger.read(ledgerKey)
@@ -575,9 +569,10 @@ export class PiAdapter extends WireAdapter {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
             ...output,
             ...producer.options,
+            ...(frames ? { cacheRetention: 'none' as const } : {}),
             onPayload: (payload) => {
               compatiblePayload(decl.api, payload, req, dropThinking)
-              keepCacheBreakpointOnHistory(decl.api, payload, req)
+              if (!frames) keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
               checkPayloadBytes(serializedPayloadBytes(payload))

@@ -77,7 +77,7 @@ node agnes.mjs
 | Shell 命令 | 以 `!` 开头的一行作为 shell 命令运行，例如 `!git status`。草稿以 `!` 开头时，输入框的提示符 `❯` 变成强调色的 `!`。按 Enter 后，命令作为一次性任务发给 daemon，在会话的工作目录里运行（走和打开终端相同的沙箱与授权：只读或 plan 模式的会话、没有 `pty_open` 的预设都会拒绝），时间线里出现一张卡片，显示 `$ 命令`、实时输出（每 250 毫秒轮询一次，逐步放慢到每秒一次）以及退出码和用时。运行中按 Ctrl-C 向命令发 SIGINT，再按一次强制结束；命令运行期间 TUI 不会因 Ctrl-C 退出。命令运行超过 2 分钟会被停止（先 SIGTERM，2 秒后 SIGKILL）。结果出来后，草稿里会多一个 `[Shell #N]` 标记；命令、退出码和输出的最后 16 KiB 会随你的下一条消息发给模型，删掉标记则只留给自己。`!!命令` 运行方式相同，但不生成标记。命令和输出显示前会去掉控制字符和转义序列。通过 `--connect` 连接时命令在 daemon 所在主机上运行，卡片会注明；不支持此功能的旧 daemon 会提示“这个 daemon 不支持 ! 命令”。同一时间只运行一条命令，`!` 开头的行不会被当作提示词发给模型 |
 | 排队消息 | 回合进行中按 Enter，消息进入 daemon 队列，回合结束后自动发送；按 Alt+Enter 则插入正在运行的回合（该回合不接受插入时改为排队）。TUI 不保存任何队列，退出后队列仍在，会话的所有客户端都看得到。`/queue` 列出排队的消息，并按序号管理：`/queue edit N` 放回输入框修改（附件随下一条消息发送），`/queue drop N` 丢弃，`/queue now N` 停止当前回合并先发送这一条，`/queue steer N` 把它变成对当前回合的插入。输入框为空时按 Alt+↑ 取回最新的一条排队消息。对已发送或已删除的消息操作会提示这一点 |
 | 模型/预设 | `/model`、`/model primary ROUTE/MODEL`、`/preset NAME` |
-| 目标和桌面操作诊断 | `/goal` 查看当前目标。`/computer-use status` 和 `/doctor computer-use` 只读检查桌面操作状态。 |
+| 目标 | `/goal` 查看当前目标。 |
 | 工具 | `/tools` 列出本会话的工具，每个标明开或关，关着的会写明原因。`/tools deny 名称...` 关掉工具，`/tools only 名称...` 只留下这些；两者都会先用一句话确认，因为收紧在会话内无法撤销，输入 `/tools confirm` 才执行（`/tools cancel` 放弃）。名称必须是列表里的精确工具名，不支持通配符，出现未知名称会拒绝整个请求；在 `deny` 或 `only` 之后可以用 Tab 补全。它只能收紧：不可能打开 profile 或 preset 已经关掉的工具；想把工具找回来，要新建会话或从改动之前分叉。只有会话属主能操作，旧版 daemon 不支持时会明确说明，而不是假装生效 |
 | 上下文/用量 | `/context`、`/usage`、`/cost` |
 | 偏好 | `/config` 列出分散在其他命令里的 TUI 偏好（`/theme`、`/borders`、`/images`、`/vim`、`/notify`、`/mouse`、`/thinking`、`/todos`、`/statusline`、`/title`、`/raw`、`/heads-up`），显示各自的当前值和一条修改它的示例命令。`/config 名称 [值]` 原样执行对应的命令，所以 `/config vim on` 等于 `/vim on`（单独的 `/config theme` 会打开主题选择器）；其他名称显示用法。它不新增设置，也不新增存储 |
@@ -217,6 +217,8 @@ TUI 与 Web 中的 `/plan`、`/plan on`、`/plan off` 和 `/plan <说明>` 都�
 
 这些命令对应 Web 管理页，需要管理员连接。`agh plugins config get ID` 列出插件的配置行及当前值、schema 摘要和是否有效；schema 标为 `x-secret`、`writeOnly` 或 `credential-reference` 的字段，以及名字像凭据的键，文本和 `--json` 都显示为 `[redacted]`。配置值只从 JSON 文件读取，不走命令行：`agh plugins config validate ID [ROW] --file value.json` 只校验，`set` 先校验，值无效时不保存并以 1 退出。`agh plugins tree` 和 `generations` 显示插件树与运行代（generation）；`tree apply --file artifact.json` 与 `tree rollback` 会改变运行态，不带 `--yes` 只打印将要做什么。`agh app show` 和 `preview 插件#应用` 读取应用状态与同意预览，`app adopt` 同样需要 `--yes`。`agh package source-policy` 显示允许的包来源。后台的拒绝原样显示并以 1 退出。
 
+要检查电脑控制的连接和权限，请在 Desktop 打开 **插件 → 已安装 → 电脑控制**。如果所用的 CLI 包含电脑控制组件，也可以在系统终端中运行 `agh computer-use status` 或 `agh doctor computer-use`。
+
 ## 设置与凭据
 
 `agh settings` 修改与 Web 设置页相同的设置，需要管理员连接。不带 section 时列出全部：`model-slots`、`child-engines`、`auto-review`、`system-prompt`、`memory`、`observability`、`telemetry`、`search`、`session-defaults`（`telemetry` 控制活跃统计与 Session Log 上传）。`agh settings SECTION`（或 `get`）每个值输出一行，`--json` 输出 daemon 的原始返回。`agh settings SECTION set --file settings.json` 保存 JSON（`-` 读标准输入），保存前先按协议 schema 校验；多数 section 可以把 `get --json` 的结果改一改直接作为输入。`agh settings system-prompt set --text "..."` 替换整个系统提示词（需要 `--yes`；文本为空则移除替换）。`memory` 作用于 `--cwd` 指定的目录。`agh settings search test --text "查询" [PROVIDER]` 跑一次搜索。它与 `agh config` 不同：后者用于登录账号和输出生效的运行配置。
@@ -274,7 +276,7 @@ agh completion fish > ~/.config/fish/completions/agh.fish
 
 `agh -p --timeout 秒数` 让运行过久的任务停下来。`秒数` 是大于 0 且不超过 86400 的数字（可以带小数）。期限从发出提示词时开始计时。到期后，CLI 用与 Ctrl-C 相同的方式取消当前回合，向 stderr 写 `agh: timeout after 秒数s; turn cancelled (exit 124)`，并以 124 退出，这与 `timeout(1)` 的退出码一致。回合在取消生效之前已经结束时，保持它自己的退出码；收到信号时仍以信号的退出码为准。该期限还会作为单回合时间上限（`timeLimitMs`）随提示词发送，让模型知道截止时间和剩余时间（见[回合上限](headless.zh-CN.md#回合上限)）；取消仍由 CLI 执行。daemon 没有声明 `turnTimeLimit` 时不发送时间上限，也不会拒绝运行：CLI 照旧自行执行期限。值超出范围或没有 `-p` 时，在发出提示词之前以退出码 2 结束。
 
-`agh -p --output-file 文件` 在 stdout 输出之外，再把最终文本写入 `文件`（相对 `--cwd`，已存在则覆盖）；stdout 的内容不变。与 `--output-schema` 一起使用时，文件里是紧凑的 JSON 值。无论回合怎样结束都会写文件，回合没有文本时文件为空，这样脚本不会读到上一次的旧答案。文件无法写入时退出码为 1。没有 `-o` 简写：`-o` 已经是 `export`、`computer-use` 和 `diagnostics export` 的 `--out`。没有 `-p` 时退出码为 2。
+`agh -p --output-file 文件` 在 stdout 输出之外，再把最终文本写入 `文件`（相对 `--cwd`，已存在则覆盖）；stdout 的内容不变。与 `--output-schema` 一起使用时，文件里是紧凑的 JSON 值。无论回合怎样结束都会写文件，回合没有文本时文件为空，这样脚本不会读到上一次的旧答案。文件无法写入时退出码为 1。没有 `-o` 简写：`-o` 已经是 `export` 和 `diagnostics export` 的 `--out`。没有 `-p` 时退出码为 2。
 
 实现依据：[参数与 usage](../../packages/cli/src/args.ts)、[退出码](../../packages/cli/src/errors.ts)、[TUI 命令](../../packages/cli-tui/src/commands.ts)。
 

@@ -1,5 +1,6 @@
 import type { Translate } from '../../locales/index.js'
 import { baseToolTitle } from '../../tool-presentation.js'
+import { computerStep } from './computer-action.js'
 import type { ToolNode } from './context.js'
 
 /** What a step did, in the reader's terms. It names the row and counts toward the group summary. */
@@ -107,6 +108,7 @@ export interface ToolStep {
 
 /** Names one tool call as a step: a verb for its kind and the one thing it acted on. */
 export function toolStep(node: ToolNode, t: Translate, presentation?: { name: string }): ToolStep {
+  if (node.name === 'computer_use') return computerStep(node, t)
   if (node.presentation) {
     const view = node.presentation
     const scope = argument(node.argsPreview, ['path', 'file_path', 'object', 'batch', 'scope'])

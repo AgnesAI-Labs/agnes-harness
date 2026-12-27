@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
+import { indexApprovalTicket } from '../src/local/methods/agnes.js'
 import { openTestHost } from './host.js'
 
 const initialize = {
@@ -157,6 +159,72 @@ describe('participant RPC', () => {
     await opened.close()
   })
 
+  it('does not index, offer or forward old outcome tickets alongside a normal permission', async () => {
+    const opened = await openTestHost()
+    const endpoint = opened.endpoint({ resolveActor: opened.host.resolveActor.bind(opened.host) })
+    try {
+      await endpoint.handle(initialize)
+      const created = (await endpoint.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: { cwd: opened.dataDir, mcpServers: [] },
+      })) as { result: { sessionId: string } }
+      const { sessionId } = created.result
+      const session = opened.host.kernel.get(sessionId)!
+      const ordinary = pendingDecision('permission', { sessionId })
+      const old = pendingDecision('old', { sessionId, owner: 'core/unknown-outcome' })
+      old.request.spec.purpose = 'unknown-outcome'
+      const disguised = pendingDecision('disguised', { sessionId })
+      disguised.request.spec.purpose = 'unknown-outcome'
+      const answered = answeredDecision(
+        pendingDecision('answered', {
+          sessionId,
+          owner: 'core/unknown-outcome',
+        }),
+        4,
+      )
+      const tickets = { put: vi.fn(), get: vi.fn(), cwd: vi.fn(), gc: vi.fn() }
+      const snapshots = [old, disguised, answered, ordinary]
+      for (const data of snapshots)
+        indexApprovalTicket(tickets, sessionId, { type: 'decision/state', data } as never)
+      expect(tickets.put.mock.calls.map(([id]) => id)).toEqual(['permission'])
+      const list = vi.spyOn(session.decisions, 'list').mockResolvedValue(snapshots)
+      const decide = vi.spyOn(session, 'decideApproval')
+      try {
+        const response = await endpoint.handle({
+          jsonrpc: '2.0',
+          id: 3,
+          method: '_agnes/v1/decision.list',
+          params: { sessionId },
+        })
+        expect(response).toMatchObject({ result: { decisions: [ordinary] } })
+        for (const value of [old, disguised, answered, pendingDecision('filtered', { sessionId })]) {
+          const answer = await endpoint.handle({
+            jsonrpc: '2.0',
+            id: 4,
+            method: '_agnes/v1/approval.decide',
+            params: {
+              sessionId,
+              id: value.handle.id,
+              revision: 1,
+              commandId: 'late',
+              response: { option: 'allowed-once', value: null },
+            },
+          })
+          expect(answer).toMatchObject({ error: { code: -32009 } })
+        }
+        expect(decide).not.toHaveBeenCalled()
+      } finally {
+        list.mockRestore()
+        decide.mockRestore()
+      }
+    } finally {
+      await endpoint.close()
+      await opened.close()
+    }
+  })
+
   it('maps an asynchronously stale owned approval to APPROVAL_REJECTED', async () => {
     const opened = await openTestHost()
     const resolver = vi.fn(opened.host.resolveActor.bind(opened.host))
@@ -170,6 +238,9 @@ describe('participant RPC', () => {
         params: { cwd: opened.dataDir, mcpServers: [] },
       })) as { result: { sessionId: string } }
       const session = opened.host.kernel.get(created.result.sessionId)!
+      const list = vi
+        .spyOn(session.decisions, 'list')
+        .mockResolvedValue([pendingDecision('stale-owned', { sessionId: session.key })])
       const decide = vi
         .spyOn(session, 'decideApproval')
         .mockRejectedValue(Object.assign(new Error('approval already resolved'), { code: 'E_RELATION' }))
@@ -224,7 +295,9 @@ describe('participant RPC', () => {
         expect(rejected).not.toHaveProperty('error.data.reason')
         expect(JSON.stringify(rejected)).not.toContain('approval already resolved')
         expect(resolver).toHaveBeenCalledWith(endpoint.conn.credential, 'approval', created.result.sessionId)
+        expect(decide).toHaveBeenCalledOnce()
       } finally {
+        list.mockRestore()
         resolver.mockReset()
         decide.mockRestore()
       }

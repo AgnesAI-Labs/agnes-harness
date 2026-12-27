@@ -10,7 +10,7 @@ export function ApprovalMirror({ signatures = false }: { signatures?: boolean })
   const zh = useDocumentLanguage() === 'zh-CN'
   return view ? (
     <section className="application-panel">
-      <h3>{view.summary}</h3>
+      <h3>{view.kind === 'computer-access' ? (zh ? '电脑控制' : 'Computer Use') : view.summary}</h3>
       <p role="status">
         {view.kind === 'answered'
           ? zh
@@ -22,6 +22,12 @@ export function ApprovalMirror({ signatures = false }: { signatures?: boolean })
       </p>
       <Button
         onClick={() => {
+          if (view.kind === 'computer-access') {
+            document
+              .querySelector('#approval > [data-computer-approval]')
+              ?.dispatchEvent(new Event('agh-approval-focus'))
+            return
+          }
           const card = document.querySelector<HTMLElement>('#approval-content [data-approval-key]')
           card?.scrollIntoView?.({ block: 'nearest' })
           ;(card?.querySelector<HTMLButtonElement>('[data-approval-action]:not(:disabled)') ?? card)?.focus()

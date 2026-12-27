@@ -4,7 +4,7 @@ English | [简体中文](source-map.zh-CN.md)
 
 <a id="源码导航"></a>
 
-[Documentation](../README.md) · [Architecture](architecture.md)
+[Documentation](../README.md) · [Architecture](architecture.md) · [Computer Use unified design and parallel delivery plan](computer-use-design.md)
 
 Start with the behavior you want to change, then inspect the tests in the same row for its contract. To follow your first request, read CLI/Web → SDK → daemon/worker → Host/Core. Plugin authors can begin with Cordis, package governance, and frontend slots.
 
@@ -32,7 +32,7 @@ Links point to source at the same revision as this document. See [verification](
 | Agent Loops (default and Jev) | [loop-default](../../packages/loop-default/src), [loop-jev](../../packages/loop-jev/src) | [Loop plugin tests](../../packages/core/test/loop-plugin.test.ts), [Jev loop tests](../../packages/loop-jev/test) |
 | State authority, copies and recovery | [State ownership](state-ownership.md) | [Register verification](../../packages/core-ledger/test/tracker.test.ts) |
 | Provider kinds / shared lifecycle / combined catalog | [kind contract](../../packages/extension-api/src/provider-kind.ts), [service contract](../../packages/extension-api/src/service-provider.ts), [registry](../../packages/host-common/src/assemble/provider-registry.ts), [binding](../../packages/host-common/src/assemble/service-binding.ts), [selection](../../packages/host-providers/src/assemble/provider-selection.ts), [provider architecture](architecture-plugins.md) | [Registry and selection tests](../../packages/host/test/owners/host-common/test/assemble/provider-registry.test.ts), [service bindings](../../packages/host/test/service-bindings.test.ts), [Host assembly](../../packages/host/test/assemble/tool-providers.test.ts) |
-| Configuration / assembly / credentials / platforms | [host-common](../../packages/host-common/src), [host-infrastructure](../../packages/host-infrastructure/src), [host-computer-use](../../packages/host-computer-use/src), [host-artifacts](../../packages/host-artifacts/src), [host-extensions](../../packages/host-extensions/src), [host-providers](../../packages/host-providers/src), [Host runtime](../../packages/host/src/runtime), [host](../../packages/host/src), [system-node](../../packages/system-node/src) | [Host tests](../../packages/host/test) |
+| Configuration / assembly / credentials / platforms | [host-common](../../packages/host-common/src), [host-infrastructure](../../packages/host-infrastructure/src), [Native Computer Use](../../packages/computer-use), [host-artifacts](../../packages/host-artifacts/src), [host-extensions](../../packages/host-extensions/src), [host-providers](../../packages/host-providers/src), [Host runtime](../../packages/host/src/runtime), [host](../../packages/host/src), [system-node](../../packages/system-node/src) | [Host tests](../../packages/host/test) |
 | Error and secret sanitization | [error-sanitization](../../packages/error-sanitization/src) | [Sanitization tests](../../packages/error-sanitization/test) |
 | Models / stream parsing / optional adapters | [ai](../../packages/ai/src), [model-adapters](../../packages/model-adapters/src) | [AI tests](../../packages/ai/test), [Adapter tests](../../packages/model-adapters/test) |
 | Standard tools / seams | [base extensions](../../packages/base/extensions), [base](../../packages/base/src) | [Base tests](../../packages/base/test) |

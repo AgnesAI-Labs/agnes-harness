@@ -221,6 +221,8 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         const durable =
           typeof requestId === 'string' ? s.registers.decisionStates.get(requestId)?.value : undefined
         if (durable) {
+          // This also verifies pre-retirement histories. The live append
+          // check rejects new continuations of retired decisions.
           if (
             d?.trigger !== 'approval-resume' ||
             !['core/tool-permission', 'core/gate', 'core/unknown-outcome'].includes(durable.request.owner) ||

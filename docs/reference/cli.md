@@ -90,7 +90,7 @@ Choose print output with `--mode text|json|stream-json`. Use `agh -p --session I
 | `agh stats deviation --json` | Deviation statistics |
 | `agh conformance gateway --json` | Gateway conformance entry point |
 
-The forwarded commands (`daemon`, `mcp`, `resources`, `skills`, `serve`, `web`, `start`, `app`, `home`, `app-server`, `run`, `batch`, `runtime`, and `plugin`) pass remaining arguments to their own parsers. Do not freely mix ordinary run options into them. In the ordinary parser, `--data-dir` is accepted only by `computer-use rescue`. In their own parsers, `serve`/`web`/`start` accept `--data-dir`, and `daemon` accepts `--home`, `--profile`, `--workspace`, and `--data-dir`.
+The forwarded commands (`daemon`, `mcp`, `resources`, `skills`, `serve`, `web`, `start`, `app`, `home`, `app-server`, `run`, `batch`, `runtime`, `plugin`, and `ext`) pass remaining arguments to their own parsers. Do not freely mix ordinary run options into them. In their own parsers, `serve`/`web`/`start` accept `--data-dir`, and `daemon` accepts `--home`, `--profile`, `--workspace`, and `--data-dir`.
 
 <a id="包资源与-computer-use"></a>
 
@@ -102,7 +102,15 @@ Resources: `resources list|get|operation|cancel|enable|disable`; `skills list|re
 
 Permanent Skill deletion and priority actions use Web or the Node SDK. Shell/TUI Skills syntax remains the existing `list`/`refresh`/`trust` commands. Guessed `skills remove` and `skills priority` commands are invalid; see [Skills](../guide/skills.md).
 
-Computer Use: `status`, `install [--upgrade]`, `restart`, `operation [ID]`, `cancel ID`, `permissions status|grant`, and `rescue status|install|repair`. Diagnostics use `doctor computer-use [--include CHECK] [--skip CHECK] --json`. Commands with write, installation, or permission effects must not be run automatically as read-only diagnostics.
+Only the local macOS development build provides `agh computer-use install | status | permissions | start | demo | uninstall` and `agh doctor computer-use`. Use `status` for a read-only check. Installation, removal and permission setup require an explicit user action. Legacy driver controls have been retired.
+
+In a macOS Desktop build with a paired helper, open **Plugins → Installed → Computer Use**. The plugin starts disabled. Confirm activation, then enable both Accessibility and Screen Recording for AGH Computer Use. Input Monitoring is unnecessary. If macOS asks you to restart, follow the prompt and check both permissions again.
+
+Review the app name, identifier and scope on the in-chat approval card. **Allow** grants access for the session. **Always allow** saves access for a verifiable app. You can revoke saved grants in the plugin details. Step mode adds confirmation for actions that require review. Opening a stopped app and providing window images to the model require separate consent. Close sensitive windows before granting access.
+
+For a first test, open a blank document and ask the agent to `In the new TextEdit document, type "Hello"`. Writing requires an unambiguous empty field. If the outcome is uncertain, check the target app before retrying.
+
+Profiles under the same user can share an identical helper build. Check the removal prompt. Only the last profile removes the helper, and macOS retains its permission records. If the helper was moved away, run `agh computer-use install` from a registered profile to restore the same build. Installation refuses to overwrite a different app at the same path.
 
 Authoritative syntax: [args/usage](../../packages/cli/src/args.ts), [package](../../packages/cli/src/commands/package.ts), [resources](../../packages/resource-control-cli/src/resources.ts), [TUI package](../../packages/cli-tui/src/package-controller.ts).
 

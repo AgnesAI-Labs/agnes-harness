@@ -263,6 +263,7 @@ function applyTraceEventInner(state: TraceFoldState, event: EventEnvelope): void
       const span = state.spans.get(state.toolToSpan.get(data.toolUseId) ?? '')
       if (
         span &&
+        span.name !== 'computer_use' &&
         event.sourceEventSeqs?.includes(span.callSeq ?? span.startSeq) &&
         validateAgainst(ToolReviewFact, data.review).ok
       )

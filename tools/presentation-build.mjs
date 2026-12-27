@@ -8,6 +8,7 @@ import { assertClientExternals, clientPlatformExternals } from './web-client-ext
 
 export const presentationRoot = fileURLToPath(new URL('../', import.meta.url))
 export const presentationEntries = {
+  'computer-use': 'packages/computer-use/cua-ui/src/index.ts',
   judgment: 'packages/judgment-ui/src/index.tsx',
   superagent: 'packages/superagent-ui/src/index.tsx',
   browser: 'packages/package-manager/bundled-plugins/browser/src/browser.tsx',

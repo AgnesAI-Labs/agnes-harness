@@ -1,4 +1,3 @@
-import { captureToolResult } from '@agnes/base/computer-use'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { ArtifactRef, EventEnvelope } from '@agnes/protocol'
 
@@ -24,25 +23,24 @@ export function screenshotRow(sha256: string): EventEnvelope {
   } as unknown as EventEnvelope
 }
 
-export async function baselineCapture(
+// Persisted pre-plugin ledger data only. It cannot be issued as a native request.
+export function baselineCapture(
   ref: ArtifactRef,
   stripped: boolean | 'ref' | 'partial' | 'partial-image' | 'inventory',
 ) {
   const result = screenshotRow(ref.sha256)
-  const unused = async () => {
-    throw Error('unexpected artifact access')
+  const image = { artifact: ref, mime: 'image/png', width: 100, height: 100, digest: ref.sha256 }
+  const capture = {
+    ok: true,
+    action: 'capture',
+    mode: 'vision',
+    width: 100,
+    height: 100,
+    target: {},
+    elements: [],
+    total_elements: 0,
+    image,
   }
-  const capture = await captureToolResult(
-    {
-      mode: 'vision',
-      width: 100,
-      height: 100,
-      target: {},
-      elements: [],
-      image: { ref, mime: 'image/png', width: 100, height: 100, digest: ref.sha256 },
-    },
-    { artifacts: { put: unused, get: unused, submitJob: unused, poll: unused, cancel: unused } },
-  )
   const tool = { toolUseId: 'call-1', name: 'computer_use' }
   const envelope = (seq: number, type: string, data: unknown, extra = {}) =>
     ({
@@ -94,16 +92,21 @@ export async function baselineCapture(
       {
         ...(result.data as object),
         content: toLedgerContent(
-          stripped === 'ref' || stripped === 'inventory' ? [{ type: 'ref', ref }] : capture.content,
+          stripped === 'ref' || stripped === 'inventory'
+            ? [{ type: 'ref', ref }]
+            : [
+                { type: 'text', text: 'capture mode=vision 100x100\n0 interactable element(s):' },
+                { type: 'image', ref, mime: image.mime },
+              ],
         ),
-        artifactRefs: capture.content.flatMap((block) => (block.type === 'text' ? [] : [block.ref])),
+        artifactRefs: [ref],
         ...(stripped === 'partial'
           ? { structured: { ok: true, action: 'capture' } }
           : stripped === 'partial-image'
             ? { structured: { ok: true, action: 'capture', image: { artifact: {} } } }
             : stripped
               ? {}
-              : { structured: capture.structured }),
+              : { structured: capture }),
       },
       { origin: 'tool:computer_use', trust: 'untrusted', sourceEventSeqs: [1] },
     ),

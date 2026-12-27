@@ -10,9 +10,25 @@ const fail = (name: string, path: string): never => {
   })
 }
 
-/** Canonical consumer spellings; the original merged document remains the hash input. */
+// Only the two retired spellings (or an empty legacy section) can be discarded.
+// Keep unrelated fields, including permission settings, in validation and hashing.
+export function migratePreset(doc: PresetDoc): PresetDoc {
+  if (!Object.hasOwn(doc, 'recovery')) return doc
+  const { recovery, ...current } = doc
+  if (
+    !map(recovery) ||
+    Object.keys(recovery).some((key) => key !== 'unknown_child') ||
+    (Object.hasOwn(recovery, 'unknown_child') &&
+      recovery.unknown_child !== 'model' &&
+      recovery.unknown_child !== 'human')
+  )
+    fail(doc.name, 'recovery')
+  return current
+}
+
+/** Validate the projection while keeping the migrated document as the hash input. */
 export function validatedPresetViewInput(doc: PresetDoc): PresetDoc {
-  const canonical: PresetDoc = { ...doc }
+  const canonical = migratePreset(doc)
   const projection: PresetDoc = { ...canonical }
   if (canonical.composition !== undefined) checkCompositionPatch(canonical.composition)
   if (

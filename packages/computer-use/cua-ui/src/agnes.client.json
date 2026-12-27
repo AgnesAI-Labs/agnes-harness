@@ -1,0 +1,11 @@
+{
+  "client": {
+    "id": "agh-computer-use",
+    "entry": "./client.js",
+    "lifetime": "profile",
+    "slotCatalogVersion": "dsh-client-slots/v1",
+    "requiresBackendRows": ["ext:agnes.computer-use/main"],
+    "slots": [],
+    "services": ["aghdesktop.status", "aghdesktop.check"]
+  }
+}
