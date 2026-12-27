@@ -105,7 +105,9 @@ Helper archive, signed manifest and Animator. Linux packaging is unchanged.
 Set `AGH_CU_BUILD=off` explicitly to package without the Helper.
 
 Windows Desktop installs the Helper at
-`%LOCALAPPDATA%\Agnes Harness\Computer Use\AGH Computer Use.exe` on first launch.
+`%LOCALAPPDATA%\Agnes Harness\Computer Use\<manifest-sha256>\AGH Computer Use.exe` on first launch.
+Upgrades publish a new directory and replace the registry only after verification and a health check.
+The old files remain intact. A retry checks the pending directory identity and contents before registering it.
 The installation lock and registry live in the sibling `.agh-computer-use` directory.
 Profiles share this per-user installation. Older copies under `AGH_HOME` are left untouched.
 

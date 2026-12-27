@@ -5,18 +5,29 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { executable } from '../src/files.js'
 import { windowsInstaller } from '../src/install.js'
 
+const fault = vi.hoisted(() => ({ registration: false }))
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  return {
+    ...fs,
+    renameSync(from: string, to: string) {
+      if (fault.registration && to.endsWith('registry-release.json')) throw Error('registration failed')
+      fs.renameSync(from, to)
+    },
+  }
+})
 vi.mock('node:child_process', () => ({
   spawnSync: () => ({ status: 0, stdout: Buffer.from('agh-cu-v2') }),
 }))
 vi.mock('../src/pair.js', async (original) => ({
   ...(await original<typeof import('../src/pair.js')>()),
   windowsArchitecture: () => 'x64',
-  paired: () => ({
-    digest: 'a'.repeat(64),
-    manifest: { releaseSequence: 1, helperBuild: 'test' },
+  paired: ({ manifest }: { manifest: string }) => ({
+    digest: (manifest || 'a').repeat(64),
+    manifest: { releaseSequence: manifest === 'b' ? 2 : 1, helperBuild: 'test' },
     tree: new Map<string, Buffer | null>([
       ['', null],
-      [executable, Buffer.from('test')],
+      [executable, Buffer.from(manifest || 'test')],
     ]),
   }),
 }))
@@ -24,6 +35,7 @@ vi.mock('../src/pair.js', async (original) => ({
 const payload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
 const roots: string[] = []
 afterEach(() => {
+  fault.registration = false
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -43,7 +55,7 @@ it('shares the LocalAppData installation across owners and leaves legacy files u
   writeFileSync(join(old, executable), 'legacy')
   const env = { LOCALAPPDATA: local }
   const first = windowsInstaller(payload, scope, env)
-  const app = join(local, 'Agnes Harness', 'Computer Use')
+  const app = join(local, 'Agnes Harness', 'Computer Use', 'a'.repeat(64))
   expect(first.verify).toThrow('NOT_INSTALLED')
   expect(existsSync(join(local, 'Agnes Harness'))).toBe(false)
   first.install()
@@ -68,4 +80,44 @@ it('refuses missing or relative LocalAppData and preserves an unregistered folde
   writeFileSync(foreign, 'keep')
   expect(installer.install).toThrow('UNVERIFIED_HELPER')
   expect(readFileSync(foreign, 'utf8')).toBe('keep')
+})
+
+it('retries a failed first registration and keeps the previous generation usable until commit', () => {
+  const { local, scope } = fixture()
+  const env = { LOCALAPPDATA: local }
+  const release = {
+    ...payload,
+    channel: 'release' as const,
+    publisher: 'test',
+    keyId: 'release-1' as const,
+    helperBuild: 'test',
+    releaseSequence: 1,
+    manifestSha256: 'a'.repeat(64),
+  }
+  const first = windowsInstaller(release, scope, env)
+  fault.registration = true
+  expect(first.install).toThrow('INSTALL_FAILED')
+  expect(first.verify).toThrow('NOT_INSTALLED')
+  fault.registration = false
+  const bin = join(first.app, executable)
+  writeFileSync(bin, 'changed')
+  expect(first.install).toThrow('UNVERIFIED_HELPER')
+  writeFileSync(bin, 'test')
+  windowsInstaller(release, scope, env).install()
+  const previous = first.verify()
+  const next = windowsInstaller(
+    { ...release, manifest: 'b', manifestSha256: 'b'.repeat(64), releaseSequence: 2 },
+    scope,
+    env,
+  )
+  fault.registration = true
+  expect(next.install).toThrow('INSTALL_FAILED')
+  expect(first.verify()).toEqual(previous)
+  fault.registration = false
+  next.install()
+  expect(next.verify().app).not.toBe(previous.app)
+  expect(readFileSync(join(previous.app, executable), 'utf8')).toBe('test')
+  expect(first.install).toThrow('DOWNGRADE_REFUSED')
+  expect(first.uninstall).toThrow()
+  expect(next.verify().app).toBe(next.app)
 })

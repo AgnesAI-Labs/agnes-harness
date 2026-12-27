@@ -120,8 +120,7 @@ function saveState(dir: string, channel: 'debug' | 'release', state: RecordState
   const path = registryPath(dir, channel)
   const temp = join(dir, randomUUID())
   try {
-    writeFileSync(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 })
-    rmSync(path, { force: true })
+    writeFileSync(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600, flush: true })
     renameSync(temp, path)
   } finally {
     rmSync(temp, { force: true })
@@ -177,12 +176,18 @@ export function windowsInstaller(
   const debugIdentity =
     channel === 'release' ? undefined : 'debugIdentity' in embedded ? embedded.debugIdentity : undefined
   const owner = ownerRef(scope)
-  const app = join(localAppData, product, 'Computer Use')
+  const root = join(localAppData, product, 'Computer Use')
   let cached: ReturnType<typeof paired> | undefined
 
   function target() {
     cached ??= paired(embedded)
     return cached
+  }
+
+  function generation() {
+    const { digest } = target()
+    requireSafe(/^[a-f0-9]{64}$/.test(digest))
+    return join(root, digest)
   }
 
   function registration(state: RecordState): Removal {
@@ -201,19 +206,18 @@ export function windowsInstaller(
   function verify() {
     return checked(() => {
       const { state } = readState(localAppData, channel)
+      if (!present(root)) throw new Error('NOT_INSTALLED')
+      directory(root)
+      const app = generation()
       if (!present(app)) throw new Error('NOT_INSTALLED')
       const bundle = target()
       verifyTree(app, bundle)
-      if (state) {
-        requireSafe(
-          state.current?.digest === bundle.digest &&
-            state.current.sequence === bundle.manifest.releaseSequence &&
-            state.current.build === bundle.manifest.helperBuild &&
-            (state.highWater?.debugIdentity ?? undefined) === debugIdentity,
-        )
-      } else {
-        requireSafe(channel === 'debug')
-      }
+      if (!state?.current || state.current.digest !== bundle.digest) throw new Error('NOT_INSTALLED')
+      requireSafe(
+        state.current.sequence === bundle.manifest.releaseSequence &&
+          state.current.build === bundle.manifest.helperBuild &&
+          (state.highWater?.debugIdentity ?? undefined) === debugIdentity,
+      )
       const bytes = readFileSync(join(app, executable))
       return {
         app,
@@ -237,10 +241,9 @@ export function windowsInstaller(
         const dir = management(localAppData, true)
         requireSafe(dir)
         const { state: existing } = readState(localAppData, channel)
-        if (present(app)) {
-          directory(app)
-          requireSafe(existing?.current)
-        }
+        if (!present(root)) mkdirSync(root, { mode: 0o700 })
+        directory(root)
+        const app = generation()
         const owners = existing?.owners.includes(owner)
           ? existing.owners
           : [...(existing?.owners ?? []), owner]
@@ -253,15 +256,12 @@ export function windowsInstaller(
           current: null,
           highWater: null,
         }
-        if (existing?.current?.digest === bundle.digest && present(app))
-          try {
-            verify()
-            if (!existing.owners.includes(owner))
-              saveState(dir, channel, { ...existing, revision: existing.revision + 1, owners })
-            return
-          } catch {
-            // A damaged installation is repaired below.
-          }
+        if (existing?.current?.digest === bundle.digest && present(app)) {
+          verify()
+          if (!existing.owners.includes(owner))
+            saveState(dir, channel, { ...existing, revision: existing.revision + 1, owners })
+          return
+        }
         if (existing?.current && existing.owners.some((id) => id !== owner))
           throw new Error('UPDATE_DEFERRED')
         if (existing?.current && !existing.owners.includes(owner)) throw new Error('DENIED')
@@ -274,32 +274,43 @@ export function windowsInstaller(
               bundle.digest !== watermark.digest))
         )
           throw new Error('DOWNGRADE_REFUSED')
-        const stage = mkdtempSync(join(dir, 'stage-'))
-        const backup = join(dir, `backup-${randomUUID()}`)
-        let moved = false
-        try {
-          writeTree(stage, bundle.tree)
-          verifyTree(stage, bundle)
-          health(join(stage, executable))
-          signal?.throwIfAborted()
-          if (present(app)) {
-            renameSync(app, backup)
-          }
-          renameSync(stage, app)
-          moved = true
-          verifyTree(app, bundle)
-          health(join(app, executable))
-          if (present(backup)) removeTree(backup)
-        } catch (error) {
-          if (moved && present(backup)) {
-            removeTree(app)
-            renameSync(backup, app)
-          } else if (!moved && present(backup) && !present(app)) {
-            renameSync(backup, app)
-          }
-          removeTree(stage)
-          throw error
+        // Publish immutable files before committing the registry. A retry after a crash
+        // may reuse only the exact staged directory and must recheck its complete tree.
+        const pending = join(dir, `pending-${channel}-${bundle.digest}`)
+        const identity = (path: string) => {
+          const stat = lstatSync(path, { bigint: true })
+          requireSafe(stat.isDirectory() && stat.ino !== 0n)
+          return `${stat.dev}:${stat.ino}`
         }
+        if (present(app)) {
+          requireSafe(present(pending))
+          const record = lstatSync(pending)
+          requireSafe(record.isFile() && record.nlink === 1 && record.size <= 128)
+          requireSafe(readFileSync(pending, 'utf8') === identity(app))
+        } else {
+          const stage = mkdtempSync(join(dir, 'stage-'))
+          try {
+            writeTree(stage, bundle.tree)
+            verifyTree(stage, bundle)
+            health(join(stage, executable))
+            signal?.throwIfAborted()
+            const receipt = join(dir, randomUUID())
+            try {
+              writeFileSync(receipt, identity(stage), { flag: 'wx', mode: 0o600, flush: true })
+              renameSync(receipt, pending)
+            } finally {
+              rmSync(receipt, { force: true })
+            }
+            requireSafe(!present(app))
+            renameSync(stage, app)
+          } finally {
+            removeTree(stage)
+          }
+        }
+        verifyTree(app, bundle)
+        health(join(app, executable))
+        verifyTree(app, bundle)
+        signal?.throwIfAborted()
         const current: Copy = {
           digest: bundle.digest,
           build: bundle.manifest.helperBuild,
@@ -317,6 +328,12 @@ export function windowsInstaller(
             ...(debugIdentity ? { debugIdentity } : {}),
           },
         })
+        // The registration is already durable. Receipt cleanup cannot undo it.
+        try {
+          rmSync(pending, { force: true })
+        } catch {
+          // A registered generation never consults the pending receipt.
+        }
       })
     })
   }
@@ -354,12 +371,21 @@ export function windowsInstaller(
           saveState(dir, channel, { ...state, revision: state.revision + 1, owners })
           return 'retained'
         }
-        if (present(app)) removeTree(app)
+        const app = verify().app
+        removeTree(app)
         saveState(dir, channel, { ...state, revision: state.revision + 1, owners: [], current: null })
         return 'removed'
       })
     })
   }
 
-  return { app, install, verify, removal, uninstall }
+  return {
+    get app() {
+      return generation()
+    },
+    install,
+    verify,
+    removal,
+    uninstall,
+  }
 }
