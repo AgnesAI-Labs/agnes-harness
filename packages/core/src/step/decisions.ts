@@ -18,6 +18,7 @@ import {
   type DecisionResponse,
   inspectJsonData,
   isPermissionPurpose,
+  isRetiredOutcomeDecision,
   permissionEffectAdmission,
   validateAgainst,
 } from '@agnes/protocol'
@@ -27,8 +28,19 @@ import {
   DecisionSpec as SpecSchema,
 } from '@agnes/protocol/gen/session-v1'
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
-import { automaticAnswer, humanDecisionActorAllowed, requestRefusal } from './decision-authority.js'
+import {
+  automaticAnswer,
+  humanDecisionActorAllowed,
+  LocalPreviews,
+  requestRefusal,
+} from './decision-authority.js'
 import { decisionCheckpoints } from './decision-checkpoints.js'
+import {
+  assertConsumableDecision,
+  clarificationWindow,
+  decisionDeadline,
+  failDecision as fail,
+} from './decision-evidence.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
 export interface DecisionAuthority {
@@ -64,6 +76,7 @@ export interface DecisionAuthority {
 }
 
 export interface DecisionSource {
+  readonly expiresBy?: number
   readonly permission?: true
   readonly owner: string
   readonly operationId: string
@@ -76,34 +89,6 @@ export interface DecisionAnswerContext {
   readonly actor: Actor
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
-}
-function clarificationWindow(
-  spec: DecisionSpec,
-  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
-): number | undefined {
-  if (
-    source.owner !== 'agnes/interaction' ||
-    source.sourcePackage !== '@agnes/base' ||
-    spec.purpose !== 'interaction.clarify'
-  )
-    return undefined
-  const subject = spec.subject
-  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
-  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
-}
-
-function decisionDeadline(value: DecisionSnapshot): number {
-  const request = value.request
-  const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
-  const window = clarificationWindow(request.spec, request)
-  // Old clarification rows stored the generic approval TTL. Preserve their original question deadline.
-  return window === undefined ? ttl : Math.min(ttl, Date.parse(request.createdAt) + window)
-}
-
-function fail(message: string): never {
-  throw new CoreError('E_RELATION', `DECISION_${message}`, {
-    reason: message.toLowerCase().replaceAll('_', '-'),
-  })
 }
 const detached = <T>(value: T): T => structuredClone(value)
 
@@ -124,6 +109,7 @@ export class DecisionCommands {
     )
   }
   private readonly waiters = new Set<() => void>()
+  readonly previews = new LocalPreviews()
   /** Decision waits in flight; a run blocked on one is waiting on a person, not stuck. */
   get waiting(): number {
     return this.waiters.size
@@ -135,6 +121,7 @@ export class DecisionCommands {
     return !this.epoch.alive
   }
   revokeScope(): void {
+    this.previews.clear()
     this.epoch.alive = false
   }
   renewScope(): void {
@@ -401,7 +388,10 @@ export class DecisionCommands {
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
           expiresAt: new Date(
-            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            Math.min(
+              source.expiresBy ?? Infinity,
+              now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            ),
           ).toISOString(),
         },
         result: null,
@@ -576,7 +566,11 @@ export class DecisionCommands {
       this.live()
       const values: DecisionSnapshot[] = []
       for (const { value } of this.s.readDecisions().values()) {
-        if (this.owns(value.handle) && value.request.lane === this.s.lane)
+        if (
+          !isRetiredOutcomeDecision(value.request) &&
+          this.owns(value.handle) &&
+          value.request.lane === this.s.lane
+        )
           values.push(detached(await this.automatic(await this.expire(value))))
       }
       return values
@@ -603,6 +597,8 @@ export class DecisionCommands {
       const original = this.read(command.handle)
       await context.authorize(detached(original))
       if (!humanDecisionActorAllowed(this.s, context, original.request.spec)) fail('HUMAN_REQUIRED')
+      // Retired questions remain in the ledger for audit only, including previously answered commands.
+      if (isRetiredOutcomeDecision(original.request)) fail('NOT_PENDING')
       if (original.answerCommand?.commandId === command.commandId) {
         if (original.answerCommand.digest !== digest) fail('COMMAND_CONFLICT')
         return detached(original.answerCommand)
@@ -618,6 +614,8 @@ export class DecisionCommands {
         compilePluginConfig(value.request.spec.responseSchema)(response.value).length
       )
         fail('RESPONSE_SCHEMA')
+      if (!(await this.previews.accepts(value, context.actor, response.option, () => this.s.clock())))
+        fail('PREVIEW_REQUIRED')
       const receipt = {
         commandId: command.commandId,
         digest,
@@ -652,6 +650,7 @@ export class DecisionCommands {
           this.execution(command.handle.id)
         },
       )
+      this.previews.delete(value.handle.id)
       return detached(receipt)
     })
   }
@@ -729,8 +728,7 @@ export class DecisionCommands {
     return handles.map((handle) => {
       const value = this.read(handle, source)
       this.checkAuthorization(value)
-      if (value.consumption || value.invalidation || this.due(value) || value.result?.reason !== 'answered')
-        fail('NOT_CONSUMABLE')
+      assertConsumableDecision(value, () => this.s.clock())
       if (value.request.operationId !== source.operationId) fail('OPERATION_CHANGED')
       return this.event({
         ...value,

@@ -86,11 +86,20 @@ describe('workspace order', () => {
   })
 
   it('keeps working in memory when storage writes fail', () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const storage = localStorage
+    const set = vi.fn((key: string, value: string) => {
+      if (key !== WORKSPACE_KEY) return storage.setItem(key, value)
       throw new Error('storage denied')
     })
-    sidebarOrder.moveWorkspace(['/alpha', '/gamma'], '/gamma', '/alpha', 'before')
-    expect(orderWorkspaces([alpha, gamma]).map((entry) => entry.path)).toEqual(['/gamma', '/alpha'])
+    vi.stubGlobal('localStorage', Object.create(storage, { setItem: { value: set } }))
+    try {
+      sidebarOrder.moveWorkspace(['/alpha', '/gamma'], '/gamma', '/alpha', 'before')
+      expect(orderWorkspaces([alpha, gamma]).map((entry) => entry.path)).toEqual(['/gamma', '/alpha'])
+      expect(set).toHaveBeenCalledWith(WORKSPACE_KEY, expect.any(String))
+      expect(storage.getItem(WORKSPACE_KEY)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

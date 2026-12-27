@@ -20,6 +20,14 @@ export type RpcEndpoint = {
 }
 
 export function inprocTransport(endpoint: RpcEndpoint): TransportFactory {
+  const { handleForSend, finishSend } = endpoint as RpcEndpoint & {
+    handleForSend?(message: JsonRpcMessage): Promise<JsonRpcMessage | undefined>
+    finishSend?(message: JsonRpcMessage, sent: boolean): void
+  }
+  const lifecycle =
+    typeof handleForSend === 'function' && typeof finishSend === 'function'
+      ? { handle: handleForSend.bind(endpoint), finish: finishSend.bind(endpoint) }
+      : undefined
   return async (handlers) => {
     // onClose fires exactly once. Three paths reach it - the pump ending, the pump
     // throwing, an explicit close - and whichever arrives first flips `open`, after which
@@ -47,11 +55,23 @@ export function inprocTransport(endpoint: RpcEndpoint): TransportFactory {
     const transport: Transport = {
       kind: 'inproc',
       async send(msg) {
-        const reply = await endpoint.handle(msg)
+        const reply = await (lifecycle?.handle(msg) ?? endpoint.handle(msg))
         // Delivered on a microtask of its own, never inside the send() frame: the caller
         // (RpcConnection.request) finishes registering the request before the answer to
         // it can arrive, whatever the endpoint does.
-        if (reply) queueMicrotask(() => handlers.onMessage(endpoint.beforeSend?.(reply) ?? reply))
+        if (!reply) return
+        queueMicrotask(() => {
+          let sent = false
+          try {
+            if (!open) return
+            const checked = endpoint.beforeSend?.(reply) ?? reply
+            if (!open) return
+            handlers.onMessage(checked)
+            sent = checked === reply
+          } finally {
+            lifecycle?.finish(reply, sent)
+          }
+        })
       },
       async close() {
         // The endpoint is closed whether or not the pump is still running. The daemon

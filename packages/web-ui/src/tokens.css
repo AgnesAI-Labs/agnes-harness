@@ -27,6 +27,7 @@
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: #15803d;
     --agnes-switch-checked-knob: var(--agnes-switch-knob);
+    --agnes-text-select-min-width: min(10.625rem, calc(100dvw - var(--s16)));
     --measure-prose: 70ch;
     --motion-fast: 140ms;
     --ease-fluid-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -35,6 +36,7 @@
     /* Graphite Light (Default) — neutral surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
     /* Keep the Agnes identity blue independently of the selected control palette. */
     --agnes-brand-mark: #3248af;
+    --agnes-brand-mark-content: #ffffff;
     --agnes-brand-flow-blue: #2e5ed0;
     --agnes-brand-flow-azure: #2279e5;
     --agnes-brand-flow-sky: #42acff;
@@ -49,8 +51,8 @@
 
     /* Typography */
     --agnes-text-primary: #191c1d;
-    --agnes-text-secondary: #595e69;
-    --agnes-text-tertiary: #60636f;
+    --agnes-text-secondary: #596170;
+    --agnes-text-tertiary: #5e636e;
     --agnes-text-disabled: #b2bcd0;
     --agnes-text-inverse: #ffffff;
     --agnes-text-emphasis: #3248af;
@@ -66,13 +68,14 @@
     --agnes-bg-surface-tinted: #f1f3f5;
     --agnes-bg-group: #ffffff;
     --agnes-bg-popover: #ffffff;
-    --agnes-bg-control: #ffffff;
+    --agnes-bg-control: var(--agnes-brand-emphasis-soft);
     --agnes-bg-control-hover: var(--agnes-action-soft-hover);
     --agnes-bg-subtle: #f1f1f2;
     --agnes-bg-card: #f5f5f5;
     --agnes-bg-code: #f5f5f5;
     --agnes-bg-fill: #f1f1f2;
     --agnes-bg-user-bubble: #e6e8f2;
+    --agnes-bg-hover: rgb(103 109 131 / 12%);
     --agnes-bg-selected: #e0e0e3;
     --agnes-bg-fill-hover: #e7e7e7;
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
@@ -86,7 +89,7 @@
     --agnes-input-surface: #ffffff;
     --agnes-input-surface-focus: #ffffff;
     --agnes-input-content-strong: #191c1d;
-    --agnes-input-placeholder: #888a94;
+    --agnes-input-placeholder: #6b7280;
     --agnes-input-border: #ced1e0;
     --agnes-input-border-emphasis: #ced1e0;
     --agnes-input-border-focus: #3248af;
@@ -100,10 +103,12 @@
     --agnes-action-indicator: #3248af;
 
     /* Buttons & menus */
-    --agnes-button-primary-bg: var(--agnes-action-soft-bg);
-    --agnes-button-primary-bg-hover: var(--agnes-action-soft-hover);
-    --agnes-button-primary-content: var(--agnes-action-soft-text);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #293c94;
+    --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-outline-content: var(--agnes-action-soft-text);
+    --agnes-button-disabled-content: #626774;
+    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
     --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #ffffff;
 
@@ -174,30 +179,23 @@
     --agnes-composer-tooltip-text: #ffffff;
     --shadow-composer-picker: 0 6px 14px -4px rgb(0 0 0 / 10%);
 
-    --agnes-bg-hover: rgb(103 109 131 / 12%);
-    --agnes-brand-mark-content: #ffffff;
-    --agnes-button-disabled-content: #888a94;
-    --agnes-button-disabled-bg: #f1f1f2;
     --agnes-new-conversation-canvas: #f7f7f7;
     --agnes-new-conversation-input-line: #bdeaff;
-    --agnes-new-conversation-placeholder: var(--agnes-button-disabled-content);
+    --agnes-new-conversation-placeholder: var(--agnes-input-placeholder);
     --agnes-new-conversation-send-disabled: var(--agnes-button-disabled-bg);
     --agnes-text-sidebar: #424656;
     --agnes-icon-muted: #b1b1b1;
     --agnes-bg-composer-frame: #eff0f3;
     --agnes-bg-dialog-rail: #f4f4f4;
     --agnes-bg-tag: #e2e3e9;
-    --agnes-text-auxiliary: #b2bcd0;
+    --agnes-text-auxiliary: var(--agnes-text-tertiary);
   }
 
   .dark {
     /* Graphite Dark (Default) — obsidian stone surfaces, Agnes blue emphasis */
     --agnes-color-brand-blue-400: #6983fc;
     --agnes-brand-mark: var(--agnes-color-brand-blue-400);
-    --agnes-bg-hover: rgb(255 255 255 / 8%);
-    --agnes-button-disabled-content: var(--agnes-text-tertiary);
-    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
-    --agnes-new-conversation-input-line: var(--agnes-input-border);
+    --agnes-brand-mark-content: var(--agnes-text-inverse);
     --agnes-new-conversation-placeholder: var(--agnes-text-tertiary);
     --agnes-new-conversation-send-disabled: var(--agnes-bg-fill);
     --agnes-brand-flow-blue: #82aaff;
@@ -215,7 +213,7 @@
     /* Typography */
     --agnes-text-primary: #f2f3ee;
     --agnes-text-secondary: #b8bdb5;
-    --agnes-text-tertiary: #9fa59c;
+    --agnes-text-tertiary: #a1a79e;
     --agnes-text-disabled: var(--agnes-text-tertiary);
     --agnes-text-inverse: #202524;
     --agnes-text-emphasis: var(--agnes-color-accent-dark-content);
@@ -226,18 +224,20 @@
     --agnes-bg-canvas: #191a19;
     --agnes-bg-app-content: var(--agnes-bg-page);
     --agnes-bg-app-sidebar: #171817;
+    --agnes-bg-dialog-rail: var(--agnes-bg-app-sidebar);
     --agnes-bg-surface: #232523;
     --agnes-bg-surface-elevated: #292c29;
     --agnes-bg-surface-tinted: #282c2c;
     --agnes-bg-group: #232523;
     --agnes-bg-popover: #272927;
-    --agnes-bg-control: var(--agnes-action-soft-bg);
+    --agnes-bg-control: var(--agnes-brand-emphasis-soft);
     --agnes-bg-control-hover: var(--agnes-action-soft-hover);
     --agnes-bg-subtle: #1e201e;
     --agnes-bg-card: #202220;
     --agnes-bg-code: #151615;
     --agnes-bg-fill: #272927;
     --agnes-bg-user-bubble: #2a2d2a;
+    --agnes-bg-hover: rgb(255 255 255 / 8%);
     --agnes-bg-selected: #333632;
     --agnes-bg-fill-hover: rgb(255 255 255 / 9%);
     --agnes-bg-scrim: rgb(8 9 8 / 68%);
@@ -255,6 +255,7 @@
     --agnes-input-border: rgb(255 255 255 / 13%);
     --agnes-input-border-emphasis: rgb(255 255 255 / 22%);
     --agnes-input-border-focus: var(--agnes-brand-focus-ring);
+    --agnes-new-conversation-input-line: var(--agnes-input-border);
     --agnes-control-border: rgb(255 255 255 / 11%);
     --agnes-control-border-hover: rgb(255 255 255 / 19%);
     --agnes-danger-border: rgb(231 181 173 / 24%);
@@ -265,10 +266,12 @@
     --agnes-action-indicator: var(--agnes-brand-primary);
 
     /* Buttons & menus */
-    --agnes-button-primary-bg: var(--agnes-action-soft-bg);
-    --agnes-button-primary-bg-hover: var(--agnes-action-soft-hover);
-    --agnes-button-primary-content: var(--agnes-action-soft-text);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: var(--agnes-text-emphasis);
+    --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-outline-content: var(--agnes-action-soft-text);
+    --agnes-button-disabled-content: var(--agnes-text-tertiary);
+    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
     --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #202524;
 
@@ -959,14 +962,14 @@
     font-weight: var(--font-weight-semibold);
     line-height: var(--line-md);
   }
+  .agnes-settings-card p,
+  .agnes-settings-page .config-heading p {
+    color: var(--agnes-text-secondary);
+    line-height: 1.6;
+  }
   .agnes-settings-page .config-heading p {
     margin: var(--s2) 0 0;
     font-size: var(--font-size-sm);
-  }
-  .agnes-settings-page .config-heading p,
-  .agnes-settings-card p {
-    color: var(--agnes-text-secondary);
-    line-height: 1.6;
   }
   /* A link inside settings copy must be identifiable without comparing two text colors. */
   .agnes-settings-card p a,
@@ -1004,7 +1007,6 @@
     box-shadow: none;
     min-width: 0;
   }
-  .agnes-settings-card > h3,
   .agnes-settings-card > p,
   .agnes-settings-card .config-accounts-heading h3,
   .agnes-settings-card .config-accounts-heading p {
@@ -1193,13 +1195,6 @@
     overflow-wrap: anywhere;
     vertical-align: top;
   }
-  /* The header is a quiet caption row on the card's soft fill, aligned with its cells. */
-  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) thead th {
-    background: var(--agnes-bg-card);
-  }
-  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tbody > tr:hover > td {
-    background: var(--agnes-bg-card);
-  }
   :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) th {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
@@ -1208,6 +1203,11 @@
   }
   :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tr:last-child > td {
     border-bottom: 0;
+  }
+  /* The header is a quiet caption row on the card's soft fill, aligned with its cells. */
+  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) thead th,
+  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tbody > tr:hover > td {
+    background: var(--agnes-bg-card);
   }
   .agnes-settings-card .agh-disclosure-summary {
     cursor: pointer;
@@ -1405,9 +1405,7 @@
   }
   .agnes-settings-card h3 {
     margin: 0;
-    font-size: var(--font-size-body);
     font-weight: 600;
-    line-height: 1.6;
   }
   .agnes-settings-card small {
     color: var(--agnes-text-tertiary);
@@ -1693,16 +1691,11 @@
     margin: 0 0 var(--s16);
   }
   /* Vertical rhythm for whatever a step shows: buttons, disclosure, fields and states never touch. */
+  .agnes-first-run-choices + *,
   .agnes-first-run
     [data-testid="first-run-guide"]
     > :is(.agh-btn, .agh-disclosure, .agnes-settings-state, p)
     + * {
-    margin-top: var(--s12);
-  }
-  .agnes-first-run-choices + * {
-    margin-top: var(--s12);
-  }
-  .agnes-first-run .agh-disclosure > .agh-disclosure-content > .agh-btn {
     margin-top: var(--s12);
   }
   .agnes-first-run [data-testid="first-run-workspace"] {
@@ -1724,6 +1717,9 @@
     border-color: var(--agnes-line-emphasis);
     border-radius: var(--radius-card);
     white-space: normal;
+  }
+  .agnes-first-run .agh-disclosure > .agh-disclosure-content > .agh-btn {
+    margin-top: var(--s12);
   }
   .agnes-first-run-choices > .agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-input-border-focus);

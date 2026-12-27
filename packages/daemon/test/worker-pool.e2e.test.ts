@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { buildRuntimeTarget, createPluginRow, encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
+import type { McpStatus } from '@agnes/protocol'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { NODE_MEMORY_FLAGS } from '@agnes/system-node/node-flags'
 import { describe, expect, it, vi } from 'vitest'
@@ -15,7 +16,12 @@ import { LocalEndpoint } from '../src/local/endpoint.js'
 import { NoticeSink } from '../src/local/notice.js'
 import { CompositeTargetStore } from '../src/storage/composite-target-store.js'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
-import { encodeFrame } from '../src/supervisor/framing.js'
+import {
+  MCP_OBSERVATION_ARG,
+  type McpObservation,
+  type ResourceStatusFrame,
+} from '../src/supervisor/frames.js'
+import { encodeFrame, JsonlDecoder } from '../src/supervisor/framing.js'
 import { mediaCredentialDeleted } from '../src/supervisor/media-credentials.js'
 import { CompositeRuntimeDelivery } from '../src/supervisor/publication/composite-runtime-delivery.js'
 import { listenUnix } from '../src/supervisor/socket.js'
@@ -63,6 +69,186 @@ function erroredChild(): FakeChild {
 }
 
 describe('WorkerPool', () => {
+  async function checkMcpAdmission(mode: string) {
+    let now = 0
+    const updates: {
+      status: McpStatus
+      isCurrent: () => boolean
+      source?: { observation: McpObservation }
+    }[] = []
+    const workers: {
+      child: FakeChild
+      side: ReturnType<typeof duplexPair>[number]
+      hello: { token: string | undefined; workerGeneration: number }
+      requestIds: string[]
+      invitation: string
+    }[] = []
+    const pool = new WorkerPool({
+      workerEntry: 'unused',
+      config: {
+        profileName: 'p',
+        dataDir: '/unused',
+        socketPath: '/unused/client.sock',
+        workersSocketPath: '/unused/worker.sock',
+        limits: DEFAULT_LIMITS,
+      },
+      profile: { name: 'p', hash: 'h1' } as never,
+      profileFile: '/unused/profile.json',
+      spawn: ((_command: string, args: readonly string[], { env }: { env: NodeJS.ProcessEnv }) => {
+        const child = erroredChild()
+        const [daemon, side] = duplexPair()
+        const decoder = new JsonlDecoder()
+        const requestIds: string[] = []
+        side.on('data', (chunk: Buffer) => {
+          for (const frame of decoder.feed(chunk) as { kind: string; requestId: string }[])
+            if (frame.kind === 'command') requestIds.push(frame.requestId)
+        })
+        pool.adopt(daemon)
+        workers.push({
+          child,
+          side,
+          requestIds,
+          invitation:
+            args.find((arg) => arg.startsWith(MCP_OBSERVATION_ARG))?.slice(MCP_OBSERVATION_ARG.length) ?? '',
+          hello: { token: env.AGNES_WORKER_TOKEN, workerGeneration: Number(env.AGNES_WORKER_GENERATION) },
+        })
+        return child
+      }) as unknown as typeof nodeSpawn,
+      clock: () => now,
+      onEvent: () => undefined,
+      onRequest: async () => undefined,
+      onResourceStatus: (update) => updates.push(update),
+      mcpObservationBoot: () => () => true,
+      notices: { emit() {} },
+    })
+    pool.setLinkInitializer(async ({ link }) => {
+      await link.command('resourceMcpApply', { serverId: 'fixture' }, { timeoutMs: 1_000 })
+    })
+    const statusFrame = (catalog: string, invitation?: string) => {
+      const frame: ResourceStatusFrame = {
+        kind: 'resourceStatus',
+        serverId: 'fixture',
+        status: {
+          serverId: 'fixture',
+          connectionState: 'ready',
+          observedRevision: 'a'.repeat(64),
+          catalogRevision: catalog.repeat(64),
+          toolCount: 1,
+          observedAt: '2026-01-01T00:00:00.000Z',
+        },
+        ...(invitation ? { observation: { id: invitation, revision: 'a'.repeat(64), sequence: 1 } } : {}),
+      }
+      return encodeFrame(frame)
+    }
+    const boot = async (index: number, generationOffset = 0, badInvitation = false) => {
+      const fresh = index === 0 && mode === 'negotiated' ? pool.acquireFreshSharedWorker() : undefined
+      if (fresh) void fresh.catch(() => undefined)
+      const acquiring = pool.acquireSharedWorker()
+      void acquiring.catch(() => undefined)
+      await expect(pool.acquireFreshSharedWorker()).resolves.toBeUndefined()
+      await vi.waitFor(() => expect(workers).toHaveLength(index + 1))
+      const worker = workers[index]
+      if (!worker) throw new Error('expected worker connection')
+      expect(worker.invitation).toMatch(/^[a-f0-9]{32}$/)
+      const confirmed = mode === 'negotiated' ? worker.invitation : undefined
+      worker.side.write(
+        Buffer.concat([
+          statusFrame('0', confirmed),
+          encodeFrame({
+            kind: 'hello',
+            ...worker.hello,
+            workerGeneration: worker.hello.workerGeneration + generationOffset,
+            workerKey: '@shared',
+            workerKind: 'session',
+            profileHash: 'h1',
+            ...(confirmed ? { mcpObservation: badInvitation ? '0'.repeat(32) : confirmed } : {}),
+            resources: { snapshotRevision: 'b'.repeat(64), skills: [], mcp: [] },
+            ...(confirmed
+              ? {
+                  mcpBootRegistration: {
+                    snapshotRevision: 'b'.repeat(64),
+                    rows: [
+                      {
+                        serverId: 'fixture',
+                        revision: 'a'.repeat(64),
+                        installation: 1,
+                        remainingMs: null,
+                      },
+                    ],
+                  },
+                }
+              : {}),
+          }),
+          statusFrame('1', confirmed ? undefined : worker.invitation),
+          statusFrame('c', confirmed),
+          statusFrame('d', confirmed),
+        ]),
+      )
+      return { ...worker, acquiring, confirmed, fresh }
+    }
+    const admit = async (worker: Awaited<ReturnType<typeof boot>>) => {
+      await vi.waitFor(() => expect(worker.requestIds).toHaveLength(1))
+      worker.side.write(encodeFrame({ kind: 'reply', requestId: worker.requestIds[0], result: null }))
+      const link = await worker.acquiring
+      expect(link.mcpObservation?.invitation).toBe(worker.confirmed)
+      expect((await link.hello).mcpBootRegistration?.rows[0]?.serverId).toBe(
+        worker.confirmed ? 'fixture' : undefined,
+      )
+      expect(pool.isCurrentSharedWorker(link)).toBe(true)
+      return link
+    }
+    try {
+      const wrongGeneration = await boot(0, 1)
+      await expect(wrongGeneration.acquiring).rejects.toThrow('worker generation mismatch')
+      if (wrongGeneration.fresh)
+        await expect(wrongGeneration.fresh).rejects.toThrow('worker generation mismatch')
+      expect(updates).toEqual([])
+
+      let index = 1
+      if (mode === 'negotiated') {
+        const mismatch = await boot(index++, 0, true)
+        await expect(mismatch.acquiring).rejects.toThrow('MCP observation handshake mismatch')
+        expect(updates).toEqual([])
+      }
+      const first = await boot(index++)
+      await vi.waitFor(() => expect(first.requestIds).toHaveLength(1))
+      expect(updates).toEqual([])
+      const firstLink = await admit(first)
+      await expect(pool.acquireFreshSharedWorker()).resolves.toBeUndefined()
+      first.side.write(statusFrame('e', first.confirmed))
+      await vi.waitFor(() =>
+        expect(updates.map(({ status }) => status.catalogRevision)).toEqual(
+          ['c', 'd', 'e'].map((value) => value.repeat(64)),
+        ),
+      )
+      expect(updates.every(({ isCurrent }) => isCurrent())).toBe(true)
+      expect(updates.map((update) => update.source?.observation.id)).toEqual(Array(3).fill(first.confirmed))
+
+      first.side.write(statusFrame('f', first.confirmed))
+      Object.assign(first.child, { exitCode: 0 })
+      first.child.emit('exit', 0, null)
+      expect(firstLink.alive).toBe(true)
+      expect(pool.isCurrentSharedWorker(firstLink)).toBe(false)
+      now += 1_000
+      const next = await boot(index)
+      const nextLink = await admit(next)
+      expect(updates.map(({ isCurrent }) => isCurrent())).toEqual([false, false, false, true, true])
+      expect(next.invitation).not.toBe(first.invitation)
+      expect(pool.isCurrentSharedWorker(firstLink)).toBe(false)
+      pool.killAll()
+      expect(nextLink.alive).toBe(true)
+      expect(pool.isCurrentSharedWorker(nextLink)).toBe(false)
+    } finally {
+      pool.killAll()
+      for (const { side } of workers) side.destroy()
+    }
+  }
+
+  it.each(['legacy', 'negotiated'])(
+    'admits %s MCP status in order on the current shared link',
+    checkMcpAdmission,
+  )
+
   it('accepts a preview only from the link that carries the session channel', () => {
     const pool = new WorkerPool({
       workerEntry: fileURLToPath(new URL('../src/worker/main.js', import.meta.url)),
@@ -413,40 +599,50 @@ describe('WorkerPool', () => {
       pool.killAll()
     }
   })
-  it('rejects and terminates a worker that is still waiting to hello during shutdown', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-starting-'))
-    const profileFile = join(dir, 'profile.json')
-    writeFileSync(profileFile, JSON.stringify({ name: 'p', hash: 'h1' }))
-    const pool = new WorkerPool({
-      config: {
-        profileName: 'p',
-        dataDir: dir,
-        socketPath: join(dir, 'a.sock'),
-        workersSocketPath: join(dir, 'never-listening.sock'),
-        limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
-      },
-      profile: { name: 'p', hash: 'h1' } as never,
-      profileFile,
-      execPath: process.execPath,
-      workerEntry: fileURLToPath(new URL('./fixtures/hanging-worker.mjs', import.meta.url)),
-      clock: () => 0,
-      onEvent: () => undefined,
-      onRequest: async () => undefined,
-      notices: { emit() {} },
-    })
-    try {
-      const acquiring = acquire(pool, 'agnes:t:a:x:dm:starting')
-      const rejected = expect(acquiring).rejects.toThrow('shut down during startup')
-      await new Promise((resolve) => setTimeout(resolve, 50))
+  it.each([
+    { shutdown: 'closeAll', stopFirst: false },
+    { shutdown: 'stopWorkers then closeAll', stopFirst: true },
+  ])(
+    'rejects and terminates a worker that is still waiting to hello via $shutdown',
+    async ({ stopFirst }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-starting-'))
+      const profileFile = join(dir, 'profile.json')
+      writeFileSync(profileFile, JSON.stringify({ name: 'p', hash: 'h1' }))
+      const pool = new WorkerPool({
+        config: {
+          profileName: 'p',
+          dataDir: dir,
+          socketPath: join(dir, 'a.sock'),
+          workersSocketPath: join(dir, 'never-listening.sock'),
+          limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
+        },
+        profile: { name: 'p', hash: 'h1' } as never,
+        profileFile,
+        execPath: process.execPath,
+        workerEntry: fileURLToPath(new URL('./fixtures/hanging-worker.mjs', import.meta.url)),
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+      })
+      try {
+        const acquiring = stopFirst
+          ? pool.acquireFreshSharedWorker()
+          : acquire(pool, 'agnes:t:a:x:dm:starting')
+        void acquiring.catch(() => undefined)
+        await vi.waitFor(() => expect(pool.hasLiveHostProcess('@shared')).toBe(true))
 
-      await pool.closeAll(2_000)
-      await rejected
-      await expect(acquire(pool, 'agnes:t:a:x:dm:later')).rejects.toThrow('shutting down')
-    } finally {
-      pool.killAll()
-      rmSync(dir, { recursive: true, force: true })
-    }
-  }, 10_000)
+        if (stopFirst) pool.stopWorkers()
+        await pool.closeAll(2_000)
+        await expect(acquiring).rejects.toThrow('shut down during startup')
+        await expect(acquire(pool, 'agnes:t:a:x:dm:later')).rejects.toThrow('shutting down')
+      } finally {
+        pool.killAll()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    10_000,
+  )
 
   it('rejects promptly on a child spawn error and clears the pending token', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-spawn-error-'))
@@ -959,13 +1155,15 @@ describe('WorkerPool', () => {
         permission: 'read-only',
         resumePermission: 'test-receipt',
       }
-      const worker = pool.businessWorker()!.link
+      const worker = pool.businessWorker()?.link
+      if (!worker) throw new Error('shared worker is unavailable')
       const open = vi.spyOn(worker, 'openSession')
       const reopened = await pool.acquire(key, options)
       expect(open).toHaveBeenCalledWith(
         key,
         expect.objectContaining({ permission: 'read-only', resumePermission: 'test-receipt' }),
         expect.anything(),
+        expect.toSatisfy((channel: unknown) => channel === reopened),
       )
       await expect(acquire(pool, key, { cwd: dir })).rejects.toMatchObject({ code: -32006 })
       await expect(

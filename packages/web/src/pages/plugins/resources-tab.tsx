@@ -3,6 +3,7 @@ import type { ResourceAdminMount } from '@agnes/resource-control-web/admin'
 import {
   Banner,
   Button,
+  canUseVisibleAnimationFrame,
   Icon,
   Menu,
   setResourcePackageNames,
@@ -20,17 +21,6 @@ import { SkillFolders } from './skill-folders.js'
 import { SkillRunPage } from './skill-run.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
 
 /**
  * Skills and MCP servers. The resource controller owns the list, the detail and the add-server
@@ -90,23 +80,21 @@ export function ResourcesTab({
   const refresh = useRef<HTMLButtonElement>(null)
   const create = useRef<HTMLButtonElement>(null)
   const mounted = useRef<ResourceAdminMount>()
-  const scope = useRef({ tab, workspaceId, packageRevision })
-  if (
-    scope.current.tab !== tab ||
-    scope.current.workspaceId !== workspaceId ||
-    scope.current.packageRevision !== packageRevision
-  )
-    scope.current = { tab, workspaceId, packageRevision }
+  // `place` changes with the tab or the workspace only: a new package revision keeps it.
+  const scope = useRef({ tab, workspaceId, packageRevision, place: {} })
+  const moved = scope.current.tab !== tab || scope.current.workspaceId !== workspaceId
+  if (moved || scope.current.packageRevision !== packageRevision)
+    scope.current = { tab, workspaceId, packageRevision, place: moved ? {} : scope.current.place }
   const [scanReport, setScanReport] = useState<SkillScanReport>()
   const [failed, setFailed] = useState(false)
   // The controller's first read has finished: a link to one resource can be followed from here.
   const [loadedScope, setLoadedScope] = useState<typeof scope.current>()
   const loaded = loadedScope === scope.current
-  // Adding an MCP server needs only a finished read of this tab's list, which connects the API
-  // client. A new package revision re-syncs that list in the background; withdrawing the add
-  // controls meanwhile would silently drop a click on them.
-  const creatable = loadedScope?.tab === tab && loadedScope.workspaceId === workspaceId
-  const createDisabled = !creatable || !canSave
+  // Adding an MCP server and saving skill folders need only a finished read of this tab's list,
+  // which connects the API client. A new package revision re-syncs that list in the background;
+  // withdrawing the controls meanwhile would silently drop a click or what the user is typing.
+  const connected = loadedScope?.place === scope.current.place
+  const createDisabled = !connected || !canSave
   usePageProgress(active && !loaded && !failed)
   useEffect(() => {
     let alive = true
@@ -169,7 +157,7 @@ export function ResourcesTab({
     }
   }, [actionsHost])
   useEffect(() => {
-    if (active && hasNativeRaf()) {
+    if (active && canUseVisibleAnimationFrame()) {
       const frame = requestAnimationFrame(() => {
         if (visible.current === active) mounted.current?.setActive?.(active)
       })
@@ -318,7 +306,7 @@ export function ResourcesTab({
         <SkillFolders
           key={workspaceId ?? 'user'}
           t={t}
-          canSave={canSave && loaded}
+          canSave={canSave && connected}
           scanReport={scanReport}
           onSaved={async () => {
             if (!mounted.current) throw new Error('Resource admin is not connected.')

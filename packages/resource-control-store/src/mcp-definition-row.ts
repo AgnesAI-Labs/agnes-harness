@@ -2,6 +2,16 @@ import { jcs, type McpServerDefinitionInput, type McpStatus, rpcError } from '@a
 import type { McpRow } from './mcp.js'
 import type { ResourceAuthority } from './permissions.js'
 
+export function mcpWorkerRows(servers: Readonly<Record<string, McpRow>>) {
+  return Object.values(servers).map((row) => ({
+    definition: structuredClone(row.definition),
+    ...(row.localStartApproval ? { localStartApproval: row.localStartApproval } : {}),
+    revision: row.revision,
+    desired: row.desired,
+    trust: row.trust,
+  }))
+}
+
 export function withToolReviews(
   prior: McpServerDefinitionInput | undefined,
   definition: McpServerDefinitionInput,

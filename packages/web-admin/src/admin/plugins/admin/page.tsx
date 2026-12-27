@@ -61,8 +61,9 @@ import {
   confirmSimple,
   offeredActions,
 } from './confirms.js'
-import { blockedDependents, startDependentReview } from './dependent-update.js'
+import { startDependentReview } from './dependent-update.js'
 import { adminErrorKey, element, markSettingsPage, type PendingConfirm, setDialog } from './dom.js'
+import { mayEffect, mayPrepare } from './effect-access.js'
 import { manageExample } from './example-parent.js'
 import {
   additivePreviewApi,
@@ -304,6 +305,7 @@ export class PluginAdminPage {
       displayedAdditiveUiPages: page.#options.displayedAdditiveUiPages,
       can: page.can.bind(page),
       canEffect: page.canEffect.bind(page),
+      canPrepare: page.canPrepare.bind(page),
       cancelOperation: page.cancelOperation.bind(page),
       cancelReview: page.cancelReview.bind(page),
       confirmReview: page.confirmReview.bind(page),
@@ -972,7 +974,10 @@ export class PluginAdminPage {
   }
 
   openSourceDialog(mode: PreviewMode, item?: PackageInstalledDescriptor, trigger?: HTMLElement): void {
-    if (!this.effectApi('packages.install')) return
+    if (!this.canPrepare('packages.install')) {
+      this.effectApi('packages.install') // Reports why it is refused.
+      return
+    }
     if (item && this.packageBusy(item.id)) return
     this.#ownsDialogs(true)
     this.#source.mode = mode
@@ -1188,6 +1193,9 @@ export class PluginAdminPage {
           installed === undefined || hasClientContribution(installed),
         )
     }
+    // Another package change can start a new list read by now. It revokes effects until it ends, so
+    // the step this operation leads to is decided on the finished list.
+    if (completion) await this.#refresh.idle()
     if (this.#lifetime.signal.aborted) return
     if (
       operation.state === 'completed' &&
@@ -1270,15 +1278,11 @@ export class PluginAdminPage {
   }
 
   canEffect(permission: string): boolean {
-    return (
-      !this.#lifetime.signal.aborted &&
-      !!this.#state.context &&
-      !this.#state.context.readOnly &&
-      this.#state.inventoryAuthoritative &&
-      !this.#state.loading &&
-      this.#state.connection === 'connected' &&
-      this.can(permission)
-    )
+    return !this.#lifetime.signal.aborted && mayEffect(this.#state, permission)
+  }
+
+  canPrepare(permission: string): boolean {
+    return !this.#lifetime.signal.aborted && mayPrepare(this.#state, permission)
   }
 
   supportsCompositeActivation(): boolean {
@@ -1558,7 +1562,7 @@ export class PluginAdminPage {
         label: this.#t('action.update-source'),
         group: 'versions',
         className: 'agh-btn agh-btn--secondary',
-        disabled: !this.canEffect('packages.install') || busy,
+        disabled: !this.canPrepare('packages.install') || busy,
         onClick: () => this.openSourceDialog('update', installed),
       })
       const quiet = 'agh-btn agh-btn--secondary'

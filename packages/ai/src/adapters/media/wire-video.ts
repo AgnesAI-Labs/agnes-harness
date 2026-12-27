@@ -12,6 +12,7 @@ import {
   WireFailure,
 } from '../payload-wire.js'
 import { assertPublicMediaHost, isBlockedDownloadError, validateMediaDownloadUrl } from './download-policy.js'
+import { defaultSleep } from './poll-sleep.js'
 import { pollVideoStream, type VideoClient, type VideoPollResult, type VideoStatus } from './video-job.js'
 
 export const MAX_GENERATED_VIDEO_BYTES = 100 * 1024 * 1024
@@ -208,21 +209,6 @@ async function throwHttpFailure(res: Response, signal: AbortSignal, clock: () =>
     status: res.status,
     retryable: classified.retryable && !responseRetryPolicy(res.headers).refused,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-  })
-}
-
-const defaultSleep = (ms: number, signal: AbortSignal) => {
-  if (signal.aborted || ms <= 0) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(t)
-      resolve()
-    }
-    const t = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 

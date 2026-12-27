@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,19 +18,33 @@ it('retains complete snapshots when separate session workers write and collect c
     const store = new RequestTraceStore(root, 'local');
     const stop = store.start();
     try {
-      for (let index = 0; index < 16; index++) {
-        const handle = await store.begin({
+      for (let offset = 0; offset < 16; offset += 4) {
+        const prompts = Array.from({ length: 4 }, (_, index) => worker + ':' + (offset + index));
+        const handles = await Promise.all(prompts.map((system) => store.begin({
           kind: 'inference', sessionKey: worker, slot: 'primary', route: 'demo', model: 'demo',
-          contractId: null, derivedHash: 'a'.repeat(64), system: worker + ':' + index,
-          tools: [], messages: [],
-        });
-        await handle.wire({ system: worker + ':' + index, messages: [] });
-        handle.event({ type: 'done' });
-        await handle.finish();
+          contractId: null, derivedHash: 'a'.repeat(64), system, tools: [], messages: [],
+        })));
+        await Promise.all(handles.map((handle, index) => handle.wire({ system: prompts[index], messages: [] })));
+        await Promise.all(handles.map((handle) => {
+          handle.event({ type: 'done' });
+          return handle.finish();
+        }));
       }
     } finally { stop(); }
   `
   try {
+    const old = Date.now() - 8 * 24 * 60 * 60 * 1000
+    const legacy = new RequestTraceStore(root, 'local', undefined, () => old)
+    const expired = await legacy.begin(
+      fakeRequest({ sessionKey: 'expired', system: 'expired unique prompt' }),
+    )
+    const ownerDir = join(root, 'model-requests', createHash('sha256').update('local').digest('hex'))
+    const stale = `${expired.id}.call.json.${expired.id}.tmp`
+    const systemHash = createHash('sha256').update(JSON.stringify('expired unique prompt')).digest('hex')
+    const expiredBlob = `${systemHash}.blob.json`
+    await writeFile(join(ownerDir, stale), 'synthetic interrupted replacement')
+    await utimes(join(ownerDir, stale), new Date(old), new Date(old))
+    await utimes(join(ownerDir, expiredBlob), new Date(old), new Date(old))
     await Promise.all(
       ['one', 'two', 'three'].map((worker) =>
         promisify(execFile)(process.execPath, [
@@ -45,6 +59,10 @@ it('retains complete snapshots when separate session workers write and collect c
       ),
     )
     const reader = new RequestTraceStore(root, 'local')
+    const files = await readdir(ownerDir)
+    expect(files).not.toContain(stale)
+    expect(files).not.toContain(expiredBlob)
+    expect(files).not.toContain(`${expired.id}.call.json`)
     for (const worker of ['one', 'two', 'three']) {
       const calls = (await reader.get(worker)).calls ?? []
       expect(calls).toHaveLength(16)

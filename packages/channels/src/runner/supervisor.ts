@@ -4,6 +4,7 @@ import type { Runner, RunnerLog } from './runner.js'
 type Instance = Readonly<{
   client: Pick<Client, 'on'>
   runner: Pick<Runner, 'start' | 'stopIntake' | 'stop'> & Partial<Pick<Runner, 'status'>>
+  onStarted?(isCurrent: () => boolean): void
 }>
 
 async function backoff(ms: number, signal: AbortSignal): Promise<void> {
@@ -79,20 +80,23 @@ export function createRunnerSupervisor(
       active = { ...instance, unsubscribe: () => {}, intakeStopped: false }
       return
     }
-    let closedDuringStart = false
+    let closed = false
     const unsubscribe = instance.client.on('closed', () => {
       if (stopping || isAuthExpired(instance)) return
-      closedDuringStart = true
+      closed = true
       scheduleRecovery()
     })
     active = { ...instance, unsubscribe, intakeStopped: false }
+    const isCurrent = () =>
+      !closed && !stopping && active?.runner === instance.runner && !active.intakeStopped
     try {
       await instance.runner.start()
       if (isAuthExpired(instance)) {
         unsubscribe()
         return
       }
-      if (closedDuringStart) throw new Error('channel SDK closed during startup')
+      if (closed) throw new Error('channel SDK closed during startup')
+      if (isCurrent()) instance.onStarted?.(isCurrent)
     } catch (error) {
       if (isAuthExpired(instance)) {
         unsubscribe()

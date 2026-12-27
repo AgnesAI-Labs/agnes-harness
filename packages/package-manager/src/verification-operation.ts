@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstatSync } from 'node:fs'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
+import { type ObserveDirectoryDigest, observedDirectoryDigestOptions } from './directory-digest.js'
 import { canonical } from './integrity.js'
 import { forgetDirectoryDigests, hashDirectory, hashDirectoryAsync } from './sources.js'
 
@@ -15,6 +16,11 @@ type VerificationOperation = {
   settleTrees: boolean
 }
 const operations = new AsyncLocalStorage<VerificationOperation | undefined>()
+
+export function activePackageVerification(): VerificationOperation | undefined {
+  const operation = operations.getStore()
+  return operation?.active ? operation : undefined
+}
 
 /**
  * For Worker runtime-source reads that opt in, trees AGH stores itself (installed packages,
@@ -72,7 +78,7 @@ export async function withPackageVerification<T>(
   read: () => Promise<T>,
   options: Readonly<{ settleTrees?: boolean }> = {},
 ): Promise<T> {
-  if (operations.getStore()?.active) return read()
+  if (activePackageVerification()) return read()
   const operation: VerificationOperation = {
     digests: new Map(),
     pending: new Map(),
@@ -208,24 +214,63 @@ export function verifiedDirectoryDigest(
 type DirectoryIdentity = Parameters<typeof verifiedDirectoryDigest>[1]
 function directoryKey(directory: string, identity: DirectoryIdentity, publish: boolean): string | undefined {
   // Let the ordinary validator preserve its refusal for missing, non-directory or linked roots.
-  let canonicalDirectory: string | undefined
   try {
     const root = lstatSync(directory)
-    if (root.isDirectory() && !root.isSymbolicLink()) canonicalDirectory = nativeRealpathSync(directory)
+    if (root.isDirectory())
+      return canonical({
+        directory: nativeRealpathSync(directory),
+        dev: root.dev,
+        ino: root.ino,
+        identity: {
+          version: identity.version,
+          integrity: identity.integrity,
+          treeIntegrity: identity.treeIntegrity,
+          capabilityHash: identity.capabilityHash,
+        },
+        publish,
+      })
   } catch {
     return undefined
   }
-  if (canonicalDirectory === undefined) return undefined
-  return canonical({
-    directory: canonicalDirectory,
-    identity: {
-      version: identity.version,
-      integrity: identity.integrity,
-      treeIntegrity: identity.treeIntegrity,
-      capabilityHash: identity.capabilityHash,
+}
+
+export type VerifyObservedDirectory = (directory: string, identity: DirectoryIdentity) => Promise<string>
+
+/** Stage evidence from the lock-free walk. Only a successful locked publication can share it. */
+export function observePackageVerification(
+  operation: VerificationOperation | undefined,
+  observeTree: ObserveDirectoryDigest,
+) {
+  type Tree = { key: string; directory: string; identity: DirectoryIdentity }
+  const reused: Tree[] = []
+  const verified: (Tree & { digest: string })[] = []
+  const options = observedDirectoryDigestOptions(observeTree)
+  const epoch = operation && currentOperation()?.epoch
+  const observedEpoch = evidenceEpoch
+  const current = () => operation?.active && operation.epoch === epoch && evidenceEpoch === observedEpoch
+  const sameTree = (tree: Tree) => directoryKey(tree.directory, tree.identity, false) === tree.key
+  const verify: VerifyObservedDirectory = async (directory, identity) => {
+    const key = current() ? directoryKey(directory, identity, false) : undefined
+    if (key !== undefined) {
+      const prior = operation?.digests.get(key)
+      if (prior !== undefined) {
+        reused.push({ key, directory, identity })
+        return prior
+      }
+    }
+    const digest = await hashDirectoryAsync(directory, options)
+    if (key !== undefined && digest === identity.treeIntegrity)
+      verified.push({ key, directory, identity, digest })
+    return digest
+  }
+  return {
+    verify,
+    acceptsReuse: () => reused.length === 0 || (current() && reused.every(sameTree)),
+    publish() {
+      if (!operation || !current()) return
+      for (const tree of verified) if (sameTree(tree)) operation.digests.set(tree.key, tree.digest)
     },
-    publish,
-  })
+  }
 }
 
 /** Read-only counterpart. Pending work is scoped to this exact operation and invalidation epoch. */

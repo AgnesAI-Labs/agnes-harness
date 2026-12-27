@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-for (const owner of ['host-infrastructure', 'host-computer-use']) {
+for (const owner of ['host-infrastructure']) {
   execFileSync(
     process.execPath,
     [join(here, '..', '..', owner, 'scripts/build-native.mjs'), ...process.argv.slice(2)],

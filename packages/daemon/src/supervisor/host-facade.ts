@@ -8,7 +8,6 @@ import {
   type ResolvedProfile,
 } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
-import { workerComputerUseStatusSource } from './service-worker.js'
 import type { WorkerPool } from './worker-pool.js'
 /**
  * A `Host`-shaped facade for the per-connection `AgnesContext.host` field: the supervisor process
@@ -51,7 +50,6 @@ export function supervisorHostFacade(
     },
     providerFingerprint: null,
     runtimes: [] as ResolvedProfile['runtimes'],
-    computerUse: initial.computerUse.enabled ? workerComputerUseStatusSource(pool, () => profile) : undefined,
     presets: {} as Record<string, PresetDoc>,
     createSession(): Promise<HostSession> {
       throw new Error(

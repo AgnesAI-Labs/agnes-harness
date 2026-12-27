@@ -24,7 +24,14 @@ import {
 } from '@agnes/protocol/gen/intelligent-ui'
 import { scanOwnUiEvents, uiCursorMac, uiSerial } from '../../../src/intelligent-ui-runtime.js'
 import { rejectLiveSurfaceLimit, rejectUiSource } from './input-rejection.js'
-import { type ActionRecord, foldUiEvent, initialUiState, type UiState } from './state.js'
+import {
+  type ActionRecord,
+  advanceUiState,
+  applyUiEvent,
+  initialUiState,
+  UI_OWNER,
+  type UiState,
+} from './state.js'
 import { bindArguments, bounded, json, validateSurface, validateUiParameters } from './validation.js'
 
 const unfinished = (record: ActionRecord) =>
@@ -57,17 +64,29 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
   const owner = binding.owner
   if (!session || !ledger || !input || !cap?.queue) throw rpcError('CAPABILITY_DENIED')
   const { serial, secret } = uiSerial(ports)
-  const state = async (through = requireSeq(ports.lastSeq)) => {
-    let value = initialUiState()
-    for (const row of await scanOwnUiEvents(ledger, through)) value = foldUiEvent(value, row)
+  // Each grant owns its cache. A new bind has no proof it can resume this ledger's history.
+  let checkpoint: { through: number; value: UiState } | undefined
+  const state = async (through?: number) => {
+    binding.signal.throwIfAborted()
+    const live = requireSeq(ports.lastSeq)
+    through ??= live
+    if (checkpoint && live < checkpoint.through) checkpoint = undefined
+    if (checkpoint?.through === through) return checkpoint.value
+    const value = initialUiState()
+    const complete = await scanOwnUiEvents(ledger, through, (row) => applyUiEvent(value, row))
+    binding.signal.throwIfAborted()
+    if (complete && (!checkpoint || through >= checkpoint.through)) checkpoint = { through, value }
     return value
   }
   const append = async (name: string, value: unknown, sourceSeq?: number) => {
     const data = json(value)
-    return ledger.appendOwn(
-      name,
-      sourceSeq && data && typeof data === 'object' && !Array.isArray(data) ? { ...data, sourceSeq } : data,
-    )
+    const payload =
+      sourceSeq && data && typeof data === 'object' && !Array.isArray(data) ? { ...data, sourceSeq } : data
+    const seq = await ledger.appendOwn(name, payload)
+    // A contiguous acknowledged append proves the whole delta. Gaps require reading the ledger.
+    if (owner === UI_OWNER && checkpoint && seq === checkpoint.through + 1)
+      checkpoint = { through: seq, value: advanceUiState(checkpoint.value, name, seq, payload) }
+    return seq
   }
   const boundSession = (id: string) => {
     if (id !== session.key) throw rpcError('CAPABILITY_DENIED')
@@ -92,10 +111,10 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
     if (!cap.resolveSources) throw rpcError('CAPABILITY_DENIED')
     const view = await cap.resolveSources({
       purpose,
-      surface,
+      surface: structuredClone(surface),
       openSurfaceIds: ids,
       signal,
-      ...(action ? { action } : {}),
+      ...(action ? { action: structuredClone(action) } : {}),
     })
     for (const fact of view.audits) await append(fact.name, fact.data)
     return view
@@ -190,8 +209,11 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
   const queue = async (record: ActionRecord, signal: AbortSignal) => {
     if (record.invocation && unfinished(record)) {
       try {
-        await cap.queue.enqueue({ ...record.invocation, sourceSeq: record.receivedSeq }, signal)
-      } catch (error) {
+        await cap.queue.enqueue(
+          structuredClone({ ...record.invocation, sourceSeq: record.receivedSeq }),
+          signal,
+        )
+      } catch {
         signal.throwIfAborted()
         // A failed wake after admission must keep the original queued invocation executable.
         const admitted = await cap.queue.read(record.invocation.id, signal)
@@ -244,18 +266,16 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
       20,
     )
     await append(name, { record, ...(reason ? { reason } : {}) }, record.updatedSeq || undefined)
-    return (await state()).surfaces[record.surface.id]!
+    return structuredClone((await state()).surfaces[record.surface.id]!)
   }
   const refusal = async (record: ActionRecord, reason: UiRefusal, signal: AbortSignal) => {
-    if (!record.receivedSeq) {
-      record.refusalPending = reason
-      record.receivedSeq = await append('action.received', { record })
-    }
-    record.receipt = { ...record.receipt, status: 'rejected', refusal: reason }
-    await append('action.rejected', { record }, record.receivedSeq || undefined)
+    const received = record.receivedSeq ? record : { ...record, refusalPending: reason }
+    const receivedSeq = received.receivedSeq || (await append('action.received', { record: received }))
+    const receipt = { ...record.receipt, status: 'rejected', refusal: reason }
+    await append('action.rejected', { record: { ...received, receivedSeq, receipt } }, receivedSeq)
     const persisted = (await state()).actions[record.request.commandId]!
     await delivery(persisted, signal)
-    return persisted.receipt
+    return structuredClone(persisted.receipt)
   }
   const changed = (receipt: DeferredInvocationReceipt, signal: AbortSignal) =>
     serial(async () => {
@@ -352,7 +372,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
         const stored = await storeSurface(
           'surface.opened',
           {
-            surface: structuredClone(input.surface),
+            surface: input.surface,
             status: 'open',
             createdSeq: 0,
             updatedSeq: 0,
@@ -385,11 +405,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
         if (view && !view.ok) rejectUiSource(view.code)
         const checked = await artifacts(view?.surface ?? input.surface, signal)
         return {
-          ...(await storeSurface(
-            'surface.updated',
-            { ...old, surface: structuredClone(input.surface) },
-            value,
-          )),
+          ...(await storeSurface('surface.updated', { ...old, surface: input.surface }, value)),
           ...checked,
         }
       }),
@@ -403,7 +419,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
           throw rpcError('SEMANTIC_REJECTED', { code: 'UI_STALE' })
         if (old.status === 'closed') {
           cap.dropSources?.(input.surfaceId)
-          return old
+          return structuredClone(old)
         }
         if (blocked(value, input.surfaceId)) throw rpcError('SEMANTIC_REJECTED', { code: 'UI_BUSY' })
         cap.dropSources?.(input.surfaceId)
@@ -425,7 +441,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
             throw rpcError('SEMANTIC_REJECTED', { code: 'UI_COMMAND_CONFLICT', reason: 'duplicate' })
           await queue(old, signal)
           await delivery(old, signal)
-          return { ...(await state()).actions[request.commandId]!.receipt, duplicate: true }
+          return { ...structuredClone((await state()).actions[request.commandId]!.receipt), duplicate: true }
         }
         const recent = Object.values(value.actions).filter((item) => item.receivedAt > ports.now() - 60000)
         if (
@@ -516,7 +532,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
             persisted.receivedSeq,
           )
         await queue(persisted, signal)
-        return (await state()).actions[request.commandId]!.receipt
+        return structuredClone((await state()).actions[request.commandId]!.receipt)
       }),
     read: async (input, signal) => {
       if (!validateAgainst(UiReadParams, input).ok) throw rpcError('INVALID_PARAMS')
@@ -606,7 +622,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
           ...(next ? { nextCursor: next + '.' + uiCursorMac(secret, next) } : {}),
         }
         bounded(result, X_AGNES_UI_LIMITS.projectionBytes, 20)
-        return result
+        return structuredClone(result)
       })
     },
     refresh: (input, signal) =>
@@ -620,7 +636,7 @@ export function createIntelligentUiService(ports: IntelligentUiServicePorts): In
         if (blocked(value, input.surfaceId)) throw rpcError('SEMANTIC_REJECTED', { code: 'UI_BUSY' })
         const view = await present(old.surface, signal, 'refresh', openSurfaceIds(value))
         if (view && !view.ok) throw rpcError('SEMANTIC_REJECTED', { code: view.code })
-        return view ? { ...old, surface: view.surface, sources: view.sources } : old
+        return structuredClone(view ? { ...old, surface: view.surface, sources: view.sources } : old)
       }),
     validate: async (invocation, signal) => {
       signal.throwIfAborted()

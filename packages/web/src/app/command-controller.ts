@@ -5,8 +5,18 @@ import type { ComposerChildControlOutcome } from '@agnes/web-units/shell'
 import type { AppSessionContext } from '../app.js'
 import { showCommandFeedback } from './command-feedback.js'
 import type { SessionBinding } from './session-owner.js'
+import { parseSideQuestion } from './side-question.js'
 
 export type ApplySessionControls = (options?: { render?: boolean }) => Promise<void>
+
+function storeReturn(key: string, value: string): boolean {
+  try {
+    sessionStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
 
 const POLLABLE_CHILD_STATUSES = new Set(['starting', 'running', 'waiting_approval', 'disconnected'])
 
@@ -62,6 +72,7 @@ export function createCommandController(
     | 'live'
     | 'notice'
     | 'permissionChangePending'
+    | 'permissionConnectionEpoch'
     | 'permissionRefreshPending'
     | 'projection'
     | 'recoveredReturns'
@@ -316,7 +327,10 @@ export function createCommandController(
     const slot = refreshSlotFor(binding, session)
     if (!slot) return async () => {}
     const request = ++slot.seq
-    const current = () => context.sessionBinding.isCurrent(binding, session) && request === slot.seq
+    const connection = context.permissionConnectionEpoch
+    const bound = () =>
+      context.sessionBinding.isCurrent(binding, session) && connection === context.permissionConnectionEpoch
+    const current = () => bound() && request === slot.seq
     const history = context.controlsHistory.get(session.id) ?? { through: 0, facts: [] }
     let through = history.through
     const facts = [...history.facts]
@@ -329,7 +343,9 @@ export function createCommandController(
     } while (value.factsMore)
     const state = { ...value, facts }
     context.controlsHistory.set(session.id, { through, facts })
-    return (options) => applySessionControls(session, state, current, options?.render ?? true)
+    return async (options) => {
+      if (current()) await applySessionControls(session, state, bound, options?.render ?? true)
+    }
   }
 
   function pruneStaleChildCommands(binding: SessionBinding): void {
@@ -353,39 +369,81 @@ export function createCommandController(
     }
   }
 
-  async function applySessionControls(
-    session: Session,
-    value: SessionControlStateResult,
-    current: () => boolean,
-    render: boolean,
-  ): Promise<void> {
-    if (!current()) return
-    context.sessionControls = { sessionId: session.id, value }
-    pruneResolvedChildCommands(session, value)
+  let deferredReturns: (() => void) | undefined
+  const memoryOnlyReturns = new Set<string>()
+
+  function restoreReturns(session: Session, value: SessionControlStateResult, current: () => boolean): void {
+    deferredReturns = undefined
+    if (!current() || !context.connected || context.sessionControls?.value !== value) return
+    const composer = context.composerRuntime
+    let persist = true
     for (const fact of value.facts ?? []) {
       if (fact.action !== 'cancel' || fact.outcome !== 'requested') continue
       const key = `agnes-return:${session.id}:${fact.seq}`
-      if (context.recoveredReturns.has(key) || sessionStorage.getItem(key) === 'sent') continue
-      const returned = (fact.details as { returned?: Array<{ content: ContentBlock[] }> })?.returned ?? []
+      if (context.recoveredReturns.has(key)) {
+        if (persist && memoryOnlyReturns.has(key)) {
+          try {
+            if (sessionStorage.getItem(key) === 'sent') memoryOnlyReturns.delete(key)
+            else persist = false
+          } catch {
+            persist = false
+          }
+        }
+        continue
+      }
+      const returned = (fact.details as { returned?: Array<{ content: ContentBlock[] }> })?.returned
+      if (!returned?.length) continue
+      const previous = composer.getDraft()
+      if (parseSideQuestion(previous) !== undefined) {
+        deferredReturns = () => restoreReturns(session, value, current)
+        return
+      }
+      let marker: string | null
+      try {
+        marker = sessionStorage.getItem(key)
+      } catch {
+        // This could already be sent. Retry the cached suffix in order on the next refresh.
+        return
+      }
+      if (marker === 'sent') continue
       const blocks = returned.flatMap((item) => item.content)
       const text = blocks
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
         .join('\n')
-      if (!sessionStorage.getItem(key) && text) {
-        const draft = [context.composerRuntime.getDraft(), text].filter(Boolean).join('\n')
-        context.composerRuntime.setDraft(draft)
-        sessionStorage.setItem(context.composerDraftKey, draft)
-      }
+      const draft = !marker && text ? [previous, text].filter(Boolean).join('\n') : undefined
+      if (draft !== undefined) composer.setDraft(draft)
       const attachments = blocks.filter((block) => block.type === 'image' || block.type === 'file')
       if (attachments.length)
-        context.composerRuntime.restoreAttachmentBlocks([
-          ...context.composerRuntime.getAttachmentBlocks(),
-          ...attachments,
-        ])
+        composer.restoreAttachmentBlocks([...composer.getAttachmentBlocks(), ...attachments])
       context.recoveredReturns.add(key)
-      sessionStorage.setItem(key, 'pending')
+      if (marker === 'pending') continue
+      // Later snapshots, even on another refresh, would include the unmarked text.
+      if (persist) {
+        if (draft !== undefined && !storeReturn(context.composerDraftKey, draft)) persist = false
+        else if (!storeReturn(key, 'pending') && draft !== undefined) {
+          storeReturn(context.composerDraftKey, previous)
+          persist = false
+        }
+      }
+      if (!persist && draft !== undefined) memoryOnlyReturns.add(key)
     }
+  }
+
+  async function applySessionControls(
+    session: Session,
+    value: SessionControlStateResult,
+    bound: () => boolean,
+    render: boolean,
+  ): Promise<void> {
+    context.sessionControls = { sessionId: session.id, value }
+    pruneResolvedChildCommands(session, value)
+    // A failed later read does not supersede the applied facts.
+    restoreReturns(
+      session,
+      value,
+      () => bound() && context.controlsHistory.get(session.id)?.facts === value.facts,
+    )
     if (render) context.render()
     if (hasPollableChildren(session, { allowPending: true })) armChildPoller?.(session)
     await showCommandFeedback(context, session)
@@ -600,6 +658,7 @@ export function createCommandController(
     handleQueuedAction,
     refreshSessionControls,
     readSessionControls,
+    resumeDeferredReturns: () => deferredReturns?.(),
     startChildControlPolling,
     handleChildControl,
     handlePauseResume,

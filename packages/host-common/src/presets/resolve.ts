@@ -14,6 +14,7 @@ import {
 } from './permission.js'
 import { presetProvider } from './provider.js'
 import type { PresetDoc } from './types.js'
+import { migratePreset } from './validate.js'
 import { toPresetView } from './view.js'
 
 /** `permission` is absent only for a recipe that fixes its own (a frozen baseline, a third-party table). */
@@ -136,7 +137,7 @@ export function resolvePreset(
       throw new HostError('E_PRESET_UNSUPPORTED', `${cur} extends minimal-rl (frozen baseline)`, {
         detail: { rule: 'minimal-rl-not-extendable', preset: cur, source: name },
       })
-    chain.unshift(doc)
+    chain.unshift(migratePreset(doc))
     cur = doc.extends
   }
   const { doc: layered, permission } = applyPermission(

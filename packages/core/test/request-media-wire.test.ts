@@ -24,7 +24,11 @@ import {
   remintRequestWithMaxTokens,
 } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
-import { inlineImageMediaSurface, toolImageBudget } from '../src/request/inline-images.js'
+import {
+  inlineImageMediaSurface,
+  selectRequestImages,
+  toolImageBudget,
+} from '../src/request/inline-images.js'
 import { sanitizeToolRows } from '../src/request/legacy-image-surface.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
@@ -870,4 +874,77 @@ describe('request media derive and provider wire', () => {
       toProviderRequest(userImage, { sessionKey: 's', derivedHash: '0'.repeat(64) }).messages[0]?.content,
     ).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }])
   })
+})
+
+it('oneShotFrame shares model, tool and screenshot budgets in newest result order after user images', async () => {
+  const source = fixture({ sourceTool: 'document_read' })
+  const ledger = source.ledger.map((row) => (row.type === 'tool/result' ? { ...row, seq: 10 } : row))
+  const doc = await media({ ledger, surface: computeSurface(ledger, {}) })
+  const image = { type: 'image' as const, mimeType: 'image/png', data: Buffer.from(png).toString('base64') }
+  function choose(
+    userCount: number,
+    maxPerRequest: number,
+    maxCaptures: number,
+    count = 3,
+    ordinary = false,
+    large = false,
+  ) {
+    const frames = Array.from({ length: count }, (_, i) => ({
+      seq: i + 2,
+      toolUseId: 'c' + i,
+      bytes: large && i > 0 ? 1024 : png.length,
+      pixels: 256,
+      selected: false,
+    }))
+    const body: import('../src/request/mint.js').RequestBody = {
+      kind: 'turn',
+      sections: [],
+      tools: [],
+      nonce: 'test',
+      contractId: null,
+      model: { route: 'default', model: 'vision', slot: 'primary' },
+      messages: [
+        { role: 'user', seq: 1, content: Array.from({ length: userCount }, () => ({ ...image })) },
+        ...frames.map((c) => ({
+          role: 'tool' as const,
+          seq: c.seq,
+          content: [
+            { type: 'tool_result' as const, toolUseId: c.toolUseId, isError: false, text: 'captured' },
+          ],
+        })),
+        ...(ordinary
+          ? [
+              {
+                role: 'tool' as const,
+                seq: 10,
+                content: [{ type: 'tool_result' as const, toolUseId: 'call-1', isError: false, text: 'doc' }],
+              },
+            ]
+          : []),
+      ],
+    }
+    const policy = {
+      model: { ...imageModel, inputLimits: { images: { maxPerRequest } } },
+      canRead: false,
+      fitOptionalToolImages: true,
+      computer: {
+        frames,
+        limits: {
+          ...limits,
+          maxSelectedImages: 4,
+          maxSelectedBlocks: 8,
+          maxSelectedBytes: large ? 1100 : 2048,
+        },
+        maxCaptures,
+        captureSeqs: new Set<number>(),
+      },
+    }
+    selectRequestImages(body, policy, ordinary ? doc : undefined, new Map())
+    return frames.filter((f) => f.selected).map((f) => f.toolUseId)
+  }
+  expect(choose(2, 4, 4)).toEqual(['c1', 'c2'])
+  expect(choose(4, 4, 4)).toEqual([])
+  expect(choose(0, 8, 4, 4, true)).toEqual(['c1', 'c2', 'c3'])
+  expect(choose(0, 8, 1, 4, true)).toEqual(['c3'])
+  expect(choose(0, 8, 4, 3, false, true)).toEqual(['c0', 'c2'])
 })

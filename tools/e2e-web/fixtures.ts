@@ -85,6 +85,14 @@ export const root = base.extend<{
   browserHealth: [
     async ({ page, context, expectedBrowserErrors }, use, info) => {
       const errors: string[] = []
+      // The browser's own message for a failed load does not name the address.
+      const refused: string[] = []
+      page.on('response', (response) => {
+        if (response.status() >= 400)
+          refused.push(
+            `${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`,
+          )
+      })
       const requests: { method: string; durationMs: number; code?: unknown }[] = []
       page.on('websocket', (socket) => {
         const pending = new Map<string | number, { method: string; started: number }>()
@@ -133,7 +141,7 @@ export const root = base.extend<{
       })
       expect(
         errors,
-        'Only explicitly asserted negative-flow errors are expected; all other browser errors fail',
+        `Only explicitly asserted negative-flow errors are expected; all other browser errors fail. Failed responses: ${refused.join(', ') || 'none'}`,
       ).toEqual(expectedBrowserErrors)
     },
     { auto: true },

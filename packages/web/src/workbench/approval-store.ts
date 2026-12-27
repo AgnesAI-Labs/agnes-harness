@@ -1,6 +1,9 @@
 import type { ApprovalView } from '@agnes/web-units/shell'
 
-let current: ApprovalView | undefined
+// Only a presence marker crosses from the isolated Desktop approval.
+export const computerApprovalPending = Object.freeze({ kind: 'computer-access' } as const)
+type ApprovalState = ApprovalView | typeof computerApprovalPending | undefined
+let current: ApprovalState
 const listeners = new Set<() => void>()
 /** Same host actions and lifecycle as the conversation card; no independent decision path. */
 export const workbenchApproval = {
@@ -11,7 +14,7 @@ export const workbenchApproval = {
       listeners.delete(listener)
     }
   },
-  set(value: ApprovalView | undefined) {
+  set(value: ApprovalState) {
     current = value
     for (const listener of listeners) listener()
   },

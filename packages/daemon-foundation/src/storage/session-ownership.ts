@@ -1,4 +1,5 @@
 import { types as utilTypes } from 'node:util'
+import { archivedPreference, requireArchivePrincipal } from './session-archive.js'
 import type { TableHandle } from './table.js'
 
 const MAX_IDENTITY_LENGTH = 512
@@ -38,6 +39,8 @@ export interface SessionPrincipalOwnership {
   /** Fork parent and boundary ledger seq of an active forked session; callers scope by principal first. */
   lineage(sessionId: string): ForkLineage | undefined
   activeSessionIds(principalId: string): readonly string[]
+  /** Recheck untrusted candidates without relaxing validation of active rows outside the page. */
+  activePageIds?(principalId: string, candidates: readonly string[]): readonly string[]
 }
 
 export type ForkLineage = Readonly<{ parent: string; forkAt: number }>
@@ -70,6 +73,20 @@ function validIdentity(value: unknown): value is string {
     })
   )
 }
+
+function printableId(column: 'session_id' | 'parent_session_id'): string {
+  return `typeof(${column}) = 'text' AND length(${column}) BETWEEN 1 AND ${MAX_IDENTITY_LENGTH}
+          AND instr(${column}, char(0)) = 0 AND ${column} NOT GLOB '*[^ -~]*'`
+}
+
+// Only provably valid rows may skip decoding; SQL NULL must also enter the exception index.
+const ACTIVE_EXCEPTION = `reservation_state = 'active' AND (
+  ${printableId('session_id')} AND (
+    (reservation_kind = 'new' AND parent_session_id IS NULL AND boundary_seq IS NULL) OR
+    (reservation_kind = 'fork' AND ${printableId('parent_session_id')}
+      AND typeof(boundary_seq) = 'integer' AND boundary_seq BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER})
+  )
+) IS NOT TRUE`
 
 function unavailable(): Error {
   return new Error('session principal ownership unavailable')
@@ -106,6 +123,8 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
           boundary_seq INTEGER
         )`,
       )
+      this.table.exec(`CREATE INDEX IF NOT EXISTS session_principal_active_exceptions
+        ON session_principal_ownership(principal_id) WHERE ${ACTIVE_EXCEPTION}`)
       this.table.exec(`CREATE VIEW IF NOT EXISTS context_active_owners AS
         SELECT session_id, principal_id, parent_session_id, boundary_seq FROM session_principal_ownership
         WHERE reservation_state = 'active' AND
@@ -284,16 +303,84 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
              WHERE principal_id = ? AND reservation_state = 'active' ORDER BY session_id`,
             [principalId],
           )
-          .map((row) => {
-            if (!validIdentity(row.session_id)) throw unavailable()
-            const reservation = this.decode(row)
-            if (reservation.principalId !== principalId || reservation.state !== 'active') throw unavailable()
-            return row.session_id
-          }),
+          .map((row) => this.activeRowId(row, principalId)),
       )
     } catch {
       throw unavailable()
     }
+  }
+
+  activePageIds(principalId: string, candidates: readonly string[]): readonly string[] {
+    if (!validIdentity(principalId)) return []
+    try {
+      const ids = new Set(candidates.filter(validIdentity))
+      // The 500-row page limit plus one lookahead row.
+      if (ids.size > 501 || /[^ -~]/.test(principalId))
+        return Object.freeze(this.activeSessionIds(principalId).filter((id) => ids.has(id)))
+      return this.readActivePageIds(principalId, ids, false)
+    } catch {
+      throw unavailable()
+    }
+  }
+
+  /**
+   * Built-in shared SQLite only. Omit candidates for the code-unit listing fallback, or pass the
+   * selected keys (including the lookahead and any cursor key to publish) for a fresh recheck.
+   * The results are a set of keys. Derive ordering and the cursor in the listing layer.
+   */
+  activeArchivedSessionIds(principalId: string, candidates?: readonly string[]): readonly string[] {
+    requireArchivePrincipal(principalId)
+    if (!validIdentity(principalId)) return []
+    try {
+      const ids = candidates && new Set(candidates.filter(validIdentity))
+      return this.readActivePageIds(principalId, ids, true)
+    } catch {
+      throw unavailable()
+    }
+  }
+
+  private readActivePageIds(
+    principalId: string,
+    ids: ReadonlySet<string> | undefined,
+    archivedOnly: boolean,
+  ): readonly string[] {
+    // A large explicit candidate set still seeks only its own keys, within SQLite's bind limit.
+    const list = ids && ids.size > 501 ? 'SELECT value FROM json_each(?)' : undefined
+    const keys = ids ? ` AND session_id IN (${list ?? (Array(ids.size).fill('?').join(', ') || 'NULL')})` : ''
+    const values = ids ? (list ? [JSON.stringify([...ids])] : [...ids]) : []
+    // Keep the principal predicate on bounded archive checks from driving a scan of all its keys.
+    const owner = archivedOnly && ids ? '(principal_id = ?) IS TRUE' : 'principal_id = ?'
+    const archived = archivedOnly
+      ? ` AND ${archivedPreference('session_principal_ownership.session_id')}`
+      : ''
+    // A single read snapshot also validates exceptional ownership rows outside the selected keys.
+    const rows = this.table.all<OwnershipRow & { session_id: unknown; exception: number }>(
+      `SELECT session_id, principal_id, reservation_kind, reservation_state,
+              parent_session_id, boundary_seq, 0 AS exception
+       FROM session_principal_ownership
+       WHERE ${owner} AND reservation_state = 'active'${keys}${archived}
+       UNION ALL
+       SELECT session_id, principal_id, reservation_kind, reservation_state,
+              parent_session_id, boundary_seq, 1 AS exception
+       FROM session_principal_ownership INDEXED BY session_principal_active_exceptions
+       WHERE principal_id = ? AND ${ACTIVE_EXCEPTION}`,
+      [principalId, ...values, principalId],
+    )
+    const page: string[] = []
+    for (const row of rows) {
+      const id = this.activeRowId(row, principalId)
+      if (row.exception === 1) continue
+      if (row.exception !== 0 || (ids && !ids.has(id))) throw unavailable()
+      page.push(id)
+    }
+    return Object.freeze(page)
+  }
+
+  private activeRowId(row: OwnershipRow & { session_id: unknown }, principalId: string): string {
+    if (!validIdentity(row.session_id)) throw unavailable()
+    const reservation = this.decode(row)
+    if (reservation.principalId !== principalId || reservation.state !== 'active') throw unavailable()
+    return row.session_id
   }
 
   private activate(input: {

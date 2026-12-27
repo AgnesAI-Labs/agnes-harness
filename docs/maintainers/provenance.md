@@ -21,7 +21,7 @@ Relevant licenses and notices are available in the repository:
 - [public-fetch third-party license](../../packages/host-infrastructure/src/adapters/public-fetch/DEEPSEEK-LICENSE.txt).
 - [knowledge third-party license](../../packages/knowledge/DEEPSEEK-LICENSE.txt).
 - [system-node native third-party license](../../packages/system-node/native/DEEPSEEK-LICENSE.txt).
-- [Computer Use NOTICE](../../packages/base/extensions/computer-use/NOTICE).
+- [Computer Use NOTICE](../../third-party/legacy-computer-use-NOTICE.txt).
 - [loop-jev NOTICE](../../packages/loop-jev/NOTICE).
 - [superagent LICENSE-MIT](../../packages/superagent/LICENSE-MIT) and [superagent NOTICE](../../packages/superagent/NOTICE).
 - [web-ui LUCIDE-LICENSE](../../packages/web-ui/LUCIDE-LICENSE), [web-ui THIRD_PARTY_NOTICES.md](../../packages/web-ui/THIRD_PARTY_NOTICES.md), and [web-units LUCIDE-LICENSE](../../packages/web-units/LUCIDE-LICENSE).

@@ -1,5 +1,14 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { Duplex } from 'node:stream'
 import { expect, it } from 'vitest'
-import { WorkerMediaPermits } from '../src/supervisor/worker-media-permits.js'
+import { encodeFrame } from '../src/supervisor/framing.js'
+import { WorkerLink } from '../src/supervisor/worker-link.js'
+import {
+  bindWorkerRequests,
+  type MediaWorker,
+  WorkerMediaPermits,
+} from '../src/supervisor/worker-media-permits.js'
 
 const owner = (generation: number, sessionKey = 's') => ({
   generation,
@@ -9,6 +18,87 @@ const owner = (generation: number, sessionKey = 's') => ({
 const image = { data: 'eA==' }
 const signal = new AbortController().signal
 const read = async () => image
+
+it.each(['link close', 'worker exit'] as const)(
+  'samples the live root channel through same-key reopen and invalidates it on %s',
+  async (stop) => {
+    let requestId: string | undefined
+    const socket = new Duplex({
+      read() {},
+      write(chunk: Buffer, _encoding, complete) {
+        requestId = JSON.parse(chunk.toString()).requestId
+        complete()
+      },
+    })
+    const link = new WorkerLink(socket, { onEvent() {}, async onRequest() {} })
+    const processEvents = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null })
+    const child = processEvents as unknown as ChildProcess
+    const key = 'root'
+    const reply = (result: unknown) =>
+      socket.push(encodeFrame({ kind: 'reply', requestId, sessionKey: key, result }))
+    const open = async () => {
+      const channel = link.session(key, {
+        binding: {
+          version: 1,
+          sessionKey: key,
+          workspaceId: 'a'.repeat(64),
+          revision: 1,
+          canonicalRoot: '/work',
+        },
+      })
+      reply({ sessionKey: key, writerRunId: 'writer', generation: 1, lastSeq: 0 })
+      await channel.hello
+      return channel
+    }
+    try {
+      socket.push(
+        encodeFrame({
+          kind: 'hello',
+          token: 'test',
+          workerKey: '@shared',
+          workerKind: 'session',
+          workerGeneration: 1,
+          profileHash: 'test',
+          artifactMedia: 1,
+        }),
+      )
+      link.admit(await link.hello)
+      const first = await open()
+      const initial = { link, child, generation: 1, channels: new Map([[key, first]]) }
+      let slot = initial
+      const dispatch = bindWorkerRequests(
+        link,
+        () => slot,
+        async (_key, _frame, _signal, _shared, media) => media,
+      )
+      const worker = (await dispatch(
+        { kind: 'request', method: 'artifact-media-read', sessionKey: key, requestId: 'w1', params: {} },
+        signal,
+        true,
+      )) as MediaWorker
+      expect(worker.channel?.(key)).toBe(first)
+      expect(worker.channel?.('root/child')).toBeUndefined()
+      const closed = first.closeSession()
+      expect(worker.hosts(key)).toBe(true)
+      expect(worker.channel?.(key)).toBeUndefined()
+      reply(null)
+      await closed
+      const reopened = await open()
+      slot.channels.set(key, reopened)
+      expect(worker.channel?.(key)).toBe(reopened)
+      slot = { ...initial }
+      expect(worker.channel?.(key)).toBeUndefined()
+      slot = initial
+      if (stop === 'link close') link.close('retired')
+      else processEvents.emit('exit')
+      expect(worker.exited.aborted).toBe(stop === 'worker exit')
+      expect(worker.channel?.(key)).toBeUndefined()
+    } finally {
+      link.close('test complete')
+      socket.destroy()
+    }
+  },
+)
 
 it('admits two workers, one original each, and four waiters, with generation and session scoped release', async () => {
   const pool = new WorkerMediaPermits()

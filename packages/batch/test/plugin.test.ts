@@ -1,22 +1,42 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { BASE_SEAM_PROVIDERS } from '@agnes/base'
 import { fakeSeamInit } from '@agnes/base/testkit'
-import { checkServiceDef, type PersistenceMetadataNamespace, type ServiceDef } from '@agnes/extension-api'
+import {
+  checkServiceDef,
+  type PersistenceMetadataNamespace,
+  type ProfileManagedInit,
+  type ServiceDef,
+} from '@agnes/extension-api'
+import * as sdk from '@agnes/sdk'
 import { createOwnedStore } from '@agnes/sdk/owned-store'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   attachmentSnapshots,
   BatchEngine,
   BatchService,
   batchPlugin,
   createBatchPlugin,
+  type Input,
+  type Json,
   Repository,
   startManagedBatch,
 } from '../src/index.js'
+import { startProfileBatch } from '../src/runtime.js'
 import { FakeExecutor, id, inputs, spec, testStore } from './fakes.js'
+
+const unused = () => {
+  throw new Error('unused')
+}
+const skippedInput: Input = {
+  name: 'synthetic.unsupported',
+  digest: '0'.repeat(64),
+  size: 0,
+  skip: 'unsupported_type',
+}
+const batchId = (ordinal: number) => `b${ordinal.toString(16).padStart(12, '0')}`
 
 describe('batch plugin connector', () => {
   it('captures two real inputs and lets a recovered driver settle the immutable snapshots', async () => {
@@ -152,14 +172,14 @@ describe('batch plugin connector', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
-  it('advances more than one manifest page using the real versioned store', async () => {
+  it('advances more than one manifest page even when an earlier tick rejects', async () => {
     const database = new DatabaseSync(':memory:')
     try {
       const store = createOwnedStore(database, 'profile:pagination/batch')
       const executor = new FakeExecutor()
       const engine = new BatchEngine(new Repository(store), executor)
       for (let ordinal = 0; ordinal < 101; ordinal++) {
-        const batch = `b${ordinal.toString(16).padStart(12, '0')}`
+        const batch = batchId(ordinal)
         await engine.begin(batch, spec, [
           {
             ...inputs[0]!,
@@ -177,11 +197,210 @@ describe('batch plugin connector', () => {
           },
         },
       })
+      executor.loseReply = true
+      await expect(service.tick()).rejects.toThrow('lost response')
+      expect(await service.status(batchId(100))).toMatchObject({ status: 'completed', successes: 1 })
+      expect(executor.executions).toBe(101)
       await service.tick()
-      expect(await service.status('b000000000064')).toMatchObject({ status: 'completed', successes: 1 })
+      expect(await service.status(batchId(0))).toMatchObject({ status: 'completed', successes: 1 })
       expect(executor.executions).toBe(101)
     } finally {
       database.close()
+    }
+  })
+  it('leaves a refused publication pending while publishing later batches', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-batch-publication-')))
+    const engine = new BatchEngine(new Repository(testStore()), new FakeExecutor())
+    const service = new BatchService({
+      engine,
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      artifacts: { put: unused },
+    })
+    try {
+      await mkdir(join(root, 'blocked'))
+      await writeFile(join(root, 'blocked/batch.json'), '{}')
+      await engine.begin(batchId(0), { ...spec, out: 'blocked' }, [skippedInput])
+      await engine.begin(batchId(1), { ...spec, out: 'ready' }, [skippedInput])
+      await expect(service.tick()).rejects.toMatchObject({ code: 'E_BATCH_EXPORT_EXISTS' })
+      expect(await readFile(join(root, 'blocked/batch.json'), 'utf8')).toBe('{}')
+      expect(await service.status(batchId(1))).toMatchObject({ status: 'completed' })
+      expect(JSON.parse(await readFile(join(root, 'ready/progress.json'), 'utf8'))).toMatchObject({
+        id: batchId(1),
+      })
+      await expect(service.tick()).rejects.toMatchObject({ code: 'E_BATCH_EXPORT_EXISTS' })
+      await rm(join(root, 'blocked'), { recursive: true })
+      await service.tick()
+      expect(JSON.parse(await readFile(join(root, 'blocked/progress.json'), 'utf8'))).toMatchObject({
+        id: batchId(0),
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('stops advancing independent batches when the driver aborts', async () => {
+    const controller = new AbortController()
+    const executor = new FakeExecutor()
+    const engine = new BatchEngine(new Repository(testStore()), executor)
+    const service = new BatchService({
+      engine,
+      workspaceRoot: '/',
+      signal: controller.signal,
+      artifacts: { put: unused },
+    })
+    const reason = new Error('driver stopped')
+    executor.loseReply = true
+    executor.reply = () => {
+      controller.abort(reason)
+      return { state: 'running' }
+    }
+    await engine.begin(batchId(0), spec, inputs)
+    await engine.begin(batchId(1), spec, inputs)
+    await expect(service.tick()).rejects.toBe(reason)
+    expect(await service.status(batchId(1))).toMatchObject({ status: 'running', next: 1 })
+    expect(executor.executions).toBe(1)
+  })
+  it('skips unchanged profile history and rediscovers work after writes and reopening SQLite', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'agh-batch-idle-')))
+    const workspaceRoot = join(dir, 'workspace')
+    const ownedArea = join(dir, 'owned')
+    const metadata = new Map<string, Json>()
+    const config = { workspaceRoot, ownedArea, socketPath: join(dir, 'unused.sock') }
+    const scanned = vi.fn()
+    let afterDiscovery: (() => Promise<unknown>) | undefined
+    const client = vi.spyOn(sdk, 'createClient').mockReturnValue({
+      initialize: async () => {},
+      close: async () => {},
+    } as unknown as sdk.NodeClient)
+    const factory = vi.spyOn(sdk, 'createOwnedStore').mockImplementation((...args) => {
+      const store = createOwnedStore(...args)
+      const scan = store.scan
+      store.scan = async (input) => {
+        scanned(input)
+        const page = await scan(input)
+        if (!page.nextCursor) await afterDiscovery?.()
+        return page
+      }
+      return store
+    })
+    let stop: Parameters<ProfileManagedInit['onShutdown']>[0] | undefined
+    const start = () =>
+      startProfileBatch({
+        config,
+        signal: new AbortController().signal,
+        listeners: {},
+        assertCurrent() {},
+        ready() {},
+        onShutdown(handler) {
+          stop = handler
+        },
+        store: {
+          get: (key) => metadata.get(key),
+          set: (key, value) => void metadata.set(key, value),
+          delete: unused,
+          scan: unused,
+          transaction: (work) => work(),
+        },
+        get wakes() {
+          return unused()
+        },
+        get sessions() {
+          return unused()
+        },
+        get channels() {
+          return unused()
+        },
+        get models() {
+          return unused()
+        },
+      })
+    let other: DatabaseSync | undefined
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await mkdir(join(workspaceRoot, 'inputs'), { recursive: true })
+      await writeFile(join(workspaceRoot, 'inputs/a.unsupported'), 'synthetic')
+      let service = await start()
+      other = new DatabaseSync(join(ownedArea, String(metadata.get('batch-owner')), 'batch.sqlite'))
+      const externalExecutor = new FakeExecutor()
+      const external = new BatchEngine(new Repository(createOwnedStore(other, 'batch')), externalExecutor)
+      for (let ordinal = 0; ordinal < 101; ordinal++) {
+        const history = batchId(ordinal)
+        await external.begin(history, spec, [skippedInput])
+        await external.tick(history)
+      }
+      await service.tick()
+      expect(scanned).toHaveBeenCalledTimes(2)
+      for (let tick = 0; tick < 3; tick++) await service.tick()
+      expect(scanned).toHaveBeenCalledTimes(2)
+
+      const local = batchId(101)
+      await service.start({ id: local, dir: 'inputs', spec })
+      await service.tick()
+      expect(await service.status(local)).toMatchObject({ status: 'completed', skipped: 1 })
+      await service.tick()
+      scanned.mockClear()
+      await service.tick()
+      expect(scanned).not.toHaveBeenCalled()
+
+      const pending = batchId(102)
+      const output = join(workspaceRoot, 'external')
+      await mkdir(output)
+      await writeFile(join(output, 'batch.json'), '{}')
+      await external.begin(pending, { ...spec, out: 'external' }, [skippedInput])
+      await external.tick(pending)
+      await expect(service.tick()).rejects.toMatchObject({ code: 'E_BATCH_EXPORT_EXISTS' })
+      scanned.mockClear()
+      await expect(service.tick()).rejects.toMatchObject({ code: 'E_BATCH_EXPORT_EXISTS' })
+      expect(scanned).toHaveBeenCalledTimes(2)
+      await rm(output, { recursive: true })
+      await service.tick()
+      expect(JSON.parse(await readFile(join(output, 'progress.json'), 'utf8'))).toMatchObject({
+        id: pending,
+      })
+      await service.tick()
+      scanned.mockClear()
+      await service.tick()
+      expect(scanned).not.toHaveBeenCalled()
+
+      await expect(stop?.('exit')).resolves.toEqual({ state: 'settled' })
+      stop = undefined
+      expect(scanned).toHaveBeenCalledTimes(2)
+      service = await start()
+      scanned.mockClear()
+      await service.tick()
+      expect(scanned).toHaveBeenCalledTimes(2)
+      await service.tick()
+      expect(scanned).toHaveBeenCalledTimes(2)
+
+      // A commit after the last page was read must not make the older discovery reusable.
+      const late = batchId(103)
+      const trigger = batchId(104)
+      await external.begin(trigger, spec, [skippedInput])
+      await external.tick(trigger)
+      afterDiscovery = () => external.begin(late, spec, [skippedInput])
+      await service.tick()
+      afterDiscovery = undefined
+      expect(await service.status(late)).toMatchObject({ status: 'running' })
+      await service.tick()
+      expect(await service.status(late)).toMatchObject({ status: 'completed' })
+
+      const interrupted = batchId(105)
+      await external.begin(interrupted, { ...spec, itemTimeoutMs: 60_000 }, inputs.slice(0, 1))
+      externalExecutor.loseReply = true
+      await expect(external.tick(interrupted)).rejects.toThrow('lost response')
+      await service.tick()
+      expect(await service.status(interrupted)).toMatchObject({ status: 'unknown', reserved: 1 })
+      scanned.mockClear()
+      await service.tick()
+      expect(scanned).toHaveBeenCalledTimes(2)
+      expect(await service.status(interrupted)).toMatchObject({ status: 'unknown', reserved: 1 })
+    } finally {
+      await stop?.('exit')
+      other?.close()
+      factory.mockRestore()
+      client.mockRestore()
+      vi.useRealTimers()
+      await rm(dir, { recursive: true, force: true })
     }
   })
   it.each([false, true])(

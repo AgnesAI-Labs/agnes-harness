@@ -729,7 +729,8 @@ it.each([15, 4000])('honors the full %i ms retry delay within one total budget',
     expect(times).toHaveLength(1)
   } else {
     expect(result.status).toBe('ok')
-    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(wait)
+    // Date.now() drops the fraction, so a full wait can read one millisecond short.
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(wait - 1)
     expect(new Set(p.prepare.mock.calls.map(([opts]) => opts.invocationId)).size).toBe(2)
   }
 })

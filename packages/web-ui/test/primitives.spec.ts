@@ -104,7 +104,7 @@ test.beforeAll(async () => {
         </Dialog>
         <Dialog open={false} forceRender title="Closed confirmation" onCancel={() => select('Closed dialog canceled')} footer={null} />
         <Button onClick={() => setDescription(value => !value)}>Toggle row description</Button>
-        <ListRow title="Synthetic row" icon={<Icon name="plug" size={20}/>} description={description ? 'A short description' : undefined} onOpen={() => setDrawer(true)} actions={<Menu label="Row actions" tone="neutral" popupClassName="agnes-ui-text-menu" trigger={<Button>Row actions</Button>} items={[{id:'row-copy', label:'Copy row', onSelect:() => select('Row copied')}]} />}/>
+        <ListRow title="Synthetic row" icon={<Icon name="plug" size={20}/>} description={description ? 'A short description' : undefined} onOpen={() => setDrawer(true)} actions={<Menu label="Row actions" tone="neutral" trigger={<Button>Row actions</Button>} items={[{id:'row-copy', label:'Copy row', onSelect:() => select('Row copied')}]} />}/>
         <div id="picker-scroll-frame" style={{height:120, overflow:'auto', overflowAnchor:'none'}}><div style={{height:16}}/><label htmlFor="synthetic-choice">Synthetic selection<select ref={choice} id="synthetic-choice"><option value="alpha">Alpha</option><option value="beta">Beta</option></select></label><div style={{height:160}}/></div>
         <div style={{width:'min(350px, calc(100vw - 64px))'}}><Tabs aria-label="Synthetic pages" items={['Plugins', 'Skills', 'Connections (MCP)', 'To review', 'Marketplace'].map(key => ({key, label:key, children:<p>{key} content</p>}))}/></div>
       </main>
@@ -122,7 +122,7 @@ test.beforeAll(async () => {
   fixture = result.outputFiles[0].text
 })
 test.beforeEach(async ({ page }) => {
-  await page.setContent(`<html lang="en"><head><title>Shared components</title><style>${css} body {display:block} main {padding:32px;display:flex;gap:24px;flex-wrap:wrap}</style></head>
+  await page.setContent(`<html lang="en"><head><title>Shared components</title><style>${css} body {display:block} main {padding:32px;display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap}</style></head>
     <body data-agnes-region="app"><div id="fixture"></div></body></html>`)
   await page.addScriptTag({ content: fixture })
   await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible()

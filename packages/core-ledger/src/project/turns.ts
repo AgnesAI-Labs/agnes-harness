@@ -2,6 +2,7 @@ import {
   type CostLedger,
   type EffectSettled,
   type EventEnvelope,
+  isRetiredOutcomeDecision,
   type UINode,
   type UITurn,
   type UITurnCall,
@@ -14,6 +15,7 @@ import { clipUtf16 } from './clip.js'
 import { addCredits } from './credits-math.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
+import { TurnMembers, turnMembers } from './ui-page.js'
 import { adjustUsageTokens, recordCostRow } from './usage.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
@@ -152,6 +154,7 @@ const callFrom = (event: EventEnvelope, row: CostLedger, id: string): UITurnCall
 /** Stable turn ownership and billing derived only from committed ledger rows. */
 export class TurnProjection {
   private readonly values: UITurn[] = []
+  readonly [turnMembers] = new TurnMembers(this.values)
   private readonly sideCallDisplay = new SideCallDisplay()
   private readonly byId = new Map<string, UITurn>()
   private readonly physicalTurns = new Map<number, string>()
@@ -165,6 +168,8 @@ export class TurnProjection {
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
   private pendingNodes: string[] = []
   private current: string | undefined
+  private retiredQuestion = false
+  private parkedWithoutDecision: UITurn | undefined
   private readonly traces = new Map<string, TraceFoldState>()
   private forkBoundary = 0
   private readonly traceFailed = new Set<string>()
@@ -193,6 +198,8 @@ export class TurnProjection {
         break
       }
       case 'turn/start': {
+        this.retiredQuestion = false
+        this.parkedWithoutDecision = undefined
         const number = Number(data?.turn)
         const continued = (data?.continues as { turn?: unknown } | undefined)?.turn
         const continuedId =
@@ -210,6 +217,7 @@ export class TurnProjection {
           delete turn.durationMs
           delete turn.reason
           delete turn.error
+          this[turnMembers].updateStatus(turn)
           this.current = continuedId
           owner = continuedId
           changed.add(continuedId)
@@ -230,6 +238,7 @@ export class TurnProjection {
         }
         this.pendingNodes = []
         this.values.push(turn)
+        this[turnMembers].addTurn(turn)
         this.byId.set(id, turn)
         this.physicalTurns.set(number, id)
         this.current = id
@@ -240,25 +249,7 @@ export class TurnProjection {
       case 'turn/end': {
         const turn = this.current ? this.byId.get(this.current) : undefined
         if (!turn) break
-        const reason = data?.reason as TurnEndReason
-        turn.endSeq = event.seq
-        turn.endedAt = event.ts
-        const start = Date.parse(turn.startedAt)
-        const end = Date.parse(event.ts)
-        if (Number.isFinite(start) && Number.isFinite(end) && end >= start) turn.durationMs = end - start
-        turn.reason = reason
-        turn.status = statusFor(reason)
-        const error = data?.error as { code?: unknown; message?: unknown } | undefined
-        if (typeof error?.code === 'string' && typeof error.message === 'string')
-          turn.error = { code: clipUtf16(error.code, 64), message: clipUtf16(error.message, 4096) }
-        else delete turn.error
-        turn.forkable = reason === 'completed'
-        const finalSeq = data?.lastAssistantSeq
-        const final = typeof finalSeq === 'number' ? this.assistantRows.get(finalSeq) : undefined
-        if (final) {
-          turn.finalAssistantId = final.id
-          if (final.model) turn.finalModel = final.model
-        }
+        this.finishTurn(turn, event, data)
         owner = turn.id
         changed.add(turn.id)
         this.current = undefined
@@ -382,10 +373,29 @@ export class TurnProjection {
       }
       case 'decision/state': {
         const value = event.data as import('@agnes/protocol').DecisionSnapshot
+        if (isRetiredOutcomeDecision(value.request)) {
+          if (value.result || value.invalidation) break
+          if (this.current) this.retiredQuestion = true
+          // Some historical writers parked first. Only update the same physical turn,
+          // and never hide a live permission that was already waiting at its boundary.
+          const parked = this.parkedWithoutDecision
+          const subject = value.request.spec.subject as { turn?: unknown; toolUseId?: unknown } | null
+          if (
+            parked &&
+            typeof subject?.turn === 'number' &&
+            this.physicalTurns.get(subject.turn) === parked.id &&
+            subject.toolUseId === value.request.operationId
+          ) {
+            parked.status = 'failed'
+            changed.add(parked.id)
+          }
+          break
+        }
         const turn = this.current ? this.byId.get(this.current) : undefined
         if (turn && !value.consumption) {
           if (!value.result && !value.invalidation) turn.status = 'waiting'
           else if (turn.status === 'waiting') turn.status = 'running'
+          this[turnMembers].updateStatus(turn)
           changed.add(turn.id)
         }
         break
@@ -393,6 +403,30 @@ export class TurnProjection {
     }
     this.applyTrace(event, owner)
     return { changed, ...(owner ? { owner } : {}) }
+  }
+
+  private finishTurn(turn: UITurn, event: EventEnvelope, data: Record<string, unknown> | null): void {
+    const reason = data?.reason as TurnEndReason
+    turn.endSeq = event.seq
+    turn.endedAt = event.ts
+    const start = Date.parse(turn.startedAt)
+    const end = Date.parse(event.ts)
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) turn.durationMs = end - start
+    turn.reason = reason
+    if (reason === 'parked' && turn.status !== 'waiting') this.parkedWithoutDecision = turn
+    turn.status = this.parkedWithoutDecision && this.retiredQuestion ? 'failed' : statusFor(reason)
+    this[turnMembers].updateStatus(turn)
+    const error = data?.error as { code?: unknown; message?: unknown } | undefined
+    if (typeof error?.code === 'string' && typeof error.message === 'string')
+      turn.error = { code: clipUtf16(error.code, 64), message: clipUtf16(error.message, 4096) }
+    else delete turn.error
+    turn.forkable = reason === 'completed'
+    const finalSeq = data?.lastAssistantSeq
+    const final = typeof finalSeq === 'number' ? this.assistantRows.get(finalSeq) : undefined
+    if (final) {
+      turn.finalAssistantId = final.id
+      if (final.model) turn.finalModel = final.model
+    }
   }
 
   private limitRetryDetails(turn: UITurn, retry: ModelRetryAttempt): void {
@@ -474,7 +508,11 @@ export class TurnProjection {
     }
     const turn = owner ? this.byId.get(owner) : undefined
     if (turn) {
-      for (const id of ids) if (!turn.nodeIds.includes(id)) turn.nodeIds.push(id)
+      for (const id of ids) {
+        if (turn.nodeIds.includes(id)) continue
+        turn.nodeIds.push(id)
+        this[turnMembers].addNode(turn, id)
+      }
       if (ids.length > 0) changed.add(turn.id)
     }
     if (event.type === 'assistant/message') {

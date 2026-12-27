@@ -7,6 +7,7 @@ import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcMessage } from '@agnes/daemon-foundation/rpc'
 import { notify } from '@agnes/daemon-foundation/rpc'
 import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { META_KEY } from '@agnes/protocol'
 import { createClient, memoryJournal, runHeadless } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
@@ -378,6 +379,45 @@ describe('local endpoint: ACP round trip', () => {
     // Nothing raw goes out on a connection that never attached.
     expect(seen.some((n) => n.method === '_agnes/v1/session.event')).toBe(false)
     await h.close()
+  })
+
+  it('advertises managed input count on the registered owner Web connection only', async () => {
+    const h = await openTestHost()
+    const auth = {
+      config: { transport: 'ws' as const, localWeb: true },
+      nonces: { consume: () => true },
+      clock: Date.now,
+    }
+    const web = h.endpoint({ auth })
+    const unix = h.endpoint()
+    const listOnly = h.endpoint({ auth })
+    const remote = h.endpoint({ auth: { ...auth, config: { transport: 'ws' } } })
+    const count = '_agnes/v1/managedInput.count'
+    const list = '_agnes/v1/managedInput.list'
+    const initialize = {
+      ...init,
+      params: { ...init.params, _meta: { [META_KEY]: { clientId: 'web', auth: { kind: 'local' } } } },
+    }
+    const capability = ['result', 'agentCapabilities', '_meta', META_KEY, 'managedInputCount']
+    try {
+      for (const ep of [web, unix, remote]) ep.register(count, async () => ({ count: 0 }))
+      listOnly.register(list, async () => ({ inputs: [], parkedReceipts: [] }))
+      expect(await web.handle(initialize)).toHaveProperty(capability, true)
+      for (const ep of [unix, listOnly]) {
+        const reply = await ep.handle(initialize)
+        expect(reply).toHaveProperty('result.protocolVersion', 1)
+        expect(reply).not.toHaveProperty(capability)
+      }
+      expect(await remote.handle(initialize)).toMatchObject({ error: { message: 'AUTH_INVALID' } })
+      const request = { jsonrpc: '2.0', id: 2, method: count, params: {} } as const
+      expect(await listOnly.handle(request)).toMatchObject({ error: { message: 'METHOD_NOT_FOUND' } })
+      expect(await listOnly.handle({ ...request, method: list })).toMatchObject({
+        result: { inputs: [], parkedReceipts: [] },
+      })
+    } finally {
+      for (const ep of [web, unix, listOnly, remote]) await ep.close()
+      await h.close()
+    }
   })
 
   it.each([[0], [1001], [1.5], ['3'], [null]])(

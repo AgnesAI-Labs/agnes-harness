@@ -72,7 +72,6 @@ describe('toPresetView', () => {
       progressCheck: { everySteps: 0 },
       compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, agentCallable: true },
       telemetry: { invariants: false, timing: false },
-      recovery: { unknownChild: 'model' },
       deferred: { pollMs: 2000 },
       // The document counts the depth a subagent may add; the view counts the total.
       depthLimit: 3,

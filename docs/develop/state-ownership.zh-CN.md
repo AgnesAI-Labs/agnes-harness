@@ -47,6 +47,9 @@
 
 会话账本是“会话里发生了什么”的唯一权威。模型提出建议，账本做记录。Core 把账本折叠成状态；没有任何模块保存与之竞争的结果记录。
 
+Core 在切换模型和预设共用的会话锁内检查可选条件 `ifModelSwitch`。省略时仍无条件写入。`null` 要求本会话从未单独切换该槽位，也未切换过预设。传入 `{seq, id}` 时，两者必须指向本会话该槽位的同一条 `x/core/model-switch` 事件。之后再次选择该槽位的模型（即使同名）或切换任何预设都会使条件失效，其他槽位的切换不影响它。冲突时账本和当前设置均不变。要确认某次写入，应在同一会话按返回的序号读取对应事件，不能用最新事件代替。
+
+Superagent 把成功写入的模型切换回执保存在自己的角色状态里。旧账本事件记录了选择结果，但无法标识调用方是否为 Superagent。管理员可引用核对过的具体事件为这些会话[请求恢复跟随](../reference/configuration.zh-CN.md#恢复-superagent-会话的角色模型跟随)。Core 在会话锁内核对事件及其有效性，Superagent 记录已处理的回执，重启后不会重复提交同一恢复请求。
 
 | 状态 | 权威（位置、格式） | 修改端口 | 读取方 | 副本（类别） | 不一致规则 | 恢复 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -85,7 +88,7 @@
 | C1 期望运行目标 | 每个 profile 一行 `composite_targets`：`desired`、`previous`、`last_good`、`report`、`last_failure`、`acknowledged`（`packages/daemon-foundation/src/storage/composite-target-store.ts:50,89,123`） | 发布协调器；制品须先通过隔离 worker 中的探测才能成为 desired（`packages/daemon/src/supervisor/publication/composite-target-activation.ts:47`） | Worker（启动与投递）、管理面 | Worker 实时树（观测，C2）；各包视图（投影） | desired 是应当运行的内容；`acknowledged` 表示 worker 已确认的内容；失败的 desired 会在下一次发布前被还原（`revertFailedDesired`，`composite-target-activation.ts:268-275`） | 持久的 SQLite 事务；尚无确认的 worker 从 desired 启动 |
 | C2 worker 中的实时插件树 | 进程内存，由唯一的指针 `RuntimeStateCoordinator` 持有（`packages/host-providers/src/runtime-state.ts:43`） | 发布闸门之下的 `RuntimeTargetPublisher`（`packages/host-providers/src/runtime-target-publisher.ts:130`） | Kernel；会话经 `runtimeRegistryRevisionForTarget`（`runtime-target-publisher.ts:58`） | C1 中的 `acknowledged` 行与 `pluginTreeActual`（观测）（`packages/daemon-admin/src/plugin-tree-surface.ts:36`） | 从不是权威：它向 C1 收敛。纪元（epoch）检查拒绝基于过期基线的发布（`E_RUNTIME_STATE_STALE`） | 重启后为空，由 C1 重建 |
 | C3 插件配置值 | 同一存储中的 `plugin_config_values` 与 `plugin_config_audit` 表（`packages/daemon-foundation/src/storage/plugin-config-audit.ts:5`） | 发布事务内的 `PluginConfigAuditStore.stage` | `rebuildDesiredFromInventory` 构造行时读取（`packages/daemon-foundation/src/composite-desired.ts:173`） | desired 行上的 `config` 字段（投影） | 重建行时以表为准；未发布的意图在启动时删除，“崩溃留下的未发布意图不算成功变更” | 构造函数中清除 `plugin_config_intents` |
-| C4 由锁推导 desired | 派生：按包对上一个 desired 目标打补丁，依据已安装清单 | 每次 enable、disable、update、rollback、remove 的 `rebuildDesiredFromInventory`（`composite-desired.ts:173`） | C1 | 其他包沿用的旧 desired 行 | 锁决定是否合格；C1 决定行。见[缺口 G6](#缺口) | 启动只修复本地来源与 web 行（`packages/daemon/src/supervisor/runtime.ts:1450-1500`）；其他漂移依赖 B5 操作日志 |
+| C4 由锁推导 desired | 派生：按包对上一个 desired 目标打补丁，依据已安装清单 | 每次 enable、disable、update、rollback、remove 的 `rebuildDesiredFromInventory`（`composite-desired.ts:173`） | C1 | 其他包沿用的旧 desired 行 | 锁决定是否合格；C1 决定行。见[缺口 G6](#缺口) | 启动只修复本地来源与 web 行（`packages/daemon/src/supervisor/assembly-runtime.ts`）；其他漂移依赖 B5 操作日志 |
 | C5 会话组合 | `.session-compositions/<sha256(sessionKey)>.json`：已解析的组合树加 Profile 快照（`packages/host-providers/src/profile/composition-state.ts:41,69`） | 经组合宿主的 `CompositionSessionStore.pin`（`packages/host/src/runtime/profile/composition-runtime.ts:260`） | 组合宿主、事实链绑定、客户端模块准入 | 以树哈希为键的内存容器（`composition-runtime.ts:54`，缓存） | 对该会话 pin 说了算；容器据此重建 | 持久的 link 先写者胜发布（见[持久发布与损坏处理](#持久发布与损坏处理)）；读取时对整条记录解码（每个树字段、已保存的 Profile，以及必须与树内容一致的树哈希），损坏的记录以 `E_COMPOSITION_BINDING_INVALID` 拒绝并指明文件。绑定是意图记录：先于代次 pin（D2）写入、后于它释放。绑定超过十分钟且**同一 key 摘要命名的 pin 文件确定不存在**时，组合宿主才清扫；该判断从不解析绑定本身，所以 pin 仍在的损坏绑定会被保留供检查，对应会话恢复时按损坏拒绝（已关闭缺口 G1） |
 | C6 实时组合状态 | 每个 worker 一个 `.composition-live/<uuid>.json`，带 pid 与进程启动标识（`composition-state.ts:91,119`） | `createLiveCompositionWriter`，变更时发布：会话打开或关闭、模型、工具过滤器或预设变更、工具或资源注册表变更，以及运行时发布，都只重新描述受影响的会话并写入文件；不做周期性重算 | 迁移与 bundle 选择的守卫 | 无 | 进程身份已不匹配的文件被忽略 | 下一个写入方启动时，会删除已死亡或 pid 被复用的 worker 的文件以及无法解析的文件；进程身份未知时绝不当作已死亡（已关闭缺口 G7） |
 | C7 管理员 bundle 选择 | 带 revision 的 `bundle-selection.json`（`packages/host/src/runtime/profile/bundle-selection.ts:32`） | 配置锁下的配置服务 | Profile 输入读取（`inputs.ts:109`） | 已解析 Profile 的 `adminBundles`（投影） | 文件说了算 | 持久 |
@@ -102,7 +105,7 @@
 | D4 已接受的实时配置 | 代次目录内的 `live-config.json`（`runtime-snapshots-generations.ts:147,164`） | `publishTarget` 调用 `saveLiveConfig`，失败时补偿（`host.ts:797-850`） | `build` 把它叠加到归档目标上（`host.ts:226`） | 内存中的行配置（缓存） | 重建时记录说了算；代次缺失则拒绝保存 | 持久替换；记录读不出时报 `E_GENERATION_CONFIG_INTEGRITY` 并指明文件 |
 | D5 兼容性指纹 | 存于 D1（`compatibility`）；由 Profile 重新计算（`host.ts:147-166`） | 创建时固定 | `build`、`migrate` | 无 | 指纹不同则拒绝重建与迁移（`E_GENERATION_INCOMPATIBLE`） | 由 AGH 构建与 Profile 决定 |
 | D6 会话资源 pin | 被固定代次内的 `session-resources/<sha256(key)>`，摘要记在 pin 中（`runtime-snapshots-generations.ts:269-313`） | `pinSessionResources` | 该会话的技能与资源使用方 | 实时技能目录（缓存） | 对该会话 pin 说了算 | 目录 rename，随后在按 pin 的锁下重写 pin |
-| D7 回收 | 是规则而非数据：若有 pin、所记录的头部或实时容器引用某代次，或其创建者或采用者仍在运行，则保留。“在运行”同时比较 pid **与进程启动标识**（与 C6 相同），所以被复用的 pid 不会保住任何东西；没有启动标识的平台只比较裸 pid，只会多保留，绝不会提前删除 | `collect`，在发布、释放、迁移与空闲关闭后调用（`host.ts:435`） | Host | 无 | 被引用的代次从不删除；任何无法解码的 pin 或头部（由 `corruptEntries()` 列出，`scanDamage()` 还会把它们作为 `blocked` 行放进管理端代次状态）都会使整轮停手，因为读不出的条目无法证明某代次未被引用。回收者先把目录重命名为认领名，再重新读取 pin、头部与采用者后才删除；采用、pin、头部与迁移都先发布引用再确认代次仍在（缺口 G11，已关闭） | 空闲容器在 `worker.generation_idle_close_ms`（默认 60 秒，`host.ts:132-137`）后关闭；之后再打开即从 D1 冷恢复 |
+| D7 回收 | Pin、已记录的头部和调用方的 `keep` 集合都会保护代次。Host 将正在运行或正在打开的容器对应的代次纳入 `keep`。存活的持有人也会保护代次，创建者与采用者释放规则见 G8。进程启动标识和相应探测能力均可用时，同时核对 pid 和启动标识，否则只检查 pid | `collect`，在发布、释放、迁移与空闲关闭后调用（`host.ts:435`） | Host | 无 | 任何无法读取或损坏的 pin 或头部都会停止本轮后续回收。`corruptEntries()` 列出受损记录，`scanDamage()` 将其作为 `blocked` 行显示在管理端的代次状态中。目录认领、复查与恢复规则见 G11 | 空闲容器在 `worker.generation_idle_close_ms`（默认 60 秒，`host.ts:132-137`）后关闭。之后再打开即从 D1 冷恢复 |
 | D8 代次宿主的每容器状态 | `preparedRows`、`rowsByGeneration`、`latestSkills`、`failures`、`failedSnapshots`（`host.ts:105-113`） | 宿主的串行队列（`enqueue`） | 同一宿主 | **缓存**；持久对应物是 D1 的 `resources`，以及由 `restoreGenerationRows` 重建的声明（`packages/host/src/runtime/generation/resources.ts`） | 冷重建时以快照资源为准 | 重启即丢，之后重建 |
 
 快照输入捕获由 `generation/snapshotter.ts` 负责，状态投影由 `generation/status.ts` 负责。内部 `GenerationReuseMode` 明确区分新建、启动时复用头部、发布时复用等价归档。发布排除同进程任意 Host 仍持有的代次、失败候选和带已接受实时配置的归档；持久 pin 对归档的保留独立于实时容器。
@@ -115,7 +118,9 @@
 
 ### 发布规则
 
-在已有会话绑定的代码容器里，改变代码的发布会分叉出新代次；只改变资源、与注册表无关、或到达时没有任何会话绑定的发布则原地更新（`host.ts:756-770`）。后端面向（backend facets）无法在运行中的进程里更改：`adapter:*` 行、`seam:sandbox`、`seam:platform` 行，以及拥有进程级 provider 的包，会被 `E_GENERATION_RESTART_REQUIRED` 拒绝（`host.ts:687-703`）。指纹另行阻止旧代次在不同的后端部署下被重建（`E_GENERATION_INCOMPATIBLE`，`host.ts:230`）。
+已有会话绑定时，代码变更会创建新代次。只改资源、只改 `web:` 行或没有会话绑定时，宿主原地更新。这里描述的是后端代码与注册表。会话可以加载哪些前端资源，另见[客户端模块选择逻辑](../../packages/daemon-admin/src/packages/client-modules.ts)。
+
+[代次宿主](../../packages/host/src/runtime/generation/host.ts) 的 `publishTargetCore` 检查 `adapter:` 行差异和需要重启的进程级包变化。若必须重启，发布返回 `E_GENERATION_RESTART_REQUIRED`。部署指纹在进程内固定，冷恢复时才用它检查旧代次兼容性，不兼容时返回 `E_GENERATION_INCOMPATIBLE`。
 
 ### Seam pin 与会话运行时描述符
 
@@ -146,13 +151,13 @@ pin 锁。`<pin>.json.lock` 是发布时已带所有者（`pid`、启动标识�
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 MCP 服务定义、信任、期望状态 | `<data>/resource-control/mcp/<profile>.mcp.json` 日志（`packages/resource-control-store/src/mcp.ts:147,159`） | `ResourceControlStore.call` 之后、按 profile 串行的 `McpResourceStore.txn`（`packages/resource-control-store/src/control-store.ts:14`） | daemon RPC、worker 快照写入器 | Worker 快照（投影，E3）；worker 回报的状态（观测） | 日志说了算。日志里的 `status` 是“最近一次 Host 观测，不是实时连接”（`mcp.ts:355-365`） | `recover` 重新驱动未终结的操作（`mcp.ts:355`；`control-store.ts:191`） |
 | E2 技能控制状态（信任、优先级、期望、操作） | 版本 4 的 `SkillJournal`（`packages/resource-control-store/src/skill-journal.ts:26`） | 同一外观之后的技能存储 | daemon RPC、worker 快照写入器 | `actual` 与 `discovered` 是观测：“desired/operation 从不合成 actual”（`skill-journal.ts:34`） | 期望与实际分开保存，从不合并 | 同上的 `recover` |
-| E3 worker 快照 | `<data>/resource-control/worker-snapshots/<profile>.json`（`control-store.ts:209,213`） | 每次修改后 `writeWorkerSnapshot`，临时文件加 rename | 启动时的 worker；资源服务 worker 确认其 sha256（`packages/resource-control-daemon/src/service-adapters.ts:55-58`） | E1 与 E2 的**投影** | 日志说了算；无法确认快照摘要的 worker 被拒绝（`service-adapters.ts:74-75`） | daemon 启动时重写（`packages/daemon/src/supervisor/runtime.ts:1013`），`recover` 时亦然 |
-| E4 包技能快照 | `worker-snapshots/<profile>.package-skills.json`（`runtime.ts:1014`） | 先校验锁与已安装目录树的 `writePackageSkillInventory`（`runtime.ts:1026`） | Worker | B1 与 B2 的**投影** | 锁说了算；校验失败让启动失败，而不是扫描未经验证的目录 | 启动时与 `refreshPackageSkills` 时重写 |
+| E3 worker 快照 | `<data>/resource-control/worker-snapshots/<profile>.json`（`control-store.ts:209,213`） | 每次修改后 `writeWorkerSnapshot`，临时文件加 rename | 启动时的 worker；资源服务 worker 确认其 sha256（`packages/resource-control-daemon/src/service-adapters.ts:55-58`） | E1 与 E2 的**投影** | 日志说了算；无法确认快照摘要的 worker 被拒绝（`service-adapters.ts:74-75`） | daemon 启动时重写（`packages/daemon/src/supervisor/assembly-stores.ts`），`recover` 时亦然 |
+| E4 包技能快照 | `worker-snapshots/<profile>.package-skills.json`（`packages/daemon/src/supervisor/assembly-stores.ts`） | 先校验锁与已安装目录树的 `writePackageSkillInventory`（`packages/daemon/src/supervisor/assembly-stores.ts`） | Worker | B1 与 B2 的**投影** | 锁说了算；校验失败让启动失败，而不是扫描未经验证的目录 | 启动时与 `refreshPackageSkills` 时重写 |
 | E5 观测到的 worker 状态 | 由共享 worker 回报（`observeWorker`，`control-store.ts:243`；`service-adapters.ts:101-106`） | 只经 daemon 由 worker 回报；只有 `@shared` 会话算数 | 资源管理 UI | **观测** | 从不覆盖期望 | 下一次回报 |
 | E6 代次资源捕获 | 代次目录内的 `resources/` 加 `resourcesDigest`（`packages/host/src/runtime/generation/resources.ts:22`） | 代次创建 | 保留容器的冷重建 | 在代次创建时冻结的**投影** | 对旧会话快照说了算 | 读取时校验摘要 |
 | E7 模型账号、槽位、会话默认值、子引擎 | Profile 目录中的 `configuration.json`，带版本与单调 `revision`（`packages/host-infrastructure/src/configuration.ts:254,1047-1048`） | 持有锁文件的 `ConfigurationService`；按 `expectedRevision` 比较并交换 | Profile 输入读取、管理 UI | 已解析 Profile 的 `provider`（投影，F）；按 provider 的目录缓存（`configuration.ts:703`，缓存） | 文件说了算；过期的 `expectedRevision` 被拒绝（`CONFIG_REVISION_CONFLICT`） | 持久；旧版本状态在读取时迁移（`configuration.ts:225`） |
 | E8 凭据 | home 目录下的凭据存储；配置中只保存带 revision 后缀的 `secret://` 引用（`configuration.ts:244`） | 经 `ConfigurationService` 的凭据存储 | 模型调用时的 Host 密钥存储 | E7 中的引用（指针） | 存储说了算；引用的 revision 超过配置 revision 时在解码阶段被拒绝（`configuration.ts:575-583`） | 持久；读取时校验权限 |
-| E9 已应用的模型 Profile | 各 Host 的进程内存（`applyModelProfile`，`packages/host/src/runtime/assemble/provider-stage.ts:106`） | 保存后由 daemon 的 `configurationApplication.apply`（`packages/daemon/src/supervisor/configuration.ts:11`） | 之后打开的会话 | 供新启动 worker 使用的持久副本 `<profileFile>.<hash>.json`（`runtime.ts:678,1867`） | E7 说了算；daemon 比较哈希，只有已应用 revision 与保存 revision 一致才把它标为 `new-sessions`，否则为 `restart-required`（`packages/daemon/src/supervisor/configuration.ts:22-27`） | daemon 启动时若已解析 Profile 的哈希变了，已应用 revision 置 -1（`packages/daemon/src/supervisor/configuration.ts:23`），标签因此重新计算 |
+| E9 已应用的模型 Profile | 各 Host 的进程内存（`applyModelProfile`，`packages/host/src/runtime/assemble/provider-stage.ts:106`） | 保存后由 daemon 的 `configurationApplication.apply`（`packages/daemon/src/supervisor/configuration.ts:11`） | 之后打开的会话 | 供新启动 worker 使用的持久副本 `<profileFile>.<hash>.json`（`packages/daemon/src/supervisor/assembly-session-services.ts`） | E7 说了算；daemon 比较哈希，只有已应用 revision 与保存 revision 一致才把它标为 `new-sessions`，否则为 `restart-required`（`packages/daemon/src/supervisor/configuration.ts:22-27`） | daemon 启动时若已解析 Profile 的哈希变了，已应用 revision 置 -1（`packages/daemon/src/supervisor/configuration.ts:23`），标签因此重新计算 |
 
 ## F. Profile 与配置层
 
@@ -171,7 +176,7 @@ pin 锁。`<pin>.json.lock` 是发布时已带所有者（`pid`、启动标识�
 | 副本 | 类别 | 规则 |
 | --- | --- | --- |
 | Host 内的 `ResolvedProfile`（`packages/host-common/src/profile/types.ts:225`） | 投影，深度冻结（`resolve.ts:626-627`） | 由输入重新计算；绝不原地修改 |
-| `<profileFile>.<hash>.json`（`runtime.ts:678`） | 投影；按哈希寻址，使启动中的 worker 读到的就是被告知的那份制品 | 原子替换；旧文件永不改动 |
+| `<profileFile>.<hash>.json`（`packages/daemon/src/supervisor/assembly-session-services.ts`） | 投影；按哈希寻址，使启动中的 worker 读到的就是被告知的那份制品 | 原子替换；旧文件永不改动 |
 | 会话组合（C5）里的绑定 Profile | Pin | 有意对会话冻结 |
 | 兼容性指纹（D5） | 固定部分的投影（adapters、persistence、sandbox、platform、composition、内置包完整性） | 不同即需重启或新建部署 |
 
@@ -183,7 +188,7 @@ pin 锁。`<pin>.json.lock` 是发布时已带所有者（`pid`、启动标识�
 
 | 快照 | 来源 | 构建位置 | 过期性与规则 |
 | --- | --- | --- | --- |
-| `RuntimeAdminSnapshot`（`packages/protocol/src/runtime-admin.ts:88`） | **共享 worker** Host 的 `host.providers.catalog()`、预设、发布状态与安全状态，加本地插件根目录 | 按请求：`session.catalog` 命令（`packages/worker-runtime/src/commands.ts:805`），在 `packages/daemon/src/supervisor/runtime.ts:2414` 组装 | 实时读取，无缓存。它描述的是共享 worker 的头部，而不是某个会话的容器；每个会话的视图是会话运行时描述符（已关闭缺口 G3） |
+| `RuntimeAdminSnapshot`（`packages/protocol/src/runtime-admin.ts:88`） | **共享 worker** Host 的 `host.providers.catalog()`、预设、发布状态与安全状态，加本地插件根目录 | 按请求：`session.catalog` 命令（`packages/worker-runtime/src/commands.ts:805`），在 `packages/daemon/src/supervisor/assembly-endpoints.ts` 组装 | 实时读取，无缓存。它描述的是共享 worker 的头部，而不是某个会话的容器；每个会话的视图是会话运行时描述符（已关闭缺口 G3） |
 | `PluginGenerationStatus`（`host.ts:36,496`） | pin（D2）、实时容器、快照（D1）、`failures` | 在代次宿主中按请求计算，由组合宿主包装 | 派生。通过 protocol 错误 helper 捕获公开 code/reason；状态只暴露 schema 拥有的代码，不再解析异常消息 |
 | `pluginTreeActual`（`plugin-tree-surface.ts:36`） | 当前 worker 代的 C1 `acknowledged` 与 `report` 行 | daemon | 观测；没有 worker 代时报告“未运行” |
 | 配置快照的 `effect`（`packages/protocol/src/runtime-admin.ts:172`） | E7 revision 对比已应用 revision | `configurationApplication.present` | 见 E9 |
@@ -227,7 +232,7 @@ pin 锁。`<pin>.json.lock` 是发布时已带所有者（`pid`、启动标识�
 | G3 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
 | G4 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
 | G5 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
-| G6 | desired 目标按包操作打补丁；启动时没有完整的锁到 desired 的差异比对 | `rebuildDesiredFromInventory` 只编辑一个包（`composite-desired.ts:173`）；启动只修复本地来源与 web 行（`runtime.ts:1450-1500`） | 带外的锁变更（离线 CLI 编辑）要等到该包下一次被操作才对账。**读取规则：**锁回答“装了什么”，组合目标（C1）回答“发布了什么”；不要由一个推断另一个，各自从自己的权威读取。只有按包操作与启动修复可以写 C4。未做穷尽审计，可能还有其他修复路径 |
+| G6 | desired 目标按包操作打补丁；启动时没有完整的锁到 desired 的差异比对 | `rebuildDesiredFromInventory` 只编辑一个包（`composite-desired.ts:173`）；启动只修复本地来源与 web 行（`packages/daemon/src/supervisor/assembly-runtime.ts`） | 带外的锁变更（离线 CLI 编辑）要等到该包下一次被操作才对账。**读取规则：**锁回答“装了什么”，组合目标（C1）回答“发布了什么”；不要由一个推断另一个，各自从自己的权威读取。只有按包操作与启动修复可以写 C4。未做穷尽审计，可能还有其他修复路径 |
 | G7 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
 | G8 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
 | G9 | *已关闭* | 见[已关闭缺口](#已关闭缺口) | |
@@ -241,12 +246,12 @@ pin 锁。`<pin>.json.lock` 是发布时已带所有者（`pid`、启动标识�
 | G1 | 组合绑定是意图记录：先于代次 pin 写入，后于它释放。组合宿主启动时清扫超过十分钟、且按同一 key 摘要找到的 pin 文件确定不存在的绑定及其 Profile 快照。判断从不解析绑定：pin 仍在或 pin 状态读不出的损坏绑定会被保留，恢复时按损坏拒绝。 | `CompositionSessionStore.sweepOrphans`（`composition-state.ts`），由 `createCompositionHost` 调用 |
 | G5 | 已复现：切换模型路由会改变 Profile 的 `hash`，使永久授权失配。授权改为按 `policyDigest` 匹配；授权存储 schema 升为 3，旧存储报告 `reset-required`。 | `policy-digest.ts`、`approval-grants.ts`、`packages/host/src/runtime/approval/grants.ts` |
 | G7 | 写入方启动时删除已死亡或 pid 被复用的 worker 的状态文件以及无法解析的文件。 | `reapDeadLiveCompositions`（`composition-state.ts`） |
-| G8 | `generation.json` 在 `owner.json`（`{ pid, startId }`）之后持久发布。`collect` 从 `owner.json` 读所属者；读不出时保留目录十分钟，之后删除。被 pin、被头部引用、被保留或本进程创建的代次永不删除，损坏的 pin 或头部会使整轮停手。 | `runtime-snapshots-generations.ts` |
+| G8 | 创建者先写入并刷盘 `owner.json`（记录 `pid`，以及可用时的进程启动标识 `startId`），再持久发布 `generation.json`。对仍在原路径且不在 `keep` 中的代次，回收者释放本存储实例的采用者登记。由本实例创建或由调用方显式标记为 `retired` 的代次跳过创建者检查。Pin、头部、`keep` 和存活的采用者仍保护这些代次，包括释放后重新登记的采用者。检查创建者时，若其记录缺失或格式损坏，宽限期从代次目录的修改时间起算，为期十分钟。采用者记录格式损坏时，按该文件的修改时间使用同样的宽限期。扫描期间消失的采用者记录视为已释放。遇到其他读取错误或无法确定宽限期所需的修改时间时保留代次，存活探测失败则按持有人仍存活处理。 | `runtime-snapshots-generations.ts` 的 `createSteps`、`collect`、`#release`，以及 `runtime-snapshots-generation-collect.ts` 的 `probeHolders` |
 | G3 | 会话运行时描述符（`sessionRuntime`、`describeHostSession`）按会话报告代次、固定的 seam 以及待生效的较新选择及其生效方式。`session.catalog` 本身仍描述共享 worker 的头部。 | `runtime-descriptor.ts`、`daemon-rpc` 的 `session-runtime` 方法 |
 | G4 | seam 选择记录在代次快照中，并按会话作为 seam pin 保存；容器据快照重建，恢复时比较绑定与 pin，迁移须显式列出重新固定的类别。损坏或缺失的 pin 按损坏拒绝。 | `seam-pins.ts`、`host.ts` |
 | G2 | 每个组合记录自己的当前头部代次；之后启动的 worker 在输入完全相同时复用它，而不是再写一个快照目录，`collect` 也会保留它。worker 的启动目标与 daemon 随后投递的目标不同，因此这次投递会复用上一个 worker 为它发布的代次或会话 pin 指向的代次，而不是再复制一遍相同的包。 | `runtime-snapshots-generations.ts` 的 `setHead`、`reusableHead`、`reusableGeneration`、`collect`；`host.ts` 的 `recordHead` |
 | G9 | 按 `seam:sandbox` 与 `seam:platform` 行 id 的检查已随这两行消失；发布时对部署指纹的比较也已删除：指纹在进程生命周期内固定，不可能不同。须重启守卫是 `publishTargetCore` 中的 `adapter:` 行差异与进程级包检查，以及冷恢复时 `build` 的指纹检查；`platform` 仅宿主可用。 | `host.ts` 的 `publishTargetCore`、`build` |
-| G11 | 回收者删除前先把代次目录重命名为 `<id>.deleting-<毫秒>-<token>`，再重新读取 pin、头部与采用者，发现任何引用就把目录放回。采用者文件发布在代次目录内部（从不递归创建）；pin、头部与迁移后的 pin 先发布，若代次已不在则撤回并报 `E_GENERATION_SNAPSHOT_MISSING`。认领者崩溃后，十分钟后的下一轮回收会结算该认领。 | `runtime-snapshots-generations.ts` 的 `collect`、`#confirmPresent`、`#adopt`；交错用例在 `generation-collect.test.ts` |
+| G11 | 回收者删除前先将目录重命名为 `<id>.deleting-<毫秒>-<token>`。认领超过十分钟后，后续回收可再次重命名以接管，并按同样的规则检查。每批最多八个认领。该批最后一次重命名和存活探测完成后，回收者同步重读 pin 和头部，检查 `keep`，并核对持有人记录是否仍与探测时一致。凡无法确认可安全删除的认领，均尝试恢复。Pin 或头部扫描失败时，停止本轮后续回收，并尝试恢复整批待处理的认领。认领重命名结果不明或删除失败时，也尝试恢复其余待处理的认领。仅在原路径空闲时恢复。恢复失败或删除中途失败时，认领保留供后续回收处理。采用者在原代次目录内登记，该目录必须已存在。Pin、头部或迁移后的 pin 发布后，写入方确认快照仍在。若快照已消失，则撤销发布并报 `E_GENERATION_SNAPSHOT_MISSING`。 | `runtime-snapshots-generations.ts` 的 `collect`、`#settleClaims`、`#confirmPresent`、`#adopt`，`runtime-snapshots-generation-collect.ts` 的 `holdersMatch` 和 `restoreClaim`，以及 `generation-collect.test.ts` 的交错用例 |
 
 ## 相关页面
 

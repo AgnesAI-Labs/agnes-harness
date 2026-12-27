@@ -54,7 +54,7 @@ async function publishNativeLayout(dist: string, triple: string): Promise<void> 
   const packed = join(dist, 'prebuilds', triple)
   await mkdir(packed, { recursive: true })
   await copyFile(native, join(packed, 'agnes-system.node'))
-  for (const name of ['macos-process-identity', 'macos-live-app-identity']) {
+  for (const name of ['macos-process-identity']) {
     const source = join(dist, 'native', name)
     if (!existsSync(source)) continue
     await copyFile(source, join(packed, name))

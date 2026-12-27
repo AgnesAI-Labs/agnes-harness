@@ -345,3 +345,86 @@ it('ignores an old list response across an A to B to A scope round trip', async 
   await Promise.all([reading, leaving, returning])
   expect(view.reports.slice(before).filter(Boolean)).toEqual([nextReport])
 })
+
+it('runs a scan requested during a background list read once that read has settled', async () => {
+  const background = deferred<Response>()
+  const view = await setup({
+    listPages: [Response.json({ items: [] }), background.promise],
+    afterScan: Promise.resolve(Response.json({ items: [], skillScanReport: report })),
+  })
+  void currentMount().reload()
+  await vi.waitFor(() => expect(view.requests.filter((path) => path === 'skills/list')).toHaveLength(2))
+  const scanning = currentMount().scanSkills()
+  const duplicate = currentMount()
+    .scanSkills()
+    .then(
+      () => 'accepted',
+      () => 'rejected',
+    )
+  expect(await duplicate).toBe('rejected')
+  expect(view.requests).not.toContain('skills/refresh')
+  background.resolve(Response.json({ items: [] }))
+  await expect(scanning).resolves.toEqual(report)
+  expect(view.requests.filter((path) => path === 'skills/refresh')).toHaveLength(1)
+  expect(view.reports.at(-1)).toEqual(report)
+})
+
+it('does not submit a scan when the list read it waited for failed', async () => {
+  const background = deferred<Response>()
+  const view = await setup({ listPages: [Response.json({ items: [] }), background.promise] })
+  void currentMount().reload()
+  await vi.waitFor(() => expect(view.requests.filter((path) => path === 'skills/list')).toHaveLength(2))
+  const scanning = currentMount()
+    .scanSkills()
+    .then(
+      () => 'accepted',
+      () => 'rejected',
+    )
+  background.resolve(Response.json({ error: { code: 'ADMIN_UNAVAILABLE' } }, { status: 503 }))
+  expect(await scanning).toBe('rejected')
+  expect(view.requests).not.toContain('skills/refresh')
+})
+
+it('does not submit a waiting scan after the workspace changed', async () => {
+  const background = deferred<Response>()
+  const view = await setup({ listPages: [Response.json({ items: [] }), background.promise] })
+  void currentMount().reload()
+  await vi.waitFor(() => expect(view.requests.filter((path) => path === 'skills/list')).toHaveLength(2))
+  const scanning = currentMount()
+    .scanSkills()
+    .then(
+      () => 'accepted',
+      () => 'rejected',
+    )
+  const switching = currentMount().sync({ tab: 'skills', workspaceId: 'b'.repeat(64) })
+  background.resolve(Response.json({ items: [] }))
+  expect(await scanning).toBe('rejected')
+  await switching
+  expect(view.requests).not.toContain('skills/refresh')
+})
+
+it('reads the scan report after an older list read that was still pending when the scan finished', async () => {
+  const operation = deferred<Response>()
+  const older = deferred<Response>()
+  const view = await setup({
+    operation: operation.promise,
+    listPages: [Response.json({ items: [] }), older.promise],
+    afterScan: Promise.resolve(Response.json({ items: [], skillScanReport: report })),
+  })
+  const scanning = currentMount().scanSkills()
+  await vi.waitFor(() => expect(view.requests).toContain('operations/get'))
+  void currentMount().reload()
+  await vi.waitFor(() => expect(view.requests.filter((path) => path === 'skills/list')).toHaveLength(2))
+  operation.resolve(
+    Response.json({
+      operationId: 'scan-1',
+      kind: '_agnes/v1/skills.refresh',
+      target: 'skill/all',
+      state: 'succeeded',
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  older.resolve(Response.json({ items: [] }))
+  await expect(scanning).resolves.toEqual(report)
+  expect(view.feedback).toHaveLength(1)
+})

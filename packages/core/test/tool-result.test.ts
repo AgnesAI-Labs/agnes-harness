@@ -441,15 +441,18 @@ it('binds approval, target recheck and safe dispatch recovery to the same provid
   await session.step()
   const make = () => toolReview(session, call, meta, {}, 1, session.ac.signal)
   session.hooks = { ...session.hooks, hasToolCall: () => false }
-  const unreviewed = make()
-  await unreviewed.preflight()
-  expect(unreviewed.intentRows()).toEqual([])
-  expect(unreviewed.approvedArgs()).toEqual(call.args)
+  const withoutHooks = make()
+  await withoutHooks.preflight()
+  expect(withoutHooks.intentRows()).toHaveLength(1)
+  expect(withoutHooks.approvedArgs()).toEqual({ path: destination })
+  destination = '/w/changed'
+  await expect(withoutHooks.recheck()).rejects.toThrow('destination changed')
+  destination = '/w/original'
   await log.append([
     session.ev('x/core/tool-reminder', { toolUseId: 'sibling', reminders: [] }, { ignorable: true }),
   ])
-  expect(() => unreviewed.commitCheck()).not.toThrow()
-  // A pinned veto registration requests destination binding.
+  expect(() => withoutHooks.commitCheck()).not.toThrow()
+  // A registered veto hook additionally binds the lane's security revision.
   session.hooks = { ...session.hooks, hasToolCall: () => true }
   const first = make()
   expect(await first.preflight()).toBeUndefined()

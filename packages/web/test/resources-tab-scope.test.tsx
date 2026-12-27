@@ -27,9 +27,7 @@ afterEach(async () => {
   document.body.replaceChildren()
   vi.unstubAllGlobals()
 })
-it('disables saving and retrying until the current workspace has finished loading', async () => {
-  controller.scans = 0
-  controller.waitForScope = undefined
+const stubFolders = () =>
   vi.stubGlobal('fetch', async () =>
     Response.json({
       config: {
@@ -46,6 +44,10 @@ it('disables saving and retrying until the current workspace has finished loadin
       workspaces: [],
     }),
   )
+it('disables saving and retrying until the current workspace has finished loading', async () => {
+  controller.scans = 0
+  controller.waitForScope = undefined
+  stubFolders()
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   const render = (workspaceId: string) =>
@@ -82,6 +84,49 @@ it('disables saving and retrying until the current workspace has finished loadin
   await act(async () => finish())
   expect(host.querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(false)
   expect(host.querySelector<HTMLButtonElement>('[data-testid="skill-scan-retry"]')?.disabled).toBe(false)
+})
+it('keeps skill folders editable while a package change re-syncs a list it has already read', async () => {
+  controller.scans = 0
+  controller.waitForScope = undefined
+  stubFolders()
+  const host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  const render = (packageRevision: unknown) =>
+    act(async () =>
+      root?.render(
+        createElement(ResourcesTab, {
+          tab: 'skills',
+          workspaceId: 'a'.repeat(64),
+          canSave: true,
+          packageRevision,
+          packageName: () => undefined,
+          t: (key) => key,
+        }),
+      ),
+    )
+  await render([])
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const paths = () => host.querySelector<HTMLTextAreaElement>('textarea')
+  const retry = () => host.querySelector<HTMLButtonElement>('[data-testid="skill-scan-retry"]')
+  expect([paths()?.disabled, retry()?.disabled]).toEqual([false, false])
+  let finish!: () => void
+  controller.waitForScope = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  // The daemon announces changed plugins, so the page publishes a new package list. Withdrawing the
+  // form until the skills list is read again would drop what the user is typing or clicking.
+  await render([])
+  expect([paths()?.disabled, retry()?.disabled]).toEqual([false, false])
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect([paths()?.disabled, retry()?.disabled]).toEqual([false, false])
+  await act(async () => retry()?.click())
+  expect(controller.scans).toBe(1)
+  await act(async () => finish())
+  expect([paths()?.disabled, retry()?.disabled]).toEqual([false, false])
 })
 it('keeps MCP creation available while a package change re-syncs a list it has already read', async () => {
   controller.waitForScope = undefined

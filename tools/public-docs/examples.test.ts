@@ -65,6 +65,18 @@ const identity = (packageId: string, services: string[] = []): ModuleIdentity =>
 })
 
 describe('public documentation examples (no provider, no daemon)', () => {
+  it('resolves the research bundle package pins against their local package manifests', async () => {
+    const root = new URL('../../', import.meta.url)
+    const bundle = JSON.parse(await readFile(new URL('examples/bundles/research/package.json', root), 'utf8'))
+    const packages = bundle.agnes.bundles.research.profile.packages
+    expect(packages.length).toBeGreaterThan(0)
+    for (const { id, source, version } of packages) {
+      expect(source).toMatch(/^file:\.\/examples\//)
+      const manifest = new URL(`${source.slice('file:'.length)}/package.json`, root)
+      expect(JSON.parse(await readFile(manifest, 'utf8'))).toMatchObject({ name: id, version })
+    }
+  })
+
   it('loads the actual backend export, validates its schema and executes its documented result', async () => {
     const pkg = JSON.parse(await readFile(exampleUrl('hot-tool-plugin/package.json'), 'utf8'))
     const [declaration] = parseAgnesPluginEntries(pkg.name, pkg.agnes.plugins)

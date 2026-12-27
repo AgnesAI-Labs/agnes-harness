@@ -109,6 +109,14 @@
 
 ### 会话内容、工作区与界面
 
+以下三种工作区读取需要分别协商。客户端可在 `initialize` 中取得能力，在支持首次附加协商的连接上也可使用当前 `session.attach` 返回的 `workspaceReadOnAttach` 授权。未取得对应能力时使用普通读取。
+
+- `workspaceReadIfChanged` 支持 `_agnes/v1/session.workspace.readIfChanged`，可按文件版本判断内容是否变化。
+- `workspaceChangeSummary` 支持 `_agnes/v1/session.workspace.changeSummary`。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
+- `workspaceListBatch` 支持 `_agnes/v1/session.workspace.listBatch`。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
+
+工作台使用 `@agnes/sdk/workspace-read-scope` 中的 `workspaceReadScope(session)` 获取当前读取范围标识，用 `subscribeWorkspaceReadScope` 监听失效。调用 `workspaceListBatch` 时传入同一会话的有效标识。标识改变后丢弃旧结果，重新读取。标识仅用于本地比对，不能作为访问凭据。
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -116,11 +124,16 @@
 - `_agnes/v1/session.deliverables`
 - `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
@@ -149,7 +162,7 @@
 
 ## 管理契约
 
-包管理、资源控制、配置、调度、诊断与计算机使用。这些方法可能随版本演进；请通过 SDK 使用，而不是依赖其线上结构。
+包管理、资源控制、配置、调度与诊断。这些方法可能随版本演进；请通过 SDK 使用，而不是依赖其线上结构。
 
 ### 诊断
 
@@ -184,6 +197,8 @@
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`
@@ -196,8 +211,11 @@
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+`managedInput.*` 方法仅供通过认证的所有者本地 Web 页面使用。计数请求需要当前连接声明该能力。参见[所有者 Web 输入计数](api.zh-CN.md#所有者-web-输入计数)。
 
 ### 插件树、配置与候选
 
@@ -354,16 +372,6 @@
 - `_agnes/v1/config.childEngines.save`
 - `_agnes/v1/config.modelSlots.get`
 - `_agnes/v1/config.modelSlots.save`
-
-### 计算机使用
-
-- `_agnes/v1/computerUse.status`
-- `_agnes/v1/computerUse.permissions.status`
-- `_agnes/v1/computerUse.permissions.grant`
-- `_agnes/v1/computerUse.doctor`
-- `_agnes/v1/computerUse.operation.start`
-- `_agnes/v1/computerUse.operation.status`
-- `_agnes/v1/computerUse.operation.cancel`
 
 ### 审批授权
 

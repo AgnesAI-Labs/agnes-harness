@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 For deployments with cloud connection support, see the [cloud workbench integration preview](guide/remote-frontend.md).
 
-Coming from the previous `main` release? Start with [Upgrading from the previous version](guide/upgrade-from-previous.md) to back up, clean up and configure a fresh environment.
+> **Upgrading from desktop 0.1.0?** Back up your data, [install 0.1.1 manually](guide/install.md#data-format-and-upgrade) and keep the existing data directory. The [clean-home procedure](guide/upgrade-from-previous.md) is for installations that predate the plugin kernel.
 
 <a id="agnes-harness-文档"></a>
 
@@ -50,6 +50,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## User
 
+[Quickstart](guide/quickstart.md) · [Demos without a model account](guide/demos.md) · [Community projects](community/hackathons/README.md)
+
 | Topic | What you will learn |
 | --- | --- |
 | [CLI and TUI](guide/cli.md) | Run terminal tasks, hold interactive conversations, and handle approvals |
@@ -81,6 +83,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Use the knowledge base](guide/knowledge.md) | Install the optional plugin that keeps versioned sources and claims the agent searches and cites |
 | [Judgment](guide/judgment.md) | Opt in to a check for replies that promise to act but end early; review what it sends |
 | [Talk to the agent](guide/voice.md) | Dictate with the microphone, hold a spoken conversation and have replies read aloud, through a voice account in the voice settings |
+| [SkyPilot desktop companion](guide/skypilot.md) | Configure and test real-time voice, screen sharing and the execution model on Mac |
 | [Security and trust](guide/security.md) | Choose a working directory and understand authorization and execution boundaries |
 | [Sandbox providers](guide/sandbox-providers.md) | Select the process sandbox at startup and read declared capabilities |
 | [Observability and diagnostics](guide/observability.md) | Enable OTLP telemetry and export a redacted issue bundle |
@@ -112,10 +115,15 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## Build and explore
 
+- Plugin examples · [Backend](develop/backend.md) · [Frontend](develop/frontend.md) · [Full stack](develop/fullstack.md) · [Developer fixtures](guide/demo.md)
+- Runtime · [State ownership](develop/state-ownership.md) · [Profile services](develop/profile-services.md) · [Deferred invocations](develop/deferred-invocations.md) · [Channels](develop/channel-plugins.md)
+- Workbench implementation · [Intelligent UI](develop/intelligent-ui-web.md) · [Sidebar menus](develop/sidebar-action-menu-ui.md)
+
 - **Scenarios and methods:** [FDE and use cases](guide/why-agh.md).
 - **Architecture and contracts:** [System architecture](develop/architecture.md) · [Plugin architecture](develop/architecture-plugins.md) · [Source map](develop/source-map.md) · [Contracts v0.1](develop/contracts-v0.1.md).
 - **Exact interfaces:** [CLI reference](reference/cli.md) · [Configuration](reference/configuration.md) · [API and schemas](reference/api.md) · [Plugin author API](reference/plugin-author-api.md) · [Protocol tiers](reference/protocol-tiers.md).
 - **Side model calls:** [Agnes Sys1 judgment](guide/judgment.md#configure-a-judgment-model-then-enable-detection) · [TypeSafe Jev adapter](guide/typesafe-jev.md) · [Jev agent loop](guide/jev-loop.md) · [Voice input and read-aloud](guide/voice.md) · [Write a loop plugin](develop/plugins.md).
+| [SkyPilot desktop companion](guide/skypilot.md) | Configure and test real-time voice, screen sharing and the execution model on Mac |
 - **Support and feedback:** [Supported scope](reference/limitations.md) · [Feedback and development](develop/contributing.md) · [Security reports](../SECURITY.md).
 - **More development topics:** [Skins](develop/skins.md) · [Theme](develop/ui-theme.md) · [Build recovery](guide/build-recovery.md) · [Capability matrix](reference/capabilities.md).
 
@@ -133,7 +141,7 @@ Every page under `docs/` has English and Simplified Chinese editions. Use the la
 
 ## Maintenance and licensing
 
-[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [First npm release](maintainers/first-npm-release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
+[Documentation maintenance](maintainers/maintenance.md) · [Release checks](maintainers/release.md) · [Desktop release guide](maintainers/desktop-release.md) · [First npm release](maintainers/first-npm-release.md) · [Versioning](maintainers/versioning.md) · [Verification](maintainers/verification.md) · [Licensing](maintainers/provenance.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
 
 Frontend maintainers: [UI consistency](develop/ui-consistency.md), [UI registry APIs](develop/ui-extension-registries.md), [UI coverage](develop/ui-coverage.md), [terminology](develop/ui-glossary.md).
 

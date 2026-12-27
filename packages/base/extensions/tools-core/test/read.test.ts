@@ -468,6 +468,7 @@ describe('read of an artifact the output guard stored', () => {
     ['a locator with a stray parameter', `artifact://${sha}?size=3&x=1`, 'artifact locator', 0],
     ['a size no number holds exactly', `artifact://${sha}?size=99999999999999999999`, 'artifact locator', 0],
     ['an artifact that is not stored', `artifact://${sha}?size=3`, 'artifact not found', 1],
+    ['a missing artifact page', `artifact://${sha}?size=3&cursor=0`, 'artifact not found', 1],
     [
       'an artifact too large to hold',
       `artifact://${sha}?size=${MAX_ARTIFACT_READ_BYTES + 1}`,
@@ -479,6 +480,13 @@ describe('read of an artifact the output guard stored', () => {
     const r = await readTool.execute({ path }, ctx)
     expect(r.isError).toBe(true)
     expect(textOf(r)).toContain(message)
+    if (path === `artifact://${sha}` || message === 'artifact not found') {
+      expect(textOf(r)).toContain('?size=<bytes>')
+      expect(textOf(r)).toContain('session_ref_read')
+      expect(textOf(r)).toContain('snapshot')
+      expect(textOf(r)).toMatch(/do not retry/i)
+      expect(textOf(r)).not.toContain(sha)
+    }
     expect(r.details).toMatchObject({ code: 'FS_ARTIFACT_READ' })
     // A refusal that can be decided from the locator alone never reaches the store.
     expect(ctx.calls.artifactGets).toHaveLength(asked)

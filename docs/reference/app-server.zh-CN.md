@@ -16,7 +16,7 @@
 
 可选的 `session/prompt._meta["ai.agnes.harness"].maxSteps` 是 1 到 1000 的整数，限制这一轮的模型步数。SDK 对应 `session.prompt(input, { maxSteps })`，并先检查 `initialize.agentCapabilities._meta["ai.agnes.harness"].turnMaxSteps: true`，旧服务端不能静默忽略它。超出范围的值在入队之前以 `INVALID_PARAMS` 拒绝。Core 用两条 `ignorable` 账本行记录该上限：入队时的 `x/core/inbox-step-cap` 和开回合时的 `x/core/turn-step-cap`，所以恢复后上限仍在，旧版 core 则跳过这两行、不带上限运行。生效值取 preset 的 `budget.max_steps`（`null` 表示不限）与该上限中较小的一个，因此它只能调低。达到上限时该轮以 `max_steps` 结束。上限只属于这一轮，下一次提示词沿用 preset 的上限。
 
-可选的 `session/prompt._meta["ai.agnes.harness"].timeLimitMs` 是 1 到 86400000 的整数毫秒数，表示客户端允许这一轮使用的墙钟时间。SDK 对应 `session.prompt(input, { timeLimitMs })`，并先检查 `initialize.agentCapabilities._meta["ai.agnes.harness"].turnTimeLimit: true`。超出范围的值在入队之前以 `INVALID_PARAMS` 拒绝。Core 在提示词入队时确定截止时间，并用两条 `ignorable` 账本行记录：`x/core/inbox-time-limit` 和 `x/core/turn-time-limit`，所以恢复后仍在。Core 只用它告诉模型截止时间和剩余时间（[回合上限](../guide/headless.zh-CN.md#回合上限)），不会在截止时结束回合。截止时间到达时由客户端取消回合，`agh -p --timeout` 就是这样做的。
+可选的 `session/prompt._meta["ai.agnes.harness"].timeLimitMs` 是 1 到 86400000 的整数毫秒数，表示客户端允许这一轮使用的墙钟时间。SDK 对应 `session.prompt(input, { timeLimitMs })`，并先检查 `initialize.agentCapabilities._meta["ai.agnes.harness"].turnTimeLimit: true`。超出范围的值在入队之前以 `INVALID_PARAMS` 拒绝。Core 在提示词入队时确定截止时间，并用两条 `ignorable` 账本行记录：`x/core/inbox-time-limit` 和 `x/core/turn-time-limit`，所以恢复后仍在。Core 会告知模型剩余时间，也可在到期时中断正在执行的步骤。普通限时在符合条件时允许短暂收尾。`agh -p --timeout` 还会请求服务端强制限时（`hardTimeLimit: true`），由服务端执行截止检查。客户端仍可主动取消。参见[回合上限](../guide/headless.zh-CN.md#回合上限)。
 
 声明 `clientCapabilities._meta["ai.agnes.harness"].capabilities.permission: true` 的客户端可以接收服务端 `session/request_permission` 请求。使用原请求 id 和提供的 option id 回复。拒绝、断连和超时均保持拒绝语义。客户端应执行自己的人工确认策略；学习示例默认拒绝全部审批。
 
@@ -33,6 +33,21 @@ workspace 必须通过 `_agnes/v1/workspace.add` 登记，本地所有者也可�
 `_agnes/v1/admin.*` 管理 daemon 侧设置与管理控制，包括 `bundles.get`、`bundles.save`、`composition.get`、`search.get`、`search.save`、`search.test`、`context`、`history.search`、`plan`、`mcp.oauth.get`、`mcp.oauth.complete`、`mcp.oauth.refresh`、`mcp.oauth.logout`、`observability`、`telemetry`、`cloud.authorize`、`credentials.*`、`memory`、`triggers` 与 `managedWorkspaces.*`。这些方法要求本地管理员授权；写入要求 activation 权限，context 和 plan 只检查已登记且可用的 workspace。bundle 保存返回 `restart-required`。已有 package、resource 和 config 方法也属于同一合同。
 
 `/admin/plugins/api/*`、`/admin/resources/api/*`、`/api/context`、`/api/history-search`、`/api/plan-mode` 与 client-module service/effect HTTP 路径保留为兼容适配器。原生 workspace picker 和浏览器 OAuth redirect 是客户端传输能力；最终的 workspace 登记和凭据操作由 daemon 管理。
+
+### 可选的历史搜索取消方法
+
+本地 Web 启动器为每次 `GET /api/history-search` 生成一个 `requestId`。如果浏览器在收到响应前断开连接，启动器会通过原管理连接请求 daemon 取消这次搜索。其他请求不受影响。如果旧版 daemon 只支持 `history.search`，启动器会停止等待，但搜索可能继续运行。
+
+以下两个可选方法与 `_agnes/v1/admin.history.search` 要求相同的本地管理员读权限（`packages.read`）。daemon 根据已认证的连接绑定审计授权。调用方不能传入授权。
+
+- `_agnes/v1/admin.history.searchCancelable` 接收 `{ requestId, input }`。嵌套的 `input` 为原来的 `AdminHistoryParams`。返回类型仍为 `AdminHistoryResult`。每次请求应使用新的 `requestId`，长度为 1–128 个字符，须匹配 `^[A-Za-z0-9._-]+$`。同一主体在同一连接上重复使用在途 ID 会收到 `INVALID_PARAMS`。每条连接最多允许 8 个可取消的搜索同时在途。超出上限返回 `OVERLOADED`。
+- `_agnes/v1/admin.history.cancel` 接收 `{ requestId }`，返回 `{}`。只有同一连接上的原主体才能取消对应搜索。ID 未知、已失效、重复取消或属于其他调用方时，也统一返回 `{}`。其他调用不受影响。断开连接会取消该连接上的所有在途搜索。
+
+在打包版 daemon 中，所有连接通过 `history.search` 和 `history.searchCancelable` 发起的普通搜索共用一个线程。每次执行 1 个搜索，最多另有 8 个排队。队列已满时，新请求返回 `OVERLOADED`。审计搜索单独执行。
+
+取消排队中的搜索会立即释放队列名额。运行中的搜索会在分批读取账本的间隙和索引事务边界检查取消信号。取消后不再返回结果，但无法打断已经开始执行的 SQLite 语句，也无法撤回已完成的搜索结果。daemon 在返回结果前复核主体和读权限。如果读取前与交付前核对的可用工作区路径集合不一致，daemon 也会拒绝返回普通搜索结果。
+
+原方法 `_agnes/v1/admin.history.search` 仍直接接收 `AdminHistoryParams`，不允许传入 `requestId`。仅当旧版 daemon 对 `searchCancelable` 明确返回 `METHOD_NOT_FOUND`（`-32601`）时，客户端才可回退到 `history.search` 重试一次。重试时只传嵌套的 `input`。请求被拒绝或已取消时不得重试。
 
 ## 错误
 
@@ -86,6 +101,8 @@ ACP 初始化版本仍为 1，AGH 扩展仍使用 `_agnes/v1`。v1 客户端应�
 `_agnes/v1/session.setToolFilter` 接收 `{ sessionId, commandId, allow?, deny? }`，在会话余下的时间里收紧它可以使用的工具；返回 `{ effectiveFromSeq, filter }`，其中 `filter` 是合并后的结果。调用者必须是会话的 owner principal，并且按 `commandId` 幂等（同一个 id 带不同列表返回 `ID_CONFLICT`）。每个列表是 1 到 128 个精确工具名（字母、数字和下划线，最长 64 个字符，不支持通配符），至少要给出一个列表，否则返回 `INVALID_PARAMS`；出现会话工具目录里没有的名称，整个请求以 `SEMANTIC_REJECTED` 拒绝（`data.code` 为 `TOOL_FILTER_REJECTED`，`data.reason` 为 `unknown-tool`，`data.names` 列出名称）。请求只会收紧并且累积：`deny` 与之前所有被拒绝的取并集，`allow` 与之前的 `allow` 取交集（之前没有就原样保留），所以合并后的 `allow` 为空表示什么都不允许，任何调用都不能把工具重新打开。它叠加在 profile 和 preset 之上，永远不能启用它们已经关掉的工具。每次请求写一条 `ignorable` 账本行 `x/core/tool-filter`，内容就是发出的请求；打开会话时按 seq 顺序把它们全部折叠，fork 继承分叉点之前的行，读不懂的行会让会话打不开，而不是被当作没有限制。过滤器从该行的 seq 起生效：模型看到的工具快照不再包含这些工具，`_agnes/v1/session.tools` 把它们标为 `enabled: false`，原因是 `{ source: { layer: "session", name: "tool-filter" }, rule: "session-deny" | "session-allow" }`，在执行时调用它们同样被拒绝，无论是直接调用、代码单元里的嵌套调用，还是后来才注册的工具。子 agent 从会话的过滤器出发，只能再收紧。`session/new` 可以用 `_meta["ai.agnes.harness"].toolFilter`（`{ allow?, deny? }`）携带第一条请求；它在会话交给属主之前写入，daemon 拒绝的请求会让这次打开失败。旧 daemon 对这个方法返回 method-not-found，并忽略 `_meta` 字段，所以需要这个限制的客户端应当调用该方法，并把这个错误当作“没有生效”。
 
 本地 App Server 的 owner、启动锁与 discovery 位于 `<AGH_HOME>/daemon`，以规范化 home（含符号链接别名）为身份。配置档和数据目录是该实例的受校验配置，不会产生额外服务身份；更改前须停止已有服务。从旧数据目录 owner 布局升级时须先停止旧服务。诊断日志查询最多扫描最近 `4096 × limit` 字节，limit 限于 1–1000，精确 ID 查询也受限。精确 ID 使用 limit 1，因此重启后较旧 ID 可能不可用，即使日志行仍存在。见[诊断保留规则](../guide/observability.zh-CN.md)。
+
+调用 `Session.setModel({ slot, route, model, ifModelSwitch })` 时，SDK 发送给定的模型切换引用，并要求成功响应返回新的模型切换引用，其序号须与 `effectiveFromSeq` 相同。采用封闭参数 schema 的旧版守护进程会以 `INVALID_PARAMS` 和 `UNKNOWN_KEY` 拒绝该字段。SDK 保留原 RPC 错误详情，并提示升级守护进程后使用条件写入。该操作不会降级为无条件切换。
 
 ## 会话进程任务
 

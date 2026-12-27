@@ -78,7 +78,13 @@ const components: NonNullable<XMarkdownProps['components']> = {
         className="plugin-docs-link"
         htmlType="button"
         role="link"
-        onClick={() => window.open(destination, '_blank', 'noopener,noreferrer')}
+        onClick={() => {
+          const { agnesDesktopOpenLink } = window as Window & {
+            agnesDesktopOpenLink?: (href: string) => void
+          }
+          if (typeof agnesDesktopOpenLink === 'function') agnesDesktopOpenLink(destination)
+          else window.open(destination, '_blank', 'noopener,noreferrer')
+        }}
       >
         {children} ({destination})
       </Button>

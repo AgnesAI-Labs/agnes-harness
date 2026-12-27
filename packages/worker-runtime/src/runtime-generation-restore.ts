@@ -46,6 +46,7 @@ export function generationExtensionRestorer(
         httpPolicy: { allowLoopbackHttp: policy.allowLoopbackHttp, localDaemon: policy.localDaemon },
       })
     const { rows, skipped } = mcpServerRowsFromDefinitions([entry], opener, {
+      env: input.env,
       startupCatalogWaitMs: FIRST_ATTEMPT_TIMEOUT_MS,
       onFirstAttempt: (serverId, ready) => {
         initialCatalogs?.track(ready, FIRST_ATTEMPT_TIMEOUT_MS, serverId)

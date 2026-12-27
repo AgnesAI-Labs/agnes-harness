@@ -116,6 +116,7 @@ export type WebServerOptions = {
   historyDataDir?: string
   historySearch?: (
     input: AppServerParams<'_agnes/v1/admin.history.search'>,
+    signal?: AbortSignal,
   ) => Promise<AppServerResult<'_agnes/v1/admin.history.search'>>
   triggers?: (
     input: import('@agnes/protocol/gen/app-server').WebhookRequest,

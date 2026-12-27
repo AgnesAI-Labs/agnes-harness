@@ -112,6 +112,7 @@ describe('protocol src boundary', () => {
         'automaticPermissionDecision',
         'permissionEffectAdmission',
         'isPermissionPurpose',
+        'isRetiredOutcomeDecision',
         'samePermissionContext',
         'publicErrorCode',
         'publicErrorContract',
@@ -559,6 +560,8 @@ describe('protocol src boundary', () => {
                 // Owner input review shapes are exposed by the dedicated managed-input module.
                 'ManagedInputListParams',
                 'ManagedInputListResult',
+                'ManagedInputCountParams',
+                'ManagedInputCountResult',
                 'ManagedInputGetParams',
                 'ManagedInputGetResult',
                 'ManagedInputDecideParams',

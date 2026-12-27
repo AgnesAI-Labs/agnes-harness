@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_EXCLUDE_DIRS, isTestFile, listSourceFiles, repoRoot } from './repo.js'
+import { DEFAULT_EXCLUDE_DIRS, listSourceFiles, productSourceFiles, repoRoot } from './repo.js'
 
 // Native packages ship beside the bundles in node_modules, never inside them. A static import makes
 // esbuild pull the package's loader into the single-executable bundle, where the injected script's
@@ -52,13 +52,12 @@ describe('runtime sources load native packages lazily', () => {
 
   it('has no static or dynamic native import in any src directory', () => {
     const root = repoRoot()
-    const offenders = listSourceFiles(join(root, 'packages'), {
+    const files = listSourceFiles(join(root, 'packages'), {
       excludeDirs: [...DEFAULT_EXCLUDE_DIRS, 'test', 'tests', 'testkit', 'fixtures', 'tools', 'bench'],
     })
-      .filter((file) => file.includes(`${sep}src${sep}`) && !isTestFile(file))
-      .flatMap((file) =>
-        nativeValueImports(readFileSync(file, 'utf8')).map((name) => `${relative(root, file)}: ${name}`),
-      )
+    const offenders = productSourceFiles(root, files).flatMap((file) =>
+      nativeValueImports(readFileSync(file, 'utf8')).map((name) => `${relative(root, file)}: ${name}`),
+    )
     expect(offenders, 'load native packages with createRequire(import.meta.url) on first use').toEqual([])
   })
 })

@@ -26,6 +26,7 @@ classify
 createClient
 createExampleClient
 createPluginStreamsClient
+createSessionJobsPoller
 encodeFrame
 jcs
 jwtAuth

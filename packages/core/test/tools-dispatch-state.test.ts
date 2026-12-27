@@ -14,6 +14,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, testFsOps } from './helpers/open-session.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 const parameters = Type.Object({})
 const imageModel: ModelRecord = {
@@ -55,13 +56,7 @@ function computerTool(execute: ToolDef<typeof parameters>['execute']): ToolDef<t
 
 function computerRegistry(def: ToolDef): ToolRegistry {
   const registry = new ToolRegistry()
-  registry.add(def, {
-    source: 'agnes/computer-use',
-    trust: 'builtin',
-    packageIdentity: '@agnes/base',
-    packageVersion: '1.0.0-test',
-    executionDomain: 'host-computer-use',
-  })
+  registry.add(def, reviewedAction())
   return registry
 }
 
@@ -70,8 +65,9 @@ async function ready(
   hostToolDispatch?: HostToolDispatchPort,
   storage?: MemoryStorage,
   seams?: ReturnType<typeof fakeSeams>,
+  args: Record<string, unknown> = {},
 ) {
-  const provider = fakeProvider([toolTurn([...registry.list()][0]?.name ?? 'computer_use', {})])
+  const provider = fakeProvider([toolTurn([...registry.list()][0]?.name ?? 'computer_use', args)])
   if (registry.resolve('computer_use')) Object.assign(provider, { models: () => [imageModel] })
   const opened = await openSession({
     provider,
@@ -161,7 +157,7 @@ describe('durable tool dispatch state', () => {
     expect(toolStates(opened.opWrites()).map((call) => call.status)).not.toContain('responded')
   })
 
-  it.each(['workspace', 'host-computer-use'] as const)(
+  it.each(['workspace', 'host-native-action'] as const)(
     'settles a platform pre-effect rejection without uncertainty in %s',
     async (domain) => {
       let executions = 0
@@ -353,7 +349,7 @@ describe('durable tool dispatch state', () => {
         const safe = mode === 'rejected' || mode === 'unanswered' || mode === 'referenced-delete'
         expect(
           await opened.session.run({ until: 'turn-end', signal: new AbortController().signal }),
-        ).toMatchObject({ reason: safe ? 'completed' : 'parked' })
+        ).toMatchObject({ reason: 'completed' })
         const rows = await opened.log.scan({ fromSeq: 1, toSeq: opened.log.lastSeq })
         expect(rows.find((row) => row.type === 'tool/result')?.data).toMatchObject({
           isError: true,
@@ -380,7 +376,7 @@ describe('durable tool dispatch state', () => {
               (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
                 'unknown-outcome',
           ),
-        ).toHaveLength(safe ? 0 : 1)
+        ).toHaveLength(0)
         const intent = rows.find(
           (row) =>
             row.type === 'effect/intent' &&
@@ -444,7 +440,7 @@ describe('durable tool dispatch state', () => {
       })
       const opened = await ready(registry, port, undefined, seams)
       try {
-        expect((await opened.session.runToolsPhase()).reason).toBe('parked')
+        expect((await opened.session.runToolsPhase()).phase).toBe('checkpoint')
         expect(executions).toBe(1)
         expect((await opened.log.scan({ type: 'tool/result', limit: 10 }))[0]?.data).toMatchObject({
           isError: true,
@@ -459,7 +455,7 @@ describe('durable tool dispatch state', () => {
             (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
               'unknown-outcome',
         )
-        expect(requests).toHaveLength(1)
+        expect(requests).toHaveLength(0)
         await opened.session.resume()
         expect(
           (await opened.log.scan({ type: 'decision/state', limit: 100 })).filter(
@@ -471,8 +467,8 @@ describe('durable tool dispatch state', () => {
         ).toEqual(requests)
         expect(executions).toBe(1)
         const rows = await scanAll((q) => opened.log.scan(q), { fromSeq: 1, toSeq: opened.log.lastSeq })
-        const edge = rows.find((row) => row.type === 'step/end' && row.seq > (requests[0]?.seq ?? 0))
-        if (!edge) throw new Error('missing parked step edge')
+        const edge = rows.find((row) => row.type === 'tool/result')
+        if (!edge) throw new Error('missing tool result')
         const cut = MemoryStorage.fromEvents(
           'k',
           rows.filter((row) => row.seq < edge.seq),
@@ -493,7 +489,11 @@ describe('durable tool dispatch state', () => {
         })
         try {
           await reopened.session.resume()
-          expect((await reopened.session.runToolsPhase()).reason).toBe('parked')
+          expect(
+            (await reopened.log.scan({ type: 'tool/result', limit: 10 })).filter(
+              (row) => (row.data as { code?: string }).code === 'TOOL_OUTCOME_UNKNOWN',
+            ),
+          ).toHaveLength(1)
           expect(
             (await reopened.log.scan({ type: 'decision/state', limit: 100 })).filter(
               (row) =>
@@ -506,7 +506,7 @@ describe('durable tool dispatch state', () => {
             (await reopened.session.decisions.list()).filter(
               (value) => value.request.spec.purpose === 'unknown-outcome' && !value.result,
             ),
-          ).toHaveLength(1)
+          ).toHaveLength(0)
           expect(executions).toBe(1)
         } finally {
           await reopened.session.close()
@@ -517,7 +517,7 @@ describe('durable tool dispatch state', () => {
     },
   )
 
-  it('retries a Host-attested not_sent once under the same effect intent', async () => {
+  it('does not repeat a reviewed native action even when the Host attests not_sent', async () => {
     const attempts: number[] = []
     let executions = 0
     const hostToolDispatch: HostToolDispatchPort = {
@@ -539,12 +539,22 @@ describe('durable tool dispatch state', () => {
 
     await opened.session.runToolsPhase()
 
-    expect(attempts).toEqual([1, 2])
-    expect(executions).toBe(1)
+    expect(attempts).toEqual([1])
+    expect(executions).toBe(0)
     const intents = (await opened.log.scan({ type: 'effect/intent', limit: 20 })).filter(
       (row) => (row.data as { kind?: unknown }).kind === 'tool',
     )
     expect(intents).toHaveLength(1)
+    const intent = intents[0]
+    if (!intent) throw new Error('missing tool intent')
+    const { effectId } = intent.data as { effectId: string }
+    const settlements = (await opened.log.scan({ type: 'effect/settled', limit: 20 }))
+      .map((row) => row.data)
+      .filter((data) => (data as { effectId: string }).effectId === effectId)
+    expect(settlements).toEqual([expect.objectContaining({ effectId, outcome: 'error' })])
+    expect((await opened.log.scan({ type: 'tool/result', limit: 10 })).map((row) => row.data)).toEqual([
+      expect.objectContaining({ code: 'TOOL_DISPATCH_NOT_SENT', isError: true }),
+    ])
     const states = toolStates(opened.opWrites())
     expect(states).toContainEqual(
       expect.objectContaining({
@@ -555,9 +565,9 @@ describe('durable tool dispatch state', () => {
     )
     expect(states).toContainEqual(
       expect.objectContaining({
+        dispatchAttempt: 1,
+        dispatchPhase: 'not_sent',
         status: 'completed',
-        dispatchAttempt: 2,
-        dispatchPhase: 'responded',
       }),
     )
   })
@@ -594,7 +604,7 @@ describe('durable tool dispatch state', () => {
       // A genuine transport failure keeps the plain wording: no timeout or cancel is claimed.
       content: [
         {
-          text: 'the outcome of computer_use is unknown after dispatch. The user confirmed that it happened; do not run it again.',
+          text: 'the outcome of computer_use is unknown. Inspect the original target using authorized reads only. Do not repeat the action.',
         },
       ],
     })
@@ -743,7 +753,7 @@ describe('durable tool dispatch state', () => {
 
     expect(executions).toBe(0)
     expect((await opened.log.scan({ type: 'tool/result', limit: 10 }))[0]?.data).toMatchObject({
-      code: 'HOST_DISPATCH_UNAVAILABLE',
+      code: 'ACTION_REVIEW_DENIED',
       isError: true,
     })
     expect(
@@ -754,9 +764,10 @@ describe('durable tool dispatch state', () => {
   })
 
   it('does not settle an unrelated pending effect through a forged recovered attempt', async () => {
-    const opened = await ready(
-      computerRegistry(computerTool(async () => ({ content: [{ type: 'text', text: 'must not run' }] }))),
-    )
+    // Only workspace tools can have a recoverable second attempt.
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    const opened = await ready(registry)
     const op = opened.session.op() as OpStateObj
     if (op.phase.kind !== 'tools') throw new Error('expected tools phase')
     const call = op.phase.batch.calls[0]
@@ -886,53 +897,99 @@ describe('durable tool dispatch state', () => {
     expect(dispatches).toBe(1)
   })
 
-  it('reopens a Host call that crashed at dispatch_pending as unknown, and never dispatches it again', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let entered!: () => void
-    const inPort = new Promise<void>((resolve) => {
-      entered = resolve
-    })
-    const first = await ready(
-      computerRegistry(computerTool(async () => ({ content: [{ type: 'text', text: 'clicked' }] }))),
-      {
-        dispatch: async (input) => {
-          entered()
-          await gate
-          return { phase: 'responded', result: await input.invoke() }
+  it.each(['write', 'read', 'drift'] as const)(
+    'settles a Host %s crash at dispatch_pending without dispatching again',
+    async (kind) => {
+      const args = { method: 'listApps', params: {} }
+      function registry(reopening: boolean) {
+        const tool = computerTool(async () => ({
+          content: [{ type: 'text', text: reopening ? 'again' : 'clicked' }],
+        }))
+        if (kind === 'write') return computerRegistry(tool)
+        const registry = new ToolRegistry()
+        const registration = reviewedAction()
+        const read = {
+          kind: 'read',
+          reviewId: 'review',
+          operationId: 'op',
+          actionId: 'action',
+          subjectRevision: 'scope',
+          cancelEpoch: 0,
+          expiresAt: '2099-01-01T00:00:00Z',
+        } as const
+        registry.add(
+          {
+            ...tool,
+            parameters: Type.Object({ method: Type.Literal('listApps'), params: Type.Object({}) }),
+            meta: { ...tool.meta, isReadOnly: true, isDestructive: false },
+          },
+          {
+            ...registration,
+            packageIdentity: '@agnes/computer-use',
+            actionReview: {
+              ...registration.actionReview,
+              instanceId: reopening && kind === 'drift' ? 'changed' : 'sample',
+              prepare: async () => read,
+              recheck: async () => read,
+            },
+          },
+        )
+        return registry
+      }
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let entered!: () => void
+      const inPort = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const first = await ready(
+        registry(false),
+        {
+          dispatch: async (input) => {
+            entered()
+            await gate
+            return { phase: 'responded', result: await input.invoke() }
+          },
         },
-      },
-    )
-    const running = first.session.runToolsPhase().catch(() => undefined)
-    await inPort
-    const rows = await scanAll((q) => first.log.scan(q), { fromSeq: 1, toSeq: first.log.lastSeq })
-    const opCells = structuredClone(first.log.allRegisters().filter((row) => row.register === 'op.state'))
-    release()
-    await running
-    let dispatches = 0
-    const provider = fakeProvider([textTurn('after')])
-    Object.assign(provider, { models: () => [imageModel] })
-    const reopened = await openSession({
-      provider,
-      registry: computerRegistry(computerTool(async () => ({ content: [{ type: 'text', text: 'again' }] }))),
-      hostToolDispatch: {
-        dispatch: async (input) => {
-          dispatches++
-          return { phase: 'responded', result: await input.invoke() }
+        undefined,
+        undefined,
+        kind === 'write' ? {} : args,
+      )
+      const running = first.session.runToolsPhase().catch(() => undefined)
+      await inPort
+      const rows = await scanAll((q) => first.log.scan(q), { fromSeq: 1, toSeq: first.log.lastSeq })
+      const opCells = structuredClone(first.log.allRegisters().filter((row) => row.register === 'op.state'))
+      release()
+      await running
+      let dispatches = 0
+      const provider = fakeProvider([textTurn('after')])
+      Object.assign(provider, { models: () => [imageModel] })
+      const reopened = await openSession({
+        provider,
+        registry: registry(true),
+        hostToolDispatch: {
+          dispatch: async (input) => {
+            dispatches++
+            return { phase: 'responded', result: await input.invoke() }
+          },
         },
-      },
-      storage: MemoryStorage.fromEvents('k', rows, { opCells }),
-      key: 'k',
-      writerRunId: 'reopened',
-    })
-    const call = toolStates([{ data: reopened.session.op() }])[0]
-    expect(call).toMatchObject({ status: 'dispatch_pending', dispatchAttempt: 1 })
-    expect(call).not.toHaveProperty('dispatchPhase')
-    expect((await reopened.session.resume()).actions[0]?.action).toBe('unknown')
-    expect(dispatches).toBe(0)
-  })
+        storage: MemoryStorage.fromEvents('k', rows, { opCells }),
+        key: 'k',
+        writerRunId: 'reopened',
+      })
+      const call = toolStates([{ data: reopened.session.op() }])[0]
+      expect(call).toMatchObject({ status: 'dispatch_pending', dispatchAttempt: 1 })
+      expect(call).not.toHaveProperty('dispatchPhase')
+      expect((await reopened.session.resume()).actions[0]?.action).toBe(kind === 'read' ? 'error' : 'unknown')
+      expect((await reopened.log.scan({ type: 'tool/result', limit: 1 }))[0]?.data).toMatchObject({
+        code: kind === 'read' ? 'READ_FAILED' : 'TOOL_OUTCOME_UNKNOWN',
+        isError: true,
+      })
+      expect(dispatches).toBe(0)
+    },
+  )
   it.each(
     (['responded', 'rejected_before_effect'] as const).flatMap((mode) =>
       (['resume', 'close'] as const).map((recovery) => ({ mode, recovery })),
@@ -1017,7 +1074,7 @@ describe('durable tool dispatch state', () => {
             (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
               'unknown-outcome',
         ),
-      ).toHaveLength(recovery === 'close' ? 0 : 1)
+      ).toHaveLength(0)
       expect(preflights).toBe(1)
       await reopened.session.close()
     },

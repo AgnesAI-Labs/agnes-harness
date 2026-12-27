@@ -33,12 +33,33 @@ import {
   type TurnErrorActions,
 } from '@agnes/web-ui/conversation'
 import { MessageFeedback } from '@agnes/web-units/message-feedback'
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 import type { ClaimResolver } from './client-modules/boot.js'
+import { indexConversationMessages } from './conversation-message-index.js'
 import { openPlugins } from './pages/plugins/route.js'
 import { ReadAloudButton } from './voice/read-button.js'
 import { ApplicationAttribution, ApplicationWorkChip } from './workbench/application-actions.js'
 import { workflowStepRecord } from './workflow-step.js'
+
+const DesktopHandoff = lazy(() => import('./desktop-handoff.js'))
+const localDesktopTool = (node: UINode) =>
+  node.kind === 'tool' &&
+  node.name === 'computer_use' &&
+  node.resultSeq === undefined &&
+  node.status === 'running' &&
+  typeof window !== 'undefined' &&
+  'aghComputerUse' in window
 
 type SlotNode = Extract<UINode, { kind: 'slot' }>
 const noSessionSubscription = () => () => undefined
@@ -135,33 +156,6 @@ function DshNodeLeaf({
         )}
       </div>
     </>
-  )
-}
-
-/** Independent Web harness for transcript projection and interaction. */
-function interactionEcho(
-  nodes: readonly UINode[],
-  text: string,
-  nodeId?: string,
-): Extract<UINode, { kind: 'tool' }> | undefined {
-  const demoResult = text.startsWith('[Demo model — local, deterministic, no API key] Tool result: ')
-  const index = nodes.findIndex((node) => node.id === nodeId)
-  const preceding =
-    demoResult && index > 0 ? nodes.slice(0, index).findLast((node) => node.kind === 'tool') : undefined
-  // The teaching model echoes raw receipts, including business JSON. Keep the full echo
-  // in the tool's existing disclosure instead of repeating it as an assistant answer.
-  if (preceding?.kind === 'tool') return preceding
-  return nodes.find(
-    (node): node is Extract<UINode, { kind: 'tool' }> =>
-      node.kind === 'tool' &&
-      !!node.resultPreview &&
-      !!interactionToolPresentation(node) &&
-      (text.trim() === node.resultPreview.trim() ||
-        (demoResult &&
-          text
-            .replace(/\s+/g, ' ')
-            .trim()
-            .endsWith(`Tool result: ${node.resultPreview.replace(/\s+/g, ' ').trim()}`))),
   )
 }
 
@@ -355,25 +349,19 @@ function ScopedConversationMessages({
   const shownNodeIds = folded.size
     ? (visibleNodeIds ?? (nodes ?? []).map((node) => node.id)).filter((id) => !folded.has(id))
     : visibleNodeIds
-  // Route exact interaction echoes into the tool's existing disclosure, keeping one details action.
-  const echoedTools = new Map<string, Extract<UINode, { kind: 'tool' }>>()
-  const rawEchoes = new Map<string, string[]>()
-  for (const node of nodes ?? []) {
-    if (node.kind !== 'assistant') continue
-    const echo = interactionEcho(nodes ?? [], node.text, node.id)
-    if (!echo) continue
-    echoedTools.set(node.id, echo)
-    rawEchoes.set(echo.id, [...(rawEchoes.get(echo.id) ?? []), node.text])
-  }
-  // Each turn's answer: its rating and action contributions sit in that turn's one action bar.
-  const answers = new Map<string, Extract<UINode, { kind: 'assistant' }>>()
-  for (const turn of turns ?? []) {
-    const answer = nodes?.find((node) => node.id === turn.finalAssistantId)
-    if (answer?.kind === 'assistant') answers.set(answer.id, answer)
-  }
+  const committed = useRef<ReturnType<typeof indexConversationMessages>['snapshot'] | undefined>(undefined)
+  const {
+    answers,
+    echoIds: echoedIds,
+    rawEchoes,
+    snapshot,
+  } = indexConversationMessages(nodes ?? [], turns ?? [], committed.current)
+  useLayoutEffect(() => {
+    committed.current = snapshot
+  }, [snapshot])
   const answerKey = JSON.stringify([...answers.keys()])
   const answerIds = useMemo(() => new Set<string>(JSON.parse(answerKey)), [answerKey])
-  const echoKey = JSON.stringify([...echoedTools.keys()])
+  const echoKey = JSON.stringify([...echoedIds])
   const rawKey = JSON.stringify([...rawEchoes])
   const echoIds = useMemo(() => new Set<string>(JSON.parse(echoKey)), [echoKey])
   const echoTexts = useMemo(() => new Map<string, string[]>(JSON.parse(rawKey)), [rawKey])
@@ -459,44 +447,56 @@ function ScopedConversationMessages({
           }
         />
       ),
-      renderTool: (node, turnStatus) => (
-        <SelectedContribution
-          select={(current) => current.echoTexts.get(node.id)?.join('\n\n')}
-          render={(appendix) => (
-            <RegisteredConversationCard
-              card={{
-                kind: conversationToolCardKind(node) ?? 'tool',
-                data: node,
-              }}
-              context={{
-                t: translate,
-                data: (
-                  <>
-                    <DefaultToolCards
-                      node={node}
-                      {...(locale ? { t: (key: string) => locale.t(key) } : {})}
-                      {...(session ? { session } : {})}
-                      {...(resources ? { resources } : {})}
-                    />
-                    <ConversationToolCard
-                      key={node.id}
-                      node={node}
-                      turnStatus={turnStatus}
-                      resultAppendix={appendix}
-                      icon={toolIconReact(node.name)}
-                      presentation={interactionToolPresentation(
-                        node,
-                        (key, vars) => locale?.t(key, vars) ?? key,
-                      )}
-                      t={translate}
-                    />
-                  </>
-                ),
-              }}
-            />
-          )}
-        />
-      ),
+      renderTool: (node, turnStatus) =>
+        node.name === 'computer_use' ? (
+          <>
+            {session && sessionScope && localDesktopTool(node) && (
+              <Suspense fallback={null}>
+                <DesktopHandoff key={node.id} session={session} node={node} t={translate} />
+              </Suspense>
+            )}
+            <ConversationToolCard node={node} turnStatus={turnStatus} t={translate} />
+          </>
+        ) : (
+          <SelectedContribution
+            select={(current) => current.echoTexts.get(node.id)?.join('\n\n')}
+            render={(appendix) => (
+              <>
+                <RegisteredConversationCard
+                  card={{
+                    kind: conversationToolCardKind(node) ?? 'tool',
+                    data: node,
+                  }}
+                  context={{
+                    t: translate,
+                    data: (
+                      <>
+                        <DefaultToolCards
+                          node={node}
+                          {...(locale ? { t: (key: string) => locale.t(key) } : {})}
+                          {...(session ? { session } : {})}
+                          {...(resources ? { resources } : {})}
+                        />
+                        <ConversationToolCard
+                          key={node.id}
+                          node={node}
+                          turnStatus={turnStatus}
+                          resultAppendix={appendix}
+                          icon={toolIconReact(node.name)}
+                          presentation={interactionToolPresentation(
+                            node,
+                            (key, vars) => locale?.t(key, vars) ?? key,
+                          )}
+                          t={translate}
+                        />
+                      </>
+                    ),
+                  }}
+                />
+              </>
+            )}
+          />
+        ),
       renderSlot: (node) => (
         <RegisteredConversationCard
           card={{ kind: 'plugin', data: node }}
@@ -518,6 +518,7 @@ function ScopedConversationMessages({
         <SelectedContribution
           select={(current) => current.answerIds.has(node.id)}
           render={(actionsInBar) => {
+            if (node.kind === 'tool' && node.name === 'computer_use') return native
             const base = (
               <RegisteredConversationCard
                 card={{ kind: 'conversation.node', data: node }}

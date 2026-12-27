@@ -45,10 +45,14 @@ type Record = {
   endpoint?: SurfaceEndpoint
   pid?: number
   probe?: (signal: AbortSignal) => Promise<boolean>
-  monitor?: ReturnType<typeof setInterval>
+  stopMonitor?: () => void
   stopping?: Promise<void>
   releaseBinding(): void
 }
+const DEFAULT_HEALTH_INTERVAL_MS = 1000
+const HEALTH_PROBE_TIMEOUT_MS = 1000
+const HEALTH_PHASE_WINDOW_MS = DEFAULT_HEALTH_INTERVAL_MS / 2
+
 export function createManagedServiceSupervisor(options: {
   installationId: string
   directory: string
@@ -69,6 +73,7 @@ export function createManagedServiceSupervisor(options: {
   const operations = new Map<string, Promise<ManagedServiceStatus>>()
   const cancellations = new Map<string, AbortController>()
   let closed = false
+  let nextHealthPhase = 0
   const keyOf = (s: ManagedServiceSelector) =>
     JSON.stringify([options.installationId, s.profileId, s.owner, s.serviceId])
   const request = options.request ?? managedRequest
@@ -93,7 +98,8 @@ export function createManagedServiceSupervisor(options: {
     record.stopping = (async () => {
       record.signal.abort(reason)
       record.releaseBinding()
-      if (record.monitor) clearInterval(record.monitor)
+      record.stopMonitor?.()
+      delete record.stopMonitor
       record.status = { ...record.status, state: 'draining' }
       let settled = false
       const timeout = AbortSignal.timeout(record.binding.descriptor.shutdownTimeoutMs)
@@ -140,6 +146,55 @@ export function createManagedServiceSupervisor(options: {
       ...record.status,
       state: 'failed',
       reason: snapshot(record).reason === 'shutdown-unconfirmed' ? 'shutdown-unconfirmed' : 'health-failed',
+    }
+  }
+  function monitor(record: Record): () => void {
+    const lifecycle = record.signal.signal
+    let probing = false
+    async function check() {
+      if (probing || lifecycle.aborted || record.status.state !== 'ready') return
+      probing = true
+      const deadline = new AbortController()
+      const timer = setTimeout(() => deadline.abort(), HEALTH_PROBE_TIMEOUT_MS)
+      timer.unref?.()
+      const signal = AbortSignal.any([lifecycle, deadline.signal])
+      try {
+        record.binding.assertCurrent()
+        record.binding.signal.throwIfAborted()
+        signal.throwIfAborted()
+        if (record.probe && (await bounded(record.probe(signal), signal))) return
+      } catch {
+        // A rejected or timed-out proof follows the same shutdown path as an invalid proof.
+      } finally {
+        clearTimeout(timer)
+        probing = false
+      }
+      await unhealthy(record)
+    }
+
+    const startInterval = (delay: number) => {
+      const timer = setInterval(() => void check(), delay)
+      timer.unref?.()
+      return timer
+    }
+    if (options.healthIntervalMs !== undefined) {
+      const interval = startInterval(options.healthIntervalMs)
+      return () => clearInterval(interval)
+    }
+
+    const delay = DEFAULT_HEALTH_INTERVAL_MS - nextHealthPhase
+    // A coprime stride spreads successive ready services across the latter half of the first second.
+    nextHealthPhase = (nextHealthPhase + 191) % HEALTH_PHASE_WINDOW_MS
+    let interval: ReturnType<typeof setInterval> | undefined
+    const first = setTimeout(() => {
+      if (lifecycle.aborted) return
+      interval = startInterval(DEFAULT_HEALTH_INTERVAL_MS)
+      void check()
+    }, delay)
+    first.unref?.()
+    return () => {
+      clearTimeout(first)
+      if (interval !== undefined) clearInterval(interval)
     }
   }
   async function start(binding: ReviewedManagedService, key: string): Promise<ManagedServiceStatus> {
@@ -208,6 +263,7 @@ export function createManagedServiceSupervisor(options: {
           (options.allocateListeners ?? allocateManagedListeners)(descriptor),
           startupSignal,
         )
+        const expectedListeners = new Set(Object.keys(listeners))
         record.status.listeners = listeners
         const initialization = {
           instanceId: lease.id,
@@ -222,15 +278,14 @@ export function createManagedServiceSupervisor(options: {
           try {
             const response = await request(endpoint, incarnation, descriptor.healthPath, probeSignal)
             const result = validateManagedServiceReady(response)
-            if (
-              !result.ok ||
-              result.value.incarnation !== incarnation ||
-              result.value.apiVersion !== descriptor.apiVersion ||
-              JSON.stringify([...result.value.listeners].sort()) !==
-                JSON.stringify(Object.keys(listeners).sort())
+            // The ready schema requires unique listener names.
+            return (
+              result.ok &&
+              result.value.incarnation === incarnation &&
+              result.value.apiVersion === descriptor.apiVersion &&
+              result.value.listeners.length === expectedListeners.size &&
+              result.value.listeners.every((name) => expectedListeners.has(name))
             )
-              return false
-            return true
           } catch {
             return false
           }
@@ -289,27 +344,7 @@ export function createManagedServiceSupervisor(options: {
           startupSignal.throwIfAborted()
           binding.assertCurrent()
           record.status.state = 'ready'
-          let probing = false
-          record.monitor = setInterval(() => {
-            if (probing || record.status.state !== 'ready') return
-            probing = true
-            void (async () => {
-              try {
-                binding.assertCurrent()
-                if (
-                  binding.signal.aborted ||
-                  !record.probe ||
-                  !(await bounded(record.probe(AbortSignal.timeout(1000)), AbortSignal.timeout(1000)))
-                )
-                  throw new Error()
-              } catch {
-                await unhealthy(record)
-              } finally {
-                probing = false
-              }
-            })()
-          }, options.healthIntervalMs ?? 1000)
-          record.monitor.unref?.()
+          record.stopMonitor = monitor(record)
           return snapshot(record)
         } catch {
           await controller.stop()

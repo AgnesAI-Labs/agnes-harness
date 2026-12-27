@@ -26,6 +26,7 @@ import { workbenchCatalog } from '../backends/workbench-locale.js'
 import { CompanionButton } from '../declarative-ui/companion-controls.js'
 import { SessionNavigation } from '../navigation.js'
 import { sidebarGrouping } from '../sidebar-grouping.js'
+import { ArchiveSearchProvider } from '../sidebar-session-list.js'
 import { ApplicationSwitch } from './application-switch.js'
 import {
   type EmptyStateRegionMount,
@@ -33,6 +34,7 @@ import {
   SIDEBAR_DEPENDENCIES_BASE,
   SIDEBAR_SLOT,
 } from './contracts.js'
+import { DesktopUpdateFooterChip, DesktopUpdateReadyCard } from './desktop-update-sidebar.js'
 import { HomeEntriesNav } from './home-entries.js'
 import { SessionListLabel, SessionListTools, SessionSearchButton } from './session-tools.js'
 
@@ -167,11 +169,17 @@ export function SidebarDshFrame({
         panellist: (
           <>
             {!projection && <BackendSelector />}
+            <DesktopUpdateReadyCard />
             {outlet('sidebar.panellist')}
           </>
         ),
         footerAction: outlet('sidebar.footer.action'),
-        settings: outlet('sidebar.settings'),
+        settings: (
+          <>
+            <DesktopUpdateFooterChip />
+            {outlet('sidebar.settings')}
+          </>
+        ),
         companion: <CompanionButton />,
         workspaces: (
           <span className="sidebar-slot-group">
@@ -222,15 +230,17 @@ export function mountSidebarRegion(
       children: DSH_SIDEBAR_CHILDREN,
     },
     () => (
-      <SidebarDshFrame
-        handle={handle}
-        state={state}
-        running={running}
-        marks={marks}
-        {...(options.actions === undefined ? {} : { actions: options.actions })}
-        dependencies={sidebarDependencies}
-        profileApprovals={options.profileApprovals}
-      />
+      <ArchiveSearchProvider>
+        <SidebarDshFrame
+          handle={handle}
+          state={state}
+          running={running}
+          marks={marks}
+          {...(options.actions === undefined ? {} : { actions: options.actions })}
+          dependencies={sidebarDependencies}
+          profileApprovals={options.profileApprovals}
+        />
+      </ArchiveSearchProvider>
     ),
   )
   const removeBuiltin = registry.register(

@@ -199,8 +199,8 @@ class LatestRuntimeTargetSlot<Result> implements RuntimeTargetSlot<Result> {
 }
 
 /**
- * The slot's port over a Host. Each application runs inside `track`. A bundled app whose row the target drops
- * stops before the Host applies the target, rather than once the target's generation has been built.
+ * The slot's port over a Host. Each application runs inside `track`. Dropped bundled apps and
+ * native actions stop before the Host applies the target.
  */
 export function hostRuntimeTargetPort(
   host: Host,

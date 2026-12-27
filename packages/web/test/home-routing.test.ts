@@ -408,7 +408,7 @@ it('replaces the selected registration lifetime on batched plugin reload, and un
   }
 })
 
-it('a plugin home page cannot call managedInput.decide through HomePageData.call', async () => {
+it('a plugin home page cannot call owner input methods through HomePageData.call', async () => {
   const { Context } = await import('@agnes/cordis')
   const { homeEntries, LocaleService } = await import('@agnes/web-client')
   const { createDocumentLocaleSource } = await import('@agnes/web-ui')
@@ -432,7 +432,11 @@ it('a plugin home page cannot call managedInput.decide through HomePageData.call
     const data = context.data as import('../src/pages/host.js').HomePageData
     if (!outcomes.length)
       for (const call of [data.call, data.channelCall])
-        for (const method of ['_agnes/v1/managedInput.decide', '_agnes/v1/session.list'])
+        for (const method of [
+          '_agnes/v1/managedInput.count',
+          '_agnes/v1/managedInput.decide',
+          '_agnes/v1/session.list',
+        ])
           outcomes.push(
             call?.(method, {}).then(
               () => 'sent',
@@ -466,7 +470,14 @@ it('a plugin home page cannot call managedInput.decide through HomePageData.call
         }),
       ),
     )
-    expect(await Promise.all(outcomes)).toEqual(['CAPABILITY_DENIED', 'sent', 'CAPABILITY_DENIED', 'sent'])
+    expect(await Promise.all(outcomes)).toEqual([
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+    ])
     expect(sent).toEqual(['_agnes/v1/session.list', '_agnes/v1/session.list'])
   } finally {
     await act(async () => {

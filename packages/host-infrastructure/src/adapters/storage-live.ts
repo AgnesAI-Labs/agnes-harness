@@ -1,9 +1,12 @@
 import { mkdirSync } from 'node:fs'
 import { CoreError } from '@agnes/core'
 import { type PersistenceProvider, ProviderError } from '@agnes/extension-api'
+import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
+import { bindOwnerTable, wrapOwnerStore } from './daemon-ownership-stamp.js'
+import { sqliteHistoryReadStamps } from './storage-history-stamp.js'
 import type { HostPersistence } from './storage-provider.js'
-import type { TableHandle } from './storage-sqlite.js'
+import type { TableHandle, TableStore } from './storage-sqlite.js'
 
 type ProcessStore = {
   storage: HostPersistence
@@ -89,6 +92,7 @@ export async function retainProcessStore(
   })
   const storage = entry.storage
   const sqlite = storage.sqlite
+  const builtinSqlite = provider.id === RELEASE_DEFAULTS.persistenceProvider
   const view = {
     ...storage,
     ...(storage.contextV2 ? { contextV2: guarded(storage.contextV2, ['inspect', 'boundary']) } : {}),
@@ -146,13 +150,18 @@ export async function retainProcessStore(
           try {
             assertOpen()
             if (key === 'tables') {
-              const tables = Reflect.apply(value, storage, args) as import('./storage-sqlite.js').TableStore
-              return {
+              const tables = Reflect.apply(value, storage, args) as TableStore
+              const view: TableStore = {
                 table(name: string) {
                   assertOpen()
-                  return guardedTable(tables.table(name))
+                  const source = tables.table(name)
+                  const table = guardedTable(source)
+                  if (builtinSqlite) bindOwnerTable(view, table, source)
+                  return table
                 },
               }
+              if (builtinSqlite) wrapOwnerStore(view, tables, args[0], () => !closing)
+              return view
             }
             return Reflect.apply(value, storage, args)
           } catch (error) {
@@ -162,5 +171,13 @@ export async function retainProcessStore(
           }
         },
       })
+  const historyReadStamp = sqliteHistoryReadStamps.get(storage)
+  if (historyReadStamp)
+    Object.defineProperty(view, 'historyReadStamp', {
+      value: async (key: string) => {
+        assertOpen()
+        return historyReadStamp(key).finally(assertOpen)
+      },
+    })
   return view
 }

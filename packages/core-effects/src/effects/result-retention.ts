@@ -11,6 +11,8 @@ type Proof = Located & { original: { block: number; bytes: readonly [number, num
 export type RetentionAttempt = {
   policy: ResultPolicy
   maxBytes: number
+  /** Inclusive encoded JSON string budget for a reviewed native read. */
+  nativeReadTextBytes?: number
   wireCost?(content: Content): number
   cut: boolean
   incompleteEvidence: boolean
@@ -423,6 +425,16 @@ function remember(a: RetentionAttempt, body: Content) {
 }
 export function bindResultRetention<T extends { signal: AbortSignal }>(context: T, a?: RetentionAttempt): T {
   if (!a) return context
+  if (
+    a.nativeReadTextBytes !== undefined &&
+    'outputMaxBytes' in context &&
+    typeof context.outputMaxBytes === 'number'
+  )
+    Object.defineProperty(context, 'outputMaxBytes', {
+      value: Math.min(context.outputMaxBytes, a.nativeReadTextBytes),
+      writable: false,
+      configurable: false,
+    })
   attempts.set(context, a)
   const guard = async (
     content: Content,

@@ -356,7 +356,10 @@ export class SeamRuntime {
     stepId: string,
     checkpoint?: CheckpointSeam,
     owner?: string,
-  ): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
+  ): Promise<
+    | { ok: true; id: string }
+    | { ok: false; reason: string; code?: 'E_CHECKPOINT_UNRESTORABLE'; checkpointReason?: 'size' | 'binary' }
+  > {
     const options = owner === undefined ? undefined : { owner }
     try {
       return {
@@ -366,8 +369,19 @@ export class SeamRuntime {
           : this.withCheckpoint((fitted) => fitted.snapshot(paths, stepId, options)))),
       }
     } catch (err) {
-      this.fail('checkpoint', 'snapshot', err)
-      return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+      const reason = err instanceof Error ? err.message : String(err)
+      this.fail('checkpoint', 'snapshot', reason)
+      if (typeof err !== 'object' || err === null) return { ok: false, reason }
+      try {
+        const code: unknown = Object.getOwnPropertyDescriptor(err, 'code')?.value
+        if (code !== 'E_CHECKPOINT_UNRESTORABLE') return { ok: false, reason }
+        const checkpointReason: unknown = Object.getOwnPropertyDescriptor(err, 'checkpointReason')?.value
+        return checkpointReason === 'size' || checkpointReason === 'binary'
+          ? { ok: false, reason, code, checkpointReason }
+          : { ok: false, reason, code }
+      } catch {
+        return { ok: false, reason }
+      }
     }
   }
 

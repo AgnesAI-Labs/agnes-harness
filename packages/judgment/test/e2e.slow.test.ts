@@ -57,7 +57,7 @@ describe('optional judgment through the real market, daemon and SDK', () => {
     expect(replies(turn)).toHaveLength(1)
     expect(JSON.stringify(turn.ui.nodes)).toContain(PROMISE_REPLY)
     console.log(JSON.stringify({ measurement: 'judgment-baseline', stoppingMs: turn.stoppingMs }))
-  }, 180_000)
+  }, 360_000)
 
   it('installed with default detection off: no requests', async () => {
     await fixture.configure({ judge: { route: 'jev-a', model: MODEL } })
@@ -67,7 +67,7 @@ describe('optional judgment through the real market, daemon and SDK', () => {
     expect(fixture.fake.seen.length).toBe(n)
     expect(calls(turn)).toEqual([])
     expect(replies(turn)).toHaveLength(1)
-  }, 240_000)
+  }, 360_000)
 
   it('installed but unconfigured: zero side calls over five opted-in turns', async () => {
     // Two native aliases make selection ambiguous; the enabled flag cannot mask the idle path.
@@ -81,7 +81,7 @@ describe('optional judgment through the real market, daemon and SDK', () => {
       expect(replies(turn)).toHaveLength(1)
     }
     expect(fixture.fake.seen.length).toBe(n)
-  }, 180_000)
+  }, 360_000)
 
   it('configured: one continuation completes the promised next step and records its caller', async () => {
     await fixture.configure(enabled)

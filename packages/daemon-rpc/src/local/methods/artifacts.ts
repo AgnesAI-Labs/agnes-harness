@@ -7,13 +7,12 @@ import {
   type ArtifactReadResult as ArtifactReadRpcResult,
 } from '@agnes/protocol'
 import type { AuthenticatedArtifactCaller } from '../artifact-read.js'
+import { exactOwn, snapshotRef } from '../artifact-read-snapshot.js'
 
 const MAX_SCOPE_TIMEOUT_MS = 60_000
 const UNAVAILABLE = Symbol('artifact-read-scope-unavailable')
 const MALFORMED = Symbol('artifact-read-malformed')
 const TOO_LARGE = Symbol('artifact-read-too-large')
-const HASH = /^[0-9a-f]{64}$/u
-const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/u
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object
 const byteLengthGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')?.get
 const bufferGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')?.get
@@ -138,34 +137,6 @@ function snapshotOptions(value: ArtifactReadRpcOptions): Readonly<{
   })
 }
 
-function exactOwn(
-  value: unknown,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): Readonly<Record<string, unknown>> | undefined {
-  try {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || utilTypes.isProxy(value))
-      return undefined
-    const prototype = Object.getPrototypeOf(value)
-    if (prototype !== Object.prototype && prototype !== null) return undefined
-    const descriptors = Object.getOwnPropertyDescriptors(value)
-    const allowed = new Set([...required, ...optional])
-    if (
-      required.some((key) => !Object.hasOwn(descriptors, key)) ||
-      Reflect.ownKeys(descriptors).some((key) => typeof key !== 'string' || !allowed.has(key)) ||
-      Object.values(descriptors).some(
-        (descriptor) => descriptor.enumerable !== true || !Object.hasOwn(descriptor, 'value'),
-      )
-    )
-      return undefined
-    const copy = Object.create(null) as Record<string, unknown>
-    for (const key of Reflect.ownKeys(descriptors) as string[]) copy[key] = descriptors[key]?.value
-    return Object.freeze(copy)
-  } catch {
-    return undefined
-  }
-}
-
 function boundedText(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -176,21 +147,6 @@ function boundedText(value: unknown): value is string {
       return code <= 0x1f || code === 0x7f
     })
   )
-}
-
-function snapshotRef(value: unknown): ArtifactReadParams['artifact'] | undefined {
-  const ref = exactOwn(value, ['sha256', 'size', 'mime'])
-  if (
-    !ref ||
-    typeof ref.sha256 !== 'string' ||
-    !HASH.test(ref.sha256) ||
-    !Number.isSafeInteger(ref.size) ||
-    (ref.size as number) < 0 ||
-    typeof ref.mime !== 'string' ||
-    !MIME.test(ref.mime)
-  )
-    return undefined
-  return Object.freeze({ sha256: ref.sha256, size: ref.size as number, mime: ref.mime })
 }
 
 function snapshotRequest(value: unknown): ArtifactReadParams | undefined {

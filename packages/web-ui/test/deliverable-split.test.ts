@@ -26,4 +26,10 @@ describe('deliverable open split button', () => {
     for (const declaration of ['height: auto', 'border: 0', 'border-radius: 0', 'box-shadow: none'])
       expect(halves).toContain(declaration)
   })
+
+  it('keeps a standalone download action centered and unframed', () => {
+    const actions = rule('  .deliverable-actions')
+    expect(actions).toContain('align-self: center')
+    expect(actions).not.toMatch(/^\s*(?:height|border|border-radius|background|overflow):/m)
+  })
 })

@@ -10,22 +10,8 @@ export function sessionHostRoutes(
   current: () => Host,
   storage: () => Pick<Host, 'readSessionRows' | 'readSessionView'>,
 ): HostSessionRoutes {
-  const computerUse = current().computerUse
   return {
     kernel: current().kernel,
-    computerUse: computerUse
-      ? {
-          status: () => current().computerUse!.status(),
-          doctor: (params) => current().computerUse!.doctor(params),
-          permissionsStatus: () => current().computerUse!.permissionsStatus(),
-          permissionsGrant: () => current().computerUse!.permissionsGrant(),
-          setSessionYolo: (session, enabled) =>
-            owner(session.key).computerUse!.setSessionYolo(session, enabled),
-          operationStart: (kind) => current().computerUse!.operationStart(kind),
-          operationStatus: (id) => current().computerUse!.operationStatus(id),
-          operationCancel: (id) => current().computerUse!.operationCancel(id),
-        }
-      : undefined,
     createSession: (input) => {
       const key = input.key ?? input.binding?.sessionKey
       return (key ? owner(key) : current()).createSession(input)

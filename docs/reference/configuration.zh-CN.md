@@ -14,7 +14,7 @@
 
 官方模型适配器、MCP HTTP/SSE、URL/npm/git 包下载和 OTLP HTTP 导出遵循 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`，小写名称优先。未配置 HTTPS 代理时使用 HTTP 代理；`NO_PROXY` 匹配的主机直连。显式为空的小写值覆盖大写值。修改进程环境后重启 daemon。`agnes doctor network` 仅报告有效代理的主机/端口及是否配置绕过规则，不显示用户名、密码或查询参数。工作区 `web_fetch` 保留独立的公网访问策略。
 
-在 **设置 → 模型 → 账户详情** 中继续用 Base URL 覆盖账户端点。由共享 schema 表单渲染的网络字段配置可选 `networkTimeouts.requestMs`、`connectMs`、`streamIdleMs`，均为 1–3600000 的整数毫秒。配置保存、OAuth 提交输入及 `provider.routes[]` 也支持这些字段。留空使用默认值：请求 300000、连接 10000、流空闲 60000 毫秒；现有更严格的模型/回合期限仍然生效。`{}` 重置已保存覆盖。变更作用于新装配会话，不会重定向在途请求。请求期限是首段输出前的等待上限；回合自身的模型请求在这段等待上最长 600000 毫秒，请求期限设得超过 600000 毫秒也不会延长它。事件流（`text/event-stream`）从调用开始另有 30 分钟的总时限。其他响应直到结束都受请求期限约束。流空闲限制首个输出到达之后的模型输出间隔；等待首个输出同时受首字期限约束（Bedrock 的 SDK 将流空闲作为全程的套接字超时）。Agnes 网关在工具调用完整生成后才下发，因此 Agnes 路由上不设首字期限，首个输出只由请求期限约束（同样不超过上述 600000 毫秒），输出之间允许的空闲不低于 600000 毫秒，请求期限更大时取请求期限。取消会清理定时器并中止在途操作。Codex 使用 SSE 传输，以应用相同的代理和超时设置。社区自定义适配器自行负责其传输行为。
+在 **设置 → 模型与账号 → 账户详情** 中继续用 Base URL 覆盖账户端点。由共享 schema 表单渲染的网络字段配置可选 `networkTimeouts.requestMs`、`connectMs`、`streamIdleMs`，均为 1–3600000 的整数毫秒。配置保存、OAuth 提交输入及 `provider.routes[]` 也支持这些字段。留空使用默认值：请求 300000、连接 10000、流空闲 60000 毫秒；现有更严格的模型/回合期限仍然生效。`{}` 重置已保存覆盖。变更作用于新装配会话，不会重定向在途请求。请求期限是首段输出前的等待上限；回合自身的模型请求在这段等待上最长 600000 毫秒，请求期限设得超过 600000 毫秒也不会延长它。事件流（`text/event-stream`）从调用开始另有 30 分钟的总时限。其他响应直到结束都受请求期限约束。流空闲限制首个输出到达之后的模型输出间隔；等待首个输出同时受首字期限约束（Bedrock 的 SDK 将流空闲作为全程的套接字超时）。Agnes 网关在工具调用完整生成后才下发，因此 Agnes 路由上不设首字期限，首个输出只由请求期限约束（同样不超过上述 600000 毫秒），输出之间允许的空闲不低于 600000 毫秒，请求期限更大时取请求期限。取消会清理定时器并中止在途操作。Codex 使用 SSE 传输，以应用相同的代理和超时设置。社区自定义适配器自行负责其传输行为。
 
 ## 位置与层级
 
@@ -23,6 +23,8 @@
 | `AGH_HOME` | 绝对 home 根，缺省 `~/.agh`；相对路径拒绝 |
 | `AGNES_HOME` | 已移除，设置后会拒绝启动；取消该变量并用 `AGH_HOME` 指向新的空私有目录 |
 | `AGNES_PROFILE` / `--profile` | Profile 选择，通常为 `local-dev` |
+| `AGNES_WS_TOKEN` 或 `AGNES_CONNECT_TOKEN` | CLI 用 `--connect` 连接 WebSocket 时需要的令牌，优先使用前者。 |
+| `AGNES_CONNECT_JWT` | 需要 JWT 认证的远端 WSS 服务使用的应用凭据。未设置时使用本地认证。 |
 | `AGH_HOME/profiles/NAME/profile.yaml` | 用户 profile 层 |
 | `AGH_HOME/profiles/NAME/configuration.json.models-{0,1}` | Host 管理的模型输入覆盖和媒体声明，按配置版本匹配。备份时请保留整个配置目录。 |
 | `AGH_HOME/profiles/NAME/configuration.json` | Host 配置服务管理的账号、默认模型、辅助模型档位默认值与引用，不能当成手工配置模板 |
@@ -76,7 +78,7 @@ builtin 模板是基础，用户 profile 与 Host configuration overlay 合并�
 
 ## 模型与密钥
 
-启用账号的凭据丢失或无法读取时，启动会排除该账号的路由，同时保留设置入口。账号仍出现在列表中，返回 `credentialConfigured: false`，以及原因码 `credentialIssue: CONFIG_CREDENTIAL_REQUIRED`（缺失或不可用）或 `CONFIG_CREDENTIAL_UNREADABLE`（存储读取失败）。设置 → 模型显示**需要重新填写 API key**和重新填写操作；模型选择器不提供不可用账号，doctor 报告警告。有效默认账号改为下一个可用且已配置的对话账号，已保存的默认偏好及已有会话的 pin 不变。全部账号不可用时不会替换为其他外部 Provider 或 Demo：产品仍可启动，打开模型会话或执行推理时明确拒绝并提示配置模型账号。全新、未配置的 local-dev 显式 Demo 回退保持原状。在账号详情重新填写并保存 key，配置刷新或重启后的新会话即可使用恢复的账号。新 key 可以替换无法读取的旧凭据，但不安全的存储权限仍须修复。
+启用账号的凭据丢失或无法读取时，启动会排除该账号的路由，同时保留设置入口。账号仍出现在列表中，返回 `credentialConfigured: false`，以及原因码 `credentialIssue: CONFIG_CREDENTIAL_REQUIRED`（缺失或不可用）或 `CONFIG_CREDENTIAL_UNREADABLE`（存储读取失败）。设置 → 模型与账号显示**需要重新填写 API key**和重新填写操作；模型选择器不提供不可用账号，doctor 报告警告。有效默认账号改为下一个可用且已配置的对话账号，已保存的默认偏好及已有会话的 pin 不变。全部账号不可用时不会替换为其他外部 Provider 或 Demo：产品仍可启动，打开模型会话或执行推理时明确拒绝并提示配置模型账号。全新、未配置的 local-dev 显式 Demo 回退保持原状。在账号详情重新填写并保存 key，配置刷新或重启后的新会话即可使用恢复的账号。新 key 可以替换无法读取的旧凭据，但不安全的存储权限仍须修复。
 
 现行配置服务支持账号列表、每账号 route 和默认账号，账号路由可能为 `account-...`。选择界面返回的 route/model，不假设所有 DeepSeek 账号共享同一路由。Provider/模型能力来自目录和合同，保存时还校验所选项；修改默认值不追溯改写旧会话。
 
@@ -85,6 +87,12 @@ Web 账户设置可为所选模型保存 `defaultSettings`：`thinking` 只能�
 整理阈值为会话预算减去预留量，因此上下文尚未超过完整预算也可能触发整理。找不到可安全压缩的较早消息时，预算审批会说明实际整理阈值，并提示调大预算或恢复自动。若摘要请求本身无法工作（凭据无效、额度用尽、压缩模型配置有误），自动整理会按递增的回合数（最多 8 个回合）间隔重试；上下文距预算不足预留量一半时，本回合以 `COMPACTION_UNAVAILABLE` 和原因停止，而不是继续增长。
 
 API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`、`contextWindow`。同一模型下省略字段会保留会话当前值；`thinking: null` 恢复 Provider 自动思考，`contextWindow: null` 恢复目录容量。`_agnes/v1/config.save` 和 OAuth `commit` 接收 `defaultSettings`，省略时保留已保存默认值，传 `{}` 清除。配置与模型列表接口返回能力和默认值，会话用量投影返回当前生效配置。
+
+如果多个客户端都能切换模型，可以在调用 `Session.setModel` 或 `_agnes/v1/session.setModel` 时传入 `ifModelSwitch`，避免覆盖别人的选择。传入 `null` 时，系统会检查当前会话自身的历史。只有目标槽位的模型和会话预设都未切换过，才会执行这次切换。要在上次选择的基础上继续调整，请传入该槽位上次返回的 `modelSwitch`（`{ seq, id }`）。再次切换同一槽位或更换预设都会使这个标识失效。切换其他槽位不会影响它。
+
+条件切换成功后，接口会返回 `effectiveFromSeq` 和本次切换事件的标识 `modelSwitch`。省略 `ifModelSwitch` 时，接口仍按原方式直接切换，只返回 `effectiveFromSeq`。
+
+只有错误为 `SEMANTIC_REJECTED`（`-32011`）且 `data.code` 为 `MODEL_SWITCH_CONFLICT` 时，才表示发生了切换冲突。请先刷新会话，再决定是否重试。旧版 daemon 或 worker 可能不支持条件切换。如果请求失败或响应缺少事件标识，请勿去掉条件重试。
 
 凭据形式为 `secret://namespace/name`；文件/env/vault adapter 是不同部署面。不要将演示配置里的假 token 复制到真实服务，也不要在 browser `publicConfig`、工具输出或环境 dump 中暴露真实值。
 
@@ -107,6 +115,23 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 两个独立的预设字段默认关闭：`tools.logical_changes: true` 在代码指导中加一条规则：按跨编辑、跨文件的逻辑变更整体验证，允许一次回复发起独立读取、搜索与检查，并为 `edit` 启用对应的顺序批量编辑说明；省略或设为 `false` 保持原提示词和编辑工具描述。`tools.shell_observation_ms: 10000`（整数，1000–30000）让前台 shell 调用在达到观察窗口后转为后台作业继续运行（除非显式传入 `timeoutToBackground: false` 请求终止）；省略时保持默认的前台超时终止行为（退出码 `124`、`SHELL_TIMEOUT`，不受 5 分钟上限限制），而显式传入 `timeoutToBackground: true` 时保留 300 秒上限。10 秒让普通命令有机会完成并尽早交付长命令的反馈，30 秒上限约束单次观察而不改变工具执行预算。显式更短的 `timeoutMs` 与 turn 期限仍优先；`timeoutToBackground: false` 保留终止约定，没有 jobs 后端的执行器保留原超时行为。运行中结果始终通过现有有界首尾输出守卫带回已捕获的 stdout/stderr，必要时含截断标记与 artifact；这只提前交付 `job_output` 已能读取的内容，不改变所有权、寿命或服务存活规则。
 
 字段写在导出的预设中，包括 [bundle 提供的预设](../extend/bundles-and-profiles.zh-CN.md)，不放在 profile 顶层。包通过 `exports` 或 `main` 指向的入口导出 `presets` 来提供预设，不需要再声明 `agnes.plugins`。在 `agnes.bundles` 中声明且不含 `agnes.plugins` 的静态 bundle 不会执行代码。无界面运行时，在 profile 的 `bundles` 选择该 bundle，设 `presets: { default: trial, allowed: [trial] }`，再运行 `AGNES_PROFILE=trial agh --preset trial -p '你的请求'`。`trial` 定义使用 `extends: standard`，每次只开启要测的字段；修改后新建会话。没有控制这些开关的环境变量。
+
+### 恢复 Superagent 会话的角色模型跟随
+
+旧版 Superagent 选择角色模型时没有保存写入回执。会话账本记录了模型切换，旧版自动切换与手动切换的记录格式相同。需由管理员明确要求恢复跟随后，Superagent 才接管当前选择。已标记为外部管理的会话同样适用。
+
+1. 在同一个 AGH 主目录和 Profile 下，通过本地所有者客户端运行 `agh export SESSION_ID --format agnes -o session.jsonl`。找到最新一条受信任的系统 `x/core/model-switch` 事件，其中 `data.slot` 为 `primary`。核对选择，并查看此后是否有 `x/core/preset-switch`。若预设切换更新，或没有主模型切换事件，请先在会话中明确选择所需的主模型，再次导出并使用新产生的模型切换事件。
+2. 在 Superagent **Deployment** 页面显示的 `stateDir` 中，为该会话保存 `follow-role-model.json`。主会话使用 `orchestrator`，工单会话使用 `worker`。原样复制事件的 `seq` 和 `id`。
+
+   ```json
+   { "sessionId": "superagent:orchestrator", "role": "orchestrator", "modelSwitch": { "seq": 42, "id": "EVENT_ID" } }
+   ```
+
+3. 重启 Superagent。下次使用该注册会话时，它会应用角色配置的模型，角色未配置时则应用 AGH 默认模型。工单会话也可通过重新保存 **Executor** 的模型设置来同步。重新导出并核对新的主模型切换事件，然后移除恢复文件。新回执会跨重启保留。如果期间再次手动选模或切换预设，冲突的恢复请求会被拒绝。提交新回执前请重新核对当前会话。
+
+### 模型重试和回合时限
+
+模型请求超时限制单次请求。出现可重试错误后，Core 取服务端 `Retry-After` 与预设重试退避中的较大值作为等待时长，并受配置的尝试次数约束。取消或回合截止可结束等待。超过 2,147,483,647 毫秒的等待会被拒绝并保留服务端错误。如果还有尝试次数，Pi 会把超出请求内重试窗口的有效服务端等待交回 Core。
 
 ## 任务步数限制
 

@@ -12,6 +12,13 @@ import type { SessionImpl } from '../../step/session.js'
 import type { PlannedCall } from './tools.js'
 
 export const TOOL_DECISION_OWNER = 'core/tool-permission'
+
+// The live approval seam and the persisted decision must refer to the same
+// native call without either carrying a private draft or clipboard content.
+export function approvalContentRef(s: SessionImpl, call: PlannedCall) {
+  return { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
+}
+
 export function toolDecisionSource(
   s: SessionImpl,
   call: Pick<PlannedCall, 'name' | 'toolUseId' | 'definitionFingerprint'>,
@@ -70,7 +77,13 @@ export async function requestToolDecision(
   call: PlannedCall,
   offered: ApprovalRequest,
   rewrite?: AskRewrite,
-  facts: { grantScopes?: readonly string[] | undefined; configGuarded?: boolean } = {},
+  facts: {
+    present?:
+      | ((decision: { id: string; revision: number; expires: number }) => Promise<() => Promise<boolean>>)
+      | undefined
+    grantScopes?: readonly string[] | undefined
+    configGuarded?: boolean
+  } = {},
 ): Promise<DecisionSnapshot> {
   const { grantScopes, configGuarded } = facts
   const source = toolDecisionSource(s, call)
@@ -80,10 +93,17 @@ export async function requestToolDecision(
     throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
   const original = s.state.toolCalls.get(call.toolUseId)
   if (!original || original.seq !== call.argsSeq) throw new CoreError('E_RELATION', 'DECISION_CALL_MISSING')
-  const args = inspectJsonData(call.args, 96000).ok
-    ? (call.args as JsonValue)
-    : { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
-  const handle = await s.decisions.port(source).request({
+  // Native action arguments may contain a private draft, clipboard data or
+  // target identifiers. Bind the exact call without copying it into a decision.
+  const args =
+    call.executionDomain !== 'host-native-action' && inspectJsonData(call.args, 96000).ok
+      ? (call.args as JsonValue)
+      : approvalContentRef(s, call)
+  const bound =
+    call.executionDomain === 'host-native-action'
+      ? { ...source, expiresBy: Date.parse(offered.deadline) }
+      : source
+  const handle = await s.decisions.port(bound).request({
     key: `${call.toolUseId}:${offered.scope}`,
     purpose: call.name === 'exit_plan_mode' ? 'plan.exit' : 'tool.permission',
     subject: {
@@ -110,6 +130,7 @@ export async function requestToolDecision(
       policyBinding: offered.policyBinding ?? '',
       profileHash: offered.profileHash ?? null,
       bindingHash: offered.bindingHash,
+      ...(facts.present ? { localPreview: true } : {}),
       approval: offered.approval ? { ...offered.approval } : null,
       context: offered.context ?? null,
       risk: offered.risk,
@@ -128,7 +149,17 @@ export async function requestToolDecision(
     options: offered.options ?? ['allowed-once', 'allowed-session', 'rejected'],
     responseSchema: APPROVAL_RESPONSE_SCHEMA,
   })
-  return s.decisions.get(handle, source)
+  const snapshot = await s.decisions.get(handle, source)
+  if (facts.present && !snapshot.result && !snapshot.invalidation && snapshot.request.expiresAt) {
+    const expires = Date.parse(snapshot.request.expiresAt)
+    try {
+      const check = await facts.present({ id: handle.id, revision: snapshot.revision, expires })
+      s.decisions.previews.bind(snapshot, check, s.d.clock())
+    } catch {
+      // Keep rejection available. A missing verifier can never authorize an answer.
+    }
+  }
+  return snapshot
 }
 
 export { deliverDecision as deliverToolDecision } from '../../step/decision-delivery.js'

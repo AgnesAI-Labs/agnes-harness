@@ -2,11 +2,15 @@
 // it drives - resend-before-attach ordering, -32004/-32005 recovery, backoff (including the
 // OVERLOADED override), an in-flight prompt() settling off a post-reconnect notification, and
 // the shutting_down latch that turns the next drop into a real close instead of a retry.
-import { META_KEY } from '@agnes/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { META_KEY, rpcError, validateMethod } from '@agnes/protocol'
+import { subscribeWorkspaceReadScope, workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
+import { Session } from '../src/session.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain, waitForUIPatchDrain } from '../src/session-reads.js'
+import type { JsonRpcRequest } from '../src/transport/types.js'
 import { fakeEndpoint, flush } from './helpers/fake-endpoint.js'
 import { flakyEndpoint } from './helpers/flaky-endpoint.js'
 
@@ -16,7 +20,7 @@ const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 // A real ledger row, for the one test that exercises events() itself.
 const ev = (seq: number, gen = 1) => ({
   jsonrpc: '2.0' as const,
-  method: '_agnes/v1/session.event',
+  method: '_agnes/v1/session.event' as const,
   params: {
     sessionId: 's',
     event: {
@@ -92,6 +96,411 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('does not move a TUI opening waiting on the first attach to the reconnected transport', async () => {
+    let releaseAttach!: () => void
+    const attaching = new Promise<void>((resolve) => {
+      releaseAttach = resolve
+    })
+    const openingMethod = '_agnes/v1/session.projectUIOpening'
+    const openedOn: number[] = []
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      'session/new': () => ({ sessionId: 's' }),
+      '_agnes/v1/session.attach': async () => {
+        const generation = f.connects
+        if (generation === 1) await attaching
+        return { generation, lastSeq: 0, resolvedProfileHash: null }
+      },
+      [openingMethod]: () => {
+        openedOn.push(f.connects)
+        return {
+          timeline: { sessionId: 's', upto: 0, generation: f.connects, opState: null, nodes: [], turns: [] },
+          history: { hasEarlier: false, startIndex: 0, totalNodes: 0 },
+        }
+      },
+    })
+    const c = client(f)
+    const s = await c.session.new({ cwd: '/w' })
+    const first = Promise.allSettled([s.attach({ filter: { preview: true } })])
+    await flush()
+    const old = s.projectUIOpening({ surface: 'tui' })
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    try {
+      f.drop()
+      await expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+      await restored
+      releaseAttach()
+      await first
+      await s.attach({ filter: { preview: true } })
+      await expect(s.projectUIOpening({ surface: 'tui' })).resolves.toMatchObject({
+        timeline: { generation: 2 },
+      })
+      expect(openedOn).toEqual([2])
+    } finally {
+      releaseAttach()
+    }
+  })
+
+  it.each([
+    { kind: 'opening', oldSupport: false, newSupport: true },
+    { kind: 'history', oldSupport: true, newSupport: true },
+    { kind: 'patch', oldSupport: true, newSupport: false },
+    { kind: 'patch', oldSupport: false, newSupport: true },
+  ] as const)(
+    'retires old UI $kind reads on reconnect (support $oldSupport to $newSupport)',
+    async ({ kind, oldSupport, newSupport }) => {
+      const openingMethod = '_agnes/v1/session.projectUIOpening'
+      const historyMethod = '_agnes/v1/session.projectUIHistory'
+      const patchMethod = '_agnes/v1/session.projectUIPatch'
+      const method = { opening: openingMethod, history: historyMethod, patch: patchMethod }[kind]
+      let resolveOld!: (value: unknown) => void
+      const opening = (generation: number) => ({
+        timeline: { sessionId: 's', upto: 0, generation, opState: null, nodes: [], turns: [] },
+        history: { hasEarlier: false, startIndex: 0, totalNodes: 0 },
+      })
+      const history = (generation: number) => ({
+        sessionId: 's',
+        generation,
+        cut: 0,
+        nodes: [],
+        turns: [],
+        hasEarlier: false,
+        startIndex: 0,
+        totalNodes: 0,
+      })
+      const result = {
+        opening,
+        history,
+        patch: (generation: number) => ({ kind: 'replace', timeline: opening(generation).timeline }),
+      }[kind]
+      const f = flakyEndpoint({
+        initialize: () => ({
+          ...stockInitResult,
+          agentCapabilities: {
+            _meta: {
+              [META_KEY]: {
+                sessionReadCancellation: [
+                  'session.workspace.browse',
+                  ...((f.connects === 1 ? oldSupport : newSupport)
+                    ? [method.slice('_agnes/v1/'.length)]
+                    : []),
+                ],
+              },
+            },
+          },
+        }),
+        'session/load': () => ({}),
+        '_agnes/v1/session.attach': () => ({ generation: f.connects, lastSeq: 0, resolvedProfileHash: null }),
+        [method]: () =>
+          f.connects === 1
+            ? new Promise((resolve) => {
+                resolveOld = resolve
+              })
+            : result(f.connects),
+      })
+      const frames: { connection: number; request: JsonRpcRequest }[] = []
+      const c = client(f, {
+        transportFactories: {
+          inproc: () => async (handlers) => {
+            const transport = await f.factory(handlers)
+            const connection = f.connects
+            return {
+              ...transport,
+              send(message) {
+                if ('method' in message && 'id' in message) frames.push({ connection, request: message })
+                return transport.send(message)
+              },
+            }
+          },
+        },
+      })
+      const session = await c.session.load('s')
+      await session.attach()
+      const read = (bound: number, signal: AbortSignal) => {
+        if (kind === 'opening') {
+          const pending = session.projectUIOpening({ maxNodes: bound }, { signal })
+          return { pending, drain: waitForUIOpeningDrain(pending) }
+        }
+        if (kind === 'patch') {
+          const pending = session.projectUIPatch(bound, undefined, {}, { signal })
+          return { pending, drain: waitForUIPatchDrain(pending) }
+        }
+        const pending = session.projectUIHistory('opaque', { limit: bound }, { signal })
+        return { pending, drain: waitForUIHistoryDrain(pending) }
+      }
+      const params = (bound: number) => ({
+        sessionId: 's',
+        ...{
+          opening: { maxNodes: bound },
+          history: { cursor: 'opaque', limit: bound },
+          patch: { after: bound },
+        }[kind],
+      })
+      const controller = new AbortController()
+      const { pending: old, drain } = read(10, controller.signal)
+      const oldClosed = expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+      await flush()
+      const { pending: queued } = read(11, new AbortController().signal)
+      const queuedClosed = expect(queued).rejects.toMatchObject({ kind: 'transport-closed' })
+      const restored = new Promise((resolve) => c.on('reconnected', resolve))
+      f.drop()
+      await Promise.all([oldClosed, queuedClosed, drain, restored])
+      controller.abort()
+      await expect(read(12, new AbortController().signal).pending).resolves.toEqual(result(2))
+      resolveOld(result(1))
+      await flush()
+      expect(
+        frames
+          .filter(({ request }) => [method, '_agnes/v1/session.read.cancel'].includes(request.method))
+          .map(({ connection, request }) => ({
+            connection,
+            method: request.method,
+            params: request.params,
+            meta: request._meta,
+          })),
+      ).toEqual([
+        {
+          connection: 1,
+          method,
+          params: params(10),
+          meta: oldSupport ? { [META_KEY]: { readRequestId: expect.any(String) } } : undefined,
+        },
+        {
+          connection: 2,
+          method,
+          params: params(12),
+          meta: newSupport ? { [META_KEY]: { readRequestId: expect.any(String) } } : undefined,
+        },
+      ])
+    },
+  )
+
+  it('does not send workspace changes on a replacement connection when the original drops before send', async () => {
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      'session/load': () => ({}),
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    })
+    const c = client(f)
+    const session = await c.session.load('s')
+    await session.attach()
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    const pending = session.workspaceChanges({}, { signal: new AbortController().signal })
+    const closed = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+    f.drop()
+    await closed
+    await restored
+    expect(f.connects).toBe(2)
+    expect(f.calls.filter(({ method }) => method === '_agnes/v1/session.workspace.changes')).toEqual([])
+  })
+
+  it.each([
+    ['workspaceBrowse', 'browse', 'list'],
+    ['workspaceList', 'list', 'read'],
+    ['workspaceRead', 'read', 'browse'],
+  ] as const)(
+    'uses only the current %s capability and never sends a stale cancellation',
+    async (invoke, name, other) => {
+      const method = `_agnes/v1/session.workspace.${name}`
+      let started!: () => void
+      const sent = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const listing = {
+        path: '',
+        observedAt: '2026-01-01T00:00:00.000Z',
+        revision: 'test',
+        gitStatus: 'unavailable',
+        truncated: false,
+        entries: [],
+      }
+      const result =
+        name === 'read'
+          ? {
+              path: 'file',
+              revision: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+              observedAt: listing.observedAt,
+              size: 0,
+              binary: false,
+              truncated: false,
+              text: '',
+            }
+          : listing
+      const f = flakyEndpoint({
+        initialize: () => ({
+          ...stockInitResult,
+          agentCapabilities: {
+            _meta: {
+              [META_KEY]: {
+                sessionReadCancellation: [`session.workspace.${f.connects === 2 ? other : name}`],
+              },
+            },
+          },
+        }),
+        [method]: (params) => {
+          if ((params as { path?: string }).path !== 'pending') return result
+          started()
+          return new Promise(() => {})
+        },
+      })
+      const frames: { connection: number; request: JsonRpcRequest }[] = []
+      const c = client(f, {
+        transportFactories: {
+          inproc: () => async (handlers) => {
+            const transport = await f.factory(handlers)
+            const connection = f.connects
+            return {
+              ...transport,
+              send(message) {
+                if ('method' in message && 'id' in message && message.method !== 'initialize')
+                  frames.push({ connection, request: message })
+                return transport.send(message)
+              },
+            }
+          },
+        },
+      })
+      const session = new Session(c, 's')
+      await c.initialize()
+      const path = name === 'read' ? 'file' : ''
+      const beforeSend = session[invoke](path, { signal: new AbortController().signal })
+      f.drop()
+      await expect(beforeSend).resolves.toEqual(result)
+      expect(frames).toEqual([
+        {
+          connection: 2,
+          request: {
+            jsonrpc: '2.0',
+            id: expect.any(Number),
+            method,
+            params: { sessionId: 's', ...(path ? { path } : {}) },
+          },
+        },
+      ])
+
+      const restored = () => new Promise((resolve) => c.on('reconnected', resolve))
+      let nextConnection = restored()
+      f.drop()
+      await nextConnection
+      const controller = new AbortController()
+      const pending = session[invoke]('pending', { signal: controller.signal })
+      const failed = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+      await sent
+      nextConnection = restored()
+      f.drop()
+      controller.abort()
+      await failed
+      await nextConnection
+      await expect(session[invoke]('fresh', { signal: new AbortController().signal })).resolves.toEqual(
+        result,
+      )
+      const meta = { [META_KEY]: { readRequestId: expect.any(String) } }
+      expect(frames.slice(1)).toEqual(
+        [
+          { connection: 3, path: 'pending' },
+          { connection: 4, path: 'fresh' },
+        ].map(({ connection, path }) => ({
+          connection,
+          request: {
+            jsonrpc: '2.0',
+            id: expect.any(Number),
+            method,
+            params: { sessionId: 's', path },
+            _meta: meta,
+          },
+        })),
+      )
+      expect(frames[1]?.request._meta).not.toEqual(frames[2]?.request._meta)
+    },
+  )
+
+  it('rejects an exact lookup if the connection loses support before session.list is sent', async () => {
+    let supported = true
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities: supported ? { _meta: { [META_KEY]: { sessionExactLookup: true } } } : {},
+      }),
+      '_agnes/v1/session.list': () => ({ items: [] }),
+    })
+    const c = client(f)
+    await c.initialize()
+    const pending = c.session.list({ q: { exactSessionId: 's' } })
+    supported = false
+    f.drop()
+    await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
+    expect(f.calls.some((call) => call.method === '_agnes/v1/session.list')).toBe(false)
+  })
+
+  it.each([undefined, 'true'])('checks folder browse across versions (older flag %j)', async (olderFlag) => {
+    let sessionReferenceFolders: unknown = true
+    const ordinary = { items: [], truncated: false }
+    const combined = { ...ordinary, folders: { paths: ['src/components'], truncated: true } }
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities:
+          sessionReferenceFolders === undefined ? {} : { _meta: { [META_KEY]: { sessionReferenceFolders } } },
+      }),
+      '_agnes/v1/session.references.search': (params) =>
+        (params as { includeFolders?: true }).includeFolders ? combined : ordinary,
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    await c.initialize()
+    const pending = s.searchReferences('src/', { includeFolders: true })
+    sessionReferenceFolders = olderFlag
+    f.drop()
+    await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([])
+    await expect(s.searchReferences('src/')).resolves.toEqual(ordinary)
+
+    sessionReferenceFolders = true
+    f.drop()
+    await expect(s.searchReferences('src/', { includeFolders: true })).resolves.toEqual(combined)
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([
+      { method: '_agnes/v1/session.references.search', params: { sessionId: 's', query: 'src/' } },
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 's', query: 'src/', includeFolders: true },
+      },
+    ])
+  })
+
+  it('does not replay a dispatched folder browse when its connection drops', async () => {
+    let started!: () => void
+    const dispatched = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+      }),
+      '_agnes/v1/session.references.searchCancelable': () => {
+        started()
+        return new Promise(() => {})
+      },
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    const controller = new AbortController()
+    const pending = s.searchReferences('src/', { includeFolders: true, signal: controller.signal })
+    const rejected = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+    await dispatched
+    const reconnected = new Promise((resolve) => c.on('reconnected', resolve))
+    f.drop()
+    await rejected
+    controller.abort()
+    await reconnected
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([
+      {
+        method: '_agnes/v1/session.references.searchCancelable',
+        params: { sessionId: 's', query: 'src/', includeFolders: true, requestId: expect.any(String) },
+      },
+    ])
+  })
+
   it('never replays scoped operations and permanently retires a receipt on a transport drop', async () => {
     const f = flakyEndpoint({
       initialize: stockInit,
@@ -116,11 +525,16 @@ describe('reconnect', () => {
   })
   it('resends pending before re-attaching, from lastApplied verbatim, and emits reconnected', async () => {
     const attaches: unknown[] = []
+    let releaseRecovery!: () => void
+    const recovery = new Promise<void>((resolve) => {
+      releaseRecovery = resolve
+    })
     let submitCalls = 0
     const f = flakyEndpoint({
       initialize: stockInit,
-      '_agnes/v1/session.attach': (p) => {
+      '_agnes/v1/session.attach': async (p) => {
         attaches.push(p)
+        if (attaches.length === 2) await recovery
         return { generation: 1, lastSeq: 0, resolvedProfileHash: null }
       },
       '_agnes/v1/submit': () => {
@@ -133,9 +547,13 @@ describe('reconnect', () => {
     const journal = memoryJournal('cid')
     const c = client(f, { journal })
     expect(c.connectionState).toBe('idle')
-    const s = await c.session.attach('s')
+    const s = await c.session.attach('s', { filter: { preview: true } })
     expect(c.connectionState).toBe('connected')
-    const it = s.events()[Symbol.asyncIterator]()
+    const scope = workspaceReadScope(s)
+    expect(scope).toBeTypeOf('symbol')
+    const scopes: (symbol | undefined)[] = []
+    const off = subscribeWorkspaceReadScope(s, () => scopes.push(workspaceReadScope(s)))
+    const it = s.events({ preview: true })[Symbol.asyncIterator]()
     const p1 = it.next()
     f.notify(ev(1))
     await p1
@@ -158,9 +576,21 @@ describe('reconnect', () => {
     )
     f.drop()
     expect(c.connectionState).toBe('reconnecting')
+    expect(workspaceReadScope(s)).toBeUndefined()
+    expect(scopes).toEqual([undefined])
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting'])
+    await vi.waitFor(() => expect(attaches).toHaveLength(2))
+    expect(workspaceReadScope(s)).toBeUndefined()
+    const joining = s.joinEventStream()
+    releaseRecovery()
+    await joining
     await reconnected
     expect(c.connectionState).toBe('connected')
+    const fresh = workspaceReadScope(s)
+    expect(fresh).toBeTypeOf('symbol')
+    expect(fresh).not.toBe(scope)
+    expect(scopes).toEqual([undefined, fresh])
+    off()
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting', 'connected', 'reconnected'])
 
     const order = f.calls.map((x) => x.method)
@@ -168,7 +598,11 @@ describe('reconnect', () => {
     const iAttach = order.lastIndexOf('_agnes/v1/session.attach')
     expect(iSubmit).toBeGreaterThan(-1)
     expect(iSubmit).toBeLessThan(iAttach)
-    expect(attaches.at(-1)).toMatchObject({ cursor: { fromSeq: 2, generation: 1 } })
+    expect(attaches).toHaveLength(2)
+    expect(attaches.at(-1)).toMatchObject({
+      cursor: { fromSeq: 2, generation: 1 },
+      filter: { preview: true },
+    })
     expect(await journal.pending('s')).toEqual([])
 
     // Resumed exactly where it left off: row 2 is not replayed, row 3 is not lost.
@@ -177,6 +611,27 @@ describe('reconnect', () => {
     f.notify(ev(3))
     expect((await p3).value.seq).toBe(3)
     await it.return?.()
+    await c.close()
+  })
+
+  it('requires a new attach to rebind a handle that the client does not recover', async () => {
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    await s.attach()
+    const scope = workspaceReadScope(s)
+    expect(scope).toBeTypeOf('symbol')
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    f.drop()
+    await restored
+    expect(s.attached).toBe(true)
+    expect(workspaceReadScope(s)).toBeUndefined()
+    await s.attach()
+    expect(workspaceReadScope(s)).toBeTypeOf('symbol')
+    expect(workspaceReadScope(s)).not.toBe(scope)
   })
 
   it('recovers other sessions and emits reconnected when one replay is uncertain', async () => {
@@ -288,6 +743,50 @@ describe('reconnect', () => {
     // Exclusive convention: fromSeq 39 is what resumes exactly at row 40.
     expect(attaches.at(-1)).toMatchObject({ cursor: { fromSeq: 39, generation: 1 } })
     await it.return?.()
+  })
+
+  it.each([
+    rpcError('GENERATION_STALE', { generation: 2 }),
+    rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 40 }),
+  ])('disregards recovery advice superseded by a newer generation ($data.code)', async (error) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let attaches = 0
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      '_agnes/v1/session.attach': async (params) => {
+        if (++attaches === 2) {
+          await pending
+          throw error
+        }
+        const cursor = (params as { cursor?: { generation: number } }).cursor
+        return { generation: cursor?.generation ?? 1, lastSeq: 0, resolvedProfileHash: null }
+      },
+    })
+    const c = client(f)
+    const s = await c.session.attach('s')
+    const changed = vi.fn()
+    const gap = vi.fn()
+    c.on('generationChanged', changed)
+    c.on('gap', gap)
+    const settled = Promise.allSettled([s.recover()])
+    await vi.waitFor(() => expect(attaches).toBe(2))
+    const notification = ev(4, 3)
+    expect(validateMethod(notification.method, 'params', notification.params)).toMatchObject({ ok: true })
+    s.onNotification(notification.method, notification.params)
+    release()
+
+    expect
+      .soft(await settled)
+      .toMatchObject([{ status: 'rejected', reason: { code: error.code, data: error.data } }])
+    expect.soft(changed).not.toHaveBeenCalled()
+    expect.soft(gap).not.toHaveBeenCalled()
+    expect.soft(attaches).toBe(2)
+    expect.soft(s.cursor()).toEqual({ fromSeq: 4, generation: 3 })
+    await s.flushCursor()
+    expect(await c.journal.cursor('s')).toEqual({ fromSeq: 0, generation: 3 })
   })
 
   it('settles an in-flight prompt via terminalQuiescence after reconnect, matched by promptTurnId', async () => {

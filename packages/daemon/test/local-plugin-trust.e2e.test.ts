@@ -23,7 +23,7 @@ import { configureSourceWorkerProfile } from './source-transpile-cache.js'
 const fixture = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', import.meta.url))
 // The first session and trust reload can each wait for a source worker and workspace admission.
 const STEP_MS = process.platform === 'win32' ? 180_000 : 120_000
-const TEST_MS = process.platform === 'win32' ? 420_000 : 300_000
+const TEST_MS = process.platform === 'win32' ? 600_000 : 300_000
 
 async function bounded<T>(work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined

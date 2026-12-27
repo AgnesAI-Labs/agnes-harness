@@ -1,6 +1,7 @@
 import { preserveRouteParams, SETTINGS_ROUTE_EVENT, searchParamRoute } from '@agnes/web-ui'
 import { type SettingsMoveTarget, settingsMoved, settingsRoute } from '@agnes/web-units/shell'
 import { backendFrame, requestLocalManagement } from './backends/frame-context.js'
+import { HOME_PUSH_KEY } from './backends/local-route.js'
 import { hasPendingCloudBoot, localLocationUrl } from './backends/local-workbench-bus.js'
 
 export const isDeferredCloudSettings = (): boolean =>
@@ -149,7 +150,13 @@ export function clearSettingsLink(): void {
   url.searchParams.delete('settings')
   url.searchParams.delete('account')
   if (url.hash.startsWith('#settings-subsection-')) url.hash = ''
-  history.replaceState(history.state, '', preserveRouteParams(url))
+  // Settings entries interrupt the run of home-page pushes, even if they inherited its depth.
+  let state = history.state
+  if (state && Object.hasOwn(state, HOME_PUSH_KEY)) {
+    state = { ...state }
+    delete state[HOME_PUSH_KEY]
+  }
+  history.replaceState(state, '', preserveRouteParams(url))
 }
 
 /**

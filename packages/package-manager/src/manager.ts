@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { setImmediate } from 'node:timers/promises'
 import {
   type PackagePreview,
   type PackageProvenance,
@@ -22,7 +21,6 @@ import {
   type InstalledPackage,
   type InventoryVerificationCache,
   readInventory,
-  readInventoryAsync,
 } from './inventory.js'
 import { createInventoryReads } from './inventory-boundary.js'
 import {
@@ -52,6 +50,7 @@ import {
 } from './local-workspace-trust.js'
 import { entryOf, writable } from './lock-state.js'
 import { type LockEntry, type Lockfile, readLock, withLock, writeLock } from './lockfile.js'
+import { createManagerInventory, runtimeInventoryRecoveryPending } from './manager-inventory.js'
 import { readBundledManifest } from './manifest.js'
 import { createPackageDocumentationReader, type PackageDocumentationReader } from './package-documentation.js'
 import type { RuntimePluginSnapshot } from './package-plugin-loader.js'
@@ -345,7 +344,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
     profileDir: string,
     fn: () => Promise<T>,
     op: OperationOptions & { pin?: boolean; onLock?: () => void } = {},
-    ordinaryRead = false,
+    ordinaryRead: boolean | 'capture' = false,
     // Pin bookkeeping takes the lock but leaves the lockfile and the installed trees alone.
     changesInventory = !ordinaryRead,
   ): Promise<T> => {
@@ -370,13 +369,10 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             // A clean read validates the same complete snapshot set without entering recovery, and a pin
             // verifies every known snapshot itself first. Journals and abandoned temp state still take
             // the original recovery path.
-            const recoveryNeeded = [
-              '.agnes-runtime-transaction.json',
-              '.agnes-runtime-transaction.json.tmp',
-              '.agnes-runtime-snapshots.json.tmp',
-            ].some((file) => lstatSync(join(profileDir, file), { throwIfNoEntry: false }) !== undefined)
-            if (ordinaryRead && !recoveryNeeded) await readPins(profileDir)
-            else if (!op.pin || recoveryNeeded) await recoverRuntimeSnapshotStoreAsync(storeFor(profileDir))
+            const recoveryNeeded = runtimeInventoryRecoveryPending(profileDir)
+            if (recoveryNeeded || (!ordinaryRead && !op.pin))
+              await recoverRuntimeSnapshotStoreAsync(storeFor(profileDir))
+            else if (ordinaryRead === true) await readPins(profileDir)
             recoverProfileStaging(
               dirname(packageDir(options.dataDir, profileName(profileDir), 'stage')),
               profileDir,
@@ -690,39 +686,22 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
       if (!existsSync(profileDir)) return
       await locked(profileDir, async () => {})
     },
-    async inventory(profileDir, opts = {}) {
-      const key = profileKey(profileDir)
-      if (opts.settled && !opts.fresh) {
-        const kept = inventoryReads.settled(key, profileDir)
-        if (kept) return kept
-      }
-      return (opts.fresh ? withoutPackageVerification : withPackageVerification)(() =>
-        inventoryReads.read(key, profileDir, opts, (onLock, clear) => {
-          const scan = async (purpose?: 'asset-delivery') => {
-            await setImmediate()
-            try {
-              const lock = load(profileDir)
-              const verification = {
-                ...storeFor(profileDir),
-                ceiling: ceiling(lock),
-                ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
-                // Reuse static interpretation only after verification of the installed bytes.
-                verificationCache,
-              }
-              return projectLocal(await readInventoryAsync(lock, verification, purpose))
-            } finally {
-              clear()
-            }
-          }
-          if (!existsSync(profileDir)) {
-            onLock()
-            return scan()
-          }
-          const purpose = opts.fresh ? opts.purpose : undefined
-          return locked(profileDir, () => scan(purpose), { onLock }, !opts.fresh, false)
-        }),
-      )
-    },
+    inventory: createManagerInventory({
+      key: profileKey,
+      load,
+      options: (profileDir, lock) => ({
+        ...storeFor(profileDir),
+        ceiling: ceiling(lock),
+        ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
+        // Reuse static interpretation only after verification of the installed bytes.
+        verificationCache,
+      }),
+      locked: (directory, scan, onLock, mode) =>
+        locked(directory, scan, { onLock }, mode === 'capture' ? mode : mode === 'ordinary', false),
+      readPins,
+      project: projectLocal,
+      reads: inventoryReads,
+    }),
     async runtimePluginSnapshots(profileDir) {
       // This lock-free read would wait forever for a writer killed mid-commit: recover it first.
       if (transactionJournalAbandoned(profileDir)) await manager.recover(profileDir)

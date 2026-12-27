@@ -25,21 +25,19 @@ export function bindDismissibleDialog(options: {
 }
 
 /**
- * Close expanded details on outside clicks.
+ * Close open, registered details elements on outside clicks. An inside click includes
+ * its details element in the event's composed path.
  *
- * Inline details (session and per-call usage) previously closed only on another title click, unlike dialogs.
- * The panel is a descendant of details, so checking whether the path includes details is sufficient.
+ * The process block rendered by `Turn` in `packages/web-ui/src/conversation/messages/turn.tsx`
+ * uses `Disclosure`, whose summary is a native button that supports pointer and keyboard
+ * activation. The turn controls the open state during and after a run. The block uses
+ * Disclosure's default of leaving outside-click dismissal disabled.
  *
- * Turn process blocks are **excluded**: the projector opens them every frame while running, so an outside
- * click would be undone on the next frame, causing flicker and affecting too much. Web only toggles them
- * on summary clicks and does not register this mechanism (packages/web-conversation/src/turns.ts).
+ * A single delegated document listener checks only elements in the document. Removing
+ * an open details element does not fire `toggle`, so a per-element document listener
+ * could retain a detached subtree.
  *
- * Use **one document-level delegated listener**, not per-element listeners: details are repeatedly created
- * (two per turn), and removing an open element (switching sessions, starting one, replacing an entry) does
- * not fire `toggle`. Per-element listeners would remain on document forever and retain the detached subtree.
- * Delegation handles removal naturally: removed elements are absent from `document.querySelectorAll`.
- *
- * Registration is idempotent; callers need not and cannot dispose it.
+ * Registration is idempotent. The weak registry requires no explicit cleanup.
  */
 const autoDismiss = new WeakSet<HTMLDetailsElement>()
 let listening = false

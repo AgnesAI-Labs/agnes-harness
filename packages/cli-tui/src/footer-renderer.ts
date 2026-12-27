@@ -2,6 +2,7 @@ import { ANSI_RE, defang } from './ansi.js'
 import { type Component, CURSOR_MARKER } from './component.js'
 import { KeyChunker } from './key-chunks.js'
 import { PasteAssembler } from './paste.js'
+import { createRenderScheduler } from './render-scheduler.js'
 import type { ScreenRenderer } from './renderer.js'
 import { displayWidth, type Terminal } from './terminal.js'
 import { restoreTitle } from './terminal-signals.js'
@@ -84,8 +85,7 @@ export class FooterRenderer implements ScreenRenderer {
   lastFrame: string[] = []
   private active = false
   private ready = false
-  private scheduled = false
-  private generation = 0
+  private readonly renderScheduler = createRenderScheduler(() => this.renderNow())
   private offInput?: () => void
   private offResize?: () => void
   private readonly onExit = (): void => this.stop()
@@ -115,7 +115,6 @@ export class FooterRenderer implements ScreenRenderer {
     if (this.active) return
     this.active = true
     this.ready = false
-    this.generation++
     this.lastFrame = []
     this.lastCursorKey = ''
     this.height = 0
@@ -236,14 +235,7 @@ export class FooterRenderer implements ScreenRenderer {
   setMouse(): void {}
 
   requestRender(): void {
-    if (!this.active || this.scheduled) return
-    this.scheduled = true
-    const generation = this.generation
-    queueMicrotask(() => {
-      if (!this.active || generation !== this.generation) return
-      this.scheduled = false
-      this.renderNow()
-    })
+    if (this.active) this.renderScheduler.request()
   }
 
   /** The footer rows are drawn again in full; the conversation above them is the terminal's own scrollback and stays. */
@@ -384,8 +376,7 @@ export class FooterRenderer implements ScreenRenderer {
     const ready = this.ready
     this.active = false
     this.ready = false
-    this.generation++
-    this.scheduled = false
+    this.renderScheduler.cancel()
     this.offInput?.()
     this.offResize?.()
     restoreTitle(this.term)

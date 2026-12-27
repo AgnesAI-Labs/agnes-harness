@@ -11,31 +11,42 @@ for (const locale of ['en', 'zh-CN'])
       page.on('pageerror', (error) => errors.push(error.message))
       await page.setViewportSize({ width, height: 900 })
       await page.goto(`${fixtureUrl}/?locale=${locale}`)
-      for (const id of ['background-job-card', 'child-agent-card', 'plan-approval-card'])
-        await expect(page.getByTestId(id)).toBeVisible()
-      await expect(page.locator('.turn-process')).toHaveAttribute('data-open', 'false')
-      await page.getByTestId('turn-process-toggle').click()
-      await page.getByTestId('turn-process-toggle').click()
-      for (const id of ['background-job-card', 'child-agent-card']) {
-        const card = page.getByTestId(id)
-        await card.getByTestId('tool-detail-toggle').click()
-        await expect(card.getByTestId('tool-detail-text')).toContainText(
-          id === 'background-job-card' ? 'job-fixture' : 'child-fixture',
-        )
+      const turnProcess = page.locator('.turn-process')
+      const toggle = page.getByTestId('turn-process-toggle')
+      const job = page.getByTestId('background-job-card')
+      const child = page.getByTestId('child-agent-card')
+      const approval = page.getByTestId('plan-approval-card')
+      const expectCollapsed = async () => {
+        await expect(turnProcess).toHaveAttribute('data-open', 'false')
+        await expect(job).toBeVisible()
+        await expect(approval).toBeVisible()
+        await expect(child).toHaveCount(1)
+        await expect(child).toBeHidden()
       }
-      await page
-        .getByTestId('plan-approval-card')
+      await expectCollapsed()
+      await toggle.click()
+      await expect(turnProcess).toHaveAttribute('data-open', 'true')
+      for (const card of [job, child, approval]) await expect(card).toBeVisible()
+      for (const [card, expected] of [
+        [job, 'job-fixture'],
+        [child, 'child-fixture'],
+      ] as const) {
+        await card.getByTestId('tool-detail-toggle').click()
+        const detail = card.getByTestId('tool-detail-text')
+        await expect(detail).toBeVisible()
+        await expect(detail).toContainText(expected)
+      }
+      await toggle.click()
+      await expectCollapsed()
+      await approval
         .getByTestId('approval-action')
         .filter({ hasText: locale === 'en' ? 'Allow once' : '仅允许这次' })
         .click()
       await expect(page.getByTestId('fixture-plan-decision')).toHaveText('allow_once')
-      await expect(page.getByTestId('plan-approval-card')).toBeHidden()
+      await expect(approval).toBeHidden()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
       await page.reload()
-      await page
-        .getByTestId('plan-approval-card')
-        .locator('[data-approval-action="live:reject_once"]')
-        .click()
+      await approval.locator('[data-approval-action="live:reject_once"]').click()
       await expect(page.getByTestId('fixture-plan-decision')).toHaveText('reject_once')
       expect(errors).toEqual([])
     })

@@ -120,7 +120,6 @@
     "@agnes/model-adapters",
     "@agnes/host-common",
     "@agnes/host-infrastructure",
-    "@agnes/host-computer-use",
     "@agnes/host-artifacts",
     "@agnes/host-extensions",
     "@agnes/host-providers",
@@ -153,6 +152,8 @@
     "@agnes/channels"
   ],
   "@agnes/cli": [
+    "@agnes/computer-use",
+    "@agnes/distribution",
     "@agnes/core-common",
     "@agnes/system-node",
     "@agnes/protocol",
@@ -240,15 +241,6 @@
     "@agnes/core-ledger",
     "@agnes/package-manager"
   ],
-  "@agnes/host-computer-use": [
-    "@agnes/core",
-    "@agnes/extension-api",
-    "@agnes/host-common",
-    "@agnes/host-infrastructure",
-    "@agnes/protocol",
-    "@agnes/protocol-validation",
-    "@agnes/system-node"
-  ],
   "@agnes/host-artifacts": [
     "@agnes/core",
     "@agnes/extension-api",
@@ -263,7 +255,6 @@
     "@agnes/extension-api",
     "@agnes/host-artifacts",
     "@agnes/host-common",
-    "@agnes/host-computer-use",
     "@agnes/host-infrastructure",
     "@agnes/git-worktree-contract",
     "@agnes/intelligent-ui-contract",
@@ -384,6 +375,21 @@
   "@agnes/mcp-helper": [],
   "@agnes/plugin-helper": [],
   "@agnes/skill-helper": [],
+  "@agnes/cua-contract": [],
+  "@agnes/cua": ["@agnes/cua-contract"],
+  "@agnes/computer-use": [
+    "@agnes/cua-contract",
+    "@agnes/cua",
+    "@agnes/cua-macos",
+    "@agnes/cua-windows",
+    "@agnes/extension-api",
+    "@agnes/protocol"
+  ],
+  "@agnes/cua-testkit": ["@agnes/cua-contract"],
+  "@agnes/cua-ui": ["@agnes/cua-contract", "@agnes/web-client", "@agnes/web-ui", "@agnes/protocol"],
+  "@agnes/cua-macos": ["@agnes/cua-contract", "@agnes/cua"],
+  "@agnes/cua-windows": ["@agnes/cua-contract", "@agnes/cua"],
+  "@agnes/cua-linux": ["@agnes/cua-contract", "@agnes/cua"],
   "@agnes/distribution": [
     "@agnes/ai",
     "@agnes/core",

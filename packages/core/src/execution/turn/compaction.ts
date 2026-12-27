@@ -1,5 +1,5 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
-import type { OpStateObj, OpStatePhase } from '@agnes/core-common/step/op-state'
+import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
@@ -62,7 +62,6 @@ export { CompactionRunner } from '../../step/compaction-runner.js'
 export type { BeforeCompactPayload, CompactionPlan, CompactPayload } from './compaction-summary.js'
 
 import {
-  type BeforeCompactPayload,
   type CompactionPlan,
   callArgsTokens,
   containsString,
@@ -79,7 +78,6 @@ import {
   takeInterruptedSummary,
   withinSummaryCap,
 } from './compaction-summary.js'
-import { summaryInputTokens, summaryRequest } from './compaction-summary-request.js'
 
 /** Executes one compaction attempt and writes at most one replace. */
 export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promise<StepOutcome> {

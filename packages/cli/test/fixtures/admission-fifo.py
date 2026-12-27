@@ -1,4 +1,5 @@
 """Require the CLI to finish before allowing any reads from its diagnostic pipe."""
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -9,12 +10,16 @@ import sys
 import tempfile
 import time
 
-mode, destination, *command = sys.argv[1:]
-reader, writer = os.pipe()
-separate = os.pipe() if destination in ('separate', 'borrowed-fifo') else None
-with tempfile.TemporaryFile() as errfile:
-    err_fd = separate[1] if separate else writer if destination == 'merged' else errfile.fileno()
-    child = subprocess.Popen(command + [mode, destination], stdout=writer, stderr=err_fd, stdin=subprocess.PIPE)
+from admission_pipe import open_pipe
+
+mode, destination, transport, *command = sys.argv[1:]
+named = sys.platform == 'darwin' and transport == 'named'
+with ExitStack() as resources, tempfile.TemporaryFile() as errfile:
+    reader, writer = open_pipe(resources, named=named and destination == 'merged')
+    separate = open_pipe(resources, named=named) if destination in ('separate', 'borrowed-fifo') else None
+    err = separate[1] if separate else writer if destination == 'merged' else errfile
+    err_fd = err.fileno()
+    child = subprocess.Popen(command + [mode, destination], stdout=writer, stderr=err, stdin=subprocess.PIPE)
     try:
         startup = time.monotonic()
         while not Path('ready').exists():
@@ -25,21 +30,23 @@ with tempfile.TemporaryFile() as errfile:
             if sys.platform.startswith('linux'):
                 fcntl.fcntl(err_fd, fcntl.F_SETPIPE_SZ, 4096)
             os.set_blocking(err_fd, False)
-            for size in (4096, 1):
-                while True:
-                    try:
-                        fill += os.write(err_fd, b'P' * size)
-                    except BlockingIOError:
-                        break
-            os.set_blocking(err_fd, True)
+            try:
+                for size in (4096, 1):
+                    while True:
+                        try:
+                            fill += os.write(err_fd, b'P' * size)
+                        except BlockingIOError:
+                            break
+            finally:
+                os.set_blocking(err_fd, True)
         start = time.monotonic()
         child.stdin.write(b'!')
         child.stdin.close()
         child.wait(timeout=2)
         elapsed = time.monotonic() - start
-        os.close(writer)
+        writer.close()
         if separate:
-            os.close(separate[1])
+            separate[1].close()
 
         def received(fd):
             data = bytearray()
@@ -52,13 +59,13 @@ with tempfile.TemporaryFile() as errfile:
                     return bytes(data)
                 data.extend(chunk)
 
-        stdout = received(reader)
+        stdout = received(reader.fileno())
         if destination == 'merged':
             assert stdout == b'P' * fill
         else:
             assert stdout == b''
         if separate:
-            assert received(separate[0]) == b'P' * fill
+            assert received(separate[0].fileno()) == b'P' * fill
         errfile.seek(0)
         diagnostic = errfile.read().decode()
         if destination.startswith('custom'):
@@ -70,6 +77,4 @@ with tempfile.TemporaryFile() as errfile:
         if child.poll() is None:
             child.kill()
             child.wait()
-        os.close(reader)
-        if separate:
-            os.close(separate[0])
+        child.stdin.close()

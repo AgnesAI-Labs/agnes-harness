@@ -226,6 +226,10 @@
   #config #model-settings-pane .config-accounts-demo .icon {
     color: var(--agnes-icon-secondary);
   }
+  #config #model-settings-pane .config-accounts-welcome #config-add-account {
+    --settings-control-radius: var(--s8);
+    --settings-control-inline-padding: var(--s12);
+  }
   #config #model-settings-pane .config-accounts-welcome #config-add-account:not(:disabled) {
     color: var(--agnes-action-soft-text);
   }
@@ -341,8 +345,8 @@
     box-shadow: none;
     height: calc(var(--s24) + var(--s2));
     min-height: calc(var(--s24) + var(--s2));
-    padding: var(--s4) var(--s12);
-    border-radius: var(--radius-sm);
+    padding: var(--s4) var(--settings-control-inline-padding, var(--s12));
+    border-radius: var(--settings-control-radius, var(--radius-sm));
     font-size: var(--font-size-xs);
     line-height: 18px;
   }

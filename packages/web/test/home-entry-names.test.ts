@@ -8,7 +8,7 @@ import {
   reserveHomeEntry,
   resolveHomeEntry,
 } from '@agnes/web-client'
-import { fireEvent, waitFor } from '@testing-library/dom'
+import { fireEvent, getByRole, waitFor } from '@testing-library/dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -43,12 +43,33 @@ describe('home entry names', () => {
   it.each([
     ['mhs', 'MHS', 40, 'nav-mhs'],
     ['rsi', 'RSI', 50, 'nav-rsi'],
-  ])('offers %s as a primary bilingual page', (id, name, order, icon) => {
+  ])('offers %s as a primary bilingual page', async (id, name, order, icon) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const titleKey = `home.entry.${id}`
     expect(enT(titleKey)).toBe(name)
     expect(zhT(titleKey)).toBe(name)
     dispose = registerBuiltinHomeEntries()
     expect(homeEntries.get(id)).toMatchObject({ order, icon, titleKey, placement: 'primary' })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      for (const t of [enT, zhT]) {
+        await act(async () => {
+          homeNavigation.close()
+          root.render(createElement(HomeEntriesNav, { t }))
+        })
+        const button = getByRole(host, 'button', { name })
+        expect(button.textContent).toBe(name)
+        expect(button.querySelector('svg path[d]')).not.toBeNull()
+        expect(button.getAttribute('aria-current')).toBeNull()
+        await act(async () => fireEvent.click(button))
+        expect(homeNavigation.getSnapshot()).toEqual({ id })
+        expect(button.getAttribute('aria-current')).toBe('page')
+      }
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
   it('renders MHS as a bilingual embedded in-app iframe page', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

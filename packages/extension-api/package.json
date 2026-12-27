@@ -10,7 +10,8 @@
     "./seams": "./src/seams.ts",
     "./testkit": "./testkit/index.ts",
     "./testkit/persistence-contract": "./testkit/persistence-contract.ts",
-    "./channel-contract": "./src/channel-contract.ts"
+    "./channel-contract": "./src/channel-contract.ts",
+    "./action-review": "./src/action-review.ts"
   },
   "scripts": {
     "test": "vitest run",

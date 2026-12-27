@@ -22,8 +22,8 @@
 单独登记目录中的提供者不会创建连接，应使用 `registerChannel` 取得受管生命周期。
 未装配 daemon 渠道桥接的嵌入式 Host 会拒绝登记。
 
-每个实例须指定唯一 ID、存在的绝对工作区、可用智能体引用（或 `default` 表示通用助手）、`allowFrom`、`requireMention`，
-以及凭据名到 `secret://` 的映射。只有平台清单声明的凭据名和插件审核范围内的引用才能解析。
+每个实例都需要唯一的 `id`、凭据映射 `credentialRefs`、`allowFrom` 和 `requireMention`。`workspace` 和 `agent` 通常可选。使用 `unboundPolicy: "auto-create"` 时，必须提供非空的 `allowFrom`、绝对工作区路径和智能体引用（通用助手可用 `default`）。
+`credentialRefs` 将凭据名映射为 `secret://` 引用。只有平台清单声明的凭据名和插件审核范围内的引用才能解析。
 适配器的 `config` 只存非敏感参数，密钥须放入凭据系统。
 包配置是初值；通过原生 `channel.configure` 提交的受管覆盖值优先，应继续从同一入口维护。
 标准插件配置界面和 `agh plugins config` 命令都可提交初始配置。

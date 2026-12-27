@@ -1,10 +1,4 @@
-import type {
-  ComputerUseDoctorResult,
-  ComputerUseStatusResult,
-  ContentBlock,
-  SlotName,
-  ThinkingLevel,
-} from '@agnes/protocol'
+import type { ContentBlock, SlotName, ThinkingLevel } from '@agnes/protocol'
 import { closestNames } from '@agnes/protocol/command-line'
 import type { Session } from '@agnes/sdk'
 import { addDirSlash } from './add-dir-command.js'
@@ -170,24 +164,6 @@ export type SlashResult = {
   quit?: boolean
 }
 
-function renderComputerUseStatus(report: ComputerUseStatusResult): string {
-  return [
-    `Computer Use: ${report.status}`,
-    `admission: ${report.admission.state} (${report.admission.reason})`,
-    `runtime: ${report.runtime.state}; start attempted: ${String(report.runtime.startAttempted)}`,
-    'blockers:',
-    ...report.blockers.map((blocker) => `  - ${blocker}`),
-  ].join('\n')
-}
-
-function renderComputerUseDoctor(report: ComputerUseDoctorResult): string {
-  return [
-    `Computer Use doctor: ${report.status}`,
-    `admission: ${report.admission.state} (${report.admission.reason})`,
-    `checks: ${report.checks.state} (${report.checks.reason})`,
-  ].join('\n')
-}
-
 // `<slot> <route>/<model>`: the slot name has no slash, the route/model pair does, and the model
 // half can itself contain slashes (e.g. a vendor/model path), so only the first slash after the
 // route token is significant.
@@ -264,14 +240,6 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
     if (!path) throw new Error('Usage: /attach <path>')
     return { content: [await uploadLocalAttachment(s, app.cwd, localPath(app, path), app.attachmentSignal)] }
   }
-  const computerUseStatus = async (): Promise<SlashResult> => {
-    const report = await c.call<ComputerUseStatusResult>('_agnes/v1/computerUse.status', {})
-    return { text: renderComputerUseStatus(report), presentation: 'transcript' }
-  }
-  const computerUseDoctor = async (): Promise<SlashResult> => {
-    const report = await c.call<ComputerUseDoctorResult>('_agnes/v1/computerUse.doctor', {})
-    return { text: renderComputerUseDoctor(report), presentation: 'transcript' }
-  }
   const resourceCommand = async (
     kind: ResourceCommandKind,
     input: readonly string[],
@@ -338,20 +306,6 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
     case '/quit':
     case '/exit':
       return { quit: true }
-    case '/computer-use': {
-      if (args.length !== 1 || args[0] !== 'status')
-        return {
-          text: 'usage: /computer-use status (read-only while P0 admission is blocked)',
-        }
-      return computerUseStatus()
-    }
-    case '/doctor': {
-      if (args.length !== 1 || args[0] !== 'computer-use')
-        return {
-          text: 'usage: /doctor computer-use (read-only while P0 admission is blocked)',
-        }
-      return computerUseDoctor()
-    }
     case '/new':
     // Claude Code's /clear: a fresh session in this workspace; the old conversation stays resumable.
     case '/clear': {

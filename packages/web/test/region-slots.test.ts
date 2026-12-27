@@ -786,49 +786,105 @@ describe('migrated approval region', () => {
 })
 
 describe('migrated trace region', () => {
-  it('owns the trace renderer behind a replaceable slot and restores it after a shadow is removed', async () => {
-    const slots = await registry()
-    const trace = document.createElement('aside')
-    const toggle = document.createElement('button')
-    const chat = document.createElement('button')
-    const conversation = document.createElement('div')
-    trace.id = 'trace-panel'
-    toggle.id = 'view-trace'
-    chat.id = 'view-chat'
-    conversation.id = 'conversation-shell'
-    document.documentElement.lang = 'zh-CN'
-    document.body.append(trace, toggle, chat, conversation)
-    // The trace unit only renders while open.
-    sessionStorage.setItem('agnes.web.tracePanel', 'open')
-    const mount = mountTraceRegion(slots, trace, {
-      toggle,
-      chatToggle: chat,
-      conversation,
-      store: sessionStorage,
-    })
-    mounts.push(mount)
-    expect(trace.querySelector('[data-slot="ui:trace"]')).toBeTruthy()
-    expect(trace.querySelector('#trace-content')).toBeTruthy()
-    mount.render([{ kind: 'assistant', id: 'trace-a', seq: 1, text: 'trace content' }])
-    expect(trace.textContent).toContain('trace content')
-    mount.render([{ kind: 'assistant', id: 'trace-a', seq: 1, text: 'trace content' }], [], {
-      hasEarlier: true,
-    })
-    expect(trace.textContent).toContain('更早记录未加载')
+  it.each(['available', 'getter', 'read', 'write'])(
+    'restores each session’s view after slot remounts and plugin replacement (storage: %s)',
+    async (storage) => {
+      const slots = await registry()
+      slots.setSession('a')
+      const trace = document.createElement('aside')
+      const toggle = document.createElement('button')
+      const chat = document.createElement('button')
+      const conversation = document.createElement('div')
+      trace.id = 'trace-panel'
+      toggle.id = 'view-trace'
+      chat.id = 'view-chat'
+      conversation.id = 'conversation-shell'
+      document.documentElement.lang = 'zh-CN'
+      document.body.append(trace, toggle, chat, conversation)
+      const deny = (): never => {
+        throw new DOMException('Storage denied', 'SecurityError')
+      }
+      if (storage === 'getter') vi.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(deny)
+      const saved = new Map([['agnes.web.tracePanel', 'open']])
+      const store = {
+        getItem(key: string) {
+          if (storage === 'read') deny()
+          return saved.get(key) ?? null
+        },
+        setItem(key: string, value: string) {
+          if (storage === 'write') deny()
+          saved.set(key, value)
+        },
+      }
+      const mount = mountTraceRegion(slots, trace, {
+        toggle,
+        chatToggle: chat,
+        conversation,
+        ...(storage !== 'getter' && { store }),
+      })
+      mounts.push(mount)
+      const render = (sessionId: string, hasEarlier = false) => {
+        const node: UINode = { kind: 'assistant', id: sessionId, seq: 1, text: `trace ${sessionId}` }
+        mount.render([node], [], { sessionId, hasEarlier })
+      }
+      const switchTo = async (sessionId: string | undefined) => {
+        const previous = trace.querySelector('#trace-content')
+        slots.setSession(sessionId)
+        await vi.waitFor(() => {
+          const current = trace.querySelector('#trace-content')
+          expect(current).toBeTruthy()
+          expect(current).not.toBe(previous)
+        }, committed)
+        if (sessionId === 'b') expect(mount.isOpen()).toBe(false)
+        if (sessionId) render(sessionId)
+        else mount.render([], [])
+      }
+      const expectView = (sessionId?: string) => {
+        expect(trace.hidden).toBe(!sessionId)
+        expect(conversation.hidden).toBe(!!sessionId)
+        if (sessionId) expect(trace.textContent).toContain(`trace ${sessionId}`)
+      }
+      expect(trace.querySelector('[data-slot="ui:trace"]')).toBeTruthy()
+      const legacyOpen = storage === 'available' || storage === 'write'
+      expect(mount.isOpen()).toBe(legacyOpen)
+      render('a')
+      expectView(legacyOpen ? 'a' : undefined)
+      chat.click()
+      toggle.click()
+      expectView('a')
+      render('a', true)
+      expect(trace.textContent).toContain('更早记录未加载')
 
-    const remove = slots.register(
-      { name: TRACE_SLOT as string, id: 'plugin-trace', owner: 'fixture', priority: -1 },
-      () => createElement('div', { id: 'replacement-trace' }, '替换轨迹'),
-    )
-    await vi.waitFor(() => {
-      expect(trace.querySelector('#replacement-trace')).toBeTruthy()
-      expect(trace.querySelector('#trace-content')).toBeNull()
-    }, committed)
-    remove()
-    await vi.waitFor(() => {
-      expect(trace.querySelector('#trace-content')).toBeTruthy()
-    }, committed)
-  })
+      await switchTo('b')
+      expectView()
+      toggle.click()
+      expectView('b')
+      expect(trace.textContent).not.toContain('trace a')
+      chat.click()
+      expectView()
+      await switchTo('a')
+      expectView('a')
+      await switchTo('b')
+      expectView()
+      await switchTo('a')
+      expectView('a')
+
+      const remove = slots.register(
+        { name: TRACE_SLOT as string, id: 'plugin-trace', owner: 'fixture', priority: -1 },
+        () => createElement('div', { id: 'replacement-trace' }, '替换轨迹'),
+      )
+      await vi.waitFor(() => {
+        expect(trace.querySelector('#replacement-trace')).toBeTruthy()
+        expect(trace.querySelector('#trace-content')).toBeNull()
+      }, committed)
+      remove()
+      await vi.waitFor(() => expect(trace.querySelector('#trace-content')).toBeTruthy(), committed)
+      render('a')
+      expectView('a')
+      await switchTo(undefined)
+      expectView()
+    },
+  )
 })
 
 describe('DSH rightbar region', () => {

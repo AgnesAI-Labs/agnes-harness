@@ -5,6 +5,7 @@ import { FusionComposer, type FusionView } from '../src/app/fusion-composer.js'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
 import { SubmissionOwner } from '../src/app/submission-owner.js'
+import { ComposerDrafts } from '../src/composer-drafts.js'
 
 const planner = {
   route: 'main',
@@ -92,6 +93,7 @@ function fixture(options?: { persist?: boolean; draftPreset?: string | undefined
     settingsText: (key: string) => key,
     composerRuntime: {
       getDraft: () => draft,
+      getDraftReferences: () => ({ files: [], skills: [] }),
       setDraft: (text: string) => {
         draft = text
       },
@@ -117,6 +119,7 @@ function fixture(options?: { persist?: boolean; draftPreset?: string | undefined
     await vi.waitFor(() => expect(view?.kind).toBe('draft'))
     draftView().toggle()
   }
+  const drafts = new ComposerDrafts(sessionStorage, 'synthetic')
   return {
     context,
     call,
@@ -127,7 +130,7 @@ function fixture(options?: { persist?: boolean; draftPreset?: string | undefined
     draftView,
     binding,
     view: () => view,
-    controller: createSubmissionController(context),
+    controller: createSubmissionController(context, () => drafts),
   }
 }
 

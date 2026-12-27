@@ -336,6 +336,10 @@ export interface ToolContext {
   readonly authorizeHistory?: (signal?: AbortSignal) => Promise<BoundHistoryView>
   /** Invocation-scoped model control, present only with Host authorization. */
   readonly sessionModel?: SessionModelControlPort
+  /** Non-enumerable, single-call facet bound after trusted Host review and commit. */
+  readonly nativeActionInvocation?: {
+    invoke(toolUseId: string, input: JsonValue, signal: AbortSignal): Promise<JsonValue>
+  }
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;
@@ -490,13 +494,14 @@ export interface ToolContext {
     disclose?(name: string): Promise<void>
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
-    /** Whether this turn may wait for one MCP server. Builtin discovery only. */
+    /** Whether this turn may discover the server or the specified public tool name. Builtin discovery only. */
     authorizeMcpCatalog?(serverId: string, name?: string): boolean
     /**
-     * Notifies when one server loses scoped discovery authority, including once if it already has.
+     * Watches discovery authority for a public tool name, or for the server when the name is omitted.
+     * If authority is already absent, the callback runs before this method returns.
      * The returned function removes the subscription. Builtin discovery only.
      */
-    watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
+    watchMcpCatalog?(serverId: string, onWithdrawn: () => void, name?: string): () => void
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

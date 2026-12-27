@@ -8,6 +8,7 @@
 //   receiving -> cancel the in-flight turn. daemon/src/local/methods/acp.ts:327 keeps handle() open
 //   for the whole turn, and :347-350 is the only way a turn is cancelled over ACP.
 import { PassThrough } from 'node:stream'
+import { rpcError } from '@agnes/protocol'
 import type { JsonRpcMessage } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { pump } from '../src/modes/jsonl.js'
@@ -261,3 +262,84 @@ it('rechecks delivery authority for a share response blocked behind another stdi
   )
   expect(JSON.stringify(read())).not.toContain('synthetic-private-snapshot')
 })
+
+it.each(['revoked', 'aborted', 'drain failed', 'write threw'])(
+  'settles an opening queued behind a JSONL write when %s',
+  async (mode) => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough({ highWaterMark: 1 })
+    const abort = new AbortController()
+    const first = { jsonrpc: '2.0', id: 1, result: { text: 'fill the pipe' } } as const
+    const opening = { jsonrpc: '2.0', id: 2, result: { text: 'synthetic opening' } } as const
+    const handled: string[] = []
+    const finished: Array<[JsonRpcMessage, boolean]> = []
+    let revoke = false
+    const endpoint = {
+      ...stubEndpoint().endpoint,
+      async handle(message: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
+        if (!('method' in message)) return
+        handled.push(message.method)
+        if (message.method === 'session/prompt') return first
+        if (message.method === '_agnes/v1/session.projectUIOpening') return opening
+      },
+      async handleForSend(message: JsonRpcMessage) {
+        return this.handle(message)
+      },
+      beforeSend(message: JsonRpcMessage): JsonRpcMessage {
+        if (revoke && message === opening)
+          return { jsonrpc: '2.0', id: 2, error: rpcError('CAPABILITY_DENIED') }
+        return message
+      },
+      finishSend(message: JsonRpcMessage, sent: boolean) {
+        finished.push([message, sent])
+      },
+    }
+    const running = pump({ endpoint, stdin, stdout, stderr: new PassThrough(), signal: abort.signal })
+    stdin.end(
+      PROMPT(1) +
+        line({ id: 2, method: '_agnes/v1/session.projectUIOpening' }) +
+        line({ method: '_agnes/v1/session.read.cancel' }),
+    )
+    try {
+      await vi.waitFor(() =>
+        expect(handled).toEqual(['session/prompt', '_agnes/v1/session.projectUIOpening']),
+      )
+      expect(stdout.writableNeedDrain).toBe(true)
+      expect(finished).toEqual([[first, true]])
+      expect(finished[0]?.[0]).toBe(first)
+
+      if (mode === 'revoked') {
+        revoke = true
+        const read = collect(stdout)
+        await running
+        expect(read()).toEqual([first, { jsonrpc: '2.0', id: 2, error: rpcError('CAPABILITY_DENIED') }])
+        expect(handled.at(-1)).toBe('_agnes/v1/session.read.cancel')
+      } else if (mode === 'aborted') {
+        abort.abort()
+        await running
+        expect(handled).not.toContain('_agnes/v1/session.read.cancel')
+      } else {
+        const failure = new Error('synthetic stdout error')
+        const rejected = expect(running).rejects.toBe(failure)
+        if (mode === 'drain failed') stdout.emit('error', failure)
+        else {
+          vi.spyOn(stdout, 'write').mockImplementationOnce(() => {
+            throw failure
+          })
+          stdout.resume()
+        }
+        await rejected
+      }
+      expect(finished).toEqual([
+        [first, true],
+        [opening, false],
+      ])
+      expect(finished[1]?.[0]).toBe(opening)
+    } finally {
+      abort.abort()
+      await running.catch(() => undefined)
+      stdin.destroy()
+      stdout.destroy()
+    }
+  },
+)

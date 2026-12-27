@@ -23,7 +23,7 @@ it.each([
   ['feedback', '?page=plugins&tab=review'],
   ['discover', '?page=plugins&tab=market'],
   ['examples', '?page=agents'],
-  ['computer-use', '?page=plugins&tab=plugins.computer-use'],
+  ['computer-use', '?page=plugins'],
   ['search', '?page=plugins&tab=plugins.search'],
   ['engines', '?page=plugins&tab=plugins.subagents'],
   ['subagents', '?page=plugins&tab=plugins.subagents'],
@@ -117,9 +117,18 @@ it('drops the settings page from the address when the dialog closes', () => {
   clearSettingsLink()
   expect(location.search).toBe('?session=s1')
   expect(location.hash).toBe('')
-  history.replaceState(null, '', '/?page=agents#keep')
+  const selection = { aghHomeSelection: { page: 'plugins' }, workspaceId: 'w1' }
+  const route = '?session=s1&page=plugins&view=computer-use'
+  history.replaceState({ ...selection, agnesHomePush: 1 }, '', `/${route}&settings=general#keep`)
+  const previous = history.state
+  clearSettingsLink()
+  expect(`${location.search}${location.hash}`).toBe(`${route}#keep`)
+  expect(history.state).toEqual(selection)
+  expect(previous.agnesHomePush).toBe(1)
+  history.replaceState(previous, '', '/?page=agents#keep')
   clearSettingsLink()
   expect(`${location.search}${location.hash}`).toBe('?page=agents#keep')
+  expect(history.state).toEqual(previous)
 })
 
 it('points at settings only when accounts exist and no model is usable', () => {

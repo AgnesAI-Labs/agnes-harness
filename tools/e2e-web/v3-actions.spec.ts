@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import type { Locator } from '@playwright/test'
 import { startProviderFixture } from '../acceptance/provider-fixture.js'
 import { installAgentSource } from './developer-example.js'
@@ -8,15 +8,18 @@ import { expect, root as it, test } from './fixtures.js'
 import { command, describingFirst, prompt, toolResult } from './sdk.js'
 import {
   addExternalTool,
+  chooseOtherSameNameWorkspace,
   chooseWorkspace,
   closeSettings,
   expand,
   expandActivityGroups,
+  expectWorkspacePath,
   fresh,
   homePage,
   installPluginFromSource,
   openDemoSession,
   preferences,
+  registerSameNameWorkspace,
   scheduledTaskForSession,
   section,
   selectValue,
@@ -338,17 +341,16 @@ test('v3 MCP two-step local wizard saves a stdio fixture only after consent', as
   await expect(page.locator('.plugins-page-resources')).toContainText('REG5 stdio')
   await expect(page.getByRole('switch', { name: 'Disable REG5 stdio', exact: true })).toBeChecked()
   const connection = { profile: 'local-dev', serverId: 'reg5-stdio' }
+  const listTools = async () => (await client.mcp.servers.tools.list(connection)).items
   await expect
-    .poll(
-      async () =>
-        (await client.mcp.servers.tools.list(connection)).items.find(({ name }) => name === 'echo')?.review
-          ?.state,
-    )
+    .poll(async () => {
+      const { connectionState, catalogRevision } = await client.mcp.servers.status(connection)
+      if (connectionState !== 'ready' || !catalogRevision) return { connectionState, catalogRevision }
+      return (await listTools()).find(({ name }) => name === 'echo')?.review?.state
+    })
     .toBe('pending')
   const descriptor = await client.mcp.servers.get(connection)
-  const review = (await client.mcp.servers.tools.list(connection)).items.find(
-    ({ name }) => name === 'echo',
-  )?.review
+  const review = (await listTools()).find(({ name }) => name === 'echo')?.review
   if (review?.state !== 'pending') throw new Error('Expected pending review for reg5-stdio echo tool')
   const approval = await client.mcp.servers.update({
     ...(await command(client)),
@@ -670,10 +672,11 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
   test.setTimeout(180_000)
   await preferences(page)
   const client = await runtime.connect()
-  const workspace = join(dirname(runtime.workspace), 'alternate-workspace')
-  await mkdir(workspace)
-  await client.workspace.add(workspace)
-  const { items: workspaces } = await client.workspace.list()
+  const workspaces = await registerSameNameWorkspace(client, runtime.workspace)
+  const {
+    original: other,
+    alternate: { workspaceId: linked },
+  } = workspaces
   const local = page
   const workspaceChip = local.locator('#composer-workspace')
   const query = (key: string) => new URL(page.url()).searchParams.get(key)
@@ -681,29 +684,28 @@ it('v3 home entries keep the selected workspace in a default draft', async ({ pa
   await page.goto(`${runtime.url}/?settings=model`)
   await expect(local.locator('#model-settings-pane')).toBeVisible({ timeout: 30_000 })
   await local.locator('#config-close').click()
+  await expect(local.locator('#config[open]')).toHaveCount(0)
+  // The bundled Superagent entry appears when the startup roster reaches the sidebar.
+  await expect(local.getByRole('button', { name: 'Superagent', exact: true })).toBeVisible()
+  await expect(local.getByPlaceholder(/\/ for commands/)).toBeVisible()
   await expect(workspaceChip).toBeVisible()
   expect(query('new')).toBeNull()
-  const before = await workspaceChip.getAttribute('title')
-  const selected = workspaces.find((item) => item.available && item.path !== before && item.workspaceId)
-  if (!selected) throw new Error('Expected another registered workspace')
-  await workspaceChip.click()
-  await local
-    .getByRole('region', { name: 'Select workspace', exact: true })
-    .getByTitle(selected.path, { exact: true })
-    .click()
-  await expect(workspaceChip).toHaveAttribute('title', selected.path)
+  const selected = await chooseOtherSameNameWorkspace(page, workspaces)
   await expect.poll(() => query('new')).toBe('1')
   expect(query('workspaceId')).toBe(selected.workspaceId)
   await local.getByTestId('home-entry-rsi').click()
   await expect.poll(() => query('page')).toBe('rsi')
   await page.reload()
   await expect(local.getByTestId('home-page-rsi')).toBeVisible()
-  await expect(workspaceChip).toHaveAttribute('title', selected.path)
+  await expect(workspaceChip.locator('[data-workspace-label]')).toHaveText(selected.name)
+  expect(query('workspaceId')).toBe(selected.workspaceId)
   expect(query('session')).toBeNull()
+  // The composer is hidden on the RSI page. Return to the draft to see its full path.
+  await local.locator('#new').click()
+  await expect(local.getByTestId('home-page-rsi')).toBeHidden()
+  await expectWorkspacePath(page, selected.path)
+  expect(query('workspaceId')).toBe(selected.workspaceId)
 
-  const [other, named] = workspaces.filter((item) => item.available && item.kind !== 'chats')
-  const linked = named?.workspaceId
-  if (!linked || !other?.workspaceId) throw new Error('Expected two registered workspaces')
   const requestedWorkspaces: (string | undefined)[] = []
   const skillsPath = '/admin/resources/api/skills/list'
   page.on('request', (request) => {

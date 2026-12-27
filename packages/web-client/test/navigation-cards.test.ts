@@ -115,6 +115,10 @@ function createHarness(options: {
     clientListeners,
     emitSessionEvent,
     emitClientEvent,
+    completePrompt(seq: number) {
+      emitSessionEvent('turn/start', { trigger: 'prompt' }, seq)
+      emitSessionEvent('turn/end', { reason: 'completed' }, seq + 1)
+    },
     setMethods(next: readonly string[]) {
       currentMethods = next
       rejectApis = false
@@ -133,6 +137,9 @@ it('probes apis.list, silently degrades on older daemons, and re-probes after re
   const store = new NavigationCardsStore(harness.client, harness.session)
   try {
     await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
+    harness.emitSessionEvent('x/core/turn-navigation-card', {}, 4)
+    harness.emitSessionEvent('turn/end', { reason: 'completed' }, 6)
+    harness.completePrompt(7)
     expect(harness.apis).toHaveBeenCalledTimes(1)
     expect(harness.navigationCards).not.toHaveBeenCalled()
     expect(store.getSnapshot()).toMatchObject({
@@ -179,36 +186,53 @@ it('retries after a transient apis.list failure without calling session.navigati
     expect(store.getSnapshot().cards).toEqual([])
 
     harness.setMethods([NAVIGATION_CARDS_METHOD])
-    await store.refresh()
+    harness.completePrompt(7)
+    harness.completePrompt(9)
+    await vi.waitFor(() => expect(store.getSnapshot().cards).toEqual([card]))
+    harness.completePrompt(11)
     expect(harness.apis).toHaveBeenCalledTimes(2)
     expect(harness.navigationCards).toHaveBeenCalledTimes(1)
     expect(store.getSnapshot().supported).toBe(true)
-    expect(store.getSnapshot().cards.map((item) => item.surface.id)).toEqual(['recovered-1'])
   } finally {
     store.dispose()
     await harness.ctx.fiber.dispose()
   }
 })
 
-it('retains already-fetched pages when a later page fails during pagination', async () => {
-  const card1 = makeCard(3, 5, 'turn:1', 'page-1-card')
-  const harness = createHarness({
-    sessionId: 's1',
-    readiness: 'ready',
-    pages: ({ afterSeq = 0 }) => {
-      if (afterSeq === 0) return { sessionId: 's1', upto: 5, items: [card1], nextAfterSeq: 5 }
-      throw new Error('page 2 failed')
-    },
-  })
-  const store = new NavigationCardsStore(harness.client, harness.session)
-  try {
-    await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
-    expect(store.getSnapshot().cards.map((item) => item.surface.id)).toEqual(['page-1-card'])
-  } finally {
-    store.dispose()
-    await harness.ctx.fiber.dispose()
-  }
-})
+it.each([false, true])(
+  'retains fetched pages and resumes at the last upto (new card during retry: %s)',
+  async (newCard) => {
+    const card1 = makeCard(3, 5, 'turn:1', 'page-1-card')
+    const card2 = makeCard(7, 9, 'turn:2', 'page-2-card')
+    const card3 = makeCard(13, 14, 'turn:4', 'next-card')
+    const harness = createHarness({ sessionId: 's1', readiness: 'ready' })
+    harness.navigationCards
+      .mockResolvedValueOnce({ sessionId: 's1', upto: 5, items: [card1], nextAfterSeq: 5 })
+      .mockRejectedValueOnce(new Error('page 2 failed'))
+      .mockResolvedValueOnce({ sessionId: 's1', upto: 9, items: [card2] })
+      .mockResolvedValueOnce({ sessionId: 's1', upto: 14, items: [card3] })
+    const store = new NavigationCardsStore(harness.client, harness.session)
+    try {
+      await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
+      expect(store.getSnapshot().cards).toEqual([card1])
+      expect(harness.navigationCards).toHaveBeenCalledTimes(2)
+      harness.completePrompt(10)
+      harness.emitSessionEvent('turn/start', { trigger: 'prompt' }, 12)
+      if (newCard) harness.emitSessionEvent('x/core/turn-navigation-card', {}, 13)
+      harness.emitSessionEvent('turn/end', { reason: 'completed' }, 14)
+      await vi.waitFor(() =>
+        expect(store.getSnapshot().cards).toEqual(newCard ? [card1, card2, card3] : [card1, card2]),
+      )
+      harness.completePrompt(15)
+      expect(harness.navigationCards.mock.calls.map(([p]) => p?.afterSeq)).toEqual(
+        newCard ? [0, 5, 5, 9] : [0, 5, 5],
+      )
+    } finally {
+      store.dispose()
+      await harness.ctx.fiber.dispose()
+    }
+  },
+)
 
 it('drains paginated initial cards and uses strict event-driven incremental sync with zero idle polling', async () => {
   const card1 = makeCard(5, 10, 'turn:1', 'job-a')
@@ -254,9 +278,22 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
     await Promise.resolve()
     expect(harness.navigationCards).toHaveBeenCalledTimes(2)
 
+    harness.navigationCards.mockRejectedValueOnce(new Error('read unavailable'))
+    harness.emitSessionEvent('turn/start', { trigger: 'approval-resume' }, 17)
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 20)
-    await vi.waitFor(() => expect(store.getSnapshot().cards).toHaveLength(3))
+    await Promise.resolve()
     expect(harness.navigationCards).toHaveBeenCalledTimes(3)
+    expect(store.getSnapshot()).toBe(stableSnapshot)
+    expect(notifications).not.toHaveBeenCalled()
+
+    harness.emitSessionEvent('turn/start', { trigger: 'prompt' }, 21)
+    harness.emitSessionEvent('turn/end', { reason: 'error' }, 22)
+    harness.emitSessionEvent('turn/start', { trigger: 'prompt' }, 23)
+    harness.emitSessionEvent('turn/end', { reason: 'aborted' }, 24)
+    expect(harness.navigationCards).toHaveBeenCalledTimes(3)
+    harness.completePrompt(25)
+    await vi.waitFor(() => expect(store.getSnapshot().cards).toHaveLength(3))
+    expect(harness.navigationCards).toHaveBeenCalledTimes(4)
     expect(harness.navigationCards).toHaveBeenLastCalledWith({ afterSeq: 12 })
     expect(
       store
@@ -265,11 +302,11 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
         ?.map((item) => item.surface.id),
     ).toEqual(['job-c'])
 
-    harness.emitSessionEvent('x/core/turn-navigation-card', {}, 22)
-    harness.emitSessionEvent('turn/end', { reason: 'aborted' }, 23)
-    harness.emitSessionEvent('turn/end', { reason: 'completed' }, 25)
+    harness.emitSessionEvent('x/core/turn-navigation-card', {}, 27)
+    harness.emitSessionEvent('turn/end', { reason: 'aborted' }, 28)
+    harness.completePrompt(29)
     await Promise.resolve()
-    expect(harness.navigationCards).toHaveBeenCalledTimes(3)
+    expect(harness.navigationCards).toHaveBeenCalledTimes(4)
 
     const beforeNoOp = store.getSnapshot()
     notifications.mockClear()
@@ -310,10 +347,16 @@ it.each(['gap', 'generationChanged'] as const)(
       expect(harness.navigationCards).toHaveBeenCalledTimes(1)
       expect(store.getSnapshot().cards[0]?.surface.id).toBe('before')
 
+      const pending = Promise.withResolvers<SessionNavigationCardsResult>()
+      harness.navigationCards.mockImplementationOnce(() => pending.promise)
+      const read = store.refresh()
       rewritten = true
       harness.emitClientEvent(eventName, { sessionId: 's1', generation: 2, earliestSeq: 1 })
       await vi.waitFor(() => expect(store.getSnapshot().cards[0]?.surface.id).toBe('after'))
-      expect(harness.navigationCards).toHaveBeenCalledTimes(2)
+      pending.reject(new Error('stale read failed'))
+      await read
+      harness.completePrompt(6)
+      expect(harness.navigationCards).toHaveBeenCalledTimes(3)
       expect(harness.navigationCards).toHaveBeenLastCalledWith({ afterSeq: 0 })
     } finally {
       store.dispose()
@@ -337,11 +380,14 @@ it('loads the new session while the previous session is still reading and ignore
     await vi.waitFor(() =>
       expect(store.getSnapshot()).toMatchObject({ sessionId: 's2', loading: false, cards: [card] }),
     )
+    next.navigationCards.mockRejectedValueOnce(new Error('new session read failed'))
+    next.emitSessionEvent('x/core/turn-navigation-card', {}, 6)
+    next.emitSessionEvent('turn/end', { reason: 'completed' }, 8)
     pending.resolve({ sessionId: 's1', upto: 8, items: [makeCard(6, 8, 'turn:2', 'old')] })
     await pending.promise
-    await store.refresh()
     expect(store.getSnapshot().cards).toEqual([card])
-    expect(next.navigationCards).toHaveBeenLastCalledWith({ afterSeq: 5 })
+    next.completePrompt(9)
+    expect(next.navigationCards.mock.calls.map(([p]) => p?.afterSeq)).toEqual([0, 5, 5])
   } finally {
     pending.resolve({ sessionId: 's1', upto: 0, items: [] })
     store.dispose()

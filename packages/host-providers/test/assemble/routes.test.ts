@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PiAdapter } from '@agnes/ai'
+import { type AdapterStreamOptions, PI_ADAPTER_APIS, PiAdapter, type WireEvent } from '@agnes/ai'
 import { fakeModel, fakeRequest } from '@agnes/ai/testkit'
 import { type PresetView, presetDefaults } from '@agnes/core'
 import type { ResolvedProfile, RouteDecl } from '@agnes/host-common/profile/types'
@@ -411,12 +411,10 @@ describe('sweepAwsDestination', () => {
     expect(e.code).toBe('E_PRESET_UNRESOLVED')
     expect(e.detail.reason).toBe('bedrock-region-conflict')
   })
-  // The two assertions above are only worth anything if BEDROCK_API is a route that can exist. The
-  // previous pair used `api: 'bedrock'`, which no deployment can declare - the sweep matched it, the
-  // tests passed, and every real bedrock route lost its region. So the api name the sweep matches on
-  // is driven through the adapter here, from both sides: the name the tests use is the one the
-  // adapter recognises as AWS-authenticating, and the short name cannot reach a wire at all.
-  it('the api name the sweep matches is one the adapter will stream, and the short name is not', async () => {
+  it('uses the registered Bedrock API and refuses both keyless Bedrock and the unregistered short name', async () => {
+    expect(PI_ADAPTER_APIS).toContain(BEDROCK_API)
+    expect(PI_ADAPTER_APIS).not.toContain('bedrock')
+
     const keyless = (api: string) => ({
       route: 'b',
       api,
@@ -426,24 +424,37 @@ describe('sweepAwsDestination', () => {
         fakeModel({ id: 'm', route: 'b', api, baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com' }),
       ],
     })
-    const opts = {
+    const opts: AdapterStreamOptions = {
       signal: new AbortController().signal,
       toolNames: [],
       sessionKey: 'k',
       timeoutMs: { firstToken: 1000, total: 5000 },
     }
-    const run = async (api: string): Promise<string[]> => {
+    const run = async (api: string, options = opts): Promise<WireEvent[]> => {
       const a = new PiAdapter({ manualRoutes: [keyless(api)] })
-      const out: string[] = []
-      for await (const e of a.stream('b', fakeRequest({ route: 'b', model: 'm' }), opts))
-        out.push(e.type === 'error' ? `${e.code}: ${e.message}` : e.type)
+      const out: WireEvent[] = []
+      for await (const e of a.stream('b', fakeRequest({ route: 'b', model: 'm' }), options)) out.push(e)
       return out
     }
-    // BEDROCK_API is refused before the wire because the adapter knows it authenticates from the AWS
-    // environment - which is the whole reason this sweep exists.
-    expect((await run(BEDROCK_API)).join('')).toContain('authenticates from the host environment')
-    // The short name is not refused that way, and dies at the wire instead: nothing streams under it.
-    await expect(run('bedrock')).rejects.toThrow(/No API provider registered for api: bedrock$/)
+    // Require physical-send authorization to keep the Bedrock case offline even if preflight regresses.
+    const bedrock = await run(BEDROCK_API, {
+      ...opts,
+      beforePhysicalSend: async () => {
+        throw new Error('Unexpected physical Bedrock send')
+      },
+    })
+    expect(bedrock).toEqual([
+      {
+        type: 'error',
+        reason: 'error',
+        code: 'AUTH',
+        message: `route=b api=${BEDROCK_API} keyless refused: this api authenticates from the host environment`,
+        retryable: false,
+      },
+    ])
+    expect(await run('bedrock')).toEqual([
+      { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'stream failure', retryable: false },
+    ])
   })
   it('is idempotent: a second sweep of the same environment removes nothing new', () => {
     const env: NodeJS.ProcessEnv = { AWS_REGION: 'us-east-1' }

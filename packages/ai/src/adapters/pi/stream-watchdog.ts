@@ -158,12 +158,12 @@ export class StreamAttempt {
     }
     return Promise.race([this.cancelled, Promise.resolve().then(read)])
   }
-  close(it: AsyncIterator<unknown>) {
+  close(it: AsyncIterator<unknown> | undefined) {
     clearTimeout(this.idle)
     this.controller.abort()
     if (this.reject) this.signal.removeEventListener('abort', this.reject)
     try {
-      void it.return?.(undefined).catch(() => {})
+      void it?.return?.(undefined).catch(() => {})
     } catch {
       /* A broken iterator cannot replace the stream result. */
     }

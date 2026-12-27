@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { expect, it } from 'vitest'
 import {
   getFdBlocking,
@@ -50,6 +51,46 @@ it.skipIf(process.platform === 'win32')(
       server.close()
     }
   },
+)
+
+// XNU answers ENOTCONN, not EPIPE, to a send that lands while the reader is closing.
+it.skipIf(process.platform !== 'darwin')(
+  'reports a reader that closes during a send as a broken pipe',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-send-'))
+    const path = join(root, 's')
+    const reader = new Worker(
+      `const { parentPort, workerData } = require('node:worker_threads')
+       require('node:net')
+         .createServer((socket) => socket.once('data', () => socket.destroy()))
+         .listen(workerData, () => parentPort.postMessage('listening'))`,
+      { eval: true, workerData: path },
+    )
+    const bytes = Buffer.alloc(1024, 65)
+    const reported = new Map<string, number>()
+    try {
+      await once(reader, 'message')
+      for (let round = 0; round < 60; round++) {
+        const writers = Array.from({ length: 50 }, () => createConnection(path))
+        await Promise.all(writers.map((writer) => once(writer, 'connect')))
+        for (const writer of writers) {
+          const fd = (writer as unknown as { _handle: { fd: number } })._handle.fd
+          try {
+            for (;;) tryWriteSocketNonBlocking(fd, bytes, 0, bytes.length)
+          } catch (error) {
+            const code = String((error as NodeJS.ErrnoException).code)
+            reported.set(code, (reported.get(code) ?? 0) + 1)
+          }
+          writer.destroy()
+        }
+      }
+    } finally {
+      await reader.terminate()
+      rmSync(root, { recursive: true, force: true })
+    }
+    expect(Object.fromEntries(reported)).toEqual({ EPIPE: 3000 })
+  },
+  30_000,
 )
 
 it.skipIf(process.platform === 'win32')(

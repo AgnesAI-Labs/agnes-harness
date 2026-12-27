@@ -30,11 +30,9 @@ transports:
 # database directly into the home root instead of a subdirectory of it.
 limits: { "jobs.tick_ms": 1000, "shutdown.grace_ms": 10000 }
 computerUse:
-  # The development profile is ready for Computer Use once a vision-capable model is configured.
-  # The driver still verifies app identity and refuses sensitive app categories; macOS continues
-  # to require the user's explicit Accessibility and Screen Recording consent.
-  enabled: true
-  appAccess: all
+  # Desktop control requires a separate opt-in. Never inherit unrestricted legacy access.
+  enabled: false
+  appAccess: allowlist
   appAllowlist: []
   capture: { allowFullDesktop: false, maxImageDimension: 1456, maxBytesPerImage: 4194304, maxImagesPerResult: 1, maxImagesPerMutationResult: 2, maxImagesPerModelRequest: 4, maxCapturesPerHour: 120 }
   retention: { maxRecentPerSession: 100, ttlMs: 86400000, gcIntervalMs: 3600000, maxExtendedTtlMs: 604800000, globalMaxBytes: 1073741824 }

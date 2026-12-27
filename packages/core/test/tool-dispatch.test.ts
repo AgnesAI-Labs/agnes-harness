@@ -178,7 +178,7 @@ describe('tool dispatch attestation', () => {
       args: {},
       context: {} as never,
       attempt: 1,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'host-native-action',
       hostPort: { dispatch: async () => Promise.reject(thrown) },
       invoke: async () => result,
     })
@@ -189,7 +189,7 @@ describe('tool dispatch attestation', () => {
       args: {},
       context: {} as never,
       attempt: 1,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'host-native-action',
       hostPort: { dispatch: async () => ({ phase: 'responded', result: { content: 'bad' } }) },
       invoke: async () => result,
     })
@@ -202,7 +202,7 @@ describe('tool dispatch attestation', () => {
       args: {},
       context: {} as never,
       attempt: 1,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'host-native-action',
       hostPort: { dispatch: async () => ({ phase: 'not_sent', error: new Error('offline') }) },
       invoke: async () => result,
     })
@@ -213,7 +213,7 @@ describe('tool dispatch attestation', () => {
       args: {},
       context: {} as never,
       attempt: 1,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'host-native-action',
       hostPort: {
         dispatch: async (input) => {
           await input.invoke()
@@ -280,14 +280,15 @@ describe('session dispatch plumbing', () => {
     })
 
     expect(session.d.hostToolDispatch).toBe(hostToolDispatch)
-    expect(() => session.assertToolDispatchAvailable('host-computer-use')).not.toThrow()
+    expect(() => session.assertToolDispatchAvailable('host-native-action')).not.toThrow()
+    expect(() => session.assertToolDispatchAvailable('host-computer-use')).toThrow(/retired/)
     await kernel.close()
   })
 
   it('exposes a pre-effect guard for a missing Host port', async () => {
     const { session } = await openSession({ provider: fakeProvider([]) })
     expect(() => session.assertToolDispatchAvailable('workspace')).not.toThrow()
-    expect(() => session.assertToolDispatchAvailable('host-computer-use')).toThrow(/dispatch port/)
+    expect(() => session.assertToolDispatchAvailable('host-native-action')).toThrow(/dispatch port/)
     await session.close()
   })
 
@@ -311,7 +312,7 @@ describe('session dispatch plumbing', () => {
         started,
         async () => result,
         {
-          executionDomain: 'host-computer-use',
+          executionDomain: 'host-native-action',
           attempt: 1,
         },
       ),
@@ -324,12 +325,12 @@ describe('session dispatch plumbing', () => {
         started,
         async () => result,
         {
-          executionDomain: 'host-computer-use',
+          executionDomain: 'host-native-action',
           attempt: 2,
         },
       ),
-    ).resolves.toEqual({ phase: 'responded', result })
-    expect(attempts).toEqual([1, 2])
+    ).rejects.toThrow(/cannot be replayed/)
+    expect(attempts).toEqual([1])
     await session.close()
   })
 
@@ -351,10 +352,10 @@ describe('session dispatch plumbing', () => {
         { signal: new AbortController().signal, session: { toolUseId: 'computer-restored' } } as never,
         { effectId: 'effect-restored', startSeq: 7 as never },
         async () => result,
-        { executionDomain: 'host-computer-use', attempt: 2 },
+        { executionDomain: 'host-native-action', attempt: 2 },
       ),
-    ).resolves.toEqual({ phase: 'responded', result })
-    expect(attempts).toEqual([2])
+    ).rejects.toThrow(/cannot be replayed/)
+    expect(attempts).toEqual([])
     await session.close()
   })
 })
@@ -456,7 +457,7 @@ describe('tool result budget', () => {
       args: {},
       context: { outputMaxBytes: 1024, artifacts } as never,
       attempt: 1,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'host-native-action',
       hostPort: { dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }) },
       invoke: async () => ({ content: [{ type: 'text', text: 'z'.repeat(5000) }] }) as never,
     })

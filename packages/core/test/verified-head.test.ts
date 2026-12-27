@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { defaultIds } from '@agnes/core-common/ids'
 import type { Event, Seq } from '@agnes/core-common/types'
 import { replacePageYieldForTest } from '@agnes/core-ledger/log/fork-seed'
@@ -760,7 +761,8 @@ describe('verified head checkpoint under attack', () => {
     await second.session.close()
   })
 
-  it('every UI projection of a history that failed verification is refused with the integrity code', async () => {
+  const cancellableProjections = ['opening', 'history', 'patch', 'patch fallback'] as const
+  it.each(cancellableProjections)('keeps integrity refusal on %s abort', async (projection) => {
     const storage = new MemoryStorage()
     const first = await openSession({ storage, provider: fakeProvider([textTurn('one')]) })
     await first.session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
@@ -768,6 +770,8 @@ describe('verified head checkpoint under attack', () => {
     await first.session.close()
     tamper(storage, 'k', 1)
     const { storage: slow, release } = held(storage)
+    const stamp = vi.fn(async () => Symbol())
+    slow.historyReadStamp = stamp
     const second = await openSession({
       storage: slow as MemoryStorage,
       provider: fakeProvider([]),
@@ -776,12 +780,54 @@ describe('verified head checkpoint under attack', () => {
     await second.session.verifyHistory({ rehashPrefix: true })
     // Shown while the verification runs: the opening is what the history looks like so far.
     await expect(second.session.projectUIOpening()).resolves.toBeDefined()
-    release()
-    await expect(second.log.fullVerified()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    const history = second.session.projectUIHistory.bind(second.session) as (
+      ...args: [
+        ...Parameters<typeof second.session.projectUIHistory>,
+        { reader: string } | { signal: AbortSignal },
+      ]
+    ) => ReturnType<typeof second.session.projectUIHistory>
+    const reader = randomUUID()
+    await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).resolves.toBeDefined()
+    expect(stamp).not.toHaveBeenCalled()
+    const opening = second.session.projectUIOpening.bind(second.session) as (
+      opts: Parameters<typeof second.session.projectUIOpening>[0],
+      signal: AbortSignal,
+    ) => ReturnType<typeof second.session.projectUIOpening>
     const integrity = { code: 'E_LEDGER_INTEGRITY' }
+    const control = new AbortController()
+    const opts = {
+      surface: 'web' as const,
+      liveFills: async () => {
+        release()
+        await second.log.fullVerified().catch(() => undefined)
+        control.abort(new Error('superseded while sealing'))
+        return []
+      },
+    }
+    const patch = second.session.projectUIPatch.bind(second.session) as (
+      ...args: [...Parameters<typeof second.session.projectUIPatch>, signal: AbortSignal]
+    ) => ReturnType<typeof second.session.projectUIPatch>
+    const full = second.session.projectUI.bind(second.session) as (
+      ...args: [...Parameters<typeof second.session.projectUI>, signal: AbortSignal]
+    ) => ReturnType<typeof second.session.projectUI>
+    const read = () => {
+      if (projection === 'opening') return opening(opts, control.signal)
+      if (projection === 'history')
+        return history(second.log.lastSeq - 1, 0, opts, { signal: control.signal })
+      if (projection === 'patch') return patch(second.log.lastSeq, undefined, opts, control.signal)
+      return full(undefined, opts, control.signal)
+    }
+    try {
+      await expect(read()).rejects.toMatchObject(integrity)
+    } finally {
+      release()
+    }
+    await expect(second.log.fullVerified()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUI()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIOpening()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIHistory(second.log.lastSeq, 1)).rejects.toMatchObject(integrity)
+    await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).rejects.toMatchObject(integrity)
+    expect(stamp).not.toHaveBeenCalled()
     await expect(second.session.projectUIPatch(0)).rejects.toMatchObject(integrity)
     await second.session.close()
   })

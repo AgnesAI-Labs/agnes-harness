@@ -1,4 +1,4 @@
-import type { UINode, UITurn } from '@agnes/protocol'
+import type { UINode, UISpan, UITurn } from '@agnes/protocol'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Disclosure } from '../../ui/disclosure.js'
 import { Icon } from '../../ui/icon.js'
@@ -14,7 +14,7 @@ import { isEmptyStreamingAssistant, isSystemInput, Message } from './message.js'
 import { ModelRetryRow, type RetryGroup } from './model-retry.js'
 import { ProcessStep } from './process-step.js'
 import { Thinking } from './thinking.js'
-import { toolOutcome } from './tool-card.js'
+import { DeferredToolOutput, toolOutcome } from './tool-card.js'
 import { type ActivityKind, activitySummary, thoughtLine, toolStep } from './tool-step.js'
 import { UserMessageActions, userMessageText } from './user-message.js'
 
@@ -26,7 +26,27 @@ export const TURN_STATUS_KEYS: Record<UITurn['status'], string> = {
   cancelled: 'turn.status.cancelled',
 }
 
-type Group = { key: string; members: Step[] }
+const LONG_TOOL_GROUP_SIZE = 50
+// The Host reserves these bundled tool IDs. Imported calls can have the same names,
+// so require the execution effect that foreign and native imports strip from their records.
+const BUILTIN_FILE_SEARCH = new Set(['find', 'grep', 'ls'])
+
+function executedFileSearches(trace: UISpan): Map<number, UISpan> {
+  const searches = new Map<number, UISpan>()
+  const pending = [trace]
+  for (let span = pending.pop(); span; span = pending.pop()) {
+    if (span.kind === 'tool') {
+      if (span.status === 'completed' && span.effectId && BUILTIN_FILE_SEARCH.has(span.name))
+        searches.set(span.startSeq, span)
+      continue
+    }
+    if (span.kind === 'subagent') continue
+    for (const child of span.children) pending.push(child)
+  }
+  return searches
+}
+
+type Group = { key: string; members: Step[]; unfinishedTools?: boolean }
 /** A one-line member of an activity group: a tool call, a decided approval or a thought. */
 type Step = { key: string; node: UINode; thought: boolean; group: Group }
 type Entry =
@@ -65,6 +85,7 @@ function TurnView({
       node.text.trim() &&
       !props.processStep?.(node),
   )
+  const deferLongGroupOutput = turn.status === 'completed' && hasAnswer
   const defaultProcessOpen = processActive || (turn.status === 'completed' && !hasAnswer)
   const [processOpen, setProcessOpen] = useState(defaultProcessOpen)
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set())
@@ -85,7 +106,8 @@ function TurnView({
   const t = props.t
   const users = members.filter((node) => node.kind === 'user')
   const argumentFailures = members.filter(
-    (node): node is ToolNode => node.kind === 'tool' && !!node.argumentRecovery,
+    (node): node is ToolNode =>
+      node.kind === 'tool' && node.name !== 'computer_use' && !!node.argumentRecovery,
   )
   const unboundFailures = turn.argumentRecovery ?? []
   const recoveryFacts = [
@@ -94,10 +116,14 @@ function TurnView({
   ]
   const others = members.filter(
     (node) =>
-      node.kind !== 'user' && node.kind !== 'cost' && !(node.kind === 'tool' && node.argumentRecovery),
+      node.kind !== 'user' &&
+      node.kind !== 'cost' &&
+      !(node.kind === 'tool' && node.name !== 'computer_use' && node.argumentRecovery),
   )
   const attention = (node: UINode) =>
-    (node.kind === 'approval' && node.state === 'pending') || attentionIds.includes(node.id)
+    (node.kind === 'tool' && node.name === 'computer_use') ||
+    (node.kind === 'approval' && node.state === 'pending') ||
+    attentionIds.includes(node.id)
   const pendingApproval = others.findLast(
     (node): node is Extract<UINode, { kind: 'approval' }> =>
       node.kind === 'approval' && node.state === 'pending',
@@ -172,6 +198,13 @@ function TurnView({
       flow.push({ type: 'group', group })
     }
     const step: Step = { key: thought ? `think:${node.id}` : node.id, node, thought, group }
+    if (
+      node.kind === 'tool' &&
+      node.status !== 'completed' &&
+      node.status !== 'failed' &&
+      node.status !== 'cancelled'
+    )
+      group.unfinishedTools = true
     group.members.push(step)
     flow.push({ type: 'step', step })
   }
@@ -190,7 +223,13 @@ function TurnView({
   for (const node of ordered) {
     if (node.seq !== undefined) addRetriesBefore(node.seq)
     // The decision line points to the primary card; its waiting tool is the same pending action.
-    if (processActive && node.kind === 'tool' && node.toolUseId === pendingApproval?.toolUseId) continue
+    if (
+      processActive &&
+      node.kind === 'tool' &&
+      node.name !== 'computer_use' &&
+      node.toolUseId === pendingApproval?.toolUseId
+    )
+      continue
     if (stepOf(node)) addStep(node, false)
     else if (node.kind === 'assistant') {
       if (node.thinking?.trim() || shownThoughts.has(node.id)) addStep(node, true)
@@ -290,6 +329,35 @@ function TurnView({
         <ProcessStep nodeId={node.id} step={result} props={props} />
       </article>
     ) : null
+  }
+  let fileSearches: Map<number, UISpan> | undefined
+  const deferredOutputId = ({ group, node }: Step) => {
+    // Opening the process or group shows the rows. The individual card opens its output.
+    if (
+      !deferLongGroupOutput ||
+      group.members.length < LONG_TOOL_GROUP_SIZE ||
+      node.kind !== 'tool' ||
+      node.status !== 'completed' ||
+      node.presentation ||
+      node.delegatedTask ||
+      node.children?.length ||
+      node.slots?.length
+    )
+      return undefined
+    if (node.name === 'read') return node.id
+    if (
+      group.unfinishedTools ||
+      node.delegatedRole ||
+      node.depth ||
+      node.review ||
+      node.permissionDecision ||
+      !BUILTIN_FILE_SEARCH.has(node.name) ||
+      !turn.trace
+    )
+      return undefined
+    fileSearches ??= executedFileSearches(turn.trace)
+    const span = fileSearches.get(node.seq)
+    return span?.toolUseId === node.toolUseId && span.name === node.name ? node.id : undefined
   }
   const process = (
     <>
@@ -391,11 +459,11 @@ function TurnView({
             )
           if (entry.type === 'step') {
             const { step } = entry
+            const node = step.node
             const grouped = step.group.members.length >= 2
             const shown = processOpen && (!grouped || openGroups.has(step.group.key))
             const rail = grouped ? 'true' : undefined
-            if (step.thought && step.node.kind === 'assistant') {
-              const node = step.node
+            if (step.thought && node.kind === 'assistant') {
               const state = markdownState(node, turn.status)
               return (
                 <div
@@ -419,7 +487,9 @@ function TurnView({
             }
             return (
               <div key={step.key} className="turn-process-body turn-step" data-grouped={rail} hidden={!shown}>
-                {stepResult(step.node) ?? <Message node={step.node} props={props} turnStatus={turn.status} />}
+                <DeferredToolOutput.Provider value={deferredOutputId(step)}>
+                  {stepResult(node) ?? <Message node={node} props={props} turnStatus={turn.status} />}
+                </DeferredToolOutput.Provider>
               </div>
             )
           }
@@ -428,6 +498,7 @@ function TurnView({
             entry.type === 'final' ||
             entry.type === 'attention' ||
             (verification === 'blocked' && entry.type === 'narration')
+          // A step promoted to attention must keep the same parent for its message.
           return (
             <div
               key={node.id}
@@ -440,7 +511,9 @@ function TurnView({
               }
               hidden={isEmptyStreamingAssistant(node) || entry.quiet || (!always && !processOpen)}
             >
-              <Message node={node} props={props} hideThinking turnStatus={turn.status} />
+              <DeferredToolOutput.Provider value={undefined}>
+                <Message node={node} props={props} hideThinking turnStatus={turn.status} />
+              </DeferredToolOutput.Provider>
             </div>
           )
         })}

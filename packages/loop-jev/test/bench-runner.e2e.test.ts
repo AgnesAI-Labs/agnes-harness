@@ -59,7 +59,7 @@ const childEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
 }
 const args = (...rest: string[]) => ['--import', 'tsx', runner, ...rest]
 const runSync = (rest: string[], extra: Record<string, string> = {}) =>
-  spawnSync(process.execPath, args(...rest), { encoding: 'utf8', timeout: 240_000, env: childEnv(extra) })
+  spawnSync(process.execPath, args(...rest), { encoding: 'utf8', timeout: 420_000, env: childEnv(extra) })
 /** Spawned without blocking: the fake endpoints of the Settings cases live in this process. */
 const runAsync = (rest: string[], extra: Record<string, string> = {}) =>
   new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -389,7 +389,7 @@ describe('bench runner', () => {
     const md = readFileSync(join(dir, 'report.md'), 'utf8')
     expect(md).toContain('# Bench report: bench-mini')
     expect(md).toMatch(/- jev: \d+ requests, 1 tool schema hashes, 0 switches/)
-  }, 300_000)
+  }, 480_000)
 
   it('takes the routes from the accounts saved in Settings and runs both lanes', async (ctx) => {
     const chat = await startChat('deepseek-flash')
@@ -505,7 +505,7 @@ describe('bench runner', () => {
     expect(report.totals.byLane.jev.turns + report.totals.byLane.default.turns).toBe(2)
     // Nothing is written into the home's profile: the bench settings travel in the bundle.
     expect(readdirSync(join(home, 'profiles', 'local-dev'))).not.toContain('profile.yaml')
-  }, 300_000)
+  }, 480_000)
 
   it('reports each turn of a multi-turn session with its own requests, steps, cost and wall time', async (ctx) => {
     // Turn n makes n model requests on the default lane: n - 1 `ls` calls, then the answer.
@@ -616,7 +616,9 @@ describe('bench runner', () => {
     expect(same.status).toBe(2)
     expect(same.stderr).toContain('must be a new directory')
     expect(runSync(['--rescore', dir, '--out', again]).stderr).toContain('already holds a report')
-  }, 300_000)
+    // Two runner processes, each with its own 240 s limit: about 240 s in total on a hosted Windows
+    // runner at its usual speed, over 300 s on a slower one.
+  }, 780_000)
 
   it('names what is missing or ambiguous in the saved accounts', async () => {
     const plan = (home: string, ...extra: string[]) =>

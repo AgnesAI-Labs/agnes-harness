@@ -56,8 +56,6 @@ export const HOST_MEMBER_SCOPES = {
   providerCatalogs: 'deployment',
   seamBindings: 'deployment',
   runtimes: 'deployment',
-  lockedPackageMutations: 'deployment',
-  computerUse: 'session',
   presets: 'deployment',
   resolveActor: 'deployment',
   acceptWorkspaceBinding: 'deployment',

@@ -281,6 +281,28 @@ it('records a scheduled park and notifies the owner and bound channel through th
     await scheduler.tick()
     const read = async () => (await tasks.list({ scope: 'all' })).schedules[0]?.runs[0]
     expect(await read()).toMatchObject({ outcome: 'waiting_approval', needsAttention: true })
+    const key = `schedule:${task.id}:1`
+    const expr = '*-5 * * * *'
+    tables
+      .table('jobs')
+      .exec('UPDATE jobs SET schedule = ? WHERE idempotency_key = ?', [
+        JSON.stringify({ kind: 'cron', expr }),
+        key,
+      ])
+    tables
+      .table('schedules')
+      .exec('UPDATE schedules SET selector = ? WHERE id = ?', [JSON.stringify({ cron: { expr } }), task.id])
+    now += 60_000
+    await scheduler.tick()
+    expect(tasks.catalog.read(task.id)).toMatchObject({
+      status: 'paused',
+      nextRunAt: null,
+      selector: { cron: { expr } },
+      runs: [
+        { outcome: 'waiting_approval', needsAttention: true },
+        { outcome: 'failed', reason: 'invalid_rule', detail: expect.stringContaining('E_CRON') },
+      ],
+    })
     expect([owner, channel].map((ep) => ep.pending().events)).toEqual([1, 2]) // owner gets attention; the bound channel also gets job delivery
     automation.observe(
       's',
@@ -292,6 +314,18 @@ it('records a scheduled park and notifies the owner and bound channel through th
     automation.observe('s', event('turn/start', { turn: 2, trigger: 'approval-resume' }))
     automation.observe('s', event('turn/end', { reason: 'completed' }))
     expect(await read()).toMatchObject({ outcome: 'ran' })
+    const corrected = await tasks.upsert({
+      id: task.id,
+      title: task.title,
+      prompt: task.prompt,
+      selector: { cron: { expr: '*/5 * * * *' } },
+    })
+    expect(corrected).toMatchObject({ status: 'paused' })
+    expect(await tasks.control({ id: task.id, action: 'resume' })).toMatchObject({
+      status: 'active',
+      nextRunAt: 300_000,
+      revision: 2,
+    })
   } finally {
     await scheduler.stop()
     await tasks.close()

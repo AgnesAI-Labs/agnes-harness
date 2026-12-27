@@ -20,17 +20,34 @@ export interface ActionRecord {
   refusalPending?: UiRefusal
 }
 export interface UiState {
-  lastSeq: number
   surfaces: Record<string, UiSurfaceRecord>
   actions: Record<string, ActionRecord>
 }
-export const initialUiState = (): UiState => ({ lastSeq: 0, surfaces: {}, actions: {} })
+export const initialUiState = (): UiState => ({
+  surfaces: Object.create(null),
+  actions: Object.create(null),
+})
+
+function checkReceipt(receipt: UiActionReceipt): void {
+  if (
+    !validateAgainst(UiActionReceipt, receipt).ok ||
+    (receipt.status === 'succeeded' && !receipt.resultSeq) ||
+    (receipt.status === 'failed' &&
+      (!receipt.failure || (receipt.failure.outcomeUnknown && receipt.failure.retryable))) ||
+    (receipt.status === 'rejected' && !receipt.refusal) ||
+    (receipt.status === 'pending-approval' && (!receipt.invocationId || !receipt.approvalId))
+  )
+    throw new Error('UI action receipt is corrupt')
+}
+
 /** Namespace provenance, lane filtering by Host, sequence stamps from the ledger, not the payload. */
-export function foldUiEvent(state: UiState, event: EventEnvelope): UiState {
-  if (event.origin !== `ext:${UI_OWNER}` || !event.type.startsWith(UI_PREFIX)) return state
+export function applyUiEvent(
+  state: UiState,
+  event: Pick<EventEnvelope, 'origin' | 'type' | 'seq' | 'data'>,
+): void {
+  if (event.origin !== `ext:${UI_OWNER}` || !event.type.startsWith(UI_PREFIX)) return
   const name = event.type.slice(UI_PREFIX.length)
-  if (!UI_EVENTS.includes(name)) return state
-  const next = { ...state, lastSeq: event.seq }
+  if (!UI_EVENTS.includes(name)) return
   const data = event.data as unknown as Record<string, unknown>
   if (name.startsWith('surface.')) {
     const record = data.record as UiSurfaceRecord
@@ -38,8 +55,7 @@ export function foldUiEvent(state: UiState, event: EventEnvelope): UiState {
     if (
       name === 'surface.opened'
         ? !!old || record.surface.revision !== 1 || record.status !== 'open'
-        : !old ||
-          old.status !== 'open' ||
+        : old?.status !== 'open' ||
           record.owner !== old.owner ||
           record.lane !== old.lane ||
           record.taskId !== old.taskId ||
@@ -48,13 +64,10 @@ export function foldUiEvent(state: UiState, event: EventEnvelope): UiState {
             : record.status !== 'closed' || jcs(record.surface) !== jcs(old.surface))
     )
       throw new Error('UI surface ledger chain is corrupt')
-    next.surfaces = {
-      ...state.surfaces,
-      [record.surface.id]: {
-        ...record,
-        createdSeq: old?.createdSeq ?? event.seq,
-        updatedSeq: event.seq,
-      },
+    state.surfaces[record.surface.id] = {
+      ...record,
+      createdSeq: old?.createdSeq ?? event.seq,
+      updatedSeq: event.seq,
     }
   } else if (name === 'action.received' || name === 'action.rejected') {
     const record = data.record as ActionRecord
@@ -66,44 +79,38 @@ export function foldUiEvent(state: UiState, event: EventEnvelope): UiState {
     )
       throw new Error('UI action ledger chain is corrupt')
     if (old && jcs(old.request) !== jcs(record.request)) throw new Error('UI action binding changed')
-    next.actions = {
-      ...state.actions,
-      [record.request.commandId]: {
-        ...record,
-        receivedSeq: old?.receivedSeq ?? event.seq,
-        receipt: { ...record.receipt, seq: event.seq, duplicate: false },
-      },
+    const receipt = { ...record.receipt, seq: event.seq, duplicate: false }
+    checkReceipt(receipt)
+    state.actions[record.request.commandId] = {
+      ...record,
+      receivedSeq: old?.receivedSeq ?? event.seq,
+      receipt,
     }
   } else {
     const id = data.commandId as string,
       old = state.actions[id]
     if (!old) throw new Error('UI action predecessor is missing')
-    next.actions = {
-      ...state.actions,
-      [id]:
-        name === 'action.delivered'
-          ? { ...old, deliveredSeq: event.seq }
-          : name === 'action.retried'
-            ? old
-            : {
-                ...old,
-                ...(typeof data.deferredSeq === 'number' ? { deferredSeq: data.deferredSeq } : {}),
-                receipt: { ...(data.receipt as UiActionReceipt), seq: event.seq, duplicate: false },
-              },
+    if (name === 'action.retried') return
+    if (name === 'action.delivered') {
+      state.actions[id] = { ...old, deliveredSeq: event.seq }
+      return
+    }
+    const receipt = { ...(data.receipt as UiActionReceipt), seq: event.seq, duplicate: false }
+    checkReceipt(receipt)
+    state.actions[id] = {
+      ...old,
+      ...(typeof data.deferredSeq === 'number' ? { deferredSeq: data.deferredSeq } : {}),
+      receipt,
     }
   }
-  if (name.startsWith('action.') && name !== 'action.retried' && name !== 'action.delivered') {
-    const receipt = Object.values(next.actions).find((record) => record.receipt.seq === event.seq)!.receipt
-    if (
-      !validateAgainst(UiActionReceipt, receipt).ok ||
-      (receipt.status === 'succeeded' && !receipt.resultSeq) ||
-      (receipt.status === 'failed' &&
-        (!receipt.failure || (receipt.failure.outcomeUnknown && receipt.failure.retryable))) ||
-      (receipt.status === 'rejected' && !receipt.refusal) ||
-      (receipt.status === 'pending-approval' && (!receipt.invocationId || !receipt.approvalId))
-    )
-      throw new Error('UI action receipt is corrupt')
-  }
+}
+
+/** Only the changed index is copied when extending a state already in use by a reader. */
+export function advanceUiState(state: UiState, name: string, seq: number, data: JsonValue): UiState {
+  if (!UI_EVENTS.includes(name)) return state
+  const index = name.startsWith('surface.') ? 'surfaces' : 'actions'
+  const next = { ...state, [index]: Object.assign(Object.create(null), state[index]) }
+  applyUiEvent(next, { seq, origin: `ext:${UI_OWNER}`, type: UI_PREFIX + name, data })
   return next
 }
 /** Projection holds current surfaces and the latest bounded receipt page; history stays in facts. */

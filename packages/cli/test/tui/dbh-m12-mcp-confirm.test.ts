@@ -1,3 +1,4 @@
+import { runSlash } from '@agnes/cli-tui'
 import type { NodeClient } from '@agnes/sdk'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
@@ -7,7 +8,6 @@ import {
   runResourceTuiSlash,
 } from '../../src/commands/resources.js'
 import { TuiApp } from '../../src/tui/app.js'
-import { runSlash } from '../../src/tui/commands.js'
 import { FakeTerminal } from '../../src/tui/terminal.js'
 import { scriptedEndpoint } from '../fake-endpoint.js'
 

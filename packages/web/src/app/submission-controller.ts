@@ -1,4 +1,6 @@
 import {
+  AGNES_ERRORS,
+  attachmentErrorCode,
   type ContentBlock,
   decodeSafeImages,
   MAX_FRAME_BYTES,
@@ -13,7 +15,7 @@ import {
   userImagePolicy,
   validateUserAttachments,
 } from '@agnes/protocol'
-import { type Session, unresolvedSubmission } from '@agnes/sdk/browser'
+import { JsonRpcError, type Session, unresolvedSubmission } from '@agnes/sdk/browser'
 import { yoloEnabled } from '@agnes/web-admin/permission-picker'
 import {
   applicationWorkDraft,
@@ -23,11 +25,120 @@ import {
 } from '@agnes/web-client'
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
+import { fileMentionOf } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
+import type { ComposerDraft, ComposerDraftReferences, ComposerDrafts } from '../composer-drafts.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { FUSION_BUNDLE, FUSION_PRESET, plannerModel } from './fusion-selection.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 import { parseSideQuestion } from './side-question.js'
+
+function markReturnedDraftSent(key: string): void {
+  try {
+    sessionStorage.setItem(key, 'sent')
+  } catch {
+    // Local draft bookkeeping must not change the SDK submission outcome.
+  }
+}
+
+function mergeFileReferences(
+  original: ComposerDraftReferences['files'],
+  newer: ComposerDraftReferences['files'],
+) {
+  const labelOf = (file: ComposerDraftReferences['files'][number]) => file.label ?? file.name
+  const byLabel = new Map(newer.map((file) => [labelOf(file), file]))
+  const conflicts = new Set<string>()
+  const recovered = original.filter((file) => {
+    const label = labelOf(file)
+    const next = byLabel.get(label)
+    if (next && next.path !== file.path) conflicts.add(label)
+    return !next
+  })
+  return {
+    files: [...recovered, ...newer.filter((file) => !conflicts.has(labelOf(file)))],
+    reselect: conflicts.size > 0,
+  }
+}
+
+function recoverComposerDraft(original: ComposerDraft, later: ComposerDraft, uncertain: boolean) {
+  const text = [original.text, later.text].filter(Boolean).join('\n')
+  if (uncertain) {
+    return {
+      text,
+      references: later.references,
+      reselect: original.references.files.length > 0 || original.references.skills.length > 0,
+    }
+  }
+  const { files, reselect } = mergeFileReferences(original.references.files, later.references.files)
+  const skills = [
+    ...original.references.skills.filter(
+      (skill) => !later.references.skills.some((next) => next.name === skill.name),
+    ),
+    ...later.references.skills,
+  ]
+  return { text, references: { files, skills }, reselect }
+}
+
+function canRecoverSelectedDraft(
+  context: Pick<
+    AppSessionContext,
+    | 'connected'
+    | 'current'
+    | 'draftingNew'
+    | 'permissionConnectionEpoch'
+    | 'sessionBinding'
+    | 'sessionPending'
+  >,
+  sessionId: string | undefined,
+  connectionEpoch: number,
+): boolean {
+  if (!context.connected || context.draftingNew || sessionId === undefined) return false
+  const { current, sessionBinding: owner } = context
+  if (owner.targetId !== sessionId) return false
+  if (!current) return context.sessionPending && connectionEpoch === context.permissionConnectionEpoch
+  return current.id === sessionId && owner.isCurrent(owner.capture(), current)
+}
+
+function saveRecoveredDraft(
+  drafts: Pick<ComposerDrafts, 'key' | 'readWithReferences' | 'save'>,
+  runtime: AppSessionContext['composerRuntime'],
+  key: string,
+  original: ComposerDraft,
+  uncertain: boolean,
+) {
+  const text = key === drafts.key ? runtime.getDraft() : undefined
+  const showMain = text !== undefined && parseSideQuestion(text) === undefined
+  const later = showMain ? { text, references: runtime.getDraftReferences() } : drafts.readWithReferences(key)
+  const recovered = recoverComposerDraft(original, later, uncertain)
+  drafts.save(recovered, key)
+  return { recovered, showMain }
+}
+
+/** Keep the user's attachments in the draft, without resubmitting or reviving a rejected receipt. */
+function restoreDraftAttachments(
+  runtime: AppSessionContext['composerRuntime'],
+  submitted: ReturnType<typeof runtime.getAttachmentBlocks>,
+  error: unknown,
+): boolean {
+  const original = submitted.filter((block) => !fileMentionOf(block))
+  if (!original.length) return true
+  if (runtime.hasPendingImages()) return false
+  const code = attachmentErrorCode(error)
+  const rejected =
+    code === 'ATTACHMENT_MISSING' ||
+    code === 'ATTACHMENT_NOT_AUTHORIZED' ||
+    code === 'ATTACHMENT_HASH_MISMATCH'
+  const reusable = rejected ? original.filter((block) => block.type !== 'resource_link') : original
+  if (!reusable.length) return false
+  const combined = [...reusable, ...runtime.getAttachmentBlocks().filter((block) => !fileMentionOf(block))]
+  try {
+    validateUserAttachments(combined)
+    runtime.restoreAttachmentBlocks(combined)
+    return reusable.length === original.length
+  } catch {
+    return false
+  }
+}
 
 export function createSubmissionController(
   context: Pick<
@@ -82,6 +193,7 @@ export function createSubmissionController(
     | 't'
     | 'titleRefresh'
   >,
+  drafts: () => Pick<ComposerDrafts, 'clear' | 'key' | 'readWithReferences' | 'save' | 'setReferences'>,
 ) {
   let openingSession:
     | {
@@ -269,7 +381,7 @@ export function createSubmissionController(
         })
         if (!route) continue
         context.composerRuntime.setDraft('')
-        sessionStorage.removeItem(context.composerDraftKey)
+        drafts().clear()
         if (route === 'steer' && context.current) void context.current.steer(input).catch(context.showError)
         return
       }
@@ -280,7 +392,7 @@ export function createSubmissionController(
       isRefineCommand(input)
     ) {
       context.composerRuntime.setDraft('')
-      sessionStorage.removeItem(context.composerDraftKey)
+      drafts().clear()
       void runRefineCommand(context, input)
       return
     }
@@ -293,7 +405,7 @@ export function createSubmissionController(
       const clearPlan = () => {
         if (context.composerRuntime.getDraft() !== originalDraft) return
         context.composerRuntime.setDraft('')
-        sessionStorage.removeItem(context.composerDraftKey)
+        drafts().clear()
       }
       const defer = !context.current && context.fusion?.active
       if (!defer) clearPlan()
@@ -381,7 +493,12 @@ export function createSubmissionController(
     ]
     submitBlocks(content, referenceSelections, {
       ...(options.steer ? { steer: true } : {}),
-      composer: { draft: originalDraft, attachments, references: selectedReferences },
+      composer: {
+        draft: originalDraft,
+        inline: context.composerRuntime.getDraftReferences(),
+        attachments,
+        references: selectedReferences,
+      },
     })
   }
 
@@ -458,6 +575,7 @@ export function createSubmissionController(
       /** Composer sends own the draft and attachments; a retry leaves them alone. */
       composer?: {
         draft: string
+        inline: ComposerDraftReferences
         attachments: ReturnType<typeof context.composerRuntime.getAttachmentBlocks>
         references: readonly ReferenceCandidate[]
       }
@@ -486,21 +604,29 @@ export function createSubmissionController(
       return
     context.notice.setText('')
     context.notice.setKind('')
-    const submittedReturns = [...context.recoveredReturns].filter((key) =>
-      key.startsWith(`agnes-return:${session?.id}:`),
-    )
-    const submission = context.submissions.beginComposer(!busy)
+    const returnPrefix = composer && session ? `agnes-return:${session.id}:` : undefined
+    const submittedReturns = returnPrefix
+      ? [...context.recoveredReturns].filter((key) => key.startsWith(returnPrefix))
+      : []
+    const deferClear = composer && !session && context.fusion?.active
+    const preview = !session && !deferClear ? composer?.draft.trim() : undefined
+    const submission = context.submissions.beginComposer(!busy, preview)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
+    const runtime = context.composerRuntime
+    let draftKey = context.composerDraftKey
     let cleared = false
+    let sendAttempted = false
     const clearComposer = () => {
       cleared = true
-      context.composerRuntime.setDraft('')
-      context.composerRuntime.clearImageBlocks()
+      const empty = { files: [], skills: [] }
+      runtime.setDraft('')
+      runtime.clearImageBlocks()
+      runtime.restoreDraftReferences(empty)
+      drafts().setReferences(empty)
       context.references.clear()
-      sessionStorage.removeItem(context.composerDraftKey)
+      drafts().clear()
     }
-    const deferClear = composer && !session && context.fusion?.active
     if (composer && !deferClear) clearComposer()
     context.renderer.pinToBottom()
     context.renderControls()
@@ -509,6 +635,7 @@ export function createSubmissionController(
       session ??= await prepareComposerSession(deferClear ? { beforeOpen: clearComposer } : undefined)
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
+      draftKey = context.composerDraftKey
       if (context.initialModelPending) {
         const selectedModel = context.initialModelPending
         const applied = await session.setModel({
@@ -558,6 +685,7 @@ export function createSubmissionController(
       }
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
+      sendAttempted = true
       const result = await (busy
         ? steer
           ? session.steer(content, { references: referenceSelections })
@@ -573,39 +701,78 @@ export function createSubmissionController(
         !context.sessionTitles.has(submittedId)
       )
         context.titleRefresh.start(submittedId)
-      for (const key of submittedReturns) sessionStorage.setItem(key, 'sent')
-      context.pendingSessionKey = undefined
-      if (busy && context.submissions.isCurrent(submission)) context.live?.refresh()
+      for (const key of submittedReturns) markReturnedDraftSent(key)
+      if (context.submissions.isCurrent(submission)) {
+        context.pendingSessionKey = undefined
+        if (busy) context.live?.refresh()
+      }
     })
     return work
       .catch(async (error: unknown) => {
-        if (context.submissions.isCurrent(submission)) {
-          if (connectionEpoch !== context.permissionConnectionEpoch) {
-            context.initialPermissionPending = undefined
-            context.sessionYoloEnabled = undefined
-            context.render()
-          }
-          // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
-          // already accepted. That is not a failed send, so the sent text must not come back as a draft.
-          if (composer && cleared && !context.intentionalClose && !unresolvedSubmission(error)) {
-            const laterDraft = context.composerRuntime.getDraft()
-            if (parseSideQuestion(laterDraft) !== undefined) {
-              // Keep the failed main prompt retrievable without appending a private question to it.
-              sessionStorage.setItem(context.composerDraftKey, composer.draft)
-            } else if (composer.draft) {
-              const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
-              context.composerRuntime.setDraft(restoredDraft)
-              sessionStorage.setItem(context.composerDraftKey, restoredDraft)
+        const tracked = unresolvedSubmission(error)
+        const rpcCode = error instanceof JsonRpcError ? error.code : undefined
+        const errorCode = (error as { data?: { code?: unknown } } | null)?.data?.code
+        const uncertain =
+          sendAttempted &&
+          (rpcCode === AGNES_ERRORS.REQUEST_TIMEOUT ||
+            rpcCode === AGNES_ERRORS.OUTCOME_UNKNOWN ||
+            errorCode === 'UNCERTAIN' ||
+            errorCode === 'OUTCOME_UNKNOWN' ||
+            errorCode === 'REQUEST_TIMEOUT' ||
+            (rpcCode === undefined && submission.snapshot.phase !== 'refused'))
+        const recoverDraft = composer && cleared && !context.intentionalClose && !tracked
+        const original = composer && { text: composer.draft, references: composer.inline }
+        if (!context.submissions.isCurrent(submission)) {
+          // An expired binding may only recover local text and locators after a known failure.
+          if (recoverDraft && original?.text && !uncertain) {
+            const store = drafts()
+            // The editor can still have the old key while a new binding is being opened.
+            const selected = draftKey === store.key
+            if (selected && !canRecoverSelectedDraft(context, session?.id, connectionEpoch)) return
+            const { recovered, showMain } = saveRecoveredDraft(store, runtime, draftKey, original, false)
+            if (showMain) {
+              runtime.setDraft(recovered.text)
+              runtime.restoreDraftReferences(recovered.references)
             }
-            if (
-              !context.composerRuntime.getAttachmentBlocks().length &&
-              !context.composerRuntime.hasPendingImages()
-            )
-              context.composerRuntime.restoreAttachmentBlocks(composer.attachments)
-            context.references.restore([...composer.references, ...context.references.getSnapshot()])
           }
-          if (!unresolvedSubmission(error)) context.showError(error)
-          if (session) await showCommandFeedback(context, session).catch(context.showError)
+          return
+        }
+        if (connectionEpoch !== context.permissionConnectionEpoch) {
+          context.initialPermissionPending = undefined
+          context.sessionYoloEnabled = undefined
+          context.render()
+        }
+        let reselect = false
+        if (recoverDraft && original) {
+          const store = drafts()
+          const { recovered, showMain } = saveRecoveredDraft(store, runtime, store.key, original, uncertain)
+          reselect = recovered.reselect
+          if (!showMain) {
+            reselect ||=
+              composer.attachments.some((block) => !fileMentionOf(block)) || composer.references.length > 0
+          } else {
+            if (composer.draft) runtime.setDraft(recovered.text)
+            reselect = !restoreDraftAttachments(runtime, composer.attachments, error) || reselect
+            if (!uncertain) {
+              runtime.restoreDraftReferences(recovered.references)
+              context.references.restore([...composer.references, ...context.references.getSnapshot()])
+            } else reselect ||= composer.references.length > 0
+          }
+        }
+        if (!tracked) context.showError(error)
+        const feedback = session && (await showCommandFeedback(context, session).catch(context.showError))
+        if (recoverDraft && !feedback && context.submissions.isCurrent(submission)) {
+          const key = uncertain
+            ? reselect
+              ? 'app.command.unknownDraftReferences'
+              : 'app.command.unknownDraft'
+            : reselect
+              ? 'app.command.reselectDraftReferences'
+              : undefined
+          if (key) {
+            context.notice.setText(() => (context.submissions.isCurrent(submission) ? context.t(key) : ''))
+            context.notice.setKind('warning')
+          }
         }
       })
       .finally(() => {

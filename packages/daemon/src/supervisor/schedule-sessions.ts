@@ -8,7 +8,7 @@ import {
   type ScheduleDb,
   type ScheduleJobs,
 } from '@agnes/base/schedule'
-import type { JobRow, JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
+import { dispatchMarkOf, type JobRow, type JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import { createClient, memoryJournal, type NodeClient } from '@agnes/sdk'
 import {
   createScheduledSessionAdmission,
@@ -315,15 +315,21 @@ export function scheduledTasks(o: {
       }
     },
     retryable: (job: JobRow) => newSession(job) === undefined,
-    onFailed: (job: JobRow, info: { at: number; error: string; sessionKey?: string; runId?: string }) => {
+    onFailed: (
+      job: JobRow,
+      info: { at: number; error: string; sessionKey?: string; runId?: string; invalidRule?: true },
+    ) => {
       if (info.runId) admissions?.interrupted(info.runId)
+      const failure = info.invalidRule
+        ? { reason: dispatchMarkOf(job) ? 'interrupted' : 'invalid_rule', detail: info.error }
+        : failureOf(info.error, {
+            newSession: newSession(job) !== undefined,
+            ...(info.sessionKey ? { sessionKey: info.sessionKey } : {}),
+          })
       return port.recordFailure(job.idempotencyKey, {
         at: info.at,
         ...(info.runId ? { runId: info.runId } : {}),
-        ...failureOf(info.error, {
-          newSession: newSession(job) !== undefined,
-          ...(info.sessionKey ? { sessionKey: info.sessionKey } : {}),
-        }),
+        ...failure,
         ...(info.sessionKey ? { sessionKey: info.sessionKey } : {}),
       })
     },

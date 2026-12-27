@@ -7,6 +7,7 @@ import { createClient, createOwnedStore, memoryJournal } from '@agnes/sdk'
 import { BatchError } from './contracts.js'
 import { startManagedBatch } from './managed.js'
 import { ownedSnapshots, SessionExecutor } from './native.js'
+import { trackStoreChanges } from './store-changes.js'
 
 /** Explicit reviewed local configuration; no bearer or model credential belongs here. */
 export const BATCH_CONFIG_SCHEMA = {
@@ -94,6 +95,7 @@ export async function startProfileBatch(init: ProfileManagedInit) {
   try {
     await client.initialize()
     const store = createOwnedStore(database, 'batch')
+    trackStoreChanges(store, database)
     const executor = new SessionExecutor(client, store, init.signal)
     let running: Awaited<ReturnType<typeof startManagedBatch>> | undefined
     running = await startManagedBatch(

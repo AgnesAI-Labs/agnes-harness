@@ -18,13 +18,17 @@ import {
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import type { LockState, ProfileFragment, ResolveEnv } from '@agnes/host-common/profile/types'
 import { readNamedExports } from '@agnes/host-extensions/assemble/packages'
-import { persistenceProviderRegistry } from '@agnes/host-infrastructure/adapters/storage-provider'
+import {
+  createPersistenceProviderRegistry,
+  persistenceProviderRegistry,
+} from '@agnes/host-infrastructure/adapters/storage-provider'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
   openAdapters,
   openConfiguredPersistence,
   sqlitePersistenceProvider,
 } from '../../src/runtime/adapters/index.js'
+import { ev } from './events.js'
 
 const env: ResolveEnv = {
   platform: { os: 'linux', arch: 'x64', capabilities: {} },
@@ -137,6 +141,7 @@ describe('persistence provider', () => {
           trust: 'trusted',
         },
       ])
+      expect(typeof (await writer.storage.historyReadStamp?.('checkpoint'))).toBe('symbol')
       await writer.close()
       const head = await bundle.storage.readVerifiedHead?.('checkpoint')
       expect(head?.throughSeq).toBe(1)
@@ -189,6 +194,8 @@ describe('persistence provider', () => {
           .all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"),
       ).toEqual([{ name: 'persistence_kv' }])
       expect('lookupWorkspaceByPath' in store.childControl).toBe(false)
+      expect('historyReadStamp' in store).toBe(false)
+      expect('historyReadStamp' in store.childControl).toBe(false)
     } finally {
       await store.close()
     }
@@ -515,25 +522,135 @@ it('keeps process persistence live after registry teardown until session leases 
   const dataDir = tempDir()
   const first = await openConfiguredPersistence({ dataDir })
   const second = await openConfiguredPersistence({ dataDir })
+  let sharedStamp: symbol | undefined
   try {
     await first.open('lease', { writerRunId: 'first', ttlMs: 60_000 })
     await persistenceProviderRegistry(first)!.dispose()
     await first.release('lease', 'first')
-    await first.close()
+    sharedStamp = await first.historyReadStamp?.('lease')
+    expect(typeof sharedStamp).toBe('symbol')
+    expect(await second.historyReadStamp?.('lease')).toBe(sharedStamp)
+    const pending = first.historyReadStamp?.('lease')
+    const closing = first.close()
+    await expect(pending).rejects.toMatchObject({ code: 'E_CLOSED' })
+    await closing
+    await expect(first.historyReadStamp?.('lease')).rejects.toMatchObject({ code: 'E_CLOSED' })
+    expect(await second.historyReadStamp?.('lease')).toBe(sharedStamp)
     await second.open('lease', { writerRunId: 'second', ttlMs: 60_000 })
     await second.release('lease', 'second')
+    sharedStamp = await second.historyReadStamp?.('lease')
+    expect(typeof sharedStamp).toBe('symbol')
+    const lastPending = second.historyReadStamp?.('lease')
+    const lastClosing = second.close()
+    await expect(lastPending).rejects.toMatchObject({ code: 'E_CLOSED' })
+    await lastClosing
   } finally {
     await first.close()
     await second.close()
   }
   const reopened = await openConfiguredPersistence({ dataDir })
   try {
+    const stamp = await reopened.historyReadStamp?.('lease')
+    expect(typeof stamp).toBe('symbol')
+    expect(stamp).not.toBe(sharedStamp)
     await reopened.open('lease', { writerRunId: 'reopened', ttlMs: 60_000 })
     await reopened.release('lease', 'reopened')
   } finally {
     await reopened.close()
   }
 })
+
+it('forwards the live SQLite history hint and invalidates it for ledger and peer writes', async () => {
+  const dataDir = tempDir()
+  const storage = await openConfiguredPersistence({ dataDir })
+  const key = 'history'
+  const writerRunId = 'writer'
+  try {
+    await storage.open(key, { writerRunId, ttlMs: 60_000 })
+    await storage.commit(key, {
+      events: [1, 2, 3].map((n) => ev('user/message', { n })),
+      expectedWriterRunId: writerRunId,
+    })
+    const initial = await storage.historyReadStamp?.(key)
+    expect(typeof initial).toBe('symbol')
+    expect(await storage.historyReadStamp?.(key)).toBe(initial)
+    await storage.commit(key, { events: [ev('user/message', { n: 4 })], expectedWriterRunId: writerRunId })
+    let previous = await storage.historyReadStamp?.(key)
+    expect(typeof previous).toBe('symbol')
+    expect(previous).not.toBe(initial)
+
+    const peer = new DatabaseSync(join(dataDir, 'sessions.db'))
+    try {
+      const update = peer.prepare('UPDATE events SET data = ? WHERE session_key = ? AND seq = 2')
+      const erase = peer.prepare('DELETE FROM events WHERE session_key = ? AND seq = 2')
+      for (const write of [() => update.run('{"n":20}', key), () => erase.run(key)]) {
+        expect(write().changes).toBe(1)
+        const stamp = await storage.historyReadStamp?.(key)
+        expect(typeof stamp).toBe('symbol')
+        expect(stamp).not.toBe(previous)
+        expect((await storage.scan(key, { limit: 10 })).at(-1)?.seq).toBe(4)
+        previous = stamp
+      }
+    } finally {
+      peer.close()
+    }
+    expect(await storage.historyReadStamp?.(key)).toBe(previous)
+  } finally {
+    await storage.close()
+  }
+})
+
+it.each(['original store', 'registered store', 'lookalike with getters'] as const)(
+  'does not forward a history hint from a third-party provider returning the %s',
+  async (kind) => {
+    let getterReads = 0
+    const rejectRead = () => {
+      getterReads++
+      throw new Error('unexpected third-party history hint read')
+    }
+    const provider = definePersistenceProvider({
+      ...sqlitePersistenceProvider,
+      id: 'third-party-sqlite',
+      async open(options) {
+        if (kind === 'registered store') {
+          const registry = createPersistenceProviderRegistry(undefined, undefined)
+          try {
+            return await registry.select('process', sqlitePersistenceProvider.id).open(options)
+          } finally {
+            await registry.dispose()
+          }
+        }
+        const store = await sqlitePersistenceProvider.open(options)
+        if (kind === 'original store') return store
+        if (!store.childControl) throw new Error('fixture child-control port missing')
+        return Object.defineProperty(
+          {
+            ...store,
+            childControl: Object.defineProperty({ ...store.childControl }, 'historyReadStamp', {
+              enumerable: true,
+              get: rejectRead,
+            }),
+          },
+          'historyReadStamp',
+          { enumerable: true, get: rejectRead },
+        )
+      },
+    })
+    const storage = await openConfiguredPersistence({
+      dataDir: tempDir(),
+      providerId: provider.id,
+      providers: [provider],
+    })
+    try {
+      expect(storage.historyReadStamp).toBeUndefined()
+      await storage.open('history', { writerRunId: 'writer', ttlMs: 60_000 })
+      await expect(storage.scan('history', { limit: 1 })).resolves.toEqual([])
+      expect(getterReads).toBe(0)
+    } finally {
+      await storage.close()
+    }
+  },
+)
 
 describe('perf3-review: forwarded checkpoint provider operations', () => {
   const checkpoint = (key: string, throughSeq = 1) =>
@@ -728,6 +845,7 @@ it('perf3-review: a legacy provider without optional methods fully verifies both
   reads.length = 0
   const log = await SessionLogImpl.open(options)
   try {
+    expect(storage.historyReadStamp).toBeUndefined()
     expect(log.openStats.checkpoint).toEqual({ used: false, reason: 'unsupported' })
     await log.fullVerified()
     expect(log.historyVerified).toBe(true)

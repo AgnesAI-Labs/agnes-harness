@@ -1,12 +1,7 @@
+import { FooterRenderer, rewrapsFooter, type ScrollMode, scrollModeFor } from '@agnes/cli-tui'
 import { Terminal as Xterm } from '@xterm/headless'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CURSOR_MARKER, Text, VStack } from '../../src/tui/component.js'
-import {
-  FooterRenderer,
-  rewrapsFooter,
-  type ScrollMode,
-  scrollModeFor,
-} from '../../src/tui/footer-renderer.js'
 import { FakeTerminal } from '../../src/tui/terminal.js'
 import { emulate } from './harness.js'
 

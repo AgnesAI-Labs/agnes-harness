@@ -1,5 +1,6 @@
 import { PushStack, searchParamRoute } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
+import { HOME_PUSH_KEY } from '../backends/local-route.js'
 
 /** Pages opened inside a home page live in `?view=` (levels joined by `/`). */
 const HOME_VIEW_ROUTE = searchParamRoute('view')
@@ -55,7 +56,7 @@ export function HomePageFrame({
       ) : (
         <PushStack
           rootTitle={pushTitle}
-          historyKey="agnesHomePush"
+          historyKey={HOME_PUSH_KEY}
           route={HOME_VIEW_ROUTE}
           className="home-page-push"
         >

@@ -9,7 +9,6 @@ import { mergeExtensionStatus } from '@agnes/host-extensions/ext-host/extension-
 import { compactionEngineCatalog } from '@agnes/host-providers/assemble/compaction-engines'
 import { readAdminLoopDefault } from '@agnes/host-providers/assemble/loop-selection'
 import { modelAdapterCatalog } from '@agnes/host-providers/assemble/model-adapters'
-import { mountComputerUse } from '../computer-use/index.js'
 import type { Assembled } from './assembled.js'
 import type { AssembleDeps } from './assembly-deps.js'
 import { buildBootRows } from './boot-rows.js'
@@ -44,8 +43,6 @@ export const ASSEMBLY_STEPS: readonly AssemblyStep[] = STEP_ORDER
 
 export type {
   Assembled,
-  HostComputerUseRuntimeStatus,
-  HostComputerUseStatusSource,
   ManagedExtHost,
   OrdinaryReconciliationLifecycle,
 } from './assembled.js'
@@ -97,19 +94,16 @@ async function mountTree(ctx: AssemblyContext, { pkgs, proc, presets }: Foundati
   // The first published tree already adopted itself; this keeps the facades correct even when a
   // publisher delivers its first root without the callback.
   seamSet.adopt(runtimeTarget.pluginTree.root)
-  const computerUse = mountComputerUse({
-    profile: ctx.profile,
-    dataDir: ctx.dataDir,
-    platform: proc.adapters.platform,
-    retention: seamContexts.retention,
-    artifacts: { put: (bytes, meta) => seams.artifacts.put(bytes, { mime: meta.mime, name: meta.name }) },
-    ...(seams.artifacts.attachments
-      ? { pendingAttachments: () => seams.artifacts.attachments!.pendingRoots() }
-      : {}),
-    rollback: ctx.rollback,
-  })
+  // Historical screenshots and shared attachment objects retain their normal collection rules.
+  const { retention } = seamContexts
+  const attachments = seams.artifacts.attachments
+  const computerUseArtifactGc =
+    retention.metadataPresent || attachments
+      ? retention.startCollector(attachments ? () => attachments.pendingRoots() : undefined)
+      : undefined
+  ctx.rollback.push('computer-use-artifact-gc', () => computerUseArtifactGc?.close())
   ctx.say('seams.assembled', { seams: ctx.profile.seams, fsDigest: proc.adapters.fs.fence().digest })
-  const ecosystem = createEcosystemContexts(ctx, proc, seamContexts, skillState, computerUse, seams, pkgs)
+  const ecosystem = createEcosystemContexts(ctx, proc, seamContexts, skillState, seams, pkgs)
   return {
     seamContexts,
     workspaceRuntime,
@@ -120,7 +114,7 @@ async function mountTree(ctx: AssemblyContext, { pkgs, proc, presets }: Foundati
     seamSet,
     seams,
     approvalGrantControl,
-    computerUse,
+    computerUseArtifactGc,
     ecosystem,
   }
 }
@@ -141,7 +135,6 @@ async function startCore(ctx: AssemblyContext, f: Foundation, t: Tree) {
     operations,
     runtimeTarget: t.runtimeTarget,
     skillState: t.skillState,
-    computerUse: t.computerUse,
     approvalGrants: t.approvalGrantControl.port,
     seamSet: t.seamSet,
     discoveredResources,
@@ -291,11 +284,7 @@ function publish(
     ...(ctx.deps.retainedModelBootstrap ? { retainedModelBootstrap: true } : {}),
     runtimes: c.runtimes,
     adapters: f.proc.adapters,
-    lockedPackageMutations: f.proc.lockedPackageMutations,
-    computerUse: t.computerUse.status,
-    get computerUseArtifactGc() {
-      return t.computerUse.artifactGc()
-    },
+    computerUseArtifactGc: t.computerUseArtifactGc,
     pluginTree,
     intelligentUi: t.runtimeTarget.intelligentUi,
     extHost: managed,

@@ -327,13 +327,25 @@ it('rejects a past time, a short interval, and after_seconds on update', () => {
 })
 
 it('stores a trimmed cron expression and the Vixie day-field match', () => {
-  const { catalog } = memory(Date.parse('2026-08-31T00:00:00Z'))
+  const { catalog, jobs } = memory(Date.parse('2026-08-31T00:00:00Z'))
+  const invalid = { ...daily(), title: 'Invalid', selector: { cron: { expr: '0,*-5 * * * *' } } }
+  const rejected = expect.objectContaining({ code: 'invalid_rule' })
+  expect(() => catalog.create(invalid)).toThrow(rejected)
+  expect(catalog.list({})).toEqual([])
+  expect(jobs.rows.size).toBe(0)
   const created = catalog.create({
     ...daily(),
     selector: { cron: { expr: '  30 4 1,15 * 5  ', timeZone: 'UTC' } },
   })
   expect(created.selector).toEqual({ cron: { expr: '30 4 1,15 * 5', timeZone: 'UTC' } })
   expect(created.nextRunAt).toBe(Date.parse('2026-09-01T04:30:00Z'))
+  expect(() => catalog.update({ ...invalid, id: created.id })).toThrow(rejected)
+  expect(catalog.read(created.id)).toEqual(created)
+  expect(job(jobs, created.id)).toMatchObject({ status: 'waiting', delayUntil: created.nextRunAt })
+  const paused = catalog.control(created.id, 'pause')
+  expect(() => catalog.update({ ...invalid, id: created.id })).toThrow(rejected)
+  expect(catalog.read(created.id)).toEqual(paused)
+  expect(jobs.rows.size).toBe(1)
 })
 
 it('refuses a prompt change while the job is active and still updates the title', () => {
@@ -567,6 +579,24 @@ it('refuses to resume a one-time task whose moment has passed', () => {
   expect(catalog.control(created.id, 'resume')).toEqual({ updated: false, code: 'not_future' })
 })
 
+it('refuses to run or resume a stored invalid cron until it is corrected', () => {
+  const { catalog, db, jobs } = memory()
+  const task = catalog.create({ ...daily(), selector: { cron: { expr: '*/5 * * * *' } } })
+  const selector = { cron: { expr: '*-5 * * * *' } }
+  db.prepare('UPDATE schedules SET selector = ? WHERE id = ?').run(JSON.stringify(selector), task.id)
+  const reopened = openScheduleCatalogAt(db, jobs, () => NOW)
+  const refusal = { updated: false, code: 'invalid_rule' }
+  expect(reopened.control(task.id, 'run')).toEqual(refusal)
+  expect(job(jobs, task.id)?.delayUntil).toBe(task.nextRunAt)
+  reopened.control(task.id, 'pause')
+  expect(reopened.control(task.id, 'resume')).toEqual(refusal)
+  expect(reopened.read(task.id)).toMatchObject({ selector, status: 'paused', revision: 1, nextRunAt: null })
+  expect(reopened.update({ ...daily(), id: task.id, selector: task.selector })).toMatchObject({
+    status: 'paused',
+  })
+  expect(reopened.control(task.id, 'resume')).toMatchObject({ status: 'active', revision: 2 })
+})
+
 it('checks a new-session target through the port before saving it', async () => {
   const base = memory()
   const checked: unknown[] = []
@@ -612,7 +642,8 @@ it.each(parkedRunCases)(
       },
     })
     const key = `schedule:${created.id}:1`
-    catalog.recordDispatch(key, { at: now, reason: 'prompt', sessionKey: 'sess', seq: 10 })
+    const runId = 'run_0123456789abcdef0123456789abcdef'
+    catalog.recordDispatch(key, { at: now, reason: 'prompt', sessionKey: 'sess', seq: 10, runId })
     let seq = 10
     const event = (type: string, data: unknown) =>
       ({ type, data, seq: ++seq, ts: new Date(now).toISOString() }) as import('@agnes/protocol').EventEnvelope
@@ -640,6 +671,13 @@ it.each(parkedRunCases)(
       reason: 'needs_attention',
     })
     expect(catalog.read(created.id)?.runs[0]?.endedAt).toBeUndefined()
+    catalog.recordFailure(key, {
+      at: now,
+      reason: 'interrupted',
+      detail: 'E_CRON: bad field *-5',
+      sessionKey: 'sess',
+      runId,
+    })
     expect(catalog.hasWaiting(key)).toBe(true)
     expect(catalog.list({ sessionKey: 'sess' }).some((row) => row.id === created.id)).toBe(true)
     catalog.recordFailure(key, { at: now + 1, reason: 'approval_pending_previous_run', sessionKey: 'sess' })
@@ -795,17 +833,32 @@ it('enforces legacy target creation policy in the shared catalog and revokes qua
   expect(revoked).toContain(existing.id)
 })
 
-it('preserves an already settled durable receipt when recovering before the job mark cleared', () => {
-  const { catalog, jobs } = memory()
-  const task = catalog.create(daily())
-  const key = [...jobs.rows.keys()][0]!
-  const identity = { at: NOW, sessionKey: 'fresh', runId: 'run_0123456789abcdef0123456789abcdef' }
-  catalog.recordDispatch(key, { ...identity, reason: 'prompt' })
-  catalog.noteSettlement(key, { at: NOW, nextRunAt: NOW + 1000, reason: 'completed' })
-  catalog.recordFailure(key, { ...identity, reason: 'interrupted' })
-  expect(catalog.history({ id: task.id }).runs).toHaveLength(1)
-  expect(catalog.history({ id: task.id }).runs[0]).toMatchObject({ id: identity.runId, outcome: 'ran' })
-})
+it.each(['ran', 'delivered', 'failed', 'needs_attention'])(
+  'preserves a %s receipt when recovering before the job mark cleared',
+  (outcome) => {
+    const { catalog, jobs } = memory()
+    const task = catalog.create(daily())
+    const key = [...jobs.rows.keys()][0]!
+    const identity = { at: NOW, sessionKey: 'fresh', runId: 'run_0123456789abcdef0123456789abcdef' }
+    if (outcome === 'delivered') catalog.recordDispatch(key, identity)
+    else {
+      catalog.recordDispatch(key, { ...identity, reason: 'prompt' })
+      if (outcome === 'failed') catalog.recordFailure(key, { ...identity, reason: 'turn_error' })
+      else
+        catalog.noteSettlement(key, {
+          at: NOW,
+          nextRunAt: NOW + 1000,
+          reason: outcome === 'ran' ? 'completed' : 'parked',
+        })
+    }
+    const before = catalog.history({ id: task.id }).runs
+    expect(before).toMatchObject([{ id: identity.runId, outcome }])
+    catalog.recordFailure(key, { ...identity, reason: 'interrupted', detail: 'E_CRON: bad field *-5' })
+    catalog.noteSettlement(key, { nextRunAt: null, reason: 'invalid_rule' })
+    expect(catalog.history({ id: task.id }).runs).toEqual(before)
+    expect(catalog.read(task.id)).toMatchObject({ status: 'paused', nextRunAt: null })
+  },
+)
 
 it('keeps legacy eligibility when only creation options change in the same target root', () => {
   const db = new DatabaseSync(':memory:')

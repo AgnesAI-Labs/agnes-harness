@@ -92,7 +92,10 @@ export function ConversationTurnActions({
   extra,
   leading,
 }: ConversationTurnActionsProps) {
-  const [usageOpen, setUsageOpen] = useState(false)
+  const [usageState, setUsageState] = useState<{ id: string; open: boolean }>()
+  const usageMounted = usageState?.id === turn.id
+  const usageOpen = usageMounted && usageState.open
+  const setUsageOpen = useCallback((open: boolean) => setUsageState({ id: turn.id, open }), [turn.id])
   const summary = useRef<HTMLButtonElement>(null)
   const usage = useRef<HTMLDivElement>(null)
   const footer = useRef<HTMLElement>(null)
@@ -144,7 +147,7 @@ export function ConversationTurnActions({
     clear()
     pending.current = undefined
     setPendingId(undefined)
-    setUsageOpen(false)
+    setUsageState(undefined)
   }, [turn.id, clear])
   // The panel is fixed to the viewport: place it against its trigger whenever it is showing.
   useLayoutEffect(() => {
@@ -257,8 +260,6 @@ export function ConversationTurnActions({
         new Date(turn.endedAt),
       )
     : undefined
-  // The bar names when and with which model; tokens, cost and time live in its panel.
-  const duration = durationLabel(turn.durationMs, t)
 
   // The copy glyph becomes a check for as long as the confirmation is announced.
   const copied = feedback?.id === turn.id && feedback.message === t('turnactions.copied')
@@ -326,14 +327,16 @@ export function ConversationTurnActions({
               </span>
             }
           >
-            <TurnUsagePanel
-              ref={usage}
-              turn={turn}
-              model={model}
-              duration={duration}
-              settled={settled}
-              t={t}
-            />
+            {usageMounted && (
+              <TurnUsagePanel
+                ref={usage}
+                turn={turn}
+                model={model}
+                duration={durationLabel(turn.durationMs, t)}
+                settled={settled}
+                t={t}
+              />
+            )}
           </Disclosure>
           {endTime && <time dateTime={turn.endedAt}>{endTime}</time>}
           {turn.inherited && <span>{t('turnactions.inherited')}</span>}

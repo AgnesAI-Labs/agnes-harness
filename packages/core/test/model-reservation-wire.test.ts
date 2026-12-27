@@ -2,7 +2,16 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProvider, getApiKeyProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  createProvider,
+  fileRetryLedger,
+  getApiKeyProvider,
+  memoryRetryLedger,
+  NullContractStore,
+  PARSER_VERSION,
+  PiAdapter,
+} from '@agnes/ai'
 import { fakeModel } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
@@ -18,7 +27,341 @@ import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-p
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { CompactionRunner } from '../src/step/compaction-runner.js'
 import { fixture as structuredSession } from './helpers/context-pipeline.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
+
+async function retryWire(status: number, error: unknown, retryAfter?: string) {
+  const received: number[] = []
+  const server = createServer((req, res) => {
+    req.resume()
+    received.push(Date.now())
+    if (received.length === 1) {
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        ...(retryAfter ? { 'retry-after': retryAfter } : {}),
+      })
+      res.end(JSON.stringify(error))
+      return
+    }
+    const chunk = { id: 'answer', object: 'chat.completion.chunk', created: 0, model: 'm' }
+    const frames = [
+      { ...chunk, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] },
+      {
+        ...chunk,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001 },
+      },
+    ]
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`)
+  })
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('no loopback listener')
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`
+  return {
+    received,
+    provider(ledger?: ReturnType<typeof fileRetryLedger>) {
+      const provider = createProvider({
+        adapters: [
+          new PiAdapter({
+            manualRoutes: [
+              {
+                route: 'default',
+                baseUrl,
+                api: 'openai-completions',
+                credentialRef: 'secret://fixture/model',
+                models: [
+                  fakeModel({
+                    id: 'm',
+                    route: 'default',
+                    baseUrl,
+                    maxTokens: 100,
+                    cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+                  }),
+                ],
+              },
+            ],
+            ...(ledger ? { ledger } : {}),
+            maxRetries: 2,
+          }),
+        ],
+        routes: { primary: { route: 'default', model: 'm' } },
+        contract: new NullContractStore(),
+        secrets: () => 'fixture',
+        clock: Date.now,
+        pricing: { creditsPerUsd: 1 },
+      })
+      provider.count = async (wire) => ({ source: 'provider', boundHash: wire.derivedHash, tokens: 1000 })
+      return provider
+    },
+    close() {
+      server.closeAllConnections()
+      return new Promise<void>((done) => server.close(() => done()))
+    },
+  }
+}
+
+function budgetState(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    return {
+      ...db.prepare('SELECT settled_micro AS settled, held_micro AS held FROM budget_scopes').get(),
+      ...db.prepare('SELECT count(*) AS sends FROM budget_reservation_dispatch WHERE spent = 1').get(),
+    }
+  } finally {
+    db.close()
+  }
+}
+
+const rateLimit = { error: { type: 'rate_limit_exceeded', message: 'Rate limit exceeded' } }
+const unavailable = { error: { type: 'server_error', message: 'Service unavailable' } }
+const invalidParameter = {
+  error: {
+    type: 'invalid_request_error',
+    code: 'unknown_parameter',
+    param: 'sample',
+    message: 'Unknown parameter sample',
+  },
+}
+
+it.each([
+  { status: 429, seconds: 20, code: 'RATE_LIMIT', body: rateLimit },
+  { status: 503, seconds: 20, code: 'TRANSPORT', body: unavailable },
+  { status: 429, seconds: 86_400, code: 'RATE_LIMIT', body: rateLimit },
+])('honors a persisted HTTP $status cooldown after reopening ($seconds seconds)', async (test) => {
+  const { seconds, code } = test
+  const wire = await retryWire(test.status, test.body, String(seconds))
+  const dir = mkdtempSync(join(tmpdir(), 'agnes-model-cooldown-'))
+  const file = join(dir, 'sessions.db')
+  const retryDir = join(dir, 'retry')
+  let storage = createSqliteStorage({ file })
+  let now = Date.now()
+  const wallClock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const preset = presetDefaults()
+  preset.model.timeoutMs = 5000
+  const open = (writerRunId: string) =>
+    openSession({
+      provider: wire.provider(fileRetryLedger(retryDir)),
+      tracked: { storage },
+      preset,
+      writerRunId,
+      clock: () => now,
+      contract: { contract_id: null, parser_version: PARSER_VERSION },
+    })
+  let current: Awaited<ReturnType<typeof open>>['session'] | undefined
+  const signal = new AbortController().signal
+  const enqueue = async (session: NonNullable<typeof current>) => {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    await session.acceptInput()
+  }
+  try {
+    const first = (await open('first')).session
+    current = first
+    await enqueue(first)
+    const firstResult = await first.runInference()
+    const key = `${first.key}\0default\0m`
+    const record = fileRetryLedger(retryDir).read(key)
+    const earliest = record?.resumeAt ?? 0
+    expect(record?.code).toBe(code)
+    expect(earliest).toBe(now + seconds * 1000)
+    if (seconds === 20) {
+      expect(firstResult.phase).toBe('inference')
+      await first.abort(actor)
+      expect((await first.run({ until: 'turn-end', signal })).reason).toBe('aborted')
+    } else {
+      expect(firstResult.phase).toBe('failure_drain')
+      expect(await first.run({ until: 'turn-end', signal })).toMatchObject({ error: { code } })
+    }
+    await first.close()
+    current = undefined
+    await storage.close()
+    storage = createSqliteStorage({ file })
+
+    const { session, log } = await open('replacement')
+    current = session
+    await session.resume()
+    await enqueue(session)
+    const next = await session.runInference()
+    expect(wire.received).toHaveLength(1)
+    expect(fileRetryLedger(retryDir).read(key)?.resumeAt).toBe(earliest)
+    if (seconds !== 20) {
+      expect(next.phase).toBe('failure_drain')
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+        error: { code },
+      })
+      now = earliest
+      await enqueue(session)
+      expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+      expect(wire.received).toEqual([earliest - seconds * 1000, earliest])
+      return
+    }
+    expect(next.phase).toBe('inference')
+    const phase = session.op()?.phase
+    if (phase?.kind !== 'inference' || phase.gen.status !== 'retry_wait')
+      throw new Error('expected a cooldown wait')
+    expect(phase.gen.code).toBe(code)
+    now = Date.parse(phase.gen.notBefore) - 1
+    await session.runInference()
+    expect(wire.received).toHaveLength(1)
+    now++
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    expect(wire.received[1]).toBeGreaterThanOrEqual(earliest)
+    expect((await log.scan({ type: 'request/sent', limit: 10 })).length).toBe(2)
+  } finally {
+    wallClock.mockRestore()
+    await current?.close()
+    await storage.close()
+    await wire.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it.each<{ status: number; body: unknown; cap: number | null; zero: boolean; requests: number }>([
+  { status: 429, body: rateLimit, cap: 0.0011, zero: true, requests: 2 },
+  { status: 429, body: { ...rateLimit, usage: {} }, cap: 0.0011, zero: false, requests: 1 },
+  { status: 503, body: unavailable, cap: 0.003, zero: false, requests: 2 },
+  { status: 503, body: unavailable, cap: 0.0011, zero: false, requests: 1 },
+  { status: 400, body: invalidParameter, cap: 0.0011, zero: true, requests: 1 },
+  {
+    status: 400,
+    body: { error: { ...invalidParameter.error, code: 'invalid_value' } },
+    cap: 0.0011,
+    zero: false,
+    requests: 1,
+  },
+  { status: 400, body: { error: { message: 'Bad request' } }, cap: 0.0011, zero: false, requests: 1 },
+  { status: 429, body: rateLimit, cap: null, zero: false, requests: 2 },
+  { status: 503, body: unavailable, cap: null, zero: false, requests: 2 },
+])('settles primary HTTP $status with cap $cap and $requests physical requests', async (test) => {
+  const wire = await retryWire(test.status, test.body, test.status === 400 ? undefined : '1')
+  const dir = mkdtempSync(join(tmpdir(), 'agnes-model-retry-'))
+  const file = join(dir, 'sessions.db')
+  const storage = createSqliteStorage({ file })
+  const preset = presetDefaults()
+  preset.treeBudgetCredits = test.cap
+  preset.model.timeoutMs = 5000
+  preset.model.maxTokens = 100
+  const { session, log } = await openSession({
+    provider: wire.provider(),
+    tracked: { storage },
+    preset,
+    clock: Date.now,
+    timers: { setTimeout, clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>) },
+    contract: { contract_id: null, parser_version: PARSER_VERSION },
+  })
+  vi.spyOn(session.d.runtime, 'billingProjected').mockResolvedValue({ credits: 0, creditSource: 'estimated' })
+  try {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(wire.received).toHaveLength(test.requests)
+    if (test.requests === 2) {
+      expect(result.reason).toBe('completed')
+      const [first, retry] = wire.received
+      expect(retry).toBeGreaterThanOrEqual((first ?? NaN) + 1000)
+    } else {
+      expect(result.reason).toBe(test.status === 400 ? 'error' : 'budget')
+      if (test.status === 400) expect(result.error?.code).toBe('FORMAT')
+    }
+    const costs = await log.scan({ type: 'cost/ledger', limit: 5 })
+    if (test.cap === null) expect(costs).toHaveLength(1)
+    else {
+      expect(costs).toHaveLength(test.requests)
+      expect(costs[0]?.data).toMatchObject({ response: { status: test.status } })
+      if (test.zero) expect(costs[0]?.data).toMatchObject({ credits: 0, tokens: { input: 0, output: 0 } })
+      else expect(costs[0]?.data).not.toHaveProperty('credits')
+      await session.close()
+      expect(budgetState(file)).toEqual({
+        settled: test.requests === 2 ? '1001' : '0',
+        held: test.zero ? '0' : '1100',
+        sends: test.requests,
+      })
+    }
+  } finally {
+    await session.close()
+    await storage.close()
+    await wire.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('can cancel a primary rate-limit wait beyond the request timeout without clearing the Pi cooldown', async () => {
+  const requests: string[] = []
+  const server = createServer((req, res) => {
+    req.resume()
+    requests.push(req.url ?? '')
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '20' })
+    res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', type: 'rate_limit_exceeded' } }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no loopback listener')
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`
+    const ledger = memoryRetryLedger()
+    const physical = createProvider({
+      adapters: [
+        new PiAdapter({
+          manualRoutes: [
+            {
+              route: 'default',
+              api: 'openai-completions',
+              baseUrl,
+              credentialRef: 'secret://fixture/model',
+              models: [fakeModel({ id: 'm', route: 'default', baseUrl })],
+            },
+          ],
+          ledger,
+          // Leave the retry decision to Core while keeping the HTTP adapter's cooldown.
+          maxRetries: 0,
+        }),
+      ],
+      routes: { primary: { route: 'default', model: 'm' } },
+      contract: new NullContractStore(),
+      secrets: () => 'fixture',
+      clock: Date.now,
+    })
+    const preset = presetDefaults()
+    preset.model.timeoutMs = 5000
+    const billed = vi.fn(async () => undefined)
+    const { session, log } = await openSession({
+      provider: physical,
+      preset,
+      clock: Date.now,
+      contract: { contract_id: null, parser_version: PARSER_VERSION },
+      seams: fakeSeams({ billing: { record: billed } }),
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      await session.acceptInput()
+      const started = Date.now()
+      expect(await session.runInference()).toEqual({ phase: 'inference' })
+      const phase = session.op()?.phase
+      if (phase?.kind !== 'inference' || phase.gen.status !== 'retry_wait')
+        throw new Error('expected a persisted rate-limit wait')
+      expect(phase.gen).toMatchObject({ attempt: 1, code: 'RATE_LIMIT' })
+      expect(Date.parse(phase.gen.notBefore)).toBeGreaterThanOrEqual(started + 20_000)
+      await session.abort(actor)
+      const signal = new AbortController().signal
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'aborted' })
+      expect(requests).toEqual(['/v1/chat/completions'])
+      expect(ledger.read(`${session.key}\0default\0m`)?.resumeAt).toBeGreaterThanOrEqual(started + 20_000)
+      expect(billed).toHaveBeenCalledTimes(1)
+      const costs = await log.scan({ type: 'cost/ledger', limit: 5 })
+      expect(costs).toHaveLength(1)
+      expect(costs[0]?.data).toMatchObject({
+        interrupted: true,
+        response: { status: 429, headers: { 'retry-after': '20' } },
+      })
+      expect(await log.scan({ type: 'effect/settled', limit: 5 })).toHaveLength(1)
+      expect(session.pendingEffects()).toEqual([])
+    } finally {
+      await session.close()
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
 
 const png = {
   type: 'image' as const,
@@ -76,6 +419,8 @@ const cases = [
   'unlisted window overflow',
   'unlisted window fits',
   'unlisted window implicit output',
+  'unlisted serialized ASCII fits',
+  'unlisted serialized UTF-8 overflows',
 ] as const
 
 it.each(cases)('funds the physical request across %s', async (mode) => {
@@ -150,6 +495,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     const baseUrl = 'http://127.0.0.1:' + address.port + '/v1'
     const contractId = mode.includes('contract') ? 'model:contract' : null
     const unlisted = mode.startsWith('unlisted')
+    const serializedBound = mode.startsWith('unlisted serialized ')
     const rates = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }
     const model = fakeModel({
       id: 'm',
@@ -232,6 +578,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       : physical
     if (
       !image &&
+      !serializedBound &&
       !mode.startsWith('priced text') &&
       mode !== 'side contract prefix' &&
       mode !== 'unlisted remint headroom'
@@ -262,7 +609,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     }
     if (unlisted) {
       preset.model.contextWindow = { primary: mode === 'unlisted remint headroom' ? 8192 : 4096 }
-      if (mode === 'unlisted window implicit output' || mode === 'unlisted remint headroom')
+      if (
+        mode === 'unlisted window implicit output' ||
+        mode === 'unlisted remint headroom' ||
+        serializedBound
+      )
         delete preset.model.maxTokens
       else preset.model.maxTokens = mode === 'unlisted window fits' ? 100 : 4096
     }
@@ -284,7 +635,8 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       return session
     }
     let session = await open('first')
-    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text: 'Hello' }] })
+    const text = serializedBound ? (mode.endsWith('overflows') ? '界' : 'a').repeat(1400) : 'Hello'
+    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text }] })
     await session.acceptInput()
     const held: ReserveRequest[] = []
     const reserve = storage.reserve.bind(storage)
@@ -495,10 +847,12 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       mode.endsWith('responses unbounded') ||
       mode === 'side contract prefix' ||
       mode === 'priced image with contract' ||
-      mode === 'unlisted window overflow'
+      mode === 'unlisted window overflow' ||
+      mode === 'unlisted serialized UTF-8 overflows'
     ) {
       expect(bodies).toHaveLength(0)
       expect(held).toHaveLength(0)
+      if (serializedBound) expect(outcome).toMatchObject({ phase: 'terminal', reason: 'budget' })
     } else {
       expect(bodies).toHaveLength(1)
       if (mode === 'priced text byte limit')
@@ -533,6 +887,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       }
       if (mode === 'unlisted window implicit output')
         expect(bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens).toBe(1096)
+      if (serializedBound) {
+        const cap = bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens
+        expect(cap).toBeGreaterThan(0)
+        expect(cap).toBeLessThan(4096 - text.length)
+      }
       if (mode === 'primary dropped response') expect(held).toHaveLength(1)
       if (mode.startsWith('priced image')) expect(JSON.stringify(bodies[0])).toContain(png.data)
     }

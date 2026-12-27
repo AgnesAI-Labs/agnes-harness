@@ -129,20 +129,27 @@ describe('single-tool parked continuation', () => {
         }
         await checkRestore(legacyReview)
         await answerToolDecision(h.session, 1, 'allowed-once', approver)
+        await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'still queued' }] })
+        const queued = (await h.session.projectUI()).pendingInputs
         expect(await continueParked(h.session)).toBe('opened')
+        expect(h.executions()).toBe(0)
         await checkRestore(legacyReview)
         expect((await run(h)).reason).toBe('completed')
+        expect((await h.session.projectUI()).pendingInputs).toEqual(queued)
+        expect(h.executions()).toBe(1)
         await checkRestore(false)
         const rows = await h.log.scan({ limit: 1000 })
         const resumed = rows.find(
           (r) => r.type === 'turn/start' && (r.data as { trigger: string }).trigger === 'approval-resume',
-        )!
-        const call = rows.find((r) => r.type === 'tool/call')!
+        )
+        const call = rows.find((r) => r.type === 'tool/call')
+        if (!resumed || !call) throw new Error('missing continuation lineage')
         expect(resumed.sourceEventSeqs).toContain(call.seq)
-        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)!
+        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)
+        if (!step) throw new Error('missing continuation step')
         expect(step.sourceEventSeqs).toEqual([resumed.seq])
-        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)!
-        expect(intent.sourceEventSeqs).toEqual([step.seq])
+        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)
+        expect(intent?.sourceEventSeqs).toEqual([step.seq])
       } finally {
         await h.session.close()
       }
@@ -167,6 +174,7 @@ describe('single-tool parked continuation', () => {
       await h.session.close()
     }
   })
+
   it.each([
     { verdict: 'allowed-once', taintOnly: false },
     { verdict: 'rejected', taintOnly: false },
@@ -176,7 +184,13 @@ describe('single-tool parked continuation', () => {
     'continues $verdict (taint-only=$taintOnly) through core and feeds the real result to the next request',
     async ({ verdict, taintOnly }) => {
       const h = await setup(undefined, 'notify', taintOnly)
-      await answerToolDecision(h.session, 1, verdict, approver)
+      const receipt = await answerToolDecision(h.session, 1, verdict, approver)
+      expect((await h.session.decisions.list())[0]).toMatchObject({
+        answerCommand: receipt,
+        consumption: null,
+        result: { reason: 'answered', response: { option: verdict }, answeredBy: approver },
+      })
+      expect(h.executions()).toBe(0)
       expect((await run(h)).reason).toBe('completed')
       expect(h.asks()).toBe(1)
       expect(h.executions()).toBe(verdict === 'allowed-once' ? 1 : 0)
@@ -452,6 +466,7 @@ describe('single-tool parked continuation', () => {
       provider: fakeProvider([textTurn('should not run')]),
     })
     try {
+      await foreign.log.fullVerified()
       const seq = foreign.log.lastSeq
       expect((await run(foreign)).reason).toBe('parked')
       expect(foreign.log.lastSeq).toBe(seq)
@@ -554,27 +569,62 @@ describe('single-tool parked continuation', () => {
     }
   })
 
-  it('reopens after callback and resumes from persisted records without another ask', async () => {
-    const h = await setup()
-    await answerToolDecision(h.session, 1, 'allowed-once', approver)
-    await h.session.close()
-    const provider = fakeProvider([textTurn('finished')])
-    const reopened = await openSession({
-      storage: h.storage,
-      clock: h.clock,
-      registry: h.registry,
-      seams: h.seams,
-      provider,
-    })
-    try {
-      expect((await run(reopened)).reason).toBe('completed')
-      expect(h.asks()).toBe(1)
-      expect(h.executions()).toBe(1)
-      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('ran:')
-    } finally {
-      await reopened.session.close()
-    }
-  })
+  it.each(['parked', 'two sources', 'pre-lineage'] as const)(
+    'reopens %s ordinary records after callback without another ask',
+    async (mode) => {
+      const h = await setup()
+      const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
+      let storage = h.storage
+      if (mode !== 'parked') {
+        expect(await h.session.step()).toEqual({ outcome: 'running', phase: 'tools' })
+        await h.session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'ordinary next turn' }],
+        })
+        const rows = await h.log.scan({ limit: 1000 })
+        const start = rows.find((row) => row.seq === h.session.op()?.meta.triggerSeq)
+        expect(start?.sourceEventSeqs).toHaveLength(2)
+        if (mode === 'pre-lineage' && start) {
+          delete start.sourceEventSeqs
+          storage = MemoryStorage.fromEvents(h.session.key, rows, {
+            opCells: h.log.allRegisters().filter((row) => row.register === 'op.state'),
+          })
+        }
+      }
+      await h.session.close()
+      const provider = fakeProvider([textTurn('finished'), textTurn('next')])
+      const reopened = await openSession({
+        storage,
+        clock: h.clock,
+        registry: h.registry,
+        seams: h.seams,
+        provider,
+      })
+      try {
+        await reopened.log.fullVerified()
+        const seq = reopened.log.lastSeq
+        expect((await reopened.session.decisions.list())[0]).toMatchObject({
+          answerCommand: receipt,
+          consumption: null,
+        })
+        expect(reopened.log.lastSeq).toBe(seq)
+        if (mode === 'parked') expect((await run(reopened)).reason).toBe('completed')
+        else {
+          await reopened.session.resume()
+          expect(
+            (await reopened.session.run({ until: 'idle', signal: new AbortController().signal })).reason,
+          ).toBe('completed')
+          expect(JSON.stringify(provider.requests[1]?.messages)).toContain('ordinary next turn')
+          expect((await reopened.session.projectUI()).pendingInputs ?? []).toEqual([])
+        }
+        expect(h.asks()).toBe(1)
+        expect(h.executions()).toBe(1)
+        expect(JSON.stringify(provider.requests[0]?.messages)).toContain('ran:')
+      } finally {
+        await reopened.session.close()
+      }
+    },
+  )
 })
 
 describe('batch parked continuation', () => {

@@ -589,7 +589,6 @@ describe('plugin confirmation facts (React)', () => {
   )
 
   it('preserves explicit role=list on bullet-free semantic lists and auto-stacks prose FactList rows', async () => {
-    const { ComputerUseCapability } = await import('../src/settings-computer-use.js')
     const host = document.createElement('div')
     document.body.append(host)
     mountRegion(
@@ -619,55 +618,14 @@ describe('plugin confirmation facts (React)', () => {
             },
           ],
         }),
-        createElement(ComputerUseCapability, {
-          view: {
-            status: {
-              label: 'Waiting',
-              summary: 'Driver needed',
-              runtime: 'macOS',
-              blockers: ['Accessibility permission missing', 'Driver not installed'],
-            },
-            permissions: { label: 'Waiting', summary: 'Pending', grantHidden: true },
-            doctor: { label: 'Waiting', summary: 'Pending' },
-            operation: { label: 'Idle', summary: 'None' },
-            controls: {
-              refreshDisabled: false,
-              grantDisabled: true,
-              doctorDisabled: true,
-              installDisabled: false,
-              updateDisabled: true,
-              restartDisabled: true,
-              operationRefreshDisabled: false,
-              cancelDisabled: true,
-              cancelHidden: true,
-            },
-          },
-          actions: {
-            refresh: async () => undefined,
-            grantPermissions: async () => undefined,
-            doctor: async () => undefined,
-            install: async () => undefined,
-            update: async () => undefined,
-            restart: async () => undefined,
-            refreshOperation: async () => undefined,
-            cancelOperation: async () => undefined,
-          },
-        }),
       ),
     )
     const lists = [...host.querySelectorAll('ul')]
-    expect(lists.length).toBeGreaterThanOrEqual(4)
+    expect(lists.length).toBeGreaterThanOrEqual(3)
     for (const ul of lists) {
       expect(ul.getAttribute('role')).toBe('list')
     }
     expect(host.querySelector('[data-testid="short-row"]')?.getAttribute('data-layout')).toBeNull()
     expect(host.querySelector('[data-testid="prose-row"]')?.getAttribute('data-layout')).toBe('stacked')
-    // Maintenance controls use secondary appearance so disabled vs enabled states are visually distinct.
-    expect(host.querySelector('[data-testid="computer-use-operation-refresh"]')?.className).toContain(
-      'agh-btn--secondary',
-    )
-    expect(host.querySelector('[data-testid="computer-use-update"]')?.className).toContain(
-      'agh-btn--secondary',
-    )
   })
 })

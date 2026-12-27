@@ -61,6 +61,7 @@ export class NavigationCardsStore {
   private readonly cardsBySeq = new Map<number, SessionNavigationCard>()
   private sawCardEvent = false
   private checkNextTurnEnd = false
+  private retryOnCompletion = false
   private needsPublish = false
   private boundKey: string | undefined
   private boundHandle: Session | undefined
@@ -99,7 +100,7 @@ export class NavigationCardsStore {
           if (event.type === 'turn/end') {
             const reason = turnEndReason(event.data)
             if (reason === 'parked') return
-            const shouldSync = this.sawCardEvent || this.checkNextTurnEnd
+            const shouldSync = this.sawCardEvent || this.checkNextTurnEnd || this.retryOnCompletion
             this.sawCardEvent = false
             this.checkNextTurnEnd = false
             if (shouldSync && reason === 'completed') void this.refresh()
@@ -175,10 +176,13 @@ export class NavigationCardsStore {
           this.publishEmpty(sessionId, this.supported)
           continue
         }
+        // Consume before awaiting so ordinary completions cannot queue a redundant retry.
+        this.retryOnCompletion = false
         if (this.supported === undefined) {
           const probe = await this.probeSupport()
           if (this.disposed || baseline !== this.baseline) return
           if (probe === 'failed') {
+            this.retryOnCompletion = true
             this.publishCurrent(sessionId, undefined)
             continue
           }
@@ -220,6 +224,7 @@ export class NavigationCardsStore {
           }
         } catch {
           if (this.disposed || baseline !== this.baseline) return
+          this.retryOnCompletion = true
           if (
             changed ||
             this.needsPublish ||
@@ -253,6 +258,7 @@ export class NavigationCardsStore {
     this.cardsBySeq.clear()
     this.sawCardEvent = false
     this.checkNextTurnEnd = true
+    this.retryOnCompletion = false
     this.needsPublish = true
   }
 

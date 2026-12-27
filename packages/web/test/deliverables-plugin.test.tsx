@@ -61,6 +61,7 @@ it.each([
     const download = host.querySelector<HTMLButtonElement>('[data-testid=deliverable-download]')
     const open = host.querySelector<HTMLButtonElement>('.agh-list-row-title')
     if (previewable) {
+      expect(host.textContent).not.toContain('No in-app preview')
       expect(open?.getAttribute('aria-label')).toBe('Open: result')
       expect(download).toBeNull()
     } else {
@@ -68,11 +69,14 @@ it.each([
       expect(download?.textContent).toBe('Download')
       expect(download?.getAttribute('aria-label')).toBe('Download: result')
       expect(open).toBeNull()
+      expect(host.querySelector('.deliverable-actions')?.children).toHaveLength(1)
+      await act(async () => host.querySelector<HTMLElement>('.deliverable-name')?.click())
     }
     expect(requestPreview).not.toHaveBeenCalled()
     expect(documents).not.toHaveBeenCalled()
     expect(files).not.toHaveBeenCalled()
-    await act(async () => (open ?? download)!.click())
+    expect(anchor).not.toHaveBeenCalled()
+    await act(async () => (open ?? download)?.click())
     if (previewable) {
       expect(requestPreview).toHaveBeenCalledWith(file.id)
       expect(files).not.toHaveBeenCalled()
@@ -176,13 +180,14 @@ it('answers a workbench selection of an unpreviewable file with a notice instead
   }
 })
 
-it('shows the open-with menu only on workbench cards, not on a card inside an answer', async () => {
+it('offers the open-with menu in the workbench and previews through the explicit Open button', async () => {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
+  const documents = vi.fn(async () => ({ kind: 'markdown', content: 'Saved brief', release: vi.fn() }))
   const ctx = {
     locale: { locale: 'en', t: (key: string) => key },
-    resources: { documents: { load: vi.fn(async () => ({ release: vi.fn() })) } },
+    resources: { documents: { load: documents } },
   }
   const file = {
     id: 'placement',
@@ -196,7 +201,16 @@ it('shows the open-with menu only on workbench cards, not on a card inside an an
     expect(host.querySelector('[data-testid=deliverable-open-with]')).toBeNull()
     await act(async () => root.render(createElement(official.FileCard, { file, ctx, inline: false })))
     expect(host.querySelector('[data-testid=deliverable-open-with]')).not.toBeNull()
-    expect(host.querySelector('[data-testid=deliverable-open]')).not.toBeNull()
+    const open = host.querySelector<HTMLButtonElement>('[data-testid=deliverable-open]')
+    expect(open?.getAttribute('aria-expanded')).toBe('false')
+    const title = host.querySelector<HTMLElement>('.deliverable-name')
+    expect(title?.textContent).toBe(file.name)
+    await act(async () => title?.click())
+    expect(documents).not.toHaveBeenCalled()
+    await act(async () => open?.click())
+    expect(documents).toHaveBeenCalledWith({ laneId: file.laneId, artifact: file.artifact, kind: 'markdown' })
+    expect(open?.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('Saved brief')
   } finally {
     await act(async () => root.unmount())
     host.remove()

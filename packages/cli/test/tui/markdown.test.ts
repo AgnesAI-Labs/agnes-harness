@@ -1,9 +1,7 @@
 import { stripVTControlCharacters } from 'node:util'
+import { createAnsi, renderMarkdown, TuiTheme } from '@agnes/cli-tui'
 import { expect, it } from 'vitest'
-import { createAnsi } from '../../src/tui/ansi.js'
-import { renderMarkdown } from '../../src/tui/markdown.js'
 import { displayWidth } from '../../src/tui/terminal.js'
-import { TuiTheme } from '../../src/tui/theme.js'
 
 const none = new TuiTheme('mono').ansi(createAnsi('none'))
 it('renders headings, emphasis, lists, fences, tables and literal HTML without image fetching', () => {

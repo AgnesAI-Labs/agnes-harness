@@ -266,10 +266,65 @@ describe('validation refusal descriptions', () => {
       expect(describeValidationErrors(errors)).toBe(expected)
     },
   )
+  it('reports the folder selection and folder response fields that violate the wire contract', async () => {
+    const { validateMethod } = await import('../src/index.js')
+    const method = '_agnes/v1/session.references.search'
+    for (const includeFolders of [false, 'private-canary']) {
+      const invalid = validateMethod(method, 'params', { sessionId: 's', query: '', includeFolders })
+      expect.soft(invalid).toMatchObject({ ok: false, errors: [{ code: 'ENUM', path: '/includeFolders' }] })
+      if (!invalid.ok) expect(describeValidationErrors(invalid.errors)).not.toContain('private-canary')
+    }
+    const result = { items: [], truncated: false }
+    expect
+      .soft(
+        validateMethod(method, 'result', {
+          ...result,
+          folders: { paths: [`${'😀'.repeat(2048)}a`], truncated: false },
+        }),
+      )
+      .toMatchObject({ ok: false, errors: [{ code: 'RANGE', path: '/folders/paths/0' }] })
+    expect
+      .soft(
+        validateMethod(method, 'result', {
+          ...result,
+          folders: { paths: Array(41).fill('src'), truncated: true },
+        }),
+      )
+      .toMatchObject({ ok: false, errors: [{ code: 'RANGE', path: '/folders/paths' }] })
+  })
+
   it('names the invalid field inside root and nested unions without echoing values', async () => {
     const { Type } = await import('@sinclair/typebox')
     const { validateAgainst } = await import('@agnes/protocol-validation')
     const { validateMethod } = await import('../src/index.js')
+    for (const params of [
+      { q: { exactSessionId: 'private-canary' }, cursor: '' },
+      { q: { exactSessionId: 'private-canary', archivedOnly: true } },
+    ]) {
+      const conflict = validateMethod('_agnes/v1/session.list', 'params', params)
+      expect.soft(conflict).toMatchObject({ ok: false, errors: [{ code: 'ENUM', path: '' }] })
+      if (!conflict.ok) {
+        const description = describeValidationErrors(conflict.errors)
+        expect.soft(description).not.toContain('/sidebar')
+        expect.soft(description).not.toContain('private-canary')
+      }
+    }
+    for (const params of [{}, { q: { archivedOnly: true } }]) {
+      const cursor = validateMethod('_agnes/v1/session.list', 'params', {
+        ...params,
+        cursor: 'c'.repeat(4097),
+      })
+      expect.soft(cursor).toMatchObject({ ok: false, errors: [{ code: 'RANGE', path: '/cursor' }] })
+    }
+    const count = Type.Integer({ minimum: 1 })
+    const shared = Type.Union([
+      Type.Intersect([Type.Object({ count }), Type.Not(Type.Object({ forbidden: Type.Unknown() }))]),
+      Type.Object({ label: Type.String(), count }),
+    ])
+    expect.soft(validateAgainst(shared, { count: 0 })).toMatchObject({
+      ok: false,
+      errors: [{ code: 'RANGE', path: '/count' }],
+    })
     const root = validateMethod('_agnes/v1/session.list', 'params', { limit: 0 })
     expect(root.ok).toBe(false)
     if (!root.ok)

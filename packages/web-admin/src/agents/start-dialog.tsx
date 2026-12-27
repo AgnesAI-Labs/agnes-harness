@@ -20,7 +20,7 @@ import {
   usePushStack,
   useUiText,
 } from '@agnes/web-ui'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { InstallReview, shortSource } from '../admin/plugins/install-review.js'
 import { AGENTS_NAMESPACE, agentsCatalog } from './agents-locale.js'
 import type { BusinessAgent } from './catalog.js'
@@ -226,11 +226,22 @@ export function useBusinessAgentStart(options: {
   const hide = useCallback((agent: BusinessAgent) => {
     if (navRef.current.stack.at(-1) === agentPageId(agent)) navRef.current.back()
   }, [])
-  const visible = phase.kind !== 'idle' && nav.stack.includes(agentPageId(phase.agent))
   const abort = useRef<AbortController>()
+  const shown = useRef(false)
+  const mounted = useRef(false)
   const latest = useRef(options)
   latest.current = options
-  useEffect(() => () => abort.current?.abort(), [])
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      const controller = abort.current
+      // Strict Mode replays setup before pending work resumes.
+      queueMicrotask(() => {
+        if (!mounted.current) controller?.abort()
+      })
+    }
+  }, [])
 
   const fail = useCallback(
     (agent: BusinessAgent, plan: StartPlan | undefined, progress: StartProgress, error: unknown) => {
@@ -262,18 +273,18 @@ export function useBusinessAgentStart(options: {
         plan,
         (next) => {
           progress = next
-          if (!signal.aborted) setPhase({ kind: 'running', agent, plan, progress: next })
+          if (mounted.current && !signal.aborted) setPhase({ kind: 'running', agent, plan, progress: next })
         },
         { signal, features: latest.current.features },
       ).then(
         (target) => {
-          if (signal.aborted) return
+          if (!mounted.current || signal.aborted) return
           latest.current.onChanged?.()
           setPhase({ kind: 'launch-review', agent, plan, target, operationId: crypto.randomUUID() })
           show(agent)
         },
         (error: unknown) => {
-          if (!signal.aborted) fail(agent, plan, progress, error)
+          if (mounted.current && !signal.aborted) fail(agent, plan, progress, error)
         },
       )
     },
@@ -287,11 +298,12 @@ export function useBusinessAgentStart(options: {
       abort.current?.abort()
       const controller = new AbortController()
       abort.current = controller
+      shown.current = false
       setPhase({ kind: 'planning', agent })
       if (!quiet) show(agent)
       void planBusinessAgentStart(api, agent.entry, { signal: controller.signal }).then(
         (plan) => {
-          if (controller.signal.aborted) return
+          if (!mounted.current || controller.signal.aborted) return
           const reviewed = plan.preview ?? plan.installed
           const settled = !plan.needed.install && !plan.needed.trust
           const same =
@@ -304,7 +316,7 @@ export function useBusinessAgentStart(options: {
           show(agent)
         },
         (error: unknown) => {
-          if (!controller.signal.aborted) fail(agent, undefined, idle, error)
+          if (mounted.current && !controller.signal.aborted) fail(agent, undefined, idle, error)
         },
       )
     },
@@ -313,13 +325,15 @@ export function useBusinessAgentStart(options: {
 
   const launch = async (agent: BusinessAgent, plan: StartPlan, attempt: LaunchAttempt, recover = false) => {
     const api = latest.current.api
-    if (!api) return
+    if (!api || !mounted.current) return
+    if (!recover) abort.current = undefined
     setPhase((now) =>
       recover && now.kind === 'failed'
         ? { ...now, checking: true }
         : { kind: 'running', agent, plan, progress: { ...idle, session: 'running' }, launch: attempt },
     )
     const complete = (result: { sessionId: string; draft?: StartTarget['launch']['prompt'] }) => {
+      if (!mounted.current) return
       setPhase({ kind: 'idle' })
       // Finish closes the review entry synchronously; `back` fires a late popstate behind the opened session.
       if (navRef.current.stack.at(-1) === agentPageId(agent)) navRef.current.finish()
@@ -344,6 +358,7 @@ export function useBusinessAgentStart(options: {
       )
     }
     const stopped = (error: unknown) => {
+      if (!mounted.current) return
       setPhase({
         kind: 'failed',
         agent,
@@ -370,6 +385,7 @@ export function useBusinessAgentStart(options: {
     try {
       complete(await api.startAgent(attempt.target.launchTicket, attempt.operationId))
     } catch {
+      if (!mounted.current) return
       try {
         await receipt()
       } catch (error) {
@@ -387,13 +403,13 @@ export function useBusinessAgentStart(options: {
     abort.current?.abort()
     setPhase({ kind: 'idle' })
   }
-  // Leaving the page another way (back, a breadcrumb) is the same as cancelling it.
-  const shown = useRef<string>()
+  // Only a cancellable page observed in this attempt can be dismissed by leaving the stack.
   useEffect(() => {
-    const id = phase.kind === 'idle' ? undefined : agentPageId(phase.agent)
-    if (id && nav.stack.includes(id)) shown.current = id
-    else if (id && shown.current === id && (phase.kind === 'planning' || phase.kind === 'confirm')) {
-      shown.current = undefined
+    const wasShown = shown.current
+    const cancellable =
+      phase.kind === 'planning' || phase.kind === 'confirm' || phase.kind === 'launch-review'
+    shown.current = cancellable && nav.stack.includes(agentPageId(phase.agent))
+    if (cancellable && wasShown && !shown.current) {
       abort.current?.abort()
       setPhase({ kind: 'idle' })
     }

@@ -227,18 +227,23 @@ export class HistoryIndex {
    * first sync of a handle, and any sync after a source could not be read, reads the ledger. Both
    * are read before the ledger: a commit in between is either read now or changes the next check.
    */
-  sync(dataDir: string): { generation: number; synced: boolean } {
+  sync(dataDir: string, check?: () => void): { generation: number; synced: boolean } {
     this.live()
+    check?.()
     this.dataDir = dataDir
-    backfillCjk(this.db)
+    backfillCjk(this.db, check)
+    check?.()
     const stamp = sourceStamp(dataDir)
+    check?.()
     const versions = this.watch.versions(dataDir)
+    check?.()
     const last = this.synced
     if (last && last.stamp === stamp && last.versions === versions)
       return { generation: this.generation(), synced: false }
     this.synced = undefined
-    syncLedger(this.db, dataDir, stamp)
+    syncLedger(this.db, dataDir, stamp, check)
     tighten(this.path)
+    check?.()
     if (stamp !== undefined && versions !== undefined) this.synced = { stamp, versions }
     return { generation: this.generation(), synced: true }
   }

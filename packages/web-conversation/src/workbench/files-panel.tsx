@@ -1,5 +1,6 @@
-import type { SessionWorkspaceListResult, SessionWorkspaceReadResult } from '@agnes/protocol'
-import { fileViewerActions, type UiExtensionContext } from '@agnes/web-client'
+import type { SessionWorkspaceReadResult } from '@agnes/protocol'
+import type { Session } from '@agnes/sdk/browser'
+import { fileViewerActions, type SessionReadiness, type UiExtensionContext } from '@agnes/web-client'
 import {
   appServerErrorMessage,
   Button,
@@ -10,12 +11,25 @@ import {
   SearchBar,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { panelContext } from './context.js'
+import { fileReadScope } from './file-read-scope.js'
 import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
+import { projectionOpenings } from './projection-opening.js'
+import { observeChangesCount } from './tab-counts.js'
+import { useDirectoryListings } from './use-directory-listings.js'
+import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 
 /** At this panel width the tree moves beside the preview instead of above it. */
 export const FILES_SPLIT_WIDTH = 640
@@ -28,8 +42,34 @@ export const WRAP_KEY = 'agnes.workbench.files.wrap'
 export const FILE_TABS_KEY = (sessionId: string) => `agnes.workbench.files.tabs.${sessionId}`
 export const MAX_FILE_TABS = 20
 
-/** The last read of each tab stays cached so switching back shows it while the reread runs. */
-type FileRecord = { file: SessionWorkspaceReadResult | undefined; error: string }
+type PreviewPosition = {
+  session: Session | undefined
+  root: string | undefined
+}
+type PreviewAuthority = { position: PreviewPosition; readiness: SessionReadiness | undefined }
+type FileRecord = { authority: PreviewAuthority; scope: symbol | undefined } & (
+  | { file: SessionWorkspaceReadResult }
+  | { error: string }
+)
+const noSubscription = () => () => {}
+const noSnapshot = () => undefined
+const emptyChanges: ReadonlyMap<string, SessionChange> = new Map()
+
+function completeRevision(path: string, file: SessionWorkspaceReadResult): string | undefined {
+  if (
+    file.path === path &&
+    !path.includes('\\') &&
+    !path.includes('\0') &&
+    !/^[A-Za-z]:/u.test(path) &&
+    path.split('/').every((part) => part && part !== '.' && part !== '..') &&
+    file.binary === false &&
+    file.truncated === false &&
+    typeof file.text === 'string' &&
+    file.revision.length === 64 &&
+    /^[0-9a-f]+$/u.test(file.revision)
+  )
+    return file.revision
+}
 
 type StoredTabs = {
   tabs: string[]
@@ -148,24 +188,33 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   useEffect(() => {
     setHeader(headerId ? document.getElementById(headerId) : null)
   }, [headerId])
-  const { session, timeline, mention, workspace } = panelContext(context)
+  const { session, timeline, mention, workspace, panelVisible = true } = panelContext(context)
   const { t } = context
   useSyncExternalStore(fileViewerActions.subscribe, fileViewerActions.getSnapshot)
-  const [directories, setDirectories] = useState<Record<string, SessionWorkspaceListResult>>({})
-  const [expanded, setExpanded] = useState<string[]>([''])
+  const readsVisible = useWorkspaceReadVisibility(panelVisible)
+  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const opening = timeline && projectionOpenings.get(timeline)
+  const filePosition = useMemo(() => ({ ...authority, opening }), [authority, opening])
+  const readinessStore = context.session?.readiness
+  const readiness = useSyncExternalStore(
+    readinessStore?.subscribe ?? noSubscription,
+    readinessStore?.getSnapshot ?? noSnapshot,
+  )
+  const previewAuthority = useMemo(() => ({ position: filePosition, readiness }), [filePosition, readiness])
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState('')
-  const [records, setRecords] = useState<Record<string, FileRecord>>({})
+  const [records, setRecords] = useState<ReadonlyMap<string, FileRecord>>(() => new Map())
   const [modes, setModes] = useState<Record<string, FileViewMode>>({})
   // Session id whose saved tabs were loaded: persistence must not write the pre-restore empty list.
   const [restoredFor, setRestoredFor] = useState('')
   const [limit, setLimit] = useState(false)
-  const [changes, setChanges] = useState<ReadonlyMap<string, SessionChange>>(new Map())
-  // Folder listing and file reading fail separately: one succeeding never hides the other's failure.
-  const [error, setError] = useState('')
+  const [marks, setMarks] = useState<{
+    position: typeof filePosition
+    scope: symbol | null | undefined
+    files: ReadonlyMap<string, SessionChange>
+  }>()
   const [refresh, setRefresh] = useState(0)
   const [reread, setReread] = useState(0)
-  const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [rules, setRules] = useState(false)
   const [wrap, setWrap] = useState(() => stored(WRAP_KEY) === 'true')
@@ -177,9 +226,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const shownWidth = Math.min(Math.max(treeWidth, TREE_MIN), maxTree)
   // Scroll offsets stay in memory only: a page reload changes the text height they would point into.
   const scroll = useRef<Record<string, number>>({})
-  // Per-path request ordinals discard a superseded read without letting one tab's response write another.
-  const reads = useRef(new Map<string, number>())
-  const previousSession = useRef<typeof session>()
   // A tab click or close moves focus once its DOM update has committed; the tree is the fallback.
   const focusAfter = useRef<string | 'tree' | null>(null)
   useLayoutEffect(() => {
@@ -187,35 +233,49 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     else panel?.style.removeProperty('--workbench-tree-width')
   }, [panel, split, shownWidth])
   const version = timeline?.upto
+  const restored = restoredFor === session?.id
+  const { directories, expanded, setExpanded, loading, error, retry } = useDirectoryListings(
+    filePosition,
+    refresh,
+    version,
+    readsVisible && restored,
+  )
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new session resets the tree and restores its saved tabs.
   useEffect(() => {
     if (!session) return
     const saved = readStoredTabs(session.id)
     // The restored tab is highlighted only when its folders are open, so reveal its row as well.
     setExpanded(['', ...treeFolders(saved?.active ?? '')])
-    setDirectories({})
-    setChanges(new Map())
     setQuery('')
     setTabs(saved?.tabs ?? [])
     setActive(saved?.active ?? '')
     setModes(saved?.modes ?? {})
-    setRecords({})
     setLimit(false)
     scroll.current = {}
     setRestoredFor(session.id)
   }, [session?.id])
-  // A replaced session object is a new read authority: the tabs stay, their cached bytes do not.
-  useLayoutEffect(() => {
-    const previous = previousSession.current
-    previousSession.current = session
-    if (!session || !previous || previous === session || previous.id !== session.id) return
-    setRecords({})
-  }, [session])
   // Only the tab list, the active tab and the view modes are stored; reads and errors are not.
   useEffect(() => {
     if (!session || restoredFor !== session.id) return
     storeTabs(session.id, { tabs, active, modes })
   }, [session, restoredFor, tabs, active, modes])
+  const openPath = useCallback(
+    (path: string) => {
+      if (!path) return
+      if (tabs.includes(path)) {
+        setActive(path)
+        return
+      }
+      if (tabs.length >= MAX_FILE_TABS) {
+        setLimit(true)
+        return
+      }
+      setLimit(false)
+      setTabs([...tabs, path])
+      setActive(path)
+    },
+    [tabs],
+  )
   // A file chip asks for a path: open its folders and show the file tab, or open the folder itself.
   const requested = context.selection as { path?: unknown; directory?: unknown } | undefined
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new request opens its folders and tab once.
@@ -230,39 +290,65 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setExpanded((paths) => [...new Set([...paths, ...ancestors])])
     if (requested.directory !== true) openPath(path)
   }, [session, requested])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate workspace lists.
-  useEffect(() => {
-    let live = true
-    if (!session) return
-    setLoading(true)
-    void Promise.all(expanded.map((path) => session.workspaceList(path)))
-      .then((values) => {
-        if (!live) return
-        setDirectories(Object.fromEntries(values.map((value) => [value.path, value])))
-        setError('')
+  // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
+  const read = useMemo(
+    () => ({ authority: previewAuthority, path: active, refresh, reread, version, t }),
+    [previewAuthority, active, refresh, reread, version, t],
+  )
+  const attempt = useRef<{
+    read: typeof read
+    controller: AbortController
+    scope: symbol | null | undefined
+    finished: boolean
+  }>()
+  const [retryFor, setRetryFor] = useState<PreviewAuthority>()
+  const scopeSource = useMemo(() => fileReadScope(session), [session])
+  const subscribeScope = useCallback(
+    (changed: () => void) => {
+      if (!session) return noSubscription()
+      return scopeSource.subscribe(() => {
+        const next = scopeSource.snapshot()
+        const previous = attempt.current
+        if (
+          previous?.read.authority.position.session === session &&
+          previous.scope !== next &&
+          !previous.finished
+        )
+          previous.controller.abort()
+        changed()
       })
-      .catch((cause) => {
-        if (live)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
-      })
-      .finally(() => {
-        if (live) setLoading(false)
-      })
-    return () => {
-      live = false
+    },
+    [session, scopeSource],
+  )
+  const scope = useSyncExternalStore(subscribeScope, scopeSource.snapshot, noSnapshot)
+  const changes = marks?.position === filePosition && marks.scope === scope ? marks.files : emptyChanges
+  // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh requests current marks.
+  useLayoutEffect(() => {
+    if (!readsVisible || !session || session.closed || scope === null) return
+    const { root, opening } = filePosition
+    const controller = new AbortController()
+    const { signal } = controller
+    const isCurrent = () => !signal.aborted && scopeSource.snapshot() === scope
+    const count =
+      typeof session.workspaceChangeSummary === 'function'
+        ? observeChangesCount({ session, root, upto: version ?? 0, opening, scope }, signal)
+        : undefined
+    const readMarks = async () => {
+      if (typeof session.workspaceChangeSummary === 'function') {
+        const summary = await session.workspaceChangeSummary('marks', { signal })
+        return summary.mode === 'marks' ? summary : undefined
+      }
+      if (typeof session.workspaceChanges === 'function')
+        return await session.workspaceChanges({ scope: 'session' }, { signal })
     }
-  }, [session, expanded, refresh, version, t])
-  // The A / M marks reuse the review tab's session-scope change list; without it rows carry no mark.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate the change list.
-  useEffect(() => {
-    let live = true
-    if (typeof session?.workspaceChanges !== 'function') return
-    session
-      .workspaceChanges({ scope: 'session' })
+    void readMarks()
       .then((result) => {
-        if (live)
-          setChanges(
-            new Map(
+        if (!isCurrent()) return
+        setMarks(
+          result && {
+            position: filePosition,
+            scope,
+            files: new Map(
               result.files.map(({ path, kind, added, removed }) => [
                 path,
                 {
@@ -272,55 +358,119 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
                 },
               ]),
             ),
-          )
-      })
-      .catch(() => {
-        if (live) setChanges(new Map())
-      })
-    return () => {
-      live = false
-    }
-  }, [session, refresh, version])
-  // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh, retry and ledger watermarks re-read the active tab.
-  useEffect(() => {
-    let live = true
-    if (!session || !active) return
-    const path = active
-    const request = (reads.current.get(path) ?? 0) + 1
-    reads.current.set(path, request)
-    // The previous text stays on screen during a reread; an error is stale the moment the read starts.
-    setRecords((previous) => ({ ...previous, [path]: { file: previous[path]?.file, error: '' } }))
-    void session
-      .workspaceRead(path)
-      .then((value) => {
-        if (!live || reads.current.get(path) !== request) return
-        setRecords((previous) => {
-          const current = previous[path]?.file
-          const same =
-            current?.revision === value.revision &&
-            current.text === value.text &&
-            current.binary === value.binary &&
-            current.truncated === value.truncated &&
-            current.size === value.size
-          return { ...previous, [path]: { file: same ? current : value, error: '' } }
-        })
+          },
+        )
+        if (result && 'mode' in result) count?.accept(result.count)
       })
       .catch((cause) => {
-        // A failed read cannot establish continuing visibility (including deletion/revocation).
-        if (!live || reads.current.get(path) !== request) return
-        setRecords((previous) => ({
-          ...previous,
-          [path]: {
-            file: undefined,
-            error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
-          },
-        }))
+        if (!isCurrent()) return
+        setMarks(undefined)
+        count?.refuse(cause)
       })
-    return () => {
-      live = false
+    return () => controller.abort()
+  }, [filePosition, session, scope, scopeSource, refresh, version, readsVisible])
+  const savedRecord = records.get(active)
+  const record =
+    savedRecord?.authority === previewAuthority && savedRecord.scope === scope ? savedRecord : undefined
+
+  // Scope publication retires every copy before paint, including those on inactive tabs.
+  useLayoutEffect(() => {
+    const previous = attempt.current
+    if (previous?.read.authority === previewAuthority && previous.scope !== scope) {
+      if (!previous.finished) previous.controller.abort()
+      setRetryFor(previewAuthority)
     }
-  }, [session, active, refresh, reread, version, t])
+    setRecords((previous) => {
+      const current = [...previous].filter(
+        ([, value]) => value.authority === previewAuthority && value.scope === scope,
+      )
+      return current.length === previous.size ? previous : new Map(current)
+    })
+  }, [previewAuthority, scope])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sample the cached file at dispatch; a read result or scope publication is never a read trigger.
+  useLayoutEffect(() => {
+    const { path, t, authority } = read
+    const { session, root } = authority.position
+    const { readiness } = authority
+    if (!session || !path || !readsVisible || !restored || session.closed) return
+    const startingScope = scopeSource.snapshot()
+    const previous = attempt.current
+    if (previous?.read === read && (previous.finished || previous.scope !== startingScope)) return
+    if (readiness && (readiness.status !== 'ready' || readiness.sessionId !== session.id)) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const current = { read, controller, scope: startingScope, finished: false }
+    attempt.current = current
+    if (startingScope === null) {
+      current.finished = true
+      setRetryFor(authority)
+      return
+    }
+    setRetryFor(undefined)
+    const revision =
+      startingScope !== undefined &&
+      (root || session.cwd) &&
+      record &&
+      'file' in record &&
+      record.scope === startingScope
+        ? completeRevision(path, record.file)
+        : undefined
+    const isCurrent = () =>
+      attempt.current === current &&
+      !signal.aborted &&
+      !session.closed &&
+      scopeSource.snapshot() === startingScope &&
+      readinessStore?.getSnapshot() === readiness
+    if (record && 'error' in record)
+      setRecords((previous) => {
+        const next = new Map(previous)
+        next.delete(path)
+        return next
+      })
+
+    void (async () => {
+      try {
+        const pending =
+          revision && typeof session.workspaceReadIfChanged === 'function'
+            ? session.workspaceReadIfChanged(path, revision, { signal })
+            : session.workspaceRead(path, { signal }).then((file) => ({ unchanged: false as const, file }))
+        const result = await pending
+        if (!isCurrent()) return
+        if (result.unchanged && (!revision || result.path !== path || result.revision !== revision))
+          throw new Error('Workspace revalidation result does not match the file read')
+        current.finished = true
+        setRecords((previous) => {
+          if (!isCurrent()) return previous
+          if (!result.unchanged)
+            return new Map(previous).set(path, {
+              authority,
+              scope: startingScope,
+              file: result.file,
+            })
+          const retained = previous.get(path)
+          if (
+            retained?.authority === authority &&
+            retained.scope === startingScope &&
+            'file' in retained &&
+            retained.file.revision === revision
+          )
+            return previous
+          return new Map(previous).set(path, { authority, scope: startingScope, error: t('workbench.error') })
+        })
+      } catch (cause) {
+        // A failed read cannot establish continuing visibility (including deletion/revocation).
+        if (!isCurrent()) return
+        current.finished = true
+        const error = appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error')
+        setRecords((previous) =>
+          isCurrent() ? new Map(previous).set(path, { authority, scope: startingScope, error }) : previous,
+        )
+      }
+    })()
+    return () => {
+      if (!current.finished) controller.abort()
+    }
+  }, [read, readinessStore, readsVisible, restored, scopeSource])
   // The closed tab's neighbour takes focus; closing the last tab returns focus to the file tree.
   useLayoutEffect(() => {
     const target = focusAfter.current
@@ -336,21 +486,18 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     element?.querySelector<HTMLElement>('[data-testid="file-tab-select"]')?.focus()
     // No dependency list: a queued focus request is applied once the DOM of the commit above exists.
   })
+  const mentionFolder = useCallback((path: string) => mention(path, true), [mention])
+  const toggleFolder = useCallback(
+    (path: string) =>
+      setExpanded((paths) =>
+        paths.includes(path)
+          ? paths.filter((value) => value !== path && !value.startsWith(`${path}/`))
+          : [...paths, path],
+      ),
+    [setExpanded],
+  )
+  const visible = useMemo(() => countVisible(directories, expanded, query), [directories, expanded, query])
   if (!session) return <SettingsState tone="empty">{t('workbench.session')}</SettingsState>
-  const openPath = (path: string) => {
-    if (!path) return
-    if (tabs.includes(path)) {
-      setActive(path)
-      return
-    }
-    if (tabs.length >= MAX_FILE_TABS) {
-      setLimit(true)
-      return
-    }
-    setLimit(false)
-    setTabs([...tabs, path])
-    setActive(path)
-  }
   const activatePath = (path: string) => {
     if (tabs.includes(path)) setActive(path)
   }
@@ -363,8 +510,8 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setLimit(false)
     setTabs(remaining)
     setRecords((previous) => {
-      const next = { ...previous }
-      delete next[path]
+      const next = new Map(previous)
+      next.delete(path)
       return next
     })
     setModes((previous) => {
@@ -394,9 +541,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
       return !value
     })
   const root = directories['']
-  const visible = countVisible(directories, expanded, query)
   const names = tabNames(tabs)
-  const record = records[active]
   return (
     <section
       ref={ref}
@@ -441,10 +586,10 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
           </>,
           header,
         )}
-      {error && (
+      {error !== undefined && (
         <SettingsState tone="error">
-          {error}
-          <Button size="small" onClick={() => setRefresh((value) => value + 1)}>
+          {error || t('workbench.error')}
+          <Button size="small" onClick={retry}>
             {t('workbench.retry')}
           </Button>
         </SettingsState>
@@ -468,14 +613,8 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
               changes={changes}
               t={t}
               select={openPath}
-              mentionFolder={(path) => mention(path, true)}
-              toggle={(path) =>
-                setExpanded((paths) =>
-                  paths.includes(path)
-                    ? paths.filter((value) => value !== path && !value.startsWith(`${path}/`))
-                    : [...paths, path],
-                )
-              }
+              mentionFolder={mentionFolder}
+              toggle={toggleFolder}
             />
             {query.trim() && root && visible === 0 && (
               <p className="workbench-files-note" role="status">
@@ -575,8 +714,14 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
               <FilePreview
                 context={context}
                 path={active}
-                file={record?.file}
-                error={record?.error ?? ''}
+                file={record && 'file' in record ? record.file : undefined}
+                error={
+                  record && 'error' in record
+                    ? record.error
+                    : !record && retryFor === previewAuthority
+                      ? t('workbench.error')
+                      : ''
+                }
                 retry={rereadActive}
                 change={changes.get(active)}
                 workspace={workspace?.name}

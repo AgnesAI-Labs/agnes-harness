@@ -13,6 +13,7 @@ import { HostError } from '@agnes/host-common/errors'
 import {
   createDeferredInvocationQueue,
   DEFERRED_INVOCATION_EVENT,
+  DEFERRED_NOTIFICATION_EVENT,
   type DeferredInvocationLedgerPort,
   DeferredInvocationsService,
   ownerDeferredQueue,
@@ -26,11 +27,18 @@ import {
   type DeferredToolInvocation,
   deferredQueueKind,
 } from '@agnes/plugin-runtime/deferred-contract'
-import type { Actor, DecisionSnapshot, EventEnvelope, JsonValue, UiSurface } from '@agnes/protocol'
-import { expect, it } from 'vitest'
+import type {
+  Actor,
+  DecisionSnapshot,
+  EventEnvelope,
+  InferenceEvent,
+  JsonValue,
+  UiSurface,
+} from '@agnes/protocol'
+import { expect, it, vi } from 'vitest'
 import { assertMigrationSettled } from '../src/runtime/generation/migration-state.js'
 import { deferredQueueFor } from '../src/runtime/sessions/deferred-invocations.js'
-import { createTestHost } from '../testkit/index.js'
+import { createTestHost, type TestHostOptions } from '../testkit/index.js'
 import { fixtureTool } from './fixtures/tool.js'
 
 const actor: Actor = { id: 'human', org: 'local', role: 'owner', deptPath: [], attrs: {} }
@@ -987,15 +995,22 @@ it('treats a sent tool cancel as an unknown external outcome', async () => {
   }
 })
 
-it.each(['allowed-once', 'rejected'] as const)(
-  'retains the Core decision ticket for a deferred tool across reopen: %s',
-  async (verdict) => {
+it.each([
+  ['allowed-once', 'normal'],
+  ['rejected', 'normal'],
+  ['allowed-once', 'receipt-write-failure'],
+  ['rejected', 'receipt-write-failure'],
+] as const)(
+  'delivers the original deferred approval result across reopen: %s (%s)',
+  async (verdict, mode) => {
     const root = await mkdtemp(join(tmpdir(), 'agnes-deferred-decision-'))
     const executions: string[] = []
     const notifications = new Map<string, import('@agnes/protocol').SystemInput>()
     const resultActors = new Map<string, Actor>()
-    const observe = (ctx: LoopContext): LoopContext =>
-      Object.assign(Object.create(ctx), {
+    let loopContext: LoopContext | undefined
+    const observe = (ctx: LoopContext): LoopContext => {
+      loopContext = ctx
+      return Object.assign(Object.create(ctx), {
         input: {
           ...ctx.input,
           async claim(target: 'next-turn' | 'next-step') {
@@ -1008,6 +1023,7 @@ it.each(['allowed-once', 'rejected'] as const)(
           },
         },
       })
+    }
     const loop: LoopFactory = {
       ...defaultLoopFactory,
       id: 'fixture.notifications',
@@ -1076,7 +1092,11 @@ it.each(['allowed-once', 'rejected'] as const)(
         contributions: [],
       },
     }
-    const { host } = await createTestHost({
+    const textReply: InferenceEvent[] = [
+      { type: 'text_delta', delta: 'done' },
+      { type: 'done', reason: 'stop' },
+    ]
+    const hostOptions: TestHostOptions = {
       dataDir: root,
       disableSessionTitle: true,
       packageDirs: {
@@ -1138,16 +1158,11 @@ it.each(['allowed-once', 'rejected'] as const)(
           },
           { type: 'done', reason: 'toolUse' },
         ],
-        [
-          { type: 'text_delta', delta: 'done' },
-          { type: 'done', reason: 'stop' },
-        ],
-        [
-          { type: 'text_delta', delta: 'done' },
-          { type: 'done', reason: 'stop' },
-        ],
+        textReply,
+        textReply,
       ],
-    })
+    }
+    let { host } = await createTestHost(hostOptions)
     try {
       let session = await host.createSession({ key: 'deferred-review', cwd: root })
       await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review' }] })
@@ -1174,6 +1189,7 @@ it.each(['allowed-once', 'rejected'] as const)(
       const run = await session.run({ until: 'turn-end', signal })
       expect(run, JSON.stringify(run)).toMatchObject({ reason: 'parked' })
       const [decision] = await session.decisions.list()
+      if (!decision) throw new Error('missing deferred tool approval')
       expect(decision).toMatchObject({
         request: {
           owner: 'core/tool-permission',
@@ -1185,31 +1201,100 @@ it.each(['allowed-once', 'rejected'] as const)(
       const readAction = async () =>
         (await session.intelligentUi!.read({ sessionId: session.key }, signal)).actions[0]!
       const pending = await readAction()
-      expect(pending).toMatchObject({ status: 'pending-approval', approvalId: decision!.handle.id })
+      expect(pending).toMatchObject({ status: 'pending-approval', approvalId: decision.handle.id })
       expect(executions).toEqual([])
       await session.close()
       session = await host.createSession({ key: 'deferred-review', cwd: root })
-      const queue = deferredQueueFor(session)!.forSession(session.key, session.lane)!
-      expect(await queue.read(pending.invocationId!, signal)).toMatchObject({
+      const queueFor = () => {
+        const queue = deferredQueueFor(session)?.forSession(session.key, session.lane)
+        if (!queue) throw new Error('missing bound Host queue')
+        return queue
+      }
+      const invocationId = pending.invocationId
+      if (!invocationId) throw new Error('missing deferred invocation')
+      expect(await queueFor().read(invocationId, signal)).toMatchObject({
         state: 'pending-approval',
-        approvalId: decision!.handle.id,
+        approvalId: decision.handle.id,
       })
+      let review: DecisionSnapshot | undefined
+      if (mode === 'receipt-write-failure') {
+        const handle = await loopContext?.decisions.request({
+          key: 'other-review',
+          purpose: 'review',
+          subject: {},
+          prompt: 'Review a separate synthetic proposal',
+          options: ['approve', 'reject'],
+        })
+        if (!handle) throw new Error('missing loop review')
+        review = await session.decisions.get(handle)
+        await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review later' }] })
+        expect(await session.run({ until: 'idle', signal })).toMatchObject({ reason: 'parked' })
+        expect(await session.decisions.get(decision.handle)).toEqual(decision)
+        expect(await loopContext?.effects.status(invocationId)).toMatchObject({ status: 'may-have-sent' })
+      }
       await session.decisions.answer(
         {
-          handle: decision!.handle,
-          revision: decision!.revision,
+          handle: decision.handle,
+          revision: decision.revision,
           commandId: 'human-answer',
           response: { option: verdict, value: null },
         },
         { actor, category: 'human', authorize() {} },
       )
+      const terminal = verdict === 'allowed-once' ? 'succeeded' : 'failed'
+      const toolResults = async () =>
+        (await session.scan({ toSeq: session.lastSeq, type: 'tool/result' })).filter(
+          (row) => (row.data as { toolUseId: string }).toolUseId === decision.request.operationId,
+        )
+      let originalResultSeq: number | undefined
+      if (mode === 'receipt-write-failure') {
+        const log = session.d.log
+        const append = log.append.bind(log)
+        const fault = vi.spyOn(log, 'append').mockImplementation(async (events, options) => {
+          if (
+            events.some(
+              (event) =>
+                event.type === DEFERRED_INVOCATION_EVENT &&
+                (event.data as { state: string }).state === terminal,
+            )
+          )
+            throw Object.assign(new Error('Synthetic receipt write failure'), { code: 'EIO' })
+          return append(events, options)
+        })
+        try {
+          expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+            reason: 'error',
+            error: { code: 'EIO', message: 'Synthetic receipt write failure' },
+          })
+        } finally {
+          fault.mockRestore()
+        }
+        const initialResults = await toolResults()
+        expect(initialResults).toHaveLength(1)
+        originalResultSeq = initialResults[0]?.seq
+        expect(await queueFor().read(invocationId, signal)).toMatchObject({
+          state: verdict === 'allowed-once' ? 'executing' : 'pending-approval',
+          approvalId: decision.handle.id,
+          resultSeq: originalResultSeq,
+        })
+        expect(executions).toEqual(verdict === 'allowed-once' ? ['committed'] : [])
+        await host.close()
+        const restarted = await createTestHost({ ...hostOptions, script: [textReply, textReply] })
+        host = restarted.host
+        session = await host.createSession({ key: 'deferred-review', cwd: root })
+        expect(session.op()).toBeNull()
+        expect(await loopContext?.effects.status(invocationId)).toMatchObject({ status: 'responded' })
+        expect(await session.step()).toMatchObject({ outcome: 'running', phase: 'deferred-tool-result' })
+      }
       const resumed = await session.run({ until: 'turn-end', signal })
       const completed = await readAction()
       expect(resumed, JSON.stringify(resumed)).toMatchObject({ reason: 'completed' })
       expect(completed).toMatchObject({ status: verdict === 'allowed-once' ? 'succeeded' : 'rejected' })
-      expect(await queue.read(pending.invocationId!, signal)).toMatchObject({
-        state: verdict === 'allowed-once' ? 'succeeded' : 'failed',
-        approvalId: decision!.handle.id,
+      const finalReceipt = await queueFor().read(invocationId, signal)
+      expect(finalReceipt).toMatchObject({
+        state: terminal,
+        approvalId: decision.handle.id,
+        ...(originalResultSeq === undefined ? {} : { resultSeq: originalResultSeq }),
       })
       await session.intelligentUi!.action(action, session.d.actor, signal)
       await session.run({ until: 'turn-end', signal })
@@ -1229,30 +1314,35 @@ it.each(['allowed-once', 'rejected'] as const)(
         expect.objectContaining({
           source: 'agnes/deferred-invocations',
           type: 'invocation-queued',
-          data: { invocationId: pending.invocationId },
+          data: { invocationId },
         }),
       )
       const calls = await session.scan({ type: 'tool/call', toSeq: session.lastSeq })
       expect(calls.filter((row) => (row.data as { name: string }).name === 'review_commit')).toHaveLength(1)
-      expect(await session.decisions.list()).toHaveLength(1)
-      const settled = await session.decisions.get(decision!.handle)
+      expect(await toolResults()).toHaveLength(1)
+      const delivered = await session.scan({ type: DEFERRED_NOTIFICATION_EVENT, toSeq: session.lastSeq })
+      expect(
+        delivered.filter((row) => (row.data as { receiptSeq: number }).receiptSeq === finalReceipt?.seq),
+      ).toHaveLength(1)
+      expect(await session.decisions.list()).toHaveLength(review ? 2 : 1)
+      if (review) expect(await session.decisions.get(review.handle)).toEqual(review)
+      const settled = await session.decisions.get(decision.handle)
       expect(settled.consumption).toMatchObject({
-        operationId: decision!.request.operationId,
+        operationId: decision.request.operationId,
         effectId: verdict === 'allowed-once' ? expect.any(String) : null,
       })
       if (verdict === 'rejected') {
         const checkpoints = await session.scan({ type: 'x/core/decision-checkpoint', toSeq: session.lastSeq })
         expect(checkpoints).toContainEqual(
           expect.objectContaining({
-            data: { handle: decision!.handle, operationId: decision!.request.operationId },
+            data: { handle: decision.handle, operationId: decision.request.operationId },
           }),
         )
         const effects = await session.scan({ type: 'effect/intent', toSeq: session.lastSeq })
         expect(
           effects.some(
             (row) =>
-              (row.data as { tool?: { toolUseId: string } }).tool?.toolUseId ===
-              decision!.request.operationId,
+              (row.data as { tool?: { toolUseId: string } }).tool?.toolUseId === decision.request.operationId,
           ),
         ).toBe(false)
       }

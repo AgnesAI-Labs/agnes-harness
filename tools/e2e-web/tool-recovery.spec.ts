@@ -52,7 +52,7 @@ test('invalid tool arguments stop after one correction and collapse into a text 
     await expect(page.locator('.turn-final')).not.toContainText('TOOL_ARGS_INVALID')
     await expect(page.getByTestId('approval-card')).toHaveCount(0)
     const timeline = await session.projectUI(undefined, { surface: 'web' })
-    const attempts = timeline.nodes.filter((n) => n.kind === 'tool' && n.name === 'ui_render')
+    const attempts = timeline.nodes.filter((n) => n.kind === 'tool').filter((n) => n.name === 'ui_render')
     expect(attempts).toHaveLength(2)
     expect(attempts.every((n) => n.status === 'failed')).toBe(true)
     expect(timeline.nodes.filter((node) => node.kind === 'approval')).toEqual([])

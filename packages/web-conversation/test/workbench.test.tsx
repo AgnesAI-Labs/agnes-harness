@@ -11,6 +11,7 @@ import { ChangesPanel, ReviewFileAction } from '../src/workbench/changes-panel.j
 import { FilesPanel } from '../src/workbench/files-panel.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
 import { TerminalPanel } from '../src/workbench/terminal-panel.js'
+import { act } from './workbench-act.js'
 
 it('loads directories lazily, previews text and mentions a relative path without submitting', async () => {
   const list = vi.fn(async (path: string) => ({
@@ -321,6 +322,18 @@ it('navigates from file review, renders a read-only diff and ignores results det
     openRecord = vi.fn(() => false)
   const openFacts = vi.fn(() => false),
     disposeFacts = factChainLinks.register(openFacts)
+  const effect = {
+    callSeq: 4,
+    resultSeq: 7,
+    receiptSeq: 6,
+    toolUseId: 'actual-use',
+    laneId: 'main' as string | undefined,
+    tool: 'write',
+    turn: 1,
+    observedAt: '2026-10-09T00:00:00Z',
+    decisionId: 'actual-decision',
+    enforcement: 'full',
+  }
   const file = {
     path,
     kind: 'added',
@@ -331,20 +344,7 @@ it('navigates from file review, renders a read-only diff and ignores results det
     freshness: 'changed',
     afterRevision: revision,
     currentRevision: 'b'.repeat(64),
-    effects: [
-      {
-        callSeq: 4,
-        resultSeq: 7,
-        receiptSeq: 6,
-        toolUseId: 'actual-use',
-        laneId: 'main' as string | undefined,
-        tool: 'write',
-        turn: 1,
-        observedAt: '2026-10-09T00:00:00Z',
-        decisionId: 'actual-decision',
-        enforcement: 'full',
-      },
-    ],
+    effects: [effect],
   }
   const result = {
     scope: 'session',
@@ -364,13 +364,16 @@ it('navigates from file review, renders a read-only diff and ignores results det
     },
   }
   let finishOld: ((value: unknown) => void) | undefined
-  const read = vi.fn(async (input: { path?: string }) =>
-    input.path === 'b.ts'
-      ? new Promise((resolve) => {
-          finishOld = resolve
-        })
-      : result,
-  )
+  let oldSignal: AbortSignal | undefined
+  const read = vi.fn(async (input: { path?: string }, options?: { signal?: AbortSignal }) => {
+    if (input.path !== 'b.ts') return result
+    if (!finishOld)
+      return new Promise((resolve) => {
+        oldSignal = options?.signal
+        finishOld = resolve
+      })
+    return { ...result, selected: { ...result.selected, path: 'b.ts', diff: '+new selection' } }
+  })
   const session = { id: 's', workspaceChanges: read } as unknown as Session
   const context = {
     t: createCatalogTranslator(workbenchLocaleCatalog, 'en'),
@@ -397,7 +400,10 @@ it('navigates from file review, renders a read-only diff and ignores results det
     await vi.waitFor(() =>
       expect(host.querySelector('pre')?.textContent).toContain('+<script>plain text</script>'),
     )
-    expect(read).toHaveBeenCalledWith({ scope: 'session', path, expectedRevision: revision })
+    expect(read).toHaveBeenCalledWith(
+      { scope: 'session', path, expectedRevision: revision },
+      { signal: expect.any(AbortSignal) },
+    )
     expect(host.querySelector('[data-testid=changed-file] .workbench-changes-path')?.textContent).toBe(path)
     expect(host.querySelector('.workbench-change-head .workbench-change-name')?.getAttribute('title')).toBe(
       path,
@@ -421,7 +427,7 @@ it('navigates from file review, renders a read-only diff and ignores results det
     openFacts.mockReturnValue(true)
     flushSync(() => (host.querySelector('[data-testid=changes-provenance]') as HTMLButtonElement).click())
     expect(host.textContent).not.toContain('could not be linked')
-    file.effects[0]!.laneId = undefined
+    effect.laneId = undefined
     openFacts.mockClear()
     flushSync(() => (host.querySelector('[data-testid=changes-provenance]') as HTMLButtonElement).click())
     expect(openFacts).not.toHaveBeenCalled()
@@ -433,7 +439,7 @@ it('navigates from file review, renders a read-only diff and ignores results det
     expect(document.activeElement).toBe(fileButton)
     expect(host.querySelector('pre')).toBeNull()
     const next = {
-      id: 'next',
+      id: session.id,
       workspaceChanges: async () => ({
         ...result,
         selected: undefined,
@@ -442,8 +448,19 @@ it('navigates from file review, renders a read-only diff and ignores results det
     } as unknown as Session
     renderRegion(host, <ChangesPanel context={{ ...context, data: { ...context.data, session: next } }} />)
     await vi.waitFor(() => expect(host.textContent).toContain('owned-next.ts'))
-    finishOld?.({ ...result, selected: { ...result.selected, diff: 'STALE_OLD_SESSION' } })
-    await vi.waitFor(() => expect(host.textContent).not.toContain('STALE_OLD_SESSION'))
+    expect(oldSignal?.aborted).toBe(true)
+    renderRegion(host, <ChangesPanel context={context} />)
+    await vi.waitFor(() => expect(host.querySelector('pre')?.textContent).toContain('new selection'))
+    await act(async () =>
+      finishOld?.({
+        ...result,
+        files: [{ ...file, path: 'stale-old-session.ts' }],
+        selected: { ...result.selected, diff: 'STALE_OLD_SESSION' },
+      }),
+    )
+    expect(host.textContent).not.toContain('stale-old-session.ts')
+    expect(host.textContent).not.toContain('STALE_OLD_SESSION')
+    expect(host.querySelector('pre')?.textContent).toContain('new selection')
     expect(host.querySelector('textarea')).toBeNull()
   } finally {
     disposeFacts()

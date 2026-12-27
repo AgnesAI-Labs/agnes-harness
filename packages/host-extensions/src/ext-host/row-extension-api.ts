@@ -50,6 +50,7 @@ export type RowExtensionApiInput = {
   rowId?: string
   /** Names currently registered by this exact live RowOrigin; supplied only by Host. */
   projectionNames?: () => readonly string[]
+  nativeReview?: () => RegMeta['actionReview']
   hostGrants?: () => import('@agnes/package-manager').HostCapabilityGrant
   sessionWorkDeclared?: boolean
   sessionWorkAuthority?: () => import('./ports.js').SessionWorkAuthority & { dispose(): void }
@@ -320,6 +321,29 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
         if (!lease.allows('toolPrefix', copy.name)) refuse('tool outside lease scope')
         const execute = copy.execute.bind(copy)
         return input.attach('tool', copy.name, (ports) => {
+          const native = input.hostGrants?.().nativeAction === true
+          const actionReview = native ? input.nativeReview?.() : undefined
+          if (
+            native
+              ? copy.name !== 'computer_use' || !actionReview
+              : copy.name.toLowerCase().replace(/^_+|_+$/g, '') === 'computer_use'
+          )
+            refuse('native tool requires authenticated release and active review')
+          // Disclosure and each approval stage must resolve the same service
+          // the Host authenticated for this registration, including after awaits.
+          const actionReviewCurrent = () => {
+            try {
+              input.assertCurrent?.()
+              lease.assertInvocationAlive()
+              return (
+                !signal.aborted &&
+                input.hostGrants?.().nativeAction === true &&
+                input.nativeReview?.() === actionReview
+              )
+            } catch {
+              return false
+            }
+          }
           const projections = projectionReader(
             ports.projections,
             meta,
@@ -341,7 +365,7 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
               const bindWake = input.bindWake
               const sessionModel = currentModelControl(ports, true)?.port
               try {
-                return await execute(args, {
+                const context: typeof tctx = {
                   ...observePluginCapabilities(tctx, input.declaredCapabilities, log),
                   projections,
                   ...(sessionModel ? { sessionModel } : {}),
@@ -430,14 +454,38 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
                         }),
                       }
                     : {}),
-                })
+                }
+                if (actionReview) {
+                  const invocation = tctx.nativeActionInvocation
+                  if (!invocation) throw new Error('Native action review expired')
+                  const assertReviewed = () => {
+                    if (!actionReviewCurrent()) throw new Error('Native action review expired')
+                  }
+                  assertReviewed()
+                  Object.defineProperty(context, 'nativeActionInvocation', {
+                    value: Object.freeze({
+                      invoke(id: string, value: import('@agnes/protocol').JsonValue, requested: AbortSignal) {
+                        const combined = AbortSignal.any([callSignal, requested])
+                        combined.throwIfAborted()
+                        assertReviewed()
+                        return invocation.invoke(id, value, combined)
+                      },
+                    }),
+                  })
+                }
+                return await execute(args, context)
               } finally {
                 finished = true
                 lifetime.abort()
               }
             },
           }
-          return ports.tools.add(wrapped, toolMeta)
+          return ports.tools.add(
+            wrapped,
+            actionReview
+              ? { ...toolMeta, executionDomain: 'host-native-action', actionReview, actionReviewCurrent }
+              : toolMeta,
+          )
         })
       },
     },

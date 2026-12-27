@@ -2,9 +2,13 @@ import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/loc
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
 import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
-import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
-import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { SessionWorkspaceIndex, type SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
+import type {
+  SessionPrincipalOwnership,
+  SessionPrincipalOwnershipIndex,
+} from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
+import type { AgnesContext } from '@agnes/daemon-rpc/local/methods/agnes'
 import type { SessionEntry } from '@agnes/daemon-rpc/local/sessions'
 import type { HostSession } from '@agnes/host'
 import { type EventEnvelope, rpcError } from '@agnes/protocol'
@@ -305,32 +309,111 @@ export async function activateForkOwnership(
 
 const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
+type PageQuery = Omit<Parameters<SessionLister['list']>[0], 'sessionIds'>
+
+function activityWindow(q: PageQuery) {
+  const limit = Math.min(500, Math.max(1, q.limit ?? 50))
+  const after = recencyCursor(q.cursor)
+  return { limit, filters: { q: q.q, cwd: q.cwd, after, limit: limit + 1 } }
+}
+
+type ActivityWorkspace = Pick<SessionWorkspacePort, 'metadata'> & Partial<Pick<SessionWorkspacePort, 'get'>>
+
+function visibleDirectoryKeys(
+  workspaces: Pick<SessionWorkspacePort, 'get'>,
+  live: readonly string[],
+  scope: Iterable<string>,
+) {
+  const liveKeys = new Set(live)
+  return [...scope].filter((key) => liveKeys.has(key) || workspaces.get(key) !== undefined)
+}
+
+function fallbackActivity(
+  keys: Iterable<string>,
+  workspaces: ActivityWorkspace,
+  { q, cwd, after, limit }: ReturnType<typeof activityWindow>['filters'],
+) {
+  return [...keys]
+    .filter((key) => (!q || key.includes(q)) && (cwd === undefined || workspaces.get?.(key) === cwd))
+    .map((key) => {
+      const projected = workspaces.metadata(key)
+      return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
+    })
+    .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
+    .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
+    .slice(0, limit)
+}
+
+export function sessionPageCandidates(
+  registry: Pick<SupervisorRegistry, 'keys'>,
+  workspaces: Pick<SessionWorkspacePort, 'activityPage'>,
+) {
+  return (principalId: string, q: PageQuery) => {
+    let window: ReturnType<typeof activityWindow>
+    try {
+      window = activityWindow(q)
+    } catch {
+      // Let the ordinary list path validate ownership before reporting a malformed cursor.
+      return undefined
+    }
+    return workspaces
+      .activityPage?.({ ...window.filters, principalId, scope: undefined, live: registry.keys() })
+      ?.map(({ key }) => key)
+  }
+}
+
+export function supervisorArchivedList(
+  registry: Pick<SupervisorRegistry, 'keys'>,
+  workspaces: Pick<SessionWorkspacePort, 'get' | 'metadata' | 'activityPage'>,
+  ownership: Pick<SessionPrincipalOwnershipIndex, 'activeArchivedSessionIds'>,
+): NonNullable<AgnesContext['sessionArchivedList']> {
+  return {
+    decode: recencyCursor,
+    activeIds: (principalId, keys) => ownership.activeArchivedSessionIds(principalId, keys),
+    candidates(principalId, filters) {
+      const live = registry.keys()
+      const indexed = workspaces.activityPage?.({
+        ...filters,
+        principalId,
+        archivedOnly: true,
+        scope: undefined,
+        live,
+      })
+      if (indexed) return indexed
+      const keys = visibleDirectoryKeys(workspaces, live, ownership.activeArchivedSessionIds(principalId))
+      return fallbackActivity(keys, workspaces, filters).map(({ key, at }) => ({ key, at }))
+    },
+  }
+}
+
 export function supervisorLister(
   registry: SupervisorRegistry,
-  workspaces: SessionWorkspacePort,
+  workspaces: Pick<SessionWorkspacePort, 'keys' | 'metadata' | 'activityPage'> &
+    Partial<Pick<SessionWorkspacePort, 'get'>>,
 ): SessionLister {
   return {
     async list(q) {
-      const limit = Math.min(500, Math.max(1, q.limit ?? 50))
+      const { limit, filters } = activityWindow(q)
       const scope = q.sessionIds ? new Set(q.sessionIds) : undefined
-      const after = recencyCursor(q.cursor)
-      // The package-owned workspace index is the durable session directory. Unioning live keys
-      // keeps a just-opened session visible even if its index write is being completed, while the
-      // (activity, key) keyset cursor makes a restart-independent page boundary possible.
-      const all = [...new Set([...workspaces.keys(), ...registry.keys()])]
-        .filter((k) => !scope || scope.has(k))
-        .filter((k) => !q.q || k.includes(q.q))
-        .filter((k) => q.cwd === undefined || workspaces.get(k) === q.cwd)
-        // ponytail: one metadata point read per candidate key; move to an indexed ORDER BY on
-        // session_workspaces if local session counts reach the thousands.
-        .map((key) => {
-          const projected = workspaces.metadata(key)
-          // Latest user message first; a session nobody has chatted in yet ranks by creation.
-          return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
-        })
-        .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
-        .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
-      const page = all.slice(0, limit)
+      if (scope?.size === 0) return { items: [] }
+      const live = registry.keys()
+      const indexed = workspaces.activityPage?.({ ...filters, scope, live })
+      let page: Array<{ key: string; at: string; projected: ReturnType<SessionWorkspacePort['metadata']> }>
+      let hasMore: boolean
+      if (indexed && (!scope || indexed.every(({ key }) => scope.has(key)))) {
+        page = indexed
+          .slice(0, limit)
+          .map(({ key, at }) => ({ key, at, projected: workspaces.metadata(key) }))
+        hasMore = indexed.length > limit
+      } else {
+        const keys =
+          scope && workspaces instanceof SessionWorkspaceIndex
+            ? visibleDirectoryKeys(workspaces, live, scope)
+            : [...new Set([...workspaces.keys(), ...live])].filter((key) => !scope || scope.has(key))
+        const all = fallbackActivity(keys, workspaces, filters)
+        page = all.slice(0, limit)
+        hasMore = all.length > limit
+      }
       const items: SessionMetaRow[] = []
       for (const { key, projected } of page) {
         const active = registry.get(key)
@@ -346,10 +429,11 @@ export function supervisorLister(
             // Keep the last durable projection if the worker exits during this read.
           }
         }
-        const cwd = workspaces.get(key)
+        const cwd = workspaces.get?.(key)
         items.push({
           sessionId: key,
           createdAt: projected?.createdAt ?? '',
+          ...(projected?.lastMessageAt ? { lastMessageAt: projected.lastMessageAt } : {}),
           lastSeq: state.lastSeq,
           generation: active?.generation ?? projected?.generation ?? 0,
           // PageSessionMeta requires a string. `default` is the profile's unconfigured sentinel and
@@ -362,7 +446,7 @@ export function supervisorLister(
         })
       }
       const last = page.at(-1)
-      const cursor = all.length > limit && last ? JSON.stringify([last.at, last.key]) : undefined
+      const cursor = hasMore && last ? JSON.stringify([last.at, last.key]) : undefined
       return { items, ...(cursor !== undefined ? { cursor } : {}) }
     },
   }

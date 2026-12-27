@@ -304,7 +304,7 @@ textarea {
 | `--agnes-line-hairline` | 分隔线与控件描边；取文字色的浅色调，高分屏上为一个物理像素宽。 |
 | `--agnes-bg-popover-material` | 菜单与选项列表的表面：浮层色 94% 不透明，叠在背景模糊之上。不透明度不要低于 94%，否则文字对比度无法保证。 |
 | `--agnes-menu-active-bg`、`--agnes-menu-active-text` | 菜单或选择器中指针所在行、键盘当前行的底色与内容色；这一对必须保持 4.5:1。 |
-| `--agnes-switch-track`、`--agnes-switch-knob` | 关闭状态开关的轨道与旋钮；开启状态使用 `--agnes-brand-primary` 与 `--agnes-button-primary-content`。 |
+| `--agnes-switch-track`、`--agnes-switch-knob` | 关闭状态的轨道和旋钮。开启时默认轨道为绿色（`#15803D`），旋钮沿用 `--agnes-switch-knob`。 |
 | `--agnes-segment-track` | 分段控件的轨道。 |
 | `--agnes-bg-control` | 凸起控件的表面：次按钮、弹出按钮和分段控件的选中块。 |
 | `--shadow-control`、`--shadow-control-primary` | 凸起控件的发丝描边与 1px 抬升；主按钮顶部的高光。 |

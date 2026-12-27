@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { lastRebuild } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { historyIndexPath, openHistoryIndex as openPublicIndex } from '../src/index.js'
+import { HistoryIndexError, historyIndexPath, openHistoryIndex as openPublicIndex } from '../src/index.js'
 import * as ledgerSource from '../src/ledger.js'
 import { sourceStamp } from '../src/ledger.js'
 import { EXPLICIT_APPLICATION_ID, upgradeSchema } from '../src/schema.js'
@@ -310,9 +310,11 @@ describe('incremental history sync', () => {
     first.sync(dir)
     first.close()
     const before = dump(path)
-    using db = new DatabaseSync(path)
+    const db = new DatabaseSync(path)
     db.exec("DROP TABLE docs_cjk; DELETE FROM meta WHERE key LIKE 'cjk_%'")
-    const index = open(path)
+    open(path).close()
+    const index = new HistoryIndex(db, path)
+    indexes.push(index)
     // Without a recorded tokenizer version there is no old tokenizer to name: the record stays as built.
     expect(lastRebuild(db)).toEqual({ reason: 'new', at: expect.any(String) })
     const request = {
@@ -327,6 +329,20 @@ describe('incremental history sync', () => {
     expect(index.query(request)).toMatchObject({ items: [], partial: true })
     expect(index.query({ ...request, query: 'kestrel' }).items.length).toBeGreaterThan(0)
     book.say('a', '今日通车计划')
+    const tokens = db.prepare('SELECT 1 FROM docs_cjk LIMIT 1')
+    const meta = db.prepare('SELECT key, value FROM meta ORDER BY key')
+    const saved = meta.all()
+    expect(
+      failure(() =>
+        index.sync(dir, () => {
+          if (db.isTransaction && tokens.get()) throw new HistoryIndexError('DENIED')
+        }),
+      ),
+    ).toMatchObject({ code: 'DENIED' })
+    expect(db.isTransaction).toBe(false)
+    expect(tokens.get()).toBeUndefined()
+    expect(meta.all()).toEqual(saved)
+    expect(index.query(request)).toMatchObject({ items: [], partial: true })
     index.sync(dir)
     expect(index.query(request)).toMatchObject({ items: [{ sessionId: 'a', seq: 2 }], partial: true })
     expect(index.query({ ...request, query: '通车' })).toMatchObject({
@@ -739,9 +755,11 @@ it('invalidates a directory cursor captured while a writer is between 500-row le
     tables.owner(key, 'owner')
   }
   const path = join(dir, 'history-index.db')
-  const writer = open(path)
-  writer.sync(dir)
   const reader = open(path)
+  const db = new DatabaseSync(path)
+  const writer = new HistoryIndex(db, path)
+  indexes.push(writer)
+  writer.sync(dir)
   const query = {
     kind: 'list',
     access: { kind: 'local', principal: 'owner' },
@@ -752,27 +770,42 @@ it('invalidates a directory cursor captured while a writer is between 500-row le
     omitSelf: false,
     limit: 1,
   } as const
-  const openReal = ledgerSource.openLedger
-  let middle: ReturnType<typeof writer.query> | undefined
-  const observe = vi.spyOn(ledgerSource, 'openLedger').mockImplementation((root) => {
-    const book = openReal(root)
-    if (!book) return book
-    return {
-      ...book,
-      events(key, after, limit) {
-        if (after >= 500 && !middle) middle = reader.query(query)
-        return book.events(key, after, limit)
-      },
-    }
-  })
+  const meta = db.prepare('SELECT key, value FROM meta ORDER BY key')
+  const watermark = db.prepare("SELECT value FROM meta WHERE key='ledger_rowid'")
+  const previous = watermark.get()?.value
+  const saved = meta.all()
+  const before = dump(path)
+  const inProgress = db.prepare(`SELECT 1 FROM sessions WHERE session_id='left' AND title='Harbor'
+    AND NOT EXISTS (SELECT 1 FROM docs WHERE text='last message')`)
   try {
+    const cursor = reader.query(query).next
+    if (!cursor) throw new Error('missing cursor before sync')
+    book.title('left', 'Harbor')
     book.many('left', 1200)
-    writer.sync(dir)
+    book.say('left', 'last message')
+    const interrupt = () => {
+      if (inProgress.get()) throw new HistoryIndexError('DENIED')
+    }
+    const beforeCommit = () => {
+      if (watermark.get()?.value !== previous) throw new HistoryIndexError('DENIED')
+    }
+    for (const check of [interrupt, beforeCommit]) {
+      expect(failure(() => writer.sync(dir, check))).toMatchObject({ code: 'DENIED' })
+      expect(db.isTransaction).toBe(false)
+      expect(meta.all()).toEqual(saved)
+      expect(dump(path)).toEqual(before)
+      expect(reader.query({ ...query, cursor }).items).toMatchObject([{ sessionId: 'right' }])
+    }
+    let middle: ReturnType<typeof reader.query> | undefined
+    writer.sync(dir, () => {
+      if (!middle && inProgress.get()) middle = reader.query(query)
+    })
     if (!middle?.next) throw new Error('missing page between ledger pages')
-    expect(reader.query(query).generation).toBeGreaterThan(middle.generation)
-    expect(() => reader.query({ ...query, cursor: middle!.next! })).toThrow(/out of date/)
+    const next = { ...query, cursor: middle.next }
+    expect(reader.query(query).generation).toBe(middle.generation + 1)
+    expect(() => reader.query(next)).toThrow(/out of date/)
+    expectFresh(dir, path)
   } finally {
-    observe.mockRestore()
     book.close()
     tables.close()
   }

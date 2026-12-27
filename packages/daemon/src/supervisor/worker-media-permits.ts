@@ -3,7 +3,12 @@ import type { RequestFrame } from './frames.js'
 import type { WorkerLink } from './worker-link.js'
 import { isWorkerChildAlive } from './worker-process-exit.js'
 
-export type MediaWorker = Readonly<{ generation: number; exited: AbortSignal; hosts(key: string): boolean }>
+export type MediaWorker = Readonly<{
+  generation: number
+  exited: AbortSignal
+  hosts(key: string): boolean
+  channel?(rootKey: string): object | undefined
+}>
 
 export type WorkerRequestHandler = (
   key: string,
@@ -17,7 +22,7 @@ type SharedSlot = {
   link?: WorkerLink | undefined
   generation: number
   child?: ChildProcess
-  channels: ReadonlyMap<string, unknown>
+  channels: ReadonlyMap<string, { readonly alive?: boolean }>
 }
 
 /** Only the authenticated, currently hosted generation can negotiate original reads. */
@@ -33,14 +38,29 @@ export function bindWorkerRequests(
     const slot = current()
     if (!shared || slot?.link !== link || slot.generation !== hello.workerGeneration) return undefined
     if (hello.artifactMedia === 1 && !media) {
-      if (!slot.child || !isWorkerChildAlive(slot.child)) return undefined
+      const { child, generation } = slot
+      if (!child || !isWorkerChildAlive(child)) return undefined
       // A socket closing does not prove that a native render has stopped.
       const exit = new AbortController()
-      slot.child.once('exit', () => exit.abort())
+      child.once('exit', () => exit.abort())
       media = {
-        generation: slot.generation,
+        generation,
         exited: exit.signal,
         hosts: (key) => slot === current() && slot.link === link && slot.channels.has(key),
+        channel: (rootKey) => {
+          if (
+            slot !== current() ||
+            slot.link !== link ||
+            slot.generation !== generation ||
+            slot.child !== child ||
+            !link.alive ||
+            exit.signal.aborted ||
+            !isWorkerChildAlive(child)
+          )
+            return
+          const channel = slot.channels.get(rootKey)
+          if (channel?.alive === true) return channel
+        },
       }
     }
     return dispatch(frame.sessionKey, frame, signal, true, media)

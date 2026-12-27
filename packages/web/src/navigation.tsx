@@ -134,11 +134,8 @@ export function renderWorkspaceOptions(
 
 /**
  * The sidebar list. The default view keeps the host's paged projection: three peer sections
- * (置顶 / 临时会话 / 工作区), archived sessions hidden. Every other combination needs the whole
- * list, so it renders the inventory instead — flattened, mixing archived rows in, or showing only
- * the archived ones. With `leading` and the single-list view, the same data renders just the
- * pinned and chats rows, for the slot above the section heading; the grouped view renders those
- * sections inside the list, so the leading slot stays empty.
+ * (置顶 / 项目 / 临时会话), archived sessions hidden. Other views share the inventory. Only the
+ * main list requests pages; the flat leading slot renders pinned and chat rows from the same data.
  */
 export function SessionNavigation(props: {
   options: SidebarNavigationOptions

@@ -300,13 +300,16 @@ describe('mcp.servers.oauth.status / mcp.servers.oauth.status.set', () => {
       const store = new McpResourceStore(directory, scope, statusOnlyAdapter())
       const service = testService(createResourceControlService(store))
       await createOAuthServer(service, oauthDefinition)
-      await store.observeWorker(profile, [needsSignIn('oauth-server')])
+      const serverId = oauthDefinition.serverId
+      const before = await store.observedStatus(profile, serverId)
+      await store.observeWorker(profile, [needsSignIn(serverId)])
 
-      await store.observeWorker(profile, [ready('oauth-server')])
+      await store.observeWorker(profile, [ready(serverId)])
 
-      await expect(authorizationOf(service, 'oauth-server')).resolves.toEqual({
+      await expect(authorizationOf(service, serverId)).resolves.toEqual({
         authorizationStatus: 'authorized',
       })
+      expect(await store.observedStatus(profile, serverId)).toEqual(before)
     })
 
     it('other statuses leave the recorded authorization alone', async () => {

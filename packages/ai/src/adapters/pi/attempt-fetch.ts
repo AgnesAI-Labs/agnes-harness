@@ -5,9 +5,10 @@ import type { Api, Model } from '@earendil-works/pi-ai'
 import type { AdapterStreamOptions } from '../../adapter.js'
 import { sha256Hex } from '../../hash.js'
 import { observeBounded } from '../../passive-observer.js'
-import { responseRetryPolicy } from '../../retry.js'
-import { observeBadRequest } from './bad-request-response.js'
+import { type RetryCooldownCode, responseRetryPolicy } from '../../retry.js'
+import { observeAdmissionResponse } from './bad-request-response.js'
 import type { physicalPrefixCapture } from './cache-breakpoint.js'
+import type { framePayload } from './computer-frames.js'
 import type { BadRequestBody } from './errors.js'
 import { networkFailure, watchResponse } from './network.js'
 import { sendRefused } from './physical-send.js'
@@ -18,10 +19,10 @@ import { responseMeta } from './translate.js'
 export function attemptTransport(
   opts: AdapterStreamOptions,
   transforms: Array<{ event: string; ext: string }>,
-  checkPayloadBytes: (size: number) => void,
+  checkPayloadBytes: (size: number, extraBytes: number) => void,
   send: typeof fetch,
   finishGraceMs: number | undefined,
-  onMinimum: (retryCount: number, deadline: number) => void,
+  onMinimum: (retryCount: number, resumeAt: number, code: RetryCooldownCode) => void,
   physical: Readonly<{
     api: string
     route: string
@@ -31,6 +32,7 @@ export function attemptTransport(
     drained: Promise<void>
     signal: AbortSignal
   }>,
+  frames: ReturnType<typeof framePayload>,
 ) {
   const missingUsage = new WeakSet<ResponseMeta>()
   const finishing = new WeakMap<ResponseMeta, () => void>()
@@ -38,6 +40,7 @@ export function attemptTransport(
   const retryPolicies = new WeakMap<ResponseMeta, ReturnType<typeof responseRetryPolicy>>()
   // Private per-response evidence. Only the protocol's existing metadata is copied into events.
   const badRequests = new WeakMap<ResponseMeta, { verdict: BadRequestBody }>()
+  const admissionRefusals = new WeakSet<ResponseMeta>()
   const physicalIds = new WeakMap<ModelAdapterAttemptObservation, string>()
   let refused = false
   const fetchBody = (
@@ -49,29 +52,60 @@ export function attemptTransport(
     let fetches = 0
     return async (input, init) => {
       const attemptId = fetches++ === 0 ? observed.attemptId : randomUUID()
-      const request = new Request(input, init)
-      const bytes = new Uint8Array(await request.clone().arrayBuffer())
-      checkPayloadBytes(bytes.byteLength)
-      const body = decodedOutputBody(bytes, request.headers.get('content-encoding'), physical.localLimit)
-      const sentHash = sha256Hex(bytes)
-      opts.reportSent?.({ sentHash, transforms })
-      const reportRequest = opts.reportRequest
-      if (reportRequest) {
-        try {
-          await observeBounded(request.signal, () =>
-            reportRequest(JSON.parse(new TextDecoder().decode(body)), attemptId),
-          )
-        } catch {
-          /* JSON capture is passive and never includes transport headers. */
+      admissionRefusals.delete(wire)
+      let request = new Request(input, init)
+      const encoding = request.headers.get('content-encoding')
+      let bytes: Uint8Array<ArrayBuffer>
+      let extraBytes = 0
+      if (frames) {
+        if (encoding && encoding !== 'identity') throw new Error('Encoded computer frame request')
+        const body = await request.text()
+        request.signal.throwIfAborted()
+        opts.signal.throwIfAborted()
+        const payload = frames(body)
+        extraBytes = payload.extraBytes
+        bytes = new TextEncoder().encode(payload.body)
+      } else bytes = new Uint8Array(await request.clone().arrayBuffer())
+      let sentHash: string
+      let limits: ReturnType<typeof physicalOutput>
+      try {
+        checkPayloadBytes(bytes.byteLength, extraBytes)
+        const body = decodedOutputBody(bytes, encoding, physical.localLimit)
+        sentHash = sha256Hex(bytes)
+        opts.reportSent?.({ sentHash, transforms })
+        if (frames) {
+          const headers = new Headers(request.headers)
+          headers.delete('content-length')
+          request = new Request(request.url, {
+            method: request.method,
+            headers,
+            signal: request.signal,
+            body: bytes,
+            redirect: 'error',
+            cache: 'no-store',
+          })
+        } else if (opts.reportRequest) {
+          const reportRequest = opts.reportRequest
+          try {
+            await observeBounded(request.signal, () =>
+              reportRequest(JSON.parse(new TextDecoder().decode(body)), attemptId),
+            )
+          } catch {
+            /* JSON capture is passive and never includes transport headers. */
+          }
         }
+        limits = physicalOutput(
+          physical.api,
+          body,
+          physical.req.sampling?.maxTokens,
+          !!opts.beforePhysicalSend,
+        )
+      } finally {
+        // Request copied the body. Clear the working buffer before asynchronous authorization.
+        if (frames) bytes.fill(0)
       }
       observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
-      const { uncovered, ...output } = physicalOutput(
-        physical.api,
-        body,
-        physical.req.sampling?.maxTokens,
-        !!opts.beforePhysicalSend,
-      )
+      const { uncovered, ...output } = limits
       if (opts.beforePhysicalSend || uncovered) {
         try {
           if (refused) throw new Error()
@@ -107,15 +141,20 @@ export function attemptTransport(
         if (
           !response.ok &&
           !policy.refused &&
-          policy.retryAt !== undefined &&
+          policy.resumeAt !== undefined &&
           (response.status === 408 || response.status === 429 || response.status >= 500)
         )
-          onMinimum(retryCount, policy.retryAt)
+          onMinimum(
+            retryCount,
+            policy.resumeAt,
+            response.status === 429 ? 'RATE_LIMIT' : response.status === 408 ? 'TIMEOUT' : 'TRANSPORT',
+          )
         Object.assign(wire, responseMeta(response))
-        if (response.status === 400) {
-          const observation: { verdict: BadRequestBody } = { verdict: 'conflict' }
-          badRequests.set(wire, observation)
-          observation.verdict = await observeBadRequest(response, model, request.signal)
+        const singleSend = opts.retry === false && !!opts.beforePhysicalSend && fetches === 1
+        if (!frames && (response.status === 400 || (response.status === 429 && singleSend))) {
+          const receipt = await observeAdmissionResponse(response, model, request.signal)
+          if (receipt.badRequest) badRequests.set(wire, { verdict: receipt.badRequest })
+          if (singleSend && fetches === 1 && receipt.refusedBeforeInference) admissionRefusals.add(wire)
         } else badRequests.delete(wire)
         if (finishGraceMs !== undefined && response.ok) missingUsage.add(wire)
         return watchResponse(
@@ -141,6 +180,7 @@ export function attemptTransport(
     failures,
     retryPolicies,
     badRequests,
+    admissionRefusals,
     physicalIds,
     refused: () => refused,
     fetchBody,

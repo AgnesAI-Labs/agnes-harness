@@ -15,11 +15,13 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
       resolveDir: web,
       contents: `
         import { PermissionPickerControl } from '@agnes/web-admin/permission-picker'
+        import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
         import { Button, createRegionRenderer, Icon, IconButton, Tooltip } from '@agnes/web-ui'
         import { ModelPickerControl } from './src/model-picker'
         import { SessionSearchButton } from './src/regions/session-tools'
         import { WorkspacePickerControl } from './src/workspace-picker-control'
         import { zhT } from './test/helpers/locale'
+        setLocaleTranslator(zhT)
         const rows = ['Project', 'Desktop', 'Documents'].map(name => ({
           name, path: '/work/' + name, available: true, lastUsedAt: null, sessionCount: 0,
         }))
@@ -29,8 +31,10 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
         }
         const root = createRegionRenderer(document.querySelector('.composer-meta-start'))
         root.render(<>
-          <WorkspacePickerControl workspace={workspace} hidden={false} t={zhT} onWorkspace={() => {}} onSelect={() => {}} />
-          <div className="composer-controls" id="composer">
+          <WorkspacePickerControl workspace={workspace} hidden={false} t={zhT} onWorkspace={() => {}} onSelect={row => {
+            document.body.dataset.selectedWorkspace = row === 'chats' ? row : row.path
+          }} />
+          <div className="composer-controls">
             <Tooltip title="上传文件">
               <Button id="composer-attach" appearance="ghost" aria-label="上传文件"><Icon name="plus" /></Button>
             </Tooltip>
@@ -59,8 +63,10 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     loader: { '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"production"' },
   })
+  // The browser shell sets this state before laying out the docked sidebar's icon buttons.
+  await page.setViewportSize({ width: 1080, height: 760 })
   await page.setContent(
-    '<!doctype html><html lang="zh-CN" data-agnes-input="pointer"><body><aside class="sidebar"></aside><div class="composer-meta" style="position:fixed;left:16px;bottom:100px"><div class="composer-meta-start"></div></div></body></html>',
+    '<!doctype html><html lang="zh-CN" data-agnes-input="pointer"><body data-sidebar-layout="docked"><aside class="sidebar"></aside><div class="composer-meta" style="position:fixed;left:16px;bottom:100px"><div class="composer-meta-start"></div></div></body></html>',
   )
   await page.addStyleTag({
     content: [
@@ -77,7 +83,8 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     const button = page.locator(`#${id}`)
     await button.hover()
     const hint = page.getByRole('tooltip')
-    await expect(hint).toHaveText((await button.getAttribute('aria-label'))!)
+    await expect(hint).toHaveText(id === 'session-search' ? '搜索会话' : '收起侧栏')
+    await expect(button).toHaveAccessibleDescription(id === 'session-search' ? '搜索会话' : '收起侧栏')
     const surface = page.locator('.agh-tooltip:visible .ant-tooltip-container')
     await expect(surface).toHaveCSS('background-color', 'rgb(31, 35, 41)')
     await expect(surface).toHaveCSS('border-radius', '8px')
@@ -130,7 +137,13 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     if (width === 390) await workspace.press('Enter')
     else await workspace.click()
     const popup = page.getByRole('dialog', { name: '选择工作区', exact: true })
-    await expect(popup.getByRole('searchbox')).toBeFocused()
+    const search = popup.getByRole('searchbox', { name: '搜索项目' })
+    await expect(search).toBeFocused()
+    await expect(workspace).toHaveAttribute('aria-expanded', 'true')
+    await expect(popup.getByRole('button', { name: 'Project', exact: true })).toHaveAttribute(
+      'aria-current',
+      'true',
+    )
     const surface = page.locator('.workspace-picker-surface:visible')
     await expect(surface.locator('.ant-popover-container')).toHaveCSS('width', '242px')
     await expect(surface).toHaveCSS('animation-name', 'none')
@@ -138,10 +151,22 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     if (!box || !anchor) throw new Error('Missing picker geometry')
     expect(box.y + box.height).toBeLessThanOrEqual(anchor.y)
     expect(box.x + box.width).toBeLessThanOrEqual(width)
+    expect(box.x).toBeGreaterThanOrEqual(0)
     expect(await workspace.boundingBox()).toEqual(anchor)
     await page.keyboard.press('Escape')
     await expect(popup).toBeHidden()
     await expect(workspace).toBeFocused()
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
+
+    await workspace.press('Enter')
+    const folder = width === 1080 ? 'Documents' : 'Desktop'
+    await search.fill(folder.toLowerCase())
+    await expect(popup.getByRole('button', { name: 'Project', exact: true })).toHaveCount(0)
+    const option = popup.getByRole('button', { name: folder, exact: true })
+    await expect(option).toBeInViewport({ ratio: 1 })
+    await option.click()
+    await expect(page.locator('body')).toHaveAttribute('data-selected-workspace', `/work/${folder}`)
+    await expect(popup).toBeHidden()
 
     const permission = page.locator('#composer-permission')
     const permissionAnchor = await permission.boundingBox()
@@ -170,7 +195,9 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     }
     await expect(page.locator('.permission-picker-surface:visible')).toHaveCSS('filter', 'none')
     await expect(permissionSurface.locator('.permission-picker-title')).toBeVisible()
-    const currentPermission = permissionSurface.getByRole('option', { selected: true })
+    const listbox = permissionSurface.getByRole('listbox')
+    await expect(listbox).toBeFocused()
+    const currentPermission = listbox.getByRole('option', { selected: true })
     await expect(currentPermission).toHaveCSS('height', '40px')
     if (width === 1080) {
       const box = await permissionSurface.boundingBox()
@@ -189,5 +216,6 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     }
     await page.keyboard.press('Escape')
     await expect(permissionSurface).toBeHidden()
+    await expect(permission).toBeFocused()
   }
 })

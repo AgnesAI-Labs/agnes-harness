@@ -565,6 +565,10 @@
         },
         "filter": {
           "$ref": "#/$defs/AttachFilter"
+        },
+        "workspaceReadOnAttach": {
+          "const": true,
+          "description": "Request workspace read negotiation for this attachment only when initialize advertised ai.agnes.harness.workspaceReadOnAttach."
         }
       }
     },
@@ -583,6 +587,41 @@
         },
         "resolvedProfileHash": {
           "type": ["string", "null"]
+        },
+        "workspaceReadOnAttach": {
+          "description": "Workspace read capabilities granted for this attachment. Omitted unless requested and at least one capability is granted. Each flag implies only its corresponding cancellation method (session.workspace.list, session.workspace.read or session.workspace.changes).",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceListBatch"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceReadIfChanged"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceChangeSummary"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            }
+          ]
         }
       }
     },
@@ -1508,6 +1547,45 @@
         }
       }
     },
+    "SessionJobsReadVersion": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SessionJobsReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "ifVersion": { "$ref": "#/$defs/SessionJobsReadVersion" }
+      }
+    },
+    "SessionJobsReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version", "snapshot"],
+          "properties": {
+            "changed": { "const": true },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" },
+            "snapshot": { "$ref": "#/$defs/SessionJobsReadResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version"],
+          "properties": {
+            "changed": { "const": false },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" }
+          }
+        }
+      ]
+    },
     "SessionJobsControlParams": {
       "oneOf": [
         {
@@ -1828,6 +1906,77 @@
         }
       }
     },
+    "SessionWorkspaceListBatchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "items"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "description": "The runtime must also require paths and request IDs to be separately unique within the batch.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "requestId"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!(?:[^/]+/)*\\.{1,2}(?:/|$))(?:[^/\\\\\\u0000]+(?:/[^/\\\\\\u0000]+)*)?$",
+                "description": "Canonical slash-separated path relative to the workspace, or the empty string for its root."
+              },
+              "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    "SessionWorkspaceListBatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "The runtime must match the request length and order, check each index and successful result path, and limit the serialized UTF-8 response to 4 MiB.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "result"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "result": { "$ref": "#/$defs/SessionWorkspaceListResult" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "error"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "error": {
+                    "enum": [
+                      "WORKSPACE_PATH_DENIED",
+                      "WORKSPACE_PATH_INVALID",
+                      "WORKSPACE_PATH_NOT_FOUND",
+                      "SESSION_READ_CANCELLED"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "SessionWorkspaceReadParams": {
       "type": "object",
       "additionalProperties": false,
@@ -1850,6 +1999,39 @@
         "truncated": { "type": "boolean" },
         "text": { "type": "string", "maxLength": 1048576 }
       }
+    },
+    "SessionWorkspaceReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "path", "revision"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "SessionWorkspaceReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "path", "revision"],
+          "properties": {
+            "unchanged": { "const": true },
+            "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "file"],
+          "properties": {
+            "unchanged": { "const": false },
+            "file": { "$ref": "#/$defs/SessionWorkspaceReadResult" }
+          }
+        }
+      ]
     },
     "SessionWorkspaceChangesParams": {
       "type": "object",
@@ -2111,6 +2293,56 @@
         }
       }
     },
+    "SessionWorkspaceChangeSummaryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "mode"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "mode": { "enum": ["count", "marks"] }
+      }
+    },
+    "SessionWorkspaceChangeSummaryResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded"],
+          "properties": {
+            "mode": { "const": "count" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded", "files"],
+          "properties": {
+            "mode": { "const": "marks" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" },
+            "files": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "kind"],
+                "properties": {
+                  "path": { "type": "string", "maxLength": 4096 },
+                  "kind": { "enum": ["added", "modified"] },
+                  "added": { "type": "integer", "minimum": 0 },
+                  "removed": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "ApprovalGrantListParams": {
       "type": "object",
       "additionalProperties": false,
@@ -2227,866 +2459,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {}
-    },
-    "ComputerUseLockedPackageMutationStatus": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["activationReady", "recoveryReady", "blockers"],
-      "properties": {
-        "activationReady": { "type": "boolean" },
-        "recoveryReady": { "type": "boolean" },
-        "blockers": {
-          "type": "array",
-          "maxItems": 6,
-          "uniqueItems": true,
-          "items": {
-            "enum": [
-              "environment-unavailable",
-              "mutation-engine-unavailable",
-              "publisher-keyring-unavailable",
-              "safe-extraction-unavailable",
-              "store-directory-unavailable",
-              "trusted-directory-handle-unavailable"
-            ]
-          }
-        }
-      }
-    },
-    "ComputerUseStatusResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "runtime", "blockers"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "blocked" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "blocked" },
-                "reason": { "enum": ["p0-evidence-incomplete", "runtime-unavailable"] }
-              }
-            },
-            "runtime": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "startAttempted"],
-              "properties": {
-                "state": { "const": "not-started" },
-                "startAttempted": { "const": false }
-              }
-            },
-            "blockers": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": {
-                "enum": [
-                  "release-provenance-incomplete",
-                  "compatibility-evidence-incomplete",
-                  "platform-acceptance-incomplete",
-                  "feature-disabled",
-                  "platform-unsupported",
-                  "driver-not-prepared",
-                  "driver-preparing",
-                  "driver-prepare-failed"
-                ]
-              }
-            },
-            "lockedPackageMutations": { "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "runtime", "blockers", "driver"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "ready" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": {
-                  "enum": ["windows-verified-driver", "macos-verified-driver", "linux-verified-driver"]
-                }
-              }
-            },
-            "runtime": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "startAttempted", "activeSessions"],
-              "properties": {
-                "state": { "enum": ["idle", "running"] },
-                "startAttempted": { "type": "boolean" },
-                "activeSessions": { "type": "integer", "minimum": 0 }
-              }
-            },
-            "blockers": { "type": "array", "maxItems": 0 },
-            "driver": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["platform", "version", "publisher"],
-              "properties": {
-                "platform": { "enum": ["win32", "darwin", "linux"] },
-                "version": { "type": "string", "minLength": 1, "maxLength": 64 },
-                "publisher": { "type": "string", "minLength": 1, "maxLength": 256 }
-              }
-            },
-            "lockedPackageMutations": { "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus" }
-          }
-        }
-      ]
-    },
-    "ComputerUsePermissionsStatusResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "unavailable" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "blocked" },
-                "reason": { "const": "p0-evidence-incomplete" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "not-run" },
-                "reason": { "const": "production-driver-admission-disabled" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "linux-no-os-grant-required" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "windows-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "windows-no-os-grant-required" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "granted" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-granted" },
-                "accessibility": { "const": true },
-                "screenRecording": { "const": true }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-missing" },
-                "accessibility": { "const": false },
-                "screenRecording": { "type": "boolean" }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "required" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason", "accessibility", "screenRecording"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "macos-tcc-permissions-missing" },
-                "accessibility": { "const": true },
-                "screenRecording": { "const": false }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "probe"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "unknown" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "macos-verified-driver" }
-              }
-            },
-            "probe": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "failed" },
-                "reason": { "const": "macos-tcc-probe-failed" }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "ComputerUseDoctorParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "include": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
-        },
-        "skip": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
-        }
-      }
-    },
-    "ComputerUseDoctorResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "blocked"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "blocked"
-                },
-                "reason": {
-                  "const": "p0-evidence-incomplete"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "not-run"
-                },
-                "reason": {
-                  "const": "production-driver-admission-disabled"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "ready" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "passed" },
-                "reason": { "const": "linux-driver-health-and-identity-verified" }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "ready"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "windows-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "passed"
-                },
-                "reason": {
-                  "const": "windows-driver-health-and-identity-verified"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "failed" },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "ready" },
-                "reason": { "const": "linux-verified-driver" }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": { "const": "failed" },
-                "reason": { "const": "linux-driver-health-or-identity-failed" }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "ready"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "macos-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "passed"
-                },
-                "reason": {
-                  "const": "macos-driver-health-and-identity-verified"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "failed"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "windows-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "failed"
-                },
-                "reason": {
-                  "const": "windows-driver-health-or-identity-failed"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "failed"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "const": "macos-verified-driver"
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "failed"
-                },
-                "reason": {
-                  "const": "macos-driver-health-or-identity-failed"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status", "admission", "checks"],
-          "properties": {
-            "schemaVersion": {
-              "const": 1
-            },
-            "status": {
-              "const": "unreachable"
-            },
-            "admission": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "ready"
-                },
-                "reason": {
-                  "enum": ["windows-verified-driver", "macos-verified-driver", "linux-verified-driver"]
-                }
-              }
-            },
-            "checks": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["state", "reason"],
-              "properties": {
-                "state": {
-                  "const": "unavailable"
-                },
-                "reason": {
-                  "const": "live-driver-doctor-unavailable"
-                }
-              }
-            },
-            "lockedPackageMutations": {
-              "$ref": "#/$defs/ComputerUseLockedPackageMutationStatus"
-            }
-          }
-        }
-      ]
-    },
-    "ComputerUseOperationStartParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["kind"],
-      "properties": {
-        "kind": { "enum": ["install", "update", "restart"] }
-      }
-    },
-    "ComputerUseOperationStatusParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" }
-      }
-    },
-    "ComputerUseOperationIdParams": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["operationId"],
-      "properties": {
-        "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" }
-      }
-    },
-    "ComputerUseOperationResult": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "status"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "not-found" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "queued" },
-            "phase": { "const": "queued" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update"] },
-            "state": { "enum": ["running", "cancelling"] },
-            "phase": { "enum": ["installing", "restarting"] },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "const": "restart" },
-            "state": { "enum": ["running", "cancelling"] },
-            "phase": { "const": "restarting" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "outcome"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update"] },
-            "state": { "const": "succeeded" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "outcome": { "enum": ["installed", "already-current", "repaired", "lkg-restored"] }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "outcome"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "const": "restart" },
-            "state": { "const": "succeeded" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "outcome": { "const": "restarted" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs",
-            "failure"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "failed" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 },
-            "failure": { "const": "operation-failed" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "schemaVersion",
-            "status",
-            "operationId",
-            "kind",
-            "state",
-            "phase",
-            "startedAtMs",
-            "updatedAtMs"
-          ],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "status": { "const": "found" },
-            "operationId": { "type": "string", "pattern": "^cu-[a-zA-Z0-9-]{1,128}$" },
-            "kind": { "enum": ["install", "update", "restart"] },
-            "state": { "const": "cancelled" },
-            "phase": { "const": "complete" },
-            "startedAtMs": { "type": "integer", "minimum": 0 },
-            "updatedAtMs": { "type": "integer", "minimum": 0 }
-          }
-        }
-      ]
     },
     "AuthClaimParams": {
       "oneOf": [
@@ -3719,6 +3091,224 @@
         }
       }
     },
+    "ComputerAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "enum": [
+            "invoke",
+            "paste",
+            "click",
+            "scroll",
+            "drag",
+            "wait",
+            "handoff",
+            "getCapabilities",
+            "listApps",
+            "findApps",
+            "getApp",
+            "launchApp",
+            "activate",
+            "show",
+            "listWindows",
+            "getState",
+            "screenshot",
+            "listActions",
+            "getActionSchema",
+            "performAction",
+            "setValue",
+            "selectText",
+            "typeText",
+            "pressKey",
+            "sendKeyEvent",
+            "toggleMouse",
+            "mouseMove",
+            "moveWindow",
+            "resizeWindow",
+            "minimizeWindow",
+            "restoreWindow",
+            "closeWindow",
+            "unknown"
+          ]
+        },
+        "phase": {
+          "enum": ["waiting", "verifying", "executing", "settled"]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "appLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": ["ax", "vision", "som"]
+            },
+            "direction": { "enum": ["down", "up"] },
+            "button": {
+              "enum": ["left", "right", "middle"]
+            },
+            "count": {
+              "enum": [1, 2]
+            },
+            "selection": {
+              "enum": ["text", "cursor_before", "cursor_after"]
+            },
+            "valueKind": {
+              "enum": ["text"]
+            },
+            "lines": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "deltaLinesX": {
+              "type": "integer",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "deltaLinesY": {
+              "type": "integer",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "key": {
+              "enum": [
+                "Space",
+                "Backspace",
+                "Delete",
+                "Home",
+                "End",
+                "PageUp",
+                "PageDown",
+                "Tab",
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Enter",
+                "Escape",
+                "meta+n",
+                "meta+a",
+                "shift+Tab",
+                "ctrl+b",
+                "ctrl+f",
+                "meta+ArrowUp",
+                "meta+ArrowDown",
+                "shift+meta+ArrowUp",
+                "shift+meta+ArrowDown",
+                "shift+ArrowLeft",
+                "shift+ArrowRight",
+                "meta",
+                "ctrl",
+                "alt",
+                "shift",
+                "b",
+                "f",
+                "shift+ArrowUp",
+                "shift+ArrowDown",
+                "alt+ArrowLeft",
+                "alt+ArrowRight",
+                "alt+shift+ArrowLeft",
+                "alt+shift+ArrowRight",
+                "meta+ArrowLeft",
+                "meta+ArrowRight",
+                "meta+shift+ArrowLeft",
+                "meta+shift+ArrowRight",
+                "meta+shift+ArrowUp",
+                "meta+shift+ArrowDown"
+              ]
+            },
+            "command": {
+              "enum": ["new_note", "new_document"]
+            },
+            "open": {
+              "enum": ["open", "select"]
+            }
+          }
+        },
+        "outcome": {
+          "enum": [
+            "confirmed",
+            "sent",
+            "unknown",
+            "not_sent",
+            "not_applied",
+            "already_satisfied",
+            "failed",
+            "waiting_for_user",
+            "paused",
+            "cancelled",
+            "expired",
+            "revoked"
+          ]
+        },
+        "errorCode": {
+          "enum": [
+            "DESKTOP_UNAVAILABLE",
+            "SESSION_LOCKED",
+            "INPUT_ISOLATED",
+            "NATIVE_UNAVAILABLE",
+            "UNVERIFIED_HELPER",
+            "HELPER_RUNNING",
+            "STALE_SNAPSHOT",
+            "IMAGE_VALIDATION_FAILED",
+            "IMAGE_DELIVERY_FAILED",
+            "CAPTURE_ENUMERATION_FAILED",
+            "CAPTURE_FAILED",
+            "ENCODE_FAILED",
+            "CATALOG_TIMEOUT",
+            "CATALOG_UNAVAILABLE",
+            "READ_FAILED",
+            "READ_TIMEOUT",
+            "PREPARE_FAILED",
+            "STALE_REVIEW",
+            "NOT_CURRENT",
+            "DIRECT_INPUT_REQUIRED",
+            "BLOCKED",
+            "NO_DRAFT",
+            "VERIFY_REQUIRED",
+            "INVALID_RESULT",
+            "DESKTOP_PEER_MISMATCH",
+            "DESKTOP_UPDATE_REQUIRED",
+            "PERMISSION_REQUIRED",
+            "APP_APPROVAL_UNAVAILABLE",
+            "APP_ACCESS_TIMED_OUT",
+            "ACCESS_CANCELLED",
+            "APP_ACCESS_REVOKED",
+            "AMBIGUOUS_APP",
+            "WINDOW_NOT_EXPOSED",
+            "NOT_RUNNING",
+            "STALE_TARGET",
+            "CONTROL_LOST",
+            "INVALID_REQUEST",
+            "USER_BUSY",
+            "RESOURCE_BUSY",
+            "DESKTOP_QUEUE_TIMEOUT",
+            "VISION_UNAVAILABLE",
+            "FRAME_EXPIRED",
+            "PARTIAL",
+            "READBACK_FAILED",
+            "CLEANUP_FAILED",
+            "UNKNOWN_OUTCOME"
+          ]
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
     "UINode": {
       "oneOf": [
         {
@@ -4008,6 +3598,7 @@
               "type": "string",
               "maxLength": 512
             },
+            "computerAction": { "$ref": "#/$defs/ComputerAction" },
             "argsPreview": {
               "type": "string",
               "maxLength": 2048
@@ -4166,15 +3757,6 @@
                 "package": { "type": "string", "minLength": 1, "maxLength": 128 },
                 "role": { "type": "string", "minLength": 1, "maxLength": 128 },
                 "mcpServer": { "type": "string", "minLength": 1, "maxLength": 128 }
-              }
-            },
-            "reconcile": {
-              "type": "object",
-              "description": "Present when Core asks whether a tool call whose result never arrived actually ran (decision owner core/unknown-outcome): the tool it asks about. The allowed options mean it ran; rejected means it did not.",
-              "additionalProperties": false,
-              "required": ["tool"],
-              "properties": {
-                "tool": { "type": "string", "maxLength": 256 }
               }
             },
             "rewrite": {
@@ -7104,6 +6686,11 @@
     "SessionLegacyListParams": {
       "type": "object",
       "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["q", "cursor"],
+        "properties": { "q": { "type": "object", "required": ["exactSessionId"] } }
+      },
       "properties": {
         "includePromptTitles": {
           "type": "boolean",
@@ -7112,7 +6699,25 @@
         "q": {
           "type": "object",
           "additionalProperties": false,
+          "not": {
+            "anyOf": [
+              { "type": "object", "required": ["exactSessionId", "cwd"] },
+              { "type": "object", "required": ["exactSessionId", "prefix"] },
+              { "type": "object", "required": ["exactSessionId", "text"] },
+              { "type": "object", "required": ["exactSessionId", "archivedOnly"] }
+            ]
+          },
           "properties": {
+            "exactSessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Look up one known session ID without a cursor or other filters. Send only when initialize reports ai.agnes.harness.sessionExactLookup === true."
+            },
+            "archivedOnly": {
+              "const": true,
+              "description": "Request archived sessions in a non-sidebar list. Send only when initialize reports ai.agnes.harness.sessionArchivedList === true. May be combined with ordinary filters and a cursor."
+            },
             "cwd": {
               "type": "string"
             },
@@ -7128,7 +6733,7 @@
         },
         "cursor": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 4096
         },
         "limit": {
           "type": "integer",
@@ -7170,6 +6775,15 @@
         }
       }
     },
+    "ModelSwitchRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "id"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
     "SessionSetModelParams": {
       "type": "object",
       "additionalProperties": false,
@@ -7195,7 +6809,19 @@
           "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "ifModelSwitch": {
+          "anyOf": [{ "$ref": "#/$defs/ModelSwitchRef" }, { "type": "null" }]
         }
+      }
+    },
+    "SessionSetModelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effectiveFromSeq"],
+      "properties": {
+        "effectiveFromSeq": { "type": "integer", "minimum": 1 },
+        "modelSwitch": { "$ref": "#/$defs/ModelSwitchRef" }
       }
     },
     "SessionSetYoloParams": {
@@ -10587,6 +10213,19 @@
         }
       }
     },
+    "ManagedInputCountParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "ManagedInputCountResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0, "maximum": 512 }
+      }
+    },
     "ManagedInputDecideParams": {
       "type": "object",
       "additionalProperties": false,
@@ -10654,6 +10293,10 @@
         "query": {
           "type": "string",
           "maxLength": 256
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
       }
     },
@@ -10675,7 +10318,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
+      }
+    },
+    "SessionReadCancelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "requestId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
     },
     "SessionReferenceCancelParams": {
@@ -10723,6 +10379,26 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "folders": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Workspace folders for a supported browse request with includeFolders: true.",
+          "required": ["paths", "truncated"],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "maxItems": 40,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+)*$",
+                "description": "A nonempty slash-separated path relative to the current workspace."
+              }
+            },
+            "truncated": { "type": "boolean", "description": "Whether the directory results were clipped." }
+          }
         }
       }
     },

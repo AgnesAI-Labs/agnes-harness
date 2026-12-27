@@ -24,7 +24,13 @@ import {
   REMOTE_FRONTEND_WS,
   remoteFrontendSessionPath,
 } from '@agnes/protocol'
-import type { InitializeInfo, LedgerEvent } from '@agnes/sdk/browser'
+import {
+  type ClientEvent,
+  type ConnectionState,
+  Emitter,
+  type InitializeInfo,
+  type LedgerEvent,
+} from '@agnes/sdk/browser'
 import type { ClientContext, DshSlotProps } from '@agnes/web-client'
 import { act, createElement, type ReactNode, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -591,7 +597,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
     )
     if (state === 'failed-page') list.mockRejectedValueOnce(new Error('first sidebar page unavailable'))
     const client = {
-      initialize: vi.fn(async () => ({ platform })),
+      initialize: vi.fn(async (): Promise<InitializeInfo> => ({ ...(await initialized()), platform })),
       on: vi.fn(),
       close: vi.fn(async () => undefined),
       request: vi.fn(async (method: string, _params: unknown) =>
@@ -1798,7 +1804,10 @@ describe('web session selection', () => {
     if (surface === 'desktop') {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-session="old"]')).not.toBeNull()
-        expect(new URL(location.href).searchParams.get('new')).toBe('1')
+        const address = new URL(location.href).searchParams
+        expect(address.get('new')).toBe('1')
+        expect(address.has('desktop')).toBe(false)
+        expect(address.has('session')).toBe(false)
         expect(document.querySelector('.composer-workspace-picker')?.hasAttribute('hidden')).toBe(false)
         expect(document.getElementById('session-usage')?.hidden).toBe(true)
       })
@@ -2202,18 +2211,21 @@ describe('web session selection', () => {
             : { diagnosticId: '00000000-0000-4000-8000-000000000001' },
       })
       const create = vi.fn()
-      sdk.createClient.mockReturnValue({
+      const events = new Emitter<ClientEvent>()
+      const client = {
         apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
         close: vi.fn(async () => undefined),
+        connectionState: 'connected' as ConnectionState,
         initialize: vi.fn(initialized),
-        on: vi.fn(),
+        on: events.on.bind(events),
         config: {
           get: vi.fn(async () => ({ configured: true })),
           providers: vi.fn(async () => ({ providers: [] })),
         },
         workspace: { list: vi.fn(async () => ({ items: [] })) },
         session: { list: vi.fn(async () => ({ items: [{ sessionId: 'old', title: 'Old' }] })), new: create },
-      })
+      }
+      sdk.createClient.mockReturnValue(client)
       binding.loadWebSession
         .mockRejectedValueOnce(error)
         .mockResolvedValue({ session: old, offPermission: vi.fn() })
@@ -2224,7 +2236,6 @@ describe('web session selection', () => {
         kind === 'missing-profile' ? '旧配置文件已缺失' : '00000000-0000-4000-8000-000000000001',
       )
 
-      const client = sdk.createClient.mock.results.at(-1)?.value
       const recoveryButtons = [...notice.querySelectorAll<HTMLButtonElement>('button')]
       const [retry, newTask] = recoveryButtons
       expect(retry).toBeDefined()
@@ -2233,8 +2244,13 @@ describe('web session selection', () => {
       if (kind === 'missing-profile') {
         const pendingLoad = deferred<{ session: SessionDouble; offPermission: ReturnType<typeof vi.fn> }>()
         binding.loadWebSession.mockImplementationOnce(() => pendingLoad.promise)
-        const event = (name: string) => client.on.mock.calls.find(([key]: [string]) => key === name)?.[1]()
-        event('reconnecting')
+        const emitReconnect = (event: 'reconnecting' | 'reconnected') => {
+          // The SDK publishes the new state before broadcasting the lifecycle event.
+          client.connectionState = event === 'reconnected' ? 'connected' : 'reconnecting'
+          events.emit('connectionStateChanged', client.connectionState)
+          events.emit(event, event === 'reconnected' ? { attempts: 1 } : { reason: 'eof' })
+        }
+        emitReconnect('reconnecting')
         expect((document.getElementById('new') as HTMLButtonElement).disabled).toBe(true)
         for (const control of recoveryButtons) {
           expect(control.disabled).toBe(true)
@@ -2244,7 +2260,7 @@ describe('web session selection', () => {
         expect(binding.loadWebSession).toHaveBeenCalledTimes(1)
         expect(new URL(location.href).searchParams.get('session')).toBe('old')
         expect(notice.textContent).toContain('旧配置文件已缺失')
-        event('reconnected')
+        emitReconnect('reconnected')
         await vi.waitFor(() => expect(retry.disabled).toBe(false))
         expect(newTask.disabled).toBe(false)
         retry.click()
@@ -3535,8 +3551,29 @@ describe('web session selection', () => {
     ).toEqual(['第二条提示词', ...followUps])
     expect(titleList).toHaveBeenCalledTimes(reads)
     const composer = document.getElementById('prompt') as HTMLTextAreaElement
-    composer.value = '尚未发送的草稿'
-    composer.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(send.disabled).toBe(true)
+    composer.focus()
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        composer,
+        '尚未发送的草稿',
+      )
+      composer.setSelectionRange(2, 4)
+      composer.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(send.disabled).toBe(false)
+    expect(document.activeElement).toBe(composer)
+    expect([composer.selectionStart, composer.selectionEnd]).toEqual([2, 4])
+    const composingEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    composer.dispatchEvent(composingEnter)
+    expect(composingEnter.defaultPrevented).toBe(false)
+    expect(running.followUp).toHaveBeenCalledTimes(followUps.length)
     const removeItemId = pendingInputs[1]?.itemId
     // Delete is the line's icon action: named for the message it removes, its tooltip says 删除.
     const remove = document
@@ -3993,9 +4030,12 @@ describe('image composer submissions', () => {
       [{ type: 'text', text: '请解释这张图' }, imageReference(imagePngBytes, 'image/png', 'one.png')],
       { references: [] },
     )
-    await vi.waitFor(() => expect(draft.value).toBe('请解释这张图'))
-    expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png')
-    expect(document.querySelector('.agh-notifications')?.textContent).toContain('follow-up rejected')
+    // The text returns at once; the attachment and the notice follow with the next render.
+    await vi.waitFor(() => {
+      expect(draft.value).toBe('请解释这张图')
+      expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png')
+      expect(document.querySelector('.agh-notifications')?.textContent).toContain('follow-up rejected')
+    })
   })
 
   it('accepts an image as a file attachment when the selected model has only text input', async () => {
@@ -4188,7 +4228,7 @@ describe('session action review regressions', () => {
       (item) => item.textContent === label,
     )
 
-  async function boot(paged: { value: boolean }, narrow = false) {
+  async function boot(paged: { value: boolean }, narrow = false, inventoryOnly = false) {
     installPublicFixture()
     if (narrow)
       vi.stubGlobal(
@@ -4222,8 +4262,8 @@ describe('session action review regressions', () => {
         rename,
         open: vi.fn(async () => old),
         load: vi.fn(async () => old),
-        list: vi.fn(async (query: { q?: unknown }) =>
-          paged.value && !query.q
+        list: vi.fn(async (query: { q?: unknown; limit?: number }) =>
+          paged.value && !query.q && !(inventoryOnly && query.limit === 500)
             ? {
                 items: Array.from({ length: 100 }, (_, i) => ({
                   sessionId: `recent-${i}`,
@@ -4241,8 +4281,7 @@ describe('session action review regressions', () => {
     return { old, rename, on }
   }
 
-  it('retains a renamed paged-out current session through the next transcript render', async () => {
-    const { rename, old, on } = await boot({ value: false })
+  async function renameCurrent() {
     await act(async () => document.querySelector<HTMLButtonElement>('#task-title')?.click())
     const titleInput = document.getElementById('task-title-input') as HTMLInputElement
     expect(titleInput).not.toBeNull()
@@ -4254,6 +4293,22 @@ describe('session action review regressions', () => {
       document.querySelector<HTMLButtonElement>('[data-testid="task-title-save"]')?.click(),
     )
     await vi.waitFor(() => expect(document.getElementById('task-title-input')).toBeNull())
+  }
+
+  it('updates a renamed session that only the flat inventory has loaded', async () => {
+    await boot({ value: true }, false, true)
+    const { sessionInventory } = await import('../src/session-inventory.js')
+    await sessionInventory.ensureLoaded()
+    const current = () => sessionInventory.getSnapshot().rows.find((row) => row.sessionId === 'old')
+    expect(current()?.title).toBe('改名前')
+    expect(document.querySelector('#sessions [data-session="old"]')).toBeNull()
+    await renameCurrent()
+    expect(current()).toMatchObject({ title: '改名后', titleSource: 'user' })
+  })
+
+  it('retains a renamed paged-out current session through the next transcript render', async () => {
+    const { rename, old, on } = await boot({ value: false })
+    await renameCurrent()
     expect(rename).toHaveBeenCalledOnce()
     expect(document.getElementById('task-title')?.textContent).toBe('改名后')
     const prior = old.projectUIOpening.mock.calls.length
@@ -4350,6 +4405,36 @@ describe('sidebar recency', () => {
     await vi.waitFor(() => expect(order()).toContain('manual'))
     expect(new URL(location.href).searchParams.get('session')).toBe('old')
     expect(document.getElementById('task-title')?.textContent).toBe('旧任务')
+    const selected = () =>
+      document.querySelector<HTMLElement>('#sessions [aria-current="page"]')?.dataset.session
+    const newButton = () => document.getElementById('new') as HTMLButtonElement
+    expect(selected()).toBe('old')
+    expect(newButton().disabled).toBe(false)
+
+    const pendingLoad = deferred<{ session: SessionDouble; offPermission: ReturnType<typeof vi.fn> }>()
+    binding.loadWebSession.mockImplementationOnce(() => pendingLoad.promise)
+    document.querySelector<HTMLButtonElement>('#sessions [data-session="other"]')?.click()
+    await vi.waitFor(() => expect(newButton().disabled).toBe(true))
+    const other = session('other', async () => idleTimeline('other', { route: 'local', id: 'model-a' }))
+    pendingLoad.resolve({ session: other, offPermission: vi.fn() })
+    await vi.waitFor(() => {
+      expect(selected()).toBe('other')
+      expect(newButton().disabled).toBe(false)
+    })
+
+    const send = document.getElementById('send') as HTMLButtonElement
+    const prompt = document.getElementById('prompt') as HTMLTextAreaElement
+    expect(send.disabled).toBe(true)
+    editPrompt('继续讨论')
+    expect(send.disabled).toBe(false)
+    prompt.setSelectionRange(2, 2)
+    prompt.dispatchEvent(new Event('select', { bubbles: true }))
+    expect(selected()).toBe('other')
+    expect(send.disabled).toBe(false)
+    expect(newButton().disabled).toBe(false)
+    editPrompt('')
+    expect(send.disabled).toBe(true)
+    expect(selected()).toBe('other')
   })
 })
 
@@ -4482,6 +4567,7 @@ describe('incremental opening', () => {
     installPublicFixture()
     const on = vi.fn()
     const old = session('old', opening)
+    const btw = vi.fn(async () => 'Side answer')
     configure?.(old)
     const list = vi.fn(async (_query?: { q?: { prefix?: string } }) => ({
       items: [{ sessionId: 'old', ...(titled ? { title: '旧任务' } : {}) }],
@@ -4496,7 +4582,7 @@ describe('incremental opening', () => {
         providers: vi.fn(async () => ({ providers: [] })),
       },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
-      session: { list, load: vi.fn(async () => old) },
+      session: { list, load: vi.fn(async () => old), btw },
       // Like every other client double here since approvals are looked up by decision: none pending.
       approval: { list: vi.fn(async () => ({ decisions: [] })), decide: vi.fn(async () => undefined) },
       ...clientOverrides,
@@ -4505,7 +4591,7 @@ describe('incremental opening', () => {
     await bootApp()
     const emit = (event: string, payload: unknown) =>
       on.mock.calls.find(([name]) => name === event)?.[1](payload)
-    return { old, list, emit }
+    return { old, list, emit, btw }
   }
 
   const finishedTurn: UITimeline['turns'][number] = {
@@ -4583,31 +4669,84 @@ describe('incremental opening', () => {
     }
   })
 
-  it('reads session controls while the opening is out and applies them only after it', async () => {
-    const opening = deferred<UITimeline>()
-    const returned = {
-      seq: 3,
-      action: 'cancel',
-      outcome: 'requested',
-      details: { returned: [{ content: [{ type: 'text', text: 'Returned draft' }] }] },
-    }
-    const { old } = await bootWith(
-      () => opening.promise,
-      true,
-      (old) => old.controls.mockImplementation(async () => controlState([returned])),
-    )
-    const prompt = document.getElementById('prompt') as HTMLTextAreaElement
-    await vi.waitFor(() => expect(old.projectUIOpening).toHaveBeenCalled())
-    await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(prompt.value).not.toContain('Returned draft')
-    expect(document.body.textContent).toContain('正在准备会话')
-    opening.resolve({ ...idleTimeline('old'), upto: 4 })
-    await vi.waitFor(() => expect(prompt.value).toContain('Returned draft'))
-    await vi.waitFor(() =>
-      expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
-    )
-  })
+  it.each(['ordinary', 'ask', 'edit', 'switch'])(
+    'reads session controls while the opening is out and applies them only after it: %s',
+    async (mode) => {
+      const opening = deferred<UITimeline>()
+      const content = [
+        { type: 'text', text: 'Returned draft' },
+        ...(mode === 'ordinary'
+          ? []
+          : [{ type: 'file', name: 'returned.txt', mimeType: 'text/plain', data: 'eA==' }]),
+      ]
+      const returned = {
+        seq: 3,
+        action: 'cancel',
+        outcome: 'requested',
+        details: { returned: [{ content }] },
+      }
+      const { old, btw } = await bootWith(
+        () => opening.promise,
+        true,
+        (old) =>
+          old.controls.mockResolvedValueOnce(controlState([returned])).mockResolvedValue(controlState()),
+      )
+      const prompt = document.getElementById('prompt') as HTMLTextAreaElement
+      await vi.waitFor(() => expect(old.projectUIOpening).toHaveBeenCalled())
+      await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
+      const question = ' /btw private question'
+      if (mode !== 'ordinary') editPrompt(question)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(prompt.value).not.toContain('Returned draft')
+      expect(document.body.textContent).toContain('正在准备会话')
+      opening.resolve({ ...idleTimeline('old'), upto: 4 })
+      await vi.waitFor(() => expect(releaseRuntime?.session.readiness.getSnapshot()?.status).toBe('ready'))
+      const marker = 'agnes-return:old:3'
+      const stored = () =>
+        Array.from({ length: sessionStorage.length }, (_, i) =>
+          sessionStorage.getItem(sessionStorage.key(i) ?? ''),
+        )
+      if (mode !== 'ordinary') {
+        expect(prompt.value).toBe(question)
+        expect(stored().join('')).not.toContain('private question')
+        expect(sessionStorage.getItem(marker)).toBeNull()
+        expect(document.querySelector('.composer-file-preview')).toBeNull()
+        if (mode === 'switch') {
+          const next = session('next', async () => idleTimeline('next'))
+          binding.loadWebSession.mockResolvedValueOnce({ session: next, offPermission: vi.fn() })
+          await selectionController.open?.('next')
+          editPrompt('other draft')
+          expect(prompt.value).toBe('other draft')
+          expect(document.querySelector('.composer-file-preview')).toBeNull()
+          expect(sessionStorage.getItem(marker)).toBeNull()
+          await selectionController.open?.('old')
+        } else if (mode === 'ask') {
+          submit(question)
+          await vi.waitFor(() =>
+            expect(btw).toHaveBeenCalledWith('old', 'private question', expect.anything()),
+          )
+        } else {
+          editPrompt('/btw')
+          expect(sessionStorage.getItem(marker)).toBeNull()
+          editPrompt('main')
+        }
+      }
+      const draft = mode === 'edit' ? 'main\nReturned draft' : 'Returned draft'
+      await vi.waitFor(() => expect(prompt.value).toBe(draft))
+      expect(stored()).toContain(draft)
+      expect(sessionStorage.getItem(marker)).toBe('pending')
+      if (mode !== 'ordinary') {
+        await vi.waitFor(() => expect(document.querySelectorAll('.composer-file-preview')).toHaveLength(1))
+        expect(document.querySelector('.composer-file-preview')?.textContent).toContain('returned.txt')
+      }
+      expect(old.prompt).not.toHaveBeenCalled()
+      expect(old.followUp).not.toHaveBeenCalled()
+      expect(old.steer).not.toHaveBeenCalled()
+      await vi.waitFor(() =>
+        expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
+      )
+    },
+  )
 
   it('keeps the composer preparing until the session controls arrive after the opening', async () => {
     const controls = deferred<ReturnType<typeof controlState>>()
@@ -4783,18 +4922,22 @@ describe('incremental opening', () => {
     expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
   })
 
-  it('restores the settings page and subpage named by the startup address', async () => {
+  it.each([
+    { surface: 'web session link', address: 'session=old' },
+    { surface: 'desktop session link', address: 'desktop=1&session=old' },
+    { surface: 'desktop settings link', address: 'desktop=1' },
+  ])('restores the settings page and subpage for a $surface', async ({ address }) => {
     await bootWith(
       async () => idleTimeline('old'),
       true,
-      () => {
-        history.replaceState(null, '', '/?session=old&settings=model/add-account')
-      },
+      () => history.replaceState(null, '', `/?${address}&settings=model/add-account`),
     )
     await vi.waitFor(() => expect((document.getElementById('config') as HTMLDialogElement).open).toBe(true))
     await vi.waitFor(() => expect(document.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
-    expect(new URL(location.href).searchParams.get('settings')).toBe('model/add-account')
-    expect(new URL(location.href).searchParams.get('session')).toBe('old')
+    const params = new URL(location.href).searchParams
+    expect(params.get('settings')).toBe('model/add-account')
+    expect(params.get('session')).toBe('old')
+    expect(params.has('new')).toBe(false)
   })
 
   it('points to a pending approval before the loaded window without offering a verdict', async () => {
@@ -4818,12 +4961,12 @@ describe('incremental opening', () => {
       { approval: { list: decisions, decide: vi.fn(async () => undefined) } },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    // The automatic search of earlier pages ends without the decision: the card says where it is.
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    // No decision was found. The only available action is to fetch records.
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     expect(approval.textContent).not.toContain('已过期')
     const buttons = [...approval.querySelectorAll('button')].map((button) => button.textContent)
-    expect(buttons).toEqual(['定位审批'])
-    // «定位审批» looks the decision up again, by its id, instead of giving up.
+    expect(buttons).toEqual(['查找记录'])
+    // «查找记录» looks the decision up again, by its id, instead of giving up.
     const lookups = decisions.mock.calls.length
     approval.querySelector('button')?.click()
     await vi.waitFor(() => expect(decisions.mock.calls.length).toBeGreaterThan(lookups))
@@ -4844,6 +4987,33 @@ describe('incremental opening', () => {
     },
   })
 
+  it('does not revive a retired decision after an opening or a gap', async () => {
+    const list = vi.fn(async () => ({
+      decisions: [
+        {
+          handle: { sessionId: 's', id: 't-1' },
+          revision: 1,
+          request: {
+            owner: 'core/unknown-outcome',
+            spec: { prompt: 'Did it run?', options: ['allowed-once', 'rejected'] },
+          },
+        },
+      ],
+    }))
+    const decide = vi.fn()
+    const { old, emit } = await bootWith(async () => parkedTimeline(), true, undefined, {
+      approval: { list, decide },
+    })
+    await vi.waitFor(() => expect(list).toHaveBeenCalledWith('s'))
+    const openings = old.projectUIOpening.mock.calls.length
+    emit('gap', { sessionId: 'old', earliestSeq: 1 })
+    await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBeGreaterThan(openings))
+    expect(document.querySelector('#approval [data-testid="approval-card"]')).toBeNull()
+    expect(document.getElementById('status')?.dataset.state).not.toBe('approval')
+    expect(document.body.textContent).not.toContain('Did it run?')
+    expect(decide).not.toHaveBeenCalled()
+  })
+
   it('says it is looking while it loads earlier pages for a pending approval', async () => {
     await bootWith(
       async () => parkedTimeline(),
@@ -4857,7 +5027,12 @@ describe('incremental opening', () => {
       },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
     expect(approval.querySelectorAll('button')).toHaveLength(0)
   })
 
@@ -4954,7 +5129,7 @@ describe('incremental opening', () => {
   it('looks for the approval again after a reopen, and ignores gaps of other sessions', async () => {
     const { old, emit } = await bootWith(async () => parkedTimeline())
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     const openings = old.projectUIOpening.mock.calls.length
     emit('gap', { sessionId: 'other', earliestSeq: 1 })
     emit('generationChanged', { sessionId: 'other', generation: 2 })
@@ -4968,7 +5143,12 @@ describe('incremental opening', () => {
     old.projectUIHistory.mockImplementation(() => new Promise(() => undefined))
     emit('gap', { sessionId: 'old', earliestSeq: 1 })
     await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBe(openings + 1))
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
   })
 })
 
@@ -5043,25 +5223,14 @@ it.each([false, true])(
   },
 )
 
-it('renders Computer Use in the application and retires its late operation reply on pagehide', async () => {
+it('opens the plugins list for the retired Computer Use link without querying the legacy driver', async () => {
   installPublicFixture()
   history.replaceState(null, '', '/?page=plugins&tab=plugins.computer-use#test-launcher-token')
-  let finish!: (value: unknown) => void
-  const pending = new Promise<unknown>((resolvePromise) => {
-    finish = resolvePromise
-  })
   const listSkins = vi.fn(async () => ({ revision: 'fixture', skins: [] }))
   const call = vi.fn(async (method: string) => {
     if (method === '_agnes/v1/voice.settings.get')
       return { revision: '0'.repeat(64), settings: structuredClone(DEFAULT_VOICE_SETTINGS) }
-    if (method.endsWith('operation.start')) return pending
-    if (method.endsWith('operation.status')) return { status: 'not-found' }
-    if (method.endsWith('permissions.status')) return { status: 'granted' }
-    return {
-      status: 'ready',
-      driver: { platform: 'darwin', version: 'fixture' },
-      runtime: { state: 'idle', startAttempted: false },
-    }
+    return {}
   })
   sdk.createClient.mockReturnValue({
     call,
@@ -5078,37 +5247,13 @@ it('renders Computer Use in the application and retires its late operation reply
     session: { list: vi.fn(async () => ({ items: [] })) },
   })
   await bootApp()
-  // This page is lazy-loaded; cold module loading can outlast waitFor's one-second default.
-  await vi.waitFor(
-    () =>
-      expect(
-        document.querySelector('[data-testid=computer-use-capability]'),
-        `${location.href}\n${document.body.textContent?.slice(-3500)}`,
-      ).not.toBeNull(),
-    { timeout: 10_000 },
-  )
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-more-toggle]')?.click()
-  await vi.waitFor(() =>
-    expect(document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.disabled).toBe(
-      false,
-    ),
-  )
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.click()
-  await vi.waitFor(() =>
-    expect(call).toHaveBeenCalledWith('_agnes/v1/computerUse.operation.start', { kind: 'update' }),
-  )
-  window.dispatchEvent(new Event('pagehide'))
-  const pane = document.querySelector('[data-testid=computer-use-capability]')
-  const before = pane?.innerHTML
-  const requests = call.mock.calls.length
-  const skinReads = listSkins.mock.calls.length
-  window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
-  finish({ status: 'found', operationId: 'retired', kind: 'update', state: 'running', phase: 'installing' })
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
-  expect(pane?.innerHTML).toBe(before)
-  expect(call.mock.calls).toHaveLength(requests)
-  expect(listSkins.mock.calls).toHaveLength(skinReads)
-  expect(call.mock.calls.some(([method]) => method.endsWith('operation.cancel'))).toBe(false)
+  await vi.waitFor(() => expect(document.querySelector('[data-capability="search"]')).not.toBeNull(), {
+    timeout: 10000,
+  })
+  expect(
+    document.querySelector('[data-capability="computer-use"], [data-testid="computer-use-capability"]'),
+  ).toBeNull()
+  expect(call.mock.calls.filter(([method]) => method.startsWith('_agnes/v1/computerUse.'))).toEqual([])
 })
 
 // Opt-in synthetic sampling of the actual app entry; report files live outside the repository.

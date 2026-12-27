@@ -114,6 +114,8 @@ loop 省略版本时必须恰好安装一个版本。显式版本必须匹配；
 | `sandbox` | Host 的 `local` | 启动选择、首个 workspace 绑定，变更需重启。 |
 | `child-agent` | Base 的 `in-process` | 用 `defineKind` 定义，`childAgents` 保留类型化外观。可选 `acp` 默认不加载。fiber 卸载会中止 provider 生命周期并释放所属 handle；能力检查与会话 allowlist 继续有效。 |
 
+上表列出有专用一致性测试入口的八个类型。会话级的 [`memoryKind`](../../packages/extension-api/src/memory.ts) 另行定义，提供器通过 `open` 打开记忆会话。
+
 ## 插件阶梯
 
 每一级都可以独立学习：**0 使用**——选择插件和 preset；**1 Skill**——编写 `SKILL.md`；**2 连接**——配置 MCP；**3 Tool**——编写 JS/TS 工具；**4 Panel**——添加客户端面板；**5 Brain**——替换模型适配器、压缩引擎或策略；**6 Loop**——提供完整 driver；**7 Bundle**——用配置组合以上能力。新手从工具与 Skill 起步，研究者替换算法，FDE 团队交付 bundle，内核贡献者维护端口与统一生命周期。
@@ -212,6 +214,12 @@ Host 持有的特权能力由发行装配声明，与作者 manifest 权限分�
 
 发行包 distribution 装配发行 provider 行与模型元数据；package-manager 拥有发行策略、内置载荷目录和 profile 模板。Host 通过普通行路径消费该装配。子引擎归属与内置客户端查询桥接来自同一发行策略；包自身的声明优先于兼容默认值。
 
+## 扩展能力与生命周期
+
+按能力查阅下列约束。各版本变更见 [Extension API 变更记录](../../packages/extension-api/docs/CHANGELOG.md)。
+
+### 模型调用与会话工作
+
 Extension API 5.16.0 新增可选的 `HookContext.sideCall` 和 `ToolContext.sideCall`（`SideCallPort`，与循环端口同为 prepare/invoke/status）。插件在 `inject` 声明 `sideCall`，但初始化时的 `PluginContext` 不增加该属性；仍须有宿主授权且在进程内运行。准备好的调用绑定本次调用与回合，跨范围使用以 `foreign` 拒绝；钩子或工具结束时，Core 中止并等待它自己的旁路调用收尾。调用 id 和 status 使用命名空间：`c` + 宿主已知插件行 id 的 SHA-256 前八位十六进制 + `:` + 本地 id。本地 id 最长 112 字符，超出以 `E_REQUEST` 拒绝；原有 id 与 label 格式仍适用。成本行新增可选 `caller`，值为清单插件行 id，与包身份和内部运行时 owner 分开。循环调用保留原有 id 与收工检查；回合最终结束时清理所有调用方。隔离模式 `preferred`、`required` 均不暴露旁路端口。
 
 可选的 `ExtensionContext.sideModels.list()` 仅向获授权的声明者返回 `{route, model, api}`，不含端点和凭据；提供方可能在 apply 后才完成装配，应在调用时重新读取。公开纯函数 `redactSecrets(text)` 用于遮蔽文本，不授予执行或审批权限。`HookRegisterOptions.timeoutMs` 需要宿主授权，`tool_call` 上限为 3,500 ms，`turn_stopping` 和 `tool_result` 上限为 15,000 ms；未授权的申请沿用事件默认值并记录诊断。钩子的失败策略不变。
@@ -221,6 +229,8 @@ Extension API 5.17.0 新增可选的 `self.sideModels.subscribe(listener)`，提
 Extension API 5.20.0 为经审查的进程内插件行新增可选的 `sessionWork` facet。声明 `capabilities.sessionWork` 并注入 `sessionWork`，其发布授权独立于普通旁路调用。`register({name, observe, run})` 仅观察新提交的公开消息文本，并在成功完成一轮后发起新的后台任务。每个注册项在同一会话内保持单飞，回调返回后不会自动等待排空。回调接收不可变的来源边界、新的旁路调用作用域、自身投影读取器，以及在独立声明并获授 `capabilities.autoTitle` 时提供的可选 `title` 端口。普通新输入不会取消它，显式中止、关闭或撤权会取消。硬性受限来源不得在后台消费；费用与子树预留计入捕获的来源，计费写入失败会阻止该会话后续的后台消费。
 
 `title.inspect()` 返回最近一次接受的自动标题及其事件序号修订，或返回不符合条件的原因。`title.refresh({expectedRevision, context})` 最多接受 2000 个 UTF-16 字符的脱敏对话数据，使用 Host 标题模型生成并按该修订号条件写入。插件不能自行提供标题或选择会话；进行中、失败或未知的刷新不会覆盖已接受的元数据。生成和写入前都须由绑定的偏好权威确认资格，显式会话名称始终是展示权威。这些读取不承诺跨库原子性，也不保证在途请求零成本。
+
+### 托管服务与事件
 
 受管服务通过 `ManagedSessions`（`init.sessions`）为其任务准入主人输入。`ManagedSessionStartInput.taskBinding?: { id, generation }` 把会话绑定到调用服务的一个任务：已绑定的会话调 `send` 被 `CAPABILITY_DENIED` 拒绝（`data.reason: 'OWNER_INPUT_REQUIRED'`，在归档、重复、忙之前判），同一 startKey 换绑定或换首个输入重复开会话会被拒绝（`START_KEY_REUSED`）。`admitInput(sessionId, { key, target: { taskId, taskGeneration, startKey }, input })` 请平台准入一条输入，`inputResult(sessionId, { key })` 读其状态：从不改动请求本身，但可能顺带提交一条此时已可投的持有输入（会话空闲时和定期巡检时平台也会这样做）。`input` 为 `{ kind: 'ownerMessage', receiptId }`（原文由平台按其记录的回执取出，从不经参数传入）或 `{ kind: 'recoveryContinuation', turnEndSeq }`（平台核对该回合是会话最后一个回合、以取消或失败结束且之后没有新回合开始后，提交固定的英文句子 "Continue the interrupted turn without treating this recovery as a new owner decision."）。`ChannelTargetEvent.receiptId?`（1–256 字符）只在平台持久记下事件来源与原文之后才带上，重投时不变。拒绝为 `CAPABILITY_DENIED`，`data.reason` 取 `OWNER_INPUT_REQUIRED`、`OWNER_INPUT_TARGET_MISMATCH`（`target` 与会话的 startKey 或绑定不符）、`OWNER_INPUT_KEY_REUSED`（同 key、请求有任何不同）、`SESSION_ARCHIVED`（抛出，不作为结果返回）或 `START_KEY_REUSED`；参数不合法为 `INVALID_PARAMS`。结果状态为：`queued`（key 已占下但记录未完成：崩溃在两步之间，或 `admitInput` 因开会话闸门读不到（例如 daemon 正在重启）而 reject；该输入不会执行；用同一请求再调一次 `admitInput`）、`enqueued`（已准入，平台持有原文，等会话空闲且开会话闸门通过后提交；闸门读不到时输入原样持有）、`consumed`（已被某一轮取走，带 `turn`、`seq`）、`retained`（保留不投）、`needsOwner`（无法证明可投：回执查不到或不属于本服务、配对已变、授权已撤、闸门不通过，或已提交的输入在平台之外被移出会话收件箱）、`waitingQuestion`（会话有未答的问题）、`recoveryUnknown`（校验不过的续跑）和 `absent`（服务仍在托管的会话，`historyCoverage` 一律为 `complete`，因为受管输入的准入记录不按时间清理；`partial` 为保留值，目前不会返回）。除 `absent` 外，状态都带 `inputId`（等于 `key`）、每次变化加一的 `version`、取自开放集合 `eligible`、`busy`、`questionOpen`、`recoveryUnverified`、`receiptUnknown`、`pairingChanged`、`grantRevoked`、`sessionArchived`、`ownerRetained`、`ownerDiscarded` 的 `reason`（`ownerDiscarded` 配 `retained` 表示主人已丢弃，配 `needsOwner` 表示在平台之外被移除、原文为主人保留；只当文字显示，取值可增），以及 `reviewLocation`，即 `/?session=<sessionId>&ownerInput=<inputId>`，主人在网页审阅该输入的位置。主人也无需任何 key 就能找到所有等其处理的内容：等其决定的输入（`needsOwner`、`recoveryUnknown`）、开会话闸门读不到而被持有的输入、调用方一分钟内没有完成准入的 `queued` 记录，以及所有停放的渠道回执——网页主页侧栏的一个带计数的入口，背后是仅主人可调的 `_agnes/v1/managedInput.list`。卸载插件的包时，平台先把其已提交的输入从会话收件箱撤回，再删除其输入记录（含持有中的）和渠道回执（待确认的与停放的）；这些都不会执行。信任标注：已准入的主人原文仍以 `origin: 'system'`、`trust: 'untrusted'` 进入会话收件箱；准入不是主人身份输入，也不授予审批。不新增声明键：`sessions: true` 已授予该端口；需要这些方法的插件把 `apiRange` 提到 `^5.21.0`。见[插件托管会话](../extend/managed-sessions.zh-CN.md#准入主人的输入)。
 
@@ -240,11 +250,21 @@ Extension API 5.28.0 新增 `tool_result` 钩子的结构化 `reminder` 返回�
 
 Extension API 5.29.0 新增 `ExtensionContext.info.stateDir`（当前 profile 下仅所有者可读的私有状态目录，跨包版本保留且卸载时不删除）与 `SessionRef.principal`（Host 解析的会话所有者元数据，本身不授予任何权限）。
 
+### 共享工具与导航
+
 Extension API 5.31.0 新增包级 `agnes.sharedTools`（1 到 128 个唯一工具名，针对 `capabilities.tools` 静态校验并封入 `capabilityHash`）、`NavigationCardPayload` 与 `NavigationCardTarget` 及 `BoundWakeInput.navigationCard` / `BoundWakes.supportsNavigationCard`，以及面向已审核追加界面任务交接的 `ServiceContext.handoff`。
 
 Extension API 5.32.0 将只读内联导航卡扩展为支持已声明的只读自定义 Intelligent UI 组件（要求空 `actionIds` 与 `actions`、字面量静态数据及清单 `fallback` / `propsSchema` / `maxPropsBytes` 精确校验），新增 `BoundWakes.supportsCustomNavigationCard` 能力探测，并新增失败关闭的 `UNDECLARED_CUSTOM_COMPONENT` 信号以在不丢弃唤醒投递的前提下安全降级未声明的自定义卡片。
 
-5.35.0 为桌面伴生插件引入宿主审核的发行身份。宿主仅向匹配已审核源码、提交、版本、安装内容和能力的受信启用行授予伴生权限。已有插件无需修改。
+### 服务、工具与钩子的模型访问
+
+Extension API 5.33.0 新增 `ProfileModelsPort`（`init.models`），供声明 `model: true` 的插件的托管服务使用：不打开会话即可调用主人配置的模型。见[后台模型调用](../extend/background-models.zh-CN.md)。
+
+Extension API 5.34.0 允许任何已安装插件的工具和钩子使用 `ctx.sideCall`：插件行注入 `sideCall` 并声明 `model: true`，主人的信任即为授权。Core 在每次调用前检查插件是否仍启用、受信任且版本未变，不满足时取消进行中的调用。会话内的旁路调用也会返回 `finishReason`，以及 `invalid-output` 失败时没能解析的原文 `text`。见[在工具和钩子里调用模型](../extend/tool-models.zh-CN.md)。
+
+### 桌面伴生插件
+
+5.35.0 为桌面伴生插件引入宿主审核的发行身份。Skypilot 0.1.0 继续按原提交和完整文件摘要核验。后续版本由 AGH 验证 `dist/companion.sig` 中的发行方 Ed25519 签名，核对插件版本、能力摘要和发行内容。包管理器另行核对含签名在内的完整安装目录。插件须已受信且启用，来源须为指定仓库的固定 Git 提交，接口须兼容且能力范围不变。早期宿主需先升级一次，此后更新符合上述条件的插件无需重新构建 AGH。
 
 只有已审核的 profile 托管服务会收到 `ProfileManagedInit.companion`。其 `stateDirectory` 仅当前系统用户可访问，同一包在同一 profile 中重启时沿用该目录。服务在接受新任务前调用 `init.assertCurrent()` 核验发行身份。处理数据流时用 `init.companion.assertActive()` 检查实例及其激活是否仍然有效，无需重新读取发行包。插件行失去授权后，宿主触发 `init.signal` 并在声明的超时内执行 `onShutdown`。
 
@@ -253,7 +273,3 @@ Extension API 5.32.0 将只读内联导航卡扩展为支持已声明的只读�
 用户启动 SkyPilot 时，本地 CLI 从已验证的托管服务获取授权摘要，通过私有 IPC 请求桌面主进程在临时 Unix 套接字上提供该摘要。原生应用核对同一签名应用中的桌面主进程和内置 Node 父进程。随机凭证原文只经继承的进程管道交付。单独运行内置 Node 无法授权启动。用户无需手动配对。
 
 已批准的 SkyPilot 插件在配置中返回 `live.provider` 时，专项模型页会显示实时视听服务商选择器。旧插件继续使用原有的千问表单和按地址绑定的密钥。新版配置更换密钥时，CLI 将实时视听密钥绑定到服务商和已校验的 WebSocket 地址，仅向服务传递私有凭据引用。返回 `profiles` 的插件按服务商分别保存实时视听和手动执行模型配置。该只读字段列出其他服务商的配置，密钥仅返回 `hasKey` 标记。客户端只提交当前选中的配置，切回原服务商时可沿用已保存的设置和密钥。更换服务地址时仍需重新填写或明确移除密钥。保存后请重启伴生应用以切换现有连接。
-
-Extension API 5.33.0 新增 `ProfileModelsPort`（`init.models`），供声明 `model: true` 的插件的托管服务使用：不打开会话即可调用主人配置的模型。见[后台模型调用](../extend/background-models.zh-CN.md)。
-
-Extension API 5.34.0 允许任何已安装插件的工具和钩子使用 `ctx.sideCall`：插件行注入 `sideCall` 并声明 `model: true`，主人的信任即为授权。Core 在每次调用前检查插件是否仍启用、受信任且版本未变，不满足时取消进行中的调用。会话内的旁路调用也会返回 `finishReason`，以及 `invalid-output` 失败时没能解析的原文 `text`。见[在工具和钩子里调用模型](../extend/tool-models.zh-CN.md)。

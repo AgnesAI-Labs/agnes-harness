@@ -45,6 +45,7 @@ async function server(
     diagnostics?: NonNullable<AdminSurfaceOptions['diagnostics']>
     systemPrompt?: NonNullable<AdminSurfaceOptions['systemPrompt']>
     modelSlots?: NonNullable<AdminSurfaceOptions['modelSlots']>
+    autoReview?: NonNullable<AdminSurfaceOptions['autoReview']>
     factChain?: NonNullable<AdminSurfaceOptions['factChain']>
     runtimeAdmin?: NonNullable<AdminSurfaceOptions['runtimeAdmin']>
     available?: NonNullable<AdminSurfaceOptions['available']>
@@ -143,8 +144,10 @@ describe('local package admin surface trust boundary', () => {
       (await s.selectionRequest('diagnostics', 'POST', {}, { Origin: 'http://evil.invalid' })).status,
     ).toBe(403)
     expect((await s.selectionRequest('diagnostics/doctor', 'POST', {})).status).toBe(503)
+    expect((await s.selectionRequest('diagnostics/doctor')).status).toBe(503)
     const denied = await server(undefined, undefined, { diagnostics, permissions: [] })
     expect((await denied.selectionRequest('diagnostics')).status).toBe(403)
+    expect((await denied.selectionRequest('diagnostics/doctor')).status).toBe(403)
     const invalid = await server(undefined, undefined, {
       diagnostics: { export: async () => ({ ...bundle, password: 'secret' }) },
     })
@@ -170,6 +173,7 @@ describe('local package admin surface trust boundary', () => {
     await expect(
       (await supported.selectionRequest('diagnostics/doctor', 'POST', {})).json(),
     ).resolves.toEqual({ sections: [{ name: 'credentials', status: 'ok' }] })
+    expect((await supported.selectionRequest('diagnostics/doctor')).status).toBe(404)
   })
 
   it('returns a session tool catalog only through the authorized exact-origin BFF', async () => {
@@ -400,45 +404,66 @@ describe('local package admin surface trust boundary', () => {
     await Promise.all([rejected, disconnected.promise])
   })
 
-  it('allows a coherent stale-context downgrade but rejects unrequested or mixed indexed versions', async () => {
-    const legacy = {
-      version: '1.0.0',
-      source: { type: 'git', ref: `git:https://github.com/acme/plugin.git#${'a'.repeat(40)}` },
-    }
-    const enriched = { ...legacy, version: '2.0.0', compatibility: { kind: 'undeclared' } }
-    const result = (versions: unknown[]) => ({
-      items: [],
-      nextCursor: null,
-      communityIndex: {
-        state: 'ready',
-        lastSuccessAt: null,
-        nextAttemptAt: null,
-        error: null,
-        totalReported: 1,
-        items: [{ id: 'p', fullName: 'acme/plugin', description: '', versions }],
-      },
-    })
-    const invoke = vi.fn(
-      async (_action: AdminSurfaceAction, _params: unknown): Promise<unknown> => result([legacy]),
-    )
-    const backendFeatures = vi.fn(async () => ['packages.community-discovery.v2'])
-    const admin = await server(invoke, undefined, { backendFeatures })
-    const params = { profile: 'local-dev', communityVersion: 3 }
-    expect((await admin.request('catalog/list', params)).status).toBe(200)
-    expect(backendFeatures).not.toHaveBeenCalled()
-    invoke.mockResolvedValueOnce(result([legacy, enriched]))
-    expect((await admin.request('catalog/list', params)).status).toBe(502)
-    invoke.mockResolvedValueOnce(result([enriched]))
-    expect((await admin.request('catalog/list', { ...params, communityVersion: 2 })).status).toBe(502)
-    expect((await admin.request('catalog/list', { profile: params.profile })).status).toBe(502)
+  it.each(['catalog/list', 'catalog/refresh'] as const)(
+    'validates catalog projections through %s',
+    async (action) => {
+      const legacy = {
+        version: '1.0.0',
+        source: { type: 'git', ref: `git:https://github.com/acme/plugin.git#${'a'.repeat(40)}` },
+      }
+      const enriched = { ...legacy, version: '2.0.0', compatibility: { kind: 'undeclared' } }
+      const empty = { items: [], nextCursor: null }
+      const snapshot = { state: 'ready', lastSuccessAt: null, nextAttemptAt: null, error: null }
+      const result = (versions: readonly unknown[]) => ({
+        ...empty,
+        communityIndex: {
+          ...snapshot,
+          totalReported: 1,
+          items: [{ id: 'p', fullName: 'acme/plugin', description: '', versions }],
+        },
+      })
+      const invoke = vi.fn(
+        async (_action: AdminSurfaceAction, _params: unknown): Promise<unknown> => result([legacy]),
+      )
+      const backendFeatures = vi.fn(async () => ['packages.community-discovery.v2'])
+      const admin = await server(invoke, undefined, { backendFeatures })
+      const profile = 'local-dev'
+      for (const [communityVersion, versions] of [
+        [2, [legacy]],
+        [3, [enriched]],
+        [3, [legacy]], // The launcher can negotiate v2 after the browser reads a stale v3 context.
+      ] as const) {
+        const page = result(versions)
+        invoke.mockResolvedValueOnce(page)
+        const response = await admin.request(action, { profile, communityVersion })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(page)
+      }
 
-    expect((await admin.request('catalog/refresh', params)).status).toBe(200)
-    invoke.mockResolvedValueOnce(result([legacy, enriched]))
-    expect((await admin.request('catalog/refresh', params)).status).toBe(502)
-    invoke.mockResolvedValueOnce(result([enriched]))
-    expect((await admin.request('catalog/refresh', { ...params, communityVersion: 2 })).status).toBe(502)
-    expect((await admin.request('catalog/refresh', { profile: params.profile })).status).toBe(502)
-  })
+      for (const [params, page] of [
+        [{ profile, communityVersion: 3 }, result([legacy, enriched])],
+        [{ profile, communityVersion: 2 }, result([enriched])],
+        [{ profile }, result([legacy])],
+        [{ profile }, { ...empty, community: { ...snapshot, totalReported: 0, items: [] } }],
+      ] as const) {
+        invoke.mockResolvedValueOnce(page)
+        const response = await admin.request(action, params)
+        expect(response.status).toBe(502)
+        expect(await response.json()).toEqual({
+          error: {
+            code: -32603,
+            message: 'INTERNAL_ERROR',
+            data: {
+              code: 'E_ADMIN_RESPONSE',
+              messageKey: 'appServer.errors.internal',
+              diagnosticId: expect.any(String),
+            },
+          },
+        })
+      }
+      expect(backendFeatures).not.toHaveBeenCalled()
+    },
+  )
 
   it('returns one freshly verified inventory with the matching context and fails closed on recovery', async () => {
     const s = await server()
@@ -577,7 +602,21 @@ describe('local package admin surface trust boundary', () => {
     expect(
       (await s.request('update', { ...body, activation: { ...body.activation, actor: 'browser' } })).status,
     ).toBe(400)
-    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke.mock.calls.map(([action]) => action)).toEqual(['list', 'update'])
+  })
+
+  it('checks recovery at each settings write without requiring a prior page load', async () => {
+    const autoReview = { get: vi.fn(async () => ({})), save: vi.fn(async () => ({})) }
+    const s = await server(undefined, undefined, { autoReview })
+    const save = () => s.selectionRequest('auto-review', 'POST', {})
+    expect((await save()).status).toBe(200)
+    await s.request('context')
+    s.invoke.mockRejectedValueOnce(new Error('inventory unavailable'))
+    expect((await save()).status).toBe(409)
+    expect(autoReview.save).toHaveBeenCalledTimes(1)
+    expect((await save()).status).toBe(200)
+    autoReview.get.mockResolvedValueOnce({ unexpected: true })
+    expect((await s.selectionRequest('auto-review')).status).toBe(502)
   })
 
   it('keeps recovery read-only after a failed probe while allowing only an authorized application clear', async () => {
@@ -589,6 +628,7 @@ describe('local package admin surface trust boundary', () => {
       permissions: ['packages.read', 'credentials.read'],
     })
     s.invoke.mockClear()
+    s.invoke.mockRejectedValueOnce(new Error('still unavailable'))
     const response = await s.request('inspect', {
       profile: 'local-dev',
       clientId: 'admin-web',
@@ -596,7 +636,7 @@ describe('local package admin surface trust boundary', () => {
       source: { type: 'file', ref: 'file:./fixture' },
     })
     expect(response.status).toBe(409)
-    expect(s.invoke).not.toHaveBeenCalled()
+    expect(s.invoke.mock.calls.map(([action]) => action)).toEqual(['list'])
     const clear = { profile: 'local-dev', clientId: 'admin-web', commandId: 'clear-1', expectedRevision: 1 }
     s.invoke.mockResolvedValueOnce({
       revision: 2,
@@ -612,10 +652,19 @@ describe('local package admin surface trust boundary', () => {
     const reader = await server(undefined, undefined, { permissions: ['packages.read'] })
     await reader.login()
     expect((await reader.request('application/clear', clear)).status).toBe(403)
-    s.invoke.mockResolvedValueOnce({ items: [], nextCursor: null })
-    expect((await s.request('catalog/refresh', { profile: 'local-dev' })).status).toBe(200)
     const noRead = await server(undefined, undefined, { permissions: [] })
-    expect((await noRead.request('catalog/refresh', { profile: 'local-dev' })).status).toBe(403)
+    const catalogParams = { profile: 'local-dev' }
+    const emptyCatalog = { items: [], nextCursor: null }
+    for (const action of ['catalog/list', 'catalog/refresh'] as const) {
+      const denied = await noRead.request(action, catalogParams)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toMatchObject({ error: { data: { code: 'E_ADMIN_PERMISSION' } } })
+      s.invoke.mockResolvedValueOnce(emptyCatalog)
+      const allowed = await s.request(action, catalogParams)
+      expect(allowed.status).toBe(200)
+      expect(await allowed.json()).toEqual(emptyCatalog)
+    }
+    expect(noRead.invoke).not.toHaveBeenCalled()
     expect((await s.request('list', { profile: 'local-dev' })).status).toBe(200)
     expect(await (await s.request('context')).json()).toMatchObject({ readOnly: false })
   })
@@ -639,7 +688,7 @@ describe('local package admin surface trust boundary', () => {
     const reader = await server(undefined, undefined, { permissions: ['packages.read'] })
     await reader.request('context')
     expect((await reader.request('skins/select', body)).status).toBe(403)
-    s.invoke.mockResolvedValueOnce({ revision: 1, choice })
+    s.invoke.mockResolvedValueOnce({ packages: [] }).mockResolvedValueOnce({ revision: 1, choice })
     expect((await s.request('skins/select', body)).status).toBe(200)
     expect(s.invoke).toHaveBeenCalledWith('skins/select', body)
   })
@@ -739,6 +788,7 @@ it('reads real selection catalogs and protects defaults with the existing admin 
     }),
   }
   const s = await server(undefined, undefined, { sessionSelection: provider, modelSlots })
+  s.invoke.mockRejectedValueOnce(new Error('recovering')).mockRejectedValueOnce(new Error('recovering'))
   expect((await s.selectionRequest('model-slots', 'POST', slots)).status).toBe(409)
   expect((await s.selectionRequest('defaults', 'PUT', snapshot)).status).toBe(409)
   await s.request('context')
@@ -799,11 +849,27 @@ it('reads real selection catalogs and protects defaults with the existing admin 
   for (const route of ['model-slots', 'model-adapters', 'defaults'])
     expect((await noRead.selectionRequest(route)).status).toBe(403)
   // Recovery refuses writes, while both independent reads remain available.
-  s.invoke.mockRejectedValueOnce(new Error('recovery'))
-  await s.request('context')
+  const entered = deferred<void>()
+  const pendingSlots = deferred<typeof slots>()
+  modelSlots.get.mockImplementationOnce(() => {
+    entered.resolve()
+    return pendingSlots.promise
+  })
+  const inFlight = s.selectionRequest('model-slots')
+  await entered.promise
+  s.invoke.mockRejectedValue(new Error('recovery'))
+  try {
+    expect(await (await s.request('context')).json()).toMatchObject({ readOnly: true })
+  } finally {
+    pendingSlots.resolve(slots)
+  }
+  expect(await (await inFlight).json()).toEqual({ ...slots, canSave: false })
   expect((await s.selectionRequest('model-slots', 'POST', slots)).status).toBe(409)
   expect(await (await s.selectionRequest('model-slots')).json()).toEqual({ ...slots, canSave: false })
   expect((await s.selectionRequest('model-adapters')).status).toBe(200)
+  s.invoke.mockResolvedValue({ packages: [] })
+  expect(await (await s.request('context')).json()).toMatchObject({ readOnly: false })
+  expect(await (await s.selectionRequest('model-slots')).json()).toEqual({ ...slots, canSave: true })
   // Reading settings requires no catalog provider at all.
   const configOnly = await server(undefined, undefined, { modelSlots })
   expect((await configOnly.selectionRequest('model-slots')).status).toBe(200)
@@ -879,6 +945,7 @@ it('exposes composition and gates bundle selection behind activation and recover
   expect(
     await (await app.selectionRequest('composition', 'POST', { preset: 'research' })).json(),
   ).toMatchObject({ preset: 'research', status: 'desired' })
+  app.invoke.mockRejectedValueOnce(new Error('recovering'))
   expect((await app.selectionRequest('bundles', 'PUT', { revision: 0, bundles: [] })).status).toBe(409)
   await app.request('context')
   expect(
@@ -913,6 +980,7 @@ it('serves runtime descriptions, gates rescan and rejects secret-bearing catalog
   }
   const runtimeAdmin = { snapshot: vi.fn(async () => snapshot), reloadLocal: vi.fn(async () => {}) }
   const s = await server(undefined, undefined, { runtimeAdmin })
+  s.invoke.mockRejectedValueOnce(new Error('recovering'))
   expect((await s.selectionRequest('reload-local', 'POST', {})).status).toBe(409)
   await s.request('context')
   expect(await (await s.selectionRequest('runtime')).json()).toEqual(snapshot)
@@ -947,11 +1015,13 @@ it('gates migration through admin activation permission and reports a safe refus
     commandId: 'migration-1',
     sessionId: 'closed',
   }
-  s.invoke.mockResolvedValue(migration)
+  s.invoke.mockImplementation(async (action) => (action === 'list' ? { packages: [] } : migration))
   expect(await (await s.request('sessions/migrate', params)).json()).toEqual(migration)
-  s.invoke.mockRejectedValue(
-    Object.assign(new Error('/private/config'), { data: { reason: 'E_GENERATION_SESSION_OPEN' } }),
-  )
+  s.invoke
+    .mockResolvedValueOnce({ packages: [] })
+    .mockRejectedValueOnce(
+      Object.assign(new Error('/private/config'), { data: { reason: 'E_GENERATION_SESSION_OPEN' } }),
+    )
   const refused = await s.request('sessions/migrate', params)
   expect(refused.status).toBe(409)
   expect(await refused.json()).toEqual({
@@ -968,9 +1038,11 @@ it('gates migration through admin activation permission and reports a safe refus
       },
     },
   })
-  s.invoke.mockRejectedValue(
-    Object.assign(new Error('denied'), { data: { reason: 'session owner unavailable' } }),
-  )
+  s.invoke
+    .mockResolvedValueOnce({ packages: [] })
+    .mockRejectedValueOnce(
+      Object.assign(new Error('denied'), { data: { reason: 'session owner unavailable' } }),
+    )
   expect((await s.request('sessions/migrate', params)).status).toBe(403)
   const denied = await server(undefined, undefined, { permissions: ['packages.read'] })
   await denied.request('context')
@@ -1006,6 +1078,7 @@ it('guards fixed prompt reads and writes by origin, permission, schema and recov
       })
     ).status,
   ).toBe(400)
+  writable.invoke.mockRejectedValueOnce(new Error('recovery'))
   expect((await writable.selectionRequest('system-prompt', 'POST', { config: {} })).status).toBe(409)
   await writable.login()
   await writable.request('context')

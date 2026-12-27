@@ -1,7 +1,6 @@
 import { parsePrefixScope } from '@agnes/core-common/command-table/prefix'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { argvHash } from '@agnes/core-effects/effects/runtime'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolPolicy, ToolPolicySelection } from '@agnes/extension-api'
 import type { Actor, ApprovalGrant, ApprovalVerdict, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { TOOL_DECISION_OWNER } from '../execution/turn/tool-decision.js'
@@ -359,4 +358,13 @@ export async function revokeSessionGrant(s: SessionImpl, grantId: string): Promi
   if (!active.some(({ key, entry }) => key === target.key && entry.grantId !== grantId))
     s.sessionAllows.delete(target.key)
   return true
+}
+
+export async function matchingGrants(s: SessionImpl, binding: ApprovalGrantBinding, signal: AbortSignal) {
+  const { policyDigest, actor, toolId, scope, policyVersion } = binding
+  const grants = await s.d.runtime.approvalGrants(
+    { policyDigest, actorId: actor.id, actorOrg: actor.org, toolId, scope, policyVersion },
+    signal,
+  )
+  return grants.filter((grant) => permanentGrantMatches(grant, binding))
 }

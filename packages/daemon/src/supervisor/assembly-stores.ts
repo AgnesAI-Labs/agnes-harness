@@ -30,6 +30,7 @@ import { createExtensionActivationBarrier, createPlatform } from '@agnes/host'
 import { writePackageSkillInventory } from '@agnes/resource-control-daemon'
 import { windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
 import {
+  artifactReadLimits,
   composeDefaultProductionProjectedArtifactRead,
   composeProductionArtifactRead,
   composeProductionProjectedArtifactRead,
@@ -44,7 +45,7 @@ import { acquireDaemonMutationLock } from './mutation-lock.js'
 import { canonicalPath } from './scope.js'
 import { PendingChannelDetaches } from './session-methods.js'
 import { artifactHistoryReader } from './session-reads.js'
-import { persistResolvedProfile } from './storage-adapters.js'
+import { adaptedOwnershipStampReader, persistResolvedProfile } from './storage-adapters.js'
 import {
   managedChatPrivateRoots,
   openWorkspaceCatalog,
@@ -55,6 +56,49 @@ export type Conn = { ep: LocalEndpoint; conn: ConnectionState }
 
 const openPendingDetaches = (jobTables: AssemblyBase['o']['jobTables']) =>
   new PendingChannelDetaches(jobTables?.table('pending_channel_detaches'))
+
+const ownerStampReaders = new WeakMap<object, () => symbol | undefined>()
+const ownershipPrototype = SessionPrincipalOwnershipIndex.prototype
+// The index captures a frozen table and resolve delegates through these prototype methods.
+const ownershipReadMethods = ['resolve', 'read', 'decode'].map(
+  (key) => [key, Object.getOwnPropertyDescriptor(ownershipPrototype, key)?.value] as const,
+)
+
+/** Invalidation hint for an ownership index backed by the original built-in SQLite table. */
+export function readOwnerStamp(ownership: object): symbol | undefined {
+  return ownerStampReaders.get(ownership)?.()
+}
+
+function openSessionOwnership(jobTables: AssemblyBase['o']['jobTables'], lifetime: AssemblyLifetime) {
+  if (!jobTables) return new MemorySessionPrincipalOwnership()
+  const table = jobTables.table('session_principal_ownership')
+  const ownership = new SessionPrincipalOwnershipIndex(table)
+  const readStamp = adaptedOwnershipStampReader(jobTables, table)
+  if (readStamp) {
+    const backingTable: unknown = Object.getOwnPropertyDescriptor(ownership, 'table')?.value
+    ownerStampReaders.set(ownership, () => {
+      if (
+        Object.getPrototypeOf(ownership) !== ownershipPrototype ||
+        Object.getOwnPropertyDescriptor(ownership, 'table')?.value !== backingTable ||
+        ownershipReadMethods.some(
+          ([key, method]) =>
+            Object.hasOwn(ownership, key) ||
+            Object.getOwnPropertyDescriptor(ownershipPrototype, key)?.value !== method,
+        )
+      ) {
+        ownerStampReaders.delete(ownership)
+        return
+      }
+      return readStamp()
+    })
+    lifetime.own({
+      dispose() {
+        ownerStampReaders.delete(ownership)
+      },
+    })
+  }
+  return ownership
+}
 
 async function lockStoreLayout(state: AssemblyBase, lifetime: AssemblyLifetime) {
   const { o, ownerHome } = state
@@ -83,9 +127,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   const workspaces: SessionWorkspacePort = jobTables
     ? new SessionWorkspaceIndex(jobTables.table('session_workspaces'))
     : new MemorySessionWorkspaces()
-  const sessionOwnership = jobTables
-    ? new SessionPrincipalOwnershipIndex(jobTables.table('session_principal_ownership'))
-    : new MemorySessionPrincipalOwnership()
+  const sessionOwnership = openSessionOwnership(jobTables, lifetime)
   // Read by the session opener from its first open, so it exists before any worker does.
   const managedSessionTable = jobTables?.table('managed_sessions')
   const managedSessionRecords = managedSessionTable
@@ -232,16 +274,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
         ? composeDefaultProductionProjectedArtifactRead(o.config.dataDir, {
             artifactAuthority: new PersistentArtifactReadAuthorityIndex(o.artifactAuthorityTable),
             sessionOwnership,
-            limits: {
-              maxArtifactBytes: Math.max(
-                100 * 1024 * 1024,
-                o.profile.computerUse?.capture.maxBytesPerImage ?? 0,
-              ),
-              maxResponseBytes: Math.max(
-                1024 * 1024,
-                o.profile.computerUse?.capture.maxBytesPerImage ?? 4 * 1024 * 1024,
-              ),
-            },
+            limits: artifactReadLimits,
             operationTimeoutMs: 10_000,
             scopeTimeoutMs: 5_000,
             readTimeoutMs: 15_000,

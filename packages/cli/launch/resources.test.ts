@@ -6,6 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveLaunchResources } from './resources.js'
 
 const temporary: string[] = []
+const publicSvgs = [
+  'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
+]
 
 afterEach(async () => {
   await Promise.all(temporary.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
@@ -39,15 +46,16 @@ async function writeWebFixture(directory: string): Promise<void> {
       'vendor/web-client.js',
       'vendor/web-ui.js',
       'vendor/protocol.js',
+      'vendor/workspace-change-summary.js',
       'vendor/sdk-browser.js',
+      'vendor/workspace-read-scope.js',
       'vendor/web-units-shell.js',
       'vendor/web-locale-catalog.js',
       'vendor/goal-renderers.js',
       'vendor/interaction-renderer.js',
       'vendor/presentation-renderers.js',
       'brand-mark.png',
-      'welcome-brand-mark.svg',
-      'schedules-empty.svg',
+      ...publicSvgs,
     ].map((asset) => writeFile(join(directory, asset), '')),
   )
 }
@@ -89,6 +97,8 @@ describe('local launch resources', () => {
       workerEntry: join(backend, 'worker.mjs'),
       webRoot: web,
     })
+    await rm(join(web, 'vendor/workspace-change-summary.js'))
+    expect(() => resolveLaunchResources(entry, { allowSource: true })).toThrow(/resources are unavailable/)
   })
 
   it('finds a packaged output after its directory is renamed', async () => {
@@ -98,7 +108,16 @@ describe('local launch resources', () => {
     expect(resources.daemonEntry).toBe(join(directory, 'daemon.mjs'))
     expect(resources.workerEntry).toBe(join(directory, 'worker.mjs'))
     expect(resources.webRoot).toBe(join(directory, 'web'))
-    await rm(join(directory, 'web', 'resources.html'))
+  })
+
+  it.each([
+    'resources.html',
+    'vendor/workspace-read-scope.js',
+    'vendor/workspace-change-summary.js',
+    ...publicSvgs,
+  ])('requires packaged asset %s', async (asset) => {
+    const directory = await packagedDirectory()
+    await rm(join(directory, 'web', asset))
     expect(() => resolveLaunchResources(pathToFileURL(join(directory, 'agnes.mjs')).href)).toThrow(
       /resources are unavailable/,
     )

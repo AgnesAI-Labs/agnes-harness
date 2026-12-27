@@ -47,12 +47,7 @@ import {
   hostDecisionPending,
   hostOperation,
 } from './host-decisions.js'
-import {
-  type DecisionsChanged,
-  ProfileJournal,
-  type ProfileOperation,
-  type ProfileOperationBinding,
-} from './journal.js'
+import { type DecisionsChanged, ProfileJournal, type ProfileOperationBinding } from './journal.js'
 import {
   configurationPrecondition,
   conflictReceipt,

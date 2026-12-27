@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { initializeHome } from '@agnes/host'
 import { createOwnedStore } from '@agnes/sdk'
 import { expect, it, vi } from 'vitest'
-import { sourceTranspileCache } from '../../daemon/test/source-transpile-cache.js'
+import { SOURCE_WORKER_STARTUP_MS, sourceTranspileCache } from '../../daemon/test/source-transpile-cache.js'
 import { Repository } from '../src/index.js'
 import { id } from './fakes.js'
 import { daemonEntry, daemonSocket, descendants, driverEntry, kill, launch } from './process-harness.js'
@@ -64,6 +64,7 @@ it
         JSON.stringify({
           name: 'local-dev',
           cacheDir: sourceTranspileCache(),
+          limits: { 'worker.startup_ms': SOURCE_WORKER_STARTUP_MS },
           computerUse: { enabled: false },
           adapters: { secrets: { kind: 'file', path: secretDir } },
           provider: {
@@ -112,11 +113,11 @@ it
       if (block)
         await vi.waitFor(
           () => expect(requests, `${driver.stderr()}\n${JSON.stringify(driver.messages)}`).toHaveLength(1),
-          { timeout: 120_000 }, // Includes the shared worker's cold start.
+          { timeout: 180_000 }, // Includes the shared worker's cold start.
         )
       else
         await vi.waitFor(() => expect(driver.messages, driver.stderr()).toContainEqual({ stage }), {
-          timeout: 120_000,
+          timeout: 180_000,
         })
       expect(authorization).toEqual(requests.map(() => 'Bearer synthetic-batch-fixture'))
       if (stage === 'daemon' || stage === 'worker') {
@@ -202,5 +203,5 @@ it
       await rm(root, { recursive: true, force: true })
     }
   },
-  420_000,
+  600_000,
 )

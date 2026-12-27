@@ -172,6 +172,7 @@ export class ProfileManagedResources {
     channelMeta?: Readonly<{ providerId: string; platformName: string }>
     /** Release-assembly grant, decided by the caller from Host grants; never from the definition. */
     bundledApp?: BundledAppProvision
+    nativeLifecycle?(): NonNullable<ProfileManagedInit['nativeActionLifecycle']>
     companion?: CompanionProvision
     assert(): void
   }) {
@@ -372,6 +373,8 @@ export class ProfileManagedResources {
       await app?.close()
     }
     let shutdownResult: Promise<{ state: 'settled' | 'unknown' } | undefined> | undefined
+    const stopped = (settled: boolean): Resource['status'] =>
+      settled ? { state: 'stopped' } : { state: 'failed', code: 'shutdown-unconfirmed' }
     const shut = (reason: Reason) => {
       if (!shutdownResult) {
         const ownConfirmation = startupComplete ? r.shutdownConfirmation : undefined
@@ -396,7 +399,7 @@ export class ProfileManagedResources {
       ...(confirmation ? { shutdownConfirmation: confirmation } : {}),
       revision: input.revision,
       id: input.definition.id,
-      ...(input.companion || input.bundledApp ? { retireOnDrop: true } : {}),
+      ...(input.nativeLifecycle || input.companion || input.bundledApp ? { retireOnDrop: true } : {}),
       ...(companionCurrent ? { companionCurrent } : {}),
       ...(input.legacyChannelServices ? { legacyChannelServices: true } : {}),
       ...(input.channelMeta ? { channelMeta: input.channelMeta } : {}),
@@ -413,10 +416,7 @@ export class ProfileManagedResources {
           // not poison the next publication: leave the durable unknown marker for native recovery.
           if (!started) {
             await closeApp()
-            r.status =
-              input.store.get(`managed-shutdown:${r.id}`) === true
-                ? { state: 'failed', code: 'shutdown-unconfirmed' }
-                : { state: 'stopped' }
+            r.status = stopped(input.store.get(`managed-shutdown:${r.id}`) !== true)
             ended = true
             return
           }
@@ -424,7 +424,7 @@ export class ProfileManagedResources {
           await closeApp()
           const settled =
             result?.state === 'settled' || hasManagedShutdownConfirmation(r.shutdownConfirmation, input.store)
-          r.status = settled ? { state: 'stopped' } : { state: 'failed', code: 'shutdown-unconfirmed' }
+          r.status = stopped(settled)
           ended = true
           markShutdown(input.store, r.id, !settled)
           if (!settled) throw rpcError('CAPABILITY_DENIED')
@@ -449,6 +449,8 @@ export class ProfileManagedResources {
       if (input.bundledApp) app = openBundledApp(input.bundledApp, appFence, input.integrity, r.incarnation)
       const owner = await managedProcessOwner(process.pid, this.processIdentity)
       lifetime.signal.throwIfAborted()
+      // Check the live grant after asynchronous setup and before claiming a process.
+      const nativeActionLifecycle = input.nativeLifecycle?.()
       const companion = openCompanion(input, assertLive, lifetime.signal)
       input.store.transaction(() => {
         input.store.set(ownerKey, owner)
@@ -520,6 +522,7 @@ export class ProfileManagedResources {
           shutdown = handler
         },
         ...(app ? { bundledApp: app.grant } : {}),
+        ...(nativeActionLifecycle ? { nativeActionLifecycle } : {}),
         ...(companion ? { companion } : {}),
         ready: () => {
           if (!shutdown) throw new Error('shutdown required')
@@ -828,10 +831,7 @@ export class ProfileManagedResources {
   async close() {
     this.closed = true
     const current = profiles.get(this.key)
-    if (current?.manager !== this) {
-      await current?.draining.catch(() => undefined)
-      return
-    }
+    if (current?.manager !== this) return current?.draining.catch(() => undefined)
     for (const r of current.resources) r.lifetime.abort('exit')
     await current.draining.catch(() => undefined)
     try {

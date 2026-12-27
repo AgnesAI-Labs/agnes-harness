@@ -1,4 +1,3 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { AttachedFeed, type Limits } from '@agnes/daemon-foundation/local/attached'
 import { type CallContext, connActor, type LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
@@ -15,7 +14,6 @@ import type {
 import { checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { TicketPort } from '@agnes/daemon-foundation/storage/lister'
 import type { SidebarSessionPort } from '@agnes/daemon-foundation/storage/sidebar-sessions'
-import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import {
   ActivationInProgressError,
   payloadOnlyRoutes,
@@ -28,39 +26,21 @@ import {
   type Ack,
   type Actor,
   type AdminModelAdapter,
-  type ComputerUseDoctorParams,
-  type ComputerUseDoctorResult,
-  type ComputerUseOperationResult,
-  type ComputerUsePermissionsStatusResult,
-  type ComputerUseStatusResult,
   type CostLedger,
   type EventEnvelope,
   type ExtUiResponseParams,
+  isRetiredOutcomeDecision,
   type ParticipantListResult,
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
-  type SessionListParams,
-  type SessionProjectUIHistoryParams,
-  type SessionProjectUIOpeningParams,
-  type SessionProjectUIParams,
-  type SessionProjectUIPatchParams,
-  type ThinkingLevel,
-  UI_HISTORY_DEFAULT_LIMIT,
-  UI_HISTORY_MAX_LIMIT,
-  UI_OPENING_DEFAULT_MAX_NODES,
-  UI_OPENING_MAX_NODES,
-  UI_PROJECTION_DEFAULT_MAX_BYTES,
-  UI_PROJECTION_MAX_BYTES,
-  UI_PROJECTION_MIN_MAX_BYTES,
-  UI_PROJECTION_RESYNC_REQUIRED,
+  type SessionAttachParams,
   type UINode,
   type UIProjectionNodeChange,
-  type UIProjectionUpdate,
   type UITimeline,
   type UITimelinePatch,
-  type UITurn,
   validateAgainst,
+  validateMethod,
 } from '@agnes/protocol'
 import {
   SessionControlParams,
@@ -70,20 +50,38 @@ import {
   SessionUndoParams,
 } from '@agnes/protocol/gen/agnes-v1'
 import { runQueued } from '../command-queue.js'
-import { createBlockedComputerUseControlPlane } from '../computer-use-control.js'
 import { authenticatedInputActor } from '../delivered-by.js'
 import { registerFileUpload } from '../file-upload.js'
 import { enqueueFollowUp } from '../follow-up-runner.js'
 import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVerifier } from '../prompter.js'
 import { resolvePromptReferences } from '../references.js'
-import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
+import {
+  jobsReadIfChangedMethod,
+  registerSessionJobs,
+  type SessionJobServices,
+  supportsJobsReadIfChanged,
+} from '../session-jobs.js'
 import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
+import { prepareWorkspaceReadOnAttach } from '../workspace-read-attach.js'
+import {
+  negotiatedChangeSummaryBinding,
+  negotiatedConditionalReadBinding,
+  negotiatedListBatchBinding,
+  negotiatedReadBinding,
+  sessionReadCancelMethod,
+  workspaceChangeSummaryMethod,
+  workspaceListBatchRpc,
+  workspaceReadIfChangedMethod,
+} from '../workspace-read-cancellation.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
 import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
 import { registerSessionBtw } from './session-btw.js'
 import { registerSessionGrants } from './session-grants.js'
+import { registerSessionHistory } from './session-history.js'
+import { registerSessionList } from './session-list.js'
+import { discardSessionProjections, registerSessionProjections } from './session-projections.js'
 import { dispatchToolFilter, registerSessionSwitches } from './session-switches.js'
 import { registerSessionUndo, undoOf, undoResultFromFact } from './session-undo.js'
 import { registerToolRecordReads } from './tool-records.js'
@@ -94,6 +92,8 @@ export type CredentialKind = 'local' | 'jwt' | 'portal-identity' | 'sso' | 'chan
 export type AgnesContext = LocalContext & {
   configuration?: boolean
   sessionServices?: SessionJobServices
+  /** Private invalidation hint for the current built-in ownership store. */
+  readOwnerStamp?: () => symbol | undefined
   profileHashForSession?: (key: string) => Promise<string | null>
   policyDigestForSession?: (key: string) => Promise<string | null>
   limits: Limits
@@ -103,6 +103,10 @@ export type AgnesContext = LocalContext & {
   schedules?: SchedulesPort
   directory?: DirectoryPort
   lister?: SessionLister
+  sessionPageCandidates?: (
+    principalId: string,
+    query: Omit<Parameters<SessionLister['list']>[0], 'sessionIds'>,
+  ) => readonly string[] | undefined
   sidebarSessions?: SidebarSessionPort
   /** Running and waiting sessions by owner, read from every session's ledger rows (session.activity). */
   sessionActivity?: { list(principalId: string): import('@agnes/protocol').SessionActivityResult }
@@ -114,17 +118,6 @@ export type AgnesContext = LocalContext & {
    * what it takes. Absent, or failing, the list of models is left whole.
    */
   modelAdapters?: () => Promise<readonly Pick<AdminModelAdapter, 'id' | 'capabilities'>[]>
-  /** Host-owned, read-only locked-package mutation readiness. Absence is reported as unknown. */
-  lockedPackageMutations?: Readonly<{ status(): unknown }>
-  /** Present only when Host completed platform-scoped production admission. */
-  computerUse?: Readonly<{
-    status(): unknown
-    doctor?(params: ComputerUseDoctorParams): Promise<unknown>
-    operationStart?(kind: 'install' | 'update' | 'restart'): unknown
-    operationStatus?(operationId?: string): unknown
-    operationCancel?(operationId: string): unknown
-    setSessionYolo(session: Readonly<{ key: string; lane: string }>, enabled: boolean): Promise<void>
-  }>
   forkSession: (
     sessionId: string,
     at: number,
@@ -166,6 +159,7 @@ export function indexApprovalTicket(
   const value = event.data as import('@agnes/protocol').DecisionSnapshot
   if (
     value.handle.sessionId !== sessionKey ||
+    isRetiredOutcomeDecision(value.request) ||
     value.result ||
     value.invalidation ||
     value.consumption ||
@@ -190,125 +184,7 @@ type ScannableSession = {
 
 type ScannedEvent = Awaited<ReturnType<ScannableSession['scan']>>[number]
 
-const MAX_UI_PROJECTION_BASELINES_PER_CONNECTION = 32
 const sessionMutationTails = new WeakMap<object, Map<string, Promise<void>>>()
-type ProjectionBaseline = Pick<UITimeline, 'sessionId' | 'generation' | 'upto'> & {
-  mode: 'full' | 'windowed'
-}
-const uiProjectionBaselines = new WeakMap<object, Map<string, ProjectionBaseline>>()
-// Once a connection has opted into a bounded opening it must never receive an implicit full
-// replacement merely because its per-session baseline aged out of the bounded LRU. The marker is
-// connection-scoped and weak, so it has fixed memory and disappears with the connection. A missing
-// baseline then conservatively asks the client to reopen; an extant full baseline remains usable.
-const windowedProjectionConnections = new WeakSet<object>()
-
-const uiProjectionKey = (sessionId: string, surface?: string): string =>
-  JSON.stringify([sessionId, surface ?? null])
-
-function projectionBaselinesFor(connection: object): Map<string, ProjectionBaseline> {
-  let baselines = uiProjectionBaselines.get(connection)
-  if (!baselines) {
-    baselines = new Map()
-    uiProjectionBaselines.set(connection, baselines)
-  }
-  return baselines
-}
-
-function rememberProjection(
-  connection: object,
-  key: string,
-  timeline: Pick<UITimeline, 'sessionId' | 'generation' | 'upto'>,
-  mode: ProjectionBaseline['mode'] = 'full',
-): void {
-  const baselines = projectionBaselinesFor(connection)
-  // Map insertion order is the LRU queue. A connection may inspect arbitrary session ids, so the
-  // weak outer key alone is insufficient. Only watermarks are retained now; Core owns the nodes.
-  baselines.delete(key)
-  baselines.set(key, {
-    sessionId: timeline.sessionId,
-    generation: timeline.generation,
-    upto: timeline.upto,
-    mode,
-  })
-  while (baselines.size > MAX_UI_PROJECTION_BASELINES_PER_CONNECTION) {
-    const oldest = baselines.keys().next().value
-    if (oldest === undefined) break
-    baselines.delete(oldest)
-  }
-}
-
-const UI_HISTORY_CURSOR_SECRET = randomBytes(32)
-type UIHistoryCursorPayload = {
-  sessionId: string
-  generation: number
-  surface: 'tui' | 'web' | 'channel' | null
-  cut: number
-  beforeIndex: number
-  totalNodes: number
-}
-
-function encodeUIHistoryCursor(payload: UIHistoryCursorPayload): string {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  const signature = createHmac('sha256', UI_HISTORY_CURSOR_SECRET).update(`v1.${body}`).digest('base64url')
-  return `v1.${body}.${signature}`
-}
-
-function decodeUIHistoryCursor(cursor: string): UIHistoryCursorPayload | null {
-  if (cursor.length < 1 || cursor.length > 2048) return null
-  const match = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(cursor)
-  if (!match?.[1] || !match[2]) return null
-  const expected = createHmac('sha256', UI_HISTORY_CURSOR_SECRET).update(`v1.${match[1]}`).digest()
-  let given: Buffer
-  try {
-    given = Buffer.from(match[2], 'base64url')
-    if (given.toString('base64url') !== match[2]) return null
-  } catch {
-    return null
-  }
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null
-  let value: unknown
-  try {
-    const decoded = Buffer.from(match[1], 'base64url')
-    if (decoded.toString('base64url') !== match[1]) return null
-    value = JSON.parse(decoded.toString('utf8'))
-  } catch {
-    return null
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const raw = value as Record<string, unknown>
-  if (
-    Object.keys(raw).sort().join(',') !== 'beforeIndex,cut,generation,sessionId,surface,totalNodes' ||
-    typeof raw.sessionId !== 'string' ||
-    raw.sessionId.length < 1 ||
-    raw.sessionId.length > 512 ||
-    !Number.isSafeInteger(raw.generation) ||
-    (raw.generation as number) < 1 ||
-    !Number.isSafeInteger(raw.cut) ||
-    (raw.cut as number) < 0 ||
-    !Number.isSafeInteger(raw.beforeIndex) ||
-    (raw.beforeIndex as number) < 0 ||
-    !Number.isSafeInteger(raw.totalNodes) ||
-    (raw.totalNodes as number) < (raw.beforeIndex as number) ||
-    ![null, 'tui', 'web', 'channel'].includes(raw.surface as null | string)
-  )
-    return null
-  return raw as UIHistoryCursorPayload
-}
-
-const boundedProjectionInteger = (
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-  name: string,
-): number => {
-  const resolved = value ?? fallback
-  if (!Number.isSafeInteger(resolved) || resolved < minimum)
-    throw rpcError('INVALID_PARAMS', { reason: `invalid ${name}` })
-  return Math.min(resolved, maximum)
-}
-
-const projectionResyncRequired = () => rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })
 
 /**
  * Compares two authoritative Core projections. The daemon does not fold ledger events or invent UI
@@ -351,10 +227,6 @@ export function diffUITimeline(previous: UITimeline, next: UITimeline): UITimeli
     ...(next.usage === undefined ? {} : { usage: structuredClone(next.usage) }),
   }
 }
-
-type CoreUIProjectionUpdate =
-  | { kind: 'patch'; patch: Omit<UITimelinePatch, 'generation'> }
-  | { kind: 'replace'; timeline: Omit<UITimeline, 'generation'> }
 
 async function scanNewest(
   session: ScannableSession,
@@ -430,24 +302,6 @@ async function serializeSessionMutation<T>(session: object, key: string, work: (
 }
 
 const FAMILIES: Array<Family & { when?: (cx: AgnesContext) => boolean }> = [
-  {
-    name: 'computer-use',
-    methods: ['_agnes/v1/computerUse.status'],
-    guidance: 'read-only admission status; blocked reports never start or repair a driver',
-  },
-  {
-    name: 'computer-use',
-    methods: [
-      '_agnes/v1/computerUse.permissions.status',
-      '_agnes/v1/computerUse.permissions.grant',
-      '_agnes/v1/computerUse.doctor',
-      '_agnes/v1/computerUse.operation.start',
-      '_agnes/v1/computerUse.operation.status',
-      '_agnes/v1/computerUse.operation.cancel',
-    ],
-    guidance: 'local-owner diagnostics and explicit macOS system permission setup',
-    when: (cx) => cx.authKind === 'local' && cx.credentialKind === 'local',
-  },
   {
     name: 'diagnostics',
     methods: [
@@ -627,7 +481,13 @@ export function mapCore(e: unknown): never {
 /** Exported so both branches of every predicate are reachable from a table-driven test. */
 export function apisFamilies(
   cx: AgnesContext,
-  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> = cx,
+  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & {
+    workspaceReadCancellation?: boolean
+    workspaceReadIfChanged?: boolean
+    workspaceChangeSummary?: boolean
+    workspaceListBatch?: boolean
+    jobsReadIfChanged?: boolean
+  } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
   const merged = new Map<string, Family>()
@@ -639,6 +499,13 @@ export function apisFamilies(
     if (m) m.methods.push(...f.methods)
     else merged.set(f.name, { name: f.name, methods: [...f.methods], guidance: f.guidance })
   }
+  if (identity.workspaceReadCancellation) merged.get('session')?.methods.push(sessionReadCancelMethod)
+  if (identity.workspaceReadIfChanged)
+    merged.get('session')?.methods.push(`_agnes/v1/${workspaceReadIfChangedMethod}`)
+  if (identity.workspaceChangeSummary)
+    merged.get('session')?.methods.push(`_agnes/v1/${workspaceChangeSummaryMethod}`)
+  if (identity.workspaceListBatch) merged.get('session')?.methods.push(workspaceListBatchRpc)
+  if (identity.jobsReadIfChanged) merged.get('session')?.methods.push(jobsReadIfChangedMethod)
   return [...merged.values()]
 }
 
@@ -679,12 +546,13 @@ export function registerAgnes(
 ): void {
   const requireOwner = requireSessionOwner(cx)
   registerIntelligentUi(ep, cx, requireOwner)
-  registerWorkspaceFiles(ep, cx, requireOwner)
+  const beginProjectionRead = registerWorkspaceFiles(ep, cx, requireOwner)
+  const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner, beginProjectionRead)
+  registerSessionProjections(ep, cx, requireOwner, beginProjectionRead)
   registerFileUpload(ep, cx, requireOwner)
-  registerSessionJobs(ep, cx.sessionServices, requireOwner)
+  registerSessionJobs(ep, cx.sessionServices, requireOwner, cx.registry.permissionScope ?? cx.registry)
   registerSessionGrants(ep, cx, requireOwner)
   registerToolRecordReads(ep, cx, requireOwner)
-  const computerUseControl = createBlockedComputerUseControlPlane(cx.lockedPackageMutations, cx.computerUse)
   type GrantBindingParams = {
     sessionId: string
     toolId: string
@@ -748,41 +616,6 @@ export function registerAgnes(
     if (!grant) throw rpcError('APPROVAL_REJECTED', { reason: 'grant unavailable' })
     return grant
   })
-  ep.register('_agnes/v1/computerUse.status', async (_params, c): Promise<ComputerUseStatusResult> => {
-    // This handler is deliberately an admission-evidence gate report, not a probe. Authentication must have been
-    // established by initialize/authGate, and answering it must never resolve, install or start a
-    // driver. When the production evidence gate is complete a later contract may widen these closed states.
-    return computerUseControl.status(c.conn, _params)
-  })
-  ep.register(
-    '_agnes/v1/computerUse.permissions.status',
-    async (params, c): Promise<ComputerUsePermissionsStatusResult> =>
-      computerUseControl.permissionsStatus(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.permissions.grant',
-    async (params, c): Promise<ComputerUsePermissionsStatusResult> =>
-      computerUseControl.permissionsGrant(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.doctor',
-    async (params, c): Promise<ComputerUseDoctorResult> => computerUseControl.doctor(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.start',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationStart(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.status',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationStatus(c.conn, params),
-  )
-  ep.register(
-    '_agnes/v1/computerUse.operation.cancel',
-    async (params, c): Promise<ComputerUseOperationResult> =>
-      computerUseControl.operationCancel(c.conn, params),
-  )
   const neverAbort = (): AbortSignal => new AbortController().signal
   const generationGuard =
     (sessionId: string, generation?: number): (() => void) =>
@@ -834,7 +667,10 @@ export function registerAgnes(
     return {
       decisions: values.filter(
         (value) =>
-          !value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered'),
+          !isRetiredOutcomeDecision(value.request) &&
+          !value.consumption &&
+          !value.invalidation &&
+          (!value.result || value.result.reason === 'answered'),
       ),
     }
   })
@@ -855,6 +691,14 @@ export function registerAgnes(
         throw rpcError('CAPABILITY_DENIED', { code: 'APPROVAL_SOURCE_UNVERIFIED' })
       })
     const actor = await actorFor()
+    // Old clients may still have a ticket. Reject before delivering an answer
+    // or scheduling a continuation, including when a worker hosts the session.
+    const snapshots = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
+    const current = snapshots?.find(
+      (value) => value.handle.id === p.id && value.handle.sessionId === p.sessionId,
+    )
+    if (!current || isRetiredOutcomeDecision(current.request))
+      throw rpcError('APPROVAL_REJECTED', { code: 'APPROVAL_REJECTED', cause: { code: 'E_RELATION' } })
     const command = {
       handle: { id: p.id, sessionId: p.sessionId },
       revision: p.revision,
@@ -890,7 +734,13 @@ export function registerAgnes(
       const entry = cx.registry.require(p.sessionId)
       const values = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
       const target = values?.find((value) => value.handle.id === p.id)
-      if (!entry.inflight && (!target || (!target.consumption && !target.invalidation)))
+      if (
+        !entry.inflight &&
+        target &&
+        !isRetiredOutcomeDecision(target.request) &&
+        !target.consumption &&
+        !target.invalidation
+      )
         cx.continueFollowUps?.(entry, undefined, true)
       return receipt
     } catch (error) {
@@ -929,166 +779,6 @@ export function registerAgnes(
     })
     return { state, ledger }
   })
-  ep.register('_agnes/v1/session.projectUI', async (params, c) => {
-    const p = params as SessionProjectUIParams
-    requireOwner('session.projectUI', p.sessionId, c)
-    if (p.upto !== undefined && (!Number.isSafeInteger(p.upto) || p.upto < 0))
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid projection upper bound' })
-    const entry = cx.registry.require(p.sessionId)
-    const generation = entry.generation
-    const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-    const current = { ...timeline, generation } as UITimeline
-    rememberProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), current)
-    return current
-  })
-  ep.register('_agnes/v1/session.projectUIOpening', async (params, c) => {
-    const p = params as SessionProjectUIOpeningParams
-    requireOwner('session.projectUIOpening', p.sessionId, c)
-    const maxNodes = boundedProjectionInteger(
-      p.maxNodes,
-      UI_OPENING_DEFAULT_MAX_NODES,
-      1,
-      UI_OPENING_MAX_NODES,
-      'opening node limit',
-    )
-    const maxBytes = boundedProjectionInteger(
-      p.maxBytes,
-      UI_PROJECTION_DEFAULT_MAX_BYTES,
-      UI_PROJECTION_MIN_MAX_BYTES,
-      UI_PROJECTION_MAX_BYTES,
-      'projection byte limit',
-    )
-    const entry = cx.registry.require(p.sessionId)
-    const core = (await entry.session.projectUIOpening({
-      ...(p.surface ? { surface: p.surface } : {}),
-      maxNodes,
-      // Leave room for timeline metadata, history coordinates, cursor and JSON object keys. The
-      // exact serialized result is checked below; this only avoids cloning avoidable nodes first.
-      maxBytes: Math.max(1, maxBytes - 4096),
-    })) as {
-      timeline: Omit<UITimeline, 'generation'>
-      hasEarlier: boolean
-      startIndex: number
-      totalNodes: number
-    }
-    let nodes = core.timeline.nodes
-    let startIndex = core.startIndex
-    for (;;) {
-      const nodeIds = new Set(nodes.map((node) => node.id))
-      const turns = core.timeline.turns.filter((turn) => turn.nodeIds.some((id) => nodeIds.has(id)))
-      const hasEarlier = startIndex > 0
-      const history = hasEarlier
-        ? {
-            hasEarlier: true as const,
-            cursor: encodeUIHistoryCursor({
-              sessionId: p.sessionId,
-              generation: entry.generation,
-              surface: p.surface ?? null,
-              cut: core.timeline.upto,
-              beforeIndex: startIndex,
-              totalNodes: core.totalNodes,
-            }),
-            startIndex,
-            totalNodes: core.totalNodes,
-          }
-        : { hasEarlier: false as const, startIndex, totalNodes: core.totalNodes }
-      const result = {
-        timeline: { ...core.timeline, generation: entry.generation, nodes, turns },
-        history,
-      }
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) {
-        windowedProjectionConnections.add(c.conn)
-        rememberProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), result.timeline, 'windowed')
-        return result
-      }
-      if (nodes.length <= 1) throw rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_NODE_TOO_LARGE' })
-      nodes = nodes.slice(1)
-      startIndex += 1
-    }
-  })
-  ep.register('_agnes/v1/session.projectUIHistory', async (params, c) => {
-    const p = params as SessionProjectUIHistoryParams
-    requireOwner('session.projectUIHistory', p.sessionId, c)
-    const decoded = decodeUIHistoryCursor(p.cursor)
-    if (!decoded || decoded.sessionId !== p.sessionId)
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid UI history cursor' })
-    const entry = cx.registry.require(p.sessionId)
-    if (decoded.generation !== entry.generation)
-      throw rpcError('GENERATION_STALE', { generation: entry.generation })
-    if (decoded.cut > entry.session.lastSeq)
-      throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-    const limit = boundedProjectionInteger(
-      p.limit,
-      UI_HISTORY_DEFAULT_LIMIT,
-      1,
-      UI_HISTORY_MAX_LIMIT,
-      'history node limit',
-    )
-    const maxBytes = boundedProjectionInteger(
-      p.maxBytes,
-      UI_PROJECTION_DEFAULT_MAX_BYTES,
-      UI_PROJECTION_MIN_MAX_BYTES,
-      UI_PROJECTION_MAX_BYTES,
-      'projection byte limit',
-    )
-    let core: {
-      sessionId: string
-      cut: number
-      nodes: UINode[]
-      turns: UITurn[]
-      hasEarlier: boolean
-      startIndex: number
-      totalNodes: number
-    }
-    try {
-      core = (await entry.session.projectUIHistory(decoded.cut, decoded.beforeIndex, {
-        ...(decoded.surface ? { surface: decoded.surface } : {}),
-        limit,
-        maxBytes: Math.max(1, maxBytes - 4096),
-      })) as typeof core
-    } catch (error) {
-      if ((error as { code?: unknown })?.code === 'E_ENVELOPE')
-        throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-      throw error
-    }
-    if (
-      core.sessionId !== p.sessionId ||
-      core.cut !== decoded.cut ||
-      core.totalNodes !== decoded.totalNodes ||
-      core.startIndex + core.nodes.length !== decoded.beforeIndex
-    )
-      throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-
-    let nodes = core.nodes
-    let startIndex = core.startIndex
-    for (;;) {
-      const nodeIds = new Set(nodes.map((node) => node.id))
-      const turns = core.turns.filter((turn) => turn.nodeIds.some((id) => nodeIds.has(id)))
-      const hasEarlier = startIndex > 0
-      const result = {
-        sessionId: p.sessionId,
-        generation: entry.generation,
-        cut: decoded.cut,
-        nodes,
-        turns,
-        hasEarlier,
-        ...(hasEarlier
-          ? {
-              cursor: encodeUIHistoryCursor({
-                ...decoded,
-                beforeIndex: startIndex,
-              }),
-            }
-          : {}),
-        startIndex,
-        totalNodes: core.totalNodes,
-      }
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) return result
-      if (nodes.length <= 1) throw rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_NODE_TOO_LARGE' })
-      nodes = nodes.slice(1)
-      startIndex += 1
-    }
-  })
   ep.register('_agnes/v1/session.tools', async (params, c) => {
     const { sessionId } = params as { sessionId: string }
     requireOwner('session.tools', sessionId, c)
@@ -1096,71 +786,6 @@ export function registerAgnes(
     const capabilities = catalog.capabilities ?? cx.host.sessionCapabilities?.(sessionId)
     return { ...catalog, ...(capabilities ? { capabilities } : {}) }
   })
-  ep.register('_agnes/v1/session.projectUIPatch', async (params, c): Promise<UIProjectionUpdate> => {
-    const p = params as SessionProjectUIPatchParams
-    requireOwner('session.projectUIPatch', p.sessionId, c)
-    if (
-      !Number.isSafeInteger(p.after) ||
-      p.after < 0 ||
-      (p.upto !== undefined && (!Number.isSafeInteger(p.upto) || p.upto < p.after))
-    )
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid projection patch bounds' })
-    const entry = cx.registry.require(p.sessionId)
-    const baselines = projectionBaselinesFor(c.conn)
-    const key = uiProjectionKey(p.sessionId, p.surface)
-    const previous = baselines.get(key)
-    if (
-      !previous ||
-      previous.sessionId !== p.sessionId ||
-      previous.generation !== entry.generation ||
-      previous.upto !== p.after
-    ) {
-      if (previous?.mode === 'windowed' || (!previous && windowedProjectionConnections.has(c.conn)))
-        throw projectionResyncRequired()
-      const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-      const current = { ...timeline, generation: entry.generation } as UITimeline
-      rememberProjection(c.conn, key, current)
-      return { kind: 'replace', timeline: current }
-    }
-    const update = (await entry.session.projectUIPatch(
-      p.after,
-      p.upto,
-      p.surface ? { surface: p.surface } : {},
-    )) as CoreUIProjectionUpdate
-    if (update.kind === 'replace') {
-      if (previous.mode === 'windowed') throw projectionResyncRequired()
-      const current = { ...update.timeline, generation: entry.generation } as UITimeline
-      rememberProjection(c.conn, key, current)
-      return { kind: 'replace', timeline: current }
-    }
-    const patch = { ...update.patch, generation: entry.generation } as UITimelinePatch
-    const windowCoordinatesValid =
-      previous.mode !== 'windowed' ||
-      (Number.isSafeInteger(patch.totalNodes) &&
-        (patch.totalNodes ?? -1) >= 0 &&
-        patch.changes.every((change) => change.op !== 'upsert' || change.index < (patch.totalNodes ?? 0)))
-    if (
-      patch.sessionId === p.sessionId &&
-      patch.generation === entry.generation &&
-      patch.from === p.after &&
-      patch.upto >= patch.from &&
-      patch.upto <= entry.session.lastSeq &&
-      windowCoordinatesValid
-    ) {
-      rememberProjection(c.conn, key, patch, previous.mode)
-      return { kind: 'patch', patch }
-    }
-    if (previous.mode === 'windowed') throw projectionResyncRequired()
-    // A corrupt or incompatible optimization result never crosses the client boundary. Rebuild
-    // from Core's authoritative projection and repair this connection's baseline instead.
-    const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-    const current = { ...timeline, generation: entry.generation } as UITimeline
-    rememberProjection(c.conn, key, current)
-    return { kind: 'replace', timeline: current }
-  })
-  // `cx.lister` is declared optional on `AgnesContext` only because nothing outside this package's
-  // own `createLocalEndpoint` constructs one directly; that one always supplies a `RegistryLister`
-  // default (`index.ts`), so the guard below is defensive, not a real production path.
   ep.register('_agnes/v1/session.activity', async (_params, c) =>
     cx.sessionActivity ? cx.sessionActivity.list(c.conn.principalId) : { items: [] },
   )
@@ -1168,57 +793,7 @@ export function registerAgnes(
     if (!cx.sidebarSessions) throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_SIDEBAR_UNAVAILABLE' })
     return cx.sidebarSessions.groups(c.conn.principalId)
   })
-  ep.register('_agnes/v1/session.list', async (params, c) => {
-    const p = params as SessionListParams
-    if ('sidebar' in p) {
-      if (!cx.sidebarSessions) throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_SIDEBAR_UNAVAILABLE' })
-      return cx.sidebarSessions.list(c.conn.principalId, {
-        groupId: p.sidebar.groupId,
-        ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
-        ...(p.limit !== undefined ? { limit: p.limit } : {}),
-      })
-    }
-    if (!cx.lister) throw rpcError('INTERNAL_ERROR', { code: 'NO_LISTER' })
-    // `text` wins over `prefix` because the internal lister has one free-text key query. cwd remains
-    // separate and exact: every implementation either has a recorded session workspace or returns
-    // no match, never silently widens the query to every session.
-    const q = p.q?.text ?? p.q?.prefix
-    // Sessions are bound to the workspace session/new canonicalized, so the filter is canonicalized the
-    // same way (a symlink or trailing-slash spelling finds them). A path that no longer resolves, such as
-    // a deleted workspace, is still compared as given against the paths its sessions were bound to.
-    const typed = p.q?.cwd
-    const resolved = typed ? await cx.workspaces.validate(typed).catch(() => undefined) : undefined
-    const cwd = resolved?.path ?? typed
-    let sessionIds: readonly string[]
-    try {
-      sessionIds = cx.sessionOwnership?.activeSessionIds(c.conn.principalId) ?? []
-    } catch {
-      throw rpcError('CAPABILITY_DENIED', {
-        method: 'session.list',
-        reason: 'session owner unavailable',
-      })
-    }
-    const r = await cx.lister.list({
-      ...(p.includePromptTitles !== undefined ? { includePromptTitles: p.includePromptTitles } : {}),
-      ...(q !== undefined ? { q } : {}),
-      ...(cwd !== undefined ? { cwd } : {}),
-      ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
-      ...(p.limit !== undefined ? { limit: p.limit } : {}),
-      sessionIds,
-    })
-    const scope = new Set(sessionIds)
-    return {
-      items: r.items
-        .filter((item) => scope.has(item.sessionId))
-        .map((item) => {
-          const fork = cx.sessionOwnership?.lineage(item.sessionId)
-          const extra = cx.workspaces.extraRoots(item.sessionId)
-          const listed = extra.length > 0 ? { ...item, additionalDirectories: [...extra] } : item
-          return fork ? { ...listed, parent: fork.parent, forkAt: fork.forkAt } : listed
-        }),
-      ...(r.cursor !== undefined ? { next: r.cursor } : {}),
-    }
-  })
+  registerSessionList(ep, cx)
   ep.register('_agnes/v1/session.fork', async (params, c) => {
     const p = params as { sessionId: string; at: number; childKey?: string; additionalDirectories?: string[] }
     requireOwner('session.fork', p.sessionId, c)
@@ -1244,46 +819,12 @@ export function registerAgnes(
     return {
       effectiveFromSeq: await runQueued(cx.commandQueue, p.sessionId, neverAbort(), async () => {
         const session = cx.registry.require(p.sessionId).session
-        const computerUseSession = { key: session.key, lane: session.lane }
-        if (!cx.computerUse) return session.setYolo(p.enabled, actor)
-        if (!p.enabled) {
-          // Tighten the driver before publishing approval enforcement. A ledger failure can then
-          // only leave the native driver in the stricter standard mode.
-          await cx.computerUse.setSessionYolo(computerUseSession, false)
-          return session.setYolo(false, actor)
-        }
-        const effectiveFromSeq = await session.setYolo(true, actor)
-        try {
-          await cx.computerUse.setSessionYolo(computerUseSession, true)
-          return effectiveFromSeq
-        } catch (error) {
-          const failures: unknown[] = [error]
-          try {
-            await cx.computerUse.setSessionYolo(computerUseSession, false)
-          } catch (rollbackError) {
-            failures.push(rollbackError)
-          }
-          try {
-            await session.setYolo(false, actor)
-          } catch (rollbackError) {
-            failures.push(rollbackError)
-          }
-          throw new AggregateError(failures, 'Computer Use session YOLO mode switch failed')
-        }
+        return session.setYolo(p.enabled, actor)
       }),
     }
   })
   ep.register('_agnes/v1/session.attach', async (params, c) => {
-    const p = params as {
-      sessionId: string
-      cursor?: { fromSeq: number; generation: number }
-      filter?: {
-        types?: string[]
-        lanes?: string[]
-        preview?: boolean
-        acpUpdates?: boolean
-      }
-    }
+    const p = params as SessionAttachParams
     requireOwner('session.attach', p.sessionId, c)
     const entry = cx.registry.require(p.sessionId)
     const gen = p.cursor?.generation ?? entry.generation
@@ -1313,6 +854,7 @@ export function registerAgnes(
       limits: cx.limits,
       clock: cx.clock,
       onDrop: () => {
+        historyReaders.invalidate(feed)
         if (attached.get(p.sessionId) !== feed) return
         c.conn.attached.delete(p.sessionId)
         attached.delete(p.sessionId)
@@ -1320,27 +862,46 @@ export function registerAgnes(
       fetchPreview: () => cx.registry.previewSnapshot(p.sessionId),
     })
     feed.beginReplay()
-    attached.get(p.sessionId)?.detach()
+    const previous = attached.get(p.sessionId)
+    historyReaders.invalidate(previous)
+    previous?.detach()
     attached.set(p.sessionId, feed)
-    // Capture only after the live callback can see a holding feed. Rows appended before publication
-    // are included in this replay cut; rows appended afterward are held and drained in order.
-    const lastSeq = entry.session.lastSeq
     try {
+      const completeWorkspaceRead =
+        p.workspaceReadOnAttach === true
+          ? prepareWorkspaceReadOnAttach(ep, cx, attached, {
+              call: c,
+              prefs,
+              entry,
+              feed,
+              sessionId: p.sessionId,
+              requireOwner: (sessionId) => requireOwner('session.attach', sessionId, c),
+            })
+          : undefined
+      // Capture only after the live callback can see a holding feed. Rows appended before publication
+      // are included in this replay cut; rows appended afterward are held and drained in order.
+      const lastSeq = entry.session.lastSeq
       await feed.replay(entry.session, fromSeq, lastSeq)
+      notifyApprovalConnectionAttached(c.conn)
+      const resolvedProfileHash = cx.profileHashForSession
+        ? await cx.profileHashForSession(p.sessionId)
+        : (cx.host.profile.hash ?? null)
+      const result = { generation: gen, lastSeq, resolvedProfileHash }
+      // A reply rejected by the endpoint's result schema must not complete a private attachment.
+      const method = '_agnes/v1/session.attach'
+      const validation = validateMethod(method, 'result', result)
+      if (!validation.ok)
+        throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method, errors: validation.errors })
+      const reply = completeWorkspaceRead?.(result) ?? result
+      historyReaders.completeAttach(c, p.sessionId, entry, gen, feed, prefs)
+      return reply
     } catch (error) {
+      feed.detach()
       if (attached.get(p.sessionId) === feed) {
         attached.delete(p.sessionId)
         c.conn.attached.delete(p.sessionId)
       }
       throw error
-    }
-    notifyApprovalConnectionAttached(c.conn)
-    return {
-      generation: gen,
-      lastSeq,
-      resolvedProfileHash: cx.profileHashForSession
-        ? await cx.profileHashForSession(p.sessionId)
-        : (cx.host.profile.hash ?? null),
     }
   })
 
@@ -1348,13 +909,11 @@ export function registerAgnes(
     const { sessionId } = params as { sessionId: string }
     requireOwner('session.detach', sessionId, c)
     c.conn.attached.delete(sessionId)
-    attached.get(sessionId)?.detach()
+    const feed = attached.get(sessionId)
+    historyReaders.invalidate(feed)
+    feed?.detach()
     attached.delete(sessionId)
-    const baselines = uiProjectionBaselines.get(c.conn)
-    if (baselines)
-      for (const key of baselines.keys()) {
-        if ((JSON.parse(key) as [string, string | null])[0] === sessionId) baselines.delete(key)
-      }
+    discardSessionProjections(c.conn, sessionId)
     return {}
   })
   const jobs = (method: string): JobsPort => {
@@ -1963,6 +1522,11 @@ export function registerAgnes(
       families: apisFamilies(cx, {
         authKind: c.conn.authKind ?? 'jwt',
         credentialKind: c.conn.credentialKind ?? 'jwt',
+        workspaceReadCancellation: negotiatedReadBinding(c.conn, cx) !== undefined,
+        workspaceReadIfChanged: negotiatedConditionalReadBinding(c.conn, cx) !== undefined,
+        workspaceChangeSummary: negotiatedChangeSummaryBinding(c.conn, cx) !== undefined,
+        workspaceListBatch: negotiatedListBatchBinding(c.conn, cx) !== undefined,
+        jobsReadIfChanged: supportsJobsReadIfChanged(c.conn),
       }),
     }
   })

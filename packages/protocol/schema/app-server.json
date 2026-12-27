@@ -3180,6 +3180,29 @@
       "required": ["query", "title", "workspace"],
       "additionalProperties": false
     },
+    "AdminHistoryRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "AdminHistorySearchCancelableParams": {
+      "type": "object",
+      "properties": {
+        "requestId": { "$ref": "#/$defs/AdminHistoryRequestId" },
+        "input": { "$ref": "#/$defs/AdminHistoryParams" }
+      },
+      "required": ["requestId", "input"],
+      "additionalProperties": false
+    },
+    "AdminHistoryCancelParams": {
+      "type": "object",
+      "properties": {
+        "requestId": { "$ref": "#/$defs/AdminHistoryRequestId" }
+      },
+      "required": ["requestId"],
+      "additionalProperties": false
+    },
     "AdminHistoryResult": {
       "type": "object",
       "properties": {
@@ -4832,6 +4855,14 @@
     "_agnes/v1/admin.history.search": {
       "params": "AdminHistoryParams",
       "result": "AdminHistoryResult"
+    },
+    "_agnes/v1/admin.history.searchCancelable": {
+      "params": "AdminHistorySearchCancelableParams",
+      "result": "AdminHistoryResult"
+    },
+    "_agnes/v1/admin.history.cancel": {
+      "params": "AdminHistoryCancelParams",
+      "result": "AdminEmpty"
     },
     "_agnes/v1/admin.plan": {
       "params": "AdminPlanParams",

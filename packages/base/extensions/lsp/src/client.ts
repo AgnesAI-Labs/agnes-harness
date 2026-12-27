@@ -20,12 +20,38 @@ type Pending = {
 type Message = {
   id?: number | string
   method?: string
-  params?: any
+  params?: unknown
   result?: unknown
   error?: { message?: string }
 }
 
 const MAX_OPEN_DOCUMENTS = 50
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCoordinate(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isPosition(value: unknown): boolean {
+  return isRecord(value) && isCoordinate(value.line) && isCoordinate(value.character)
+}
+
+function isDiagnostic(value: unknown): value is Diagnostic {
+  if (!isRecord(value)) return false
+  const { range, message, severity, source, code } = value
+  return (
+    typeof message === 'string' &&
+    isRecord(range) &&
+    isPosition(range.start) &&
+    isPosition(range.end) &&
+    (severity === undefined || severity === 1 || severity === 2 || severity === 3 || severity === 4) &&
+    (source === undefined || typeof source === 'string') &&
+    (code === undefined || typeof code === 'string' || (typeof code === 'number' && Number.isFinite(code)))
+  )
+}
 
 /** One language server over one sandboxed process. It holds a process handle, never a tool context. */
 export class LspClient {
@@ -120,8 +146,7 @@ export class LspClient {
     if (this.pull) {
       void this.request('textDocument/diagnostic', { textDocument: { uri } }, waitMs)
         .then((report) => {
-          const items = (report as { kind?: string; items?: Diagnostic[] } | null)?.items
-          if (this.docs.get(uri) === doc && Array.isArray(items)) this.publish(doc, items)
+          if (this.docs.get(uri) === doc && isRecord(report)) this.publish(doc, report.items)
         })
         .catch(() => undefined)
     }
@@ -141,7 +166,11 @@ export class LspClient {
     this.die()
   }
 
-  private publish(doc: Doc, diags: readonly Diagnostic[]): void {
+  private publish(doc: Doc, items: unknown): void {
+    if (!Array.isArray(items)) return
+    const diags = items.filter(isDiagnostic)
+    // An empty report means clean. A nonempty report with no usable entries cannot answer the check.
+    if (items.length > 0 && diags.length === 0) return
     doc.diags = diags
     for (const wake of [...this.waiters]) wake()
   }
@@ -211,21 +240,16 @@ export class LspClient {
       if (message.id !== undefined) {
         // Requests from the server (configuration, progress, capability registration): answer with
         // nothing so it never blocks waiting for a client that is not a full editor.
-        const items = message.params?.items
+        const items = isRecord(message.params) ? message.params.items : undefined
         const result =
           message.method === 'workspace/configuration' && Array.isArray(items) ? items.map(() => null) : null
         this.send({ jsonrpc: '2.0', id: message.id, result })
-      } else if (message.method === 'textDocument/publishDiagnostics') {
-        const doc = this.docs.get(String(message.params?.uri))
-        const version = message.params?.version
+      } else if (message.method === 'textDocument/publishDiagnostics' && isRecord(message.params)) {
+        const { uri, version, diagnostics } = message.params
+        const doc = typeof uri === 'string' ? this.docs.get(uri) : undefined
         // A publish for an older version of the document is stale; one without a version is taken
         // as an answer to the latest text, which servers that omit versions only give for it.
-        if (
-          doc &&
-          (version === undefined || version === doc.version) &&
-          Array.isArray(message.params?.diagnostics)
-        )
-          this.publish(doc, message.params.diagnostics)
+        if (doc && (version === undefined || version === doc.version)) this.publish(doc, diagnostics)
       }
       return
     }

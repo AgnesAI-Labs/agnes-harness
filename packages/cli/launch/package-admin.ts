@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AdminSurfaceAction, createAdminSurface } from '@agnes/daemon/packages'
 import type {
@@ -48,7 +49,7 @@ import type {
   ClientModuleEffectCallResult,
   ClientModuleServiceCallResult,
 } from '@agnes/protocol/gen/package-admin'
-import { createClient, memoryJournal } from '@agnes/sdk'
+import { createClient, JsonRpcError, memoryJournal } from '@agnes/sdk'
 import type { PluginRebuiltEvent } from '@agnes/web/server'
 import { localPipeFactories } from '../src/boot/pipe-factory.js'
 import type { LocalBackend } from './backend.js'
@@ -60,6 +61,7 @@ import { createCloudGateway } from './cloud-gateway.js'
 import { contextAdmin } from './context-admin.js'
 import { doctorAdmin } from './doctor-admin.js'
 import { launchFailure } from './launch-failure.js'
+import { cleanValue, jsonBody, record, serviceReply } from './package-admin-http.js'
 import { createPackageDocsBridge } from './package-docs.js'
 import { pluginStreamProxy } from './plugin-stream-proxy.js'
 import { profileServiceRelay } from './profile-service-relay.js'
@@ -67,61 +69,6 @@ import { runtimeVersionAdmin } from './runtime-version-admin.js'
 
 const CLIENT_SERVICE_PATH = '/api/client-modules/service'
 const CLIENT_EFFECT_PATH = '/api/client-modules/effect'
-const IDENTITY_KEYS = new Set([
-  'actor',
-  'auth',
-  'authorization',
-  'commandid',
-  'credential',
-  'identity',
-  'principal',
-  'secret',
-  'sessionid',
-  'token',
-])
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function cleanValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(cleanValue)
-  if (!record(value)) return value
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => !IDENTITY_KEYS.has(key.toLowerCase()))
-      .map(([key, child]) => [key, cleanValue(child)]),
-  )
-}
-
-async function jsonBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
-  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') return undefined
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += bytes.length
-    if (size > 1_048_576) return undefined
-    chunks.push(bytes)
-  }
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return record(value) ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function serviceReply(response: ServerResponse, status: number, value: unknown): void {
-  response.writeHead(status, {
-    'Cache-Control': 'no-store',
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  })
-  response.end(JSON.stringify(value))
-}
 
 /** The local launcher's private Unix connection is the admin authority; it is never sent to Web. */
 export function localPackageAdmin(
@@ -597,8 +544,30 @@ export function localPackageAdmin(
         input,
         input.operation === 'finish' ? { timeoutMs: null } : {},
       ),
-    historySearch: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>) =>
-      client.request('_agnes/v1/admin.history.search', input),
+    async historySearch(
+      input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>,
+      signal?: AbortSignal,
+    ) {
+      if (!signal) return client.request('_agnes/v1/admin.history.search', input)
+      signal.throwIfAborted()
+      const requestId = randomUUID()
+      const cancel = () => {
+        void client.request('_agnes/v1/admin.history.cancel', { requestId }).catch(() => undefined)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        return await client.request(
+          '_agnes/v1/admin.history.searchCancelable',
+          { requestId, input },
+          { signal },
+        )
+      } catch (error) {
+        if (signal.aborted || !(error instanceof JsonRpcError) || error.code !== -32601) throw error
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+      return client.request('_agnes/v1/admin.history.search', input, { signal })
+    },
     planCommand: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.plan'>) =>
       client.request('_agnes/v1/admin.plan', input),
     handle: async (request: IncomingMessage, response: ServerResponse) =>

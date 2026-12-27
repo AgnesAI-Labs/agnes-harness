@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
 import type { Capability } from './route.js'
 
@@ -19,11 +18,7 @@ const SEARCH_NAMES: Readonly<Record<string, string>> = {
  * One line of current state per built-in capability. Each read is independent and optional: a
  * capability whose state cannot be read simply shows no summary, and its own page reports why.
  */
-export function useCapabilitySummaries(
-  api: PluginView['api'],
-  data: HomePageData,
-  t: Text,
-): CapabilitySummaries {
+export function useCapabilitySummaries(api: PluginView['api'], t: Text): CapabilitySummaries {
   const [summaries, setSummaries] = useState<CapabilitySummaries>({})
   useEffect(() => {
     if (!api) return
@@ -43,17 +38,6 @@ export function useCapabilitySummaries(
         })
       })
       .catch(quiet)
-    void data
-      .call<{ status?: string; blockers?: readonly string[] }>('_agnes/v1/computerUse.status', {})
-      .then((report) => {
-        if (report.status === 'ready') return put('computer-use', { text: t('summary.computerUse.ok') })
-        // Switched off or unsupported is a fact about this computer, not something to fix here.
-        const settled = report.blockers?.some((item) =>
-          ['feature-disabled', 'platform-unsupported'].includes(item),
-        )
-        if (!settled) put('computer-use', { text: t('summary.computerUse.attention'), attention: true })
-      })
-      .catch(quiet)
     if (api) {
       void api
         .childEngines()
@@ -66,6 +50,6 @@ export function useCapabilitySummaries(
         .catch(quiet)
     }
     return () => pending.abort()
-  }, [api, data, t])
+  }, [api, t])
   return summaries
 }

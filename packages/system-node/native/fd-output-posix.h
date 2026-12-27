@@ -65,7 +65,13 @@ static napi_value try_write_socket(napi_env env, napi_callback_info info) {
     if (length > cap) length = cap;
   }
 #endif
-  return write_count(env, length ? send(bytes.fd, bytes.data, length, flags) : 0, "send");
+  ssize_t count = length ? send(bytes.fd, bytes.data, length, flags) : 0;
+#ifdef __APPLE__
+  /* XNU answers ENOTCONN to a send that lands while the peer is closing, and EPIPE to the
+     next one. A socket that was never connected keeps answering ENOTCONN. */
+  if (count < 0 && errno == ENOTCONN) count = send(bytes.fd, bytes.data, length, flags);
+#endif
+  return write_count(env, count, "send");
 }
 
 static int get_flags(int fd) {

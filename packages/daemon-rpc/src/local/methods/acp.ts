@@ -24,6 +24,7 @@ import {
   fromAcpPrompt,
   type HarnessMeta,
   type Inbox,
+  META_KEY,
   publicErrorCode,
   type RpcError,
   rpcError,
@@ -41,10 +42,19 @@ import { authenticatedInputActor, unattendedActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
-import { resolvePromptReferences } from '../references.js'
+import { negotiateReferenceFolders, resolvePromptReferences } from '../references.js'
 import { createSessionWithAdmission, type InternalSessionOrigin } from '../session-create.js'
+import { negotiateJobsReadIfChanged } from '../session-jobs.js'
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
+import { WorkspaceReadAttachEndpoint } from '../workspace-read-attach.js'
+import {
+  negotiateWorkspaceChangeSummary,
+  negotiateWorkspaceListBatch,
+  negotiateWorkspaceReadCancellation,
+  negotiateWorkspaceReadIfChanged,
+  type WorkspaceReadCancellationSource,
+} from '../workspace-read-cancellation.js'
 // A value import from agnes.ts, not a runtime cycle: agnes.ts's own import of `Feed`/`LocalContext`
 // from this file is `import type`, which the compiler erases entirely, so nothing here ever has to
 // load agnes.ts back at runtime in the other direction.
@@ -52,10 +62,16 @@ import { mapCore } from './agnes.js'
 import { authPromptError } from './prompt-error.js'
 import { createSessionBtw } from './session-btw.js'
 import { registerSessionIntegrity } from './session-integrity.js'
+import { type SessionArchivedList, supportsSessionExactLookup } from './session-list.js'
 import { throwWorkspaceRpcError } from './workspaces.js'
 
-export type LocalContext = {
+export type LocalContext = WorkspaceReadCancellationSource & {
+  /** The default supervisor can publish its optional workspace-read offer on this endpoint. */
+  workspaceReadOnAttach?: boolean
   sessionPromptTitles?: boolean
+  sessionArchivedList?: SessionArchivedList
+  /** Opaque identity of the currently admitted session worker with folder search support. */
+  referenceFoldersBinding?: () => symbol | undefined
   profileFeatures?: readonly string[]
   host: Host
   registry: Registry<SessionEntry>
@@ -104,9 +120,8 @@ export type LocalContext = {
   continueFollowUps?: ReturnType<typeof createFollowUpRunner>
 }
 
-const HARNESS = 'ai.agnes.harness'
 const pocket = (o: unknown): Record<string, unknown> =>
-  (o as { _meta?: Record<string, Record<string, unknown>> } | undefined)?._meta?.[HARNESS] ?? {}
+  (o as { _meta?: Record<string, Record<string, unknown>> } | undefined)?._meta?.[META_KEY] ?? {}
 
 /**
  * The event classes a `session/load` replays: what a reopened transcript is made of. `tool/call` is
@@ -600,22 +615,22 @@ export function registerAcp(
     // Capabilities travel in clientCapabilities._meta, which is where sdk writes them. params._meta
     // is InitializeMeta { auth?, clientId? } with additionalProperties:false - it has no capabilities
     // key, and reading one from there leaves permission false for every client there is.
-    const declared = pocket((params as { clientCapabilities?: unknown }).clientCapabilities).capabilities as
-      | { permission?: boolean }
-      | undefined
+    const clientMeta = pocket((params as { clientCapabilities?: unknown }).clientCapabilities)
+    const declared = clientMeta.capabilities as { permission?: boolean } | undefined
     c.conn.capabilities.permission = declared?.permission === true
     // A label, not an identity: it never becomes principalId, and nothing buckets on it. authGate
     // has already set it from this same pocket before this handler ever runs; setting it again here
     // is a no-op on the credentialed path and the only path that reaches it when there is no gate.
     const clientId = pocket(params).clientId
     if (typeof clientId === 'string') c.conn.clientId = clientId
-    return {
+    const referenceFolders = negotiateReferenceFolders(c.conn, cx.referenceFoldersBinding?.())
+    const result = {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
         ...(cx.workspaces.admitsExtraRoots ? { sessionCapabilities: { additionalDirectories: {} } } : {}),
         _meta: {
-          'ai.agnes.harness': {
+          [META_KEY]: {
             hardTurnBudget: true,
             turnMaxSteps: true,
             turnTimeLimit: true,
@@ -623,10 +638,24 @@ export function registerAcp(
             unattendedRefusal: true,
             sessionOpen: true,
             sessionLoadPreparation: true,
+            ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
+            ...negotiateJobsReadIfChanged(c.conn, cx.sessionOwnership && clientMeta.jobsReadIfChanged),
+            ...negotiateWorkspaceReadCancellation(c.conn, cx),
+            ...negotiateWorkspaceReadIfChanged(c.conn, cx),
+            ...negotiateWorkspaceChangeSummary(c.conn, cx),
+            ...negotiateWorkspaceListBatch(c.conn, cx),
+            ...(c.conn.authKind === 'local' &&
+            c.conn.credentialKind === 'local' &&
+            c.conn.localListener === 'web' &&
+            ep.hasManagedInputCount()
+              ? { managedInputCount: true }
+              : {}),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
+            ...(supportsSessionExactLookup(cx) ? { sessionExactLookup: true } : {}),
+            ...(cx.sessionArchivedList ? { sessionArchivedList: true } : {}),
             ...(cx.workspaces.admitsExtraRoots ? { forkAdditionalDirectories: true } : {}),
           },
         },
@@ -641,6 +670,21 @@ export function registerAcp(
         },
       },
     }
+    if (
+      !cx.workspaceReadOnAttach ||
+      !(ep instanceof WorkspaceReadAttachEndpoint) ||
+      !ep.canOfferWorkspaceReadOnAttach(cx)
+    )
+      return result
+    const offered = {
+      ...result,
+      agentCapabilities: {
+        ...result.agentCapabilities,
+        _meta: { [META_KEY]: { ...result.agentCapabilities._meta[META_KEY], workspaceReadOnAttach: true } },
+      },
+    }
+    ep.offerWorkspaceReadOnAttach(offered, result)
+    return offered
   }
   // Credential verification runs before anything else `initialize` does: a failing auth.kind never
   // reaches this handler at all, so `conn.initialized` stays false and every other method keeps
@@ -813,9 +857,9 @@ export function registerAcp(
       return {
         stopReason: toAcpStopReason(out.reason as Exclude<TurnEndReason, 'error'>),
         _meta: {
-          [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
+          [META_KEY]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
           ...(out.error
-            ? { [`${HARNESS}.turnError`]: { code: out.error.code, message: out.error.message } }
+            ? { [`${META_KEY}.turnError`]: { code: out.error.code, message: out.error.message } }
             : {}),
         },
       }

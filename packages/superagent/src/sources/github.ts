@@ -11,7 +11,7 @@ import { githubLink, sendGithub } from './github-channel.js'
 import { observePull, type Pull, pullsOf, readPull } from './github-pull.js'
 import { ciCounts, ciFact, ciFailures, ciSummary, githubThreadContext, pullChecks } from './github-read.js'
 import { notificationCursor, readPast } from './github-since.js'
-import type { GithubComment, PullRef } from './github-trigger.js'
+import type { PullRef } from './github-trigger.js'
 import {
   branchCiTrigger,
   CommentSchema,

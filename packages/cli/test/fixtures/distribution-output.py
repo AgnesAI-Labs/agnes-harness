@@ -1,6 +1,7 @@
 """Exercise the three shipped entry points without a loader changing execArgv or fd types."""
 
 import concurrent.futures
+import errno
 import fcntl
 import json
 import os
@@ -20,6 +21,27 @@ env.pop("NODE_PATH", None)
 env.pop("AGH_TIMING", None)
 release = {}
 version = subprocess.check_output([node, "-p", "process.versions.node"]).strip()
+output_limit = 128 * 1024
+
+
+def drain(fd, limit, ready_timeout=0, *, tty=False):
+    # A descendant may still hold a writer. Read queued data without waiting for EOF.
+    os.set_blocking(fd, False)
+    data = bytearray()
+    if select.select([fd], [], [], ready_timeout)[0]:
+        while len(data) <= limit:
+            try:
+                chunk = os.read(fd, min(4096, limit + 1 - len(data)))
+            except BlockingIOError:
+                break
+            except OSError as error:
+                if tty and sys.platform == "linux" and error.errno == errno.EIO:
+                    break
+                raise
+            if not chunk:
+                break
+            data.extend(chunk)
+    return data, len(data) > limit
 
 
 def probe(case):
@@ -51,23 +73,37 @@ def probe(case):
             stdout=write,
             stderr=errwrite,
         )
+        wait_error = None
         try:
-            code = child.wait(
+            child.wait(
                 timeout=16 if kind == "full" and build == "current" else 5
             )
+        except subprocess.TimeoutExpired as error:
+            wait_error = error
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
         elapsed = time.monotonic() - start
-        data = (
-            os.read(read, len(filled) + 4096)
-            if select.select([read], [], [], 0)[0]
-            else b""
+        code = child.returncode
+        data, stdout_overflow = drain(read, len(filled) + output_limit)
+        err, stderr_overflow = drain(errread, output_limit, 0.02, tty=kind == "tty")
+        evidence = dict(
+            case=case,
+            code=code,
+            elapsed=elapsed,
+            filled=len(filled),
+            stdout_bytes=len(data),
+            added=max(0, len(data) - len(filled)),
+            fill_prefix_intact=data.startswith(filled),
+            stdout_tail=bytes(data[-160:]),
+            stderr=bytes(err),
+            stdout_overflow=stdout_overflow,
+            stderr_overflow=stderr_overflow,
         )
-        err = (
-            os.read(errread, 4096) if select.select([errread], [], [], 0.02)[0] else b""
-        )
+        if wait_error is not None:
+            raise AssertionError(evidence) from wait_error
+        assert not (stdout_overflow or stderr_overflow), evidence
         if sys.platform == "linux" and build == "missing":
             expected = (
                 b""
@@ -77,26 +113,21 @@ def probe(case):
             )
             if kind == "tty":
                 expected = expected.replace(b"\n", b"\r\n")
-            assert (code, data, err) == (1, filled, expected), (
-                case,
-                code,
-                data[-80:],
-                err,
-            )
+            assert (code, data, err) == (1, filled, expected), evidence
         elif kind == "full":
             assert (
                 code == 1
                 and data == filled
                 and 9 <= elapsed < 15
                 and b"incomplete" in err.lower()
-            ), (case, code, err, elapsed)
+            ), evidence
         else:
             assert (
                 code == 0
                 and data.startswith(b"agh ")
                 and data.endswith(b" node " + version + b" protocol _agnes/v1\n")
                 and not err
-            ), (case, code, data, err)
+            ), evidence
         return dict(
             build=build,
             entry=entry,

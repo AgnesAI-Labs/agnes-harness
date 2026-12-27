@@ -5,7 +5,7 @@ import type { NoticeSink } from '../local/notice.js'
 import type { SessionPrincipalOwnership } from '../storage/session-ownership.js'
 import type { WorkspaceBindingEnvelope } from '../storage/workspaces.js'
 import { dispatchMarkOf, type JobRow, type JobsRepo } from './repo.js'
-import { nextAfterCompletion } from './schedule.js'
+import { nextAfterCompletion, parseCron } from './schedule.js'
 
 type SchedulerEntry = {
   key: string
@@ -76,7 +76,10 @@ type SchedulerOptions = {
    */
   retryable?(job: JobRow): boolean
   /** A final failure; `sessionKey` is the session the attempt used, when it got that far. */
-  onFailed?(job: JobRow, info: { at: number; error: string; sessionKey?: string; runId?: string }): void
+  onFailed?(
+    job: JobRow,
+    info: { at: number; error: string; sessionKey?: string; runId?: string; invalidRule?: true },
+  ): void
   /** True when a repeating job should continue to its next occurrence after a final failure. */
   recurAfterFailure?(job: JobRow): boolean
 }
@@ -185,7 +188,8 @@ export class Scheduler {
     // could open a second session or send the prompt twice, so the attempt ends as interrupted.
     for (const job of reclaimed.interrupted) {
       this.options.log?.(`job ${job.idempotencyKey} was interrupted after dispatch; not retrying`)
-      this.settleFinalFailure(job, 'interrupted', job.attempts + 1, dispatchMarkOf(job)?.sessionKey)
+      if (!this.rejectInvalidCron(job))
+        this.settleFinalFailure(job, 'interrupted', job.attempts + 1, dispatchMarkOf(job)?.sessionKey)
     }
     for (const jobId of reclaimed.dead) {
       const job = this.options.repo.get(jobId)
@@ -221,10 +225,22 @@ export class Scheduler {
     return { claimed: claimed.length, requeued: reclaimed.requeued.length, dead: reclaimed.dead.length }
   }
 
+  private rejectInvalidCron(job: JobRow): boolean {
+    if (job.schedule.kind !== 'cron') return false
+    try {
+      parseCron(job.schedule.expr)
+      return false
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith('E_CRON:'))) throw error
+      this.settleFinalFailure(job, error.message, job.attempts + 1, dispatchMarkOf(job)?.sessionKey, true)
+      return true
+    }
+  }
+
   private async dispatch(job: JobRow): Promise<void> {
     // `claimDue` returns a batch. Shutdown can begin while an earlier item in that batch is being
     // dispatched, so a later item must remain leased for the next owner rather than starting work.
-    if (!this.accepting) return
+    if (!this.accepting || this.rejectInvalidCron(job)) return
     this.options.notices.emit('job_dispatched', {
       sessionId: job.sessionKey,
       detail: { jobId: job.idempotencyKey, sessionKey: job.sessionKey },
@@ -448,7 +464,13 @@ export class Scheduler {
     })
   }
 
-  private settleFinalFailure(job: JobRow, error: string, attempts: number, sessionKey?: string): void {
+  private settleFinalFailure(
+    job: JobRow,
+    error: string,
+    attempts: number,
+    sessionKey?: string,
+    invalidRule = false,
+  ): void {
     const at = this.options.clock()
     const current = this.options.repo.get(job.idempotencyKey)
     const mark = current ? dispatchMarkOf(current) : undefined
@@ -458,16 +480,23 @@ export class Scheduler {
       error,
       ...this.runIdentity(job),
       ...(sessionKey ? { sessionKey } : {}),
+      ...(invalidRule ? { invalidRule: true } : {}),
     })
     const next =
-      this.options.recurAfterFailure?.(job) === true
+      !invalidRule && this.options.recurAfterFailure?.(job) === true
         ? nextAfterCompletion(job.schedule, at, {
             ...(this.options.random ? { random: this.options.random } : {}),
           })
         : null
     if (next === null) {
       if (this.options.onFailed)
-        this.options.onSettled?.(job, { at, nextRunAt: null, status: 'completed', ...this.runIdentity(job) })
+        this.options.onSettled?.(job, {
+          at,
+          nextRunAt: null,
+          status: 'completed',
+          ...(invalidRule ? { reason: 'invalid_rule' } : {}),
+          ...this.runIdentity(job),
+        })
       this.options.repo.settle(job.idempotencyKey, { status: 'failed', error, attempts })
       return
     }

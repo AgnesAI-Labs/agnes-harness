@@ -3,7 +3,7 @@ import type { MethodName } from './methods.js'
 /**
  * Stability tier of every protocol method.
  * - `client`: what third-party clients rely on (sessions, submit, decisions, events); promised stable.
- * - `admin`: package, resource, configuration, scheduling, diagnostics and computer-use control; may evolve.
+ * - `admin`: package, resource, configuration, scheduling and diagnostics; may evolve.
  * Every MethodName must be classified; docs/reference/protocol-tiers.md lists the same split.
  */
 export type MethodTier = 'client' | 'admin'
@@ -36,6 +36,8 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/admin.search.test': 'admin',
   '_agnes/v1/admin.context': 'admin',
   '_agnes/v1/admin.history.search': 'admin',
+  '_agnes/v1/admin.history.searchCancelable': 'admin',
+  '_agnes/v1/admin.history.cancel': 'admin',
   '_agnes/v1/admin.plan': 'admin',
   '_agnes/v1/admin.mcp.oauth.get': 'admin',
   '_agnes/v1/admin.mcp.oauth.complete': 'admin',
@@ -165,6 +167,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.treeUsage': 'client',
   '_agnes/v1/session.factChain': 'admin',
   '_agnes/v1/managedInput.list': 'admin',
+  '_agnes/v1/managedInput.count': 'admin',
   '_agnes/v1/managedInput.get': 'admin',
   '_agnes/v1/managedInput.decide': 'admin',
   '_agnes/v1/trace.request': 'admin',
@@ -178,13 +181,6 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/config.childEngines.save': 'admin',
   '_agnes/v1/config.modelSlots.get': 'admin',
   '_agnes/v1/config.modelSlots.save': 'admin',
-  '_agnes/v1/computerUse.status': 'admin',
-  '_agnes/v1/computerUse.permissions.status': 'admin',
-  '_agnes/v1/computerUse.permissions.grant': 'admin',
-  '_agnes/v1/computerUse.doctor': 'admin',
-  '_agnes/v1/computerUse.operation.start': 'admin',
-  '_agnes/v1/computerUse.operation.status': 'admin',
-  '_agnes/v1/computerUse.operation.cancel': 'admin',
   '_agnes/v1/approvalGrants.list': 'admin',
   '_agnes/v1/approvalGrants.revoke': 'admin',
   '_agnes/v1/approvalGrants.forSession': 'admin',
@@ -212,15 +208,20 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.tools': 'client',
   '_agnes/v1/session.integrity': 'client',
   '_agnes/v1/session.jobs.read': 'client',
+  '_agnes/v1/session.jobs.readIfChanged': 'client',
   '_agnes/v1/session.jobs.control': 'client',
   '_agnes/v1/session.workspace.list': 'client',
+  '_agnes/v1/session.workspace.listBatch': 'client',
   '_agnes/v1/session.workspace.browse': 'client',
+  '_agnes/v1/session.read.cancel': 'client',
   '_agnes/v1/session.fileUpload': 'client',
   '_agnes/v1/session.references.search': 'client',
   '_agnes/v1/session.references.searchCancelable': 'client',
   '_agnes/v1/session.references.cancel': 'client',
   '_agnes/v1/session.workspace.read': 'client',
+  '_agnes/v1/session.workspace.readIfChanged': 'client',
   '_agnes/v1/session.workspace.changes': 'client',
+  '_agnes/v1/session.workspace.changeSummary': 'client',
   '_agnes/v1/session.undo.preview': 'client',
   '_agnes/v1/session.undo': 'client',
   '_agnes/v1/session.readToolDetail': 'client',

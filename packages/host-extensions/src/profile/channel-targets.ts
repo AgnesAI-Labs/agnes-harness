@@ -37,14 +37,19 @@ export type OwnerPairing = {
 }
 
 type Code = { digest: Buffer; instance: ChannelInstanceRef; target: ChannelTarget; expiresAt: number }
+type Watch = {
+  pairingId: string
+  instanceKey: string
+  assertCurrent(): void
+  assertSession(): Promise<void>
+  opening?: Promise<void>
+  stop?: () => void
+}
 type Service = {
   packageId: string
   label: string
   resume?(): Promise<void>
-  watches?: Map<
-    string,
-    { pairingId: string; sessionId: string; route: string; assertSession(): Promise<void>; stop?: () => void }
-  >
+  watches: Map<string, Watch>
   onEvent?: (event: ChannelTargetEvent) => Promise<void>
   onPairingChange?: () => void
 }
@@ -181,6 +186,7 @@ export class ChannelTargets {
   private readonly misses = new Map<string, number>()
   private readonly services = new Map<string, Service>()
   private readonly links = new Map<string, ChannelTargetLink>()
+  private readonly openings = new WeakMap<ChannelTargetLink, Map<string, Promise<void>>>()
   private readonly incarnation = randomUUID()
   private readonly sweep: ReturnType<typeof setInterval>
   readonly receipts = new ChannelReceipts({
@@ -304,19 +310,25 @@ export class ChannelTargets {
         ),
       attach: (instanceId, link) => {
         const key = instanceKey(ref(instanceId))
+        const clearWatches = () => {
+          for (const service of this.services.values())
+            for (const [route, watch] of service.watches) {
+              if (watch.instanceKey !== key) continue
+              service.watches.delete(route)
+              watch.stop?.()
+            }
+        }
+        const previous = this.links.get(key)
+        if (previous && previous !== link) clearWatches()
         this.links.set(key, link)
-        for (const service of this.services.values()) void service.resume?.().catch(() => {})
+        for (const service of this.services.values())
+          void service.resume?.().catch(() => {
+            // Keep w: entries for a manual retry or the next connection without blocking other services.
+          })
         return () => {
           if (this.links.get(key) !== link) return
           this.links.delete(key)
-          for (const service of this.services.values())
-            for (const [route, watch] of service.watches ?? []) {
-              const pairing = this.pairing(watch.pairingId)
-              if (pairing && sameInstance(pairing.instance, ref(instanceId))) {
-                watch.stop?.()
-                service.watches?.delete(route)
-              }
-            }
+          clearWatches()
         }
       },
       expectsCode: (instanceId, text) =>
@@ -337,12 +349,13 @@ export class ChannelTargets {
         )
           return true
         const service = this.services.get(targetKey(current.target))
-        const routes: string[] = []
-        for (const watch of service?.watches?.values() ?? []) {
-          if (watch.pairingId !== current.id) continue
-          await watch.assertSession()
-          routes.push(watch.route)
-        }
+        const watches = [...(service?.watches ?? [])].filter(
+          ([, watch]) => watch.pairingId === current.id && watch.stop,
+        )
+        for (const [, watch] of watches) await watch.assertSession()
+        // A later authorization may have outlived an earlier watch, even on the same link.
+        for (const [, watch] of watches) watch.assertCurrent()
+        const routes = watches.map(([route]) => route)
         return (await this.link(current.instance)?.interaction?.(event, routes)) ?? false
       },
       receive: (pairing, event) =>
@@ -398,8 +411,8 @@ export class ChannelTargets {
   ): ManagedChannelTargets {
     const target = { owner: caller.owner, service: caller.service }
     const key = targetKey(target)
-    const opening = new Map<string, Promise<void>>()
-    const service: Service = { packageId: caller.packageId, label: caller.packageId, watches: new Map() }
+    const watches = new Map<string, Watch>()
+    const service: Service = { packageId: caller.packageId, label: caller.packageId, watches }
     if (!caller.signal.aborted) {
       this.services.set(key, service)
       caller.signal.addEventListener(
@@ -407,7 +420,10 @@ export class ChannelTargets {
         () => {
           if (this.services.get(key) === service) this.services.delete(key)
           this.codes.delete(key)
-          for (const watch of service.watches?.values() ?? []) watch.stop?.()
+          for (const [route, watch] of watches) {
+            watches.delete(route)
+            watch.stop?.()
+          }
         },
         { once: true },
       )
@@ -439,40 +455,69 @@ export class ChannelTargets {
         if (!caller.assertSession || typeof sessionId !== 'string' || !sessionId)
           throw rpcError('CAPABILITY_DENIED')
         await caller.assertSession(sessionId)
-        const current = own(pairingId)
-        if (current.pairedAt !== pairing.pairedAt) throw refused('NOT_PAIRED')
+        const currentPairing = () => {
+          const live = own(pairingId)
+          if (live.pairedAt !== pairing.pairedAt) throw refused('NOT_PAIRED')
+          if (this.services.get(key) !== service) throw refused('CHANNEL_UNAVAILABLE')
+          return live
+        }
+        const current = currentPairing()
         const link = this.link(current.instance)
         if (!link?.watchSession) throw refused('CHANNEL_UNAVAILABLE')
         const route = `managed:${pairing.id}:${pairing.pairedAt}:${sessionId}`
-        if (service.watches?.has(route)) return
-        const pending = opening.get(route)
-        if (pending) return pending
-        const assertSession = async () => {
-          const live = own(pairingId)
-          if (live.pairedAt !== pairing.pairedAt) throw refused('NOT_PAIRED')
-          await caller.assertSession!(sessionId)
+        const existing = watches.get(route)
+        if (existing) return existing.opening
+        const watch: Watch = {
+          pairingId,
+          instanceKey: instanceKey(current.instance),
+          assertCurrent: () => {
+            const live = currentPairing()
+            if (watches.get(route) !== watch || this.link(live.instance) !== link)
+              throw refused('CHANNEL_UNAVAILABLE')
+          },
+          async assertSession() {
+            watch.assertCurrent()
+            if (!caller.assertSession) throw rpcError('CAPABILITY_DENIED')
+            await caller.assertSession(sessionId)
+            watch.assertCurrent()
+          },
         }
         this.store.set(`w:${route}`, { pairingId, pairedAt: pairing.pairedAt, sessionId })
+        watches.set(route, watch)
+        const openings = this.openings.get(link) ?? new Map<string, Promise<void>>()
+        this.openings.set(link, openings)
+        const previous = openings.get(route)
         const task = (async () => {
-          const stop = await link.watchSession!(
+          // The runner coalesces the same route, but only its first caller gets a real stop.
+          if (previous) {
+            await Promise.allSettled([previous])
+            await watch.assertSession()
+            watch.assertCurrent()
+          }
+          if (!link.watchSession) throw refused('CHANNEL_UNAVAILABLE')
+          const stop = await link.watchSession(
             route,
             sessionId,
             { chatId: pairing.chatId, accountId: pairing.accountId, chatType: 'dm' },
-            assertSession,
+            watch.assertSession,
           )
           try {
-            await assertSession()
+            await watch.assertSession()
+            watch.assertCurrent()
+            watch.stop = stop
           } catch (error) {
             stop()
             throw error
           }
-          service.watches?.set(route, { pairingId, sessionId, route, stop, assertSession })
         })()
-        opening.set(route, task)
+        watch.opening = task
+        openings.set(route, task)
         try {
           await task
         } finally {
-          opening.delete(route)
+          if (openings.get(route) === task) openings.delete(route)
+          delete watch.opening
+          if (!watch.stop && watches.get(route) === watch) watches.delete(route)
         }
       },
       update: async (pairingId, messageId, input) => {
@@ -516,7 +561,9 @@ export class ChannelTargets {
           targetKey(pairing.target) !== targetKey(target)
         )
           continue
-        await port.watchSession(pairing.id, watch.sessionId).catch(() => {})
+        await port.watchSession(pairing.id, watch.sessionId).catch(() => {
+          // Leave this w: entry for manual retry or reconnect and continue restoring the other sessions.
+        })
       }
     }
     void service.resume()
@@ -688,8 +735,8 @@ export class ChannelTargets {
       const watches = this.services.get(targetKey(pairing.target))?.watches
       for (const [key, watch] of watches ?? [])
         if (watch.pairingId === pairing.id) {
-          watch.stop?.()
           watches?.delete(key)
+          watch.stop?.()
         }
       this.notify(pairing.target)
     }

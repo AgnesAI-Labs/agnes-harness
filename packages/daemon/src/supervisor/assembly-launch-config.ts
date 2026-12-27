@@ -14,6 +14,33 @@ import { prepareDaemonSocketPaths } from './socket-paths.js'
 
 type Scope = Awaited<ReturnType<typeof resolveDaemonScope>>
 type Platform = ReturnType<ReturnType<typeof createPlatform>['snapshot']>
+
+export function useDesktopMcpBoot(args: RunAgnesdArgs, deps: RunAgnesdDeps): boolean {
+  if (
+    deps.desktopMcpBoot !== true ||
+    deps.localWeb?.addr !== '127.0.0.1:0' ||
+    args.ws !== undefined ||
+    deps.startProduction !== undefined ||
+    deps.resolveScope !== undefined ||
+    deps.resolveProfile !== undefined ||
+    deps.directory !== undefined ||
+    deps.secrets !== undefined ||
+    deps.packageAdmin !== undefined ||
+    deps.resources !== undefined ||
+    deps.publishDiscovery !== undefined ||
+    deps.removeDiscovery !== undefined
+  )
+    return false
+  const origin = URL.parse(deps.localWeb.origin)
+  return (
+    origin?.protocol === 'http:' &&
+    origin.hostname === '127.0.0.1' &&
+    origin.port !== '' &&
+    origin.port !== '0' &&
+    origin.origin === deps.localWeb.origin
+  )
+}
+
 export function resolveLaunchConfig(
   args: RunAgnesdArgs,
   deps: RunAgnesdDeps,

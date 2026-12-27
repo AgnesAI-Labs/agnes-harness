@@ -4,7 +4,9 @@
 
 标准预设通过官方 `defineTool` 插件披露以下工具。部署能力和文件系统策略仍然生效。新的 local-dev 和 enterprise 模板允许问答与交付物需要的投影能力；现有托管配置需要显式允许该能力。
 
-标准预设直接提供 `ui_render`、`ui_update`、`ui_close` 和 `ui_guide`。构造界面前调用 `ui_guide` 获取完整组件 schema、数据契约和示例；render/update 的模型参数采用精简结构，服务仍在发布前执行完整协议、动作和数据校验。`generate_image` 和 `generate_video`（`agnes/media-gen`）也包含在 `standard.yaml` 的 `tools.core` 中（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 在每轮按已配置媒体模型和凭据的实时可用性控制是否提供。插件/Skill 创作、Skill 管理、MCP 连接管理、文档读取与 Computer Use 通过 `tool_search` 与 `tool_describe` 按意图加载。创作指引由版本匹配的指南工具返回，不再注入普通会话。`ui_submit` 是内部界面动作目标，不进入模型工具 schema 或发现目录。7 个历史会话工具（`agnes/session-query`：`session_search`、`session_recall`、`session_event_search`、`session_trace`、`session_event_trace`、`session_event_read`、`session_ref_read`）、MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）、记忆工具（`memory_recall`、`memory_delete`）、子代理工具（`subagent_*`、`list_subagent_models`）、工作流工具（`workflow`、`workflow_status`）与延迟加载的 harness 精调工具（`harness_inspect`、`harness_propose`）均按需加载。MCP 服务器的工具遵循该服务器的工具加载方式（见 [MCP](../guide/mcp.zh-CN.md#mcp-工具如何提供给模型)）。延迟工具在每次请求的 `available_deferred_tools` 提示段中按名称排序，每项一句话，或每个 `discoveryGroup` 一行并附工具数量；描述最多 250 个字符，目录最多 8 KiB，省略项通过 `tool_search` 查找。通过 `tool_describe` 加载匹配工具后，schema 会进入后续模型请求；加载状态跨压缩和会话重开保留，工具调用仍受会话目录、模型能力、参数验证和授权约束。`ask_user_question` 和四个界面工具声明了 `requiresUser`，无人值守的轮次（`agh -p`、`agh run`）不提供它们（见[无人值守的轮次](../guide/headless.zh-CN.md#无人值守的轮次)）。业务 Loop 可通过 `prepareRequest({ tools: [...] })` 选择模型工具，或通过受控工具端口执行。
+每轮可用工具取决于插件注册、预设的 `tools.allow`、权限和模型能力。`standard.yaml` 的 `tools.core` 不能用作实际工具清单。用 `agh tools --session ID` 查看具体会话。标记为 `auto` 的内置工具（如日程和终端工具）与 MCP 工具共同参与[延迟加载判断](../guide/mcp.zh-CN.md#mcp-工具如何提供给模型)。
+
+标准预设直接提供 `ui_render`、`ui_update`、`ui_close` 和 `ui_guide`。构造界面前调用 `ui_guide` 获取完整组件 schema、数据契约和示例；render/update 的模型参数采用精简结构，服务仍在发布前执行完整协议、动作和数据校验。`generate_image` 和 `generate_video`（`agnes/media-gen`）由媒体插件注册（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 在每轮按已配置媒体模型和凭据的实时可用性控制是否提供。插件/Skill 创作、Skill 管理、MCP 连接管理、文档读取与 Computer Use 通过 `tool_search` 与 `tool_describe` 按意图加载。创作指引由版本匹配的指南工具返回，不再注入普通会话。`ui_submit` 是内部界面动作目标，不进入模型工具 schema 或发现目录。7 个历史会话工具（`agnes/session-query`：`session_search`、`session_recall`、`session_event_search`、`session_trace`、`session_event_trace`、`session_event_read`、`session_ref_read`）、MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）、记忆工具（`memory_recall`、`memory_delete`）、子代理工具（`subagent_*`、`list_subagent_models`）、工作流工具（`workflow`、`workflow_status`）与延迟加载的 harness 精调工具（`harness_inspect`、`harness_propose`）均按需加载。MCP 服务器的工具遵循该服务器的工具加载方式（见 [MCP](../guide/mcp.zh-CN.md#mcp-工具如何提供给模型)）。延迟工具在每次请求的 `available_deferred_tools` 提示段中按名称排序，每项一句话，或每个 `discoveryGroup` 一行并附工具数量；描述最多 250 个字符，目录最多 8 KiB，省略项通过 `tool_search` 查找。通过 `tool_describe` 加载匹配工具后，schema 会进入后续模型请求；加载状态跨压缩和会话重开保留，工具调用仍受会话目录、模型能力、参数验证和授权约束。`ask_user_question` 和四个界面工具声明了 `requiresUser`，无人值守的轮次（`agh -p`、`agh run`）不提供它们（见[无人值守的轮次](../guide/headless.zh-CN.md#无人值守的轮次)）。业务 Loop 可通过 `prepareRequest({ tools: [...] })` 选择模型工具，或通过受控工具端口执行。
 
 把独立的读取、搜索和状态查询放在同一模型回复中；只读调用并发执行，其他调用保持给定顺序。依赖前一步结果的工作须先检查结果。见[程序化批处理](../guide/code-workflows.zh-CN.md#批量调用独立工具)。
 
@@ -14,7 +16,7 @@
 | `web_search` | 传入一至四条非空查询，例如 `{"queries":["主题"]}`。宿主配置的搜索服务返回标题、链接和摘要。只有选定了搜索提供方且所需密钥已配置时才提供给模型；会话中途配置的提供方从下一轮开始提供。没有可用提供方却仍被调用时返回 `WEB_SEARCH_UNAVAILABLE`。搜索不可用或失败时停止搜索。不要猜测搜索引擎或站内搜索地址，也不要改用 `web_fetch`、`curl` 或 shell 搜索。`web_fetch` 只用于读取用户给出的链接、有效的搜索结果链接，或抓取这些链接时由 `web_fetch` 返回的确切重定向地址。如果已有上下文足以作答，直接按用户要求的格式回答。仅在需要实时核实时说明搜索受限。 |
 | `ask_user_question` | `{"questions":[{"id":"route","question":"请选择路线","options":["A","B"]}]}`。省略 options 使用自由文本；`multiple:true` 允许多选，`allowFreeText:true` 允许补充答案；可选的 `label`（最多 32 个字符）用于在步骤卡和回答摘要中标识该问题。一至四个问题，id 必须唯一。Web 端在输入框上方以步骤卡展示问题，并在对话中显示已提交的回答；工具结果会提示模型不要重复复述这些回答。`timeoutMs` 默认为 0（立即继续），1–60000 可选择等待至持久化截止时间。同批其他工具仍可执行；晚答作为新输入送达。 |
 | `present` | `{"files":[{"path":"report.pdf","name":"Report.pdf","description":"供审阅"}]}`。注册已存在、可读取的普通文件，将内容复制为会话产物。新登记的展示及下载名称保留源文件后缀：`name: "报告"` 会登记为 `报告.pdf`；已有相同后缀时忽略大小写、不重复添加，名称超过 256 字符时裁剪主体并保留后缀。不重命名工作区文件，已有登记记录保留原名称。普通文件最多 16 个，单个和总量都不超过 32 MiB；视频文件（`video/*`、`.mp4`、`.webm`）单个和单次调用不超过 100 MiB；设置 `bundle: true` 可将首个文件所在目录下显式列出的最多 64 个文件打包为单个不超过 100 MiB 的 ZIP。surface 列出名称、说明及产物身份；工具结果保留需授权读取的 artifact 引用。 |
-| `generate_image` / `generate_video` | 由 `agnes/media-gen` 提供，列入 `standard.yaml` 的 `tools.core`（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 每轮按已配置媒体模型与凭据的实时可用性控制是否提供。`generate_image` 用于生成或编辑图片（`prompt`、可选最多 4 张 `referenceImages`、`aspectRatio`、`size`、`model`、`outputPath`）；`generate_video` 用于生成短视频（`prompt`、可选 `referenceImage`、`aspectRatio`、`size`、`durationSec` 1 到 60、`model`、`outputPath`）。结果自动保存为会话产物并在对话中内联展示，无需再调用 `present` 或 `ui_render`。 |
+| `generate_image` / `generate_video` | 由 `agnes/media-gen` 提供（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 每轮按已配置媒体模型与凭据的实时可用性控制是否提供。`generate_image` 用于生成或编辑图片（`prompt`、可选最多 4 张 `referenceImages`、`aspectRatio`、`size`、`model`、`outputPath`）；`generate_video` 用于生成短视频（`prompt`、可选 `referenceImage`、`aspectRatio`、`size`、`durationSec` 1 到 60、`model`、`outputPath`）。结果自动保存为会话产物并在对话中内联展示，无需再调用 `present` 或 `ui_render`。 |
 | `shell` | `{"command":"npm run build","background":true}` 立即启动后台会话任务。`timeoutMs` 设置前台等待时间（随包预设默认 2 分钟）。默认情况下，前台等待超时后会终止该任务及进程组并返回退出码 `124`（`SHELL_TIMEOUT`），不受 5 分钟上限限制。传入 `timeoutToBackground: true`（前台等待上限 5 分钟）或在预设中配置 `tools.shell_observation_ms`（1000–30000 毫秒，除非 `timeoutToBackground: false` 请求终止）时，超时后同一个进程会转为后台任务继续运行，并在结果中给出任务 ID。结果只提及该次请求中完整提供的任务工具。在有时间上限的回合（`agh -p --timeout`）中，前台等待还会在回合截止前结束，预留 15 秒与上限 5% 中的较大者；此时结果会说明回合时间即将用完以及还剩多少。后台任务不受此限制。在 macOS（Seatbelt）或 Linux（bubblewrap）沙箱中运行的命令以非零状态退出、且输出含 `Operation not permitted`、`Permission denied` 或 `Read-only file system` 时，结果会附一条说明：沙箱可能拦截了会话允许范围之外的路径，并建议改用工作区内的路径；只有本轮能向用户提问时（`agh -p` 不能）才建议请用户授予访问权限，否则建议说明这一限制。`Permission denied (publickey)` 这类 ssh 或登录拒绝不会触发该说明；没有可用的操作系统沙箱后端时运行的命令也不会触发，因为此时 shell 不受任何限制。 |
 | `job_list` | `{}` 列出当前会话与分支的运行中和已完成任务。 |
 | `job_output` | `{"jobId":"返回的任务ID","waitMs":1000}` 读取输出和状态，可选等待最多 5 分钟，任务一结束即返回；等待受工具期限限制（随包 base 预设给 `job_output` 310 秒），在有时间上限的回合中，等待也像前台 `shell` 一样在回合截止前结束。运行中的任务状态会写明已运行时长（`[running for 4m20s; exit pending]`），因此反复查询无新输出的任务不会被当作循环。长输出存为可读取产物。 |
@@ -26,10 +28,12 @@
 | `schedule_delete` | 归档定时任务。未知或已归档的 id 返回 `deleted: false`。已经排队的消息不会撤回。 |
 | `grep` / `find` / `ls` | `grep` 和 `find` 使用固定版本的内置 ripgrep，跳过依赖、构建目录、禁止路径和符号链接；`ls` 列出受工作区约束的目录条目。超过请求行数的输出存为 `artifact://…?size=…`；将完整定位符交给 `read`，使用 `offset`/`limit` 分页。`ls`、`find` 和 `grep` 还会把它们显示的工作区路径（最多 100 条）作为给循环的 `structured` 数据返回（schema 为 `agh.path-references/1`）；文本不变。 |
 | `web_fetch` | 抓取用户给出的链接、有效的搜索结果链接或抓取期间返回的确切重定向地址（`base.yaml` 默认超时 30 秒，使用独立公网访问策略）。 |
-| `todo` / `update_plan` | 管理会话待办列表与结构化执行计划（`standard.yaml` 核心工具）。 |
+| `todo` / `update_plan` | 管理会话待办列表与结构化执行计划。 |
 | `compact` / `exit_plan_mode` / `harness_refine` | 来自 `agnes/compaction`、`agnes/plan-mode` 与 `agnes/refine` 的直接加载生态工具，分别用于由 Agent 触发会话压缩、带着计划退出规划模式等待批准，以及启动工作区 harness 精调。 |
 | `skill_read` / `skill_read_file` | 来自 `agnes/skills` 的直接加载工具，用于读取已准入 Skill 的说明及其随附文件。 |
-| 延迟加载工具族 | 通过 `tool_search` 和 `tool_describe` 按需加载：记忆（`memory_recall`、`memory_delete`）、子代理（`subagent_fork`、`subagent_spawn`、`subagent_collect`、`subagent_cancel`、`subagent_list`、`subagent_send_message`、`subagent_interrupt`、`subagent_pause`、`subagent_resume`、`subagent_close`、`subagent_recap`、`list_subagent_models`）、工作流（`workflow`、`workflow_status`）、harness 精调（`harness_inspect`、`harness_propose`）、历史会话检索（7 个 `session_*` 工具）与 MCP 资源（3 个 `*_mcp_resource*` 工具）。 |
+| 插件创作 | `plugin_creator_guide`、`plugin_scaffold`、`plugin_candidate_read`、`plugin_candidate_write`、`plugin_test` 和 `plugin_install_local` 按需发现，提交候选后仍需人工评审。 |
+| 桌面操作 | 已获准的环境可通过工具发现查找 `computer_use`。可用操作受宿主能力和权限限制。 |
+| 工具发现 | 通过 `tool_search` 和 `tool_describe` 按需加载：记忆（`memory_recall`、`memory_delete`）、子代理（`subagent_fork`、`subagent_spawn`、`subagent_collect`、`subagent_cancel`、`subagent_list`、`subagent_send_message`、`subagent_interrupt`、`subagent_pause`、`subagent_resume`、`subagent_close`、`subagent_recap`、`list_subagent_models`）、工作流（`workflow`、`workflow_status`）、harness 精调（`harness_inspect`、`harness_propose`）、历史会话检索（7 个 `session_*` 工具）与 MCP 资源（3 个 `*_mcp_resource*` 工具）。 |
 
 搜索路径可以直接指定一个文件，包括可读取的文件符号链接；显式指定文件时 grep 不应用 glob。目录遍历不跟随符号链接。无法启动搜索程序时，使用同一工作区策略下的有界文件系统回退。结果会列出有限数量的不可读路径及原因，并统计跳过的二进制文件；无法搜索任何可读文本时返回错误，正常的无匹配仍是成功结果。
 
@@ -53,17 +57,19 @@ Shell 命令默认获得 `PYTHONUNBUFFERED=1`、`PYTHONUTF8=1`，以及均指向
 
 后台任务跨轮次保留，但不跨宿主重启。会话关闭时终止并清理全部所属任务。活跃进程句柄会阻止会话因空闲而休眠。清理失败保持可见，并保留句柄供后续重试关闭。每个任务最多捕获 4 MiB 输出，达到上限时会提示。每个会话与分支最多保留 128 个任务，优先淘汰已完成项。进程由选定沙箱提供方负责；缺失交互进程入口时明确拒绝，不回退本地执行。前台调用取消会终止任务；成功返回后台任务的工具调用结束不会终止任务。
 
+Cron 范围的两个端点都必须是数字，列表中的范围也一样。可写 `0-5`、`*/5` 或 `0-10/2`，不能写 `*-5`。步长必须是正整数，且不能超过 `9007199254740991`。如果旧任务的表达式不合法，调度器会暂停任务而不执行。请在运行历史中查看失败原因，编辑规则后再恢复任务。
+
 五段 cron 遵循 Vixie。日或星期字段的文本以 `*` 开头时不受限制；两者都受限制时，日期只要满足其中一项即匹配。星期 `7` 是星期日。带时区时，不存在的本地时间会被跳过，重复的本地时间只在较早的瞬间触发一次。停机之后，重复提醒只补上最近一次错过的运行。删除提醒不会撤回已经排队的消息。搜索范围是 366 天。
 
 文件搜索对进程捕获量和累计匹配文本设有上限，累计匹配文本最多 4 MiB。达到捕获上限会明确标记结果不完整；产物包含全部已捕获行，不包含未捕获数据。文件访问仍通过公开上下文与受约束执行器检查。发行包携带固定版本的平台可执行文件及许可声明，无须系统安装 `rg`。
 
-本地 artifact 存储接受零到 100 MiB 的配置读取上限，硬上限为 100 MiB。daemon 授权最多 100 MiB 的原件下载；交付物和工具输出读取仍保留各自的 32 MiB 上限。有界窗口读取先按 64 KiB 窗口核验整份原件摘要，再返回请求的响应范围。ripgrep 保留独立的捕获输出上限。Computer Use 图片仍单独受 4 MiB 上限约束，RPC 响应分块也有独立限制。
+本地 artifact 存储接受零到 100 MiB 的配置读取上限，硬上限为 100 MiB。daemon 授权最多 100 MiB 的原件下载；交付物和工具输出读取仍保留各自的 32 MiB 上限。有界窗口读取先按 64 KiB 窗口核验整份原件摘要，再返回请求的响应范围。ripgrep 保留独立的捕获输出上限。历史 Computer Use 图片仍单独受 4 MiB 上限约束，RPC 响应分块也有独立限制。
 
 自动反馈工具图片时，每次请求最多检查 8 个候选，原件单张最多 20 MiB，累计最多 40 MiB、6400 万像素。
 默认最多向模型发送 4 张工具图片，合计最多 16 MiB、8,479,744 像素。模型和截图限制可进一步收紧这些上限。
 详见[会话中的工具图片](../guide/sessions.zh-CN.md)。
 
-问答、提醒/工作流表格和交付物列表使用统一的 Intelligent UI surface 投影，同时显示在会话与工作台中，不再填充专用 `tool.card.inline` 载荷。交付物采用既有 text 预设，不增加专用下载控件或新组件。
+问题、提醒和工作流表格通过 Intelligent UI 展示。启用 `@agnes/deliverables-ui` 后，`artifact-file` 卡片可显示文件预览和下载操作。可用操作取决于文件类型和已保留的产物。
 
 产物消费方使用已有的会话与分支授权产物 RPC，按有界分块读取。客户端校验大小与 SHA-256 后创建临时 URL。HTML 等主动内容格式按普通字节下载。注册文件不会授予访问任意宿主路径或 URL 的权限。
 
@@ -87,6 +93,14 @@ POSIX 下的前台 `shell` 调用（未设 `background: true`、`timeoutToBackgr
 PTY 工具：`pty_open/read/send/signal/resize/list/close` 分别负责打开、读取、发送原始文本、发信号、调整尺寸、列出和关闭。所有操作按返回的 `jobId` 定位。统一 `job_list/output/kill` 也支持 PTY、持久解释器和子代理（`child:<id>`），任务结束后，模型的下一次请求会带一条 `Jobs completed: ID: STATUS (exit CODE)` 实时上下文提示，每个任务只提示一次；工具结果已显示结束的任务（前台命令、对已结束任务的 `job_output` 读取、`job_kill`）不再提示。Web 作业面板列出全部完成记录。任务跨轮次保留，Host 重启不恢复。
 
 macOS 和 Linux 构建原生助手后支持本地 PTY。Windows 本地后端通过 ConPTY 运行已授权的 PTY，`pwsh` 使用 Host 选定的 PowerShell。`read-only` 权限级别（`permission-read-only`）拒绝 `pty_open`。Shell 必须已安装。远端和其他沙箱提供方必须实现公共 process 入口，缺失时明确拒绝，不回退本地执行。捕获上限 4 MiB，每会话/分支最多保留 128 个作业。
+
+## 给模型的工具反馈
+
+- 连续三个成功步骤都按精确名称查找同一个已提供的工具，且期间用过 `tool_search` 和 `tool_describe`，第三次结果可能附加提醒。并行的一批合格查找计为一步。仅重复一种查找时，参数和结果相同的连续调用仍可在第 3、5、8 次收到通用提醒。查找提醒省略参数内容，并受工具结果预算限制。
+- 可重试的参数错误可能提示去掉与工具同名的外层对象键。只有参数全部包在这一个对象键下、且封闭的验证 schema 未声明该字段时，才给出这条提示。被拒绝的调用保留原参数供诊断。模型须重新提交修正后的参数，才能进入审批或执行。
+- 在常规工具发现模式下，调用尚未提供的延迟工具可能被拒绝，同时为下次请求加载 schema。对于内置、非开放世界且使用封闭参数 schema 的工具，拒绝结果可附带最多 2 KiB 的模型端参数 schema 预览。预览保留完整 UTF-8 字符，可能截在 JSON 中间。模型再次调用时仍执行完整的参数验证和授权检查。
+
+这些反馈通过工具结果传给模型。系统提示和工具列表的排序规则独立于这些反馈。
 
 ## 持久目标工具
 

@@ -8,6 +8,7 @@ import { CredentialsPage } from '@agnes/resource-control-web/credentials'
 import { type SettingsSection, settingsSections, type UiExtensionContext } from '@agnes/web-client'
 import {
   Button,
+  canUseVisibleAnimationFrame,
   Icon,
   SettingsBlock,
   SettingsDrill,
@@ -234,17 +235,6 @@ function DiagnosticIsolation({
     </SettingsDrill>
   )
 }
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 function ModelsSettingsSection({
   c,
   t,
@@ -252,7 +242,7 @@ function ModelsSettingsSection({
   c: RuntimeSettingsContext
   t: (key: string, vars?: Record<string, string | number>) => string
 }) {
-  const [stage, setStage] = useState(() => (hasNativeRaf() ? 0 : 3))
+  const [stage, setStage] = useState(() => (canUseVisibleAnimationFrame() ? 0 : 3))
   useEffect(() => {
     if (stage >= 3) return
     const frame = requestAnimationFrame(() => setStage((current) => current + 1))

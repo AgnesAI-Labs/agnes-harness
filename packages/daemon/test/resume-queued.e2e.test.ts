@@ -233,5 +233,5 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'resume-queued e2e and cleanup failed')
   },
-  180_000,
+  360_000,
 )

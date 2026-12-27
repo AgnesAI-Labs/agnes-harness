@@ -85,7 +85,7 @@
     padding-inline: var(--s12);
     border: 0;
     border-radius: var(--s8);
-    color: var(--agnes-brand-mark);
+    color: var(--agnes-action-soft-text);
     background: var(--agnes-action-soft-bg);
     box-shadow: none;
     font-weight: var(--font-weight-regular);
@@ -117,7 +117,7 @@
   }
   .plugins-page-panel[data-plugin-tab="market"] :is(.plugins-page-card-version, .plugins-page-version-chip) {
     flex: 0 0 auto;
-    color: var(--agnes-brand-mark);
+    color: var(--agnes-text-emphasis);
     font-size: var(--font-size-xs);
     white-space: nowrap;
   }

@@ -49,9 +49,10 @@ function SpecializedModelsInner({ children }: { children?: ReactNode }) {
   const { t, locale } = useUiText(WEB_UI_LOCALE_NAMESPACE, webUiLocaleCatalog)
   const zh = locale.toLowerCase().startsWith('zh')
   const binding = useSyncExternalStore(subscribeMediaSettingsBinding, getMediaSettingsBinding)
+  const hasBinding = binding !== undefined
   const voice = useSyncExternalStore(subscribeVoiceSettingsBinding, getVoiceSettingsBinding)
   const [fallbackConfig, setFallbackConfig] = useState<ConfigSnapshot | undefined>(binding?.configuration)
-  const [slotsState, setSlotsState] = useState<ModelSlotsState | undefined>()
+  const [loadedSlots, setLoadedSlots] = useState<ModelSlotsState | undefined>()
   const [voiceAccountRoute, setVoiceAccountRoute] = useState<string>('')
 
   useEffect(() => {
@@ -74,11 +75,12 @@ function SpecializedModelsInner({ children }: { children?: ReactNode }) {
 
   const effectiveConfig = binding?.configuration ?? fallbackConfig
   const accounts = effectiveConfig?.accounts ?? []
+  const slotsState = hasBinding ? loadedSlots : undefined
 
-  const refreshSlots = useCallback(async (signal?: AbortSignal) => {
+  const refreshSlots = useCallback(async (signal: AbortSignal) => {
     try {
       const next = await modelSlotsSettings(undefined, signal)
-      if (!signal?.aborted) setSlotsState(next)
+      if (!signal.aborted) setLoadedSlots(next)
     } catch {
       // Keep the drill row available even if auxiliary slots fail to read.
     }
@@ -86,6 +88,10 @@ function SpecializedModelsInner({ children }: { children?: ReactNode }) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: account removals can prune slots on the backend.
   useEffect(() => {
+    if (!hasBinding) {
+      setLoadedSlots(undefined)
+      return
+    }
     const controller = new AbortController()
     void refreshSlots(controller.signal)
     const onChanged = () => void refreshSlots(controller.signal)
@@ -94,7 +100,7 @@ function SpecializedModelsInner({ children }: { children?: ReactNode }) {
       controller.abort()
       window.removeEventListener('agnes:model-slots-changed', onChanged)
     }
-  }, [refreshSlots, effectiveConfig?.revision])
+  }, [hasBinding, refreshSlots, effectiveConfig?.revision])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh voice selection summary when accounts change.
   useEffect(() => {

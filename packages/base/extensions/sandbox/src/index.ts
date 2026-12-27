@@ -1,4 +1,4 @@
-import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
+import { defineAgnesPlugin } from '@agnes/plugin-runtime'
 
 export * from './availability.js'
 export * from './policy.js'

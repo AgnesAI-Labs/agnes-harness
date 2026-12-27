@@ -3,7 +3,7 @@ import { authGate } from '@agnes/daemon-rpc/local/auth'
 import { requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
 import type { ManagedInputResult } from '@agnes/extension-api'
 import { grantKey } from '@agnes/plugin-runtime/host'
-import { rpcError } from '@agnes/protocol'
+import { type ManagedInputListResult, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import { RECOVERY_CONTINUATION_TEXT } from '../src/supervisor/managed-input-admission.js'
 import type { OwnerInputAttention } from '../src/supervisor/managed-input-notes.js'
@@ -18,6 +18,8 @@ import { ManagedSessionRecords } from '../src/supervisor/managed-session-records
 import { memoryTable } from './fixtures/fake-input-ports.js'
 
 const SERVICE = 'ext:@example/companion/main'
+const listMethod = '_agnes/v1/managedInput.list'
+const countMethod = '_agnes/v1/managedInput.count'
 
 function row(over: Partial<ManagedInputRow> = {}): ManagedInputRow {
   return {
@@ -104,13 +106,21 @@ afterEach(async () => {
   for (const ep of opened.splice(0)) await ep.close()
 })
 
-const ownerGate = requireSessionOwner({
-  sessionOwnership: {
-    resolve: (id: string) => ({ principalId: id === 'foreign' ? 'jwt:someone-else' : 'local' }),
-  } as never,
-  registry: { get: () => ({}) } as never,
-  workspaces: { sessionPath: () => undefined },
-})
+function ownerGate(
+  sessionPrincipal: (id: string) => string | undefined = (id) =>
+    id === 'foreign' ? 'jwt:someone-else' : 'local',
+) {
+  return requireSessionOwner({
+    sessionOwnership: {
+      resolve(id: string) {
+        const principalId = sessionPrincipal(id)
+        return principalId === undefined ? undefined : { principalId }
+      },
+    } as never,
+    registry: { get: () => ({}) } as never,
+    workspaces: { sessionPath: () => undefined },
+  })
+}
 
 async function setup(
   options: {
@@ -118,6 +128,9 @@ async function setup(
     listener?: Listener
     clientId?: string
     engine?: ReturnType<typeof fakeEngine>
+    parkedAll?: () => unknown
+    receiptSession?: (owner: string) => string | undefined
+    sessionPrincipal?: (id: string) => string | undefined
     register?: (ep: LocalEndpoint) => void
   } = {},
 ) {
@@ -154,13 +167,15 @@ async function setup(
   else
     registerManagedInputReview(ep, {
       engine: fake.engine,
-      requireOwner: ownerGate,
+      requireOwner: ownerGate(options.sessionPrincipal),
       receiptOwner: (sessionId) => (sessionId === 's1' ? SERVICE : undefined),
-      receiptSession: (owner) =>
-        owner === SERVICE ? 's1' : owner === 'foreign-owner' ? 'foreign' : undefined,
+      receiptSession:
+        options.receiptSession ??
+        ((owner) => (owner === SERVICE ? 's1' : owner === 'foreign-owner' ? 'foreign' : undefined)),
       async receipts(command) {
         receiptCalls.push(command)
-        if (command.op === 'parkedAll')
+        if (command.op === 'parkedAll') {
+          if (options.parkedAll) return options.parkedAll()
           return {
             receipts: ['ext:@example/gone/main', SERVICE, 'foreign-owner'].map((owner, index) => ({
               owner,
@@ -172,6 +187,7 @@ async function setup(
               attempts: 5,
             })),
           }
+        }
         if (command.op === 'parked')
           return {
             receipts: [
@@ -313,7 +329,7 @@ it('list shows every parked receipt and every input needing the owner, with no k
     { input: row({ sessionId: 'foreign', key: 'k4' }) },
   ]
   const { call, receiptCalls } = await setup({ attention })
-  const reply = await call('_agnes/v1/managedInput.list', {})
+  const reply = await call(listMethod, {})
   expect(reply.error).toBeUndefined()
   const at = new Date(3_000).toISOString()
   expect(reply.result).toEqual({
@@ -361,14 +377,238 @@ it('list shows every parked receipt and every input needing the owner, with no k
     })),
   })
   expect(receiptCalls).toEqual([{ op: 'parkedAll', limit: 256 }])
+  await expect(call(countMethod, {})).resolves.toMatchObject({ result: { count: 6 } })
+  expect(receiptCalls).toEqual(Array(2).fill({ op: 'parkedAll', limit: 256 }))
   // The Unix socket is not the owner's page: refused before anything is read.
   const unix = await setup({ listener: 'unix', attention })
-  const refused = await unix.call('_agnes/v1/managedInput.list', {})
-  expect(refused.error).toMatchObject({
-    message: 'CAPABILITY_DENIED',
-    data: { reason: 'owner web page required' },
-  })
+  for (const method of [listMethod, countMethod]) {
+    const refused = await unix.call(method, {})
+    expect(refused.error).toMatchObject({
+      message: 'CAPABILITY_DENIED',
+      data: { reason: 'owner web page required' },
+    })
+  }
   expect(unix.receiptCalls).toEqual([])
+})
+
+const parkedRow = (index: number) => ({
+  owner: index % 3 === 0 ? 'foreign-owner' : index % 3 === 1 ? SERVICE : 'unknown-owner',
+  receiptId: `receipt-${index}`,
+  service: 'companion',
+  kind: 'message',
+  text: `parked ${index}`,
+  at: '2026-11-14T00:00:00.000Z',
+  attempts: 5,
+})
+
+function holdParked() {
+  let markRequested!: () => void
+  let release!: (value: unknown) => void
+  const requested = new Promise<void>((resolve) => {
+    markRequested = resolve
+  })
+  const result = new Promise<unknown>((resolve) => {
+    release = resolve
+  })
+  return {
+    requested,
+    release,
+    parkedAll: () => {
+      markRequested()
+      return result
+    },
+  }
+}
+
+it.each(
+  [listMethod, countMethod].flatMap((method) =>
+    (
+      [
+        'session owner',
+        'Web credential',
+        'connection close',
+        'connection principal',
+        'owner on Worker refusal',
+      ] as const
+    ).map((change) => ({ method, change })),
+  ),
+)('$method denies a change to $change while receipts are pending', async ({ method, change }) => {
+  const parked = holdParked()
+  let principal: string | undefined = 'local'
+  const { ep, call, receiptCalls } = await setup({
+    attention: [{ input: row() }],
+    sessionPrincipal: () => principal,
+    parkedAll: parked.parkedAll,
+  })
+  const pending = call(method, {})
+  await parked.requested
+  switch (change) {
+    case 'session owner':
+    case 'owner on Worker refusal':
+      principal = undefined
+      break
+    case 'Web credential':
+      ep.conn.credentialKind = 'jwt'
+      break
+    case 'connection close':
+      await ep.close()
+      break
+    case 'connection principal':
+      principal = 'jwt:replacement'
+      ep.conn.initialized = false
+      ep.establishPrincipal(principal)
+      ep.conn.initialized = true
+      break
+  }
+  parked.release(
+    change === 'owner on Worker refusal'
+      ? Promise.reject(rpcError('REQUEST_TIMEOUT'))
+      : { receipts: [parkedRow(1)] },
+  )
+  const reply = await pending
+  expect(reply).toMatchObject({
+    error: { message: 'CAPABILITY_DENIED', data: { code: 'CAPABILITY_DENIED' } },
+  })
+  expect(reply).not.toHaveProperty('error.data.sessionId')
+  expect(reply).not.toHaveProperty('result')
+  expect(receiptCalls).toEqual([{ op: 'parkedAll', limit: 256 }])
+})
+
+it.each(
+  [listMethod, countMethod].flatMap((method) =>
+    (['attention owner', 'receipt session owner', 'receipt owner mapping', 'Web listener'] as const).map(
+      (change) => ({ method, change }),
+    ),
+  ),
+)('$method denies a change to $change at transport handoff', async ({ method, change }) => {
+  const owners = new Set(['s1', 'receipt-session', 'other-receipt-session'])
+  let mappedSession = 'receipt-session'
+  const { ep, receiptCalls } = await setup({
+    attention: [{ input: row() }],
+    sessionPrincipal: (id) => (owners.has(id) ? 'local' : undefined),
+    receiptSession: () => mappedSession,
+    parkedAll: () => ({ receipts: [parkedRow(1)] }),
+  })
+  const response = await ep.handleForSend({ jsonrpc: '2.0', id: 1, method, params: {} })
+  if (!response) throw new Error('expected a response before handoff')
+  expect(response).toHaveProperty('result')
+  switch (change) {
+    case 'attention owner':
+      owners.delete('s1')
+      break
+    case 'receipt session owner':
+      owners.delete('receipt-session')
+      break
+    case 'receipt owner mapping':
+      mappedSession = 'other-receipt-session'
+      break
+    case 'Web listener':
+      ep.conn.localListener = 'unix'
+      break
+  }
+  const reply = ep.beforeSend(response)
+  expect(reply).toMatchObject({
+    error: { message: 'CAPABILITY_DENIED', data: { code: 'CAPABILITY_DENIED' } },
+  })
+  expect(reply).not.toHaveProperty('result')
+  expect(receiptCalls).toEqual([{ op: 'parkedAll', limit: 256 }])
+})
+
+it.each([listMethod, countMethod])('%s preserves selected rows when grants are added', async (method) => {
+  const parked = holdParked()
+  const owners = new Set(['s1'])
+  const { ep } = await setup({
+    attention: [{ input: row() }, { input: row({ sessionId: 'late', key: 'late-key' }) }],
+    sessionPrincipal: (id) => (owners.has(id) ? 'local' : 'jwt:someone-else'),
+    parkedAll: parked.parkedAll,
+  })
+  const pending = ep.handleForSend({ jsonrpc: '2.0', id: 1, method, params: {} })
+  await parked.requested
+  owners.add('late')
+  parked.release({ receipts: [parkedRow(0), parkedRow(1)] })
+  const response = await pending
+  if (!response) throw new Error('expected a response before handoff')
+  owners.add('foreign')
+  const reply = ep.beforeSend(response)
+  if (method === countMethod) expect(reply).toHaveProperty('result', { count: 3 })
+  else {
+    expect(reply).toMatchObject({
+      result: { inputs: [{ key: 'k1' }], parkedReceipts: [{ sessionId: null }, { sessionId: 's1' }] },
+    })
+  }
+})
+
+it.each([
+  { attentionRows: 0, receiptRows: 0, foreign: 0, count: 0 },
+  { attentionRows: 256, receiptRows: 0, foreign: 0, count: 256 },
+  { attentionRows: 256, receiptRows: 256, foreign: 0, count: 512 },
+  { attentionRows: 260, receiptRows: 260, foreign: 2, count: 510 },
+])('counts the bounded list with $count rows', async ({ attentionRows, receiptRows, foreign, count }) => {
+  const attention = Array.from({ length: attentionRows }, (_, index) => ({
+    input: row({ key: `key-${index}`, sessionId: index < foreign ? 'foreign' : 's1' }),
+  }))
+  // The engine stand-in over-returns to exercise the bound before owner filtering at the RPC.
+  const fake = fakeEngine()
+  fake.engine.attention = () => attention
+  const { call, receiptCalls } = await setup({
+    engine: fake,
+    parkedAll: () => ({ receipts: Array.from({ length: receiptRows }, (_, index) => parkedRow(index)) }),
+  })
+  expect(await call(countMethod, {})).toMatchObject({ result: { count } })
+  expect(receiptCalls).toEqual([{ op: 'parkedAll', limit: 256 }])
+  const reply = await call(listMethod, {})
+  expect(reply.error).toBeUndefined()
+  const list = reply.result as ManagedInputListResult
+  expect(list.inputs.map(({ key }) => key)).toEqual(
+    attention.slice(foreign, 256).map(({ input }) => input.key),
+  )
+  expect(list.parkedReceipts.map(({ receiptId }) => receiptId)).toEqual(
+    Array.from({ length: Math.min(receiptRows, 256) }, (_, index) => parkedRow(index).receiptId),
+  )
+  expect(list.inputs.length + list.parkedReceipts.length).toBe(count)
+})
+
+it('requires empty params for count and accepts omitted params', async () => {
+  const { ep, call, receiptCalls } = await setup({ parkedAll: () => ({ receipts: [] }) })
+  for (const params of [{ sessionId: 's1' }, [], 'owner', null])
+    expect(await call(countMethod, params)).toMatchObject({ error: { message: 'INVALID_PARAMS' } })
+  expect(receiptCalls).toEqual([])
+  const omitted = await ep.handle({ jsonrpc: '2.0', id: 'omitted-params', method: countMethod })
+  expect(omitted).toMatchObject({ result: { count: 0 } })
+  await expect(call(listMethod, null)).resolves.toMatchObject({ result: { inputs: [], parkedReceipts: [] } })
+})
+
+it.each([
+  { attention: [{ input: row({ version: 0 }) }], parkedAll: () => ({ receipts: [] }) },
+  { attention: [], parkedAll: () => ({ receipts: [{ ...parkedRow(0), attempts: -1 }] }) },
+])('refuses the same malformed list rows before projecting a count', async (options) => {
+  const { call } = await setup(options)
+  const list = await call(listMethod, {})
+  const count = await call(countMethod, {})
+  expect(list.error).toMatchObject({ message: 'INTERNAL_ERROR', data: { code: 'RESULT_INVALID' } })
+  expect(count).toMatchObject({
+    error: { message: 'INTERNAL_ERROR', data: { code: 'RESULT_INVALID', errors: list.error?.data.errors } },
+  })
+  expect(count.result).toBeUndefined()
+})
+
+it('propagates worker refusal and timeout, then reads again after recovery', async () => {
+  const replies = [
+    () => {
+      throw rpcError('CAPABILITY_DENIED')
+    },
+    () => {
+      throw rpcError('REQUEST_TIMEOUT')
+    },
+    () => ({ receipts: [parkedRow(0)] }),
+  ]
+  const { call } = await setup({ parkedAll: () => replies.shift()?.() })
+  for (const message of ['CAPABILITY_DENIED', 'REQUEST_TIMEOUT']) {
+    const reply = await call(countMethod, {})
+    expect(reply.error).toMatchObject({ message })
+    expect(reply.result).toBeUndefined()
+  }
+  expect((await call(countMethod, {})).result).toEqual({ count: 1 })
 })
 
 it('a caller that does not own the session is refused CAPABILITY_DENIED', async () => {
@@ -389,6 +629,7 @@ it('bundled app owner client cannot decide owner inputs', async () => {
   // socket, not the owner's Web page: it may neither read nor decide, whatever client id it claims.
   for (const clientId of ['app:@example/companion', 'web']) {
     const { call, fake, receiptCalls } = await setup({ listener: 'unix', clientId })
+    await expect(call(countMethod, {})).resolves.toMatchObject({ error: { message: 'CAPABILITY_DENIED' } })
     const read = await call('_agnes/v1/managedInput.get', { sessionId: 's1', key: 'k1' })
     expect(read.error).toMatchObject({
       message: 'CAPABILITY_DENIED',
@@ -478,7 +719,7 @@ it('the daemon wiring reaches a parked receipt only through a session of the ser
       registerOwnerInputReview(ep, {
         engine: fakeEngine().engine,
         records,
-        requireOwner: ownerGate,
+        requireOwner: ownerGate(),
         worker: async () => worker,
       }),
   })

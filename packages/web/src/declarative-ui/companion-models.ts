@@ -1,6 +1,7 @@
 // Shared by the same-origin web client and its CLI relay. The two wire shapes are disjoint:
 // settings reads contain presence flags, writes can contain replacements, neither accepts storage references.
 export type CompanionModel = { route: string; id: string; name: string; thinkingLevels: string[] }
+export type ManualOffTarget = { baseUrls: string[]; models: string[] }
 export type LiveProvider = 'aliyun' | 'gemini' | 'volcengine' | 'openai'
 export const liveEndpoints = {
   gemini: 'wss://generativelanguage.googleapis.com',
@@ -29,12 +30,13 @@ type Settings<Key> = {
     provider: 'openai' | 'aliyun' | 'gemini'
     baseUrl: string
     model: string
-    reasoningEffort: 'low' | 'medium' | 'high'
+    reasoningEffort: 'low' | 'medium' | 'high' | 'off'
   } & Key
 }
 type SavedSettings = Settings<{ hasKey: boolean }>
 export type CompanionConfig = SavedSettings & {
   profiles?: { live: SavedSettings['live'][]; manual: SavedSettings['manual'][] }
+  manualOffTargets?: ManualOffTarget[]
 }
 export type CompanionSave = Settings<{ apiKey?: string }>
 
@@ -101,13 +103,30 @@ function settings(value: unknown, write: boolean) {
     text(manual.model, 256) &&
     (manual.reasoningEffort === 'low' ||
       manual.reasoningEffort === 'medium' ||
-      manual.reasoningEffort === 'high')
+      manual.reasoningEffort === 'high' ||
+      (manual.provider === 'openai' && manual.reasoningEffort === 'off'))
+  )
+}
+
+function validManualOffTargets(value: unknown): value is ManualOffTarget[] | undefined {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every(
+        (item) =>
+          fields(item, ['baseUrls', 'models']) &&
+          Array.isArray(item.baseUrls) &&
+          item.baseUrls.every((url) => text(url, 2048)) &&
+          Array.isArray(item.models) &&
+          item.models.every((model) => text(model, 256)),
+      ))
   )
 }
 
 export function isCompanionConfig(value: unknown): value is CompanionConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const { profiles, ...current } = value as CompanionConfig
+  const { profiles, manualOffTargets, ...current } = value as CompanionConfig
+  if (!validManualOffTargets(manualOffTargets)) return false
   if (!settings(current, false) || !validLive(current.live, current.live.hasKey)) return false
   if (!validManual(current.manual, current.manual.hasKey)) return false
   if (profiles === undefined) return true

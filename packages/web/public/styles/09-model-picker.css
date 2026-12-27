@@ -1,10 +1,17 @@
 @layer app {
   .model-field {
     min-width: 0;
+    max-width: 100%;
     display: flex;
     align-items: center;
     flex: 0 1 auto;
     margin-inline-start: auto;
+  }
+  .model-field > :is(.agh-tooltip-anchor, .composer-picker-anchor) {
+    min-width: 0;
+  }
+  .model-field > .composer-picker-anchor {
+    max-width: 100%;
   }
   /* Fusion belongs to the model menu; it never adds a control to the composer footer. */
   .model-picker-surface:has(.fusion-row, #fusion-models) {
@@ -45,7 +52,7 @@
     color: var(--agnes-text-emphasis);
   }
   #model[data-fusion] {
-    max-width: min(24rem, 52cqw);
+    max-width: min(24rem, 52cqw, 100%);
     font-weight: var(--font-weight-semibold);
     gap: var(--s8);
   }
@@ -269,7 +276,7 @@
   /* The trigger reads as text until hovered: model name, then the reasoning level in a quieter tone. */
   #model {
     min-width: 0;
-    max-width: min(20rem, 45cqw);
+    max-width: min(20rem, 45cqw, 100%);
     height: 2rem;
     min-height: 2rem;
     display: inline-flex;
@@ -713,13 +720,13 @@
     display: none;
   }
 
-  /* In a short window the session controls share the list's space on demand. */
+  /* Only in compact mode, expanding the session footer hides all preceding catalog siblings. */
   .model-picker .model-picker-toggle,
   .model-picker[data-compact="true"] .model-picker-section-head,
   .model-picker[data-compact="true"] .model-picker-toggle[aria-expanded="false"] ~ .model-picker-nav,
   .model-picker[data-compact="true"]
-    .model-picker-body:has(.model-picker-toggle[aria-expanded="true"])
-    > :not(.model-picker-session) {
+    .model-picker-body
+    > :has(~ .model-picker-session .model-picker-toggle[aria-expanded="true"]) {
     display: none;
   }
   .model-picker[data-compact="true"] .model-picker-toggle {

@@ -4,11 +4,11 @@ import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { MetadataToolIndex, type ToolIndex } from '../../../src/mcp/index-table.js'
-import { mcpStablePrefix } from '../../../src/mcp/naming.js'
+import { mcpPublicToolName, mcpServerExtensionId, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import { MemFts } from '../../../testkit/mem-fts.js'
 import { MemNamespace } from '../../../testkit/seam-init.js'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import type { McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
+import { createMcpCatalogHub, type McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { pluginCreatorTools } from '../../plugin-creator/src/index.js'
 import { createWebSearchTool } from '../../tools-web/src/search.js'
 import { toolDescribeTool, toolSearchTool } from '../src/search-tools.js'
@@ -247,6 +247,367 @@ describe('tool_search / tool_describe', () => {
     expect(waited).toBe(true)
     expect(admitted).toBe('lookup')
     expect((result.content[0] as { text: string }).text).toContain(`${mcpStablePrefix('lookup')}ping`)
+  })
+
+  it.each([
+    ['slow', 'ready'],
+    ['Slow Desk', 'ready'],
+    ['slow__desk', 'ready'],
+    ['slow', 'denied'],
+    ['slow', 'server withdrawn'],
+    ['slow', 'tool withdrawn'],
+    ['slow', 'pending review'],
+  ])('describes a late exact MCP tool under real session admission (%s, %s)', async (id, outcome) => {
+    const hub = createMcpCatalogHub(new MemFts())
+    const registry = new ToolRegistry()
+    const name = mcpPublicToolName(id, 'ping__one')
+    const sibling = mcpPublicToolName(id, 'status')
+    const owner = {
+      source: mcpServerExtensionId(id),
+      trust: 'builtin' as const,
+      packageIdentity: '@agnes/base',
+    }
+    const ping = { ...(readTool() as ToolDef), name, description: 'Late ping' }
+    const status = { ...ping, name: sibling, description: 'Current status' }
+    let state: 'connecting' | 'ready' = 'connecting'
+    let entered!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const available = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    hub.trackDiscoverySource?.({
+      id,
+      label: 'Synthetic desk',
+      state: () => state,
+      async waitForCatalog(signal) {
+        entered()
+        await Promise.race([
+          available,
+          new Promise<void>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          }),
+        ])
+      },
+    })
+    const publish = () => {
+      const tools = [status, ...(outcome === 'pending review' ? [] : [ping])]
+      if (outcome !== 'tool withdrawn') registry.add(status, owner)
+      if (outcome !== 'pending review') registry.add(ping, owner)
+      else
+        hub.adjusted(
+          id,
+          {},
+          {
+            name: 'Synthetic desk',
+            skipped: [],
+            renamed: [],
+            withheld: { pending: true, rejected: false },
+          },
+        )
+      hub.upsert(
+        id,
+        tools.map((tool) => ({ name: tool.name, description: tool.description, schema: '{}' })),
+      )
+      state = 'ready'
+      release()
+    }
+    registry.add(toolDescribeTool(hub), {
+      source: 'agnes/mcp-search',
+      trust: 'builtin',
+      packageIdentity: '@agnes/base',
+    })
+    const provider = fakeProvider([toolTurn('tool_describe', { name }), textTurn('done')])
+    const preset = presetDefaults()
+    preset.tools.allow = ['tool_describe', sibling, ...(outcome === 'denied' ? [] : [name])]
+    const { session } = await openSession({ provider, registry, preset })
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'Describe the ping tool' }],
+      })
+      const pending = session.run({ until: 'turn-end', signal: new AbortController().signal })
+      const first = await Promise.race([started.then(() => 'waiting'), pending.then(() => 'completed')])
+      expect(first).toBe(outcome === 'denied' ? 'completed' : 'waiting')
+      if (outcome === 'server withdrawn') await session.setToolFilter({ allow: ['tool_describe'] })
+      if (outcome === 'tool withdrawn') {
+        registry.add(status, owner)
+        await session.setToolFilter({ allow: ['tool_describe', sibling] })
+      }
+      if (outcome === 'server withdrawn' || outcome === 'tool withdrawn')
+        expect((await pending).reason).toBe('completed')
+      if (outcome !== 'denied') publish()
+      expect((await pending).reason).toBe('completed')
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      const admitted = await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })
+      const nextNames = provider.requests[1]?.tools.map((tool) => tool.name)
+      if (outcome === 'ready') {
+        expect(results[0]?.data).toMatchObject({
+          content: [{ text: expect.stringContaining(`${name}: Late ping\nparameters:`) }],
+        })
+        expect(admitted[0]?.data).toMatchObject({
+          serverId: id,
+          tools: expect.arrayContaining([{ name, owner: owner.source, fingerprint: expect.any(String) }]),
+        })
+        expect(nextNames).toContain(name)
+      } else {
+        expect(results[0]?.data).toMatchObject({
+          isError: true,
+          content: [{ text: `unknown tool: ${name}` }],
+        })
+        expect(admitted).toEqual([])
+        expect(nextNames).not.toContain(name)
+      }
+    } finally {
+      release()
+      await session.close()
+    }
+  })
+
+  function coldDescribe(id = 'slow') {
+    const hub = createMcpCatalogHub(new MemFts())
+    const name = mcpPublicToolName(id, 'ping')
+    const tool = { ...(readTool() as ToolDef), name, description: 'Late ping' }
+    const row = { name, description: 'Indexed ping', schema: '{}' }
+    const ctx = fakeToolContext()
+    const visible: ToolDef[] = []
+    const admit = vi.fn(async () => {
+      visible.push(tool)
+    })
+    const disclose = vi.fn(async (_name: string) => undefined)
+    const ports = {
+      ...ctx.tools,
+      list: () => visible,
+      admitMcpCatalog: admit,
+      authorizeMcpCatalog: (_id: string, _name?: string) => true,
+      disclose,
+    }
+    return { hub, name, row, ctx, visible, admit, disclose, ports, describe: toolDescribeTool(hub) }
+  }
+
+  it('only waits for an unambiguous complete public name and keeps exact hits fast', async () => {
+    const id = 'slow__desk'
+    const { hub, name, row, ctx, visible, ports, admit, describe } = coldDescribe(id)
+    const wait = vi.fn(async () => undefined)
+    hub.trackDiscoverySource?.({ id, label: 'Desk', state: () => 'connecting', waitForCatalog: wait })
+    for (const input of ['ping', mcpStablePrefix(id), name.toUpperCase(), ` ${name}`, `${name}.old`]) {
+      await expect(describe.execute({ name: input }, { ...ctx, tools: ports })).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: `unknown tool: ${input}` }],
+      })
+    }
+    const unmount = hub.trackDiscoverySource?.({
+      id: 'slow',
+      label: 'Other',
+      state: () => 'connecting',
+      waitForCatalog: wait,
+    })
+    const scoped = { ...ports, authorizeMcpCatalog: (server: string) => server === id }
+    await expect(describe.execute({ name }, { ...ctx, tools: scoped })).resolves.toMatchObject({
+      isError: true,
+    })
+    unmount?.()
+    hub.trackDiscoverySource?.({ id: 'slow', label: 'Other', state: () => 'failed' })
+    await expect(describe.execute({ name }, { ...ctx, tools: ports })).resolves.toMatchObject({
+      isError: true,
+    })
+    expect(wait).not.toHaveBeenCalled()
+    expect(admit).not.toHaveBeenCalled()
+
+    hub.upsert(id, [row])
+    await expect(describe.execute({ name }, { ...ctx, tools: ports })).resolves.toMatchObject({
+      content: [{ text: expect.stringContaining('Late ping') }],
+    })
+    expect(admit).toHaveBeenCalledWith(id)
+    admit.mockClear()
+    hub.remove(id)
+    // Keep a visible exact definition to exercise precedence over the retired index entry and overlapping prefixes.
+    await expect(describe.execute({ name }, { ...ctx, tools: ports })).resolves.toMatchObject({
+      content: [{ text: expect.stringContaining('Late ping') }],
+    })
+    visible.length = 0
+    await expect(describe.execute({ name }, { ...ctx, tools: ports })).resolves.toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('Retired MCP tool') }],
+    })
+    expect(wait).not.toHaveBeenCalled()
+    expect(admit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'deadline',
+    'ordinary failure',
+    'hard failure',
+    'replacement',
+    'different owner',
+    'still hidden',
+    'replacement during admission',
+    'hard admission failure',
+  ])('keeps a cold describe fail-closed when the first attempt ends with %s', async (outcome) => {
+    const id = 'slow'
+    const { hub, name, row, ctx, ports, admit, disclose, visible, describe } = coldDescribe(id)
+    let state: 'connecting' | 'ready' = 'connecting'
+    hub.trackDiscoverySource?.({
+      id,
+      label: 'Desk',
+      state: () => state,
+      async waitForCatalog() {
+        if (outcome === 'ordinary failure') throw new Error('connection failed')
+        if (outcome === 'hard failure') throw Object.assign(new Error('disk'), { code: 'E_STORAGE_FAULT' })
+        if (outcome === 'deadline') return
+        state = 'ready'
+        if (outcome === 'replacement') hub.trackDiscoverySource?.({ id, label: 'Desk', state: () => 'ready' })
+        hub.upsert(outcome === 'different owner' ? 'other' : id, [row])
+      },
+    })
+    if (outcome === 'still hidden') admit.mockImplementation(async () => undefined)
+    if (outcome === 'replacement during admission')
+      admit.mockImplementation(async () => {
+        hub.trackDiscoverySource?.({ id, label: 'Desk', state: () => 'ready' })
+        visible.push({ ...(readTool() as ToolDef), name })
+      })
+    if (outcome === 'hard admission failure')
+      admit.mockRejectedValue(Object.assign(new Error('ledger'), { code: 'E_LEDGER_INTEGRITY' }))
+    const pending = describe.execute({ name }, { ...ctx, tools: ports })
+    if (outcome === 'hard failure') await expect(pending).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+    else if (outcome === 'hard admission failure')
+      await expect(pending).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    else
+      await expect(pending).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: `unknown tool: ${name}` }],
+      })
+    expect(disclose).not.toHaveBeenCalled()
+    if (['still hidden', 'replacement during admission', 'hard admission failure'].includes(outcome))
+      expect(admit).toHaveBeenCalledWith(id)
+    else expect(admit).not.toHaveBeenCalled()
+    if (outcome === 'deadline') {
+      hub.upsert(id, [row])
+      state = 'ready'
+      await expect(describe.execute({ name }, { ...ctx, tools: ports })).resolves.toMatchObject({
+        content: [{ text: expect.stringContaining('Late ping') }],
+      })
+    }
+  })
+
+  it.each(['at subscription', 'before ready', 'after ready'])(
+    'does not reuse a wait withdrawn %s even after the exact tool is reauthorized',
+    async (when) => {
+      const id = 'slow'
+      const { hub, name, row, ctx, ports, admit, disclose, describe } = coldDescribe(id)
+      let state: 'connecting' | 'ready' = 'connecting'
+      let resolve!: () => void
+      let withdraw!: () => void
+      let allowed = true
+      let child: AbortSignal | undefined
+      const stop = vi.fn()
+      const gate = new Promise<void>((done) => {
+        resolve = done
+      })
+      const ready = () => {
+        state = 'ready'
+        hub.upsert(id, [row])
+        resolve()
+      }
+      hub.trackDiscoverySource?.({
+        id,
+        label: 'Desk',
+        state: () => state,
+        waitForCatalog: (signal) => {
+          child = signal
+          return gate
+        },
+      })
+      const scoped = {
+        ...ports,
+        authorizeMcpCatalog: (_id: string, target?: string) => target !== name || allowed,
+        watchMcpCatalog: (server: string, onWithdrawn: () => void, target?: string) => {
+          expect([server, target]).toEqual([id, name])
+          withdraw = () => {
+            allowed = false
+            onWithdrawn()
+            allowed = true
+          }
+          if (when === 'at subscription') {
+            withdraw()
+            ready()
+          }
+          return stop
+        },
+      }
+      const pending = describe.execute({ name }, { ...ctx, tools: scoped })
+      if (when === 'before ready') {
+        withdraw()
+        ready()
+      }
+      if (when === 'after ready') {
+        ready()
+        withdraw()
+      }
+      await expect(pending).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: `unknown tool: ${name}` }],
+      })
+      expect(stop).toHaveBeenCalled()
+      expect(child?.aborted).toBe(when === 'at subscription' ? undefined : true)
+      expect(ctx.signal.aborted).toBe(false)
+      expect(admit).not.toHaveBeenCalled()
+      expect(disclose).not.toHaveBeenCalled()
+    },
+  )
+
+  it('cancels one describe without cancelling a concurrent waiter or blocking another tool', async () => {
+    const id = 'slow'
+    const { hub, name, row, ctx, ports, describe, disclose, visible } = coldDescribe(id)
+    const caller = new AbortController()
+    let state: 'connecting' | 'ready' = 'connecting'
+    let resolve!: () => void
+    const ready = new Promise<void>((done) => {
+      resolve = done
+    })
+    hub.trackDiscoverySource?.({
+      id,
+      label: 'Desk',
+      state: () => state,
+      waitForCatalog: (signal) =>
+        Promise.race([
+          ready,
+          new Promise<void>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          }),
+        ]),
+    })
+    const watching = new Set<() => void>()
+    const watched = {
+      ...ports,
+      watchMcpCatalog: (_id: string, callback: () => void) => {
+        watching.add(callback)
+        return () => {
+          watching.delete(callback)
+        }
+      },
+    }
+    const cancelled = describe.execute({ name }, { ...ctx, signal: caller.signal, tools: watched })
+    const remaining = describe.execute({ name }, { ...ctx, tools: watched })
+    visible.push(readTool() as ToolDef)
+    await expect(describe.execute({ name: 'read' }, { ...ctx, tools: watched })).resolves.toMatchObject({
+      content: [{ text: expect.stringMatching(/^read:/) }],
+    })
+    caller.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(watching.size).toBe(1)
+    expect(disclose).not.toHaveBeenCalledWith(name)
+    expect(ctx.signal.aborted).toBe(false)
+    hub.upsert(id, [row])
+    state = 'ready'
+    resolve()
+    await expect(remaining).resolves.toMatchObject({
+      content: [{ text: expect.stringContaining('Late ping') }],
+    })
+    expect(disclose).toHaveBeenCalledWith(name)
+    expect(watching.size).toBe(0)
   })
 
   it('does not admit when the named catalog failed or more than one catalog matches', async () => {

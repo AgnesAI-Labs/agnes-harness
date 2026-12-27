@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isTestFile, listSourceFiles, repoRoot } from './repo.js'
+import { productSourceFiles, repoRoot } from './repo.js'
 
 const root = repoRoot()
 
@@ -35,9 +35,7 @@ export function forbiddenEventWrites(text: string): string[] {
 
 describe('ledger events are append-only apart from whole-session deletion', () => {
   it('no product source updates, replaces or partially deletes ledger events', () => {
-    const files = listSourceFiles(join(root, 'packages')).filter(
-      (file) => file.split(sep).includes('src') && !isTestFile(file),
-    )
+    const files = productSourceFiles(root)
     expect(files.length, 'no product source found, so this guard checked nothing').toBeGreaterThan(100)
     const offenders = files.flatMap((file) =>
       forbiddenEventWrites(readFileSync(file, 'utf8')).map(
@@ -72,10 +70,37 @@ export function retiredApprovalEvents(text: string): string[] {
 }
 
 describe('human decisions have one ledger authority', () => {
+  it.each(['/work/agh', '/work/src', '/work/src/agh', '/work/agh-src'])(
+    'checks only product sources in %s',
+    (checkout) => {
+      const base = join(checkout, 'packages')
+      const ledger = join(base, 'history-index/src/ledger.ts')
+      const judgment = join(base, 'judgment/src/index.ts')
+      const panel = join(base, 'web/src/app-shell.tsx')
+      const nested = join(base, 'base/extensions/tools-core/src/tools/local-image.ts')
+      const approval = "session.ev('approval/asked', request)"
+      const update = 'UPDATE events SET x = 1'
+      const sources = new Map([
+        [ledger, update],
+        [judgment, approval],
+        [panel, ''],
+        [nested, ''],
+        [join(base, 'judgment/test/helpers/daemon.ts'), approval],
+        [join(base, 'superagent/test/fixtures/daemon-harness.ts'), update],
+        [join(base, 'ai/vitest.config.ts'), ''],
+        [join(base, 'web/src-extra/panel.tsx'), ''],
+        [join(base, 'web/src/panel.test.tsx'), approval],
+        [join(base, 'host/src/index.test.ts'), update],
+      ])
+      const selected = productSourceFiles(checkout, [...sources.keys()])
+      expect(selected).toEqual([ledger, judgment, panel, nested])
+      const texts = selected.map((file) => sources.get(file) ?? '')
+      expect(texts.flatMap(forbiddenEventWrites)).toEqual(['UPDATE events'])
+      expect(texts.flatMap(retiredApprovalEvents)).toEqual(["'approval/asked'"])
+    },
+  )
   it('product source cannot introduce retired approval events', () => {
-    const files = listSourceFiles(join(root, 'packages')).filter(
-      (file) => file.split(sep).includes('src') && !isTestFile(file),
-    )
+    const files = productSourceFiles(root)
     expect(files.length).toBeGreaterThan(100)
     const offenders = files.flatMap((file) =>
       retiredApprovalEvents(readFileSync(file, 'utf8')).map((event) => `${relative(root, file)}: ${event}`),

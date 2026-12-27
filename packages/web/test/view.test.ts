@@ -1,6 +1,6 @@
 import type { EventEnvelope, UITimeline } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { durableApprovalActions, nodeText, recordRunEvent, webView } from '../src/view.js'
+import { durableApprovalActions, isTimelineBusy, nodeText, recordRunEvent, webView } from '../src/view.js'
 import { enT, zhT } from './helpers/locale.js'
 
 const timeline = (nodes: UITimeline['nodes'], phase: string | null = null): UITimeline => ({
@@ -51,7 +51,8 @@ describe('web projection adapter', () => {
     expect(webView(timeline([]), replay, zhT).status).not.toBe('已完成')
     const failure = recordRunEvent(active, event(10, 'turn/end', { reason: 'error', lastAssistantSeq: null }))
     expect(webView(timeline([]), failure, zhT).status).toBe('执行失败')
-    expect(webView(timeline([]), undefined, zhT).status).toBe('准备就绪')
+    expect(isTimelineBusy(undefined)).toBe(false)
+    expect(webView(timeline([]), undefined, zhT)).toMatchObject({ busy: false, status: '准备就绪' })
     const current = {
       id: 'turn:1',
       turn: 1,
@@ -132,9 +133,11 @@ describe('web projection adapter', () => {
       options: ['allow_once'],
       decisionRef: { sessionId: 's', id: 'opaque-ticket', revision: 1 },
     }
-    expect(webView(timeline([pending], 'parked'), undefined, zhT).approval?.decisionRef?.id).toBe(
-      'opaque-ticket',
-    )
+    expect(webView(timeline([pending], 'parked'), undefined, zhT)).toMatchObject({
+      busy: true,
+      approval: { decisionRef: { id: 'opaque-ticket' } },
+    })
+    expect(webView(timeline([pending]), undefined, zhT)).toMatchObject({ busy: false, approval: pending })
     const parked = timeline([pending], 'tools')
     parked.opState = {
       turn: 1,
@@ -199,7 +202,7 @@ describe('web projection adapter', () => {
     expect(actions[1]?.label).toContain('`git push`')
   })
 
-  it('answers a reconciliation with «执行了 / 没执行» on the same options', () => {
+  it('never offers or quotes a retired decision, even with session grants', () => {
     const asked: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
       kind: 'approval',
       id: 'r',
@@ -208,14 +211,14 @@ describe('web projection adapter', () => {
       summary: 'did mcp_manage happen? allowed = it happened, rejected = it did not',
       risk: 'unknown',
       options: ['allow_once', 'allow_always', 'reject_once'],
-      reconcile: { tool: 'mcp_manage' },
+      ...{ reconcile: { tool: 'mcp_manage' } },
       decisionRef: { sessionId: 's', id: 'reconcile', revision: 1 },
     }
-    // One «it ran» even when several allowed options are offered; no session-wide grant wording.
-    expect(durableApprovalActions(asked, zhT)).toEqual([
-      { option: 'allow_once', label: '执行了', verdict: 'allowed-once' },
-      { option: 'reject_once', label: '没执行', verdict: 'rejected' },
-    ])
+    expect(durableApprovalActions(asked, zhT)).toEqual([])
+    expect(nodeText(asked)).toBe('')
+    const view = webView(timeline([asked]), undefined, zhT)
+    expect(view.approval).toBeUndefined()
+    expect(view.nodes).toEqual([])
   })
 
   it('removes an expired durable ticket from actions without claiming task success', () => {

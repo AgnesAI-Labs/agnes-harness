@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { setImmediate } from 'node:timers/promises'
 import { Context } from '@agnes/cordis'
 import type { UITimeline, UiSurfaceRecord } from '@agnes/protocol'
-import type { Client } from '@agnes/sdk/browser'
-import { expect, it, vi } from 'vitest'
+import { type Client, Session } from '@agnes/sdk/browser'
+import { assert, expect, it, vi } from 'vitest'
 import {
   type DeliverableRecord,
   DeliverablesStore,
@@ -105,8 +106,9 @@ it('recovers durable plain files when Intelligent UI is disabled, refreshes on r
   const stop = store.subscribe(() => {
     stalePublished ||= store.getSnapshot().files.some((entry) => entry.name === 'stale.txt')
   })
-  selected.setReadiness('ready')
   presented.pop()
+  selected.setReadiness('ready')
+  await vi.waitFor(() => expect(store.getSnapshot().files.map((entry) => entry.name)).toEqual(['report.txt']))
   finishRead({
     result: {
       structured: {
@@ -235,15 +237,17 @@ function ledger(id = 's', pageSize = 100) {
       bytes[kind] += JSON.stringify(value).length
       return structuredClone(value)
     }
+    const session = new Session({} as Client, id)
     return {
       id,
       bytes,
-      listeners: new Set<() => void>(),
+      listeners: session.listeners,
+      onNotification: session.onNotification.bind(session),
       projectUI: vi.fn(async () => {
         served = structuredClone(head)
         return send('full', head)
       }),
-      projectUIPatch: vi.fn(async (after: number) => {
+      projectUIPatch: vi.fn(async (...[after]: Parameters<Session['projectUIPatch']>) => {
         if (served?.upto !== after || served.generation !== head.generation) {
           served = structuredClone(head)
           return send('full', { kind: 'replace', timeline: head })
@@ -309,10 +313,10 @@ type Connection = ReturnType<ReturnType<typeof ledger>['connect']>
 
 function mountWith(apis: (() => Promise<unknown>) | undefined, connections: Connection[]) {
   const selected = new SessionService(new Context(), connections[0]?.id)
-  const lifecycle = new Map<string, () => void>()
+  const lifecycle = new Map<string, (payload?: unknown) => void>()
   const client = {
     sessions: { get: (id: string) => connections.find((connection) => connection.id === id) },
-    on: (name: string, listener: () => void) => {
+    on: (name: string, listener: (payload?: unknown) => void) => {
       lifecycle.set(name, listener)
       return () => lifecycle.delete(name)
     },
@@ -454,7 +458,7 @@ it('keeps one full projection per baseline and reads each present result once', 
   expect(connection.projectUIPatch).toHaveBeenCalledTimes(4)
   expect(connection.bytes.full).toBe(firstBytes)
   expect(connection.bytes.patch).toBeLessThan(firstBytes / 10)
-  expect(connection.readToolDetail.mock.calls).toEqual([
+  expect(connection.readToolDetail.mock.calls.map(([call, result]) => [call, result])).toEqual([
     [300, 301],
     [403, 404],
     [403, 406],
@@ -544,8 +548,8 @@ it.each(['reconnected', 'gap', 'generationChanged'] as const)(
     // The event lands while a patch is in flight; that answer must not become the new baseline.
     let release!: () => void
     connection.projectUIPatch.mockImplementationOnce(async (after: number) => {
-      await new Promise<void>((resolve) => {
-        release = resolve
+      await new Promise<void>((resolve, reject) => {
+        release = name === 'reconnected' ? () => reject(new Error('closed')) : resolve
       })
       return {
         kind: 'patch',
@@ -561,15 +565,162 @@ it.each(['reconnected', 'gap', 'generationChanged'] as const)(
       }
     })
     const pending = store.refresh()
-    lifecycle.get(name)?.()
+    const signal = connection.projectUIPatch.mock.lastCall?.[3]?.signal
+    if (name !== 'reconnected') {
+      lifecycle.get(name)?.({ sessionId: 'other' })
+      await setImmediate()
+      expect(connection.projectUI).toHaveBeenCalledTimes(1)
+      expect(signal?.aborted).toBe(false)
+    }
+    source.surfaces.push({ open: true, record: surfaceOf('new', 302, 'new.txt') })
+    lifecycle.get(name)?.({ sessionId: 's' })
+    const expected = await fullRead(source)
+    await vi.waitFor(() => expect(store.getSnapshot().files).toEqual(expected))
+    const reads = connection.uiRead.mock.calls.length
     release()
     await pending
+    expect(connection.uiRead).toHaveBeenCalledTimes(reads)
     expect(connection.projectUI).toHaveBeenCalledTimes(2)
+    source.commit((timeline) => timeline.nodes.push(present(310, 'next', 311)))
+    source.results.set(`${source.head.generation}:310:311`, {
+      surfaceId: 'next',
+      deliverables: [{ ...file, name: 'next.txt' }],
+    })
     await store.refresh()
     expect(connection.projectUIPatch).toHaveBeenCalledTimes(2)
+    expect(connection.projectUIPatch.mock.lastCall?.[3]?.signal?.aborted).toBe(false)
+    expect(connection.projectUI).toHaveBeenCalledTimes(2)
     expect(store.getSnapshot().files).toEqual(await fullRead(source))
-    expect(connection.readToolDetail).toHaveBeenCalledTimes(name === 'generationChanged' ? 2 : 1)
+    expect(signal?.aborted).toBe(true)
+    expect(connection.readToolDetail).toHaveBeenCalledTimes(name === 'generationChanged' ? 3 : 2)
     store.dispose()
+  },
+)
+
+it.each(['dispose', 'switch'] as const)(
+  'cancels only the retiring patch without requesting a full projection after %s',
+  async (action) => {
+    const source = seeded()
+    const connection = source.connect()
+    const otherSession = ledger('other').connect()
+    const { store, selected } = mount(connection, otherSession)
+    const { store: observer } = mount(connection)
+    await loaded(store)
+    await loaded(observer)
+    const originalPatch = connection.projectUIPatch.getMockImplementation()
+    assert(originalPatch)
+    let rejectPatch!: (error: unknown) => void
+    connection.projectUIPatch.mockImplementationOnce(
+      (_after, _upto, _opts, options) =>
+        new Promise((_, reject) => {
+          rejectPatch = reject
+          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
+        }),
+    )
+    const pending = store.refresh()
+    const retiring = connection.projectUIPatch.mock.lastCall?.[3]?.signal
+    let release!: () => void
+    connection.projectUIPatch.mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return originalPatch(...args)
+    })
+    const observing = observer.refresh()
+    const active = connection.projectUIPatch.mock.lastCall?.[3]?.signal
+    source.commit((timeline) => timeline.nodes.push(present(310, 'next', 311)))
+    source.results.set('1:310:311', { surfaceId: 'next', deliverables: [{ ...file, name: 'next.txt' }] })
+    if (action === 'dispose') store.dispose()
+    else selected.setSession('other', 'ready')
+    // Settle mocks even if the consumer omitted the signal, so the failure has no lingering work.
+    if (!retiring?.aborted) rejectPatch(new Error('closed'))
+    release()
+    await Promise.all([pending, observing])
+    expect(retiring?.aborted).toBe(true)
+    expect(active?.aborted).toBe(false)
+    expect(connection.projectUI).toHaveBeenCalledTimes(2)
+    expect(observer.getSnapshot().files.map((entry) => entry.name)).toEqual(['report.txt', 'next.txt'])
+    expect(store.getSnapshot().error).toBeUndefined()
+    if (action === 'switch') expect(await loaded(store)).toEqual([])
+    store.dispose()
+    observer.dispose()
+  },
+)
+
+it.each(['gap', 'dispose'] as const)(
+  'does not cache late tool details or continue old reads after %s',
+  async (action) => {
+    const source = seeded()
+    const connection = source.connect()
+    const { store, lifecycle } = mount(connection)
+    await loaded(store)
+    source.commit((timeline) => timeline.nodes.push(present(310, 'next', 311)))
+    source.results.set('1:310:311', { surfaceId: 'new', deliverables: [{ ...file, name: 'new.txt' }] })
+    let release!: () => void
+    connection.readToolDetail.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { result: { structured: { surfaceId: 'old', deliverables: [{ ...file, name: 'old.txt' }] } } }
+    })
+    const pending = store.refresh()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    void store.refresh()
+    if (action === 'dispose') store.dispose()
+    else {
+      lifecycle.get('gap')?.()
+      await vi.waitFor(() => expect(store.getSnapshot().files[1]?.name).toBe('new.txt'))
+    }
+    const reads = connection.uiRead.mock.calls.length
+    release()
+    await pending
+    expect(connection.uiRead).toHaveBeenCalledTimes(reads)
+    if (action === 'gap') {
+      await store.refresh()
+      expect(store.getSnapshot().files[1]?.name).toBe('new.txt')
+      expect(connection.readToolDetail.mock.calls.map(([call, result]) => [call, result])).toEqual([
+        [300, 301],
+        [310, 311],
+        [310, 311],
+      ])
+      store.dispose()
+    }
+  },
+)
+
+it.each(['dispose', 'switch'] as const)(
+  'retires a binding on synchronous %s from the loading notification',
+  async (action) => {
+    const a = ledger('a').connect(),
+      b = ledger('b').connect(),
+      c = ledger('c').connect()
+    const { store, selected, lifecycle } = mountWith(offering(a).apis, [a, b, c])
+    await loaded(store)
+    const getReadiness = selected.readiness.getSnapshot
+    vi.spyOn(selected.readiness, 'getSnapshot').mockImplementation(() => ({ ...getReadiness() }))
+    store.subscribe(() => {
+      const snapshot = store.getSnapshot()
+      if (snapshot.sessionId !== 'b' || !snapshot.loading) return
+      if (action === 'dispose') store.dispose()
+      else selected.setSession('c', 'ready')
+    })
+    selected.setSession('b', 'ready')
+    await setImmediate()
+    expect(a.listeners.size).toBe(0)
+    expect(b.listeners.size).toBe(0)
+    expect(b.deliverables).not.toHaveBeenCalled()
+    if (action === 'switch') {
+      expect(c.listeners.size).toBe(1)
+      expect(c.deliverables).toHaveBeenCalledTimes(1)
+      lifecycle.get('reconnected')?.()
+      await setImmediate()
+      expect(c.deliverables).toHaveBeenCalledTimes(2)
+      c.onNotification('session/update', {})
+      await setImmediate()
+      expect(c.deliverables).toHaveBeenCalledTimes(3)
+      store.dispose()
+    }
+    expect(c.listeners.size).toBe(0)
   },
 )
 
@@ -593,16 +744,32 @@ it('keeps projection baselines and present results per session', async () => {
   })
   const { store, selected } = mount(a, b)
   await vi.waitFor(() => expect(a.projectUI).toHaveBeenCalled())
+  void store.refresh()
   selected.setSession('t', 'ready')
-  release()
-  await vi.waitFor(() => expect(store.getSnapshot().files.map((entry) => entry.name)).toEqual(['other.txt']))
+  expect((await loaded(store)).map((entry) => entry.name)).toEqual(['other.txt'])
   expect(b.projectUIPatch).not.toHaveBeenCalled()
-  expect(b.readToolDetail.mock.calls).toEqual([[300, 301]])
+  expect(b.readToolDetail.mock.calls.map(([call, result]) => [call, result])).toEqual([[300, 301]])
+  let finish!: () => void
+  a.projectUI.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    return structuredClone(first.head)
+  })
   selected.setSession('s', 'ready')
-  await vi.waitFor(() => expect(store.getSnapshot().files.map((entry) => entry.name)).toEqual(['report.txt']))
+  await vi.waitFor(() => expect(a.projectUI).toHaveBeenCalledTimes(2))
+  void store.refresh()
+  release()
+  await setImmediate()
+  void store.refresh()
+  expect(a.uiRead).not.toHaveBeenCalled()
   expect(a.projectUI).toHaveBeenCalledTimes(2)
   expect(a.projectUIPatch).not.toHaveBeenCalled()
-  expect(a.readToolDetail).toHaveBeenCalledTimes(2)
+  expect(store.getSnapshot()).toEqual({ sessionId: 's', loading: true, files: [] })
+  finish()
+  expect((await loaded(store)).map((entry) => entry.name)).toEqual(['report.txt'])
+  expect(a.projectUIPatch).toHaveBeenCalledTimes(1)
+  expect(a.readToolDetail).toHaveBeenCalledTimes(1)
   store.dispose()
 })
 
@@ -718,6 +885,84 @@ const unprojected = (connection: Connection) => {
 }
 const cardOf = (toolUseId: string) =>
   `card-${createHash('sha256').update(toolUseId).digest('hex').slice(0, 48)}`
+
+it.each(['query', 'projection'] as const)('skips only SDK previews during %s reads', async (path) => {
+  const source = ledger()
+  const connection = source.connect()
+  const { deliverables, uiRead, projectUI, projectUIPatch, onNotification } = connection
+  const fallback = path === 'projection'
+  if (fallback) deliverables.mockRejectedValueOnce(new Error('unavailable'))
+  const { store, lifecycle } = offering(connection).mounted()
+  expect(await loaded(store)).toEqual([])
+  expect(deliverables).toHaveBeenCalledTimes(1)
+  expect(uiRead).toHaveBeenCalledTimes(1)
+  expect(projectUI).toHaveBeenCalledTimes(fallback ? 1 : 0)
+  for (let offset = 0; offset < 10; offset++) {
+    onNotification('_agnes/v1/session.preview', {
+      sessionId: 's',
+      lane: 'main',
+      effectId: 'e1',
+      stream: 'text',
+      offset,
+      delta: 'x',
+    })
+    await setImmediate()
+  }
+  expect(deliverables).toHaveBeenCalledTimes(1)
+  expect(uiRead).toHaveBeenCalledTimes(1)
+  expect(projectUI).toHaveBeenCalledTimes(fallback ? 1 : 0)
+  expect(projectUIPatch).not.toHaveBeenCalled()
+
+  source.commit((timeline) => {
+    timeline.turns.push(turnOf(1, 1, 5))
+    timeline.nodes.push(present(1, 'tool-1', 2))
+  })
+  source.results.set('1:1:2', { surfaceId: 'card', deliverables: [file] })
+  const event = {
+    seq: 2,
+    ts: at,
+    id: '00000000000000000000000002',
+    type: 'tool/result',
+    v: 1,
+    actor: { id: 'a', org: '', role: 'user', deptPath: [], attrs: {} },
+    origin: 'tool:present',
+    trust: 'untrusted',
+    sourceEventSeqs: [1],
+    data: {
+      toolUseId: 'tool-1',
+      content: [{ type: 'text', text: 'done' }],
+      isError: false,
+      enforcement: { level: 'full', scope: [] },
+      authz: { decisionId: 'n/a' },
+    },
+  }
+  onNotification('_agnes/v1/session.event', { sessionId: 's', event })
+  await setImmediate()
+  expect(store.getSnapshot().files).toMatchObject([{ name: 'report.txt', turnId: 'turn-1' }])
+  expect(deliverables).toHaveBeenCalledTimes(fallback ? 1 : 2)
+  expect(projectUIPatch).toHaveBeenCalledTimes(fallback ? 1 : 0)
+  expect(uiRead).toHaveBeenCalledTimes(3)
+
+  source.surfaces.push({ open: false, record: surfaceOf('card', 2, file.name, { presentedAt: 7 }) })
+  onNotification('session/update', { sessionId: 's', update: {} })
+  await setImmediate()
+  expect(store.getSnapshot().files[0]?.presentedAt).toBe(7)
+  expect(uiRead).toHaveBeenLastCalledWith({ surfaceId: 'card' })
+  expect(uiRead).toHaveBeenCalledTimes(5)
+  onNotification('_agnes/v1/session.previewExtra', {})
+  await setImmediate()
+  expect(uiRead).toHaveBeenCalledTimes(7)
+  expect(deliverables).toHaveBeenCalledTimes(fallback ? 1 : 4)
+  expect(projectUIPatch).toHaveBeenCalledTimes(fallback ? 3 : 0)
+
+  source.results.set('1:1:2', { surfaceId: 'new', deliverables: [{ ...file, name: 'recovered.txt' }] })
+  lifecycle.get('reconnected')?.()
+  await setImmediate()
+  expect(store.getSnapshot().files[0]?.name).toBe('recovered.txt')
+  expect(deliverables).toHaveBeenCalledTimes(fallback ? 2 : 5)
+  expect(uiRead).toHaveBeenCalledTimes(9)
+  store.dispose()
+})
 
 it('reads present results through session.deliverables with the projection records and no projection', async () => {
   const source = seeded()
@@ -1020,8 +1265,10 @@ it('detects again instead of projecting when the baseline drops while apis.list 
   await vi.waitFor(() => expect(release).toBeDefined())
   // A reconnect drops the baseline again (gap, readiness epoch) before the first listing answers.
   lifecycle.get('gap')?.()
+  await vi.waitFor(() => expect(connection.deliverables).toHaveBeenCalledTimes(2))
   release()
-  await vi.waitFor(() => expect(connection.deliverables.mock.calls.length).toBeGreaterThanOrEqual(2))
+  await setImmediate()
+  expect(connection.deliverables).toHaveBeenCalledTimes(2)
   expect(offer.apis).toHaveBeenCalledTimes(3)
   expect(store.getSnapshot().files).toEqual(await fullRead(source))
   unprojected(connection)
@@ -1041,16 +1288,61 @@ it('detects again instead of projecting when a deliverables read fails across a 
         fail = () => reject(new Error('closed'))
       }),
   )
-  void store.refresh()
+  const pending = store.refresh()
   await vi.waitFor(() => expect(fail).toBeDefined())
+  source.results.set('1:300:301', { deliverables: [{ ...file, name: 'fresh.txt' }] })
   lifecycle.get('reconnected')?.()
+  await vi.waitFor(() => expect(store.getSnapshot().files[0]?.name).toBe('fresh.txt'))
   fail()
-  await vi.waitFor(() => expect(connection.deliverables.mock.calls.length).toBeGreaterThanOrEqual(3))
+  await pending
+  expect(connection.deliverables).toHaveBeenCalledTimes(3)
   expect(offer.apis).toHaveBeenCalledTimes(2)
   expect(store.getSnapshot().files).toEqual(await fullRead(source))
   unprojected(connection)
   store.dispose()
 })
+
+it.each(['apis', 'query', 'surfaces'] as const)(
+  'loads B before A finishes %s and retires A without following pages',
+  async (stage) => {
+    const a = ledger('a').connect()
+    const b = seeded().connect()
+    const { apis } = offering(a)
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    if (stage === 'apis')
+      apis.mockImplementationOnce(async () => {
+        await blocked
+        throw new Error('closed')
+      })
+    if (stage === 'query')
+      a.deliverables.mockImplementationOnce(async () => {
+        await blocked
+        return { sessionId: 'a', items: [], upto: 5, nextAfterSeq: 5 }
+      })
+    if (stage === 'surfaces')
+      a.uiRead.mockImplementationOnce(async () => {
+        await blocked
+        return { surfaces: [], nextCursor: 'next' }
+      })
+    const { store, selected } = mountWith(apis, [a, b])
+    await setImmediate()
+    expect(stage === 'apis' ? apis : stage === 'query' ? a.deliverables : a.uiRead).toHaveBeenCalledTimes(1)
+    selected.setSession('s', 'ready')
+    expect(await loaded(store)).toMatchObject([{ sessionId: 's', name: 'report.txt' }])
+    release()
+    await setImmediate()
+    expect(apis).toHaveBeenCalledTimes(2)
+    expect(a.deliverables).toHaveBeenCalledTimes(stage === 'apis' ? 0 : 1)
+    expect(a.uiRead).toHaveBeenCalledTimes(stage === 'surfaces' ? 1 : 0)
+    expect(b.deliverables).toHaveBeenCalledTimes(1)
+    unprojected(a)
+    unprojected(b)
+    store.dispose()
+  },
+)
 
 it('does not publish a deliverables read that a newer readiness epoch overtook', async () => {
   const source = seeded()
@@ -1070,8 +1362,10 @@ it('does not publish a deliverables read that a newer readiness epoch overtook',
   await vi.waitFor(() => expect(release).toBeDefined())
   selected.setReadiness('connecting')
   expect(store.getSnapshot().files).toEqual([])
+  const reads = connection.uiRead.mock.calls.length
   release()
   await pending
+  expect(connection.uiRead).toHaveBeenCalledTimes(reads)
   expect(store.getSnapshot().files).toEqual([])
   store.dispose()
 })

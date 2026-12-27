@@ -1,14 +1,30 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createConnection, createServer, Server, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { serveCompanionAttestations } from '../src/companion.mjs'
 import { startWorkbench } from '../src/runtime.mjs'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return { ...fs, chmodSync: vi.fn(fs.chmodSync) }
+})
 
 const digest = () => randomBytes(32).toString('hex')
 const socketPath = (id: string) => `/tmp/agh-sp-${id}.sock`
@@ -49,8 +65,89 @@ async function connect(id: string) {
 
 describe.runIf(process.platform === 'darwin')('Desktop companion attestation', () => {
   afterEach(() => {
+    vi.mocked(chmodSync).mockClear()
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it('publishes the fixed socket only after securing the private listener', async () => {
+    const id = digest()
+    const chmod = await vi.importActual<typeof import('node:fs')>('node:fs').then((fs) => fs.chmodSync)
+    const publication = vi.fn()
+    vi.mocked(chmodSync).mockImplementationOnce((path, mode) => {
+      publication(existsSync(socketPath(id)), statSync(dirname(String(path))).mode & 0o777)
+      chmod(path, mode)
+    })
+    const { request } = launch()
+    expect(await request(id)).toEqual(reply(id, true))
+    expect(publication).toHaveBeenCalledExactlyOnceWith(false, 0o700)
+    const published = lstatSync(socketPath(id))
+    expect(published.isSocket()).toBe(true)
+    expect(published.mode & 0o777).toBe(0o600)
+    const peer = await connect(id)
+    peer.end()
+    await once(peer, 'close')
+  })
+
+  it('preserves the active socket when securing its replacement fails', async () => {
+    const first = digest()
+    const next = digest()
+    const { request } = launch()
+    expect(await request(first)).toEqual(reply(first, true))
+    const fail = vi.mocked(chmodSync).mockImplementationOnce(() => {
+      throw new Error('chmod failed')
+    })
+    expect(await request(next)).toEqual(reply(next, false))
+    expect(fail).toHaveBeenLastCalledWith(expect.any(String), 0o600)
+    expect(existsSync(socketPath(next))).toBe(false)
+    const peer = await connect(first)
+    peer.end()
+    await once(peer, 'close')
+  })
+
+  it.each(['socket', 'file', 'symlink'] as const)(
+    'leaves an unverified same-user %s intact',
+    async (type) => {
+      const id = digest()
+      const path = socketPath(id)
+      const target = `${path}.target`
+      onTestFinished(() => {
+        rmSync(path, { force: true })
+        rmSync(target, { force: true })
+      })
+      if (type === 'socket') {
+        // A synthetic legacy listener exits without calling Server.close().
+        const legacy = spawn(process.execPath, [
+          '-e',
+          'require("node:net").createServer().listen(process.argv[1], () => process.exit(0))',
+          path,
+        ])
+        expect(await once(legacy, 'exit')).toEqual([0, null])
+      } else if (type === 'file') writeFileSync(path, 'keep', { flag: 'wx' })
+      else {
+        writeFileSync(target, 'keep', { flag: 'wx' })
+        symlinkSync(target, path)
+      }
+      const before = lstatSync(path)
+      if (type === 'socket') expect(before.isSocket()).toBe(true)
+      const { request } = launch()
+      expect(await request(id)).toEqual(reply(id, false))
+      const after = lstatSync(path)
+      expect(after).toMatchObject({ dev: before.dev, ino: before.ino, mode: before.mode })
+      if (type !== 'socket') expect(readFileSync(path, 'utf8')).toBe('keep')
+    },
+  )
+
+  it('leaves a different entry at the published name when its own listener closes', async () => {
+    const id = digest()
+    const path = socketPath(id)
+    const { request, stop } = launch()
+    expect(await request(id)).toEqual(reply(id, true))
+    unlinkSync(path)
+    writeFileSync(path, 'keep', { flag: 'wx' })
+    onTestFinished(() => rmSync(path, { force: true }))
+    await stop()
+    expect(readFileSync(path, 'utf8')).toBe('keep')
   })
 
   it('accepts only valid digests from the CLI and keeps the old listener on a failed switch', async () => {

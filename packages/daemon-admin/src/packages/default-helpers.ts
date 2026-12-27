@@ -75,13 +75,13 @@ export async function initializeDefaultHelpers(options: {
       if (!Object.hasOwn(state.integrity, helper.id)) continue
       const source = parseSource(helper.ref)
       const preview = await options.manager.inspect(options.profileDir, source)
-      if (
-        preview.id !== helper.id ||
-        preview.version === '0.0.0' ||
-        preview.integrity !== state.integrity[helper.id] ||
-        !preview.capabilityHash
-      )
-        throw new Error('Bundled helper verification failed')
+      const verificationError = (
+        reason: 'identity' | 'version' | 'integrity' | 'capabilityHash' | 'blocker',
+      ) => new Error(`Bundled helper verification failed: stage=inspect helper=${helper.id} reason=${reason}`)
+      if (preview.id !== helper.id) throw verificationError('identity')
+      if (preview.version === '0.0.0') throw verificationError('version')
+      if (preview.integrity !== state.integrity[helper.id]) throw verificationError('integrity')
+      if (!preview.capabilityHash) throw verificationError('capabilityHash')
       if (preview.blockers.length) {
         // Optional defaults may be omitted under the profile's ceiling. Never bypass policy or
         // mistake another verification failure for a policy choice; bind identity and bytes first.
@@ -91,7 +91,7 @@ export async function initializeDefaultHelpers(options: {
             (blocker) => blocker.code !== 'policy' || blocker.references[0] !== 'capability-ceiling',
           )
         )
-          throw new Error('Bundled helper verification failed')
+          throw verificationError('blocker')
         const integrity: Record<string, string> = { ...state.integrity }
         delete integrity[helper.id]
         state = { ...state, integrity }

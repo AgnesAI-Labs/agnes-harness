@@ -5,6 +5,7 @@ import { tt } from './locale-extended.js'
 import { renderMarkdown } from './markdown.js'
 import { nodeText } from './node-text.js'
 import type { ThemedAnsi } from './theme.js'
+import { clearHeight, trackHeight } from './views/message-height.js'
 
 // While the model is still thinking the reply area shows the tail of its thoughts, this many screen rows.
 const STREAMING_ROWS = 3
@@ -52,14 +53,16 @@ export function assistantView(
   let memo: { key: string; rows: string[] } | undefined
   const markdown = (width: number): string[] => {
     const key = `${width}:${ansi.revision}:${ansi.raw}`
-    if (memo?.key !== key) memo = { key, rows: renderMarkdown(nodeText(node), width, ansi) }
+    if (memo?.key !== key) {
+      memo = { key, rows: renderMarkdown(nodeText(node), width, ansi) }
+      // A transcript at another width can replace these rows between viewport paints.
+      clearHeight(view)
+    }
     return memo.rows
   }
-  return {
-    render: (width) => [
-      ...thinkingRows(node.thinking, { answering: true, width, ansi, locale }),
-      ...markdown(width),
-    ],
+  const thoughts = (width: number) => thinkingRows(node.thinking, { answering: true, width, ansi, locale })
+  const view: Component = {
+    render: (width) => [...thoughts(width), ...markdown(width)],
     transcript: (width) => [...markdown(width)],
     transcriptAfter: (prefix, width) => {
       const text = nodeText(node)
@@ -67,8 +70,16 @@ export function assistantView(
       while (same < prefix.length && text[same] === prefix[same]) same++
       return renderMarkdown(text.slice(same), width, ansi)
     },
-    invalidate() {},
+    invalidate() {
+      clearHeight(view)
+    },
   }
+  if (!node.streaming)
+    trackHeight(view, ansi, (width) => thoughts(width).length + markdown(width).length, {
+      mode: thinkingMode,
+      node,
+    })
+  return view
 }
 
 /** What the streaming inferences have said so far, drawn under the conversation. */

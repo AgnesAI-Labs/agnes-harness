@@ -49,9 +49,14 @@ function safeSchema(schema: JsonValue): void {
 }
 export function accepts(schema: JsonValue, value: JsonValue): boolean {
   safeSchema(schema)
+  if (typeof schema === 'boolean') return schema
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema))
+    throw new Error('Invalid UI JSON Schema')
   try {
-    return !!ajv.compile(schema as any)(value)
+    return ajv.compile(schema)(value)
   } catch {
+    // Ajv caches the schema object before validating it against the meta-schema.
+    ajv.removeSchema(schema)
     throw new Error('Invalid UI JSON Schema')
   }
 }

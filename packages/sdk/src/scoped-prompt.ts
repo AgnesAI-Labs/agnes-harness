@@ -3,6 +3,8 @@ import type { Client } from './client.js'
 import type { CallOptions, SessionLoadOptions } from './client-types.js'
 import { JsonRpcError } from './errors.js'
 import type { Session } from './session.js'
+import { scopedWorkspaceChanges } from './session-reads.js'
+import { trackPermissionWorkspaceReads, withOrdinaryWorkspaceReads } from './workspace-read-scope-state.js'
 
 const finished = new WeakMap<object, () => void>()
 const active = new WeakMap<object, string>()
@@ -90,10 +92,11 @@ export function configurationReceipt(session: Session) {
 // capability can start/cancel its own prompt or configure its admitted turn.
 export function scopedSession(session: Session, subscription: Session, onFinish: () => void): Session {
   finished.set(session, onFinish)
+  trackPermissionWorkspaceReads(subscription, () => Boolean(bindings.get(session)) || active.has(session))
   const reads = new Set([
     'attach',
+    'joinEventStream',
     'detach',
-    'events',
     'onPreview',
     'cursor',
     'budget',
@@ -110,9 +113,9 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'readToolDetail',
     'deliverables',
     'navigationCards',
-    'workspaceChanges',
     'workspaceList',
     'workspaceRead',
+    'workspaceReadIfChanged',
     'workspaceBrowse',
     'searchReferences',
     'undoPreview',
@@ -129,12 +132,24 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'filter',
   ])
   const permitted = new Set(['prompt', 'cancel', 'setModel', 'setToolFilter'])
+  const changes = scopedWorkspaceChanges(subscription)
   // The public facade has no backing instance fields to discover or overwrite via reflection.
   const facade: Session = Object.freeze(Object.create(Object.getPrototypeOf(session)))
   return new Proxy(facade, {
     get(_facade, key) {
       if (typeof key !== 'string') return undefined
       if (properties.has(key)) return Reflect.get(subscription, key)
+      if (key === 'workspaceChanges' || key === 'workspaceChangeSummary')
+        return (...args: unknown[]) =>
+          withOrdinaryWorkspaceReads(subscription, () => Reflect.apply(changes[key], undefined, args))
+      if (key === 'events')
+        return (...args: Parameters<Session['events']>): ReturnType<Session['events']> => {
+          const iterable = subscription.events(...args)
+          return {
+            [Symbol.asyncIterator]: () =>
+              withOrdinaryWorkspaceReads(subscription, () => iterable[Symbol.asyncIterator]()),
+          }
+        }
       if (key === 'onPermissionRequest')
         return (handler: Parameters<Session['onPermissionRequest']>[0]) => {
           if (!bindings.get(session) && !active.has(session))
@@ -144,7 +159,9 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
       const value = Reflect.get(permitted.has(key) ? session : subscription, key)
       if (typeof value !== 'function') return undefined
       if (permitted.has(key)) return value.bind(session)
-      if (reads.has(key)) return value.bind(subscription)
+      if (reads.has(key))
+        return (...args: unknown[]) =>
+          withOrdinaryWorkspaceReads(subscription, () => Reflect.apply(value, subscription, args))
       return () => Promise.reject(new JsonRpcError(rpcError('CAPABILITY_DENIED')))
     },
   })

@@ -1,11 +1,11 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NodeClient } from '@agnes/sdk'
-import type { Page } from '@playwright/test'
 import { stagedEntry, verifiedPosttrainArchive } from './artifact-input.js'
 import {
   adoptInstalledApplicationFromAgents,
   applicationCard,
+  assertLegacyPluginDetails,
   assertNoPosttrainPanel,
   capture,
   installedPackage,
@@ -242,12 +242,7 @@ test.describe('real DevBoard in-place upgrade', () => {
       await expect(changes).toHaveAttribute('aria-selected', 'true')
       await capture(info, `${stage}-devboard-old-session`, page, right)
       const tabs = await right.getByRole('tab').allInnerTexts()
-      await homePage(page, 'plugins')
-      const details = page.locator(`.plugin-row[data-plugin-id="${devboardId}"] .plugin-details-button`)
-      await details.click()
-      await expect(pluginTab(page, 'details')).toBeVisible()
-      await expect(page.getByTestId('additive-ui-opt-in')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Review and add interface', exact: true })).toHaveCount(0)
+      await assertLegacyPluginDetails(page, devboardId)
       return tabs
     }
     const beforeTabs = await walk('baseline')

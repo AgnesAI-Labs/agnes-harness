@@ -193,6 +193,16 @@ export class MemoryStore {
     }
   }
   files(purpose: 'view' | 'commit' = 'view', allowOverCount = false): MemoryFile[] {
+    return this.collectFiles(purpose, allowOverCount, (entry) => entry)
+  }
+  fileMetadata(): Omit<MemoryFile, 'content'>[] {
+    return this.collectFiles('view', true, ({ content: _, ...entry }) => entry)
+  }
+  private collectFiles<T>(
+    purpose: 'view' | 'commit',
+    allowOverCount: boolean,
+    project: (entry: MemoryFile) => T,
+  ): T[] {
     safe(this.protectedRoot, this.root)
     const userView = this.layer === 'user' && purpose === 'view'
     let paths: string[] = []
@@ -224,7 +234,7 @@ export class MemoryStore {
       break
     }
     paths.sort()
-    if (paths.length <= MAX_FILES) return paths.map((path) => this.read(path))
+    if (paths.length <= MAX_FILES) return paths.map((path) => project(this.read(path)))
     if (!allowOverCount) throw new FileCountLimit()
     // Management can shrink an over-count store. Keep the ordinary enumeration's hard read bound.
     let bytes = 0
@@ -232,7 +242,7 @@ export class MemoryStore {
       const entry = this.read(path)
       bytes += entry.bytes
       if (bytes > MAX_FILES * MAX_FILE_BYTES) throw fault('MEMORY_CONSOLIDATION_REQUIRED')
-      return entry
+      return project(entry)
     })
   }
   settingsText(): string | undefined {

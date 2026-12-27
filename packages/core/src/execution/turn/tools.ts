@@ -7,12 +7,7 @@ import { approvalRefusal } from '@agnes/core-effects/effects/approval-answer'
 import type { EffectHandle, EffectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import type { NestedToolLease } from '@agnes/core-effects/effects/scheduler'
-import {
-  buildToolContext,
-  type FsOps,
-  fetchPorts,
-  type ToolContextDeps,
-} from '@agnes/core-effects/effects/tool-context'
+import type { FsOps, ToolContextDeps } from '@agnes/core-effects/effects/tool-context'
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -21,9 +16,8 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolResult } from '@agnes/extension-api'
 import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { automaticPermissionDecision } from '@agnes/protocol'
-import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
-import { hardBlockedCall } from '../../command-table/floor.js'
+import { hardBlockedCall, isBuiltInDefault } from '../../command-table/floor.js'
 import { bindDelivery, inheritDelivery } from '../../loop/delivery.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
@@ -36,18 +30,13 @@ import {
 } from '../../registry/tool-policy.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
-import { readSessionAttachment } from '../../request/session-files.js'
-import { readSessionImages } from '../../request/session-images.js'
-import { imageInput, imageInputPolicy } from '../../request/tool-images.js'
 import { hookedAsk } from '../../step/approval-ask.js'
 import {
-  approvalBindingHash,
   approvalScopesForCall,
+  matchingGrants,
   newPermanentGrant,
   permanentGrantId,
-  permanentGrantMatches,
   persistedToolApproval,
-  sessionGrantKey,
   sessionPolicyBinding,
 } from '../../step/approval-grants.js'
 import { finishAborted } from '../../step/control.js'
@@ -55,48 +44,54 @@ import type { DecisionSource } from '../../step/decisions.js'
 import { deferredEffectId } from '../../step/deferred.js'
 import { verifiedToolMeta } from '../../step/history.js'
 import { modelAllowsTool } from '../../step/model-tools.js'
-import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
+import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
-import { dispatchable } from '../../step/tool-recovery.js'
-import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
 import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
+import { actionReviewFeedback, NativePreparationFailure, prepareAction } from './action-review.js'
 import { contextReceipt } from './context-receipt.js'
 import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
-import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
+import { resetLookupRepeat } from './lookup-repeat.js'
+import { catalogDispatch } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { snapshotToolNavigationCard, toolNavigationCardRows } from './navigation-card.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
-import { planPorts } from './plan.js'
 import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
-import { withRepeatReminder } from './repeat-reminder.js'
+import { activateRecoveredGrant } from './recovered-grant.js'
+import { withToolResultReminder } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import {
-  clearResultImages,
-  deliveredMediaKey,
-  observeHostCapture,
-  selectResultImages,
-  toolArtifacts,
-} from './tool-artifacts.js'
+  assertToolPolicyDecision,
+  durableGrantIdentity,
+  matchesReviewedPermission,
+  persistedApprovalBinding,
+  requiresApprovalInAutomaticMode,
+  requiresHumanApproval,
+  toolApprovalOptions,
+  toolApprovalScope,
+  toolPolicyInput,
+} from './tool-approval-inputs.js'
+import { clearResultImages, deliveredMediaKey, selectResultImages, toolArtifacts } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
 import { updateCall } from './tool-call-state.js'
 import {
+  approvalContentRef,
   deliverToolDecision,
   requestToolDecision,
   settledDecisionEvents,
+  TOOL_DECISION_OWNER,
   toolDecisionSource,
 } from './tool-decision.js'
-import { discloseTool } from './tool-disclosure.js'
 import {
   afterToolResult,
   hasLoopEffect,
@@ -105,6 +100,13 @@ import {
   toolReminderRows,
   toolReview,
 } from './tool-gate-contract.js'
+import { toolIntentChain } from './tool-intent-chain.js'
+import { toolInvocationContext } from './tool-invocation-context.js'
+import {
+  deferredJobCandidate,
+  deliveredToolMedia,
+  retainDeliveredToolImages,
+} from './tool-result-admission.js'
 import {
   boundedDiagnostic,
   receiptAttempt,
@@ -113,16 +115,12 @@ import {
   toolResultRecords,
 } from './tool-result-records.js'
 import { commitToolSettlement, settlementRows, stopRequestedBy, userStoppedMessage } from './tool-settle.js'
-import {
-  notStartedResults,
-  reconciledMessage,
-  unknownOutcomeMessage,
-  unknownOutcomeRows,
-  unrecordedParkEvents,
-} from './unknown-outcome.js'
+import { notStartedResults, unknownOutcomeMessage } from './unknown-outcome.js'
 import * as fence from './unknown-outcome-fence.js'
 
+const modelBatch = Symbol('validated model batch')
 export type ExecOpts = {
+  [modelBatch]?: true
   depth: number
   parentEffectId?: string
   nestedLease?: NestedToolLease
@@ -188,17 +186,10 @@ function dispatchErrorResult(code: string, message: string): ToolResult {
  */
 const STOPPED_CALL_REST_MS = 1500
 
-/** The session owner a tool sees, asked per call: an owner the Host finds later reaches the next call. */
-function principalOf(s: SessionImpl): { principal?: string } {
-  const principal = s.d.sessionPrincipal?.(s.key)
-  return principal ? { principal } : {}
-}
-
 type SyntheticFailure = {
   code: string
   message: string
   structured?: JsonValue
-  reconciliation?: EventInput[]
   outcome: EffectOutcome
   cancelledBy?: Actor
   partial?: boolean
@@ -245,7 +236,6 @@ async function settleSyntheticDispatch(
       { sourceEventSeqs: [call.argsSeq] },
     ),
     effect.settle(input.outcome),
-    ...(input.reconciliation ?? []),
     ...notes,
   ]
   const options = await contextReceipt(s, rows, effect.effectId, deps)
@@ -272,11 +262,12 @@ export async function refuse(
   s: SessionImpl,
   toolUseId: string,
   code: string,
-  message: string,
+  feedback: string | { message: string; structured: JsonValue },
   decision: string | { decisionId: string; policyId: string } = 'n/a',
   settled?: { handles: readonly DecisionHandle[]; source: DecisionSource },
   denialRows: EventInput[] = [],
 ): Promise<ToolResult> {
+  const message = typeof feedback === 'string' ? feedback : feedback.message
   const original = s.state.toolCalls.get(toolUseId)
   const channel = original
     ? toolChannel(original.name, s.turn?.snapshot.byName.get(original.name)?.meta)
@@ -285,6 +276,7 @@ export async function refuse(
     typeof decision === 'string'
       ? dispatchErrorResult(code, message)
       : policyDenial(code, decision.policyId, channel, message)
+  if (typeof feedback !== 'string') result.structured = feedback.structured
   const cost = boundedDiagnostic(s, toolUseId, result)
   const decisionId = typeof decision === 'string' ? decision : decision.decisionId
   const callSeq = original?.seq
@@ -344,8 +336,8 @@ export async function approveAndExecute(
   call: PlannedCall,
   o: ExecOpts,
 ): Promise<CallOutcome> {
-  // biome-ignore format: one declaration keeps this function inside its existing line budget
-  const op = s.op() as OpStateObj, t = s.turn
+  const op = s.op() as OpStateObj
+  const t = s.turn
   if (!t) return { result: errorResult('no open turn') }
   // Bind per-call retention metadata before hooks, approval, or effect intent.
   await reserveToolFrame(s, call)
@@ -354,6 +346,12 @@ export async function approveAndExecute(
   // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
   const def = catalogDispatch(s, t.snapshot.byName.get(call.name))
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
+  const native = call.executionDomain === 'host-native-action'
+  if (
+    def.executionDomain !== call.executionDomain ||
+    (native && (!o[modelBatch] || o.depth !== 0 || o.parentEffectId || o.resumeDispatch))
+  )
+    return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_DISCLOSED', 'Invalid tool call origin') }
   const approved = usesLayeredAssembly(s) ? canonicalJson(call.args) : undefined
   const actionGuard = dispatchGuard(s, history, call, def, approved, o.resumeDispatch?.effectId)
   if (!o.resumeDispatch && actionGuard) {
@@ -421,8 +419,8 @@ export async function approveAndExecute(
       return undefined
     }
   }
-  const invalid = (message: string) =>
-    refuse(s, call.toolUseId, 'APPROVAL_STATE_INVALID', message, decisionId, settled())
+  const refuseAndEndDecisions = (code: string, message: string) =>
+    refuse(s, call.toolUseId, code, message, decisionId, settled())
   const denied = async (code: string, message: string, policyId: string) => ({
     result: await refuse(s, call.toolUseId, code, message, { decisionId, policyId }),
   })
@@ -430,6 +428,7 @@ export async function approveAndExecute(
   const prefixActivations: Array<{ key: string; scope: string }> = []
   const grantChecks: (() => Promise<void>)[] = []
   const review = toolReview(s, call, meta, def.parameters, op.meta.turn, o.signal ?? s.ac.signal)
+  let action: Awaited<ReturnType<typeof prepareAction>> | undefined
   let recheckPermission: (() => Promise<void>) | undefined
   if (!o.resumeDispatch) {
     const blocked = await fence.checkUncertainRetryFence(s, call)
@@ -471,42 +470,13 @@ export async function approveAndExecute(
       o.signal ?? s.ac.signal,
     )
     const selectedPolicy = s.toolPolicy(initialSettings?.policy)
-    const policyBinding = sessionPolicyBinding(
-      policy,
-      initialSettings,
-      selectedPolicy,
-      review.approvalBinding(),
-    )
-    const permission = await decideToolPolicy(
+    const base = await decideToolPolicy(
       s,
-      structuredClone({
-        sessionKey: s.key,
-        workspaceRoot: s.workspaceRoot,
-        cwd: s.d.cwd,
-        actor: s.d.actor,
-        call: {
-          id: call.toolUseId,
-          name: call.name,
-          args: call.args as JsonValue,
-          description: def.description,
-          parameters: def.parameters as JsonValue,
-          definitionFingerprint: call.definitionFingerprint,
-        },
-        policy,
-        category: meta.isOpenWorld ? 'external' : policy.isReadOnly ? 'read' : 'write',
-        tainted: taint,
-        fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
-        approvalMode,
-      }),
+      structuredClone(toolPolicyInput(s, call, def, { meta, policy, approvalMode, taint })),
       o.signal ?? s.ac.signal,
     )
-    if (
-      !permission ||
-      !['allow', 'ask', 'deny'].includes(permission.effect) ||
-      typeof permission.reason !== 'string'
-    )
-      throw new CoreError('E_ENVELOPE', 'invalid ToolPolicy decision')
-    if (permission.effect === 'deny') return denied('POLICY_DENIED', permission.reason, selectedPolicy.id)
+    assertToolPolicyDecision(base)
+    if (base.effect === 'deny') return denied('POLICY_DENIED', base.reason, selectedPolicy.id)
     const denial = await review.decide(taint)
     if (denial)
       return {
@@ -520,15 +490,45 @@ export async function approveAndExecute(
           denial.rows,
         ),
       }
-    const humanOnly = permission.approval !== undefined
+    if (native) {
+      try {
+        action = await prepareAction(s, call, o.signal ?? s.ac.signal)
+      } catch (error) {
+        return {
+          result: await refuse(
+            s,
+            call.toolUseId,
+            error instanceof NativePreparationFailure ? 'ACTION_PREPARE_FAILED' : 'ACTION_REVIEW_DENIED',
+            actionReviewFeedback(error, 'prepare'),
+            decisionId,
+          ),
+        }
+      }
+    }
+    const permission =
+      action?.constrain(base, isBuiltInDefault(selectedPolicy), decision.effect === 'require_approval') ??
+      base
+    if (permission.effect === 'deny') return denied('POLICY_DENIED', permission.reason, selectedPolicy.id)
+    const policyBinding = sessionPolicyBinding(policy, initialSettings, selectedPolicy, {
+      ...review.approvalBinding(),
+      ...(action ? { actionDigest: action.digest } : {}),
+    })
     if (
-      humanOnly &&
-      (permission.effect !== 'ask' ||
-        permission.approval?.reviewerRequirement !== 'human' ||
-        permission.approval?.grantConstraints !== 'once' ||
-        !/^[a-f0-9]{64}$/.test(permission.approval.subjectRevision))
+      action &&
+      [...s.state.registers.decisionStates.values()].some(
+        ({ value }) =>
+          value.request.operationId === call.toolUseId &&
+          value.request.owner === TOOL_DECISION_OWNER &&
+          (value.request.spec.subject as { policyBinding?: string })?.policyBinding !== policyBinding,
+      )
     )
-      throw new CoreError('E_ENVELOPE', 'invalid human approval constraints')
+      return {
+        result: await refuseAndEndDecisions(
+          'APPROVAL_STATE_INVALID',
+          'Action review changed. Check the target again.',
+        ),
+      }
+    const humanOnly = requiresHumanApproval(permission)
     const automatic = automaticPermissionDecision(
       s.permissionContext,
       call.name === 'exit_plan_mode' ? 'plan.exit' : 'tool.permission',
@@ -537,11 +537,9 @@ export async function approveAndExecute(
       // A continuation still owes its original gate a validated, effect-bound consumption even
       // when the fresh turn's policy would allow the call (for example after turn taint resets).
       (await approvalContinuation(s))?.toolUseId === call.toolUseId ||
-      (automatic !== undefined &&
-        (policy.requiresApproval === 'always' ||
-          (policy.requiresApproval === 'destructive' && policy.isDestructive) ||
-          (taint && !policy.isReadOnly && !policy.isPresentational) ||
-          decision.effect === 'require_approval')) ||
+      (!native &&
+        automatic !== undefined &&
+        (requiresApprovalInAutomaticMode(policy, taint) || decision.effect === 'require_approval')) ||
       permission.effect === 'ask' ||
       (decision.effect === 'require_approval' && !s.yolo && approvalMode !== 'off')
     // A file that configures or instructs agh is approved one call at a time (no session, lasting or
@@ -569,122 +567,45 @@ export async function approveAndExecute(
         throw new CoreError('E_RELATION', 'DECISION_POLICY_CHANGED')
       // Human exact-content policies re-read their subject revision. Model review is a persisted
       // advisory fact; replaying it here could spend twice or deadlock the writer with ledger writes.
-      const current = humanOnly
+      const current = base.approval
         ? await selectedPolicy.decide(
             {
-              sessionKey: s.key,
-              workspaceRoot: s.workspaceRoot,
-              cwd: s.d.cwd,
-              actor: s.d.actor,
-              call: {
-                id: call.toolUseId,
-                name: call.name,
-                args: call.args as JsonValue,
-                description: def.description,
-                parameters: def.parameters as JsonValue,
-                definitionFingerprint: call.definitionFingerprint,
-              },
-              policy,
-              category: meta.isOpenWorld ? 'external' : policy.isReadOnly ? 'read' : 'write',
-              tainted: s.laneTaint(),
-              fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
-              approvalMode,
+              ...toolPolicyInput(s, call, def, { meta, policy, approvalMode }),
               ...(settings?.config === undefined ? {} : { config: settings.config }),
             },
             o.signal ?? s.ac.signal,
           )
-        : permission
-      if (
-        !current ||
-        current.effect === 'deny' ||
-        (!humanOnly && current.approval) ||
-        (humanOnly &&
-          (current.effect !== 'ask' ||
-            current.approval?.subjectRevision !== permission.approval?.subjectRevision))
-      )
+        : base
+      if (!matchesReviewedPermission(current, base, !!base.approval))
         throw new CoreError('E_RELATION', 'DECISION_POLICY_CHANGED')
+      if (native && authority.effect !== decision.effect)
+        throw new ToolReviewChanged('Action authority changed')
       for (const check of grantChecks) await check()
       toolDecisionSource(s, call).alive()
     }
     for (const scope of needsAsk || configGuarded ? scopes : []) {
-      const bindingHash = approvalBindingHash({
-        sessionKey: s.key,
+      const { bindingHash, grantKey, durableBinding } = toolApprovalScope(s, call, {
         stepId,
-        toolUseId: call.toolUseId,
-        args: call.args,
-        policyHash: call.policyHash,
         scope,
-        ...(permission.approval ? { subjectRevision: permission.approval.subjectRevision } : {}),
-      })
-      const grantKey = sessionGrantKey({
-        actor: s.d.actor,
-        sessionKey: s.key,
-        toolId: call.name,
-        scope,
-        definitionFingerprint: call.definitionFingerprint,
+        policy,
         policyBinding,
+        permission,
       })
-      const policyDigest = s.d.policyDigest ?? null
-      const durableBinding =
-        policyDigest !== null && /^sha256-[a-f0-9]{64}$/.test(policyDigest)
-          ? {
-              actor: s.d.actor,
-              policyDigest,
-              toolId: call.name,
-              scope,
-              policyVersion: policy.policyVersion,
-              definitionFingerprint: call.definitionFingerprint,
-              policyBinding,
-            }
-          : undefined
+      const grantSignal = o.signal ?? s.ac.signal
       const durableGrants =
-        !onceOnly && durableBinding
-          ? (
-              await s.d.runtime.approvalGrants(
-                {
-                  policyDigest: durableBinding.policyDigest,
-                  actorId: durableBinding.actor.id,
-                  actorOrg: durableBinding.actor.org,
-                  toolId: durableBinding.toolId,
-                  scope: durableBinding.scope,
-                  policyVersion: durableBinding.policyVersion,
-                },
-                o.signal ?? s.ac.signal,
-              )
-            ).filter((grant) => permanentGrantMatches(grant, durableBinding))
-          : []
+        !onceOnly && durableBinding ? await matchingGrants(s, durableBinding, grantSignal) : []
       const recheckGrant = (grantId?: string) => {
         if (!durableBinding) throw new CoreError('E_RELATION', 'DECISION_GRANT_UNBOUND')
         grantChecks.push(async () => {
-          const current = await s.d.runtime.approvalGrants(
-            {
-              policyDigest: durableBinding.policyDigest,
-              actorId: durableBinding.actor.id,
-              actorOrg: durableBinding.actor.org,
-              toolId: call.name,
-              scope,
-              policyVersion: policy.policyVersion,
-            },
-            o.signal ?? s.ac.signal,
-          )
-          if (
-            !current.some(
-              (grant) =>
-                permanentGrantMatches(grant, durableBinding) && (!grantId || grant.grantId === grantId),
-            )
-          )
+          const current = await matchingGrants(s, durableBinding, grantSignal)
+          if (!current.some((grant) => !grantId || grant.grantId === grantId))
             throw new CoreError('E_RELATION', 'DECISION_GRANT_REVOKED')
         })
       }
-      const recorded = await persistedToolApproval(s, {
-        toolUseId: call.toolUseId,
-        args: call.args,
-        scope,
-        policyHash: call.policyHash,
-        policyVersion: policy.policyVersion,
-        policyBinding,
-        ...(permission.approval ? { approval: permission.approval } : {}),
-      })
+      const recorded = await persistedToolApproval(
+        s,
+        persistedApprovalBinding(call, scope, policy.policyVersion, policyBinding, permission.approval),
+      )
       if (
         onceOnly &&
         recorded &&
@@ -704,7 +625,13 @@ export async function approveAndExecute(
       if (recorded?.decisionRef) approvalRefs.push(recorded.decisionRef)
       if (recorded?.verdict === 'allowed-session') sessionActivations.push(grantKey)
       if (recorded?.verdict === 'allow_prefix_session') {
-        if (!recorded.prefixScope) return { result: await invalid('prefix approval has no offered prefix') }
+        if (!recorded.prefixScope)
+          return {
+            result: await refuseAndEndDecisions(
+              'APPROVAL_STATE_INVALID',
+              'prefix approval has no offered prefix',
+            ),
+          }
         prefixActivations.push(prefixActivation(s, call, policyBinding, recorded.prefixScope))
         continue
       }
@@ -712,98 +639,34 @@ export async function approveAndExecute(
         recheckGrant(recorded.grantId)
         if (!durableBinding || !recorded.grantId)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval requires a resolved profile hash',
-              decisionId,
-              settled(),
             ),
           }
-        const alreadyStored = durableGrants.some((grant) => grant.grantId === recorded.grantId)
-        const stored =
-          alreadyStored ||
-          (await s.d.runtime.approvalPutGrant(
-            newPermanentGrant({
-              ...durableBinding,
-              grantId: recorded.grantId,
-              createdAt: recorded.decidedAt,
-              sourceDecisionId: recorded.requestId,
-              issuer: recorded.answeredBy,
-            }),
-            o.signal ?? s.ac.signal,
-          ))
-        if (!stored) {
-          await s.transition(
-            [
-              s.ev(
-                'x/core/approval-grant-activation-failed',
-                {
-                  requestId: recorded.requestId,
-                  grantId: recorded.grantId,
-                  toolUseId: call.toolUseId,
-                  scope,
-                  reason: 'durable grant store unavailable',
-                },
-                { ignorable: true, sourceEventSeqs: [call.argsSeq] },
-              ),
-            ],
-            s.op() as OpStateObj,
-          )
+        const activated = await activateRecoveredGrant(
+          s,
+          call,
+          scope,
+          durableBinding,
+          recorded,
+          durableGrants,
+          o.signal ?? s.ac.signal,
+        )
+        if (!activated)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval could not be stored',
-              decisionId,
-              settled(),
             ),
           }
-        }
-        const activated = (
-          await scanAll((q) => s.d.log.scan(q), {
-            fromSeq: call.argsSeq,
-            toSeq: s.lastSeq,
-            type: 'x/core/approval-grant-activated',
-            lane: s.lane,
-          })
-        ).some((row) => {
-          const data = row.data as { requestId?: unknown; grantId?: unknown } | null
-          return data?.requestId === recorded.requestId && data.grantId === recorded.grantId
-        })
-        if (!activated)
-          await s.transition(
-            [
-              s.ev(
-                'x/core/approval-grant-activated',
-                {
-                  requestId: recorded.requestId,
-                  grantId: recorded.grantId,
-                  toolUseId: call.toolUseId,
-                  scope,
-                  recovered: alreadyStored,
-                },
-                { ignorable: true, sourceEventSeqs: [call.argsSeq] },
-              ),
-            ],
-            s.op() as OpStateObj,
-          )
         continue
       }
       if (recorded?.verdict === 'allowed-once' || recorded?.verdict === 'allowed-session') {
         if (humanOnly) {
           if (!recorded.answeredBy || !recorded.subjectRevision)
             return {
-              result: await refuse(
-                s,
-                call.toolUseId,
-                'APPROVAL_STATE_INVALID',
-                'human approval proof missing',
-                decisionId,
-                settled(),
-              ),
+              result: await refuseAndEndDecisions('APPROVAL_STATE_INVALID', 'human approval proof missing'),
             }
           approvalProof = {
             requestId: recorded.requestId,
@@ -820,7 +683,7 @@ export async function approveAndExecute(
           s.preset.approval.timeoutMs,
           recorded.userWords,
         )
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
       if (!onceOnly && s.sessionAllows.has(grantKey)) continue
       const shellCommand = prefixCommand({
@@ -841,18 +704,15 @@ export async function approveAndExecute(
         recheckGrant()
         continue
       }
-      let requestId = s.d.ids.requestId()
-      const options = [
-        'allowed-once' as const,
-        ...(!onceOnly ? (['allowed-session'] as const) : []),
-        ...(!onceOnly && durableBinding ? (['allowed-permanent'] as const) : []),
-        'rejected' as const,
-      ]
+      const offeredRequestId = s.d.ids.requestId()
+      const options = toolApprovalOptions(onceOnly, durableBinding)
       const asked = {
-        requestId,
+        requestId: offeredRequestId,
         kind: 'tool' as const,
         toolUseId: call.toolUseId,
-        summary: `${summarizeCall(call.name, review.approvedArgs(), meta.presentation, def.description)} — ${permission.reason}`,
+        summary:
+          action?.summary ??
+          `${summarizeCall(call.name, review.approvedArgs(), meta.presentation, def.description)} — ${permission.reason}`,
         risk: risk === 'never' ? ('unknown' as const) : risk,
         bindingHash,
         scope,
@@ -864,16 +724,24 @@ export async function approveAndExecute(
       }
       // The inference or nested-call entry validated `call.args` before persisting the exact args
       // and resolved policy binding consumed by this dispatch.
-      const { asked: finalAsked, rewrite } = await hookedAsk(s, call.name, call.args as JsonValue, asked)
+      const { asked: finalAsked, rewrite } = await hookedAsk(
+        s,
+        call.name,
+        call.args as JsonValue,
+        asked,
+        !native,
+      )
       const approvalRequest = {
         ...finalAsked,
         ...(s.roleAuthority
           ? { context: [permission.reason, finalAsked.context].filter(Boolean).join('\n') }
           : {}),
-        deadline: new Date(s.d.clock() + s.preset.approval.timeoutMs).toISOString(),
+        deadline: new Date(
+          Math.min(action?.expiresAt ?? Infinity, s.d.clock() + s.preset.approval.timeoutMs),
+        ).toISOString(),
         sessionKey: s.key,
         stepId,
-        tool: { name: call.name, args: call.args, meta },
+        tool: { name: call.name, args: native ? approvalContentRef(s, call) : call.args, meta },
         actor: s.d.actor,
         taint,
         scope,
@@ -887,11 +755,9 @@ export async function approveAndExecute(
       const delivery = await deliverToolDecision(
         s,
         await requestToolDecision(s, call, approvalRequest, rewrite, {
-          grantScopes:
-            options.includes('allowed-session') || options.includes('allowed-permanent')
-              ? [scope]
-              : undefined,
+          grantScopes: onceOnly ? undefined : [scope],
           configGuarded,
+          present: action?.present,
         }),
         approvalRequest,
         o.signal ?? s.ac.signal,
@@ -902,17 +768,17 @@ export async function approveAndExecute(
           await s.append([delivery.park])
           const refusal = approvalRefusal('rejected', 'subagent_scope', s.preset.approval.timeoutMs)
           return {
-            result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()),
+            result: await refuseAndEndDecisions(refusal.code, refusal.text),
           }
         }
         return { result: errorResult('parked'), park: delivery.park }
       }
       if (hasChildControl(storage)) await transitionChildState(storage, s.key, 'running')
       const snapshot = delivery.snapshot
-      requestId = snapshot.handle.id
+      const requestId = snapshot.handle.id
       if (snapshot.invalidation || snapshot.result?.reason !== 'answered') {
         const refusal = terminalDecisionRefusal(snapshot, s.preset.approval.timeoutMs)
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
       const answer = snapshot.result
       const verdict = answer.response.option
@@ -924,23 +790,15 @@ export async function approveAndExecute(
           : undefined
       if (verdict === 'allowed-permanent') {
         recheckGrant(grantId)
-        const persisted = await persistedToolApproval(s, {
-          toolUseId: call.toolUseId,
-          args: call.args,
-          scope,
-          policyHash: call.policyHash,
-          policyVersion: policy.policyVersion,
-          policyBinding,
-        })
+        const persisted = await persistedToolApproval(
+          s,
+          persistedApprovalBinding(call, scope, policy.policyVersion, policyBinding),
+        )
         if (!grantId || !durableBinding || !persisted || persisted.grantId !== grantId)
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_STATE_INVALID',
               'permanent approval ledger binding is missing',
-              decisionId,
-              settled(),
             ),
           }
         const stored = await s.d.runtime.approvalPutGrant(
@@ -971,13 +829,9 @@ export async function approveAndExecute(
             s.op() as OpStateObj,
           )
           return {
-            result: await refuse(
-              s,
-              call.toolUseId,
+            result: await refuseAndEndDecisions(
               'APPROVAL_GRANT_UNAVAILABLE',
               'permanent approval could not be stored',
-              decisionId,
-              settled(),
             ),
           }
         }
@@ -1001,7 +855,10 @@ export async function approveAndExecute(
         }
       if (verdict === 'allowed-session') sessionActivations.push(grantKey)
       if (verdict === 'allow_prefix_session') {
-        if (!prefixOffer) return { result: await invalid('prefix approval was not offered') }
+        if (!prefixOffer)
+          return {
+            result: await refuseAndEndDecisions('APPROVAL_STATE_INVALID', 'prefix approval was not offered'),
+          }
         prefixActivations.push(prefixActivation(s, call, policyBinding, prefixOffer.scope))
       }
       if (!verdict.startsWith('allow')) {
@@ -1011,19 +868,15 @@ export async function approveAndExecute(
           s.preset.approval.timeoutMs,
           answer.response.value,
         )
-        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
+        return { result: await refuseAndEndDecisions(refusal.code, refusal.text) }
       }
     }
   }
   if (call.executionDomain === 'workspace' && !policy.isReadOnly && !s.d.runtime.sandboxAllowed())
     return {
-      result: await refuse(
-        s,
-        call.toolUseId,
+      result: await refuseAndEndDecisions(
         'SANDBOX_UNAVAILABLE',
         'sandbox enforcement is none and the preset denies',
-        decisionId,
-        settled(),
       ),
     }
   try {
@@ -1048,7 +901,7 @@ export async function approveAndExecute(
           message:
             error instanceof ToolReviewChanged
               ? error.message
-              : 'host-computer-use dispatch is unavailable during recovered attempt',
+              : 'Host dispatch is unavailable during recovered attempt',
           outcome: 'error',
         },
         o,
@@ -1057,14 +910,7 @@ export async function approveAndExecute(
       return { result }
     }
     return {
-      result: await refuse(
-        s,
-        call.toolUseId,
-        'HOST_DISPATCH_UNAVAILABLE',
-        'host-computer-use dispatch is unavailable',
-        decisionId,
-        settled(),
-      ),
+      result: await refuseAndEndDecisions('HOST_DISPATCH_UNAVAILABLE', 'Host dispatch is unavailable'),
     }
   }
   if (approvalRefs.length || meta.attestsHistory) await s.requireVerifiedHistory()
@@ -1089,14 +935,23 @@ export async function approveAndExecute(
     if (parent.aborted) {
       await s.transition([], (cur) => updateCall(cur, call.toolUseId, { status: 'approved' }))
       return {
-        result: await refuse(
-          s,
-          call.toolUseId,
-          'CANCELLED',
-          'cancelled before dispatch',
-          decisionId,
-          settled(),
-        ),
+        result: await refuseAndEndDecisions('CANCELLED', 'cancelled before dispatch'),
+      }
+    }
+    if (action) {
+      try {
+        await action.recheck()
+      } catch (error) {
+        return {
+          result: await refuse(
+            s,
+            call.toolUseId,
+            'STALE_REVIEW',
+            actionReviewFeedback(error, 'recheck'),
+            decisionId,
+            settled(),
+          ),
+        }
       }
     }
     const started = s.effects.start({
@@ -1113,48 +968,23 @@ export async function approveAndExecute(
     // the call still planned or the call dispatched with its intent. The intermediate statuses are
     // implied by the intent row and are never stored on their own. A Host call records `dispatched`
     // only once its port has returned, so it stops at dispatch_pending here.
-    const chain: ChainStep[] = [
-      {
-        events: [],
-        next: (cur) => updateCall(dispatchable(cur, call.toolUseId), call.toolUseId, { status: 'approved' }),
-      },
-      {
-        events: [started.intent, ...review.intentRows()],
-        next: (cur) => {
-          chain[1]!.events.push(
-            ...s.decisions.consumptionEvents(
-              approvalRefs,
-              toolDecisionSource(s, call, true),
-              started.effectId,
-            ),
-          )
-          return updateCall(cur, call.toolUseId, {
-            status: 'dispatch_pending',
-            effectId: started.effectId,
-            dispatchAttempt: 1,
-          })
-        },
-      },
-    ]
-    if (call.executionDomain === 'workspace')
-      chain.push({
-        events: [],
-        next: (cur) =>
-          updateCall(cur, call.toolUseId, {
-            status: 'dispatched',
-            effectId: started.effectId,
-            dispatchAttempt: 1,
-            dispatchPhase: 'may_have_sent',
-          }),
-      })
+    const approvalConsumptionRows = () =>
+      s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
+    const chain = toolIntentChain(
+      call,
+      started,
+      [started.intent, ...review.intentRows()],
+      approvalConsumptionRows,
+    )
     // The intent's own seq: the only one a dispatch permit may be bound to.
     const receipt = await s
       .transitionChain(chain, {
         beforeCommit: () => recheckPermission?.(),
         commitCheck: () => {
+          action?.commitCheck()
           review.commitCheck()
           actionGuard?.()
-          s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
+          approvalConsumptionRows()
         },
       })
       .catch((error: unknown) => {
@@ -1163,7 +993,7 @@ export async function approveAndExecute(
       })
     if (receipt instanceof ToolReviewChanged)
       return {
-        result: await refuse(s, call.toolUseId, 'HOOK_DENIED', receipt.message, decisionId, settled()),
+        result: await refuseAndEndDecisions('HOOK_DENIED', receipt.message),
       }
     const [, startedSeqs] = receipt
     for (const key of sessionActivations) s.sessionAllows.add(key)
@@ -1218,77 +1048,31 @@ export async function approveAndExecute(
       sideCall = scoped
       const artifacts = toolArtifacts(s, call)
       const context = (fsOps: FsOps, workspace?: ToolContextDeps['workspace']) =>
-        buildToolContext(
+        toolInvocationContext(
+          s,
+          call,
+          def,
           {
-            sessionKey: s.key,
-            lane: s.lane,
-            turn: op.meta.turn,
-            step: op.step,
+            op,
+            turn: t,
             depth: o.depth,
-            generationDepth: s.generationDepth,
-            actor: s.d.actor,
-            decisions: s.decisions.port({
-              owner: def.source.source,
-              sourcePackage: def.packageIdentity ?? def.source.packageIdentity ?? def.source.source,
-              packageVersion: def.packageVersion ?? def.source.packageVersion ?? 'unversioned',
-              operationId: call.toolUseId,
-              alive: () => ac.signal.throwIfAborted(),
-            }),
-            ...(approvalProof ? { approval: approvalProof } : {}),
-            cwd: s.d.cwd,
-            workspaceRoot: s.workspaceRoot,
-            ...principalOf(s),
-            fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
-            runtime: s.d.runtime,
-            preset: s.preset,
-            children: s.d.children,
-            ...review.fileBindings,
-            fsOps,
-            ...(memory && workspace ? { memory } : {}),
-            ...(workspace ? { workspace } : {}),
-            netFetch: s.d.netFetch,
-            ...fetchPorts(s.d.publicFetch, def),
-            ...(hasClarificationCallback(t) ? { clarificationCallback: true as const } : {}),
-            log: s.d.logger,
-            invoke: invokeNested,
-            discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
-            ...searchCatalogAdmission(s, call.name, def),
-            ...(bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) &&
-            s.d.bindHistoryTool
-              ? { historyTool: s.d.bindHistoryTool(s.d.log, s.lane, call.name, ac.signal) }
-              : {}),
-            toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
-            listTools: () => visibleCatalog(s, t.snapshot, computerUseAllowed).defs.slice(),
-            ...planPorts(s),
-            requestCompaction: (i) => {
-              t.compactionRequested = i ?? null
-            },
-            ...(s.d.requestMedia
-              ? { readImages: (input) => readSessionImages(s, input, ac.signal, artifacts.stageResultImage) }
-              : {}),
-            imageInputPolicy: async () => imageInputPolicy(s),
-            imageInput: (input) => imageInput(s, input, ac.signal, artifacts.stageResultImage),
-            readAttachment: (input) => {
-              markAttachmentRead()
-              return readSessionAttachment(s, input, ac.signal)
-            },
-            progress: () => undefined,
-            ...artifacts,
-            // What the writer lease actually has left, not a constant: a tool budgeting its own work
-            // against a number the kernel invented plans against a deadline that is not the real one.
-            lease: { remainingMs: () => s.d.log.leaseRemainingMs() },
-          },
-          {
-            toolUseId: call.toolUseId,
-            dispatchSeq: call.argsSeq,
-            name: call.name,
             signal: ac.signal,
-            ...toolCallLimits(s, t, softTimeoutMs),
-            ...(scoped ? { sideCall: scoped } : {}),
+            approvalProof,
+            fileBindings: review.fileBindings,
+            memory,
+            invokeNested,
+            history,
+            computerUseAllowed,
+            markAttachmentRead,
+            artifacts,
+            softTimeoutMs,
+            scoped,
           },
+          fsOps,
+          workspace,
         )
       const args = structuredClone(call.args)
-      const invoke = (ctx: ReturnType<typeof context>) => {
+      const invoke = async (ctx: ReturnType<typeof context>): Promise<HostDispatchObservation> => {
         const permit = { effectId: effect.effectId, startSeq }
         const delivered = approved ? JSON.parse(approved) : structuredClone(args)
         const execute = async () => {
@@ -1305,11 +1089,17 @@ export async function approveAndExecute(
             actionGuard,
           )
         }
-        const child = () =>
-          dispatchChildEffect(s, call, effect.effectId, policy, () => observeHostCapture(s, call, execute))
+        const child = () => dispatchChildEffect(s, call, effect.effectId, policy, execute)
         const authorize =
           history &&
           actionSendAuthorization(history, () => actionGuard?.(effect.effectId, delivered), effect.effectId)
+        if (action) {
+          try {
+            await action.bind(ctx, effect.effectId, startSeq, decisionId, approvalProof, authorize)
+          } catch {
+            return { phase: 'not_sent', error: new Error('Action permit unavailable') }
+          }
+        }
         const options = {
           executionDomain: call.executionDomain,
           attempt,
@@ -1317,6 +1107,7 @@ export async function approveAndExecute(
         }
         return s.executeTool(call.name, delivered, ctx, permit, child, options)
       }
+      if (native) return invoke(context(NO_WORKSPACE_FS))
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
         const handler = async (view: WorkspaceInvocationView) => {
@@ -1344,77 +1135,88 @@ export async function approveAndExecute(
     // Every synthesized failure of this call goes through here, so each commits its `[nested result]` note.
     const settleFailed = (at: ExecuteAttempt, phase: 'not_sent' | 'may_have_sent', input: SyntheticFailure) =>
       settleSyntheticDispatch(s, call, effect, at, phase, decisionId, input, o, history?.deps)
-    let attempt: ExecuteAttempt = initialAttempt
+    const attempt: ExecuteAttempt = initialAttempt
     let observation: HostDispatchObservation
     let timedOut = false
     let cancelled = false
     // The call itself, which `withTimeout` stops waiting for the moment a cancel lands.
     let dispatched: Promise<HostDispatchObservation> | undefined
-    while (true) {
-      if (ac.signal.aborted) {
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'CANCELLED',
-            message: 'cancelled before dispatch',
-            outcome: 'aborted',
-            cancelledBy: s.d.actor,
-          }),
-        }
+    if (ac.signal.aborted) {
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'CANCELLED',
+          message: 'cancelled before dispatch',
+          outcome: 'aborted',
+          cancelledBy: s.d.actor,
+        }),
       }
-      if (firstDispatchCommitted) firstDispatchCommitted = false
-      else if (call.executionDomain === 'workspace')
-        await s.transition([], (cur) =>
-          updateCall(cur, call.toolUseId, {
-            status: 'dispatched',
-            effectId: effect.effectId,
-            dispatchAttempt: attempt,
-            dispatchPhase: 'may_have_sent',
-          }),
-        )
+    }
+    if (!firstDispatchCommitted && call.executionDomain === 'workspace')
+      await s.transition([], (cur) =>
+        updateCall(cur, call.toolUseId, {
+          status: 'dispatched',
+          effectId: effect.effectId,
+          dispatchAttempt: attempt,
+          dispatchPhase: 'may_have_sent',
+        }),
+      )
+    try {
+      // Deliberately not the injected timers: those drive the writer lease, and a test that freezes
+      // them to hold a lease still has to be able to watch a tool run out of time.
+      dispatched = invokeAttempt(attempt)
+      // Bounded by its own timeout, so the loop step deadline does not run under it.
+      const waited = s.loopScope.beginWait()
       try {
-        // Deliberately not the injected timers: those drive the writer lease, and a test that freezes
-        // them to hold a lease still has to be able to watch a tool run out of time.
-        dispatched = invokeAttempt(attempt)
-        // Bounded by its own timeout, so the loop step deadline does not run under it.
-        const waited = s.loopScope.beginWait()
+        observation = await withTimeout(dispatched, timeoutMs, call.name, ac.signal)
+      } finally {
+        waited()
+        await sideCall?.close()
+      }
+    } catch (error) {
+      timedOut = error instanceof Error && error.message.startsWith('timeout:')
+      cancelled = !timedOut && ac.signal.aborted
+      observation = { phase: 'may_have_sent', error }
+      // A cooperative stop can return a truthful receipt after the abort wins the race.
+      // Retain that receipt; do not replace an already committed effect with generic cancellation.
+      if (
+        cancelled &&
+        s.controls.interrupting &&
+        (stopRequestedBy(s) || (policy.isReadOnly && !policy.isDestructive && policy.replay !== 'never')) &&
+        dispatched &&
+        (await settlesWithin(dispatched, STOPPED_CALL_REST_MS))
+      ) {
         try {
-          observation = await withTimeout(dispatched, timeoutMs, call.name, ac.signal)
-        } finally {
-          waited()
-          await sideCall?.close()
-        }
-      } catch (error) {
-        timedOut = error instanceof Error && error.message.startsWith('timeout:')
-        cancelled = !timedOut && ac.signal.aborted
-        observation = { phase: 'may_have_sent', error }
-        // A cooperative stop can return a truthful receipt after the abort wins the race.
-        // Retain that receipt; do not replace an already committed effect with generic cancellation.
-        if (
-          cancelled &&
-          s.controls.interrupting &&
-          (stopRequestedBy(s) || (policy.isReadOnly && !policy.isDestructive && policy.replay !== 'never')) &&
-          dispatched &&
-          (await settlesWithin(dispatched, STOPPED_CALL_REST_MS))
-        ) {
-          try {
-            observation = await dispatched
-          } catch {
-            /* no receipt: keep dispatch uncertainty */
-          }
+          observation = await dispatched
+        } catch {
+          /* no receipt: keep dispatch uncertainty */
         }
       }
-      if (observation.phase === 'rejected_before_effect') {
-        const diagnostic: JsonValue = { ...observation.error, effect: 'none' }
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'TOOL_REJECTED_BEFORE_EFFECT',
-            message: `${observation.error.message}\n${JSON.stringify(diagnostic)}`,
-            structured: diagnostic,
-            outcome: 'error',
-          }),
-        }
+    }
+    const write =
+      observation.phase === 'may_have_sent' && !timedOut && !cancelled
+        ? action?.writeFailure(observation.error)
+        : undefined
+    if (write?.notSent)
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          message: write.message,
+          structured: write.structured,
+          outcome: 'error',
+        }),
       }
-      if (observation.phase !== 'not_sent') break
+    if (observation.phase === 'rejected_before_effect') {
+      const diagnostic: JsonValue = { ...observation.error, effect: 'none' }
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          message: `${observation.error.message}\n${JSON.stringify(diagnostic)}`,
+          structured: diagnostic,
+          outcome: 'error',
+        }),
+      }
+    }
+    if (observation.phase === 'not_sent') {
       await s.transition([], (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'dispatch_pending',
@@ -1423,33 +1225,15 @@ export async function approveAndExecute(
           dispatchPhase: 'not_sent',
         }),
       )
-      if (attempt === 2)
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'TOOL_DISPATCH_NOT_SENT',
-            message: 'transport did not accept the tool call after two attempts',
-            outcome: 'error',
-          }),
-        }
-      if (parent.aborted)
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'CANCELLED',
-            message: 'cancelled before dispatch retry',
-            outcome: 'aborted',
-            cancelledBy: s.d.actor,
-          }),
-        }
-      attempt = 2
-      await s.transition([], (cur) =>
-        updateCall(cur, call.toolUseId, {
-          status: 'dispatch_pending',
-          effectId: effect.effectId,
-          dispatchAttempt: attempt,
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_DISPATCH_NOT_SENT',
+          message: 'Action was not dispatched',
+          outcome: 'error',
         }),
-      )
+      }
     }
-    if (call.executionDomain === 'host-computer-use')
+    if (call.executionDomain !== 'workspace')
       await s.transition([], (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'dispatched',
@@ -1463,6 +1247,18 @@ export async function approveAndExecute(
     let settledDispatchPhase: 'may_have_sent' | 'responded' = 'responded'
     if (observation.phase === 'may_have_sent') {
       ac.abort()
+      if (action?.readFailure) {
+        const failure = await action.readFailure(observation.error, timedOut)
+        return {
+          result: await settleFailed(
+            attempt,
+            'may_have_sent',
+            cancelled
+              ? { code: 'CANCELLED', message: 'Read cancelled', outcome: 'aborted', cancelledBy: s.d.actor }
+              : { ...failure, outcome: 'error' },
+          ),
+        }
+      }
       const mutation = policy.isDestructive || !policy.isReadOnly || policy.replay === 'never'
       if (mutation) {
         // A cancel is ours when it is on the ledger: recorded before it is delivered, and a workspace
@@ -1482,15 +1278,14 @@ export async function approveAndExecute(
         }
         // Code and `unknown` settlement stay: the call may have changed the world, so it is never replayed.
         await fence.recordUncertainEffect(s, fenceCall, effect.effectId)
-        const reconciled = await unknownOutcomeRows(s, call.toolUseId, call.name)
         const cause = timedOut ? 'timeout' : cancelled ? 'cancelled' : undefined
         const result = await settleFailed(attempt, 'may_have_sent', {
           code: 'TOOL_OUTCOME_UNKNOWN',
-          reconciliation: reconciled.rows,
-          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + reconciledMessage(reconciled),
+          ...(write && { structured: write.structured }),
+          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + (write ? '\n' + write.message : ''),
           outcome: 'unknown',
         })
-        return { result, ...(reconciled.park ? { park: reconciled.park } : {}) }
+        return { result, ...(await parkOutcome(s, nestedParks, updateCall)) }
       }
       if (timedOut || cancelled) {
         const result = await settleFailed(attempt, 'may_have_sent', {
@@ -1518,20 +1313,12 @@ export async function approveAndExecute(
     // above against the tool's real, unoverridden result — the hook gets the final say over what is
     // recorded and returned, not over what the verifier judged.
     const original = deferredMarker(result)
-    const deliveredMedia = new Set(
-      result.content.flatMap((b) => (b.type === 'text' ? [] : [deliveredMediaKey(b)])),
-    )
+    const deliveredMedia = deliveredToolMedia(result)
     const originallySuccessful = !failed && !cancelled && !result.isError
     const { result: finalResult, reminders } = original.present
       ? { result, reminders: [] }
       : await afterToolResult(s, call, result, terminalSignal)
-    if (['read', 'document_read', 'computer_use'].includes(call.name))
-      finalResult.content = finalResult.content.filter(
-        (b) =>
-          b.type === 'text' ||
-          !(b.type === 'image' || (b.mime ?? b.ref.mime).startsWith('image/')) ||
-          deliveredMedia.has(deliveredMediaKey(b)),
-      )
+    retainDeliveredToolImages(call.name, finalResult, deliveredMedia)
     selectResultImages(
       s,
       call.toolUseId,
@@ -1539,32 +1326,28 @@ export async function approveAndExecute(
       originallySuccessful && !finalResult.isError && verdict.verdict === 'pass',
     )
     const marker = deferredMarker(finalResult)
+    const jobCandidate = deferredJobCandidate(original, marker, originallySuccessful, finalResult)
     const deferred =
-      marker.present &&
-      marker.jobId &&
-      original.present &&
-      original.jobId === marker.jobId &&
-      originallySuccessful &&
-      !finalResult.isError &&
-      verdict.verdict === 'pass' &&
-      (await submittedForCall(s, call.argsSeq, marker.jobId))
-        ? marker.jobId
+      jobCandidate && verdict.verdict === 'pass' && (await submittedForCall(s, call.argsSeq, jobCandidate))
+        ? jobCandidate
         : undefined
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
-    // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
-    const recordedResult = deferred
-      ? settledResult
-      : withRepeatReminder(
-          s,
-          call.name,
-          call.args,
-          settledResult,
-          receiptAttempt(s, call.toolUseId),
-          s.preset.tools.outputMaxBytes,
-        )
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)
+    const recordedResult = deferred
+      ? settledResult
+      : withToolResultReminder(
+          s,
+          call,
+          settledResult,
+          originallySuccessful &&
+            !marker.present &&
+            !settledResult.isError &&
+            verdict.verdict === 'pass' &&
+            !terminalSignal.aborted,
+          receiptAttempt(s, call.toolUseId),
+        )
     const settlement = {
       call,
       effect,
@@ -1597,9 +1380,7 @@ export async function approveAndExecute(
     })
     await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
     cancelled = settlement.cancelled
-    const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
-    if (!settlement.deferred && succeeded && verdict.verdict === 'pass')
-      await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
+    if (cancelled) resetLookupRepeat(s)
     if (!settlement.deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
     return {
       result: inheritDelivery(recordedResult, result),
@@ -1722,19 +1503,10 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
           (nestedLease) =>
             approveAndExecute(
               s,
-              {
-                toolUseId: c.toolUseId,
-                name: c.name,
-                args: ledgerCall.args,
-                ordinal: c.ordinal,
-                argsSeq: c.argsSeq,
-                resolvedPolicy: c.resolvedPolicy,
-                executionDomain: c.executionDomain,
-                definitionFingerprint: c.definitionFingerprint,
-                policyHash: c.policyHash,
-              },
+              { ...c, args: ledgerCall.args },
               {
                 signal,
+                [modelBatch]: true,
                 depth: c.depth ?? 0,
                 nestedLease,
                 // An approval continuation owns a new turn. Preserve the call's durable nesting depth,
@@ -1784,20 +1556,8 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
         ]
       : []
   })
-  // One writer closes the batch. Unrecorded asks, step close and turn end are one transaction;
-  // uncertain results already committed their reconciliation asks with the effect settlement.
-  // because a turn left open around an unanswered question is a turn no resume can tell apart from
-  // a crash — and a second member writing its own would be writing into a turn already closed.
-  const pendingReconciliation = [...s.state.registers.decisionStates.values()].some(
-    ({ value }) =>
-      value.request.lane === s.lane &&
-      value.request.spec.purpose === 'unknown-outcome' &&
-      !value.result &&
-      !value.invalidation &&
-      !value.consumption &&
-      batch.calls.some((call) => call.toolUseId === value.request.operationId),
-  )
-  if (parks.length || pendingReconciliation) {
+  // Only a pending pre-execution decision parks the batch. Unknown results are already settled.
+  if (parks.length) {
     const cur = s.op() as OpStateObj
     const deferredClosers = deferredJobs.flatMap(({ toolUseId, jobId }) => {
       const effectId = deferredEffectId(jobId, toolUseId)
@@ -1808,7 +1568,6 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
       if (callSeq !== undefined) rows.push(parkedJobResult(s, toolUseId, jobId, callSeq))
       return rows
     })
-    // Reconciliation preserves uncertain side effects, but cannot supersede a person's Stop.
     // Cancelled decisions have already been invalidated; do not park the stopped turn on them.
     if (s.ac.signal.aborted) {
       if (deferredClosers.length) await s.append(deferredClosers)
@@ -1817,7 +1576,7 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
     const notStarted = notStartedResults(s, skipped)
     await s.endTurn('parked', {
       events: [
-        ...unrecordedParkEvents(s, parks),
+        ...parks,
         ...deferredClosers,
         ...notStarted,
         s.ev('step/end', { turn: cur.meta.turn, step: cur.step }),

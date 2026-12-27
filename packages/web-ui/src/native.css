@@ -65,8 +65,8 @@
 
   :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible {
     outline: none;
-    border-color: var(--agnes-brand-primary);
-    box-shadow: none;
+    border-color: var(--agnes-input-border-focus);
+    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   button:disabled,
   button.ant-btn:disabled {

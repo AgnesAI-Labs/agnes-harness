@@ -55,7 +55,7 @@ export function operationDecisionPort(s: SessionImpl, owner: string): DecisionRe
           snapshot,
           {
             requestId: handle.id,
-            kind: spec.purpose === 'refine' ? 'refine' : 'unknown-outcome',
+            kind: spec.purpose === 'refine' ? 'refine' : 'operation',
             sessionKey: s.key,
             stepId: `${s.op()?.meta.turn ?? 0}/${s.op()?.step ?? 0}`,
             actor: s.d.actor,

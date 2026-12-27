@@ -170,6 +170,11 @@ function buildSettings(deps: AppDeps, state: AppState, core: Core, restart: () =
     engine: { policyChanged },
     health: core.board,
     resolveModel: (model) => resolveRoleModel(core.client, model),
+    syncModel: (block) => {
+      void deps.roleModels
+        ?.sync(block === 'eval' ? 'orchestrator' : 'worker')
+        .catch((error: unknown) => deps.log.warn(String(error)))
+    },
     lifetime: core.lifetime,
     sessions: core.notices,
     sourceHost,

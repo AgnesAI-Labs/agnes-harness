@@ -16,7 +16,11 @@ export async function readMcpStatus(
   locale: string,
 ): Promise<readonly (readonly [string, string])[]> {
   const value = await api.mcpStatus(server.serverId)
-  const panel: (readonly [string, string])[] = [[t('fact.connection'), value.connectionState]]
+  const trustRequired =
+    value.connectionState === 'unavailable' && value.lastSafeError?.code === 'MCP_UNTRUSTED_REVISION'
+  const panel: (readonly [string, string])[] = [
+    [t('fact.connection'), trustRequired ? t('fact.awaiting-trust') : value.connectionState],
+  ]
   if (server.transportKind === 'stdio')
     panel.push([t('sandbox.title'), t(`sandbox.${sandboxProfileOf(server.definition)}`)])
   panel.push(
@@ -25,7 +29,7 @@ export async function readMcpStatus(
     [t('fact.catalog-revision'), value.catalogRevision ?? t('fact.none')],
     [t('fact.updated-at'), new Date(value.observedAt).toLocaleString(locale)],
   )
-  if (value.lastSafeError)
+  if (!trustRequired && value.lastSafeError)
     panel.push([
       t('fact.safe-error'),
       detailText('safe-error', {

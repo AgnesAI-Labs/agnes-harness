@@ -1,18 +1,36 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { lastRebuild } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { searchHistoryDirectory } from '../src/directory.js'
 import { HistoryIndexError } from '../src/errors.js'
+import { createHistoryDirectoryReader, searchHistoryDirectory } from '../src/index.js'
 import * as ledger from '../src/ledger.js'
 import { sourceStamp } from '../src/ledger.js'
 import { type HistoryAccess, HistoryIndex, openHistoryIndex } from '../src/store.js'
 
 const dirs: string[] = []
-const indexes: HistoryIndex[] = []
+const indexes: { close(): void }[] = []
+
+function directoryReader(dir: string) {
+  const reader = createHistoryDirectoryReader(dir)
+  indexes.push(reader)
+  return reader
+}
 
 afterEach(() => {
   for (const index of indexes.splice(0)) index.close()
@@ -943,13 +961,16 @@ describe('history index pagination and ownership', () => {
       `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
        VALUES (?, 2, 't', ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
     )
-    for (const key of ['mine', 'open', 'far']) startLegacy(ledger, key)
+    const owned = ['mine', 'far', ...Array.from({ length: 37 }, (_, i) => `session-${i}`)]
+    for (const key of [...owned, 'open']) startLegacy(ledger, key)
     event.run('mine', 'mine:1', JSON.stringify({ text: 'alpha bridge repair' }))
     event.run('open', 'open:1', JSON.stringify({ text: 'alpha bridge repair public' }))
     event.run('far', 'far:1', JSON.stringify({ text: 'alpha bridge repair elsewhere' }))
     ledger.close()
     mkdirSync(join(dir, 'tables'))
-    const side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
+    const path = join(dir, 'tables', 'daemon.db')
+    const side = new DatabaseSync(path)
+    side.exec('PRAGMA journal_mode=DELETE')
     side.exec(`CREATE TABLE session_workspaces (session_key TEXT PRIMARY KEY, cwd TEXT NOT NULL, title TEXT)`)
     side.exec(
       `CREATE TABLE session_principal_ownership (session_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL)`,
@@ -961,18 +982,80 @@ describe('history index pagination and ownership', () => {
     userTitle(side, 'mine', 'Bridge notes')
     workspace.run('open', '/work/a', null)
     workspace.run('far', '/work/b', null)
-    side
-      .prepare(`INSERT INTO session_principal_ownership (session_id, principal_id) VALUES (?, ?)`)
-      .run('mine', 'owner-a')
+    const owner = side.prepare("INSERT INTO session_principal_ownership VALUES (?, 'owner-a')")
+    for (const key of owned) owner.run(key)
     side.close()
-    const page = searchHistoryDirectory(dir, {
-      query: 'alpha bridge',
-      title: 'Bridge notes',
-      workspace: '/work/a',
-    })
+    const reader = directoryReader(dir)
+    const list = { query: '', title: '', workspace: '/work/a' }
+    const scope = { workspaces: ['/work/a'] }
+    const audit = { ...scope, view: { purpose: 'audit' } }
+    expect(() => reader.search(list, audit)).toThrowError(HISTORY_DENIED())
+    expect(() => reader.search({ ...list, workspace: 'relative' })).toThrowError(
+      new HistoryIndexError('INVALID_REQUEST'),
+    )
+    const cancel = () => {
+      throw new HistoryIndexError('DENIED')
+    }
+    expect(() => reader.search(list, scope, cancel)).toThrowError(new HistoryIndexError('DENIED'))
+    expect(existsSync(HistoryIndex.v2Path(dir))).toBe(false)
+    const search = { ...list, query: 'alpha bridge', title: 'Bridge notes' }
+    const page = searchHistoryDirectory(dir, search)
     expect(page.items.map((item) => item.sessionId)).toEqual(['mine'])
-    const listed = searchHistoryDirectory(dir, { query: '', title: '', workspace: '/work/a' })
+    expect(reader.search(search, scope)).toEqual(page)
+    const query = HistoryIndex.prototype.query
+    let completed = false
+    const read = vi.spyOn(HistoryIndex.prototype, 'query').mockImplementationOnce(function (
+      this: HistoryIndex,
+      request,
+    ) {
+      const result = query.call(this, request)
+      completed = true
+      return result
+    })
+    try {
+      expect(() =>
+        reader.search(search, scope, () => {
+          if (completed) cancel()
+        }),
+      ).toThrowError(new HistoryIndexError('DENIED'))
+    } finally {
+      read.mockRestore()
+    }
+    {
+      using released = new DatabaseSync(HistoryIndex.v2Path(dir))
+      expect(released.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode).toBe('delete')
+    }
+    expect(reader.search(search, scope)).toEqual(page)
+    const listed = searchHistoryDirectory(dir, list)
     expect(listed.items.map((item) => item.sessionId).sort()).toEqual(['mine', 'open'])
+    const first = reader.search({ ...list, limit: 1 }, scope)
+    if (!first.next) throw new Error('expected a next cursor')
+    const next = reader.search({ ...list, limit: 1, cursor: first.next }, scope)
+    expect([...first.items, ...next.items]).toEqual(listed.items)
+    const changed = { ...list, query: 'public' }
+    expect(reader.search(changed, scope).items).toMatchObject([{ sessionId: 'open' }])
+    expect(reader.search(changed, { workspaces: [] }).items).toEqual([])
+
+    if (process.platform !== 'win32') {
+      const replacement = join(dir, 'replacement.db')
+      copyFileSync(path, replacement)
+      {
+        using db = new DatabaseSync(replacement)
+        db.exec("UPDATE session_principal_ownership SET principal_id='owner-b' WHERE session_id='far'")
+      }
+      for (const file of [path, replacement]) utimesSync(file, 1700000000, 1700000000)
+      expect(reader.search(list)).toEqual(listed)
+      const stamp = sourceStamp(dir)
+      renameSync(replacement, path)
+      expect(sourceStamp(dir)).toBe(stamp)
+      expect.soft(() => reader.search(list)).toThrowError(expect.objectContaining({ code: 'DENIED' }))
+      expect(() => searchHistoryDirectory(dir, list)).toThrowError(
+        expect.objectContaining({ code: 'DENIED' }),
+      )
+      using db = new DatabaseSync(path)
+      db.exec("UPDATE session_principal_ownership SET principal_id='owner-a'")
+      expect(reader.search(list).items).toEqual(listed.items)
+    }
     const second = new DatabaseSync(join(dir, 'tables', 'other.db'))
     second.exec(`CREATE TABLE session_workspaces (session_key TEXT PRIMARY KEY, cwd TEXT NOT NULL)`)
     second.exec(
@@ -983,9 +1066,22 @@ describe('history index pagination and ownership', () => {
       .prepare(`INSERT INTO session_principal_ownership (session_id, principal_id) VALUES (?, ?)`)
       .run('extra', 'owner-c')
     second.close()
+    expect(() => reader.search(list, scope)).toThrowError(HISTORY_DENIED())
+    for (const invalid of [{ cursor: 'invalid' }, { limit: 0 }]) {
+      const request = { ...list, ...invalid }
+      expect(() => searchHistoryDirectory(dir, request)).toThrowError(HISTORY_DENIED())
+      expect.soft(() => reader.search(request)).toThrowError(HISTORY_DENIED())
+    }
     expect(() => searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })).toThrow(
       /Not authorized/i,
     )
+    unlinkSync(join(dir, 'tables', 'other.db'))
+    expect(reader.search(list).items).toEqual(listed.items)
+    reader.close()
+    reader.close()
+    expect(() => reader.search(list)).toThrowError(new HistoryIndexError('INDEX'))
+    using released = new DatabaseSync(HistoryIndex.v2Path(dir))
+    expect(released.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode).toBe('delete')
   })
 })
 
@@ -1008,8 +1104,11 @@ describe('history index synchronization', () => {
     ).run(JSON.stringify({ text: 'alpha bridge before' }))
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     db.close()
-    const listed = searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
+    const reader = directoryReader(dir)
+    const list = { query: '', title: '', workspace: '' }
+    const listed = searchHistoryDirectory(dir, list)
     expect(listed.items.map((item) => item.sessionId)).toEqual(['before'])
+    expect(reader.search(list)).toEqual(listed)
     const main = statSync(path)
     const next = new DatabaseSync(path)
     try {
@@ -1029,10 +1128,31 @@ describe('history index synchronization', () => {
       expect(sourceStamp(dir)).toContain(`${path}-wal:`)
       // A reader writes its read mark to -shm; counting it would make every sync see a change.
       expect(sourceStamp(dir)).not.toContain('-shm')
-      const page = searchHistoryDirectory(dir, { query: 'wal only marker', title: '', workspace: '' })
+      const query = { ...list, query: 'wal only marker' }
+      const open = ledger.openLedger
+      let syncing = false
+      const snapshot = vi.spyOn(ledger, 'openLedger').mockImplementationOnce((...args) => {
+        const source = open(...args)
+        syncing = true
+        return source
+      })
+      try {
+        expect(() =>
+          reader.search(query, undefined, () => {
+            if (syncing) throw new HistoryIndexError('DENIED')
+          }),
+        ).toThrowError(new HistoryIndexError('DENIED'))
+      } finally {
+        snapshot.mockRestore()
+      }
+      {
+        using persisted = new DatabaseSync(HistoryIndex.v2Path(dir), { readOnly: true })
+        expect(persisted.prepare('SELECT session_id FROM sessions').all()).toEqual([{ session_id: 'before' }])
+      }
+      const page = reader.search(query)
       expect(page.items.map((item) => item.sessionId)).toEqual(['after'])
       const stamp = sourceStamp(dir)
-      searchHistoryDirectory(dir, { query: 'wal only marker', title: '', workspace: '' })
+      expect(reader.search(query)).toEqual(searchHistoryDirectory(dir, query))
       expect(sourceStamp(dir)).toBe(stamp)
     } finally {
       next.close()
@@ -1111,6 +1231,50 @@ describe('history index synchronization', () => {
     } finally {
       counted.mockRestore()
     }
+    if (process.platform === 'win32') return
+    const replacement = join(dir, 'new.db')
+    copyFileSync(path, replacement)
+    {
+      using db = new DatabaseSync(replacement)
+      startLegacy(db, 'three')
+    }
+    for (const file of [path, replacement]) utimesSync(file, 1700000000, 1700000000)
+    const reader = directoryReader(dir)
+    const list = { query: '', title: '', workspace: '' }
+    const first = reader.search({ ...list, limit: 1 })
+    if (!first.next) throw new Error('expected a next cursor')
+    const file = statSync(path, { bigint: true })
+    if (file.dev !== 0n && file.ino !== 0n) {
+      // An unchanged second page can read the committed snapshot without taking the index write lock.
+      using writer = new DatabaseSync(HistoryIndex.v2Path(dir))
+      writer.exec('BEGIN IMMEDIATE')
+      const request = { ...list, limit: 1, cursor: first.next }
+      const next = reader.search(request)
+      expect([...first.items, ...next.items].map((item) => item.sessionId).sort()).toEqual(['one', 'two'])
+      const query = vi.spyOn(HistoryIndex.prototype, 'query')
+      let cancelled = false
+      try {
+        reader.search(request, undefined, (phase) => {
+          if (phase === 'completed') {
+            expect(query).toHaveReturnedWith(next)
+            cancelled = true
+          } else if (cancelled) throw new HistoryIndexError('DENIED')
+        })
+        expect(cancelled).toBe(true)
+      } finally {
+        query.mockRestore()
+      }
+      expect(reader.search(request)).toEqual(next)
+    }
+    const stamp = sourceStamp(dir)
+    renameSync(replacement, path)
+    expect(sourceStamp(dir)).toBe(stamp)
+    expect(
+      reader
+        .search(list)
+        .items.map((item) => item.sessionId)
+        .sort(),
+    ).toEqual(['one', 'three', 'two'])
   })
 
   it('refuses to open the ledger as the index and an unreadable ledger', () => {
@@ -1127,6 +1291,27 @@ describe('history index synchronization', () => {
     indexes.push(fresh)
     expect(fresh.sync(empty)).toEqual({ generation: 1, synced: true })
     expect(fresh.principals()).toEqual([])
+    const reader = directoryReader(empty)
+    const list = { query: '', title: '', workspace: '' }
+    expect(reader.search(list).items).toEqual([])
+    const path = join(empty, 'sessions.db')
+    copyFileSync(join(dir, 'sessions.db'), path)
+    expect(() => reader.search(list)).toThrowError(new HistoryIndexError('LEDGER'))
+    {
+      using db = new DatabaseSync(path)
+      db.exec('CREATE TABLE events(session_key,seq,ts,id,type,origin,trust,source_event_seqs,data)')
+      db.exec('CREATE TABLE sessions(session_key PRIMARY KEY,parent_key,created_at)')
+      startLegacy(db, 'recovered')
+    }
+    expect(reader.search(list).items).toMatchObject([{ sessionId: 'recovered' }])
+    if (process.platform === 'win32') return
+    const target = HistoryIndex.v2Path(empty)
+    renameSync(dirname(target), join(empty, 'retired'))
+    mkdirSync(dirname(target))
+    symlinkSync(path, target)
+    expect(() => reader.search(list)).toThrowError(new HistoryIndexError('INDEX'))
+    unlinkSync(target)
+    expect(reader.search(list).items).toMatchObject([{ sessionId: 'recovered' }])
   })
 })
 

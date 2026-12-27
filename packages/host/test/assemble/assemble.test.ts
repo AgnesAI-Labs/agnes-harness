@@ -1636,20 +1636,9 @@ describe('assemble', () => {
     expect(a.presets.standard).toBeDefined()
     expect(a.routes?.primary).toEqual({ route: 'gw', model: 'm1' })
     expect(typeof a.kernel.session).toBe('function')
-    expect(a.lockedPackageMutations.status()).toEqual({
-      activationReady: false,
-      recoveryReady: false,
-      blockers: [
-        'store-directory-unavailable',
-        'mutation-engine-unavailable',
-        'environment-unavailable',
-        'publisher-keyring-unavailable',
-        'safe-extraction-unavailable',
-        'trusted-directory-handle-unavailable',
-      ],
-    })
+    expect(a).not.toHaveProperty('lockedPackageMutations')
+    expect(a).not.toHaveProperty('computerUse')
     await a.rollback.unwind()
-    expect(() => a.lockedPackageMutations.session('after-close')).toThrow(/runtime is closed/)
   })
   it('passes an explicitly trusted request-media runtime into the single assembled Kernel', async () => {
     const requestMedia = {

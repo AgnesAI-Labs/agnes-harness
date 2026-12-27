@@ -1,5 +1,6 @@
 import type { McpStatus } from '@agnes/protocol'
 import { applyMcpRowChange } from './commands.js'
+import type { McpObservationTicket } from './frames.js'
 
 /**
  * The worker side of `resourceMcpSignOut`: after the stored sign-in was removed, drops this server's
@@ -11,12 +12,13 @@ import { applyMcpRowChange } from './commands.js'
 export async function signOutMcpRow(
   o: Parameters<typeof applyMcpRowChange>[0],
   serverId: unknown,
+  ticket?: McpObservationTicket,
 ): Promise<McpStatus> {
   if (typeof serverId !== 'string') throw new TypeError('invalid MCP sign-out request')
   const rows = o.resources?.mcpRows
   if (!rows) throw new Error('MCP rows are unavailable in this worker')
-  rows.signOut(serverId)
-  const status = await applyMcpRowChange(o, serverId, false)
+  rows.signOut(serverId, ticket)
+  const status = await applyMcpRowChange(o, serverId, false, ticket)
   if (!status) throw new Error(`MCP server ${serverId} is not part of the current snapshot`)
   return status
 }

@@ -1,16 +1,19 @@
 /** @vitest-environment happy-dom */
 
-import type { UINode, UITurn } from '@agnes/protocol'
+import type { UINode, UISpan, UITurn } from '@agnes/protocol'
 import {
   ConversationMessages,
+  type ConversationMessagesProps,
   type ConversationProjectionStore,
+  ConversationToolCard,
   conversationNodes,
   createConversationProjectionStore,
   useConversationProjection,
 } from '@agnes/web-ui/conversation'
-import { act, createElement } from 'react'
+import { act, createElement, type ReactNode, useContext, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Subtasks, type SubtaskView } from '../src/conversation/messages/subtask-details.js'
 import { zhT } from './locale.js'
 
 let host: HTMLDivElement
@@ -25,6 +28,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  document.getSelection()?.removeAllRanges()
   host.remove()
 })
 
@@ -77,6 +81,283 @@ const rendered = () => Array.from(host.querySelectorAll<HTMLElement>('[data-node
 const ids = () => rendered().map((item) => item.dataset.nodeId)
 const byId = (id: string) => host.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
 const turnElement = () => host.querySelector<HTMLElement>('[data-testid="conversation-turn"]')
+
+type Tool = Extract<UINode, { kind: 'tool' }>
+
+const readGroup = (size: number): Tool[] =>
+  Array.from({ length: size }, (_, index) => ({
+    kind: 'tool',
+    id: `tool-${index}`,
+    seq: index + 1,
+    toolUseId: `tool-${index}`,
+    name: 'read',
+    status: 'completed',
+    summary: 'read',
+    argsPreview: JSON.stringify({ path: `example-${index}.txt` }),
+    resultPreview: `Recorded output ${index}`,
+  }))
+
+function executedToolTrace(tools: readonly Tool[], importedIds: readonly string[] = []): UISpan {
+  const base = { status: 'completed', startedAt: '2026-09-25T00:00:00.000Z' } as const
+  return {
+    ...base,
+    id: 'trace',
+    name: 'Turn',
+    kind: 'turn',
+    startSeq: 1,
+    children: tools.map(({ id, name, toolUseId, seq }) => ({
+      ...base,
+      id: `span:${id}`,
+      kind: 'tool',
+      name,
+      toolUseId,
+      ...(!importedIds.includes(id) ? { effectId: `effect:${id}` } : {}),
+      startSeq: seq,
+      children: [],
+    })),
+  }
+}
+
+const toolGroupCases = (['read', 'mixed'] as const).flatMap((kind) =>
+  [10, 100, 500].map((size) => [size, kind] as const),
+)
+it.each(toolGroupCases)(
+  'mounts the details of %i %s tool rows when needed and retains them',
+  async (size, kind) => {
+    const names = kind === 'mixed' ? ['find', 'ls', 'grep', 'read', 'mcp__fixture__find'] : ['read']
+    const tools = readGroup(size).map((node, index) => {
+      const name = names[index % names.length] ?? 'read'
+      return { ...node, name, summary: name }
+    })
+    const nodes: UINode[] = [...tools, { kind: 'assistant', id: 'answer', seq: size + 1, text: 'Done' }]
+    const nodeIds = nodes.map(({ id }) => id)
+    const current = {
+      ...turn(nodeIds, 'completed', 'completed', 'answer'),
+      ...(kind === 'mixed' ? { trace: executedToolTrace(tools) } : {}),
+    }
+    const button = (id: string, scope: ParentNode = host) => {
+      const element = scope.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      if (!element) throw new Error(`Missing button ${id}`)
+      return element
+    }
+    const click = (element: HTMLButtonElement) => act(async () => element.click())
+    const output = () => [...host.querySelectorAll('[data-testid="tool-output-text"]')]
+    const draw = (records = nodes) =>
+      act(async () =>
+        root.render(createElement(ConversationMessages, { t: zhT, nodes: records, turns: [current] })),
+      )
+    await draw()
+    const eager = size === 10 ? tools : tools.filter(({ name }) => name === 'mcp__fixture__find')
+    const eagerOutputs = eager.map((item) => item.resultPreview)
+    const outputText = () => output().map((item) => item.textContent)
+    expect(outputText()).toEqual(eagerOutputs)
+    const process = button('turn-process-toggle')
+    const group = button('turn-activity-toggle')
+    const first = byId('tool-0')
+    if (!first) throw new Error('Missing first tool')
+    const detail = button('tool-detail-toggle', first)
+    expect(ids()).toEqual(nodeIds)
+    expect(byId('answer')?.textContent).toContain('Done')
+    expect([process.getAttribute('aria-expanded'), group.getAttribute('aria-expanded')]).toEqual([
+      'false',
+      'false',
+    ])
+    expect(group.type).toBe('button')
+    await click(process)
+    expect(outputText()).toEqual(eagerOutputs)
+    await click(group)
+    expect(outputText()).toEqual(eagerOutputs)
+    expect(byId('tool-0')).toBe(first)
+    expect(button('tool-detail-toggle', first)).toBe(detail)
+    detail.focus()
+    await click(detail)
+    expect(document.activeElement).toBe(detail)
+    const firstOutput = first.querySelector('[data-testid="tool-output-text"]')
+    if (!firstOutput) throw new Error('Missing first tool output')
+    expect(firstOutput.textContent).toBe(tools[0]?.resultPreview)
+    const openedCount = size === 10 ? size : eager.length + 1
+    expect(output()).toHaveLength(openedCount)
+    const selection = document.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(firstOutput)
+    selection?.addRange(range)
+    await draw(
+      nodes.map((node) =>
+        node.kind === 'tool' && node.id === 'tool-0' ? { ...node, resultPreview: 'Updated output' } : node,
+      ),
+    )
+    expect(firstOutput.textContent).toBe(tools[0]?.resultPreview)
+    await act(async () => {
+      selection?.removeAllRanges()
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(firstOutput.textContent).toBe('Updated output')
+    await draw()
+
+    const raw = first.querySelector('[data-testid="tool-raw-args"]')
+    const scroller = first.querySelector<HTMLElement>('[data-testid="tool-detail-text"]')
+    if (!scroller) throw new Error('Missing first tool detail')
+    scroller.scrollTop = 12
+    const rawFold = raw?.closest('.agh-disclosure')
+    const rawToggle = rawFold?.querySelector<HTMLButtonElement>('button')
+    if (!rawToggle) throw new Error('Missing raw arguments toggle')
+    rawToggle.focus()
+    expect(document.activeElement).toBe(rawToggle)
+    await click(rawToggle)
+    await click(group)
+    await click(process)
+    await click(process)
+    await click(group)
+    expect(output()).toHaveLength(openedCount)
+    expect(detail.getAttribute('aria-expanded')).toBe('true')
+    expect(rawToggle.getAttribute('aria-expanded')).toBe('true')
+    await click(detail)
+    expect(detail.getAttribute('aria-expanded')).toBe('false')
+    await click(detail)
+    expect(first.querySelector('[data-testid="tool-output-text"]')).toBe(firstOutput)
+    expect(scroller.scrollTop).toBe(12)
+    expect(rawToggle.getAttribute('aria-expanded')).toBe('true')
+
+    for (const [index, row] of rendered().slice(1, size).entries()) {
+      await click(button('tool-detail-toggle', row))
+      const tool = tools[index + 1]
+      expect(row.querySelector('[data-testid="tool-output-text"]')?.textContent).toBe(tool?.resultPreview)
+      expect(row.querySelector('[data-testid="tool-raw-args"]')?.textContent).toContain(
+        `example-${index + 1}.txt`,
+      )
+    }
+    const outputs = output()
+    expect(outputs.map((item) => item.textContent)).toEqual(tools.map((item) => item.resultPreview))
+    await click(group)
+    await click(group)
+    expect(output().every((element, index) => element === outputs[index])).toBe(true)
+    await act(async () => root.render(null))
+    expect(host.childElementCount).toBe(0)
+  },
+)
+
+it('keeps host tool cards registered and reveals a previously hidden search in the attention row', async () => {
+  const variants: Partial<Tool>[] = [
+    { name: 'find' },
+    { name: 'ls' }, // There is no local execution effect for this imported call.
+    { name: 'grep', depth: 1 },
+    { name: 'find' }, // The host uses an expansion callback.
+    { name: 'ls' }, // The host supplies a custom presentation.
+    { name: 'grep' }, // The host appends a reply to the result.
+    { name: 'find', status: 'cancelled' },
+    { name: 'grep' }, // A child session has its own call with the same tool ID and sequence.
+    { name: 'ls', status: 'failed' },
+    { name: 'find' },
+  ]
+  const tools = readGroup(51).map((node, index) => ({ ...node, ...variants[index] }))
+  const nodes: UINode[] = [...tools, { kind: 'assistant', id: 'answer', seq: 52, text: 'Done' }]
+  const trace = executedToolTrace(tools, ['tool-1', 'tool-7'])
+  const child = executedToolTrace(tools.filter(({ id }) => id === 'tool-7'))
+  trace.children.push({ ...child, id: 'child-session', kind: 'subagent' })
+  const nodeIds = nodes.map(({ id }) => id)
+  const current = { ...turn(nodeIds, 'completed', 'completed', 'answer'), trace }
+  const registrations = new Map<string, symbol>()
+  function Contribution({ id, children }: { id: string; children?: ReactNode }) {
+    useEffect(() => {
+      registrations.set(id, Symbol(id))
+      return () => {
+        registrations.delete(id)
+      }
+    }, [id])
+    return children ?? null
+  }
+  const renderNode: ConversationMessagesProps['renderNode'] = (node, native) =>
+    node.kind === 'tool' ? createElement(Contribution, { id: node.id }, native) : native
+  const renderTool: ConversationMessagesProps['renderTool'] = (node) =>
+    createElement(ConversationToolCard, {
+      node,
+      t: zhT,
+      ...(node.id === 'tool-3' ? { onExpandedChange: () => undefined } : {}),
+      ...(node.id === 'tool-4' ? { presentation: { name: 'Custom list', summary: 'Custom summary' } } : {}),
+      ...(node.id === 'tool-5' ? { resultAppendix: 'Recorded reply' } : {}),
+    })
+  const draw = (shown: boolean, records = nodes) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationMessages, {
+          nodes: records,
+          turns: [current],
+          t: zhT,
+          renderNode,
+          renderTool,
+          keepNodeVisible: (node) => shown && node.id === 'tool-0',
+        }),
+      ),
+    )
+  const output = (id = 'tool-0') => byId(id)?.querySelector('[data-testid="tool-output-text"]')
+  await draw(false)
+  const registered = new Map(registrations)
+  const row = byId('tool-0')
+  expect([...registrations.keys()]).toEqual(tools.map(({ id }) => id))
+  expect(output()).toBeNull()
+  for (const { id, resultPreview } of tools.slice(1, variants.length - 1))
+    expect(output(id)?.textContent).toBe(resultPreview)
+  expect(output('tool-9')).toBeNull()
+
+  await draw(true)
+  expect(byId('tool-0')).toBe(row)
+  expect(row?.parentElement?.hidden).toBe(false)
+  expect(registrations).toEqual(registered)
+  const detail = row?.querySelector<HTMLButtonElement>('[data-testid="tool-detail-toggle"]')
+  await act(async () => detail?.click())
+  const initialOutput = output()
+  if (!initialOutput) throw new Error('Missing revealed output')
+  const selection = document.getSelection()
+  const range = document.createRange()
+  range.selectNodeContents(initialOutput)
+  selection?.addRange(range)
+  const refreshed = nodes.map((node) =>
+    node.kind === 'tool' && node.id === 'tool-0' ? { ...node, resultPreview: 'Updated output' } : node,
+  )
+  await draw(true, refreshed)
+  expect(output()?.textContent).toBe('Recorded output 0')
+  await act(async () => {
+    selection?.removeAllRanges()
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  expect(output()?.textContent).toBe('Updated output')
+
+  await draw(false, refreshed)
+  expect(output()).toBe(initialOutput)
+  expect(detail?.getAttribute('aria-expanded')).toBe('true')
+  expect(registrations).toEqual(registered)
+
+  await draw(
+    false,
+    refreshed.map((node) =>
+      node.kind === 'tool' && node.id === 'tool-9' ? { ...node, status: 'running' } : node,
+    ),
+  )
+  const runningOutput = output('tool-9')
+  expect(runningOutput?.textContent).toBe('Recorded output 9')
+  await draw(false, refreshed)
+  expect(output('tool-9')).toBe(runningOutput)
+  await act(async () => root.render(null))
+  expect(registrations.size).toBe(0)
+})
+
+it.each(['running', 'completed'] as const)(
+  'keeps a long %s turn without an answer available',
+  async (status) => {
+    const reads = readGroup(50)
+    const current = turn(
+      reads.map(({ id }) => id),
+      status,
+    )
+    await act(async () =>
+      root.render(createElement(ConversationMessages, { t: zhT, nodes: reads, turns: [current] })),
+    )
+    expect(host.querySelector('[data-testid="turn-process-toggle"]')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    )
+    expect(host.querySelectorAll('[data-testid="tool-output-text"]')).toHaveLength(reads.length)
+  },
+)
 
 describe('conversation projection store', () => {
   it('renders persisted delegation attribution after rebuilding the projection store', async () => {
@@ -199,6 +480,134 @@ describe('conversation projection store', () => {
     expect(host.querySelector('[data-testid="delegation-subtask"]')?.textContent).toContain('核查偏差证据')
     expect(host.querySelector('[data-testid="subtask-tool"]')?.textContent).toContain('child_read')
     expect(host.querySelectorAll('[data-testid="delegation-subtask"]')).toHaveLength(1)
+    expect(host.querySelector('.delegation-subtask pre')?.textContent).toBe(node.resultPreview)
+  })
+
+  it('keeps ordered subtask views across overlapping traces and changes to the loaded window', async () => {
+    const delegate = (id: string, childKey: string) =>
+      ({
+        kind: 'tool',
+        id,
+        seq: 1,
+        name: 'subagent_spawn',
+        toolUseId: id,
+        status: 'completed',
+        summary: id,
+        delegatedTask: { childKey, task: `${id}\nfull task`, status: 'running' },
+        resultPreview: id,
+        argsPreview: 'arguments',
+      }) satisfies UINode
+    const notice = (id: string, childKey: string | number, status: 'completed' | 'failed'): UINode => ({
+      kind: 'user',
+      id,
+      seq: 2,
+      origin: 'system',
+      content: [],
+      system: {
+        source: 'agnes/child',
+        type: 'child-completed',
+        summary: id,
+        data: { childKey, id },
+        presentation: { kind: 'child-completed', status, label: id },
+      },
+    })
+    const span = (id: string, kind: UISpan['kind'], children: UISpan[] = []): UISpan => ({
+      id,
+      kind,
+      name: id,
+      children,
+      status: 'completed',
+      startSeq: 1,
+      startedAt: '2026-10-21T00:00:00.000Z',
+    })
+    const match = (id: string, childSessionKey: string, ...children: UISpan[]) => ({
+      ...span(id, 'subagent', children),
+      childSessionKey,
+    })
+    const latest: UISpan = { ...span('latest', 'turn'), status: 'waiting' }
+    const childTurn: UISpan = { ...span('b-turn', 'turn'), status: 'cancelled' }
+    const nested = match('nested', 'b', childTurn)
+    const first = match(
+      'first',
+      'a',
+      span('early', 'turn'),
+      latest,
+      match('shadowed', 'a', span('ignored', 'turn'), nested),
+    )
+    const last = match('last', 'a', span('detail', 'tool'))
+    const turns = [{ ...turn([]), trace: span('root', 'turn', [first, last]) }]
+    const role = { ref: '@fixture/roles#reader', title: { en: 'Reader', 'zh-CN': '读者' } }
+    const a = { ...delegate('new', 'a'), delegatedRole: role }
+    const b = { ...delegate('second', 'b'), delegatedRole: role }
+    const old = delegate('old', 'a')
+    const done = notice('done', 'a', 'completed')
+    const failed = notice('failed', 'a', 'failed')
+    const orphan = notice('orphan', 'c', 'completed')
+    const stream = { kind: 'assistant', id: 'stream', seq: 3, text: 'one', streaming: true } satisfies UINode
+    let views: ReadonlyMap<string, SubtaskView> = new Map()
+    function Capture() {
+      views = useContext(Subtasks)
+      return null
+    }
+    const render = async (nodes: UINode[], history: UITurn[] = turns) => {
+      await act(async () =>
+        root.render(
+          createElement(ConversationMessages, {
+            t: zhT,
+            nodes: [...nodes, stream],
+            turns: history,
+            visibleNodeIds: [stream.id],
+            renderNode: () => createElement(Capture),
+          }),
+        ),
+      )
+      return views
+    }
+    const nodes = [orphan, old, b, a, done, failed, notice('invalid', 1, 'completed')]
+    const initial = await render(nodes)
+    expect([...initial.keys()]).toEqual(['a', 'b', 'c'])
+    expect(initial.get('a')).toEqual({
+      status: 'running',
+      task: 'new\nfull task',
+      role,
+      trace: last.children,
+      technical: 'new\n\narguments',
+    })
+    expect(initial.get('b')).toMatchObject({ status: 'cancelled', trace: nested.children })
+    stream.text += ' two'
+    expect(await render(nodes)).toBe(initial)
+    latest.status = 'failed'
+    a.delegatedTask.task = 'changed'
+    last.children.push(span('more', 'tool'))
+    const changed = await render(nodes)
+    expect(changed.get('b')).toBe(initial.get('b'))
+    expect(changed.get('a')).toMatchObject({ status: 'failed', task: 'changed', trace: last.children })
+    expect(initial.get('a')?.trace).toHaveLength(1)
+    expect(await render([orphan, a, b, done, failed])).toBe(changed)
+    const moved = await render([orphan, b, a, done, failed])
+    expect([...moved.keys()]).toEqual(['b', 'a', 'c'])
+    expect(moved.get('a')).toBe(changed.get('a'))
+    expect((await render([b, a, done, failed], [])).get('a')?.status).toBe('failed')
+    const reordered = await render([old, b, a, failed, done], [])
+    expect([...reordered.keys()]).toEqual(['a', 'b'])
+    expect(reordered.get('a')?.status).toBe('completed')
+    const fallback = await render([a, b, old, done, failed])
+    expect(fallback.get('a')).toEqual({
+      status: 'failed',
+      task: 'failed',
+      trace: [],
+      technical: JSON.stringify({ childKey: 'a', id: 'failed' }, null, 2),
+    })
+    const history = [{ ...turn([]), trace: match('parent', 'a', nested) }]
+    const pair = await render([a, b], history)
+    childTurn.status = 'completed'
+    const updated = await render([a, b], history)
+    expect(updated.get('a')?.trace).toEqual([nested])
+    expect(updated.get('b')).toMatchObject({ status: 'completed', trace: [childTurn] })
+    expect(pair.get('a')?.trace).toMatchObject([{ children: [{ status: 'cancelled' }] }])
+    expect(pair.get('b')).toMatchObject({ status: 'cancelled', trace: [{ status: 'cancelled' }] })
+    expect([...(await render([orphan])).keys()]).toEqual(['c'])
+    expect((await render([])).size).toBe(0)
   })
 
   it('replaces same-ID stream and business states in place, one article per source ID', async () => {

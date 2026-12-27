@@ -28,7 +28,7 @@ Web 会话诊断 ZIP 会遮盖云 Key 和云连接路径里的票据段，导出
 | --- | --- |
 | Node 太旧/SQLite 模块错误 | 确认 Node >=24.10；默认 shell 与构建使用的 Node 可能不同 |
 | `E_HOME_VERSION` | home 布局不受支持：保留原目录，另选新的私有空 `AGH_HOME` |
-| `E_DATA_DIR_STALE` | 停止 AGH，备份错误指出的数据目录，只删除 `sessions.db`、其 `-wal`/`-shm` 文件及 `tables/`，保留 `profiles/`。会丢失会话、日程、工作区绑定和插件设置，自装插件须重装；不迁移数据，见[恢复步骤](install.zh-CN.md#数据格式与升级) |
+| `E_DATA_DIR_STALE` | 停止 AGH，先备份报错中指定的数据目录。重置会丢失会话和插件设置，确认后再按[数据格式与升级](install.zh-CN.md#数据格式与升级)处理。 |
 | `E_DATA_DIR_NEWER` | 升级 AGH 以支持该格式；拒绝不会修改数据 |
 | 缺少 `dist/local/agnes.mjs` | 在仓库根运行完整 `build:local`；不是 daemon stop 能修复的问题 |
 | native helper 缺失/不兼容 | 保留完整分发，按当前 OS/架构/Node 重建；Linux 开发构建使用宿主编译器，便携分发须显式设置 `AGNES_NATIVE_BUILDER=glibc228` 并准备 Docker，参见 [Linux 构建](install.zh-CN.md#linux-build)；system-node 的 GLIBC 加载失败会指出原生模块原因，应安装兼容构建 |
@@ -58,6 +58,8 @@ Web 会话诊断 ZIP 会遮盖云 Key 和云连接路径里的票据段，导出
 | 工具报 E_LEASE_EXPIRED | 检查当前行是否已卸载、撤权或被新版本替换，并核对运行产物版本；旧版本曾有默认 24 小时到期问题，详见[支持范围](../reference/limitations.zh-CN.md)。保留会话与错误，按实际状态重新加载 |
 | 浏览器断线/停止后仍运行 | 关闭客户端与取消/停止后台不同；根据后台历史确认最终状态 |
 | 导入失败 | 保留输入和错误，用脱敏最小夹具复现；不要直接改数据库 |
+
+主模型返回可重试的 `RATE_LIMIT` 且提供有效的正数等待提示时，AGH 取服务商要求与指数退避中的较长时间。每次等待的上限为当前会话 preset 的 `model.timeout_ms`，默认为 600,000 毫秒。等待恰好等于上限时，只要下一次请求能在回合截止前发出，就可以等待。等待超过上限时，回合以 `RATE_LIMIT` 结束，错误会说明所需等待和上限。如果软或硬回合截止先到或恰好到达所需等待与上限中较短的一项，则截止优先，回合以 `TIMEOUT` 结束。服务商给出的最早重试时间仍然有效。
 
 目录中的输出容量与单次请求的输出额度不同。[DeepSeek Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) 在非思考模式省略 `max_tokens` 时默认 8K。因此 AGH 为 DeepSeek 直连路由（根路径、`/v1` 或 `/beta`）显式发送默认 32768 tokens，并受模型目录容量约束。AGH 已知模型表中的模型（DeepSeek V4 flash 和 pro，以及 `deepseek-v4.1-flash-1017` 这类 V4.1 flash 版本）经其他 OpenAI 兼容端点提供时，会发送表中的输出上限 256,000 tokens（DeepSeek 公布的最大输出为 384K），同样受目录容量约束，字段为 `max_tokens`，除非模型的 `compat.maxTokensField` 指定了其他字段：网关收到不带额度的请求时会套用自己的默认值，并且可能忽略 `max_completion_tokens`。preset 的明确 `model.max_tokens`、request hook、tree permit 或压缩请求额度仍然优先。此变更不提高目录容量、子任务保守预算持有额或压缩预留。其他额度应在 [preset 定义](../reference/configuration.zh-CN.md)中明确设置，并须在服务商支持范围内。
 
@@ -103,7 +105,7 @@ Linux daemon 身份绑定 `/proc/sys/kernel/random/boot_id`、PID 与 `/proc/<pi
 
 ## 检查运行状态与版本
 
-打开 **设置 → 高级与诊断 → 状态检查**。四宫格顶部的通栏行仅显示当前构建内嵌提交号与版本检查状态，并沿用四宫格的状态灯样式，不显示检查时间，不再提供独立版本卡片和检查更新按钮。修改源码工作目录不会改变已运行 daemon 的构建身份；缺少 Git 元数据的构建明确显示提交未知。
+打开**设置 → 高级与诊断 → 状态检查**，查看运行中构建的提交号和检查状态。切换源码分支不会改变正在运行的 daemon。缺少 Git 元数据的构建会显示未知提交。
 
 点击 **检查**，同时执行状态检查，并将完整运行提交号与官方 `AgnesAI-Labs/agnes-harness` 的 `main` 提交比较。本机后端通过 Git 的 HTTPS 引用发现协议匿名读取分支信息，检查无需安装 Git 或配置 GitHub Token，也不调用 GitHub REST API；网络故障和 Git 服务侧限制仍可能发生。两项检查独立执行，一项失败不会遮住另一项结果，统一按钮等待两项结束后恢复可点击。版本结果直接显示在顶部通栏行；仅提交不同、提交未知或检查失败时，在提示同一行显示 **前往官方仓库** 链接，未检查和检查一致时隐藏。不再提供更新说明弹窗或凭据选择框。不同只提示版本不同，不识别开发分支或判定升级方向。
 
@@ -113,4 +115,4 @@ GitHub 引用查询总超时为 15 秒，响应上限 1 MiB，拒绝重定向和
 
 本地读取重试会保留原检查编号或失败原因，直到运行快照完成核对；不会再次请求 GitHub，也不会把历史成功显示成本次检查成功。切换连接时，清除原连接尚未完成核对的检查上下文。
 
-此功能只检查元数据，不改变官方 main 的推送与发布流程。请参考[安装指南](install.zh-CN.md)手动更新；检查不会拉取源码、构建、停止或重启服务。
+提交号检查只比较版本信息。macOS 与 Windows 的 0.1.1 及以上打包桌面版还可在此查看可用的桌面更新和发布说明。安装包通过校验后，等待任务结束，再选择**安装并重启**。0.1.0、Linux 和源码构建请按[安装指南](install.zh-CN.md#数据格式与升级)手动升级。

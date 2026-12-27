@@ -19,6 +19,7 @@ export function mountTranscriptRegion(
   registry: SlotRegistry,
   container: HTMLElement,
   options: TranscriptRefinementActions & {
+    pendingPrompt?: import('@agnes/web-ui').SnapshotSource<string | undefined>
     markdownRenderer?: 'legacy' | 'xmarkdown'
     claim?: ClaimResolver
     newContentButton?: HTMLButtonElement
@@ -67,6 +68,7 @@ export function mountTranscriptRegion(
         <TimelineNodeHost
           ref={setHandle}
           registry={registry}
+          {...(options.pendingPrompt ? { pendingPrompt: options.pendingPrompt } : {})}
           {...(options.markdownRenderer ? { markdownRenderer: options.markdownRenderer } : {})}
           {...(options.claim ? { claim: options.claim } : {})}
           {...(options.newContentButton ? { newContentButton: options.newContentButton } : {})}

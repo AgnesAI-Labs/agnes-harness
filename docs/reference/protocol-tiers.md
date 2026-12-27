@@ -116,6 +116,14 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ### Session content, workspace and surfaces
 
+Negotiate each of these workspace reads separately. Use the capability advertised during `initialize` or, on eligible connections, the `workspaceReadOnAttach` grant returned for the current `session.attach`. Use ordinary reads when the capability is absent.
+
+- `workspaceReadIfChanged` enables `_agnes/v1/session.workspace.readIfChanged` for conditional file reads by revision.
+- `workspaceChangeSummary` enables `_agnes/v1/session.workspace.changeSummary`. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
+- `workspaceListBatch` enables `_agnes/v1/session.workspace.listBatch`. See the [workspace directory batch contract](api.md#workspace-directory-batch-contract).
+
+The workbench uses `workspaceReadScope(session)` from `@agnes/sdk/workspace-read-scope` to obtain the current binding token and `subscribeWorkspaceReadScope` to observe invalidation. Pass the same session’s current token to `workspaceListBatch`. Discard stale results and read again when the token changes. The token is for local comparison only and grants no access.
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -123,11 +131,16 @@ Older servers may refuse this additive action; clients must not emulate it with 
 - `_agnes/v1/session.deliverables`
 - `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
@@ -156,7 +169,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ## Admin contract
 
-Package administration, resource control, configuration, scheduling, diagnostics and computer use. These methods may evolve between releases; use the SDK rather than depending on their wire shape.
+Package administration, resource control, configuration, scheduling and diagnostics. These methods may evolve between releases; use the SDK rather than depending on their wire shape.
 
 ### Diagnostics
 
@@ -191,6 +204,8 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`
@@ -203,8 +218,11 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+The `managedInput.*` methods are private to the authenticated local Web owner page. The count request requires the capability advertised by the current connection. See [Owner Web input count](api.md#owner-web-input-count).
 
 ### Plugin trees, configuration and candidates
 
@@ -361,16 +379,6 @@ Additive UI approval methods require the trusted administration channel. The bro
 - `_agnes/v1/config.childEngines.save`
 - `_agnes/v1/config.modelSlots.get`
 - `_agnes/v1/config.modelSlots.save`
-
-### Computer use
-
-- `_agnes/v1/computerUse.status`
-- `_agnes/v1/computerUse.permissions.status`
-- `_agnes/v1/computerUse.permissions.grant`
-- `_agnes/v1/computerUse.doctor`
-- `_agnes/v1/computerUse.operation.start`
-- `_agnes/v1/computerUse.operation.status`
-- `_agnes/v1/computerUse.operation.cancel`
 
 ### Approval grants
 

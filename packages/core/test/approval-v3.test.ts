@@ -536,6 +536,54 @@ describe('v3 approval modes and grants', () => {
     })
   })
 
+  it('refuses dispatch if a durable grant is revoked after the initial lookup', async () => {
+    let grant: ApprovalGrant | undefined
+    let revokeOnLookup = false
+    let executions = 0
+    const opened = await atTools({
+      scopes: ['test:write'],
+      calls: 2,
+      execute: async () => {
+        executions++
+        return { content: [{ type: 'text', text: 'ok' }] }
+      },
+      grants: {
+        list: async () => {
+          if (!grant) return []
+          const found = grant
+          if (revokeOnLookup) {
+            grant = { ...found, revokedAt: found.createdAt }
+            revokeOnLookup = false
+          }
+          return [found]
+        },
+        put: async (value) => {
+          grant = value
+        },
+      },
+      seams: fakeSeams({
+        approval: { ask: async () => ({ verdict: 'allowed-permanent' as const, answeredBy: actor }) },
+      }),
+    })
+    try {
+      await opened.session.runToolsPhase()
+      await opened.session.runInference()
+      const beforeDispatch = opened.log.lastSeq
+      revokeOnLookup = true
+      await expect(opened.session.runToolsPhase()).rejects.toThrow('DECISION_GRANT_REVOKED')
+      expect(executions).toBe(1)
+      expect(
+        await opened.log.scan({
+          fromSeq: beforeDispatch + 1,
+          toSeq: opened.log.lastSeq,
+          type: 'effect/intent',
+        }),
+      ).toEqual([])
+    } finally {
+      await opened.session.close()
+    }
+  })
+
   it('recovers a permanent approval at both ledger-first crash boundaries without re-asking', async () => {
     const originalGrants: ApprovalGrant[] = []
     const original = await atTools({

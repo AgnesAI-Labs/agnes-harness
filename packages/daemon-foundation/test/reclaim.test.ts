@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { type ResumeReport, reclaimExpired } from '../src/lease/reclaim.js'
 import { ensure } from '../src/storage/table.js'
 import { sqliteTables } from './sqlite-tables.js'
@@ -125,49 +125,59 @@ describe('reclaimExpired', () => {
   // actually matters for a crash-continuation sweep - the failure of one session must not stop the
   // rest of the batch from being processed. 'ok' sorts after 'busy' by `until` (its deadline is
   // later), so it is only reached if the loop survives 'busy' throwing.
-  it('resume() throwing is recorded as resumed:false with no notice, and does not stop the rest of the batch', async () => {
-    const { tables, claims, registers, store } = fixture()
-    claims.exec('INSERT INTO writer_claims VALUES (?, ?, ?, ?)', ['busy', 'r2', 10, 4])
-    claims.exec('INSERT INTO writer_claims VALUES (?, ?, ?, ?)', ['ok', 'r3', 20, 1])
-    registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [
-      'busy',
-      'op.state',
-      'main',
-      7,
-      JSON.stringify({ step: 1 }),
-    ])
-    registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [
-      'ok',
-      'op.state',
-      'main',
-      3,
-      JSON.stringify({ step: 2 }),
-    ])
-    const notices: unknown[] = []
-    const opened: string[] = []
-    const out = await reclaimExpired({
-      store,
-      now: 100,
-      openForResume: async (k) => {
-        opened.push(k)
-        if (k === 'busy') throw new Error('worker did not come up')
-        return { session: { resume: async () => ({ state: 'resumed', actions: [] }) } }
-      },
-      notices: { emit: (kind, info) => notices.push({ kind, ...info }) },
-    })
-    expect(opened).toEqual(['busy', 'ok'])
-    expect(out).toEqual([
-      { sessionKey: 'busy', lastSeq: 7, resumed: false },
-      { sessionKey: 'ok', lastSeq: 3, resumed: true, lastStep: 2 },
-    ])
-    expect(notices).toEqual([{ kind: 'resumed', sessionId: 'ok', detail: { lastStep: 2, pending: 0 } }])
-    // The claim is left exactly as it was - reclaimExpired neither releases it (open turn) nor
-    // crashes the process; it is simply left for the next 30s pass to try again.
-    expect(claims.get('SELECT run_id FROM writer_claims WHERE session_key = ?', ['busy'])).toEqual({
-      run_id: 'r2',
-    })
-    await tables.close()
-  })
+  it.each(['open', 'resume'] as const)(
+    'isolates a failed %s and records it without a notice',
+    async (failure) => {
+      const { tables, claims, registers, store } = fixture()
+      claims.exec('INSERT INTO writer_claims VALUES (?, ?, ?, ?)', ['busy', 'r2', 10, 4])
+      claims.exec('INSERT INTO writer_claims VALUES (?, ?, ?, ?)', ['ok', 'r3', 20, 1])
+      registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [
+        'busy',
+        'op.state',
+        'main',
+        7,
+        JSON.stringify({ step: 1 }),
+      ])
+      registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [
+        'ok',
+        'op.state',
+        'main',
+        3,
+        JSON.stringify({ step: 2 }),
+      ])
+      const notices: unknown[] = []
+      const opened: string[] = []
+      const out = await reclaimExpired({
+        store,
+        now: 100,
+        openForResume: async (k) => {
+          opened.push(k)
+          if (k === 'busy' && failure === 'open') throw new Error('worker did not come up')
+          return {
+            session: {
+              resume: async () => {
+                if (k === 'busy' && failure === 'resume') throw new Error('worker could not resume')
+                return { state: 'resumed', actions: [] }
+              },
+            },
+          }
+        },
+        notices: { emit: (kind, info) => notices.push({ kind, ...info }) },
+      })
+      expect(opened).toEqual(['busy', 'ok'])
+      expect(out).toEqual([
+        { sessionKey: 'busy', lastSeq: 7, resumed: false },
+        { sessionKey: 'ok', lastSeq: 3, resumed: true, lastStep: 2 },
+      ])
+      expect(notices).toEqual([{ kind: 'resumed', sessionId: 'ok', detail: { lastStep: 2, pending: 0 } }])
+      // The claim is left exactly as it was - reclaimExpired neither releases it (open turn) nor
+      // crashes the process; it is simply left for the next 30s pass to try again.
+      expect(claims.get('SELECT run_id FROM writer_claims WHERE session_key = ?', ['busy'])).toEqual({
+        run_id: 'r2',
+      })
+      await tables.close()
+    },
+  )
 
   it('does not let an aborted late resume release, notify, or continue through the remaining batch', async () => {
     const { tables, claims, registers, store } = fixture()
@@ -259,6 +269,64 @@ describe('reclaimExpired', () => {
     })
     await tables.close()
   })
+
+  it.each(['renewed', 'idle', 'changed', 'same turn'] as const)(
+    'rechecks the original SQLite claim and turn after preparation when the turn is %s',
+    async (change) => {
+      const { tables, claims, registers, store } = fixture()
+      onTestFinished(() => tables.close())
+      claims.exec('INSERT INTO writer_claims VALUES (?, ?, ?, ?)', ['busy', 'dead-run', 10, 1])
+      registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [
+        'busy',
+        'op.state',
+        'main',
+        7,
+        '{"step":1}',
+      ])
+      const opened: string[] = []
+      const notified: Array<string | undefined> = []
+      const out = await reclaimExpired({
+        store,
+        now: 100,
+        openForResume: async (k, _runId, recheck) => {
+          await Promise.resolve()
+          if (change === 'renewed')
+            claims.exec('UPDATE writer_claims SET until = 101 WHERE session_key = ?', [k])
+          if (change === 'idle' || change === 'changed')
+            registers.exec('UPDATE registers SET seq = 8, data = ? WHERE session_key = ?', [
+              change === 'idle' ? 'null' : '{"step":2}',
+              k,
+            ])
+          if (change === 'same turn')
+            registers.exec('INSERT INTO registers VALUES (?, ?, ?, ?, ?)', [k, 'op.state', 'side', 8, 'null'])
+          if (recheck?.() === false) return null
+          opened.push(k)
+          // Model the new writer superseding the claim synchronously when admitted.
+          claims.exec('UPDATE writer_claims SET run_id = ?, until = 200 WHERE session_key = ?', [
+            'new-run',
+            k,
+          ])
+          return { session: { resume: async () => ({ state: 'resumed', actions: [] }) } }
+        },
+        notices: { emit: (_kind, info) => notified.push(info?.sessionId) },
+      })
+
+      const row = claims.get('SELECT run_id, until FROM writer_claims WHERE session_key = ?', ['busy'])
+      if (change === 'same turn') {
+        expect(out).toEqual([{ sessionKey: 'busy', lastSeq: 7, resumed: true, lastStep: 1 }])
+        expect(opened).toEqual(['busy'])
+        expect(notified).toEqual(['busy'])
+        expect(row).toEqual({ run_id: 'new-run', until: 200 })
+      } else {
+        expect(out).toEqual([])
+        expect(opened).toEqual([])
+        expect(notified).toEqual([])
+        expect(row).toEqual(
+          change === 'idle' ? undefined : { run_id: 'dead-run', until: change === 'renewed' ? 101 : 10 },
+        )
+      }
+    },
+  )
 
   it('treats an open turn on any lane as a turn to resume', async () => {
     const { tables, claims, registers, store } = fixture()

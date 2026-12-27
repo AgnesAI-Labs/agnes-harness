@@ -32,16 +32,6 @@ function deps(): DoctorCommandDeps {
 }
 
 describe('doctor command aggregation', () => {
-  it('fails Computer Use-only selectors closed before running ordinary doctor sections', async () => {
-    const d = deps()
-    const result = await doctorCommand(parseArgs(['doctor', 'storage', '--include', 'binary']), d)
-    expect(result).toEqual({
-      text: '--include and --skip are only supported by doctor computer-use',
-      json: [],
-      exitCode: 2,
-    })
-  })
-
   it('requires an explicit provider probe flag and keeps the ordinary doctor grammar closed', async () => {
     expect(parseArgs(['doctor', 'provider', '--probe']).probe).toBe(true)
     expect(parseArgs(['doctor', '--probe']).probe).toBe(true)
@@ -123,8 +113,12 @@ describe('doctor command aggregation', () => {
       mkdirSync(provider, { recursive: true, mode: 0o700 })
       chmodSync(join(d.home, 'secrets'), 0o700)
       const file = join(provider, 'default')
-      writeFileSync(file, 'doctor-private-canary', { mode: 0o644 })
-      mkdirSync(join(d.home, 'locks'), { mode: 0o755 })
+      const locks = join(d.home, 'locks')
+      writeFileSync(file, 'doctor-private-canary', { mode: 0o600 })
+      mkdirSync(locks, { mode: 0o700 })
+      // Set the unsafe fixture modes after creation so umask cannot mask them.
+      chmodSync(file, 0o644)
+      chmodSync(locks, 0o755)
       const result = await doctorCommand(parseArgs(['doctor', 'credentials']), d)
       expect(result.exitCode).toBe(1)
       expect(result.text).toContain('expectedMode=0600')

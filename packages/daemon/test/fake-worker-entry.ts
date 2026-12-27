@@ -1,6 +1,15 @@
-import { appendFileSync, createReadStream, mkdirSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect } from 'node:net'
 import { isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { PARSER_VERSION } from '@agnes/ai'
 import { fakeModel, stampFor } from '@agnes/ai/testkit'
 import type { ToolContext } from '@agnes/extension-api'
@@ -44,6 +53,47 @@ const { runWorker } = await import('../src/worker/main.js')
 
 const gateFd = Number(env.AGNES_GATE_FD ?? 3)
 const gate = Number.isInteger(gateFd) && gateFd >= 0 ? createReadStream('', { fd: gateFd }) : null
+
+function injectPermissionRunFaults(host: Awaited<ReturnType<typeof createTestHost>>['host'], dir: string) {
+  const createSession = host.createSession.bind(host)
+  host.createSession = async (options) => {
+    const session = await createSession(options)
+    const run = session.run.bind(session)
+    const fileKey = encodeURIComponent(session.key)
+    const faultFile = join(dir, `permission-run-fault-${fileKey}`)
+    const record = (stage: string) => appendFileSync(join(dir, `permission-runs-${fileKey}`), `${stage}\n`)
+    session.run = async (runOptions) => {
+      record('worker-run')
+      const fault = existsSync(faultFile) ? readFileSync(faultFile, 'utf8') : undefined
+      if (fault === 'fail-once' || fault === 'crash-before-core') rmSync(faultFile)
+      if (fault === 'crash-before-core') {
+        record('failed-before-core')
+        process.exit(85)
+      }
+      if (fault === 'fail-once' || fault === 'fail-always') {
+        record('failed-before-core')
+        throw new Error('fixture worker run failed before Core')
+      }
+      if (fault === 'hold-before-core') {
+        const deadline = performance.now() + 10_000
+        while (existsSync(faultFile)) {
+          if (performance.now() >= deadline) throw new Error('fixture run gate was not released')
+          await delay(10, undefined, { signal: runOptions.signal })
+        }
+      }
+      record('core-entry')
+      const outcome = await run(runOptions)
+      record(`core-return:${outcome.reason}`)
+      // The worker command dispatcher still awaits this call, so no reply can have been sent.
+      if (fault === 'lose-reply' && outcome.reason === 'completed') {
+        record('reply-dropped')
+        process.exit(86)
+      }
+      return outcome
+    }
+    return session
+  }
+}
 
 async function permissionFixture(dataDir: string): Promise<Partial<TestHostOptions>> {
   if (env.AGNES_FAKE_WORKER_PERMISSION !== '1' && env.AGNES_FAKE_WORKER_READ !== '1') return {}
@@ -195,6 +245,19 @@ void runWorker(
         writeFileSync(join(profile.dataDir, 'fixture-worker-pid'), String(process.pid))
       const { host } = await createTestHost({
         dataDir: profile.dataDir,
+        ...(env.AGNES_FAKE_WORKER_PERMISSION_PENDING_TTL_MS
+          ? {
+              presets: {
+                standard: {
+                  name: 'standard',
+                  extends: 'base',
+                  disclosure: 'standard',
+                  model: { route: { primary: 'default' } },
+                  approval: { pending_ttl_ms: Number(env.AGNES_FAKE_WORKER_PERMISSION_PENDING_TTL_MS) },
+                },
+              },
+            }
+          : {}),
         ...(env.AGNES_FAKE_WORKER_PERMISSION_AXIS === '1'
           ? { presets: (await import('@agnes/code')).presets }
           : {}),
@@ -381,6 +444,8 @@ void runWorker(
           },
         },
       })
+      if (env.AGNES_FAKE_WORKER_PERMISSION_RUN_FAULTS === '1')
+        injectPermissionRunFaults(host, profile.dataDir)
       return host
     },
   },

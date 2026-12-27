@@ -55,7 +55,10 @@ export async function settled(page: Page) {
               endTime: animation.effect?.getComputedTiming().endTime,
             })),
         })),
-      { message: 'Finite UI motion settles before accessibility and visual checks' },
+      {
+        message: 'Finite UI motion settles before accessibility and visual checks',
+        intervals: [100, 200, 250],
+      },
     )
     .toEqual({ preparing: false, animations: [] })
 }

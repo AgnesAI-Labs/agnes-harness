@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { extname, isAbsolute } from 'node:path'
 import { type AppServerParams, FILE_UPLOAD_PATH } from '@agnes/protocol'
-import { noncanonicalAssetPath } from './asset-path.js'
+import { noncanonicalAssetPath, originForm } from './asset-path.js'
 import { serveDeliverablePreview } from './deliverable-preview-frame.js'
 import { HISTORY_SEARCH_PATH, handleHistorySearch } from './history-route.js'
 import { serveMermaidPreview } from './mermaid-preview-frame.js'
@@ -216,9 +216,13 @@ export async function createWebServer(options: WebServerOptions): Promise<WebSer
         response.writeHead(403).end()
         return
       }
-      const requestUrl = new URL(request.url ?? '/', expectedOrigin)
+      if (!originForm(request.url)) {
+        response.writeHead(400).end()
+        return
+      }
+      const requestUrl = new URL(request.url, expectedOrigin)
       const assetPath = requestUrl.pathname
-      const rawAssetPath = (request.url ?? '/').split('?', 1)[0] ?? '/'
+      const rawAssetPath = request.url.split('?', 1)[0] ?? '/'
       const pluginAsset = assetPath === '/plugins' || assetPath.startsWith('/plugins/')
       const skinAsset = assetPath === '/skins' || assetPath.startsWith('/skins/')
       if (noncanonicalAssetPath(rawAssetPath, assetPath)) {
@@ -246,15 +250,28 @@ export async function createWebServer(options: WebServerOptions): Promise<WebSer
         return
       }
       if (requestUrl.pathname === HISTORY_SEARCH_PATH) {
-        const result = await handleHistorySearch({
-          method: request.method,
-          search: requestUrl.search,
-          origin: typeof request.headers.origin === 'string' ? request.headers.origin : undefined,
-          site: request.headers['sec-fetch-site'],
-          expectedOrigin: expectedOrigin.origin,
-          ...(options.historySearch ? { searchHistory: options.historySearch } : {}),
-        })
-        json(response, result.status, result.body)
+        const disconnected = () =>
+          request.aborted || request.socket.destroyed || response.destroyed || response.writableEnded
+        if (disconnected()) return
+        const controller = new AbortController()
+        const abort = () => controller.abort()
+        request.once('aborted', abort)
+        response.once('close', abort)
+        try {
+          const result = await handleHistorySearch({
+            method: request.method,
+            search: requestUrl.search,
+            origin: typeof request.headers.origin === 'string' ? request.headers.origin : undefined,
+            site: request.headers['sec-fetch-site'],
+            expectedOrigin: expectedOrigin.origin,
+            signal: controller.signal,
+            ...(options.historySearch ? { searchHistory: options.historySearch } : {}),
+          })
+          if (!controller.signal.aborted && !disconnected()) json(response, result.status, result.body)
+        } finally {
+          request.off('aborted', abort)
+          response.off('close', abort)
+        }
         return
       }
       if (requestUrl.pathname === WORKSPACE_PICKER_PATH) {
@@ -403,7 +420,7 @@ void poll();\n`,
         response.once('close', close)
         return
       }
-      const adminPath = request.url ?? ''
+      const adminPath = requestUrl.pathname
       if (
         adminPath.startsWith('/admin/api/') ||
         adminPath.startsWith('/admin/plugins/api/') ||
@@ -543,6 +560,10 @@ void poll();\n`,
     }
   })
   server.on('upgrade', (request, socket, head) => {
+    if (!originForm(request.url)) {
+      socket.destroy()
+      return
+    }
     void Promise.resolve(options.pluginStreams?.handleUpgrade(request, socket, head))
       .then((claimed) => {
         if (!claimed) socket.destroy()

@@ -216,6 +216,12 @@ it('embeds JSONL on the shared daemon, streams a turn, answers approval, and lea
     expect(JSON.parse(await readFile(join(home, 'daemon/owner.json'), 'utf8')).pid).toBe(owner.pid)
     const list = await second.call('_agnes/v1/session.list', {})
     expect(list.items.some((item: { sessionId: string }) => item.sessionId === session.sessionId)).toBe(true)
+    const input = { query: 'AGH_STDIO_APPROVED', title: '', workspace: '' }
+    const history = { items: [expect.objectContaining({ sessionId: session.sessionId })] }
+    expect(
+      await second.call('_agnes/v1/admin.history.searchCancelable', { requestId: 'stdio-1', input }),
+    ).toMatchObject(history)
+    expect(await second.call('_agnes/v1/admin.history.search', input)).toMatchObject(history)
     const signalled = new Promise<number | null>((done) => second.child.once('exit', done))
     if (windows) second.child.send('test:SIGTERM')
     else second.child.kill('SIGTERM')

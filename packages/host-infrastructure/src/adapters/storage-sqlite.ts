@@ -10,6 +10,7 @@ import {
   toSqlParams,
 } from './sqlite-event-codec.js'
 
+export { daemonOwnershipStamp } from './daemon-ownership-stamp.js'
 export { ownerFile } from './sqlite-event-codec.js'
 export { sqliteHistoryNode, sqliteHistoryRows } from './sqlite-history-rows.js'
 
@@ -41,12 +42,14 @@ import type { PersistenceSqliteSchemaObject } from '@agnes/extension-api'
 import { assertSessionTreeTableName } from '@agnes/host-common/session-tree-schema'
 import { jcs } from '@agnes/protocol'
 import { sqliteChildControl } from './child-control-sqlite.js'
+import { bindOwnerTable } from './daemon-ownership-stamp.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { sqliteContext } from './sqlite-context.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
 import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
+import { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import { bindSqliteHistoryReader } from './sqlite-history-rows.js'
 import { preserveLedgerText } from './sqlite-utf16-bindings.js'
 import {
@@ -139,6 +142,12 @@ export interface SqliteStorage extends StorageAdapter, ChildControlStore {
 
 const TABLE_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const MAX_LIMIT = SCAN_PAGE_MAX
+const artifactHistoryStamps = new WeakMap<SqliteStorage, (childKey: string) => symbol | undefined>()
+
+/** Observe storage changes for the daemon's existing scan. Authorization stays with the caller. */
+export function daemonArtifactHistoryStamp(storage: SqliteStorage, childKey: string): symbol | undefined {
+  return artifactHistoryStamps.get(storage)?.(childKey)
+}
 
 export function createSqliteStorage(opts: {
   file: string
@@ -151,11 +160,15 @@ export function createSqliteStorage(opts: {
   })
   const owned = ownerConnections()
   const grants = { active: new Map<string, string>(), idle: randomUUID() }
-  const storage = recoverableLedger(
+  const { storage, artifactHistoryStamp } = recoverableLedger(
     opts.file,
-    (db, retire) => openSqliteStorage(db, opts, owned, retire, grants),
+    (db, retire) => ({
+      storage: openSqliteStorage(db, opts, owned, retire, grants),
+      readHistoryMarker: sqliteHistoryReadMarker(db),
+    }),
     owned.close,
   )
+  artifactHistoryStamps.set(storage, artifactHistoryStamp)
   const openOnce = storage.open
   storage.open = async (key, claim) => {
     for (let attempt = 0; ; attempt++) {
@@ -307,10 +320,26 @@ function openSqliteStorage(
       params.push(...types)
     }
     const order = qy.order === 'desc' ? 'DESC' : 'ASC'
-    const own = preparedStatement(
-      db,
-      `SELECT ${lean ? LEAN_COLUMNS : '*'} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ${order} LIMIT ?`,
-    ).all(...params, take) as unknown as Row[]
+    const { fromSeq, toSeq } = qy
+    // Keep walking ancestry even when a layer cannot contribute rows. Keep list filters on
+    // the SQL path because the added upper bound can exceed SQLite's parameter limit.
+    const emptyInheritedRange =
+      seen.size > 1 &&
+      fromSeq !== undefined &&
+      toSeq !== undefined &&
+      Number.isSafeInteger(fromSeq) &&
+      Number.isSafeInteger(toSeq) &&
+      fromSeq > toSeq &&
+      typeof key === 'string' &&
+      (qy.lane === undefined || typeof qy.lane === 'string') &&
+      (qy.type === undefined || typeof qy.type === 'string') &&
+      (qy.order === undefined || qy.order === 'asc' || qy.order === 'desc')
+    const own = emptyInheritedRange
+      ? []
+      : (preparedStatement(
+          db,
+          `SELECT ${lean ? LEAN_COLUMNS : '*'} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ${order} LIMIT ?`,
+        ).all(...params, take) as unknown as Row[])
     let rows = lean ? leanEvents(own.map(rowToEvent)) : own.map(rowToEvent)
     if (parent) {
       const upper = qy.toSeq === undefined ? parent.boundarySeq : Math.min(qy.toSeq, parent.boundarySeq)
@@ -648,29 +677,33 @@ function openSqliteStorage(
     tables(owner: string): TableStore {
       const file = join(tablesDir, `${ownerFile(owner)}.db`)
       mkdirSync(tablesDir, { recursive: true })
-      const db = owned.open(file, (odb) => {
-        // Jobs/schedules are shared by daemon and worker, just like the ledger.
-        // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
-        odb.exec('PRAGMA busy_timeout = 5000')
-        odb.exec('PRAGMA journal_mode = WAL')
-        syncCheckpointsToMedium(odb)
-        for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
-          name: string
-        }[]) {
-          assertSessionTreeTableName(row.name)
-        }
-        // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
-        confineToOwnFile(odb)
-      })
+      const db = owned.open(
+        file,
+        (odb) => {
+          // Jobs/schedules are shared by daemon and worker, just like the ledger.
+          // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
+          odb.exec('PRAGMA busy_timeout = 5000')
+          odb.exec('PRAGMA journal_mode = WAL')
+          syncCheckpointsToMedium(odb)
+          for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
+            name: string
+          }[]) {
+            assertSessionTreeTableName(row.name)
+          }
+          // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
+          confineToOwnFile(odb)
+        },
+        owner,
+      )
       const use = <T>(fn: (db: DatabaseSync) => T) => owned.use(file, db, fn)
       const otx = <T>(fn: () => T): T => {
         return use(() => guardedTransaction(db, fn, (error) => owned.retire(file, db, error)))
       }
-      return {
+      const store: TableStore = {
         table(name: string): TableHandle {
           assertSessionTreeTableName(name)
           if (!TABLE_NAME.test(name)) throw new Error(`table name must match ${TABLE_NAME}: ${name}`)
-          return {
+          const table: TableHandle = {
             name,
             schema: () =>
               use(
@@ -703,8 +736,12 @@ function openSqliteStorage(
             },
             transaction: otx,
           }
+          bindOwnerTable(store, table)
+          return table
         },
       }
+      owned.bindStore(db, store)
+      return store
     },
   }
 }

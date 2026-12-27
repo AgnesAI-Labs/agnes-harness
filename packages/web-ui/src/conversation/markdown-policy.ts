@@ -65,15 +65,67 @@ export function protectEscapedMarkdownTags(source: string): {
   content: string
   literals: ReadonlyMap<string, string>
 } {
-  const literals = new Map<string, string>()
-  let index = 0
-  let prefix = '\uE000AGH_LITERAL_'
-  while (source.includes(prefix)) prefix += '_'
-  let fence: { char: string; length: number } | undefined
-  let inlineTicks = 0
-  let content = ''
-  for (const line of source.match(/[^\n]*(?:\n|$)/g) ?? []) {
+  const { content, literals } = scanEscapedMarkdownTags(source)
+  return { content, literals }
+}
+
+export interface MarkdownTagSnapshot {
+  source: string
+  offset: number
+  prefix: string
+  index: number
+  content: string
+  literals: ReadonlyMap<string, string>
+  fence: { char: string; length: number } | undefined
+  inlineTicks: number
+}
+
+function uniqueLiteralPrefix(source: string) {
+  // XMarkdown can split a token at an underscore while buffering unfinished emphasis.
+  const prefix = '\uE000AGHLITERAL'
+  if (!source.includes(prefix)) return prefix
+  const used = new Set<string>()
+  for (const match of source.matchAll(/\uE000AGHLITERAL\d+Z/g)) used.add(match[0])
+  let id = 0
+  while (used.has(`${prefix}${id}Z`)) id++
+  return `${prefix}${id}Z`
+}
+
+export function scanEscapedMarkdownTags(source: string, previous?: MarkdownTagSnapshot) {
+  const stable =
+    previous &&
+    source.length > previous.source.length &&
+    source.startsWith(previous.source) &&
+    !source.includes(previous.prefix, previous.source.length - previous.prefix.length + 1)
+      ? previous
+      : undefined
+  const prefix = stable?.prefix ?? uniqueLiteralPrefix(source)
+  let offset = stable?.offset ?? 0
+  let index = stable?.index ?? 0
+  let content = stable?.content ?? ''
+  let fence = stable?.fence
+  let inlineTicks = stable?.inlineTicks ?? 0
+  let literals: ReadonlyMap<string, string> = stable?.literals ?? new Map()
+  let writable: Map<string, string> | undefined
+  const checkpoint = (): MarkdownTagSnapshot => ({
+    source,
+    offset,
+    prefix,
+    index,
+    content,
+    literals,
+    fence,
+    inlineTicks,
+  })
+  let snapshot: MarkdownTagSnapshot | undefined
+  for (const line of source.slice(offset).match(/[^\n]*(?:\n|$)/g) ?? []) {
     if (!line) continue
+    if (line.endsWith('\n')) offset += line.length
+    else {
+      // The last line can change on append; snapshot before it and copy the map only on its first write.
+      snapshot = checkpoint()
+      writable = undefined
+    }
     const fenceMark = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(line)
     if (fence) {
       content += line
@@ -104,7 +156,11 @@ export function protectEscapedMarkdownTags(source: string): {
         const match = /^\\<[^>\n]*(?:>|(?=\n|$))/.exec(line.slice(cursor))
         if (match) {
           const key = `${prefix}${index++}\uE001`
-          literals.set(key, match[0].slice(1))
+          if (!writable) {
+            writable = new Map(literals)
+            literals = writable
+          }
+          writable.set(key, match[0].slice(1))
           content += key
           cursor += match[0].length
           continue
@@ -113,5 +169,5 @@ export function protectEscapedMarkdownTags(source: string): {
       content += line[cursor++]
     }
   }
-  return { content, literals }
+  return { content, literals, snapshot: snapshot ?? checkpoint() }
 }

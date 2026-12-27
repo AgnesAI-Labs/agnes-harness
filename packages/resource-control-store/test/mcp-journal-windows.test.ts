@@ -121,6 +121,8 @@ describe.skipIf(!windows)('MCP journal concurrent reads and commits', () => {
     }
     try {
       await store.seedLegacyPreset(profile, [definition])
+      const [managed] = await store.workerManaged(profile)
+      if (!managed) throw new Error('MCP server was not seeded')
       const failures: unknown[] = []
       for (let round = 0; round < 60; round++) {
         const outcomes = await Promise.allSettled([
@@ -129,7 +131,7 @@ describe.skipIf(!windows)('MCP journal concurrent reads and commits', () => {
             {
               serverId: definition.serverId,
               connectionState: 'ready',
-              observedRevision: 'a'.repeat(64),
+              observedRevision: managed.revision,
               catalogRevision: 'b'.repeat(64),
               toolCount: round,
               observedAt: new Date().toISOString(),

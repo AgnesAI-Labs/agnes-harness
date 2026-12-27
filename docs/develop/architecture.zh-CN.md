@@ -65,11 +65,11 @@ Daemon 根据会话和 lane 授权，跨 Worker 限制并发原件读取，Worke
 
 一次 prompt 经 SDK 到 daemon，路由到 session worker。Host 为该会话提供模型、工具、审批、沙箱、存储等接缝；Core 生成下一步、记录状态，再消费模型或工具结果。客户端读取事件或派生投影。取消、失败、停驻、恢复都由后台状态决定。
 
-Core 接受 Host 所有的平台适配器可选 `HostToolDispatchPort.preflight` 在 ToolRuntime 或插件执行前提供的 rejected-before-effect 诊断，或 Core 持有的 memory 审批回调在候选写入前签出的、本次调用专属的拒绝证明。此前其他受控效果或并发写入可能已开始，或已准入写入时，memory 证明不成立；CAS 和写后 metadata 失败仍为 unknown。Core 在运行时验证封闭且有界的 `RejectedBeforeEffectError` 数据，原子记录失败工具结果、`effect: "none"` 和 `error` 结算。可纠正的 `path`、`expected`、`issues` 同时进入模型可见文字和结构化数据。插件自报 `INVALID_PARAMS` 不构成无效果证明。适配器抛错、超时、断连、部分持久化及不完整返回继续保留不确定性；mutation/never-replay 调用结算为 unknown 并发起人工 reconciliation，不自动重派。
+Core 接受 Host 所有的平台适配器可选 `HostToolDispatchPort.preflight` 在 ToolRuntime 或插件执行前提供的 rejected-before-effect 诊断，或 Core 持有的 memory 审批回调在候选写入前签出的、本次调用专属的拒绝证明。此前其他受控效果或并发写入可能已开始，或已准入写入时，memory 证明不成立；CAS 和写后 metadata 失败仍为 unknown。Core 在运行时验证封闭且有界的 `RejectedBeforeEffectError` 数据，原子记录失败工具结果、`effect: "none"` 和 `error` 结算。可纠正的 `path`、`expected`、`issues` 同时进入模型可见文字和结构化数据。插件自报 `INVALID_PARAMS` 不构成无效果证明。适配器抛错、超时、断连、部分持久化及不完整返回继续保留不确定性；mutation/never-replay 调用结算为 unknown，不自动重派。
 
 ## 接缝与扩展
 
-人工决策只有一个持久化权威：`decision/state`。工具权限、未知结果核对、记忆审核、预算报价和 operation 审核都将不可变的审核对象绑定到 decision handle，再记录答复与消费。approval seam 负责送达问题；客户端和 deferred invocation 读取 decision register。机器 guardian 的策略审计仍是独立事实。扩展通过 `ctx.decisions.review` 审核一次性候选；脱离当前执行的记忆和 operation 候选会被撤回。人工核对答复只确认未知结果，不重放副作用。调用还在等待时给出的答复会随未知结果一起被消费并告知模型，批次和轮次继续；只有仍未答复的问题才让轮次挂起，挂起之后才到的答复会以 `approval-resume` 续接该轮并把答复告知模型（不重放该调用），挂起批次中尚未开始的调用以 `TOOL_NOT_STARTED` 结算。只有 Core 或 Host 持有的端口能证明失败发生在任何效果之前时，才判为确定失败、不发起核对：记忆审批回调，或管理桥在本次调用尚无其他效果时收到 daemon 的拒绝：`INVALID_PARAMS`，或对 `mcp_manage` 而言 daemon 只会在首次写入前给出的错误码（如 `MCP_DEFINITION_CONFLICT`、`MCP_EXECUTABLE_NOT_FOUND`）；结果会写明错误码和下一步做法。工具代码自己抛出的错误码不构成证明。不支持使用已移除审批事件格式的旧 ledger。
+人工决策只有一个持久化权威：`decision/state`。工具权限、记忆审核、验证器挂起、预算报价和 operation 审核都将不可变的审核对象绑定到 decision handle，再记录答复与消费。approval seam 负责送达问题；客户端和 deferred invocation 读取 decision register。机器 guardian 的策略审计仍是独立事实。扩展通过 `ctx.decisions.review` 审核一次性候选；脱离当前执行的记忆和 operation 候选会被撤回。Core 直接结算结果未知的调用，无需等待人工答复。重启后仍拦截同一写入，已授权的只读观察和无关操作可以继续。只有 Core 或 Host 持有的端口能证明失败发生在任何效果之前时，才判为确定失败、不发起核对：记忆审批回调，或管理桥在本次调用尚无其他效果时收到 daemon 的拒绝：`INVALID_PARAMS`，或对 `mcp_manage` 而言 daemon 只会在首次写入前给出的错误码（如 `MCP_DEFINITION_CONFLICT`、`MCP_EXECUTABLE_NOT_FOUND`）；结果会写明错误码和下一步做法。工具代码自己抛出的错误码不构成证明。不支持使用已移除审批事件格式的旧 ledger。
 
 Seam 是必要执行位置的实现，例如审批、计费、沙箱；其中七个是通过 `ctx.providers.register` 注册、用 `providers.<kind>: { provider }` 选择的 provider 种类，见 [Seam](../extend/seams.zh-CN.md)；缺失会以 `E_SEAM_MISSING` 拒绝，不能静默跳过。Extension 是可选贡献，例如工具、观察 hook、客户端槽位。它们虽可通过 Cordis 装配，但权限面并不相同。
 
@@ -85,6 +85,8 @@ PackageManager 产生已核验快照和治理状态；runtime target 组合普�
 
 MCP 控制面保存定义、信任与启用状态。session worker 从资源快照为每个合格服务器挂载 Host `ext:` 行，启动与轮次边界重载使用同一条 apply 路径；专用资源管理 service worker 使用 manager。OAuth 服务的连接在每个请求前读取保存的登录，具体调用链与限制见[MCP 运行方式](../guide/mcp.zh-CN.md#运行方式与版本)。
 
+已启用但仍需确认信任的服务器在重启时保持不可用。重连在派发前取消时，可以接受当前 worker 上此前已确认的安装发出的新观测。命令已派发且回执不确定时，daemon 通过常规快照应用确认活跃 worker 的实际安装。状态和工具目录依然受当前定义、信任和观测序号约束。
+
 Skills 包含磁盘/包资源治理与运行时 Cordis 贡献。当前共享 worker 承接 Skill 扫描/删除命令，Host 的 Skills 行可在资源变化后增量刷新；会话工作区仍决定可见磁盘 Skill。它与 MCP 的逐服务器行是不同的生命周期，不应推定所有 Skill 来源都各有独立 Host 行。
 
 ## App Server 与客户端
@@ -94,6 +96,8 @@ Skills 包含磁盘/包资源治理与运行时 Cordis 贡献。当前共享 wor
 AGH 的 App Server 为客户端提供共享的任务运行基础：daemon 管理会话与控制面，worker 承载执行，SDK 提供通信入口。开发自己的客户端时，从本仓的[API 合同](../reference/api.zh-CN.md)选择接入方式。
 
 daemon 依次取得 home owner lock、建立 stores 与快照、worker pool、私有 worker 监听、runtime adapters、重建客户端模块、结束 boot verification，再开放客户端监听并发布 discovery。各资源 owner 在 [AssemblyLifetime](../../packages/daemon/src/supervisor/assembly-lifetime.ts) 中只登记一份生命周期记录；启动中止与正常停止共用同一逆序列表：停止入口和计时器，在 worker grace 内排空，强制终止超时 worker，再释放资源，并等待退出恢复后释放所有权。仅用于启动的请求与引用端口，在初始化前和关闭后均拒绝调用。
+
+桌面端通过 IPC 启动器新建本地 Web daemon 时，可以传入仅用于这一次启动的 MCP 调度提示。生产 daemon 先恢复 Skills 和未完成的 MCP 操作、发布资源快照并恢复非远端 MCP 条目，再尝试接管新建共享 worker 的观测。复核通过后，即使某个远端 MCP 工具目录仍在连接，daemon 也可以开始服务客户端。首次使用该目录时仍由 worker 按原有规则等待。如果 worker 不支持交接或启动登记不全、已核实为同一组安装的首连预算在确认或回执传递期间到期，或持久状态已取代原批次，daemon 进行一轮同步恢复。每个条目必须仍符合日志中的恢复条件，已发布的资源快照也必须反映当前 MCP 设置，worker 才会重载。证据矛盾、worker 身份不符或控制面存储失败时拒绝启动。关停时取消并排空交接。该提示不代表桌面身份、权限或 MCP 可用。普通 CLI、Web 启动和远端 daemon 使用常规恢复。复用或重连 daemon 时沿用已有启动安排。
 
 ## 可复用场景的范围
 

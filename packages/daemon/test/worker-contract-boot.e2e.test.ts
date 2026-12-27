@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { type ResolvedProfile, resolveProfile } from '@agnes/host'
 import { publicErrorContract } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
 import { workerStderrEvidence } from '../src/supervisor/runtime-log.js'
@@ -30,6 +31,27 @@ it(
     const profile = await sourceProfile(root)
     const profileFile = join(root, 'profile.json')
     writeFileSync(profileFile, JSON.stringify(profile))
+    const snapshotPath = join(root, 'resources.json')
+    const definitionRevision = 'a'.repeat(64)
+    const snapshot = JSON.stringify({
+      version: 1,
+      mcpAuthority: 'resource-control',
+      skills: { control: { desired: [], trust: [] } },
+      mcp: [
+        {
+          definition: {
+            serverId: 'offline',
+            displayName: 'Offline fixture',
+            transport: { kind: 'http', url: 'http://127.0.0.1:1/mcp' },
+            secretBinding: { kind: 'none' },
+          },
+          revision: definitionRevision,
+          desired: 'enabled',
+          trust: 'trusted',
+        },
+      ],
+    })
+    writeFileSync(snapshotPath, snapshot)
     const config: DaemonConfig = {
       home: root,
       profileName: profile.name,
@@ -46,6 +68,7 @@ it(
     const auditEvidence = workerStderrEvidence()
     const auditKinds: string[] = []
     const auditCodes: string[] = []
+    const mcpStates: string[] = []
     let closeObserved = false
     let termination: { code: number | null; signal: NodeJS.Signals | null } | undefined
     let failure: { error: unknown } | undefined
@@ -53,6 +76,10 @@ it(
       config,
       profile,
       profileFile,
+      resourceBootstrap: {
+        snapshotPath,
+        mcpPolicy: { allowedExecutables: [], allowLoopbackHttp: false, localDaemon: true },
+      },
       clock: Date.now,
       workerEntry: fileURLToPath(new URL('../src/worker/main.ts', import.meta.url)),
       // Exercise the production default executable, including when PATH selects another Node.
@@ -81,6 +108,9 @@ it(
       }) as typeof spawn,
       onEvent: () => undefined,
       onRequest: async () => undefined,
+      onResourceStatus: ({ serverId, status }) => {
+        if (serverId === 'offline') mcpStates.push(status.connectionState)
+      },
       onRuntimeLog: (record) => {
         const line = JSON.stringify(record) ?? ''
         auditEvidence.push(Buffer.from(line))
@@ -94,7 +124,16 @@ it(
     const server = await listenUnix(config.workersSocketPath, (socket) => pool.adopt(socket))
     try {
       const worker = await pool.acquireSharedWorker()
-      expect(await worker.hello).toMatchObject({ workerKey: '@shared', profileHash: profile.hash })
+      expect(await worker.hello).toMatchObject({
+        workerKey: '@shared',
+        profileHash: profile.hash,
+        mcpObservation: worker.mcpObservation?.invitation,
+        mcpBootRegistration: {
+          snapshotRevision: createHash('sha256').update(snapshot).digest('hex'),
+          rows: [{ serverId: 'offline', revision: definitionRevision, installation: expect.any(Number) }],
+        },
+      })
+      await vi.waitFor(() => expect(mcpStates).toContain('unavailable'))
       const runtime = /AGH_TOOLCHAIN_RUNTIME (\{[^\n]+\})/.exec(stderr)?.[1]
       if (!runtime) throw new Error('Worker did not report its runtime')
       expect(JSON.parse(runtime)).toEqual({ version: process.version, execPath: process.execPath })

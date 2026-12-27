@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import {
   chmod,
@@ -17,9 +18,14 @@ import { packager } from '@electron/packager'
 import checksums from 'electron/checksums.json' with { type: 'json' }
 import { assertRuntime, root as repositoryRoot } from '../../../tools/toolchain/check.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.ts'
+import { buildComputerPreload } from '../../web/tools/build-computer-preload.ts'
+
+import { bundleWithHelper, defaultHelper } from './bundle-cu.mjs'
+import { desktopId, signDesktop, verifyRuntime } from './mac-release.mjs'
 
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
-const cliRuntime = fileURLToPath(new URL('../../cli/dist/local/', import.meta.url))
+const cliRuntime =
+  process.env.AGH_CU_DESKTOP_RUNTIME ?? fileURLToPath(new URL('../../cli/dist/local/', import.meta.url))
 const { arch, platform } = process // guards-allow-platform: build the native bundle for the current host.
 const windows = platform === 'win32'
 const nodeFilename = windows ? 'node.exe' : 'node'
@@ -44,7 +50,8 @@ async function desktopRuntimeVersion(directory) {
   if (!appVersion || typeof runtime.runtimeId !== 'string' || !/^[a-f0-9]{64}$/u.test(runtime.runtimeId)) {
     throw new Error(`Invalid CLI desktop runtime manifest. ${rebuildRuntime}`)
   }
-  return { version: runtime.version, appVersion }
+  verifyRuntime(directory, runtime)
+  return { version: runtime.version, appVersion, runtimeManifest: runtime }
 }
 
 async function packageDesktop() {
@@ -66,7 +73,10 @@ async function packageDesktop() {
   }
   const sourceRuntime = await realpath(cliRuntime)
   const sourceIdentity = await stat(sourceRuntime)
-  const { version, appVersion } = await desktopRuntimeVersion(sourceRuntime)
+  const { version, appVersion, runtimeManifest } = await desktopRuntimeVersion(sourceRuntime)
+
+  const target = defaultHelper(platform, arch, process.env.AGH_CU_BUILD)
+  if (target) return bundleWithHelper(target, version)
 
   const nodeBin = await realpath(process.execPath)
   const nodeInstallRoot = windows ? dirname(nodeBin) : dirname(dirname(nodeBin))
@@ -91,12 +101,16 @@ async function packageDesktop() {
       const packagedManifest = `${JSON.stringify({ name, productName, version, type, main })}\n`
 
       await cp(join(desktopRoot, 'src'), join(app, 'src'), { recursive: true })
+      const preload = await buildComputerPreload()
+      await mkdir(join(app, 'dist'))
+      await copyFile(preload, join(app, 'dist/titlebar.cjs'))
       await writeFile(join(app, 'package.json'), packagedManifest)
       await cp(sourceRuntime, runtime, { recursive: true })
       const copiedIdentity = await stat(sourceRuntime)
       if (sourceIdentity.dev !== copiedIdentity.dev || sourceIdentity.ino !== copiedIdentity.ino) {
         throw new Error('The CLI runtime changed during packaging. Retry after its build finishes.')
       }
+      assert.deepEqual((await desktopRuntimeVersion(runtime)).runtimeManifest, runtimeManifest)
       await mkdir(node)
       await copyFile(nodeBin, nodeExecutable)
       if (!windows) await chmod(nodeExecutable, 0o755)
@@ -104,9 +118,29 @@ async function packageDesktop() {
       await copyFile(join(repositoryRoot, 'LICENSE'), license)
       await copyFile(join(repositoryRoot, 'NOTICE'), notice)
 
+      const icon = join(work, 'Agnes.icns')
+      if (runtimeManifest.macCua?.channel === 'local') {
+        // The helper has already been verified against the build pin.
+        const { execFileSync } = await import('node:child_process')
+        const archive = join(
+          runtime,
+          'bundled-plugins/computer-use/native/agh-cu',
+          platform + '-' + arch,
+          'helper.zip',
+        )
+        await writeFile(
+          icon,
+          execFileSync('/usr/bin/unzip', [
+            '-p',
+            archive,
+            'AGH Computer Use.app/Contents/Resources/Control.icns',
+          ]),
+        )
+      }
       const [packagedApp] = await packager({
+        ...(runtimeManifest.macCua?.channel === 'local' ? { icon } : {}),
         name: productName,
-        appBundleId: 'com.agnesai.harness.desktop',
+        appBundleId: desktopId,
         appVersion,
         dir: app,
         out: output.staging,
@@ -124,6 +158,7 @@ async function packageDesktop() {
         win32metadata: { CompanyName: 'AgnesAI Labs' },
       })
       if (!packagedApp) throw new Error(`Electron Packager produced no application for ${platform}-${arch}.`)
+      if (runtimeManifest.macCua) signDesktop(join(packagedApp, `${productName}.app`), work, runtimeManifest)
       await output.commit()
       process.stdout.write(`Packaged Agnes Harness at ${join(outputRoot, basename(packagedApp))}\n`)
     } finally {

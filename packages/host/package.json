@@ -8,6 +8,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./internal/daemon-artifact-history-stamp": "./src/internal/daemon-artifact-history-stamp.ts",
+    "./internal/daemon-ownership-stamp": "./src/internal/daemon-ownership-stamp.ts",
     "./testkit": "./testkit/index.ts",
     "./testkit/context-quota": "./src/runtime/sessions/context-quota.ts",
     "./testkit/plugin-registration": "./testkit/plugin-registration.ts",
@@ -35,7 +37,6 @@
     "yaml": "2.9.0",
     "@agnes/host-common": "workspace:*",
     "@agnes/host-infrastructure": "workspace:*",
-    "@agnes/host-computer-use": "workspace:*",
     "@agnes/host-artifacts": "workspace:*",
     "@agnes/host-extensions": "workspace:*",
     "@agnes/host-providers": "workspace:*",

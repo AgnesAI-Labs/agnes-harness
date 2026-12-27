@@ -188,9 +188,8 @@ export function createWorkspaceController(
     })
     apply(await context.client.workspace.list())
     await context.list()
-    // Removing a folder archives its sessions, so the cached full list no longer matches.
+    // Removing a folder archives its sessions; the visible list owns the next read.
     sessionInventory.invalidate()
-    if (sessionInventory.getSnapshot().mode !== 'active') await sessionInventory.reload()
   }
 
   async function refreshPicker(): Promise<void> {

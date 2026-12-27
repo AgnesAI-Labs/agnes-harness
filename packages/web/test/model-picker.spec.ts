@@ -121,7 +121,17 @@ test('keeps model search and the selected row reachable below desktop chrome and
       )
       .toBe(true)
     if (viewport.height < 400) {
-      await expect(menu.getByRole('button', { name: '本会话' })).toBeInViewport({ ratio: 1 })
+      const toggle = menu.getByRole('button', { name: '本会话' })
+      await expect(toggle).toBeInViewport({ ratio: 1 })
+      await toggle.press('Enter')
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      await expect(search).toBeHidden()
+      await expect(list).toBeHidden()
+      await expect(menu.locator('#model-picker-context')).toBeVisible()
+      await toggle.press('Space')
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(search).toBeVisible()
+      await expect(list).toBeVisible()
     }
     const selected = menu.getByRole('option', { selected: true })
     await expect(selected).toBeInViewport({ ratio: 0.99 })

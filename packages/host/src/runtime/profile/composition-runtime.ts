@@ -28,7 +28,7 @@ import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../gen
 import { generationPackages, selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
 import { translateSessionFailure } from '../generation/seam-pins.js'
-import { liveResourceRow, pluginWorkspaceLayers, targetRows } from '../generation/target-code.js'
+import { liveResourceRow, pluginWorkspaceLayers } from '../generation/target-code.js'
 import { assertGenerationTrust } from '../generation/trust.js'
 import { combinedSecurityStatus } from '../lifecycle/admin-security-status.js'
 import type { Host, HostOptions } from '../lifecycle/host.js'

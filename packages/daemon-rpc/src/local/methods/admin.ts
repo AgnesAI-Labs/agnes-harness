@@ -10,7 +10,9 @@ import { type AdminMethodName, rpcError } from '@agnes/protocol'
 import type {
   AdminBundlesSave,
   AdminContextParams,
+  AdminHistoryCancelParams,
   AdminHistoryParams,
+  AdminHistorySearchCancelableParams,
   AdminMcpOAuthComplete,
   AdminMcpOAuthGet,
   AdminMemoryParams,
@@ -82,11 +84,41 @@ export function registerAppServerAdmin(
   register('_agnes/v1/admin.search.get', false, () => service.search('GET', 'search', {}))
   register('_agnes/v1/admin.search.save', true, (input) => service.search('PUT', 'search', input))
   register('_agnes/v1/admin.search.test', true, (input) => service.search('POST', 'search/test', input))
-  register('_agnes/v1/admin.history.search', false, async (input, ctx) => {
+  const activeHistory = new Set<{ principalId: string; requestId: string; controller: AbortController }>()
+  const findHistory = (principalId: string, requestId: string) =>
+    [...activeHistory].find((entry) => entry.principalId === principalId && entry.requestId === requestId)
+  const history = async (input: AdminHistoryParams, ctx: CallContext) => {
+    const { principalId } = ctx.conn
     const handle = await service.bindHistoryAudit(ctx)
-    const page = await service.history(input as AdminHistoryParams, handle)
-    requireLocalAdminAuthority(ctx, authority, false)
+    const page = await service.history(input, handle)
+    const verify = () => {
+      if (ctx.signal.aborted || ctx.conn.principalId !== principalId) throw rpcError('CAPABILITY_DENIED')
+      requireLocalAdminAuthority(ctx, authority, false)
+    }
+    verify()
+    ctx.beforeRespond?.(verify)
     return page
+  }
+  register('_agnes/v1/admin.history.search', false, (input, ctx) => history(input as AdminHistoryParams, ctx))
+  register('_agnes/v1/admin.history.searchCancelable', false, async (params, ctx) => {
+    const { requestId, input } = params as AdminHistorySearchCancelableParams
+    const { principalId } = ctx.conn
+    if (findHistory(principalId, requestId))
+      throw rpcError('INVALID_PARAMS', { reason: 'DUPLICATE_REQUEST_ID' })
+    if (activeHistory.size >= 8) throw rpcError('OVERLOADED')
+    const controller = new AbortController()
+    const entry = { principalId, requestId, controller }
+    activeHistory.add(entry)
+    try {
+      return await history(input, { ...ctx, signal: AbortSignal.any([ctx.signal, controller.signal]) })
+    } finally {
+      activeHistory.delete(entry)
+    }
+  })
+  register('_agnes/v1/admin.history.cancel', false, async (params, ctx) => {
+    const { requestId } = params as AdminHistoryCancelParams
+    findHistory(ctx.conn.principalId, requestId)?.controller.abort()
+    return {}
   })
   register('_agnes/v1/admin.plan', true, (input) => service.plan(input as AdminPlanParams))
   register('_agnes/v1/admin.mcp.oauth.get', false, (input) => service.getMcpOAuth(input as AdminMcpOAuthGet))

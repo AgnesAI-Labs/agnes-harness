@@ -31,6 +31,7 @@ import {
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
 import { mediaPng } from './helpers/request-media-png.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 async function copyLedger(opened: Awaited<ReturnType<typeof openSession>>) {
   const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
@@ -191,11 +192,11 @@ function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'imag
     } as never,
     toolName === 'computer_use'
       ? {
-          source: 'agnes/computer-use',
+          source: 'test/classified',
           trust: 'builtin',
           packageIdentity: '@agnes/base',
           packageVersion: '1.0.0',
-          executionDomain: 'host-computer-use',
+          executionDomain: 'workspace',
         }
       : { source: 'agnes/test-media', trust: 'builtin' },
   )
@@ -485,13 +486,17 @@ describe('Inference segment', () => {
     expect(provider.requests[0]?.tools.map((tool) => tool.name)).toContain('computer_use')
   })
 
-  it('offers no requiresUser tool in an unattended turn, refuses a call to one, and restores both in the next attended turn', async () => {
+  it('withholds native and requiresUser tools in unattended recovery, refuses user interaction and restores both when attended', async () => {
     const asked = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'shown' }] }))
     const registry = readRegistry()
     const read = readTool(asked) as ToolDef
     registry.add(
       { ...read, name: 'ask_user', meta: { ...read.meta, requiresUser: true } },
       { source: 'agnes/test-interaction', trust: 'builtin' },
+    )
+    registry.add(
+      { ...read, name: 'trusted_action', meta: { ...read.meta, isConcurrencySafe: false, replay: 'never' } },
+      reviewedAction(),
     )
     const provider = fakeProvider([toolTurn('ask_user', {}), textTurn('done'), textTurn('next')])
     const { session, log } = await openSession({ provider, registry })
@@ -504,10 +509,12 @@ describe('Inference segment', () => {
     // Recovery rebuilds the same catalog from the trigger message, not from process memory.
     await session.rehydrateTurn(session.op() as never)
     expect(session.turn?.snapshot.byName.has('ask_user')).toBe(false)
+    expect(session.turn?.snapshot.byName.has('trusted_action')).toBe(false)
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     const names = (i: number) => provider.requests[i]?.tools.map((tool) => tool.name)
     expect(names(0)).toContain('read')
     expect(names(0)).not.toContain('ask_user')
+    expect(names(0)).not.toContain('trusted_action')
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
       JSON.stringify(unattendedNote('English')).slice(1, -1),
     )
@@ -522,6 +529,7 @@ describe('Inference segment', () => {
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(names(2)).toContain('ask_user')
+    expect(names(2)).toContain('trusted_action')
     expect(provider.requests[2]?.system).toBe(provider.requests[0]?.system)
     const tail = JSON.stringify(provider.requests[2]?.messages.slice(-2))
     expect(tail).toContain('Unattended run\\nThis context item no longer applies.')
@@ -964,19 +972,19 @@ describe('Inference segment', () => {
   })
 
   it('classifies validated args once, persists the policy, and never reclassifies before execution', async () => {
-    const classify = vi.fn((args: { action: 'capture' | 'click' }) => ({
-      isReadOnly: args.action === 'capture',
-      isDestructive: args.action === 'click',
-      replay: args.action === 'capture' ? ('safe' as const) : ('never' as const),
-      requiresApproval: args.action === 'capture' ? ('never' as const) : ('destructive' as const),
-      approvalScopes: args.action === 'capture' ? [] : ['cua:input:background'],
+    const classify = vi.fn((args: { action: 'inspect' | 'update' }) => ({
+      isReadOnly: args.action === 'inspect',
+      isDestructive: args.action === 'update',
+      replay: args.action === 'inspect' ? ('safe' as const) : ('never' as const),
+      requiresApproval: args.action === 'inspect' ? ('never' as const) : ('destructive' as const),
+      approvalScopes: args.action === 'inspect' ? [] : ['workspace:update'],
     }))
     const execute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'captured' }] }))
     const def: ToolDef = {
-      name: 'computer_use',
-      description: 'computer use',
+      name: 'classified_workspace',
+      description: 'classified workspace tool',
       parameters: Type.Object(
-        { action: Type.Union([Type.Literal('capture'), Type.Literal('click')]) },
+        { action: Type.Union([Type.Literal('inspect'), Type.Literal('update')]) },
         { additionalProperties: false },
       ),
       meta: {
@@ -990,20 +998,20 @@ describe('Inference segment', () => {
         deferLoading: undefined,
         requiresApproval: 'destructive',
       },
-      policyVersion: 'computer-use-v1',
+      policyVersion: 'classified-v1',
       classify: classify as NonNullable<ToolDef['classify']>,
       execute,
     }
     const registry = new ToolRegistry()
     registry.add(def, {
-      source: 'agnes/computer-use',
+      source: 'test/classified',
       trust: 'builtin',
       packageIdentity: '@agnes/base',
       packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     const { session, log, provider } = await primed(
-      [toolTurn('computer_use', { action: 'capture' })],
+      [toolTurn('classified_workspace', { action: 'inspect' })],
       registry,
       {
         dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
@@ -1019,9 +1027,9 @@ describe('Inference segment', () => {
         isDestructive: false,
         replay: 'safe',
         requiresApproval: 'never',
-        policyVersion: 'computer-use-v1',
+        policyVersion: 'classified-v1',
       },
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     def.classify = () => {
       throw new Error('classifier was invoked twice')
@@ -1042,9 +1050,9 @@ describe('Inference segment', () => {
     const registry = new ToolRegistry()
     registry.add(
       {
-        name: 'computer_use',
-        description: 'computer use',
-        parameters: Type.Object({ action: Type.Literal('capture') }, { additionalProperties: false }),
+        name: 'classified_workspace',
+        description: 'classified workspace tool',
+        parameters: Type.Object({ action: Type.Literal('inspect') }, { additionalProperties: false }),
         meta: {
           requiresImageInput: true,
           isReadOnly: true,
@@ -1056,18 +1064,21 @@ describe('Inference segment', () => {
           deferLoading: undefined,
           requiresApproval: undefined,
         },
-        policyVersion: 'computer-use-v1',
+        policyVersion: 'classified-v1',
         classify: classify as NonNullable<ToolDef['classify']>,
         execute: async () => ({ content: [] }),
       },
       {
-        source: 'agnes/computer-use',
+        source: 'test/classified',
         trust: 'builtin',
         packageIdentity: '@agnes/base',
         packageVersion: '1.0.0',
       },
     )
-    const { session, log, provider } = await primed([toolTurn('computer_use', { action: 'click' })], registry)
+    const { session, log, provider } = await primed(
+      [toolTurn('classified_workspace', { action: 'update' })],
+      registry,
+    )
     Object.assign(provider, { models: () => [primaryModel(['text', 'image'])] })
     expect(await session.runInference()).toEqual({ phase: 'tools' })
     expect(classify).not.toHaveBeenCalled()
@@ -1578,6 +1589,134 @@ describe('Inference segment', () => {
       provenance: { kind: 'inference' },
     })
   })
+
+  it.each([
+    { code: 'RATE_LIMIT', hint: 2499, backoff: 1000, wait: 2499 },
+    { code: 'RATE_LIMIT', hint: 2500, backoff: 1000, wait: 2500 },
+    { code: 'RATE_LIMIT', hint: 2501, backoff: 1000, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 1000, backoff: 2500, wait: 2500 },
+    { code: 'RATE_LIMIT', hint: 1000, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: undefined, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 0, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: -1, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 1000.5, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 2500.5, backoff: 1000, wait: 2501 },
+    { code: 'TRANSPORT', hint: 2501, backoff: 1000, wait: 2501 },
+  ] as const)(
+    'settles $code with hint $hint ms and backoff $backoff ms independently of a 2500 ms model limit',
+    async ({ code, hint, backoff, wait }) => {
+      let now = 1_757_203_200_000
+      const provider = fakeProvider([
+        [
+          sent(),
+          usage(),
+          {
+            type: 'error',
+            reason: 'error',
+            code,
+            message: 'busy',
+            retryable: true,
+            ...(hint === undefined ? {} : { retryAfterMs: hint }),
+          },
+        ],
+        textTurn('retried'),
+      ])
+      const preset = presetDefaults()
+      preset.model.timeoutMs = 2500
+      preset.model.retry.baseDelayMs = backoff
+      const { session, log } = await openSession({ provider, preset, clock: () => now })
+      try {
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'go' }],
+          ...(wait <= 2500 ? { timeLimitMs: 2501 } : {}),
+        })
+        await session.acceptInput()
+        expect(await session.runInference()).toEqual({ phase: 'inference' })
+        const notBefore = now + wait
+        expect(session.op()?.phase).toMatchObject({
+          kind: 'inference',
+          gen: { status: 'retry_wait', attempt: 1, notBefore: new Date(notBefore).toISOString() },
+        })
+        now = notBefore - 1
+        await session.runInference()
+        expect(provider.calls).toBe(1)
+        now = notBefore
+        await session.runInference()
+        expect(provider.calls).toBe(2)
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(2)
+        expect(session.pendingEffects()).toEqual([])
+      } finally {
+        await session.close()
+      }
+    },
+  )
+
+  it.each(['resume', 'cancel'] as const)(
+    'can %s a persisted rate-limit wait after reopening',
+    async (mode) => {
+      let now = 1_757_203_200_000
+      const clock = () => now
+      const billed = vi.fn(async () => undefined)
+      const seams = fakeSeams({ billing: { record: billed } })
+      const first = await openSession({
+        provider: fakeProvider([
+          [
+            sent(),
+            usage(),
+            {
+              type: 'error',
+              reason: 'error',
+              code: 'RATE_LIMIT',
+              message: 'busy',
+              retryable: true,
+              retryAfterMs: 2500,
+            },
+          ],
+        ]),
+        clock,
+        seams,
+      })
+      first.session.preset.model.timeoutMs = 2500
+      try {
+        await first.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+        await first.session.acceptInput()
+        expect(await first.session.runInference()).toEqual({ phase: 'inference' })
+      } finally {
+        await first.session.close()
+      }
+
+      const provider = fakeProvider([textTurn('retried')])
+      const { session, log } = await openSession({
+        provider,
+        storage: first.storage,
+        writerRunId: 'replacement',
+        clock,
+        seams,
+      })
+      try {
+        session.preset.model.timeoutMs = 1000
+        await session.resume()
+        now += 2499
+        await session.step()
+        expect(provider.calls).toBe(0)
+        if (mode === 'cancel') await session.abort(actor)
+        now += 1
+        const signal = new AbortController().signal
+        expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+          reason: mode === 'resume' ? 'completed' : 'aborted',
+        })
+        const count = mode === 'resume' ? 1 : 0
+        expect(provider.calls).toBe(count)
+        expect(billed).toHaveBeenCalledTimes(count + 1)
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(count + 1)
+        expect(await log.scan({ type: 'effect/settled', limit: 5 })).toHaveLength(count + 1)
+        expect(session.pendingEffects()).toEqual([])
+      } finally {
+        await session.close()
+      }
+    },
+  )
 
   it.each([
     ['TIMEOUT', false],
@@ -2765,31 +2904,34 @@ it('exhausts the empty-output retry budget without claiming completion', async (
   expect((await log.scan({ type: 'cost/ledger', limit: 10 })).length).toBe(2)
 })
 
-it('retains the provider error for a retry delay outside the representable timer horizon', async () => {
-  const provider = fakeProvider([
-    [
-      {
-        type: 'error',
+it.each([Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, Number.MAX_VALUE])(
+  'retains the provider error for an invalid or unrepresentable retry delay (%s)',
+  async (retryAfterMs) => {
+    const provider = fakeProvider([
+      [
+        {
+          type: 'error',
+          reason: 'error',
+          code: 'RATE_LIMIT',
+          message: 'capacity exhausted',
+          retryable: true,
+          retryAfterMs,
+        },
+      ],
+    ])
+    const { session } = await openSession({ provider })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
         reason: 'error',
-        code: 'RATE_LIMIT',
-        message: 'capacity exhausted',
-        retryable: true,
-        retryAfterMs: Number.MAX_VALUE,
-      },
-    ],
-  ])
-  const { session } = await openSession({ provider })
-  try {
-    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
-    expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
-      reason: 'error',
-      error: { code: 'RATE_LIMIT' },
-    })
-    expect(provider.calls).toBe(1)
-  } finally {
-    await session.close()
-  }
-})
+        error: { code: 'RATE_LIMIT', message: 'capacity exhausted. Retry wait exceeds the supported limit' },
+      })
+      expect(provider.calls).toBe(1)
+    } finally {
+      await session.close()
+    }
+  },
+)
 
 it.each(['primary', 'custom'])(
   'keeps %s context tokens independent of PNG compression and its financial upper bound',

@@ -1,4 +1,9 @@
-export { historyIndexPath, openHistoryIndex, searchHistoryDirectory } from './directory.js'
+export {
+  createHistoryDirectoryReader,
+  historyIndexPath,
+  openHistoryIndex,
+  searchHistoryDirectory,
+} from './directory.js'
 export {
   HISTORY_DENIED,
   HISTORY_FAILED,

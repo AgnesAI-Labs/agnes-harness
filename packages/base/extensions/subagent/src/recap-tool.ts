@@ -426,6 +426,8 @@ export const subagentRecapTool = defineTool({
         content: [{ type: 'text', text: `unknown child ${childKey}` }],
       }
     }
+    // A full-tree recap can include sibling artifacts and status. Derive the allowlist and summary
+    // from the selected subtree so both describe the same scope.
     const allowedArtifactPaths = [
       ...new Set(scopedSubtasks.flatMap((t) => t.artifacts.map((a) => a.path))),
     ].sort()

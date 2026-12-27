@@ -107,6 +107,7 @@ export interface SettingsHost {
   readonly health: Pick<HealthBoard, 'claim'>
   /** Resolves a configured role model against the live model catalog; rejects when the model cannot be used. */
   resolveModel(model: RoleModel): Promise<unknown>
+  syncModel?(block: 'eval' | 'executor'): void
   readonly lifetime: AbortSignal
   /** Session manager through which the main Session is notified of saved settings. */
   readonly sessions: SessionNotices
@@ -259,6 +260,7 @@ export class Settings {
     const old = store.settings()
     const settings = rules.merge(old, parsed, id)
     if (JSON.stringify(SettingsSchema.parse(settings)) === JSON.stringify(old)) {
+      if (block === 'eval' || block === 'executor') this.host.syncModel?.(block)
       // An operator may repair the wrapper's authentication, or log the agent's CLI in as another account, without
       // changing its saved path.
       const restarting = (block === 'source:feishu' || block === 'source:github') && origin === 'panel'
@@ -296,6 +298,7 @@ export class Settings {
       if (origin !== 'tool') sessions.notify(...settingsNotice(block, changedPaths(old, settings)))
       if (before !== after) engine.policyChanged(before, after, effects)
     })
+    if (block === 'eval' || block === 'executor') this.host.syncModel?.(block)
     // Rewrite worker command shims immediately when `blockedCommands` changes.
     const blocked = settings.executor.blockedCommands
     const changed = blocked.join(' ') !== old.executor.blockedCommands.join(' ')

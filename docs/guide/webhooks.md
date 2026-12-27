@@ -10,6 +10,10 @@ The endpoint is **off by default**. Save an explicit path such as `/hooks/events
 
 ## Rules and prompts
 
+The `agent` field names a session preset, not a permission level. New rules in the Web editor use `standard`. Only the exact legacy value `workspace-write` in saved rules or older clients maps to `standard` for both live and test deliveries. Both use `permission: default` and keep the rule's workspace, bundles and approval settings.
+
+Use a preset available in your deployment, including custom presets. Without selected bundles, the daemon checks the deployment's allowed presets on save. A selected bundle can supply its own preset, which the Host checks when opening the session. Invalid names, `read-only`, `full-access` and `permission-*` overlays are rejected, never replaced with a default preset.
+
 Rules match the provider event type and all field matches, choosing the first matching rule in ascending rule-id order. Supported field paths are `$.issue.title`, `$.repository.full_name` and array indexes such as `$.commits[0].message`; evaluation, wildcards and recursive descent are unsupported. Field-match values use exact JSON equality.
 
 The public `@agnes/extension-api` contract exposes `WebhookTriggerProvider` and `webhookTriggerKind` (`webhook-trigger`, process scope). Official GitHub and generic implementations verify raw bytes and resolve only secret references; rules and session admission remain daemon-owned. The local `_agnes/v1/admin.triggers` method manages rules, endpoint configuration and sample deliveries. The browser uses the same-origin `/api/triggers` adapter.
