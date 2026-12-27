@@ -228,7 +228,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
       installedPanel.locator(
         '[data-testid="plugin-browser"] .agnes-settings-list > [data-testid="plugin-capability-row"]',
       ),
-    ).toHaveCount(3)
+    ).toHaveCount(2)
 
     const geometry = await installedPanel.evaluate((panel, inlineToolbar) => {
       const rect = (el: Element | null | undefined) => {
@@ -270,11 +270,10 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     const viewport = `${vp.width}x${vp.height}`
     expect(Math.abs(leadingControls.left - browser.left), `${viewport} list left edge`).toBeLessThanOrEqual(1)
     expect(Math.abs(toolbar.right - browser.right), `${viewport} list right edge`).toBeLessThanOrEqual(1)
-    expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'computer-use', 'subagents'])
-    const [capSearch, capComputerUse, capSubagents] = capabilityRows
-    if (!capSearch || !capComputerUse || !capSubagents) throw new Error('Expected 3 capability rows')
-    expect(capSearch.top).toBeLessThan(capComputerUse.top)
-    expect(capComputerUse.top).toBeLessThan(capSubagents.top)
+    expect(capabilityRows.map((row) => row.id)).toEqual(['search', 'subagents'])
+    const [capSearch, capSubagents] = capabilityRows
+    if (!capSearch || !capSubagents) throw new Error('Expected 2 capability rows')
+    expect(capSearch.top).toBeLessThan(capSubagents.top)
     if (firstInstalledPlugin) {
       expect(capSubagents.top).toBeLessThan(firstInstalledPlugin.top)
       for (const row of capabilityRows) {
