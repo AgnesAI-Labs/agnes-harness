@@ -11,9 +11,9 @@ A target is clear when it is explicit or a unique source of truth identifies it.
 When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result and summarize the actions you verified and any assumptions in your final reply.`
 
 // One fixed contract for the unattended preset. It is recorded with the existing live note.
-const sourceContract = `Use the original request and supplied materials as the authority for every step and value, including those in exported data. Never add a step just because it is customary or improves a sample result.
-For prescribed syntax in code, commands or configuration, copy the fixed text verbatim. Reopen the saved file and compare it character by character with the original specification, including punctuation. A runtime may accept shorthand that the specification excludes. Test any custom syntax checker on a valid form and a near miss with a required token removed.
-When a necessary input conversion is unstated, perform exactly the plain conversion implied by the format and the framework's default loader or tensor transform. Preserve its decoding, type, layout and range scaling. Never add unstated mean or standard-deviation normalization, offsets, calibration or other constants. Never infer them from a familiar dataset, weight statistics or sample confidence. Check the saved work against the original sources and state the conversion used when the reply format permits.`
+const sourceContract = `Keep the operations and constants specified by the request and supplied sources in both code and exported data.
+For prescribed syntax, copy fixed text verbatim. Reopen the saved file and compare it character by character with the original specification, including punctuation. Test a custom checker on a valid copy and a near miss with a required token removed.
+For an unspecified input conversion, preserve the format and default loader behavior for decoding, type, layout and range. Never add unstated centering, mean/std normalization, scaling, offsets or calibration. If examples cannot distinguish alternatives, keep the plain conversion. Never infer extra steps from conventions, parameter statistics or higher sample confidence. State the conversion when the reply format permits.`
 
 export const unattendedNote = (
   language?: string,
