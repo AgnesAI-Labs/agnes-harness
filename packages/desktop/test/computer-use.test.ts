@@ -79,6 +79,7 @@ it.each([
   let animation = true
   let systemInput = false
   let disconnected = false
+  let unavailable = mode === 'helper-unavailable'
   const controller = computerUseController(
     paths,
     dialog,
@@ -100,7 +101,7 @@ it.each([
       expect(entry).toBe(paths.entry)
       expect(options.env.AGH_HOME).toBe(dir)
       commands.push(args.join(' '))
-      if (mode === 'helper-unavailable' && args[0] === 'computer-use') {
+      if (unavailable && args[0] === 'computer-use') {
         if (args[1] === 'install') throw Error('UPDATE_DEFERRED')
         return { stdout: '{"installed":false,"ready":false}' }
       }
@@ -221,7 +222,10 @@ it.each([
     },
   )
   if (mode === 'helper-unavailable') {
-    await expect(controller.defaults()).rejects.toThrow('UPDATE_DEFERRED')
+    const startup = controller.defaults()
+    expect(await controller.enabled()).toBe(false)
+    await expect(startup).rejects.toThrow('UPDATE_DEFERRED')
+    expect(await controller.enabled()).toBe(false)
     expect(await controller.status()).toMatchObject({
       enabled: true,
       helper: false,
@@ -229,6 +233,9 @@ it.each([
       grants: [],
     })
     await expect(controller.handle('permissions', 'accessibility')).rejects.toThrow()
+    unavailable = false
+    await controller.handle('enable')
+    expect(await controller.enabled()).toBe(true)
     expect(messages).toEqual([])
     return
   }

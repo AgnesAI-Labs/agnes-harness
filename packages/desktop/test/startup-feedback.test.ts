@@ -13,11 +13,12 @@ const { app, dialog, openExternal, prepareWorkbench, rememberPort, startWorkbenc
   }),
 )
 
+const initializeControl = vi.fn(async () => {})
 const historyBinding = vi.fn()
 let nativeRelease: 'macRelease' | 'windowsRelease' | undefined
 vi.mock('../src/computer-transport.mjs', () => ({ computerTransport: () => nativeRelease && {} }))
 vi.mock('../src/computer-use.mjs', () => ({
-  computerUseController: () => ({ defaults: async () => {} }),
+  computerUseController: () => ({ defaults: initializeControl }),
 }))
 vi.mock('../src/computer-access.mjs', () => ({
   computerAccess: () => ({}),
@@ -211,18 +212,27 @@ async function finishFeedbackLoad(feedback: TestWindow) {
 it.each(['macRelease', 'windowsRelease'] as const)(
   'binds %s Computer Use to the workbench origin',
   async (channel) => {
+    const setup = Promise.withResolvers<void>()
+    initializeControl.mockReturnValueOnce(setup.promise)
     nativeRelease = channel
     packaged = true
     await start()
     ready.resolve({ url: url + '?source=desktop' })
     await vi.advanceTimersByTimeAsync(0)
     expect(dialog.showErrorBox).not.toHaveBeenCalled()
+    expect(initializeControl).toHaveBeenCalled()
     expect(historyBinding.mock.calls[0]?.[1]).toBe(new URL(url).origin)
     expect(windows[0]?.options.webPreferences?.additionalArguments).toEqual([
       `--agh-desktop-origin=${new URL(url).origin}`,
       '--agh-control',
       '--agh-release-review',
     ])
+    windows[0].finishWorkbenchLoad()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(windows[0].visible).toBe(true)
+    expect(windows).toHaveLength(1)
+    setup.resolve()
+    await vi.advanceTimersByTimeAsync(0)
   },
 )
 

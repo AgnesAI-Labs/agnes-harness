@@ -25,7 +25,11 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   const text = (cn, en) => (zh ? cn : en)
   let busy = false
   let guide
+  let initializing
+  let setupFailed = false
+  const lifetime = new AbortController()
   async function run(...args) {
+    lifetime.signal.throwIfAborted()
     const { stdout } = await execute(paths.node, [paths.entry, ...args], {
       cwd: paths.workspace,
       env: {
@@ -33,7 +37,9 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         AGH_HOME: paths.home,
         ...(args[0] === 'computer-use' && args[1] === 'status' ? { AGH_DESKTOP_CHILD: '1' } : {}),
       },
-      ...(args.includes('permissions') ? { signal: guide.signal } : { timeout: 60000 }),
+      ...(args.includes('permissions')
+        ? { signal: guide.signal }
+        : { timeout: 60000, signal: lifetime.signal }),
       maxBuffer: 4 * 1024 * 1024,
     })
     return stdout
@@ -62,7 +68,18 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     }
     throw Error('Activation failed')
   }
-  async function defaults() {
+  function defaults() {
+    initializing ??= initialize()
+      .catch((error) => {
+        setupFailed = true
+        throw error
+      })
+      .finally(() => {
+        initializing = undefined
+      })
+    return initializing
+  }
+  async function initialize() {
     const row = await plugin()
     if (!row) return enable()
     if (!bundled(row)) return
@@ -180,7 +197,11 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     return result.response === 1
   }
   async function change(action, value) {
-    if (action === 'enable') return enable()
+    if (action === 'enable') {
+      await enable()
+      setupFailed = false
+      return
+    }
     if (action === 'disable') {
       if (
         !(await confirm(
@@ -249,11 +270,17 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   }
   return {
     defaults,
+    dispose() {
+      lifetime.abort()
+      guide?.cancel()
+    },
     cancelGuide: () => guide?.cancel(),
     status,
     summary,
-    enabled: async () => active(await plugin()),
+    enabled: async () => !initializing && !setupFailed && active(await plugin()),
     async handle(action, value) {
+      // Only control requests wait for startup. Keep settings available for repair after a failure.
+      if (initializing) await initializing.catch(() => {})
       if (action === 'status') return status()
       if (action === 'summary') return summary()
       if (busy) throw Error('Busy')

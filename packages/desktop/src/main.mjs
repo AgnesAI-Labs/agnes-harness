@@ -756,7 +756,7 @@ export function bindComputerCards(ipc, window, local, visible) {
   return { ask, navigate, close, pending: () => !!mounted }
 }
 
-async function installComputerAccess(paths, origin, transport) {
+function installComputerAccess(paths, origin, transport) {
   const css = readFileSync(new URL('./computer-card.css', import.meta.url), 'utf8')
   function local(event) {
     const contents = mainWindow?.webContents
@@ -797,7 +797,7 @@ async function installComputerAccess(paths, origin, transport) {
     bindHandoffs(ipcMain, () => mainWindow, local, visible, css),
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
-  await controller
+  void controller
     .defaults()
     .catch(() => console.warn('Could not initialize Computer Use. Retry from Plugins.'))
   const close = bindSubmissionReview(paths, ipcMain, access, {
@@ -842,7 +842,7 @@ async function installComputerAccess(paths, origin, transport) {
   })
   app.once('will-quit', () => {
     cards.close()
-    controller.cancelGuide()
+    controller.dispose()
     close()
   })
   ipcMain.handle('agh:control:settings', async (event, action, value) => {
@@ -921,7 +921,7 @@ async function launch() {
   ) {
     windowConfig.control = true
     windowConfig.review = reviewArgument(paths)
-    await installComputerAccess(paths, launchUrl.origin, transport)
+    installComputerAccess(paths, launchUrl.origin, transport)
   }
 
   const recoverWorkbench = async () => {
