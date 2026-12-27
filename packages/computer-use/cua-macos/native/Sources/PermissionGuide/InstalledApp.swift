@@ -17,7 +17,14 @@
     #else
       static let filename = "AGH Computer Use.app"
     #endif
-    static let relativePath = "Library/Application Support/Agnes Harness/Computer Use/" + filename
+    static let base = "Library/Application Support/Agnes Harness/Computer Use/"
+    #if AGH_RELEASE
+      // Derive the immutable installation directory from this signed executable, never a caller path.
+      static let generation = try? IndependentLaunch.runtime()
+      static let relativePath = base + (generation ?? "") + "/" + filename
+    #else
+      static let relativePath = base + filename
+    #endif
     private let app: URL
     private let executable: URL
     private let bundleFile: FileID
@@ -41,6 +48,9 @@
       guard getuid() == geteuid(), let home = getpwuid(getuid())?.pointee.pw_dir else {
         throw Refusal.forbidden
       }
+      #if AGH_RELEASE
+        guard Self.generation != nil else { throw Refusal.forbidden }
+      #endif
       app = URL(fileURLWithPath: String(cString: home), isDirectory: true)
         .appendingPathComponent(Self.relativePath, isDirectory: true)
       executable = app.appendingPathComponent("Contents/MacOS/AGH Computer Use", isDirectory: false)

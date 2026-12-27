@@ -148,6 +148,7 @@ it.each([
             available: true,
             connection: 'verified',
             desktopPeer: 'verified',
+            app: `/fixture/${'a'.repeat(64)}/AGH Computer Use.app`,
             ready: mode === 'incomplete-probe' ? undefined : screenRecording,
             permissions: { accessibility: true, screenRecording },
           }),
@@ -221,6 +222,7 @@ it.each([
       return { stdout: '{"installed":true,"available":true,"ready":true}' }
     },
   )
+  if (mode === 'guide') expect((await controller.status()).helperGeneration).toBe('a'.repeat(64))
   if (mode === 'helper-unavailable') {
     const startup = controller.defaults()
     expect(await controller.enabled()).toBe(false)

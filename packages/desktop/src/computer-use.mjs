@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { inheritedEnvironment } from './runtime.mjs'
@@ -144,6 +144,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       ? device.desktopPeer
       : 'unavailable'
     const verified = connection === 'verified' && device?.installed === true
+    const generation = verified && typeof device.app === 'string' ? basename(dirname(device.app)) : ''
     const permissions = {}
     for (const key of Object.keys(panes)) {
       const value = device?.permissions?.[key]
@@ -163,6 +164,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       requested: row?.desired === 'enabled',
       helper: device?.installed === true,
       developmentHelper: paths.macDevelopment === true,
+      ...(/^[a-f0-9]{64}$/.test(generation) && { helperGeneration: generation }),
       probeFailed,
       helperUnverified,
       inputIsolated: verified && device.inputIsolated === true,

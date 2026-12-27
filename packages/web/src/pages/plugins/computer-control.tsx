@@ -290,6 +290,7 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
     ],
   ]
   const helperName = state?.developmentHelper ? 'AGH Computer Use Dev.app' : 'AGH Computer Use.app'
+  const helperPath = state?.helperGeneration ? `${state.helperGeneration}/${helperName}` : helperName
   const windows = state?.platform === 'win32'
   const runtimeProblem =
     !!state?.enabled &&
@@ -417,8 +418,8 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                   <SettingsItem
                     label={t('检查当前版本的授权', 'Check access for this version')}
                     description={t(
-                      `请先按系统提示退出并重新打开应用。若更新后仍未生效，开关可能对应旧版本。请仅在未生效的权限列表中移除旧条目，再添加 ~/Library/Application Support/Agnes Harness/Computer Use/${helperName} 并打开开关。`,
-                      `Follow any macOS prompts to quit and reopen the app. After an update, the switch may still refer to an older build. In the affected permission list only, remove the old entry, then add ~/Library/Application Support/Agnes Harness/Computer Use/${helperName} and turn it on.`,
+                      `请先按系统提示退出并重新打开应用。若更新后仍未生效，开关可能对应旧版本。请仅在未生效的权限列表中移除旧条目，再添加 ~/Library/Application Support/Agnes Harness/Computer Use/${helperPath} 并打开开关。`,
+                      `Follow any macOS prompts to quit and reopen the app. After an update, the switch may still refer to an older build. In the affected permission list only, remove the old entry, then add ~/Library/Application Support/Agnes Harness/Computer Use/${helperPath} and turn it on.`,
                     )}
                   >
                     {!guiding && (

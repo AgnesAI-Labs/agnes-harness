@@ -10,8 +10,10 @@ import {
   present,
   remove,
   requireSafe,
+  stage,
   type Tree,
 } from './files.js'
+import { type paired, verifyApp } from './pair.js'
 import { type Copy, type RecordState, rootId, type Save } from './registry.js'
 
 type Verify = (path: string, copy: Copy) => Tree
@@ -24,6 +26,38 @@ function health(app: string) {
   })
   if (result.status !== 0 || result.stdout?.toString().trim() !== 'agh-cu-v2')
     throw new Error('HEALTH_CHECK_FAILED')
+}
+
+// A crash between publication and registry commit can leave an unregistered
+// generation. Reuse it only after verifying the entire incoming signed tree.
+export function publishGeneration(
+  dir: string,
+  app: string,
+  target: ReturnType<typeof paired>,
+  signal?: AbortSignal,
+) {
+  if (present(app)) {
+    const root = verifyApp(app, target)
+    health(app)
+    signal?.throwIfAborted()
+    requireSafe(verifyApp(app, target) === root)
+    return root
+  }
+  const candidate = stage(dir, target.tree, (path) => verifyApp(path, target))
+  const root = rootId(candidate)
+  try {
+    health(candidate)
+    signal?.throwIfAborted()
+    requireSafe(verifyApp(candidate, target) === root)
+    moveExclusive(candidate, app)
+  } catch (error) {
+    if (present(candidate) && verifyApp(candidate, target) === root) remove(candidate, target.tree)
+    throw error
+  } finally {
+    rmdirSync(dirname(candidate))
+  }
+  requireSafe(verifyApp(app, target) === root)
+  return root
 }
 
 function location(path: string) {

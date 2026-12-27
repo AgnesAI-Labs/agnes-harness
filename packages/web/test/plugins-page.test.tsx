@@ -1287,6 +1287,7 @@ it('offers only missing Mac grants and manages approved permissions without anot
       helper: true,
       available: true,
       connection: 'verified',
+      helperGeneration: 'a'.repeat(64),
       ready: permissions.accessibility && permissions.screenRecording,
       permissions: { ...permissions },
       mode: 'app',
@@ -1344,7 +1345,7 @@ it('offers only missing Mac grants and manages approved permissions without anot
     await act(async () => recovery.click())
     expect(recovery.getAttribute('aria-expanded')).toBe('true')
     expect(panel.textContent).toContain(
-      '~/Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app',
+      `~/Library/Application Support/Agnes Harness/Computer Use/${'a'.repeat(64)}/AGH Computer Use.app`,
     )
     const recheck = Array.from(panel.querySelectorAll('button')).find((b) =>
       /重新检测权限|Recheck permissions/.test(b.textContent ?? ''),

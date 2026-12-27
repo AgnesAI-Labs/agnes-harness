@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { withLease } from '../src/device.js'
@@ -168,7 +168,7 @@ function fixture(
       keyId,
     }),
   )
-  const signingKey = debugIdentity ? generateKeyPairSync('ed25519') : key
+  const signingKey = debugIdentity || channel !== 'debug' ? generateKeyPairSync('ed25519') : key
   return {
     ...(debugIdentity ? { debugIdentity, debugSequence: sequence } : {}),
     manifest: manifest.toString('base64'),
@@ -247,7 +247,7 @@ mac('retires only the verified history owner before releasing a shared app', () 
     join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use Dev.app'),
   )
   expect(packaged.app).toBe(
-    join(home, 'Library/Application Support/Agnes Harness/Computer Use/AGH Computer Use.app'),
+    join(home, 'Library/Application Support/Agnes Harness/Computer Use', sha(Buffer.from('1')), name),
   )
   const root = lstatSync(packaged.app).ino
   renameSync(packaged.app, legacy)
@@ -265,7 +265,13 @@ mac('retires only the verified history owner before releasing a shared app', () 
     expect(macInstaller({ ...local, ...change } as MacPayload, home, a).verify).toThrow(
       'UNTRUSTED_DISTRIBUTION',
     )
-  macInstaller(fixture(2, 2, 'local'), home, a).install()
+  const independent = fixture(2, 2, 'local')
+  expect(independent.publicKey).not.toBe(local.publicKey)
+  const upgraded = macInstaller(independent, home, a)
+  upgraded.install()
+  expect(upgraded.verify().app).not.toBe(packaged.app)
+  expect(lstatSync(packaged.app).ino).toBe(root)
+  expect(upgraded.verify().helperBuild).toBe('2.0.0+local')
   expect(packaged.install).toThrow('DOWNGRADE_REFUSED')
 
   second.install()
@@ -327,7 +333,7 @@ mac('binds removal to one owner and revision and defers changes under a session 
 })
 
 mac(
-  'requires an independent release pin, verifies the previous tree and restores an unhealthy switch',
+  'pins each release independently and keeps the old generation intact until successful publication',
   () => {
     const home = temporaryHome()
     const one = fixture(1)
@@ -362,12 +368,9 @@ mac(
     const inode = lstatSync(old.app).ino
     const extra = join(old.app, 'mine')
     writeFileSync(extra, 'keep')
-    expect(next.install).toThrow('UNVERIFIED_HELPER')
+    expect(old.verify).toThrow('UNVERIFIED_HELPER')
     expect(readFileSync(extra, 'utf8')).toBe('keep')
     unlinkSync(extra)
-    system.busy = true
-    expect(next.install).toThrow('HELPER_RUNNING')
-    system.busy = false
     system.trusted = false
     expect(next.install).toThrow('UNVERIFIED_HELPER')
     system.trusted = true
@@ -375,22 +378,28 @@ mac(
     expect(next.install).toThrow('HEALTH_CHECK_FAILED')
     expect(lstatSync(old.app).ino).toBe(inode)
     expect(old.verify().helperBuild).toBe('1.0.0+release')
+    expect(existsSync(next.app)).toBe(false)
     system.healthy = true
-    system.interrupt = true
-    expect(next.install).toThrow('HELPER_RUNNING')
-    expect(next.verify).toThrow('UPDATE_DEFERRED')
-    expect(readFileSync(join(next.app, executable), 'utf8')).toBe('2')
-    system.interrupt = false
-    system.busy = false
-    const resumed = macInstaller(one, home, owner)
-    resumed.install()
-    expect(lstatSync(resumed.app).ino).toBe(inode)
-    expect(resumed.verify().helperBuild).toBe('1.0.0+release')
     const other = macInstaller(one, home, { ...owner, profile: 'other' })
     other.install()
     expect(next.install).toThrow('UPDATE_DEFERRED')
     other.uninstall()
+    const registry = join(home, 'Library/Application Support/AGH Computer Use/release.json')
+    const previous = readFileSync(registry)
+    system.busy = true
     next.install()
+    system.busy = false
+    // Simulate interruption after publishing the bundle, before replacing the registry.
+    const published = lstatSync(next.app).ino
+    writeFileSync(registry, previous)
+    expect(old.verify().app).toBe(old.app)
+    expect(next.verify).toThrow()
+    macInstaller(two, home, owner).install()
+    expect(lstatSync(next.app).ino).toBe(published)
+    expect(lstatSync(old.app).ino).toBe(inode)
+    expect(next.app).not.toBe(old.app)
+    expect(old.uninstall).toThrow()
+    expect(old.verify).toThrow()
     expect(next.verify().helperBuild).toBe('2.0.0+release')
     expect(old.install).toThrow('DOWNGRADE_REFUSED')
     expect(macInstaller(fixture(2, 1), home, owner).install).toThrow('RELEASE_CONFLICT')
@@ -429,6 +438,7 @@ mac('never adopts a redirected registry or a changed debug build', () => {
   expect(macInstaller(fixture(2, 2, 'debug'), home, owner).install).toThrow()
   const release = macInstaller(fixture(1), home, owner)
   // A pre-Dev debug app in the production slot must not be adopted.
+  mkdirSync(dirname(release.app), { recursive: true })
   renameSync(old.app, release.app)
   expect(release.install).toThrow('UNVERIFIED_HELPER')
   renameSync(release.app, old.app)

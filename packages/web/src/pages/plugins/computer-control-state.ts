@@ -20,6 +20,7 @@ export type State = {
   installed: boolean
   requested: boolean
   developmentHelper?: boolean
+  helperGeneration?: string
   helper: boolean
   ready: boolean
   desktopPeer: 'verified' | 'mismatch' | 'unavailable'
@@ -46,6 +47,7 @@ type DeviceValue = Pick<
   State,
   | 'helper'
   | 'developmentHelper'
+  | 'helperGeneration'
   | 'ready'
   | 'desktopPeer'
   | 'connection'
@@ -110,6 +112,7 @@ function deviceOf(state: State): DeviceValue {
   return {
     helper: state.helper === true,
     developmentHelper: state.developmentHelper === true,
+    ...(/^[a-f0-9]{64}$/.test(state.helperGeneration ?? '') && { helperGeneration: state.helperGeneration }),
     ready: state.ready === true,
     desktopPeer:
       state.desktopPeer === 'verified' || state.desktopPeer === 'mismatch'

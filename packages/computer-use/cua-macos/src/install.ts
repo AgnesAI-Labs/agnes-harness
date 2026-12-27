@@ -13,7 +13,7 @@ import {
   readRegistry,
   rootId,
 } from './registry.js'
-import { activate, recover } from './switch.js'
+import { activate, publishGeneration, recover } from './switch.js'
 
 export { type MacPayload, macArchitecture } from './pair.js'
 
@@ -46,10 +46,27 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
   const owner = ownerRef(scope)
   const folders = ['Agnes Harness', 'Computer Use']
   const filename = channel === 'debug' ? 'AGH Computer Use Dev.app' : name
-  const app = join(home, 'Library', 'Application Support', ...folders, filename)
+  let cached: ReturnType<typeof paired> | undefined
+  function targetBundle() {
+    cached ??= paired(embedded)
+    return cached
+  }
+
+  let generation: string | undefined
+  function location() {
+    const parts = [...folders]
+    if (channel !== 'debug') {
+      const binary = targetBundle().tree.get(executable)
+      requireSafe(binary)
+      generation ??= sha(binary)
+      parts.push(generation)
+    }
+    return { parts, app: join(home, 'Library', 'Application Support', ...parts, filename) }
+  }
 
   function installed() {
-    return !!supportDirectory(home, false, ...folders) && present(app)
+    const { parts, app } = location()
+    return !!supportDirectory(home, false, ...parts) && present(app)
   }
 
   function checker(target: ReturnType<typeof paired>) {
@@ -95,7 +112,8 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
   function verify() {
     return checked(() => {
       if (!installed()) throw new Error('NOT_INSTALLED')
-      const target = paired(embedded)
+      const target = targetBundle()
+      const { app } = location()
       const { tree, manifest, digest } = target
       const binary = tree.get(executable)
       requireSafe(binary)
@@ -133,12 +151,15 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
   function install(signal?: AbortSignal) {
     checked(() => {
       signal?.throwIfAborted()
-      const target = paired(embedded)
+      const target = targetBundle()
+      const { app, parts } = location()
       const { manifest, digest, debug } = target
       const sequence = manifest.releaseSequence
       const check = checker(target)
       installed()
       mutate(home, channel, (dir, initial, save) => {
+        if (channel !== 'debug' && initial.pending && initial.current?.digest !== digest)
+          throw new Error('UPDATE_DEFERRED')
         const state = recover(dir, app, initial, save, check)
         const { current, owners, highWater } = state
         const revision = state.revision + 1
@@ -151,9 +172,9 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
         }
         // Preserve the registered inode when upgrading an idle ~/Applications copy.
         // Older development builds also used the production filename.
-        supportDirectory(home, true, ...folders)
+        supportDirectory(home, true, ...parts)
         const legacy = join(home, 'Applications')
-        if (current && !present(app) && present(legacy)) {
+        if (current?.digest === digest && !present(app) && present(legacy)) {
           directory(legacy)
           for (const oldName of new Set([filename, name])) {
             const old = join(legacy, oldName)
@@ -165,11 +186,14 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
             break
           }
         }
-        const repair = !!current && !installed()
+        const changingGeneration = channel !== 'debug' && current?.digest !== digest
+        if (changingGeneration && current && (owners.length !== 1 || !owners.includes(owner)))
+          throw new Error('UPDATE_DEFERRED')
+        const repair = !changingGeneration && !!current && !installed()
         if (repair) {
           if (!owners.includes(owner)) throw new Error('DENIED')
           if (current.digest !== digest) throw new Error('UPDATE_DEFERRED')
-        } else if (current) {
+        } else if (current && !changingGeneration) {
           check(app, current)
           if (current.digest === digest) {
             if (!owners.includes(owner)) save({ ...state, revision, owners: [...owners, owner] })
@@ -197,6 +221,13 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
             ...(debug ? { debug } : {}),
           },
         })
+        if (changingGeneration) {
+          // Never validate an older installation with the incoming build's key.
+          // A failed registry replacement leaves the previous version selected.
+          const root = publishGeneration(dir, app, target, signal)
+          save(next(root))
+          return
+        }
         if (!current && installed()) {
           requireSafe(channel === 'debug' && !highWater)
           save(next(verifyApp(app, target)))
@@ -237,7 +268,8 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
   function uninstall(proof?: Removal) {
     return checked(() => {
       installed()
-      const target = paired(embedded)
+      const target = targetBundle()
+      const { app } = location()
       const check = checker(target)
       return mutate(home, channel, (dir, initial, save) => {
         const state = recover(dir, app, initial, save, check)
@@ -267,5 +299,13 @@ export function macInstaller(payload: MacPayload, home: string, scope: MacOwner)
       })
     })
   }
-  return { app, install, verify, removal, uninstall }
+  return {
+    get app() {
+      return location().app
+    },
+    install,
+    verify,
+    removal,
+    uninstall,
+  }
 }
