@@ -122,6 +122,30 @@ describe('published generation runtime view', () => {
       } as never,
       source,
     )
+    const unavailable = () => {
+      throw new Error('not invoked')
+    }
+    const registered = tools.resolve('generation_one')
+    if (!registered) throw new Error('missing fixture')
+    tools.add(
+      { ...registered, name: 'native_fixture' },
+      {
+        ...source,
+        packageIdentity: 'fixture',
+        packageVersion: '1.0.0',
+        executionDomain: 'host-native-action',
+        actionReview: {
+          generation: 'gen',
+          instanceId: 'instance',
+          integrity: 'signed',
+          prepare: unavailable,
+          recheck: unavailable,
+          commitCheck: unavailable,
+          issuePermit: unavailable,
+          invocation: unavailable,
+        },
+      },
+    )
     resources.register({ id: 'generation-one', kind: 'skill', name: 'one', description: 'one' }, source)
     const first = publishedSessionRuntime({
       compositeRevision: '1'.repeat(64),
@@ -129,6 +153,13 @@ describe('published generation runtime view', () => {
       hooks: noopHooks,
       seed: { tools, resources },
     })
+    const native = first.tools.resolve('native_fixture')
+    expect(native?.executionDomain).toBe('host-native-action')
+    expect(native?.definitionFingerprint).toBe(tools.resolve('native_fixture')?.definitionFingerprint)
+    if (!native) throw new Error('missing native tool')
+    expect(() => new ToolRegistry().adoptNative({ ...native })).toThrow(/Host registration/)
+    expect(native).not.toHaveProperty('actionReview')
+    expect(native?.source).not.toHaveProperty('actionReview')
     expect(first.tools.resolve('generation_one')?.executionBinding).toEqual(source.executionBinding)
     expect(first.tools.resolve('generation_one')?.source).toEqual({
       source: 'agnes/generation-test',
@@ -167,14 +198,14 @@ describe('published generation runtime view', () => {
       source: 'agnes/ordinary',
       trust: 'trusted',
     })
-    expect(first.tools.list().map((tool) => tool.name)).toEqual(['generation_one'])
+    expect(first.tools.list().map((tool) => tool.name)).toEqual(['generation_one', 'native_fixture'])
     expect(first.resources.snapshot().map(({ entry }) => entry.id)).toEqual(['generation-one'])
     expect(
       second.tools
         .list()
         .map((tool) => tool.name)
         .sort(),
-    ).toEqual(['generation_one', 'generation_two'])
+    ).toEqual(['generation_one', 'generation_two', 'native_fixture'])
     expect(
       second.resources
         .snapshot()

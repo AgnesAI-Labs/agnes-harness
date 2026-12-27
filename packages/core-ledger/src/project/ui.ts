@@ -9,6 +9,7 @@ import {
   type EffectIntent,
   type EffectSettled,
   isEventType,
+  isRetiredOutcomeDecision,
   type ModelSettings,
   normalize,
   type OpState,
@@ -42,7 +43,6 @@ import {
   approvalToolReference,
   automaticToolPermission,
   prefixGrantOf,
-  reconcileTool,
 } from './approval-subject.js'
 import {
   applyCacheHealthEvent,
@@ -51,6 +51,7 @@ import {
   initialCacheHealthState,
 } from './cache-health.js'
 import { clipUtf16 as clip } from './clip.js'
+import { applyComputerPhase } from './computer-action.js'
 import { addCredits } from './credits-math.js'
 import { pendingCommandId } from './pending-command-id.js'
 import { createCostNode, SideCallDisplay } from './side-call-display.js'
@@ -621,6 +622,7 @@ export class UIProjectionCell {
     const data = event.data
     // An extension's durable tool state can change an inline card before its result exists.
     if (
+      event.type !== 'x/core/computer-action' &&
       event.type.startsWith('x/') &&
       data &&
       typeof data === 'object' &&
@@ -686,7 +688,7 @@ export class UIProjectionCell {
         if (intent.tool) {
           this.effectTools.set(intent.effectId, intent.tool.toolUseId)
           const tool = this.tools.get(intent.tool.toolUseId)
-          if (tool) {
+          if (tool && tool.resultSeq === undefined) {
             tool.status = 'running'
             changed.add(tool.id)
           }
@@ -778,6 +780,9 @@ export class UIProjectionCell {
         changed.add(id)
         break
       }
+      case 'x/core/computer-action':
+        applyComputerPhase(event, this.tools, changed)
+        break
       case 'x/core/tool-argument-recovery':
       case 'tool/result': {
         applyToolResultEvent(event, this.tools, this.completedResults, changed)
@@ -789,6 +794,7 @@ export class UIProjectionCell {
         const node = review.toolUseId ? this.tools.get(review.toolUseId) : undefined
         if (
           node &&
+          !node.computerAction &&
           event.sourceEventSeqs?.includes(node.seq) &&
           validateAgainst(ToolReviewFact, review.review).ok
         ) {
@@ -833,6 +839,7 @@ export class UIProjectionCell {
       }
       case 'decision/state': {
         const value = data as unknown as import('@agnes/protocol').DecisionSnapshot
+        if (isRetiredOutcomeDecision(value.request)) break
         // Historical verifier gates are system failures, including before Core retires them.
         if (value.request.owner === 'core/gate' && value.request.sourcePackage === '@agnes/core') break
         const known = ['allowed-once', 'allowed-session', 'allowed-permanent', 'rejected']
@@ -857,10 +864,6 @@ export class UIProjectionCell {
           ...(value.request.spec.presentation ? { presentation: value.request.spec.presentation } : {}),
           ...approvalSubject(value.request.spec.subject),
           ...approvalToolReference(this.tools.get(value.request.operationId)),
-          // Core asking whether a call that lost its result ran: a reconciliation, not a permission.
-          ...(value.request.owner === 'core/unknown-outcome'
-            ? { reconcile: { tool: reconcileTool(value.request.spec.subject) } }
-            : {}),
           // Core's command-prefix offer rides beside the options, never inside them: a client that
           // does not know it sees exactly the options it always saw.
           ...(result ? {} : prefixGrantOf(value.request.spec.subject)),
@@ -909,7 +912,12 @@ export class UIProjectionCell {
           tool.permissionDecision = automaticToolPermission(value.handle.id, result.answeredBy)
           changed.add(tool.id)
         }
-        if (tool && value.request.owner === 'core/tool-permission' && !value.consumption) {
+        if (
+          tool &&
+          tool.resultSeq === undefined &&
+          value.request.owner === 'core/tool-permission' &&
+          !value.consumption
+        ) {
           tool.status =
             node.state === 'pending'
               ? 'awaiting_approval'
@@ -1021,9 +1029,8 @@ export class UIProjectionCell {
       .filter(
         (value) =>
           value.request.lane === this.lane &&
-          ['core/tool-permission', 'core/unknown-outcome', 'core/gate', 'core/budget'].includes(
-            value.request.owner,
-          ) &&
+          !isRetiredOutcomeDecision(value.request) &&
+          ['core/tool-permission', 'core/gate', 'core/budget'].includes(value.request.owner) &&
           value.request.sourcePackage === '@agnes/core' &&
           (!value.result || value.result.reason === 'answered') &&
           !value.invalidation &&

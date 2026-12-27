@@ -1,6 +1,8 @@
 export { readCommandRules } from '@agnes/core-common/command-table/rules'
 export {
+  bindDefaultProvider,
   hardBlockedCall,
+  isBuiltInDefault,
   outwardCheckpointEnforced,
   sessionCommandFloor,
   withCommandFloor,

@@ -17,7 +17,7 @@ AGH 项目自有代码采用 **Apache License 2.0**，完整条款见根目录 [
 - [public-fetch 第三方许可](../../packages/host-infrastructure/src/adapters/public-fetch/DEEPSEEK-LICENSE.txt)。
 - [knowledge 第三方许可](../../packages/knowledge/DEEPSEEK-LICENSE.txt)。
 - [system-node 原生模块第三方许可](../../packages/system-node/native/DEEPSEEK-LICENSE.txt)。
-- [Computer Use NOTICE](../../packages/base/extensions/computer-use/NOTICE)。
+- [Computer Use NOTICE](../../third-party/legacy-computer-use-NOTICE.txt)。
 - [loop-jev NOTICE](../../packages/loop-jev/NOTICE)。
 - [superagent LICENSE-MIT](../../packages/superagent/LICENSE-MIT) 与 [superagent NOTICE](../../packages/superagent/NOTICE)。
 - [web-ui LUCIDE-LICENSE](../../packages/web-ui/LUCIDE-LICENSE)、[web-ui THIRD_PARTY_NOTICES.md](../../packages/web-ui/THIRD_PARTY_NOTICES.md) 与 [web-units LUCIDE-LICENSE](../../packages/web-units/LUCIDE-LICENSE)。

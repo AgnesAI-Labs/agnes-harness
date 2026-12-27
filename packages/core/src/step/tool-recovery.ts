@@ -15,7 +15,7 @@ export type RecoverableToolCall = Readonly<{
     | 'responded'
     | 'completed'
   replay: 'safe' | 'never' | 'idempotent'
-  executionDomain?: 'workspace' | 'host-computer-use'
+  executionDomain?: import('@agnes/protocol').ExecutionDomain
   effectId?: string
   dispatchAttempt?: 1 | 2
   dispatchPhase?: DispatchPhase
@@ -77,6 +77,10 @@ export function classifyToolRecovery(input: ToolRecoveryInput): ToolRecoveryDeci
   if (input.policyBinding !== 'trusted' || !input.policy || input.policy.replay !== call.replay)
     return 'unknown'
 
+  // A retired call can be inspected, settled from a matching result, or cancelled.
+  // Neither a previous approval nor a not-sent observation permits re-execution.
+  if (call.executionDomain === 'host-computer-use' && input.mode === 'resume' && call.status !== 'responded')
+    return 'unknown'
   if (PRE_DISPATCH.has(call.status)) return 'continue'
 
   if (call.status === 'responded') {
@@ -89,24 +93,13 @@ export function classifyToolRecovery(input: ToolRecoveryInput): ToolRecoveryDeci
     // An intent plus a durable Host attestation that no bytes left the process can be cancelled
     // without inventing an external outcome. Anything weaker remains unknown.
     return call.status === 'dispatch_pending' &&
-      call.executionDomain === 'host-computer-use' &&
+      (call.executionDomain === 'host-computer-use' || call.executionDomain === 'host-native-action') &&
       call.dispatchPhase === 'not_sent'
       ? 'cancelled'
       : 'unknown'
   }
 
-  if (call.status === 'dispatch_pending') {
-    // The same effect may cross the dispatch boundary at most one more time. A caller unable to
-    // preserve the effect identity and attempt number must fail closed instead of translating this
-    // into an ordinary fresh replay. The budget holds across a process crash, where every committed
-    // transaction survives. Commits are not flushed to disk one by one, so a power loss can drop the
-    // commit that moved the call to attempt two (or its intent) and allow another crossing.
-    return call.executionDomain === 'host-computer-use' &&
-      call.dispatchPhase === 'not_sent' &&
-      call.dispatchAttempt === 1
-      ? 'retry-same-effect'
-      : 'unknown'
-  }
+  if (call.executionDomain === 'host-native-action' || call.status === 'dispatch_pending') return 'unknown'
 
   const mutation = input.policy.isDestructive || call.replay === 'never'
   if (mutation) return 'unknown'

@@ -6,6 +6,7 @@ import { delegatedApprovalRequest } from '../child/approval.js'
 import { childLifecycle } from '../child/lifecycle.js'
 import { rememberRefusalReminder } from '../execution/turn/repeat-reminder.js'
 import { persistedDefinitionMatches } from '../registry/persisted-definition.js'
+import { computerFrames } from '../request/transient-computer-frames.js'
 import type { DecisionSource } from './decisions.js'
 import { isUnattendedRefuse } from './inbox.js'
 import { runCoreReplacement } from './reentry.js'
@@ -17,6 +18,7 @@ export async function askApprovalAnswer(
   request: ApprovalRequest,
   signal: AbortSignal,
 ): Promise<ApprovalAnswer | Pending> {
+  computerFrames(s).stopFeedback()
   signal = AbortSignal.any([signal, s.ac.signal])
   const offered = structuredClone(request)
   // A replacement could hand back any actor it likes; an outward checkpoint goes to the surface.
@@ -51,6 +53,7 @@ export async function deliverDecision(
 ): Promise<{ snapshot: DecisionSnapshot; park?: EventInput; pending?: boolean }> {
   signal = AbortSignal.any([signal, s.ac.signal])
   if (!snapshot.result && !snapshot.invalidation) {
+    computerFrames(s).stopFeedback()
     const lifecycle = childLifecycle(s)
     lifecycle.assertActive()
     const source: DecisionSource = {

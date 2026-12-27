@@ -6,7 +6,7 @@ import { fakeProvider, type Script, sent, textTurn, usage } from './helpers/fake
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
 
-// The question is asked and left open: the turn parks on it, and the person answers afterwards.
+// A later user message is neither a receipt nor authority to replay this call.
 const call: Script = [
   sent(),
   {
@@ -48,92 +48,47 @@ const open = { approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01
 const run = (session: Awaited<ReturnType<typeof openSession>>['session']) =>
   session.run({ until: 'turn-end', signal: new AbortController().signal })
 
-async function parked(counter: { runs: number }, storage = new MemoryStorage()) {
-  const provider = fakeProvider([call, textTurn('carried on')])
-  const h = await openSession({ storage, registry: tools(counter), seams: fakeSeams(open), provider })
-  await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'install it' }] })
-  expect((await run(h.session)).reason).toBe('parked')
-  return { ...h, provider, storage }
-}
-async function answer(session: Awaited<ReturnType<typeof openSession>>['session'], option: string) {
-  const question = (await session.decisions.list()).find(
-    (value) => value.request.spec.purpose === 'unknown-outcome',
-  )
-  if (!question) throw new Error('missing reconciliation')
-  await session.decisions.answer(
-    {
-      handle: question.handle,
-      revision: question.revision,
-      commandId: `late-${option}`,
-      response: { option, value: null },
-    },
-    { actor, category: 'human', authorize() {} },
-  )
-  return question
-}
-
-it.each([
-  ['allowed-session', 'The user confirmed that remote_action happened'],
-  ['rejected', 'The user confirmed that remote_action did not happen'],
-] as const)(
-  'a late %s answer reopens the parked turn and the model reads the verdict',
-  async (option, told) => {
+it.each(['it ran', 'it did not run', 'unrelated message'])(
+  'ignores a late message as dispatch evidence after restart (%s)',
+  async (text) => {
     const counter = { runs: 0 }
-    const h = await parked(counter)
+    const first = await openSession({
+      registry: tools(counter),
+      provider: fakeProvider([call, textTurn('done')]),
+      seams: fakeSeams(open),
+    })
+    await first.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'install it' }] })
+    expect((await run(first.session)).reason).toBe('completed')
+    expect(await first.session.decisions.list()).toEqual([])
+    const rows = structuredClone(await first.log.scan({ fromSeq: 1, toSeq: first.log.lastSeq, limit: 10000 }))
+    await first.session.close()
+    const provider = fakeProvider([call, textTurn('done')])
+    const reopened = await openSession({
+      storage: MemoryStorage.fromEvents('k', rows),
+      provider,
+      registry: tools(counter),
+      seams: fakeSeams(open),
+      writerRunId: 'after-restart',
+    })
     try {
-      const question = await answer(h.session, option)
-      expect((await run(h.session)).reason).toBe('completed')
-      // The model was asked again, with the answer in front of it; the call itself never ran twice.
-      expect(h.provider.calls).toBe(2)
-      expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain(told)
+      await reopened.session.resume()
+      await reopened.session.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+      expect((await run(reopened.session)).reason).toBe('completed')
       expect(counter.runs).toBe(1)
-      const resumed = (await h.log.scan({ type: 'turn/start', order: 'desc', limit: 1 }))[0]?.data
-      expect(resumed).toMatchObject({
-        trigger: 'approval-resume',
-        continues: { turn: 1, toolUseId: question.request.operationId, requestId: question.handle.id },
-      })
+      expect(provider.calls).toBe(2)
       expect(
-        (await h.session.decisions.list()).find((value) => value.handle.id === question.handle.id),
-      ).toMatchObject({ result: { reason: 'answered' }, consumption: expect.any(Object) })
-      // One conversation turn in the transcript: the continuation is the same turn, not a new one.
-      expect((await h.session.projectUI()).turns).toHaveLength(1)
-      const seq = h.log.lastSeq
-      await run(h.session)
-      expect(h.log.lastSeq).toBe(seq)
+        (await reopened.log.scan({ type: 'tool/result', limit: 10 })).map(
+          (row) => (row.data as { code: string }).code,
+        ),
+      ).toEqual(['TOOL_OUTCOME_UNKNOWN', 'E_VERIFICATION_REQUIRED'])
+      expect(
+        (await reopened.log.scan({ type: 'turn/start', limit: 10 })).filter(
+          (row) => (row.data as { trigger?: string }).trigger === 'approval-resume',
+        ),
+      ).toHaveLength(0)
+      expect(await reopened.session.decisions.list()).toEqual([])
     } finally {
-      await h.session.close()
+      await reopened.session.close()
     }
   },
 )
-
-it('after a cold restart, a late answer still reopens the parked turn exactly once', async () => {
-  const counter = { runs: 0 }
-  const h = await parked(counter)
-  const rows = structuredClone(await h.log.scan({ fromSeq: 1, toSeq: h.log.lastSeq, limit: 10_000 }))
-  await h.session.close()
-  const provider = fakeProvider([textTurn('carried on after restart')])
-  const reopened = await openSession({
-    storage: MemoryStorage.fromEvents('k', rows),
-    registry: tools(counter),
-    seams: fakeSeams(open),
-    provider,
-    writerRunId: 'after-restart',
-  })
-  try {
-    await reopened.session.resume()
-    await answer(reopened.session, 'allowed-once')
-    expect((await run(reopened.session)).reason).toBe('completed')
-    expect(provider.calls).toBe(1)
-    expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
-      'The user confirmed that remote_action happened',
-    )
-    expect(counter.runs).toBe(1)
-    expect(
-      (await reopened.log.scan({ type: 'turn/start', limit: 10 })).filter(
-        (row) => (row.data as { trigger?: string }).trigger === 'approval-resume',
-      ),
-    ).toHaveLength(1)
-  } finally {
-    await reopened.session.close()
-  }
-})

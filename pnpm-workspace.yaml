@@ -2,6 +2,7 @@
 linkWorkspacePackages: true
 packages:
   - packages/*
+  - packages/computer-use/*
   - packages/package-manager/bundled-plugins/document-reader
   - packages/package-manager/bundled-plugins/browser
   - packages/package-manager/bundled-plugins/deliverables-ui

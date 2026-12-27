@@ -139,31 +139,6 @@ export { TOOLS_SEARCH } from '../extensions/tools-search/src/index.js'
 export { ripgrepPath } from '../extensions/tools-search/src/tools/rg-path.js'
 export { TOOLS_WEB } from '../extensions/tools-web/src/index.js'
 export {
-  type ActivationRecord as ComputerUseActivationRecord,
-  activateLockedPackage,
-  canonicalLockedPackagePayload,
-  confirmLockedPackageLkg,
-  type LockedPackageEnvironment,
-  type LockedPackageManifest,
-  type LockedPackageMutationKind,
-  type LockedPackageOperation,
-  type LockedPackageOperationHistory,
-  type LockedPackageOperationReceipt,
-  type LockedPackageOperationReceiptPort,
-  type LockedPackageOperationReconciliation,
-  type LockedPackageSignatureVerifier,
-  parseLockedPackageManifest,
-  reconcileLockedPackageOperation,
-  rollbackLockedPackage,
-  type SignatureEvidence as ComputerUseSignatureEvidence,
-} from './computer-use/locked-package.js'
-export {
-  type ImmutableLockedPackageBytes,
-  type ValidatedLockedPackageArchive,
-  type ValidatedLockedPackageFile,
-  validateLockedPackageArchive,
-} from './computer-use/locked-package-archive.js'
-export {
   childControlWorktreePersist,
   createEcosystemExtensions,
   ecosystem,

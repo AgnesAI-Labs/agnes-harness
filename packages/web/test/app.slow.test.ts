@@ -4961,12 +4961,12 @@ describe('incremental opening', () => {
       { approval: { list: decisions, decide: vi.fn(async () => undefined) } },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    // The automatic search of earlier pages ends without the decision: the card says where it is.
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    // No decision was found. The only available action is to fetch records.
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     expect(approval.textContent).not.toContain('已过期')
     const buttons = [...approval.querySelectorAll('button')].map((button) => button.textContent)
-    expect(buttons).toEqual(['定位审批'])
-    // «定位审批» looks the decision up again, by its id, instead of giving up.
+    expect(buttons).toEqual(['查找记录'])
+    // «查找记录» looks the decision up again, by its id, instead of giving up.
     const lookups = decisions.mock.calls.length
     approval.querySelector('button')?.click()
     await vi.waitFor(() => expect(decisions.mock.calls.length).toBeGreaterThan(lookups))
@@ -4987,6 +4987,33 @@ describe('incremental opening', () => {
     },
   })
 
+  it('does not revive a retired decision after an opening or a gap', async () => {
+    const list = vi.fn(async () => ({
+      decisions: [
+        {
+          handle: { sessionId: 's', id: 't-1' },
+          revision: 1,
+          request: {
+            owner: 'core/unknown-outcome',
+            spec: { prompt: 'Did it run?', options: ['allowed-once', 'rejected'] },
+          },
+        },
+      ],
+    }))
+    const decide = vi.fn()
+    const { old, emit } = await bootWith(async () => parkedTimeline(), true, undefined, {
+      approval: { list, decide },
+    })
+    await vi.waitFor(() => expect(list).toHaveBeenCalledWith('s'))
+    const openings = old.projectUIOpening.mock.calls.length
+    emit('gap', { sessionId: 'old', earliestSeq: 1 })
+    await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBeGreaterThan(openings))
+    expect(document.querySelector('#approval [data-testid="approval-card"]')).toBeNull()
+    expect(document.getElementById('status')?.dataset.state).not.toBe('approval')
+    expect(document.body.textContent).not.toContain('Did it run?')
+    expect(decide).not.toHaveBeenCalled()
+  })
+
   it('says it is looking while it loads earlier pages for a pending approval', async () => {
     await bootWith(
       async () => parkedTimeline(),
@@ -5000,7 +5027,12 @@ describe('incremental opening', () => {
       },
     )
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
     expect(approval.querySelectorAll('button')).toHaveLength(0)
   })
 
@@ -5097,7 +5129,7 @@ describe('incremental opening', () => {
   it('looks for the approval again after a reopen, and ignores gaps of other sessions', async () => {
     const { old, emit } = await bootWith(async () => parkedTimeline())
     const approval = document.getElementById('approval') as HTMLElement
-    await vi.waitFor(() => expect(approval.textContent).toContain('有一项审批等待处理'))
+    await vi.waitFor(() => expect(approval.textContent).toContain('暂时无法加载等待原因'))
     const openings = old.projectUIOpening.mock.calls.length
     emit('gap', { sessionId: 'other', earliestSeq: 1 })
     emit('generationChanged', { sessionId: 'other', generation: 2 })
@@ -5111,7 +5143,12 @@ describe('incremental opening', () => {
     old.projectUIHistory.mockImplementation(() => new Promise(() => undefined))
     emit('gap', { sessionId: 'old', earliestSeq: 1 })
     await vi.waitFor(() => expect(old.projectUIOpening.mock.calls.length).toBe(openings + 1))
-    await vi.waitFor(() => expect(approval.textContent).toContain('正在查找'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('#status .run-status-word:last-child')?.textContent).toContain(
+        '正在查找记录',
+      )
+      expect(approval.querySelector('[data-testid="approval-card"]')).toBeNull()
+    })
   })
 })
 
@@ -5186,25 +5223,14 @@ it.each([false, true])(
   },
 )
 
-it('restores the Computer Use home route on desktop and retires its late operation reply on pagehide', async () => {
+it('opens the plugins list for the retired Computer Use link without querying the legacy driver', async () => {
   installPublicFixture()
-  history.replaceState(null, '', '/?desktop=1&page=plugins&tab=plugins.computer-use#test-launcher-token')
-  let finish!: (value: unknown) => void
-  const pending = new Promise<unknown>((resolvePromise) => {
-    finish = resolvePromise
-  })
+  history.replaceState(null, '', '/?page=plugins&tab=plugins.computer-use#test-launcher-token')
   const listSkins = vi.fn(async () => ({ revision: 'fixture', skins: [] }))
   const call = vi.fn(async (method: string) => {
     if (method === '_agnes/v1/voice.settings.get')
       return { revision: '0'.repeat(64), settings: structuredClone(DEFAULT_VOICE_SETTINGS) }
-    if (method.endsWith('operation.start')) return pending
-    if (method.endsWith('operation.status')) return { status: 'not-found' }
-    if (method.endsWith('permissions.status')) return { status: 'granted' }
-    return {
-      status: 'ready',
-      driver: { platform: 'darwin', version: 'fixture' },
-      runtime: { state: 'idle', startAttempted: false },
-    }
+    return {}
   })
   sdk.createClient.mockReturnValue({
     call,
@@ -5221,42 +5247,13 @@ it('restores the Computer Use home route on desktop and retires its late operati
     session: { list: vi.fn(async () => ({ items: [] })) },
   })
   await bootApp()
-  // This page is lazy-loaded; cold module loading can outlast waitFor's one-second default.
-  await vi.waitFor(
-    () =>
-      expect(
-        document.querySelector('[data-testid=computer-use-capability]'),
-        `${location.href}\n${document.body.textContent?.slice(-3500)}`,
-      ).not.toBeNull(),
-    { timeout: 10_000 },
-  )
-  const address = new URL(location.href).searchParams
-  expect(address.get('page')).toBe('plugins')
-  expect(address.get('tab')).toBe('plugins')
-  expect(address.get('view')).toBe('computer-use')
-  expect(address.has('new')).toBe(false)
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-more-toggle]')?.click()
-  await vi.waitFor(() =>
-    expect(document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.disabled).toBe(
-      false,
-    ),
-  )
-  document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.click()
-  await vi.waitFor(() =>
-    expect(call).toHaveBeenCalledWith('_agnes/v1/computerUse.operation.start', { kind: 'update' }),
-  )
-  window.dispatchEvent(new Event('pagehide'))
-  const pane = document.querySelector('[data-testid=computer-use-capability]')
-  const before = pane?.innerHTML
-  const requests = call.mock.calls.length
-  const skinReads = listSkins.mock.calls.length
-  window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
-  finish({ status: 'found', operationId: 'retired', kind: 'update', state: 'running', phase: 'installing' })
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
-  expect(pane?.innerHTML).toBe(before)
-  expect(call.mock.calls).toHaveLength(requests)
-  expect(listSkins.mock.calls).toHaveLength(skinReads)
-  expect(call.mock.calls.some(([method]) => method.endsWith('operation.cancel'))).toBe(false)
+  await vi.waitFor(() => expect(document.querySelector('[data-capability="search"]')).not.toBeNull(), {
+    timeout: 10000,
+  })
+  expect(
+    document.querySelector('[data-capability="computer-use"], [data-testid="computer-use-capability"]'),
+  ).toBeNull()
+  expect(call.mock.calls.filter(([method]) => method.startsWith('_agnes/v1/computerUse.'))).toEqual([])
 })
 
 // Opt-in synthetic sampling of the actual app entry; report files live outside the repository.

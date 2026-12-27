@@ -210,7 +210,6 @@ describe('the builtin extensions that moved to the shared row host', () => {
       'agnes/compaction',
       'agnes/refine',
       'agnes/subagent',
-      'agnes/computer-use',
       'agnes/code-mode',
       'agnes/hooks-runner',
       'agnes/privacy',
@@ -236,7 +235,7 @@ describe('the builtin extensions that moved to the shared row host', () => {
     await h.host.close()
   })
 
-  it('keeps the relative order of compact hooks: computer-use runs before hooks-runner, also after a rebuild', async () => {
+  it('keeps the hooks-runner compact hook alone across a rebuild', async () => {
     const h = await pluginHost(
       pluginSource(`ctx.tools.register(tool('unrelated_tool'))`, 'plugin', 'ext:acme/x'),
     )
@@ -245,10 +244,10 @@ describe('the builtin extensions that moved to the shared row host', () => {
         .snapshot()
         .entries('compact')
         .map((entry) => entry.meta.source)
-    expect(order()).toEqual(['agnes/computer-use', 'agnes/hooks-runner'])
+    expect(order()).toEqual(['agnes/hooks-runner'])
     await h.host.applyRuntimeTarget(targetOf([pluginRow('ext:acme/x')]))
     await settle()
-    expect(order()).toEqual(['agnes/computer-use', 'agnes/hooks-runner'])
+    expect(order()).toEqual(['agnes/hooks-runner'])
     await h.host.close()
   })
 

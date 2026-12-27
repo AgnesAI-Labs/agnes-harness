@@ -149,6 +149,7 @@ export type TestHostOptions = {
   mediaProvider?: HostOptions['mediaProvider']
   serviceAuthority?: import('@agnes/host-extensions/ext-host/service-invocation').ServiceAuthority
   channelRuntime?: HostOptions['channelRuntime']
+  nativeAction?: HostOptions['nativeAction']
   /** Daemon-owned owner client for release-granted bundled applications. */
   bundledAppClient?: HostOptions['bundledAppClient']
   dataDir: string
@@ -439,6 +440,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     env: o.env ?? { ...process.env },
     ...(o.serviceAuthority ? { serviceAuthority: o.serviceAuthority } : {}),
     ...(o.channelRuntime ? { channelRuntime: o.channelRuntime } : {}),
+    ...(o.nativeAction ? { nativeAction: o.nativeAction } : {}),
     ...(o.bundledAppClient ? { bundledAppClient: o.bundledAppClient } : {}),
     ...(o.runtimePluginCatalogue ? { runtimePluginCatalogue: o.runtimePluginCatalogue } : {}),
     ...(o.runtimePluginSnapshots ? { runtimePluginSnapshots: o.runtimePluginSnapshots } : {}),

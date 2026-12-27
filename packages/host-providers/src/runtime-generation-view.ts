@@ -22,7 +22,8 @@ function copyRegistries(seed: GenerationRegistrySeed, owner?: string): Generatio
   for (const definition of seed.tools.list()) {
     const registered = seed.tools.resolve(definition.name)
     if (!registered || (owner && registered.source.source !== owner)) continue
-    tools.copyRegistration(seed.tools, definition.name)
+    if (registered.executionDomain === 'host-native-action') tools.adoptNative(registered)
+    else tools.copyRegistration(seed.tools, definition.name)
   }
   const resources = new ResourceRegistry()
   for (const registered of seed.resources.snapshot()) {

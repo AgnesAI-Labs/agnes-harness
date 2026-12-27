@@ -1,4 +1,5 @@
 import { accountsLocaleCatalog } from './accounts.js'
+import { computerActionCatalog } from './computer-action.js'
 import { decisionLocaleCatalog } from './decision.js'
 import { documentPreviewLocaleCatalog } from './document-preview.js'
 import type { LocaleCatalog } from './index.js'
@@ -14,6 +15,7 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     ...judgmentCostLocaleCatalog.en,
     ...documentPreviewLocaleCatalog.en,
     ...accountsLocaleCatalog.en,
+    ...computerActionCatalog.en,
     'conversation.references': 'Referenced sources',
     'conversation.referenceTruncated': 'Excerpt truncated',
     'brand.agent': 'Agnes',
@@ -190,10 +192,6 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     'activity.approval.allowedOnce': 'Allowed once',
     'activity.approval.allowedSession': 'Allowed for this session',
     'activity.approval.allowedPrefixSession': 'Allowed matching commands for this session',
-    'activity.reconcile.pending': 'Waiting for you to confirm whether it ran',
-    'activity.reconcile.ran': 'You confirmed: it ran',
-    'activity.reconcile.notRan': 'You confirmed: it did not run',
-    'activity.reconcile.summary': 'Did this action run? {tool} was sent, but no result came back',
     'activity.approval.allowedPermanent': 'Always allowed',
     'activity.approval.rejected': 'Rejected',
     'turn.runningSuffix': ' · {duration}',
@@ -403,6 +401,7 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     ...judgmentCostLocaleCatalog['zh-CN'],
     ...documentPreviewLocaleCatalog['zh-CN'],
     ...accountsLocaleCatalog['zh-CN'],
+    ...computerActionCatalog['zh-CN'],
     'conversation.references': '引用来源',
     'conversation.referenceTruncated': '摘录已截断',
     'brand.agent': 'Agnes',
@@ -577,10 +576,6 @@ export const conversationLocaleCatalog: LocaleCatalog = {
     'activity.approval.allowedOnce': '已允许执行这一次',
     'activity.approval.allowedSession': '已允许本会话执行',
     'activity.approval.allowedPrefixSession': '已允许本会话执行同前缀命令',
-    'activity.reconcile.pending': '等你确认是否执行了',
-    'activity.reconcile.ran': '你确认：执行了',
-    'activity.reconcile.notRan': '你确认：没执行',
-    'activity.reconcile.summary': '这个操作执行了吗？{tool} 已经发出，但没收到结果',
     'activity.approval.allowedPermanent': '已始终允许执行',
     'activity.approval.rejected': '已拒绝',
     'turn.runningSuffix': ' · {duration}',

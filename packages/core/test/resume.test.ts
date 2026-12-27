@@ -7,6 +7,12 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { SessionLogImpl } from '@agnes/core-ledger/log/session-log'
 import type { InferenceEvent, Provider } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
+import {
+  checkUncertainRetryFence,
+  listUncertainEffects,
+  recordUncertainEffect,
+} from '../src/execution/turn/unknown-outcome-fence.js'
 import {
   createSideCallEffectPort,
   type SideCallEffectAudit,
@@ -585,152 +591,199 @@ describe('resume', () => {
     })
   })
 
-  it('a tool that must not be replayed becomes TOOL_OUTCOME_UNKNOWN and parks the turn while the question is open', async () => {
-    const duplicateEffects: string[] = []
-    const { session, log, effects } = await crashInToolCall('shell', {
-      seams: fakeSeams({
-        approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) },
-      }),
-      run: async () => {
-        duplicateEffects.push('duplicate external write')
-        return { content: [{ type: 'text', text: 'must not execute' }] }
-      },
-    })
-    expect(effects).toEqual(['shell:synthetic-effect'])
-    expect((await session.resume()).actions[0]?.action).toBe('unknown')
-    const result = (await log.scan({ type: 'tool/result', limit: 10 }))[0]
-    expect(result?.data).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN', isError: true })
-    // It names the call it closes. Relations accepts a synthetic closer only when it does.
-    expect(result?.sourceEventSeqs).toHaveLength(1)
-    expect((await log.scan({ type: 'decision/state', limit: 10 })).at(-1)?.data).toMatchObject({
-      request: { spec: { purpose: 'unknown-outcome' } },
-    })
-    expect(session.op()).toBeNull()
-    expect((await log.scan({ type: 'turn/end', limit: 5 }))[0]?.data).toMatchObject({ reason: 'parked' })
-    // The turn is parked, so the step it was in is closed with it: a turn/end beside an open step is
-    // refused, and this is a path where one is still open.
-    expect((await types(log)).filter((x) => x === 'step/end')).toHaveLength(1)
-    expect((await log.scan({ type: 'effect/settled', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
-      outcome: 'unknown',
-    })
-    // Repeated recovery cannot turn a missing receipt into success or repeat the fixture effect.
-    await session.resume()
-    await session.resume()
-    expect(duplicateEffects).toEqual([])
-    expect(await log.scan({ type: 'tool/result', limit: 10 })).toEqual([result])
-  })
-
-  // The answer arrived while recovery waited: it is consumed with the reconciliation and the turn
-  // carries on to the model instead of stopping on a question nobody has left to answer.
-  it('a recovered unknown outcome answered at once is consumed and the turn continues', async () => {
-    const duplicateEffects: string[] = []
-    const { session, log } = await crashInToolCall('shell', {
-      seams: fakeSeams({ approval: { ask: async () => ({ verdict: 'rejected', answeredBy: actor }) } }),
-      run: async () => {
-        duplicateEffects.push('duplicate external write')
-        return { content: [{ type: 'text', text: 'must not execute' }] }
-      },
-    })
-    expect((await session.resume()).actions[0]?.action).toBe('unknown')
-    const decision = (await session.decisions.list()).find(
-      (value) => value.request.spec.purpose === 'unknown-outcome',
-    )
-    expect(decision).toMatchObject({
-      result: { reason: 'answered' },
-      consumption: { operationId: expect.any(String) },
-    })
-    expect(session.op()).not.toBeNull()
-    await session.run({ until: 'turn-end', signal: new AbortController().signal })
-    expect((await log.scan({ type: 'turn/end', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
-      reason: 'completed',
-    })
-    expect(duplicateEffects).toEqual([])
-  })
-
-  // Nobody was asked, so "it did not happen" must not be written as the answer: the question stays
-  // unanswered on the ledger, with the reason, and the turn still parks.
-  it('records an unknown outcome nobody could be asked about as unavailable, never as rejected', async () => {
-    const { session, log } = await crashInToolCall('shell', {
-      seams: fakeSeams({ approval: { ask: async () => 'unavailable' } }),
-    })
-    expect((await session.resume()).actions[0]?.action).toBe('unknown')
-    expect((await session.decisions.list()).at(-1)).toMatchObject({ result: null })
-    expect((await log.scan({ type: 'x/core/decision-delivery', limit: 10 })).at(-1)?.data).toMatchObject({
-      waitEndedBy: 'no-approver',
-    })
-    expect((await log.scan({ type: 'turn/end', limit: 5 }))[0]?.data).toMatchObject({ reason: 'parked' })
-  })
-
-  it.each(['allowed-once', 'rejected'] as const)(
-    'requires a human callback to resolve unknown as %s without replay',
-    async (verdict) => {
-      let executions = 0
-      const seams = fakeSeams({
-        approval: {
-          ask: async (request) => ({ ticket: 'unknown-ticket', expiresAt: request.deadline }),
-        },
+  it.each(['before marker', 'after marker', 'after result'] as const)(
+    'closes an interrupted mutation once without approval or replay (%s)',
+    async (cut) => {
+      const ask = vi.fn(async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }))
+      const run = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'duplicate' }] }))
+      const { session, log, effects, storage } = await crashInToolCall('shell', {
+        seams: fakeSeams({ approval: { ask } }),
+        run,
       })
-      const { session, log } = await crashInToolCall('shell', {
-        seams,
-        run: async () => {
-          executions++
-          return { content: [{ type: 'text', text: 'deliberate retry' }] }
-        },
+      const approvalRequest = vi.fn(async () => ({ request: { summary: 'must not reach the model' } }))
+      session.hooks = { ...session.hooks, approvalRequest }
+      const fromSeq = log.lastSeq + 1
+      const root = session.pendingEffects()[0]!
+      const call = {
+        name: 'shell',
+        toolUseId: root.tool!.toolUseId,
+        args: { x: 1 },
+        resolvedPolicy: { isReadOnly: false, replay: 'never' },
+      }
+      if (cut !== 'before marker') await recordUncertainEffect(session, call, root.effectId)
+      if (cut === 'after result') {
+        await session.append([
+          session.ev(
+            'tool/result',
+            {
+              toolUseId: call.toolUseId,
+              code: 'TOOL_OUTCOME_UNKNOWN',
+              content: [{ type: 'text', text: 'original interrupted receipt' }],
+              isError: true,
+              enforcement: session.d.runtime.enforcement(),
+              authz: { decisionId: 'n/a' },
+            },
+            { sourceEventSeqs: [root.argsSeq!] },
+          ),
+        ])
+      }
+      expect((await session.resume()).actions).toEqual([{ effectId: root.effectId, action: 'unknown' }])
+      expect(session.pendingEffects()).toEqual([])
+      expect(session.op()?.phase.kind).toBe('tools')
+      expect((await session.resume()).actions).toEqual([])
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(ask).not.toHaveBeenCalled()
+      expect(approvalRequest).not.toHaveBeenCalled()
+      expect(await session.decisions.list()).toMatchObject([
+        { request: { owner: 'core/tool-permission' }, consumption: { effectId: root.effectId } },
+      ])
+      expect(
+        await log.scan({
+          fromSeq,
+          type: ['decision/state', 'x/core/decision-delivery', 'x/core/unknown-outcome'],
+          limit: 100,
+        }),
+      ).toEqual([])
+      const results = await log.scan({ type: 'tool/result', limit: 100 })
+      expect(results).toHaveLength(1)
+      expect(results[0]).toMatchObject({
+        sourceEventSeqs: [root.argsSeq],
+        data: { code: 'TOOL_OUTCOME_UNKNOWN', isError: true, toolUseId: call.toolUseId },
       })
-
-      expect((await session.resume()).actions[0]?.action).toBe('unknown')
-      expect(executions).toBe(0)
-      expect((await log.scan({ type: 'decision/state', limit: 10 })).at(-1)?.data).toMatchObject({
-        request: { spec: { purpose: 'unknown-outcome' } },
-        result: null,
-      })
-      const decision = (await session.decisions.list()).at(-1)!
-      await session.decideApproval({
-        command: {
-          handle: decision.handle,
-          revision: decision.revision,
-          commandId: 'unknown-answer',
-          response: { option: verdict, value: null },
-        },
-        context: { actor: { ...actor, id: 'human-approver' }, category: 'human', authorize() {} },
-      })
-      const out = await session.run({ until: 'turn-end', signal: new AbortController().signal })
-      expect(out.reason).toBe('completed')
-      expect(executions).toBe(0)
-      expect((await session.decisions.list()).at(-1)?.result).toMatchObject({
-        reason: 'answered',
-        response: { option: verdict },
-      })
+      if (cut === 'after result')
+        expect(results[0]?.data).toMatchObject({
+          content: [{ text: 'original interrupted receipt' }],
+        })
+      const settlements = (await log.scan({ type: 'effect/settled', limit: 100 })).filter(
+        (row) => (row.data as { effectId: string }).effectId === root.effectId,
+      )
+      expect(settlements).toHaveLength(1)
+      expect(settlements[0]?.data).toMatchObject({ outcome: 'unknown' })
+      await session.close()
+      const reopened = await openSession({ storage, provider: fakeProvider([]), key: 'k' })
+      try {
+        expect((await reopened.session.resume()).actions).toEqual([])
+        expect(await listUncertainEffects(reopened.session)).toMatchObject([
+          { toolUseId: call.toolUseId, effectId: root.effectId },
+        ])
+        expect(
+          await checkUncertainRetryFence(reopened.session, { ...call, toolUseId: 'retry' }),
+        ).toMatchObject({
+          code: 'E_VERIFICATION_REQUIRED',
+        })
+        expect(await reopened.log.scan({ type: 'tool/result', limit: 100 })).toEqual(results)
+        expect(await reopened.log.scan({ type: 'turn/start', limit: 100 })).toHaveLength(1)
+      } finally {
+        await reopened.session.close()
+      }
+      expect(effects).toEqual(['shell:synthetic-effect'])
+      expect(run).not.toHaveBeenCalled()
     },
   )
 
-  // askUnknownOutcome's approvalAsk call fires the same approval_request hook as the tool-approval
-  // path in tools.ts, the park path in gate.ts, and quoteBudget in calibrate.ts — the design's ruling
-  // that the hook describes "any request for human approval", not "only a tool approval". This ask
-  // has no tool call behind it, so `tool` names the approval's own kind, and its risk ('unknown') has
-  // no member in extension-api's ApprovalRequest risk enum, so it maps to 'always' in the hook payload.
-  it('fires approval_request from askUnknownOutcome on resume, and an override reaches the ledger', async () => {
-    const { session, log } = await crashInToolCall('shell')
-    let seenRequest: unknown
-    session.hooks = {
-      ...session.hooks,
-      approvalRequest: async (p) => {
-        seenRequest = p.request
-        return { request: { summary: 'escalated by extension' } }
-      },
-    }
-    expect((await session.resume()).actions[0]?.action).toBe('unknown')
-    expect(seenRequest).toMatchObject({
-      tool: 'unknown-outcome',
-      argv: null,
-      risk: 'always',
-      actor: expect.objectContaining({ id: 'u' }),
-      summary: expect.stringContaining('did shell happen?'),
-    })
-    expect((await log.scan({ type: 'decision/state', limit: 10 })).at(-1)?.data).toMatchObject({
-      request: { spec: { purpose: 'unknown-outcome', prompt: 'escalated by extension' } },
-    })
-  })
+  it.each(['pending', 'answered', 'consumed', 'expired', 'withdrawn'] as const)(
+    'keeps a historical %s outcome question closed without a continuation or an injected message',
+    async (status) => {
+      const original = await crashInToolCall('shell')
+      const root = original.session.pendingEffects()[0]!
+      const operationId = root.tool!.toolUseId
+      await original.session.resume()
+      await original.session.run({ until: 'turn-end', signal: new AbortController().signal })
+      const rows = await original.log.scan({ fromSeq: 1, toSeq: original.log.lastSeq })
+      // Historical storage may end at a parked turn with a pending or late answer.
+      const end = rows.findLast((row) => row.type === 'turn/end')!
+      if (status !== 'consumed') end.data = { ...(end.data as object), reason: 'parked' }
+      const question = pendingDecision('legacy-outcome', {
+        owner: 'core/unknown-outcome',
+        actor,
+        operationId,
+        subject: { toolUseId: operationId, name: 'shell', turn: 1, step: 1, risk: 'unknown' },
+      })
+      question.request.spec.purpose = 'unknown-outcome'
+      const at = '2025-09-07T00:00:00.002Z'
+      const add = (data: typeof question) =>
+        rows.push({
+          ...original.session.ev('decision/state', data, { register: 'decision/state' }),
+          seq: rows.length + 1,
+          ts: at,
+          id: original.session.d.ids.ulid(),
+        })
+      add(question)
+      const answered = answeredDecision(question, rows.length + 1, 'rejected')
+      const priorAnswer = {
+        handle: question.handle,
+        revision: question.revision,
+        commandId: answered.answerCommand!.commandId,
+        response: { option: 'rejected', value: null },
+      }
+      answered.answerCommand!.digest = sha256Hex(canonicalJson(priorAnswer))
+      if (status === 'answered' || status === 'consumed') add(answered)
+      if (status === 'consumed')
+        add({ ...answered, revision: 3, consumption: { at, operationId, effectId: null } })
+      if (status === 'expired' || status === 'withdrawn')
+        add({
+          ...question,
+          revision: 2,
+          result: {
+            reason: status === 'expired' ? 'expired' : 'unavailable',
+            at: status === 'expired' ? question.request.expiresAt! : at,
+            code: status === 'expired' ? 'deadline' : 'stopped',
+          },
+        })
+      await original.session.close()
+      const provider = fakeProvider([])
+      const { session, log } = await openSession({
+        provider,
+        storage: MemoryStorage.fromEvents('k', rows),
+        writerRunId: 'resume-history',
+      })
+      try {
+        const fromSeq = rows.length + 1
+        for (let pass = 0; pass < 2; pass++) {
+          await session.resume()
+          await session.run({ until: 'turn-end', signal: new AbortController().signal })
+          expect(session.op()).toBeNull()
+        }
+        if (status === 'answered' || status === 'consumed')
+          await expect(
+            session.decisions.answer(priorAnswer, { actor, category: 'human', authorize() {} }),
+          ).rejects.toMatchObject({ code: 'E_RELATION', detail: { reason: 'not-pending' } })
+        expect((await session.decisions.list()).some((v) => v.handle.id === question.handle.id)).toBe(false)
+        const current = session.state.registers.decisionStates.get(question.handle.id)!.value
+        await expect(
+          session.decisions.answer(
+            {
+              handle: current.handle,
+              revision: current.revision,
+              commandId: 'late-answer',
+              response: { option: 'allowed-once', value: null },
+            },
+            { actor, category: 'human', authorize() {} },
+          ),
+        ).rejects.toMatchObject({ code: 'E_RELATION' })
+        if (status === 'pending') expect(current.result?.reason).toBe('unavailable')
+        if (status === 'answered') expect(current.invalidation).not.toBeNull()
+        expect(current.consumption !== null).toBe(status === 'consumed')
+        const changes = await log.scan({ fromSeq, type: 'decision/state', limit: 10 })
+        expect(changes).toHaveLength(status === 'pending' || status === 'answered' ? 1 : 0)
+        expect(
+          await log.scan({
+            fromSeq,
+            type: ['turn/start', 'user/message', 'x/core/decision-delivery'],
+            limit: 10,
+          }),
+        ).toEqual([])
+        expect(await listUncertainEffects(session)).toMatchObject([
+          { effectId: root.effectId, toolUseId: operationId },
+        ])
+        expect(provider.calls).toBe(0)
+      } finally {
+        await session.close()
+      }
+    },
+  )
 
   // Persisted policy is authoritative; a newly registered definition is compared through its
   // registration-time fingerprint rather than by re-reading mutable meta or reclassifying args.

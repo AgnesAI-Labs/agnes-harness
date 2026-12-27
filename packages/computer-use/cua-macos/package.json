@@ -1,0 +1,36 @@
+{
+  "name": "@agnes/cua-macos",
+  "version": "1.3.1",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts",
+    "./catalog": "./src/catalog.ts",
+    "./channel": "./src/channel.ts",
+    "./console": "./src/console.ts",
+    "./device": "./src/device.ts",
+    "./files": "./src/files.ts",
+    "./handoff": "./src/handoff.ts",
+    "./install": "./src/install.ts",
+    "./lock": "./src/lock.ts",
+    "./pair": "./src/pair.ts",
+    "./registry": "./src/registry.ts",
+    "./session": "./src/session.ts",
+    "./switch": "./src/switch.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "build:native": "node scripts/build-native.mjs",
+    "stage": "node scripts/stage.mjs",
+    "verify": "node scripts/verify.mjs",
+    "test:document": "node scripts/acceptance.mjs --document",
+    "test:actions": "node scripts/acceptance.mjs --actions",
+    "test:native": "node scripts/acceptance.mjs"
+  },
+  "dependencies": {
+    "@agnes/cua-contract": "workspace:*",
+    "@agnes/cua": "workspace:*"
+  }
+}

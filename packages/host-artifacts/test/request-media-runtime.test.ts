@@ -33,7 +33,7 @@ const configuration = (): ProductionRequestMediaConfiguration => ({
 
 describe('production request-media composition', () => {
   it('isolates screenshot limits and retention from ordinary tool images on both hosts', () => {
-    const capture = { maxImageDimension: 512, maxBytesPerImage: 1024, maxImagesPerModelRequest: 1 }
+    const capture = { maxImageDimension: 512, maxBytesPerImage: 1024, maxImagesPerModelRequest: 3 }
     const config = { capture, retention: { maxRecentPerSession: 2 } }
     const reader = configuration().readArtifact
     const local = createToolMediaRuntime(config, reader, 'cli')
@@ -46,6 +46,7 @@ describe('production request-media composition', () => {
       maxSelectedBytes: 16 * 1024 ** 2,
     })
     expect(worker.surfaceLimits.maxCandidateBytes).toBe(40 * 1024 ** 2)
+    expect(worker.toolImages?.capture.maxImagesPerModelRequest).toBe(3)
     capture.maxImageDimension = 0
     expect(worker.toolImages?.capture.maxImageDimension).toBe(512)
     expect(() => createToolMediaRuntime(config, reader, 'cli')).toThrow()

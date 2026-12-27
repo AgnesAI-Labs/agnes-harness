@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
@@ -55,8 +55,34 @@ export function workbenchPort(env = process.env, portFile) {
 
 export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env = process.env }) {
   const runtime = packaged ? join(resourcesPath, 'runtime') : join(appPath, '..', 'cli', 'dist', 'local')
+  const manifest = join(runtime, 'desktop-runtime.json')
+  const metadata = packaged && existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : undefined
+  const pair = metadata?.macCua
+  const win = metadata?.windowsCua
+  const windowsRelease =
+    !pair &&
+    metadata?.platform === 'win32' &&
+    metadata.arch === 'x64' &&
+    win?.channel === 'release' &&
+    win.keyId === 'release-1' &&
+    /^[A-F0-9]{40}$/.test(win.publisher) &&
+    /^[a-f0-9]{64}$/.test(win.manifestSha256) &&
+    Number.isSafeInteger(win.releaseSequence) &&
+    win.releaseSequence > 0 &&
+    win.helperBuild?.endsWith('+release')
+  const macRelease =
+    ((pair?.channel === 'release' && pair.keyId === 'release-1' && /^[A-Z0-9]{10}$/.test(pair.teamId)) ||
+      (pair?.channel === 'local' && pair.keyId === 'local-1' && /^[A-F0-9]{40}$/.test(pair.certificate))) &&
+    /^[a-f0-9]{64}$/.test(pair.manifestSha256) &&
+    Number.isSafeInteger(pair.releaseSequence) &&
+    pair.releaseSequence > 0 &&
+    pair.helperBuild?.endsWith('+' + pair.channel)
   return {
+    macRelease,
+    windowsRelease,
     entry: join(runtime, 'agnes.mjs'),
+    macDevelopment: !packaged && existsSync(join(runtime, 'mac-development-runtime.json')),
+    windowsDevelopment: !packaged && existsSync(join(runtime, 'windows-development-runtime.json')),
     icon: join(runtime, 'web', 'favicon.png'),
     node: packaged
       ? join(resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node') // guards-allow-platform: bundled Node executable name.
@@ -108,9 +134,17 @@ export function readDesktopRuntimeInfo(paths) {
 function runtimeKey(paths) {
   const entry = realpathSync(paths.entry)
   const node = realpathSync(paths.node)
+  const manifestPath = join(
+    dirname(entry),
+    paths.macDevelopment
+      ? 'mac-development-runtime.json'
+      : paths.windowsDevelopment
+        ? 'windows-development-runtime.json'
+        : 'desktop-runtime.json',
+  )
   let manifest
   try {
-    manifest = readRuntimeManifest(entry)
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   } catch {
     throw new Error('Desktop runtime metadata is unavailable. Rebuild with --distribution desktop.')
   }
@@ -260,6 +294,13 @@ export async function prepareWorkbench(paths, port) {
   }
   await checkPort(port)
   await mkdir(paths.workspace, { recursive: true })
+}
+
+// Windows resolves environment names case-insensitively.
+export function inheritedEnvironment() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !MANAGED_ENV.has(name.toUpperCase())),
+  )
 }
 
 export function startWorkbench(paths, port, locale) {

@@ -69,7 +69,7 @@ Local PTY is supported on macOS/Linux after building Host native helpers. The Wi
 
 File search limits process capture and accumulated match text to 4 MiB. A capture ceiling is reported as a partial search; spill artifacts contain all captured rows, not uncaptured data. File access remains checked through the public context and confined executor. Distributions copy the pinned platform executable and its license notices beside the runtime; a system `rg` install is unnecessary.
 
-Local artifact stores accept a configured read limit from zero through a 100 MiB hard cap. The daemon authorizes original downloads up to 100 MiB; the existing deliverable and tool-output read limits remain 32 MiB. Verified range reads hash the whole object in 64 KiB windows before releasing one bounded response. Ripgrep retains its independent captured-output ceiling. Computer Use images retain their separate 4 MiB cap, and RPC response chunks retain their own bounds.
+Local artifact stores accept a configured read limit from zero through a 100 MiB hard cap. The daemon authorizes original downloads up to 100 MiB; the existing deliverable and tool-output read limits remain 32 MiB. Verified range reads hash the whole object in 64 KiB windows before releasing one bounded response. Ripgrep retains its independent captured-output ceiling. Historical Computer Use images retain their separate 4 MiB cap, and RPC response chunks retain their own bounds.
 
 Automatic tool image feedback has a separate inspection budget of eight candidates, 40 MiB
 and 64 million pixels per request. Each original is limited to 20 MiB. The default delivery

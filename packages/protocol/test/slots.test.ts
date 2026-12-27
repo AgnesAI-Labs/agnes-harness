@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { UI_SLOT_MAX_BYTES, UI_SLOT_NAMES, UI_SLOT_TABLE, validateSlotPayload } from '../src/index.js'
+import { ToolCardInlinePayload } from '../gen/ts/slots.js'
+import {
+  UI_SLOT_MAX_BYTES,
+  UI_SLOT_NAMES,
+  UI_SLOT_TABLE,
+  validateAgainst,
+  validateSlotPayload,
+} from '../src/index.js'
 import { type Fixture, runFixtureLine } from '../tools/conformance-core.js'
 
 describe('slots', () => {
@@ -54,6 +61,14 @@ describe('slots', () => {
     ).toBe(false)
   })
   it('rejects function-shaped junk and unknown keys', () => {
+    const record = { v: 1, ref: 'host_only', revision: 1 }
+    const payload = { title: 'Desktop', desktopRecord: record }
+    expect(validateAgainst(ToolCardInlinePayload, payload).ok).toBe(true)
+    expect(validateSlotPayload('tool.card.inline', payload).ok).toBe(false)
+    for (const change of [{ revision: 0 }, { ref: '/private' }, { v: 2 }, { bytes: 'junk' }])
+      expect(
+        validateAgainst(ToolCardInlinePayload, { ...payload, desktopRecord: { ...record, ...change } }).ok,
+      ).toBe(false)
     const r = validateSlotPayload('status.line', { text: 'ok', level: 'info', onClick: 'fn' })
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.errors[0]).toMatchObject({ code: 'UNKNOWN_KEY', key: 'onClick' })

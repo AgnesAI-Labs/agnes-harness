@@ -61,7 +61,7 @@ function ensurePackagedNatives(root) {
   if (existsSync(native)) {
     placeFile(native, join(root, 'vendor', '@agnes', 'system-node', 'dist', 'native', 'agnes-system.node'))
   }
-  for (const name of ['macos-process-identity', 'macos-live-app-identity']) {
+  for (const name of ['macos-process-identity']) {
     const source = join(packed, name)
     if (!existsSync(source)) continue
     placeFile(source, join(root, 'native', name), 0o755)

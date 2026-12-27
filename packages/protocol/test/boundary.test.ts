@@ -112,6 +112,7 @@ describe('protocol src boundary', () => {
         'automaticPermissionDecision',
         'permissionEffectAdmission',
         'isPermissionPurpose',
+        'isRetiredOutcomeDecision',
         'samePermissionContext',
         'publicErrorCode',
         'publicErrorContract',

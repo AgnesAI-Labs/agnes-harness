@@ -34,7 +34,7 @@ export function renderSlotsDoc(input: {
     const row = input.table[name]
     return `| \`${name}\` | ${row.cardinality} | ${row.order} | ${row.surfaces.join(', ')} | ${row.failPolicy} | ${cell(input.payloadDescriptions[name])} |`
   })
-  return `${header('slots.json')}# UI slots\n\nPayloads must pass their schema and the 64 KiB JSON byte limit. Null from an author fill means no content. Runtime capabilities and trigger scheduling remain host responsibilities.\n\n| Slot | Cardinality | Order | Surfaces | Failure | Payload |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`
+  return `${header('slots.json')}# UI slots\n\nPayloads must pass their schema and the 64 KiB JSON byte limit. Null from an author fill means no content. Runtime capabilities and trigger scheduling remain host responsibilities. The Host reserves desktopRecord for verified execution records. Extension fills containing this field are rejected.\n\n| Slot | Cardinality | Order | Surfaces | Failure | Payload |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`
 }
 export function renderToolsMetaDoc(input: {
   keys: readonly string[]

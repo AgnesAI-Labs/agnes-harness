@@ -71,8 +71,15 @@ const cleanReason = (text: string): string => text.replace(REASON_CONTROL, ' ')
  * command prefix. The tokens are Core's; the card never derives a prefix of its own.
  */
 function actionsOf(n: ApprovalNode, locale: Locale): Action[] {
+  let local = n.summary.startsWith('Mac · 外发消息 ·')
+  try {
+    if (n.subjectText && JSON.parse(n.subjectText)?.localPreview === true) local = true
+  } catch {
+    // A clipped subject still carries its display reference.
+  }
   const prefix = n.state === 'pending' ? n.prefixGrant : undefined
   return n.options.flatMap((kind): Action[] => {
+    if (local && kind !== 'reject_once') return []
     const key = OPTION_LABEL[kind]
     const verdict = OPTION_VERDICT[kind]
     if (!key || !verdict) return []
@@ -178,7 +185,8 @@ export class ApprovalCard implements Component {
     const actions = actionsOf(this.n, this.o.locale ?? 'en')
     const letters = this.o.letters?.() ?? true
     const letter = letters ? actionFor('approval', data) : undefined
-    if (letter === 'approval-allow-once') return this.decide('allowed-once')
+    if (letter === 'approval-allow-once')
+      return actions.some((a) => a.verdict === 'allowed-once') ? this.decide('allowed-once') : true
     if (letter === 'approval-allow-always')
       return actions.some((a) => a.verdict === 'allowed-session') ? this.decide('allowed-session') : true
     if (letter === 'approval-reject')

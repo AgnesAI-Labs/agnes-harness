@@ -94,7 +94,6 @@
       "packages/daemon/test/supervisor.e2e.test.ts",
       "packages/desktop/test/runtime.e2e.test.ts",
       "packages/host-common/test/home-initialize.e2e.test.ts",
-      "packages/host-computer-use/test/computer-use/authorized-dispatch.e2e.test.ts",
       "packages/host-infrastructure/test/adapters/storage-lock.e2e.test.ts",
       "packages/host-infrastructure/test/mcp-oauth-store-race.e2e.test.ts",
       "packages/host/test/approval-expiry.slow.test.ts",

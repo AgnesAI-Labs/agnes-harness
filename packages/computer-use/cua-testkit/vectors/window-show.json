@@ -1,0 +1,15 @@
+[
+  { "name": "covered document", "current": true, "explicit": true, "metadata": false, "allowed": true },
+  { "name": "other Space document", "current": false, "explicit": true, "metadata": false, "allowed": true },
+  { "name": "application document", "current": true, "explicit": false, "metadata": false, "allowed": true },
+  { "name": "displayed CG token", "current": true, "explicit": true, "metadata": true, "allowed": false },
+  { "name": "other Space CG token", "current": false, "explicit": true, "metadata": true, "allowed": false },
+  {
+    "name": "application CG refresh",
+    "current": false,
+    "explicit": false,
+    "metadata": true,
+    "allowed": true
+  },
+  { "name": "unknown Space", "current": null, "explicit": false, "metadata": true, "allowed": false }
+]

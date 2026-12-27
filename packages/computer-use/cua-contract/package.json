@@ -1,0 +1,17 @@
+{
+  "name": "@agnes/cua-contract",
+  "version": "1.2.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./ports": "./src/ports.ts",
+    "./lifecycle": "./src/lifecycle.ts",
+    "./manifest": "./src/manifest.ts",
+    "./wire": "./src/wire.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -b"
+  }
+}

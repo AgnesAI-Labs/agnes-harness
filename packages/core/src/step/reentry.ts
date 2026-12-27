@@ -112,7 +112,8 @@ type Turn = NonNullable<SessionImpl['turn']>
 /** The tool a call names, refused when the turn does not have it or the primary model may not use it. */
 export function callableTool(s: SessionImpl, t: Turn, name: string) {
   const def = t.snapshot.byName.get(name)
-  if (!def) throw Object.assign(new Error(`unknown tool ${name}`), { code: 'TOOL_NOT_FOUND' })
+  if (!def || def.executionDomain === 'host-native-action')
+    throw Object.assign(new Error(`unknown tool ${name}`), { code: 'TOOL_NOT_FOUND' })
   // The turn's snapshot predates a filter set mid-turn; the live filter is what binds the next call.
   if (toolFilterRule(s.toolFilter, name))
     throw Object.assign(new Error(`tool ${name} is turned off for this session`), { code: 'TOOL_NOT_FOUND' })
@@ -253,16 +254,16 @@ export async function runPlannedTool(
   }
   if (park) {
     await s.transition([], (cur) => {
-      // An uncertain call is already completed; reconciliation must never make it dispatchable. A
-      // call whose nested call parked has its own result, and the nested call is the one awaiting.
-      if (cur?.phase.kind !== 'tools' || park?.type === 'x/core/unknown-outcome' || parked !== toolUseId)
-        return cur
+      // Only the nested call awaiting permission can park. Its parent may already be terminal.
+      if (cur?.phase.kind !== 'tools' || parked !== toolUseId) return cur
       return withPhase(cur, {
         ...cur.phase,
         batch: {
           ...cur.phase.batch,
           calls: cur.phase.batch.calls.map((call) =>
-            call.toolUseId === toolUseId ? { ...call, status: 'awaiting_approval' as const } : call,
+            call.toolUseId === toolUseId && call.status !== 'completed'
+              ? { ...call, status: 'awaiting_approval' as const }
+              : call,
           ),
         },
       })

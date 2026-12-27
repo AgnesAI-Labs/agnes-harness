@@ -227,8 +227,6 @@ it.each(
         actor: session.d.actor,
         content: [{ type: 'text', text: 'exercise ordinary memory file tools' }],
       })
-      // An uncertain memory write asks whether it happened; the approver answers at once, so the
-      // answer is consumed with the result and the turn completes rather than parking.
       expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
         'completed',
       )
@@ -273,26 +271,25 @@ it.each(
       if (initialAnswer === 'metadata-failure') {
         expect(rejected.results[0]?.data).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
         expect((await memory.readFile('MEMORY.md')).content).toBe('Prefer short answers.')
+        expect(rejected.results).toHaveLength(1)
         const rows = await rejected.session.scan({ type: ['decision/state', 'effect/settled'], limit: 100 })
         expect(
-          rows.some(
+          rows.filter(
             (row) =>
               row.type === 'decision/state' &&
               (row.data as { request: { spec: { purpose: string } } }).request.spec.purpose ===
                 'unknown-outcome',
           ),
-        ).toBe(true)
+        ).toEqual([])
         expect(
-          (await rejected.session.decisions.list()).find(
-            (value) => value.request.spec.purpose === 'unknown-outcome',
-          ),
+          (await rejected.session.decisions.list()).find((value) => value.request.spec.purpose === 'memory'),
         ).toMatchObject({ result: { reason: 'answered' }, consumption: expect.any(Object) })
         expect(
-          rows.some(
+          rows.filter(
             (row) =>
               row.type === 'effect/settled' && (row.data as { outcome?: string }).outcome === 'unknown',
           ),
-        ).toBe(true)
+        ).toHaveLength(1)
         return
       }
       expect(rejected.results[0]?.data).toMatchObject({

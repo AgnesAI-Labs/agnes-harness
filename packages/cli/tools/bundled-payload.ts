@@ -9,6 +9,7 @@ import {
   OPTIONAL_BUNDLED_PACKAGES,
 } from '@agnes/package-manager'
 import { buildPresentations, verifyPresentation } from '../../../tools/presentation-build.mjs'
+import { buildComputerUsePayload } from '../../package-manager/tools/build-computer-use-payload.mjs'
 import { buildFusionXPayload } from '../../package-manager/tools/build-fusion-x-payload.mjs'
 import { buildJevPayload } from '../../package-manager/tools/build-jev-payload.mjs'
 import { buildJudgmentPayload } from '../../package-manager/tools/build-judgment-payload.mjs'
@@ -23,7 +24,11 @@ import { copyExamplePayload } from './example-payload.js'
 const repoPackages = join(import.meta.dirname, '../..')
 
 /** Copy only runtime payload, never repository tests or personal working files. */
-export async function copyBundledPlugins(outputDirectory: string, version = '0.0.0'): Promise<void> {
+export async function copyBundledPlugins(
+  outputDirectory: string,
+  version = '0.0.0',
+  stageNative?: () => void,
+) {
   const presentations = await buildPresentations()
   const builders = new Map([
     ['jev-loop', buildJevPayload],
@@ -40,6 +45,11 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
     const source = join(repoPackages, 'package-manager', 'bundled-plugins', helper)
     // Builders replace whole resource folders, so never reuse a package directory.
     await mkdir(destination)
+    if (helper === 'computer-use') {
+      // The pinned native archive is staged here before digesting the plugin.
+      stageNative?.()
+      await buildComputerUsePayload({ buildClient: false })
+    }
     const buildPayload = builders.get(helper)
     const hasPresentation = presentations.some((record) => record.name === helper)
     const buildsPresentation = helper === 'judgment' || helper === 'superagent'
@@ -82,6 +92,7 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
   await writeFile(join(outputDirectory, BUNDLED_PLUGIN_DIGESTS), `${JSON.stringify(digests, null, 2)}\n`, {
     flag: 'wx',
   })
+  return digests
 }
 
 /** Ship the curated example payload independently of the user's workspace. */

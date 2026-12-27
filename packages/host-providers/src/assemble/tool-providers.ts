@@ -1,5 +1,6 @@
 import { type Context, Service } from '@agnes/cordis'
 import { type CoreLoopEventRegistry, defaultToolRuntimeProvider, LoopEventRegistry } from '@agnes/core'
+import { bindDistributionPolicy } from '@agnes/distribution'
 import type {
   LoopEventContext,
   LoopEventHandler,
@@ -95,23 +96,20 @@ function installToolPolicies(ctx: Context, origins?: RowOriginLookup): void {
     registry.validate(source, policy)
     const lifetime = new ProviderLifetime('tool-policy', policy.id)
     lifetime.own(() => policy.dispose?.())
-    return registry.register(
-      source,
-      {
-        ...policy,
-        ...(policy.settings
-          ? {
-              settings: async (context: ToolPolicySettingsContext, signal: AbortSignal) =>
-                lifetime.run((joined) => policy.settings!(context, joined), signal),
-            }
-          : {}),
-        decide: async (input, signal, ports) =>
-          lifetime.run((joined) => policy.decide(input, joined, ports), signal),
-        dispose: () => lifetime.close(() => policy.cleanup?.()),
-      },
-      ownerContext,
-      () => lifetime.close(() => policy.cleanup?.()),
-    )
+    const wrapped: ToolPolicy = {
+      ...policy,
+      ...(policy.settings
+        ? {
+            settings: async (context: ToolPolicySettingsContext, signal: AbortSignal) =>
+              lifetime.run((joined) => policy.settings!(context, joined), signal),
+          }
+        : {}),
+      decide: async (input, signal, ports) =>
+        lifetime.run((joined) => policy.decide(input, joined, ports), signal),
+      dispose: () => lifetime.close(() => policy.cleanup?.()),
+    }
+    bindDistributionPolicy(ownerContext, origins, wrapped)
+    return registry.register(source, wrapped, ownerContext, () => lifetime.close(() => policy.cleanup?.()))
   }
   const registry: ProviderRegistry<ToolPolicy> = installProviderRegistry(ctx, toolPolicyKind, register)
 }

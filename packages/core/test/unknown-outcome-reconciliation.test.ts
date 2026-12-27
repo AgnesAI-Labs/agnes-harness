@@ -5,7 +5,6 @@ import type { ToolContext } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { continueParked } from '../src/step/parked.js'
 import { fakeProvider, type Script, sent, textTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, testFsOps } from './helpers/open-session.js'
@@ -106,7 +105,7 @@ describe('a refusal proved before any effect is a definite failure', () => {
           return hostPortRequest(ctx, () => Promise.reject({ code: 'INVALID_PARAMS' }), daemonRefusal)
         },
         calls('status'),
-        // Leave uncertain effects pending so both paths must park for reconciliation.
+        // Even a pending delivery channel must never be called after an effect.
         { approval: { ask: async () => ({ ticket: 'T1', expiresAt: '2099-01-01T00:00:00Z' }) } },
         {
           fsOps: {
@@ -133,9 +132,12 @@ describe('a refusal proved before any effect is a definite failure', () => {
           ).toMatchObject({ reason: 'completed' })
         } else {
           expect(result).not.toHaveProperty('structured.effect', 'none')
-          expect(outcome).toEqual({ phase: 'terminal', reason: 'parked' })
+          expect(outcome.phase).toBe('checkpoint')
+          expect(
+            (await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
+          ).toBe('completed')
         }
-        expect(await reconciliations(s)).toHaveLength(safe ? 0 : 1)
+        expect(await reconciliations(s)).toHaveLength(0)
         const intent = (await s.log.scan({ type: 'effect/intent', fromSeq: s.fromSeq, limit: 10 })).find(
           (row) => (row.data as { tool?: { name: string } }).tool?.name === 'remote_action',
         )
@@ -155,77 +157,49 @@ describe('a refusal proved before any effect is a definite failure', () => {
   )
 })
 
-describe('an unknown outcome the user answers', () => {
-  const lost = async () => {
-    throw new Error('connection lost after send')
-  }
-
-  it('answered while the call waits: consumed with the result, the model is told, the batch and turn go on', async () => {
-    let ran = 0
-    const s = await open(
-      async (args) => {
-        if (args.action === 'status') return lost()
-        ran++
-        return { content: [{ type: 'text', text: 'listed' }] }
-      },
-      calls('status', 'list'),
-      { approval: { ask: async () => ({ verdict: 'allowed-session', answeredBy: actor }) } },
-    )
-    expect(await s.session.runToolsPhase()).not.toEqual({ phase: 'terminal', reason: 'parked' })
-    const [status, list] = await results(s)
-    expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
-    expect(status?.content[0]?.text).toContain('The user confirmed that it happened')
-    expect(list?.content[0]?.text).toBe('listed')
-    expect(ran).toBe(1)
-    expect(await reconciliations(s)).toEqual([
-      expect.objectContaining({
-        result: expect.objectContaining({ reason: 'answered' }),
-        consumption: expect.any(Object),
-      }),
-    ])
-    expect(await s.log.scan({ type: 'turn/end', limit: 5 })).toEqual([])
-  })
-
-  it.each([
-    ['refuse', false],
-    ['park', true],
-  ] as const)(
-    'in an unattended turn (%s) nobody can answer: parks=%s, and the call never runs again',
-    async (unattended, parks) => {
-      let ran = 0
+describe('unconfirmed effects do not request a verdict', () => {
+  it.each(['attended', 'refuse', 'park'] as const)(
+    'returns control to the model without asking (%s)',
+    async (mode) => {
+      const attempts: string[] = []
+      let asked = 0
       const s = await open(
-        async () => {
-          ran++
-          return lost()
+        async ({ action }) => {
+          attempts.push(action)
+          if (action === 'status') throw Error('lost after send')
+          return { content: [{ type: 'text', text: 'listed' }] }
         },
-        calls('status'),
-        { approval: { ask: async () => 'unavailable' as const } },
-        { unattended },
+        calls('status', 'list'),
+        {
+          approval: {
+            ask: async () => {
+              asked++
+              return 'unavailable' as const
+            },
+          },
+        },
+        mode === 'attended' ? {} : { unattended: mode },
       )
-      const phase = await s.session.runToolsPhase()
-      expect(ran).toBe(1)
-      const [status] = await results(s)
-      expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
-      expect(status?.content[0]?.text).toContain('the outcome of remote_action is unknown')
-      expect(status?.content[0]?.text.includes('Nobody could confirm whether it happened')).toBe(!parks)
-      if (parks) expect(phase).toEqual({ phase: 'terminal', reason: 'parked' })
-      else {
-        expect(phase).not.toEqual({ phase: 'terminal', reason: 'parked' })
-        expect(await reconciliations(s)).toEqual([
-          expect.objectContaining({ result: expect.objectContaining({ code: 'unattended-refused' }) }),
-        ])
+      try {
+        expect((await s.session.runToolsPhase()).phase).toBe('checkpoint')
+        const [status, list] = await results(s)
+        expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN', isError: true })
+        expect(status?.content[0]?.text).toContain('the outcome of remote_action is unknown')
+        expect(status?.content[0]?.text).not.toMatch(/user confirmed|ask the user/i)
+        expect(list?.content[0]?.text).toBe('listed')
+        expect(attempts).toEqual(['status', 'list'])
+        expect(asked).toBe(0)
+        expect(await reconciliations(s)).toEqual([])
+        expect(await s.log.scan({ type: 'x/core/unknown-outcome', limit: 1 })).toEqual([])
+      } finally {
+        await s.session.close()
       }
     },
   )
 
-  // An application's follow-up that says nobody attends it, and the process killed while the call is out: recovery
-  // reads the declaration back from the turn's own input, so the question nobody can answer does not park the turn.
-  it.each([
-    ['refuse', false],
-    ['park', true],
-  ] as const)(
-    'left by a crash in an unattended follow-up turn (%s): parks=%s after recovery, and the call never runs again',
-    async (unattended, parks) => {
+  it.each(['refuse', 'park'] as const)(
+    'recovers an unattended follow-up without replay or a decision (%s)',
+    async (unattended) => {
       let ran = 0
       let entered!: () => void
       const inFlight = new Promise<void>((resolve) => {
@@ -277,25 +251,19 @@ describe('an unknown outcome the user answers', () => {
         expect(ran).toBe(1)
         const [status] = await results(s)
         expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN', isError: true })
-        // Recovery commits the unknown result before it asks, so the result says only that nobody saw the outcome.
         expect(status?.content[0]?.text).toBe(
-          'the outcome of remote_action is unknown: the process died after the call went out',
+          'the outcome of remote_action is unknown: the process stopped before settlement',
         )
         const ends = async () =>
           (await s.log.scan({ type: 'turn/end', fromSeq: s.fromSeq, limit: 5 })).map(
             (row) => (row.data as { reason: string }).reason,
           )
-        if (parks) expect(await ends()).toEqual(['parked'])
-        else {
-          expect(await reconciliations(s)).toEqual([
-            expect.objectContaining({ result: expect.objectContaining({ code: 'unattended-refused' }) }),
-          ])
-          expect(await ends()).toEqual([])
-          expect(
-            (await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
-          ).toBe('completed')
-          expect(await ends()).toEqual(['completed'])
-        }
+        expect(await reconciliations(s)).toEqual([])
+        expect(await ends()).toEqual([])
+        expect(
+          (await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
+        ).toBe('completed')
+        expect(await ends()).toEqual(['completed'])
         expect(ran).toBe(1)
       } finally {
         await s.session.close()
@@ -303,21 +271,13 @@ describe('an unknown outcome the user answers', () => {
     },
   )
 
-  it('a "did not happen" answer is passed on as such', async () => {
-    const s = await open(lost, calls('status'), {
-      approval: { ask: async () => ({ verdict: 'rejected', answeredBy: actor }) },
-    })
-    await s.session.runToolsPhase()
-    expect((await results(s))[0]?.content[0]?.text).toContain('The user confirmed that it did not happen')
-  })
-
   it.each([false, true])(
-    'left open: parks and consumes a late answer (retired review=%s)',
+    'persists automatic settlement and respects historical format checks (retired review=%s)',
     async (legacyReview) => {
       let ran = 0
       const s = await open(
         async (args) => {
-          if (args.action === 'status') return lost()
+          if (args.action === 'status') throw new Error('lost after send')
           ran++
           return { content: [{ type: 'text', text: 'listed' }] }
         },
@@ -350,37 +310,12 @@ describe('an unknown outcome the user answers', () => {
         }
         expect(provider.calls).toBe(0)
       }
-      expect(await s.session.runToolsPhase()).toEqual({ phase: 'terminal', reason: 'parked' })
+      expect((await s.session.runToolsPhase()).phase).toBe('checkpoint')
       const [status, list] = await results(s)
       expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
-      expect(list).toMatchObject({ code: 'TOOL_NOT_STARTED', isError: true })
-      expect(list?.content[0]?.text).toContain('remote_action was not run')
-      expect(ran).toBe(0)
-
-      await checkRestore(legacyReview)
-      // An unrelated task may finish while the original unknown decision remains unanswered.
-      await s.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'unrelated' }] })
-      expect((await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-        'completed',
-      )
-      await checkRestore(legacyReview)
-      const [open_] = await reconciliations(s)
-      if (!open_) throw new Error('missing reconciliation')
-      expect(open_).toMatchObject({ result: null, consumption: null })
-      await s.session.decisions.answer(
-        {
-          handle: open_.handle,
-          revision: open_.revision,
-          commandId: 'later-answer',
-          response: { option: 'allowed-session', value: null },
-        },
-        { actor, category: 'human', authorize() {} },
-      )
-      expect(await continueParked(s.session)).toBe('opened')
-      expect((await reconciliations(s))[0]).toMatchObject({
-        result: { reason: 'answered' },
-        consumption: { operationId: open_.request.operationId },
-      })
+      expect(list?.content[0]?.text).toBe('listed')
+      expect(ran).toBe(1)
+      expect(await reconciliations(s)).toEqual([])
       await checkRestore(legacyReview)
       expect((await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
         'completed',

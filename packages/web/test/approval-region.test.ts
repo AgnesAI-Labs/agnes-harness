@@ -14,6 +14,7 @@ import type { AgnesClient } from '../src/client-modules/boot.js'
 import * as adminApi from '../src/pages/admin-api.js'
 import { APPROVAL_SLOT } from '../src/region-slots.js'
 import { ProfileApprovals } from '../src/regions/profile-approvals.js'
+import { workbenchApproval } from '../src/workbench/approval-store.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
 
 // A render through the approval handle commits in a few milliseconds, but a loaded runner has
@@ -36,6 +37,13 @@ describe('rendered approval region', () => {
     expect(handle).toBeDefined()
     expect(approval?.getAttribute('aria-live')).toBe('polite')
 
+    handle?.render(undefined, 'one')
+    if (!approval) throw Error('Missing approval region')
+    approval.dataset.computerPending = 'one'
+    await vi.waitFor(() => expect(approval?.querySelectorAll('[data-computer-approval]')).toHaveLength(1))
+    expect(approval?.hidden).toBe(false)
+    expect(approval?.querySelector('button')).toBeNull()
+    expect(workbenchApproval.getSnapshot()).toEqual({ kind: 'computer-access' })
     const selected: string[] = []
     handle?.render({
       key: 'live:tool-1',
@@ -54,6 +62,7 @@ describe('rendered approval region', () => {
     })
     await vi.waitFor(() => {
       expect(approval?.hidden).toBe(false)
+      expect(approval?.querySelector('[data-computer-approval]')).toBeNull()
       expect(approval?.querySelector('[data-testid="plan-approval-card"]')).toBeTruthy()
       expect(approval?.querySelectorAll('[data-testid="approval-action"]')).toHaveLength(2)
       expect(approval?.querySelector('[data-testid="approval-preview"]')?.textContent).toContain('README.md')
@@ -111,7 +120,12 @@ describe('rendered approval region', () => {
       expect(restoredReject?.disabled).toBe(false)
       expect(document.activeElement).toBe(restoredReject)
     }, committed)
-    handle?.render(undefined)
+    handle?.render(undefined, 'two')
+    expect(workbenchApproval.getSnapshot()).toBeUndefined()
+    expect(approval?.hidden).toBe(true)
+    handle?.render(undefined, 'one')
+    await vi.waitFor(() => expect(approval?.querySelectorAll('[data-computer-approval]')).toHaveLength(1))
+    delete approval.dataset.computerPending
     await vi.waitFor(() => expect(approval?.hidden).toBe(true), committed)
     expect(selected).toEqual([])
   })

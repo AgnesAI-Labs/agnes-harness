@@ -123,37 +123,18 @@ describe('ToolRegistry', () => {
     expect(changed.resolve('computer_use')?.definitionFingerprint).not.toBe(first)
   })
 
-  it('accepts Host execution-domain data without knowing the package or extension', () => {
-    const exact = {
-      source: 'agnes/computer-use',
-      trust: 'builtin' as const,
-      packageIdentity: '@agnes/base',
-      packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use' as const,
-    }
-    const accepted = new ToolRegistry()
-    accepted.add(def('computer_use'), exact)
-    expect(accepted.resolve('computer_use')?.executionDomain).toBe('host-computer-use')
-    const communityDistribution = new ToolRegistry()
-    communityDistribution.add(def('computer_use'), {
-      ...exact,
-      source: 'acme/device',
-      packageIdentity: '@acme/distribution',
-    })
-    expect(communityDistribution.resolve('computer_use')?.executionDomain).toBe('host-computer-use')
-
-    for (const forged of [
-      { ...exact, source: '' },
-      { ...exact, trust: 'trusted' as const },
-      { ...exact, packageIdentity: '' },
-      { ...exact, packageVersion: '' },
-    ]) {
-      const registry = new ToolRegistry()
-      expect(() => registry.add(def('computer_use'), forged)).toThrow(
-        /host-computer-use requires Host execution-domain attestation/,
-      )
-      expect(registry.size).toBe(0)
-    }
+  it('rejects legacy registrations even with the original Host identity', () => {
+    const registry = new ToolRegistry()
+    expect(() =>
+      registry.add(def('computer_use'), {
+        source: 'agnes/computer-use',
+        trust: 'builtin',
+        packageIdentity: '@agnes/base',
+        packageVersion: '1.0.0',
+        executionDomain: 'host-computer-use',
+      }),
+    ).toThrow(/invalid execution domain/)
+    expect(registry.size).toBe(0)
   })
 
   it('disposes only the registration it was handed out for', () => {

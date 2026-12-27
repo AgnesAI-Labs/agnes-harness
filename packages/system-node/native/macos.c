@@ -308,6 +308,9 @@ static napi_value initialize(napi_env env, napi_value exports) {
   napi_create_function(env, "renameDirectoryNoReplace", NAPI_AUTO_LENGTH,
                        rename_directory_no_replace, NULL, &function);
   napi_set_named_property(env, exports, "renameDirectoryNoReplace", function);
+  napi_create_function(env, "exchangePrivateDirectories", NAPI_AUTO_LENGTH,
+                       exchange_private_directories, NULL, &function);
+  napi_set_named_property(env, exports, "exchangePrivateDirectories", function);
   napi_create_function(env, "syncDescriptor", NAPI_AUTO_LENGTH, sync_descriptor, NULL, &function);
   napi_set_named_property(env, exports, "syncDescriptor", function);
   napi_create_function(env, "openLoopbackListener", NAPI_AUTO_LENGTH, open_loopback_listener, NULL, &function);

@@ -136,7 +136,7 @@ export async function automaticRequestDecision(req: ApprovalRequest) {
     isOutwardCheckpoint(req.approval)
   )
     return undefined
-  // The private Prompter entry owns kind; unknown-outcome and mode choices are questions.
+  // The private Prompter entry owns kind; mode choices remain questions.
   const purpose =
     req.tool?.name === 'exit_plan_mode' ? 'plan.exit' : req.kind === 'tool' ? 'permission' : req.kind
   const answer = automaticPermissionDecision(current.context, purpose, req.options)

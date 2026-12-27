@@ -26,7 +26,6 @@ function isCommandCleanup(frame: CommandFrame): boolean {
   return (
     frame.method === 'abortService' ||
     frame.method === 'channels.auth.cancel' ||
-    frame.method === 'computerUse.operationCancel' ||
     frame.method === 'sessionEnvironment.release'
   )
 }

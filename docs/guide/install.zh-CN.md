@@ -103,7 +103,7 @@ Docker sysroot 在不依赖宿主 libc 的环境中编译 addon 与 PTY 辅助�
 
 Linux L1 命令隔离使用 bubblewrap，并验证文件、进程与网络的完整边界。版本检查或可用的 Landlock ABI 不能证明隔离有效：目前 Landlock 仅用于诊断，并非 AGH 命令后端。用户命名空间限制（包括容器 seccomp 或发行版安全策略）可能阻止 bubblewrap 运行。默认在 L1 不可用时拒绝命令；明确选择 **full-access** 后，命令不受操作系统隔离。不要为消除诊断而绕过锁或修改系统安全策略。
 
-凭据使用归当前用户所有的私有目录（`0700`）与文件（`0600`），无需桌面 secret-service。当前 Computer Use 不支持 Linux：固定驱动尚无通过准入的 Linux 平台证据，仅安装图形桌面不能启用。PTY 与 Web 工作台不依赖桌面。
+凭据使用归当前用户所有的私有目录（`0700`）与文件（`0600`），无需桌面 secret-service。新版 Computer Use 暂不支持 Linux。PTY 与 Web 工作台不依赖桌面。
 
 本地 Web gate 首次使用前安装固定版本浏览器及系统库，再运行离线 fixture 套件：
 
@@ -172,6 +172,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 ```
 
 在 `packages/desktop/dist/bundles/` 的对应平台目录中，打开 macOS 的 `.app`，或运行 Windows 的 `Agnes Harness.exe` 和 Linux 的 `Agnes Harness`。搬运时保留整个应用包，其中包含匹配的 Node 运行时以及本地 CLI、daemon、worker 和 Web 资源。打包命令生成供本地使用的独立应用，发布者签名、公证和安装器分发是独立的发布步骤。
+
+macOS arm64、x64 和 Windows x64 打包时默认包含 [Computer Use 插件和原生组件](../../packages/computer-use/README.md#desktop-packaging)。首次启动后，在插件页确认已连接。macOS 需为 AGH Computer Use.app 开启辅助功能和屏幕录制，Windows 需保持交互桌面解锁。使用时在对话中授权目标应用。
 
 也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
 

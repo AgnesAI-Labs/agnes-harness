@@ -3,6 +3,8 @@ import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/
 import type { SchedulesPort, SessionLister } from '@agnes/daemon-foundation/local/ports'
 import {
   type AgentPlan,
+  type DecisionSnapshot,
+  isRetiredOutcomeDecision,
   rpcError,
   type SchedulesHistoryParams,
   type SchedulesListParams,
@@ -47,12 +49,18 @@ export function registerSchedules(
     const entry = deps.registry.get(sessionKey)
     if (!entry) return false
     const session = entry.session as unknown as {
-      decisions?: { list(): Promise<{ result?: unknown; consumption?: unknown; invalidation?: unknown }[]> }
-      listDecisions?(): Promise<{ result?: unknown; consumption?: unknown; invalidation?: unknown }[]>
+      decisions?: { list(): Promise<DecisionSnapshot[]> }
+      listDecisions?(): Promise<DecisionSnapshot[]>
     }
     try {
       const values = session.decisions ? await session.decisions.list() : await session.listDecisions?.()
-      return (values ?? []).some((value) => !value.result && !value.consumption && !value.invalidation)
+      return (values ?? []).some(
+        (value) =>
+          !value.result &&
+          !value.consumption &&
+          !value.invalidation &&
+          !isRetiredOutcomeDecision(value.request),
+      )
     } catch {
       return false
     }

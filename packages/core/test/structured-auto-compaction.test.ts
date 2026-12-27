@@ -685,8 +685,24 @@ it.each([
 ] as const)(
   'binds a real $outcome settlement to its receipt and separates business proof (rejected=$rejected)',
   async ({ tool, outcome, rejected }) => {
-    const { turn, compact, log, requests } = await isolatedSummary({ tool, rejected })
+    const { s, turn, compact, log, requests } = await isolatedSummary({ tool, rejected })
     await turn('用户自述已付款。检查已有回执，禁止重复付款。')
+    if (tool === 'uncertain') {
+      const [marker] = await log.scan({ type: 'x/core/uncertain-effect-fence', limit: 1 })
+      const { entry } = marker!.data as { entry: { toolUseId: string } }
+      await s.append([
+        s.ev(
+          'x/core/uncertain-effect-fence',
+          {
+            sessionKey: s.key,
+            kind: 'human',
+            toolUseId: entry.toolUseId,
+            answer: rejected ? 'not-happened' : 'happened',
+          },
+          { ignorable: true },
+        ),
+      ])
+    }
     const [summary] = await compact('receipt')
     const prompt = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
     expect(prompt).toContain('待确认')
@@ -700,19 +716,13 @@ it.each([
       outcome,
     })
     expect(summary?.sourceBlocks.find((b) => b.id === effect!.source)?.role).toBe('tool')
-    if (outcome === 'ok' || rejected) expect(effect?.businessProofSeq).toBeNull()
-    else {
-      const [proof] = await log.scan({
-        fromSeq: effect!.businessProofSeq!,
-        toSeq: effect!.businessProofSeq!,
-        limit: 1,
-      })
-      expect(proof?.data).toMatchObject({
-        request: { owner: 'core/unknown-outcome' },
-        result: { reason: 'answered' },
-        consumption: expect.anything(),
-      })
-    }
+    expect(effect?.businessProofSeq).toBeNull()
+    expect(
+      await log.scan({
+        type: ['decision/state', 'x/core/decision-delivery', 'x/core/unknown-outcome'],
+        limit: 100,
+      }),
+    ).toEqual([])
     await turn('请继续。')
     const wire = JSON.stringify(requests.at(-1)!.messages)
     expect(wire).toContain('执行结算')
