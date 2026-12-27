@@ -230,9 +230,11 @@ After an untrusted tool result, later changes in the same turn can require confi
 
 Local Web binds loopback and needs no login. Use it only on a single-user machine where you trust every process that can reach the loopback interface. If you share the host or run untrusted code, keep the workbench in a separate virtual machine with its own network stack. It protects against web pages in your browser, not against other programs you run: the Web server and the daemon WebSocket accept only a loopback `Host` with their own port (no DNS rebinding), the daemon WebSocket refuses a browser `Origin` other than the Web page's own, and every write to the Web server or its admin routes refuses a cross-site `Origin` or `Sec-Fetch-Site`. This is not internet user authentication. Do not expose it directly to the public internet. A manual `--connect` must identify the target explicitly. Windows named pipes also check process ownership against discovery records.
 
-The native Computer Use plugin is off by default. Legacy settings, trust and permissions do not enable it. The workbench no longer provides controls for the retired driver.
+Desktop builds that include the native helper on macOS and Windows enable Computer Use by default. If you disable it, it stays off across restarts. Grants for the retired driver do not carry over to the new plugin.
 
-In the local macOS development build of Desktop, review the bundled plugin before trusting it and follow the system permission guide. Pair only with the intended app. Its window titles and control labels can be sent to the configured model. Each write requires separate confirmation.
+- Under **Plugins → Installed → Computer Use**, **Allow system mouse and keyboard requests** is off by default. Even with this setting on, the agent needs your permission to control each target app.
+- In a local conversation, authorize only the apps you intend to control. In the plugin details, choose per-app or per-step approval and revoke saved grants. The configured model may receive window titles, control labels and screenshots.
+- On macOS, also grant **AGH Computer Use.app** Accessibility and Screen Recording permissions in System Settings.
 
 <a id="skill-管理的删除边界"></a>
 

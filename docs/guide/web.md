@@ -202,7 +202,7 @@ The default grouped view loads sessions by project. In the flat list, **All conv
 
 Use Settings for model accounts and appearance. The Plugins page manages plugins, skills and MCP servers. Available actions depend on backend capabilities and permissions. Installed plugins still require trust and enablement. See [plugin management](packages.md). Reopen history from the sidebar, or choose **Archived only** under **View options** for archived tasks. Archiving does not delete session history.
 
-The built-in Computer Use panel has been retired. Its old links open the plugins list without enabling anything. Mac Desktop builds with the native helper enable the built-in plugin by default. If you turn it off, it stays off across restarts. Open **Plugins → Installed → Computer Use** and manually grant Accessibility and Screen Recording to AGH Computer Use.app. Approve apps in local chat. To switch between app and step approvals or revoke saved access, return to the plugin details.
+The built-in Computer Use panel has been retired. Its old links open the plugins list without enabling anything. Desktop builds with the native helper on macOS and Windows enable the built-in plugin by default. If you turn it off, it stays off across restarts. On macOS, open **Plugins → Installed → Computer Use** and manually grant Accessibility and Screen Recording to AGH Computer Use.app. Approve apps in local chat. To switch between app and step approvals or revoke saved access, return to the plugin details.
 
 To add MCP, describe the integration in chat and supply a service address or connection details, then inspect it in settings. New services must be trusted and enabled in sequence; see [MCP integration](mcp.md). Use the SecretRef configuration flow for credentials.
 
