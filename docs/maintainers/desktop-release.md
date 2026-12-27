@@ -13,6 +13,7 @@ Confirm these requirements before you start a release:
 - You have permission on `AgnesAI-Labs/agnes-harness` to push tags, run GitHub Actions workflows, and publish GitHub Releases.
 - The GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` holds the Ed25519 PKCS#8 private key that signs `desktop-update.json` and matches the SPKI public key for `DEFAULT_KEY_ID` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
 - The GitHub repository secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE` holds the single-line base64 JSON bundle of the four fixed macOS local signing files (`code.pem`, `cert.pem`, `manifest.pem`, and `manifest.pub`) used to sign `Agnes Harness.app` and `AGH Computer Use.app`. This secret is separate from `AGH_DESKTOP_UPDATE_SIGNING_KEY`.
+- For macOS fixed signing key generation and encrypted backup, install OpenSSL 3 via Homebrew (`brew install openssl@3`); stock macOS `/usr/bin/openssl` is LibreSSL and lacks Ed25519 keygen and `-pbkdf2`.
 - For local builds or end-to-end verification, run `mise trust` and `mise install` at the repository root so Node matches `.node-version` and pnpm matches `package.json`.
 - For local Windows installer builds, install Inno Setup 6 (`ISCC.exe`) or set `ISCC_PATH`.
 
@@ -46,11 +47,11 @@ gh secret set AGH_MACOS_LOCAL_SIGNING_BUNDLE --repo AgnesAI-Labs/agnes-harness <
 rm -f "$HOME/.local/share/agnes-release-signing-v1.b64"
 ```
 
-4. Create an encrypted offline backup of the four signing files and store the archive and SHA-1 fingerprint in the maintainer vault:
+4. Create an encrypted offline backup of the four signing files with OpenSSL 3 and store the archive and SHA-1 fingerprint in the maintainer vault:
 
 ```sh
-tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | \
-	openssl enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-release-signing-v1.tar.enc"
+COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | \
+	"$(brew --prefix openssl@3)/bin/openssl" enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-release-signing-v1.tar.enc"
 ```
 
 Never commit signing keys, `.b64` bundles, or `.tar.enc` backups to the repository.

@@ -172,6 +172,10 @@ jobs:
           node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Clean up macOS signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
       - name: Verify macOS bundle signing fingerprint
         id: verify_signing
         shell: bash
@@ -184,12 +188,15 @@ jobs:
           if [ "$SIGNING_MODE" = "fixed" ]; then
             META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
             FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
-          else
+          elif [ "$SIGNING_MODE" = "ephemeral" ]; then
             FP="$(node -e "import('node:fs').then(({ readFileSync }) => { const rt = JSON.parse(readFileSync(process.argv[1], 'utf8')); console.log(rt.macCua?.certificate ?? ''); })" "$APP_PATH/Contents/Resources/runtime/desktop-runtime.json")"
             if [[ ! "$FP" =~ ^[A-F0-9]{40}$ ]]; then
               echo "Unexpected ephemeral macCua.certificate fingerprint '${FP}'." >&2
               exit 1
             fi
+          else
+            echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
+            exit 1
           fi
           echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
@@ -208,10 +215,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
-      - name: Clean up macOS signing keys
-        if: always()
-        shell: bash
-        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
 
   build-macos-x64:
     needs: preflight
@@ -254,6 +257,10 @@ jobs:
           node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Clean up macOS signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
       - name: Verify macOS bundle signing fingerprint
         id: verify_signing
         shell: bash
@@ -266,12 +273,15 @@ jobs:
           if [ "$SIGNING_MODE" = "fixed" ]; then
             META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
             FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
-          else
+          elif [ "$SIGNING_MODE" = "ephemeral" ]; then
             FP="$(node -e "import('node:fs').then(({ readFileSync }) => { const rt = JSON.parse(readFileSync(process.argv[1], 'utf8')); console.log(rt.macCua?.certificate ?? ''); })" "$APP_PATH/Contents/Resources/runtime/desktop-runtime.json")"
             if [[ ! "$FP" =~ ^[A-F0-9]{40}$ ]]; then
               echo "Unexpected ephemeral macCua.certificate fingerprint '${FP}'." >&2
               exit 1
             fi
+          else
+            echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
+            exit 1
           fi
           echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
@@ -290,10 +300,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
-      - name: Clean up macOS signing keys
-        if: always()
-        shell: bash
-        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
 
   build-windows-x64:
     needs: preflight
@@ -356,6 +362,7 @@ jobs:
       - name: Verify macOS signing fingerprint parity
         shell: bash
         env:
+          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
           MACOS_SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
           EXPECTED_MACOS_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
           ARM64_SIGNING_FP: ${{ needs.build-macos-arm64.outputs.signing_fingerprint }}
@@ -368,8 +375,11 @@ jobs:
               exit 1
             fi
             echo "Verified macOS arm64 and x64 signing fingerprint parity: ${EXPECTED_MACOS_FP}"
-          else
+          elif [ "$MACOS_SIGNING_MODE" = "ephemeral" ] && [ "$DRY_RUN" = "true" ]; then
             echo "Ephemeral macOS dry-run signing fingerprints: arm64=${ARM64_SIGNING_FP} x64=${X64_SIGNING_FP}"
+          else
+            echo "Unsupported macOS signing mode '${MACOS_SIGNING_MODE}' (dry_run='${DRY_RUN}')." >&2
+            exit 1
           fi
       - name: Generate and self-verify desktop-update.json and SHA256SUMS.txt
         shell: bash

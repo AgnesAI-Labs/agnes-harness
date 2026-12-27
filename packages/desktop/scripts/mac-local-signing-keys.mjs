@@ -71,7 +71,8 @@ export function assertSafeExternalPath(
   if (!isAbsolute(targetPath)) {
     throw new Error(`Target ${kind} path must be absolute.`)
   }
-  const existing = lstatOrNull(targetPath)
+  const resolvedTarget = resolve(targetPath)
+  const existing = lstatOrNull(resolvedTarget)
   if (existing) {
     if (existing.isSymbolicLink()) {
       throw new Error(`Target ${kind} path must not be a symlink.`)
@@ -85,17 +86,16 @@ export function assertSafeExternalPath(
   }
   const resolvedRoot = resolve(repoRoot)
   const canonicalRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot
-  const resolvedTarget = resolve(targetPath)
-  const canonicalTarget = resolveCanonicalPath(targetPath)
+  const canonicalTarget = resolveCanonicalPath(resolvedTarget)
   if (isWithinDirectory(canonicalRoot, canonicalTarget) || isWithinDirectory(resolvedRoot, resolvedTarget)) {
     throw new Error(`Target ${kind} path must be outside the repository root.`)
   }
   return canonicalTarget
 }
 
-function resolveOpenSslBinary(platform = process.platform) {
-  // guards-allow-platform: Homebrew openssl@3 lookup only applies on macOS.
-  if (platform === 'darwin') {
+function resolveOpenSslBinary(platform) {
+  const host = platform ?? process.platform // guards-allow-platform: macOS Homebrew openssl@3 lookup.
+  if (host === 'darwin') {
     try {
       const prefix = execFileSync('brew', ['--prefix', 'openssl@3'], {
         encoding: 'utf8',
@@ -103,9 +103,7 @@ function resolveOpenSslBinary(platform = process.platform) {
       }).trim()
       const candidate = join(prefix, 'bin', 'openssl')
       if (prefix && existsSync(candidate)) return candidate
-    } catch {
-      // Fall through to standard Homebrew paths or PATH lookup.
-    }
+    } catch {}
     for (const candidate of [
       '/opt/homebrew/opt/openssl@3/bin/openssl',
       '/usr/local/opt/openssl@3/bin/openssl',
@@ -154,6 +152,10 @@ export function validateSigningFiles(files, { now = new Date(), warnDays = DEFAU
   if (rsaPrivateKey.type !== 'private' || rsaPrivateKey.asymmetricKeyType !== 'rsa') {
     throw new Error('code.pem must be an RSA private key.')
   }
+  const rsaBits = rsaPrivateKey.asymmetricKeyDetails?.modulusLength
+  if (!rsaBits || rsaBits < 2048) {
+    throw new Error('code.pem RSA private key must be at least 2048 bits.')
+  }
 
   let cert
   try {
@@ -166,6 +168,9 @@ export function validateSigningFiles(files, { now = new Date(), warnDays = DEFAU
   const certPublicDer = Buffer.from(cert.publicKey.export({ type: 'spki', format: 'der' }))
   if (!rsaPublicDer.equals(certPublicDer)) {
     throw new Error('RSA private key (code.pem) does not match X.509 certificate (cert.pem).')
+  }
+  if (cert.ca) {
+    throw new Error('Certificate in cert.pem must not be a CA certificate.')
   }
 
   if (!Array.isArray(cert.keyUsage) || !cert.keyUsage.includes(CODE_SIGNING_EKU_OID)) {
@@ -297,13 +302,14 @@ function readSigningDirectory(dir) {
   if (!isAbsolute(dir)) {
     throw new Error('Source signing directory must be absolute.')
   }
-  const dirStat = lstatOrNull(dir)
+  const resolvedDir = resolve(dir)
+  const dirStat = lstatOrNull(resolvedDir)
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     throw new Error('Source signing directory must be an existing non-symlink directory.')
   }
   const files = {}
   for (const entry of SIGNING_FILES) {
-    const filePath = join(dir, entry.name)
+    const filePath = join(resolvedDir, entry.name)
     const fileStat = lstatOrNull(filePath)
     if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) {
       throw new Error(`Missing or invalid signing file "${entry.name}" in source directory.`)
@@ -401,7 +407,14 @@ export function packLocalSigningKeys({
   const files = readSigningDirectory(dir)
   const { bundleBase64, meta } = encodeSigningBundle(files, { now, warnDays })
   mkdirSync(dirname(targetFile), { recursive: true })
-  writeFileSync(targetFile, `${bundleBase64}\n`, { encoding: 'utf8', mode: 0o600 })
+  try {
+    writeFileSync(targetFile, `${bundleBase64}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'EEXIST') {
+      throw new Error('Refusing to overwrite existing bundle file at target path.')
+    }
+    throw error
+  }
   chmodSync(targetFile, 0o600)
   return { outFile: realpathSync(targetFile), ...meta }
 }
@@ -481,7 +494,12 @@ export function verifySignedAppBundle({
       `macCua.certificate "${String(runtime?.macCua?.certificate)}" does not match expected fingerprint "${expectedFingerprint}".`,
     )
   }
-  if (platform === 'darwin' && !skipCodesign) {
+  if (!skipCodesign) {
+    if (platform !== 'darwin') {
+      throw new Error(
+        'codesign verification requires macOS; pass --skip-codesign to check runtime metadata only.',
+      )
+    }
     const requirement = `=identifier "${bundleId}" and certificate leaf = H"${expectedFingerprint}"`
     execFileSyncImpl(
       '/usr/bin/codesign',

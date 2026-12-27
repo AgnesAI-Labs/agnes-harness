@@ -13,6 +13,7 @@
 - 你在 `AgnesAI-Labs/agnes-harness` 拥有推送 Tag、运行 GitHub Actions 以及发布 GitHub Release 的权限。
 - GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 已配置 Ed25519 PKCS#8 私钥，用于签发 `desktop-update.json`，且与 [keys.mjs](../../packages/desktop/src/updater/keys.mjs) 中 `DEFAULT_KEY_ID` 对应的 SPKI 公钥配对。
 - GitHub 仓库 Secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE` 已配置单行 base64 JSON 载体，内含固定 macOS 本地签名所需的四个文件（`code.pem`、`cert.pem`、`manifest.pem`、`manifest.pub`），用于签发 `Agnes Harness.app` 和 `AGH Computer Use.app`。该 Secret 与 `AGH_DESKTOP_UPDATE_SIGNING_KEY` 职责独立。
+- 如需在 macOS 上生成固定签名证书或做加密备份，先通过 Homebrew 安装 OpenSSL 3（`brew install openssl@3`）；macOS 自带的 `/usr/bin/openssl` 为 LibreSSL，不支持 Ed25519 生成与 `-pbkdf2`。
 - 如需在本地构建或运行端到端测试，先在仓库根目录执行 `mise trust` 和 `mise install`，确保 Node 与 `.node-version` 一致、pnpm 与 `package.json` 一致。
 - 如需在 Windows 本地生成 `.exe` 安装程序，需安装 Inno Setup 6（`ISCC.exe`）或配置 `ISCC_PATH`。
 
@@ -46,11 +47,11 @@ gh secret set AGH_MACOS_LOCAL_SIGNING_BUNDLE --repo AgnesAI-Labs/agnes-harness <
 rm -f "$HOME/.local/share/agnes-release-signing-v1.b64"
 ```
 
-4. 对四个签名文件做加密归档，并将密文归档与 SHA-1 指纹存入维护者离线密码库：
+4. 使用 OpenSSL 3 对四个签名文件做加密归档，并将密文归档与 SHA-1 指纹存入维护者离线密码库：
 
 ```sh
-tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | \
-	openssl enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-release-signing-v1.tar.enc"
+COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | \
+	"$(brew --prefix openssl@3)/bin/openssl" enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-release-signing-v1.tar.enc"
 ```
 
 严禁将任何签名私钥、`.b64` 载体文件或 `.tar.enc` 备份提交到仓库。

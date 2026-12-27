@@ -12,6 +12,7 @@ import {
   encodeSigningBundle,
   generateLocalSigningKeys,
   packLocalSigningKeys,
+  parseCliArgs,
   parseSigningBundle,
   restoreLocalSigningKeys,
   SIGNING_FILES,
@@ -194,14 +195,21 @@ describe('macOS fixed local signing keys script', () => {
     const mismatchedEd25519 = { ...filesA, 'manifest.pub': filesB['manifest.pub'] }
     expect(() => encodeSigningBundle(mismatchedEd25519)).toThrow(/manifest\.pem.*manifest\.pub/)
 
-    const noEkuDir = join(work, 'no-eku')
-    await mkdir(noEkuDir, { recursive: true })
+    const extraFile = { ...filesA, 'extra.pem': filesA['cert.pem'] }
+    expect(() => encodeSigningBundle(extraFile)).toThrow(/unexpected: extra\.pem/)
+
+    const wrongAlgo = { ...filesA, 'code.pem': filesA['manifest.pem'] }
+    expect(() => encodeSigningBundle(wrongAlgo)).toThrow(/must be an RSA private key/)
+
     const openssl =
       (process.platform === 'darwin'
         ? ['/opt/homebrew/opt/openssl@3/bin/openssl', '/usr/local/opt/openssl@3/bin/openssl'].find((p) =>
             existsSync(p),
           )
         : undefined) ?? 'openssl'
+
+    const noEkuDir = join(work, 'no-eku')
+    await mkdir(noEkuDir, { recursive: true })
     execFileSync(
       openssl,
       [
@@ -232,6 +240,76 @@ describe('macOS fixed local signing keys script', () => {
       'cert.pem': await readFile(join(noEkuDir, 'cert.pem'), 'utf8'),
     }
     expect(() => encodeSigningBundle(noEkuFiles)).toThrow(/codeSigning extended key usage/)
+
+    const caDir = join(work, 'ca-cert')
+    await mkdir(caDir, { recursive: true })
+    execFileSync(
+      openssl,
+      [
+        'req',
+        '-new',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-x509',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Invalid CA Cert',
+        '-addext',
+        'basicConstraints=critical,CA:true',
+        '-addext',
+        'keyUsage=critical,digitalSignature,keyCertSign',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+        '-keyout',
+        join(caDir, 'code.pem'),
+        '-out',
+        join(caDir, 'cert.pem'),
+      ],
+      { stdio: 'pipe' },
+    )
+    const caFiles = {
+      ...filesA,
+      'code.pem': await readFile(join(caDir, 'code.pem'), 'utf8'),
+      'cert.pem': await readFile(join(caDir, 'cert.pem'), 'utf8'),
+    }
+    expect(() => encodeSigningBundle(caFiles)).toThrow(/must not be a CA certificate/)
+
+    const weakRsaDir = join(work, 'weak-rsa')
+    await mkdir(weakRsaDir, { recursive: true })
+    execFileSync(
+      openssl,
+      [
+        'req',
+        '-new',
+        '-newkey',
+        'rsa:1024',
+        '-nodes',
+        '-x509',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Weak RSA',
+        '-addext',
+        'basicConstraints=critical,CA:false',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+        '-keyout',
+        join(weakRsaDir, 'code.pem'),
+        '-out',
+        join(weakRsaDir, 'cert.pem'),
+      ],
+      { stdio: 'pipe' },
+    )
+    const weakRsaFiles = {
+      ...filesA,
+      'code.pem': await readFile(join(weakRsaDir, 'code.pem'), 'utf8'),
+      'cert.pem': await readFile(join(weakRsaDir, 'cert.pem'), 'utf8'),
+    }
+    expect(() => encodeSigningBundle(weakRsaFiles)).toThrow(/at least 2048 bits/)
   })
 
   it('rejects expired certificates and warns when fewer than 90 days remain', async () => {
@@ -287,6 +365,10 @@ describe('macOS fixed local signing keys script', () => {
     const { bundleBase64 } = encodeSigningBundle(files)
 
     expect(() => generateLocalSigningKeys({ outDir: keysDir })).toThrow(/overwrite/i)
+    const existingBundle = join(work, 'existing.b64')
+    await writeFile(existingBundle, 'preexisting\n', { mode: 0o644 })
+    expect(() => packLocalSigningKeys({ dir: keysDir, outFile: existingBundle })).toThrow(/overwrite/i)
+
     expect(() => generateLocalSigningKeys({ outDir: join(repoRoot, '.tmp-forbidden-keys') })).toThrow(
       /outside the repository root/,
     )
@@ -302,14 +384,48 @@ describe('macOS fixed local signing keys script', () => {
     expect(() => generateLocalSigningKeys({ outDir: 'relative/keys' })).toThrow(/absolute/)
 
     if (process.platform !== 'win32') {
+      const symlinkTarget = join(work, 'target-dir')
+      await mkdir(symlinkTarget, { recursive: true })
       const symlinkDir = join(work, 'link-dir')
-      await symlink(join(work, 'target-dir'), symlinkDir)
+      await symlink(symlinkTarget, symlinkDir)
       expect(() =>
         restoreLocalSigningKeys({
           outDir: symlinkDir,
           env: { [DEFAULT_ENV_NAME]: bundleBase64 },
         }),
       ).toThrow(/symlink/)
+      expect(() =>
+        restoreLocalSigningKeys({
+          outDir: `${symlinkDir}/`,
+          env: { [DEFAULT_ENV_NAME]: bundleBase64 },
+        }),
+      ).toThrow(/symlink/)
+      expect(() =>
+        packLocalSigningKeys({
+          dir: `${symlinkDir}/`,
+          outFile: join(work, 'from-symlink.b64'),
+        }),
+      ).toThrow(/non-symlink directory/)
+
+      const badRestoreDir = join(work, 'bad-restore-dir')
+      await mkdir(badRestoreDir, { recursive: true })
+      await symlink(join(keysDir, 'code.pem'), join(badRestoreDir, 'code.pem'))
+      expect(() =>
+        restoreLocalSigningKeys({
+          outDir: badRestoreDir,
+          env: { [DEFAULT_ENV_NAME]: bundleBase64 },
+        }),
+      ).toThrow(/non-regular path "code\.pem"/)
+
+      const badSourceDir = join(work, 'bad-source-dir')
+      await mkdir(badSourceDir, { recursive: true })
+      await symlink(join(keysDir, 'code.pem'), join(badSourceDir, 'code.pem'))
+      expect(() =>
+        packLocalSigningKeys({
+          dir: badSourceDir,
+          outFile: join(work, 'from-symlink-file.b64'),
+        }),
+      ).toThrow(/Missing or invalid signing file "code\.pem"/)
 
       const repoLink = join(work, 'link-to-repo')
       await symlink(repoRoot, repoLink)
@@ -320,6 +436,41 @@ describe('macOS fixed local signing keys script', () => {
         }),
       ).toThrow(/outside the repository root/)
     }
+  })
+
+  it('rejects malformed CLI integer flags and non-darwin codesign without --skip-codesign', async () => {
+    for (const badDays of ['30days', '-1', '1.5', 'abc']) {
+      const parsed = parseCliArgs(['--generate', '--out-dir', '/tmp/unused', '--days', badDays])
+      expect(Number.isNaN(parsed.days)).toBe(true)
+      expect(() => generateLocalSigningKeys({ outDir: '/tmp/unused', days: parsed.days })).toThrow(
+        /Invalid certificate validity days/,
+      )
+    }
+    for (const badWarn of ['90days', '-5', '1.5', 'abc']) {
+      const parsed = parseCliArgs(['--validate-env', '--warn-days', badWarn])
+      expect(Number.isNaN(parsed.warnDays)).toBe(true)
+      expect(() =>
+        validateSigningEnv({ env: { [DEFAULT_ENV_NAME]: 'unused' }, warnDays: parsed.warnDays }),
+      ).toThrow()
+    }
+
+    const work = await makeTempDir()
+    const fakeApp = join(work, 'Agnes Harness.app')
+    const runtimeDir = join(fakeApp, 'Contents', 'Resources', 'runtime')
+    await mkdir(runtimeDir, { recursive: true })
+    const expectedFp = 'A'.repeat(40)
+    await writeFile(
+      join(runtimeDir, 'desktop-runtime.json'),
+      JSON.stringify({ macCua: { channel: 'local', certificate: expectedFp } }),
+    )
+    expect(() =>
+      verifySignedAppBundle({
+        appPath: fakeApp,
+        expectedFingerprint: expectedFp,
+        platform: 'linux',
+        skipCodesign: false,
+      }),
+    ).toThrow(/codesign verification requires macOS/)
   })
 
   it('rejects mismatched fingerprint or channel in --verify-bundle', async () => {
