@@ -169,6 +169,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(request.system).toContain('compare the complete value')
       expect(request.system).toContain('Never look for, install or run a specialized solver')
       expect(request.system).toContain('observed throughput')
+      expect(request.system).toContain('Keep the last working version available')
       expect(request.system).toContain('literal syntax, names, units and limits')
       expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(
         'properties.description',
@@ -256,6 +257,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
     const standardRequest = JSON.stringify(provider.calls.at(-1)?.messages ?? [])
     expect(standardRequest).not.toContain('executionResources')
     expect(standardRequest).not.toContain('character by character')
+    expect(provider.calls.at(-1)?.system).not.toContain('Keep the last working version available')
     expect(messages).toContain('executionResources')
     expect(host.systemPromptPreview({}).sections.map((section) => section.id)).toEqual([
       'persona',
