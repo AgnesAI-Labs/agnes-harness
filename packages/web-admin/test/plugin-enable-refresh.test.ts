@@ -266,6 +266,103 @@ it.each([
   }
 })
 
+it.each(['review', 'install', 'trust'] as const)(
+  'installs and enables a reviewed plugin when the package list is read again during the %s step',
+  async (step) => {
+    const activeContext = {
+      ...context,
+      profile: `reread-${step}`,
+      permissions: [...context.permissions, 'packages.install'] as const,
+    }
+    const { id, version, source, integrity, capabilityHash } = untrusted
+    const preview = {
+      id,
+      version,
+      source,
+      integrity,
+      capabilityHash,
+      contributions: [],
+      warnings: [],
+      blockers: [],
+    } as unknown as PackagePreview
+    let backend: PackageInstalledDescriptor | undefined
+    const snapshot = () =>
+      ({ context: activeContext, inventory: { packages: backend ? [backend] : [] } }) as never
+    const overview = vi.spyOn(PluginAdminApi, 'overview').mockImplementation(async () => snapshot())
+    vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+    vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+    vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+    const accepted = (operationId: string) => ({ operationId, profile: activeContext.profile }) as never
+    vi.spyOn(PluginAdminApi.prototype, 'inspect').mockResolvedValue(accepted('inspect'))
+    const install = vi.spyOn(PluginAdminApi.prototype, 'install').mockResolvedValue(accepted('install'))
+    const trust = vi.spyOn(PluginAdminApi.prototype, 'trust').mockResolvedValue(accepted('trust'))
+    const enable = vi.spyOn(PluginAdminApi.prototype, 'enable').mockResolvedValue(accepted('enable'))
+    vi.spyOn(PluginAdminApi.prototype, 'operation').mockImplementation(async (operationId) => {
+      if (operationId === 'install') backend = untrusted
+      if (operationId === 'trust') backend = trusted
+      if (operationId === 'enable') backend = enabled
+      return {
+        ...settled(operationId, 'enable', backend ?? untrusted),
+        operation: operationId,
+        ...(operationId === 'inspect' ? { preview, installed: undefined } : {}),
+      } as unknown as PackageOperation
+    })
+    for (const dialogId of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+      const dialog = document.createElement('dialog')
+      dialog.id = dialogId
+      document.body.append(dialog)
+    }
+    const host = document.body.appendChild(document.createElement('section'))
+    const page = new PluginAdminPage({ surface: { host, render: () => null } })
+    // Another page or the daemon reports a package change: the list is read again and stays unread
+    // until the test answers.
+    let answer: (() => void) | undefined
+    const reread = () => {
+      overview.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = () => resolve(snapshot())
+          }),
+      )
+      window.dispatchEvent(new Event('agnes:plugins-invalidated'))
+    }
+    // The page announces each settled operation just before it goes on to the next step.
+    const settledSteps: string[] = []
+    const announced = () => {
+      const last = page.viewContext().state.lastOperation?.operation
+      if (last) settledSteps.push(last)
+      if (last === step) reread()
+    }
+    window.addEventListener('agnes:packages-changed', announced)
+    try {
+      await page.start()
+      await page.inspect(source, 'install', host)
+      await vi.waitFor(() => expect(page.reviewState()).toMatchObject({ enables: true, busy: false }))
+      if (step === 'review') {
+        reread()
+        await vi.waitFor(() => expect(answer).toBeDefined())
+      }
+      // What the primary button passes on when it is clicked now.
+      const confirmed = page.confirmReview(page.reviewState()?.enables)
+      await vi.waitFor(() => expect(answer).toBeDefined())
+      if (step !== 'review') expect(settledSteps.at(-1)).toBe(step)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      answer?.()
+      await confirmed
+      await vi.waitFor(() => expect(enable).toHaveBeenCalledExactlyOnceWith(id))
+      expect(install).toHaveBeenCalledExactlyOnceWith(source, integrity)
+      expect(trust).toHaveBeenCalledExactlyOnceWith(id, integrity, capabilityHash)
+      expect(page.viewContext().state.error).toBeUndefined()
+    } finally {
+      window.removeEventListener('agnes:packages-changed', announced)
+      answer?.()
+      page.dispose()
+    }
+  },
+)
+
 it('starts a new overview read once told the pending one is out of date', async () => {
   const answers: Array<() => void> = []
   const fetcher = vi.fn(

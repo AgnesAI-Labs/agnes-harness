@@ -1193,6 +1193,9 @@ export class PluginAdminPage {
           installed === undefined || hasClientContribution(installed),
         )
     }
+    // Another package change can start a new list read by now. It revokes effects until it ends, so
+    // the step this operation leads to is decided on the finished list.
+    if (completion) await this.#refresh.idle()
     if (this.#lifetime.signal.aborted) return
     if (
       operation.state === 'completed' &&
