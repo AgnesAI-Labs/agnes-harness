@@ -223,9 +223,11 @@ jobs:
           CI_NEEDS: ${{ toJSON(needs) }}
           PLATFORM_LAYER: check
   windows-check-result:
-    # Preserve the existing required check name; this job needs every platform test shard.
+    # Preserve the existing required check name; this job needs every platform test shard. Pull
+    # requests skip the macOS shards, and without always() GitHub would then skip this job too.
     name: check (windows-latest)
     needs: check
+    if: always() && needs.check.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

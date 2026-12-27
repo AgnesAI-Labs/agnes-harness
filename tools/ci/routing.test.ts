@@ -426,6 +426,16 @@ describe('CI result', () => {
       expect(() => verifyResults(results(docsOnly, event), event), event).not.toThrow()
   })
 
+  it('receives the results it accepts when every job that starts in ci.yml succeeds', () => {
+    for (const event of EVENTS)
+      for (const web of event === 'workflow_dispatch' ? [false, true] : [false]) {
+        const needs = settledJobs(actualWorkflows['ci.yml'] ?? '', event, false, web)
+        expect(() => verifyResults(needs, event), `${event}, browsers: ${web}`).not.toThrow()
+      }
+    const docs = settledJobs(actualWorkflows['ci.yml'] ?? '', 'pull_request', true, false)
+    expect(() => verifyResults(docs, 'pull_request')).not.toThrow()
+  })
+
   it('requires the Windows ACL job on code pull requests only', () => {
     for (const event of ['push', 'schedule', 'workflow_dispatch']) {
       const needs = results(false, event)
@@ -612,13 +622,51 @@ function holds(condition: string | undefined, context: Readonly<Record<string, s
   const expression = condition.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '')
   return expression.split('&&').every((part) => {
     const match =
-      /^(runner\.os|matrix\.shard|github\.event_name|needs\.changes\.outputs\.docs-only) (==|!=) (?:'([^']*)'|(\d+))$/.exec(
+      /^(runner\.os|matrix\.shard|github\.event_name|needs\.changes\.outputs\.(?:docs-only|web)|needs\.[\w-]+\.result) (==|!=) (?:'([^']*)'|(\d+))$/.exec(
         part.trim(),
       )
-    if (!match?.[1]) throw new Error(`unsupported condition: ${part.trim()}`)
+    if (!match?.[1] || !(match[1] in context)) throw new Error(`unsupported condition: ${part.trim()}`)
     const same = context[match[1]] === (match[3] ?? match[4])
     return match[2] === '==' ? same : !same
   })
+}
+
+/**
+ * The result of every ci.yml job when each job that starts succeeds. A condition without always()
+ * also requires every job before this one, direct or not, to have succeeded: GitHub skips the job
+ * when one of them was skipped.
+ */
+function settledJobs(text: string, event: string, docsOnly: boolean, web: boolean) {
+  const jobs = workflowJobs(text)
+  const settled: Record<string, { result: string; outputs?: Record<string, string> }> = {}
+  const before = (name: string): string[] => {
+    const job = jobs.get(name)
+    if (!job) throw new Error(`unknown job: ${name}`)
+    const direct = (jobField(job, 'needs', 4) ?? '').match(/[\w-]+/g) ?? []
+    return [...new Set(direct.flatMap((need) => [...before(need), need]))]
+  }
+  for (const target of jobs.keys())
+    for (const name of [...before(target), target]) {
+      if (settled[name]) continue
+      const always = 'always() && '
+      const condition = jobField(jobs.get(name) as Job, 'if', 4)
+      const unconditional = condition === 'always()' || condition?.startsWith(always)
+      const context: Record<string, string> = {
+        'github.event_name': event,
+        'needs.changes.outputs.docs-only': String(docsOnly),
+        'needs.changes.outputs.web': String(web),
+      }
+      for (const need of before(name)) context[`needs.${need}.result`] = settled[need]?.result ?? ''
+      const starts =
+        (unconditional || before(name).every((need) => settled[need]?.result === 'success')) &&
+        (condition === 'always()' ||
+          holds(unconditional ? condition?.slice(always.length) : condition, context))
+      settled[name] = { result: starts ? 'success' : 'skipped' }
+    }
+  return {
+    ...settled,
+    changes: { result: 'success', outputs: { 'docs-only': String(docsOnly), web: String(web) } },
+  }
 }
 
 /** The runner and matrix shard of every leg a ci.yml job starts, directly or through a reusable workflow. */
