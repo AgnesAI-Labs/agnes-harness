@@ -31,7 +31,7 @@ The default `minimal-code` preset uses the same engineering guidance across task
 
 For work that must outlive the session, use the existing supervisor or run the process directly with `shell` and `background: true`. Verify that the job is running and check readiness with a new client. An intermediate launcher can exit successfully while leaving its child outside job tracking.
 
-Test a public interface from a fresh consumer using the published names. Prepare a caller check from the original specification before implementing the interface. Preserve the exact names and types for each input and output, then run the check without deriving its expectations from generated examples. A field can be supplied by another file, and a shared definition can make both sides agree on an error.
+Derive the expected result from the original specification before implementing a change. If two interpretations fit the sample, choose a small case where their predictions differ. For public interfaces, write a caller check first, copying each input and output name and type separately. A client generated from the same mistaken definition can agree with the server. Check the saved result from a fresh consumer after the last change.
 
 For prescribed syntax in code, commands or configuration, reopen the saved file and compare it with the original specification. A runtime may accept an alias that a consumer rejects. Test a custom syntax checker with both a valid form and a slightly malformed copy, leaving the deliverable intact.
 

@@ -163,11 +163,12 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(byName.get('edit')).not.toContain('8 KiB')
       expect(request.system).toContain('Read files before editing.')
       expect(request.system).toContain('Prefer foreground commands.')
-      expect(request.system).toContain('documented default of the relevant format and loader')
-      expect(request.system).toContain('Never add unstated centering, normalization, offsets or calibration')
-      expect(request.system).toContain('compare the relevant saved lines directly with the original request')
+      expect(request.system).toContain('derive the expected result from the original specification')
+      expect(request.system).toContain('Keep necessary format and loader conversions')
+      expect(request.system).toContain('Never add an unrequested transformation')
+      expect(request.system).toContain('compare the complete value')
       expect(request.system).toContain('Never look for, install or run a specialized solver')
-      expect(request.system).toContain('estimate full runtime from representative throughput')
+      expect(request.system).toContain('observed throughput')
       expect(request.system).toContain('literal syntax, names, units and limits')
       expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(
         'properties.description',
@@ -180,6 +181,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
     // The same Host serves independently narrowed sessions and standard sessions. Projected
     // direct tool views must not mutate the shared registry definitions for standard.
     for (const allow of [['shell'], expected]) {
+      const start = provider.calls.length
       const session = await host.createSession({
         cwd: dataDir,
         key: `tools-${allow.join('-')}`,
@@ -211,7 +213,12 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const shell = request.tools.find((t) => t.name === 'shell')?.description
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
       expect(shell).toContain('timeoutToBackground:false')
-      expect(JSON.stringify(request.messages).includes('[delivery check]')).toBe(allow === expected)
+      for (const sent of provider.calls.slice(start)) {
+        const context = JSON.stringify(sent.messages)
+        expect(context).not.toContain('[delivery check]')
+        expect(context.includes('default loader')).toBe(allow === expected)
+        expect(context.includes('character by character')).toBe(allow === expected)
+      }
       expect(request.system).toContain('Check command exit statuses')
       const params = request.tools.find((t) => t.name === 'shell')?.parameters
       expect(params).toHaveProperty('properties.command')
@@ -248,6 +255,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
     )
     const standardRequest = JSON.stringify(provider.calls.at(-1)?.messages ?? [])
     expect(standardRequest).not.toContain('executionResources')
+    expect(standardRequest).not.toContain('character by character')
     expect(messages).toContain('executionResources')
     expect(host.systemPromptPreview({}).sections.map((section) => section.id)).toEqual([
       'persona',
