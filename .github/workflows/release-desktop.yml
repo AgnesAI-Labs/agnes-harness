@@ -29,6 +29,8 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       commit: ${{ steps.meta.outputs.commit }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      macos_signing_mode: ${{ steps.macos_signing.outputs.mode }}
+      macos_signing_fingerprint: ${{ steps.macos_signing.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -78,6 +80,33 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA_VAL}" >> "$GITHUB_OUTPUT"
           echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+      - name: Validate macOS signing bundle
+        id: macos_signing
+        shell: bash
+        env:
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          AGH_MACOS_LOCAL_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_LOCAL_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AGH_MACOS_LOCAL_SIGNING_BUNDLE:-}" ]; then
+            META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --validate-env --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+            EXPIRING="$(node -e "const meta = JSON.parse(process.argv[1]); console.log(meta.expiringSoon ? String(meta.daysRemaining) : '')" "$META")"
+            VALID_TO="$(node -e "console.log(JSON.parse(process.argv[1]).validTo)" "$META")"
+            if [ -n "$EXPIRING" ]; then
+              echo "::warning::macOS fixed signing certificate ${FP} expires in ${EXPIRING} day(s) (${VALID_TO})."
+            fi
+            echo "Validated fixed macOS signing bundle (fingerprint=${FP}, validTo=${VALID_TO})."
+            echo "mode=fixed" >> "$GITHUB_OUTPUT"
+            echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
+          elif [ "$DRY_RUN" != "true" ]; then
+            echo "Missing AGH_MACOS_LOCAL_SIGNING_BUNDLE secret for desktop release." >&2
+            exit 1
+          else
+            echo "::warning::AGH_MACOS_LOCAL_SIGNING_BUNDLE is not configured; dry run will use ephemeral macOS signing keys."
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+            echo "fingerprint=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Ensure Draft Release exists
         if: steps.meta.outputs.dry_run != 'true'
         shell: bash
@@ -108,6 +137,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       meta: ${{ steps.installer.outputs.meta }}
+      signing_fingerprint: ${{ steps.verify_signing.outputs.fingerprint }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -120,12 +150,56 @@ jobs:
           cache: pnpm
       - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
       - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Restore fixed macOS signing keys
+        if: needs.preflight.outputs.macos_signing_mode == 'fixed'
+        shell: bash
+        env:
+          AGH_MACOS_LOCAL_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_LOCAL_SIGNING_BUNDLE }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --restore --out-dir "$RUNNER_TEMP/agh-desktop-signing" --json)"
+          ACTUAL_FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          if [ "$ACTUAL_FP" != "$EXPECTED_FP" ]; then
+            echo "Restored macOS signing fingerprint '${ACTUAL_FP}' does not match preflight fingerprint '${EXPECTED_FP}'." >&2
+            exit 1
+          fi
       - name: Build native helpers and desktop bundle
+        env:
+          AGH_CU_LOCAL_KEYS: ${{ runner.temp }}/agh-desktop-signing
         run: |
           node tools/toolchain/run.mjs --filter @agnes/host build:native
           node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Clean up macOS signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
+      - name: Verify macOS bundle signing fingerprint
+        id: verify_signing
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          APP_PATH: packages/desktop/dist/bundles/Agnes Harness-darwin-arm64/Agnes Harness.app
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "fixed" ]; then
+            META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          elif [ "$SIGNING_MODE" = "ephemeral" ]; then
+            FP="$(node -e "import('node:fs').then(({ readFileSync }) => { const rt = JSON.parse(readFileSync(process.argv[1], 'utf8')); console.log(rt.macCua?.certificate ?? ''); })" "$APP_PATH/Contents/Resources/runtime/desktop-runtime.json")"
+            if [[ ! "$FP" =~ ^[A-F0-9]{40}$ ]]; then
+              echo "Unexpected ephemeral macCua.certificate fingerprint '${FP}'." >&2
+              exit 1
+            fi
+          else
+            echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
+            exit 1
+          fi
+          echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
+          echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
       - name: Build macOS arm64 DMG
         id: installer
         shell: bash
@@ -148,6 +222,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       meta: ${{ steps.installer.outputs.meta }}
+      signing_fingerprint: ${{ steps.verify_signing.outputs.fingerprint }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -160,12 +235,56 @@ jobs:
           cache: pnpm
       - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
       - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Restore fixed macOS signing keys
+        if: needs.preflight.outputs.macos_signing_mode == 'fixed'
+        shell: bash
+        env:
+          AGH_MACOS_LOCAL_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_LOCAL_SIGNING_BUNDLE }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --restore --out-dir "$RUNNER_TEMP/agh-desktop-signing" --json)"
+          ACTUAL_FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          if [ "$ACTUAL_FP" != "$EXPECTED_FP" ]; then
+            echo "Restored macOS signing fingerprint '${ACTUAL_FP}' does not match preflight fingerprint '${EXPECTED_FP}'." >&2
+            exit 1
+          fi
       - name: Build native helpers and desktop bundle
+        env:
+          AGH_CU_LOCAL_KEYS: ${{ runner.temp }}/agh-desktop-signing
         run: |
           node tools/toolchain/run.mjs --filter @agnes/host build:native
           node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
+      - name: Clean up macOS signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
+      - name: Verify macOS bundle signing fingerprint
+        id: verify_signing
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          APP_PATH: packages/desktop/dist/bundles/Agnes Harness-darwin-x64/Agnes Harness.app
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "fixed" ]; then
+            META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          elif [ "$SIGNING_MODE" = "ephemeral" ]; then
+            FP="$(node -e "import('node:fs').then(({ readFileSync }) => { const rt = JSON.parse(readFileSync(process.argv[1], 'utf8')); console.log(rt.macCua?.certificate ?? ''); })" "$APP_PATH/Contents/Resources/runtime/desktop-runtime.json")"
+            if [[ ! "$FP" =~ ^[A-F0-9]{40}$ ]]; then
+              echo "Unexpected ephemeral macCua.certificate fingerprint '${FP}'." >&2
+              exit 1
+            fi
+          else
+            echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
+            exit 1
+          fi
+          echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
+          echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
       - name: Build macOS x64 DMG
         id: installer
         shell: bash
@@ -240,6 +359,28 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Verify macOS signing fingerprint parity
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
+          MACOS_SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          EXPECTED_MACOS_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          ARM64_SIGNING_FP: ${{ needs.build-macos-arm64.outputs.signing_fingerprint }}
+          X64_SIGNING_FP: ${{ needs.build-macos-x64.outputs.signing_fingerprint }}
+        run: |
+          set -euo pipefail
+          if [ "$MACOS_SIGNING_MODE" = "fixed" ]; then
+            if [ -z "$EXPECTED_MACOS_FP" ] || [ "$ARM64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ] || [ "$X64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ]; then
+              echo "macOS signing fingerprint mismatch: expected='${EXPECTED_MACOS_FP}' arm64='${ARM64_SIGNING_FP}' x64='${X64_SIGNING_FP}'." >&2
+              exit 1
+            fi
+            echo "Verified macOS arm64 and x64 signing fingerprint parity: ${EXPECTED_MACOS_FP}"
+          elif [ "$MACOS_SIGNING_MODE" = "ephemeral" ] && [ "$DRY_RUN" = "true" ]; then
+            echo "Ephemeral macOS dry-run signing fingerprints: arm64=${ARM64_SIGNING_FP} x64=${X64_SIGNING_FP}"
+          else
+            echo "Unsupported macOS signing mode '${MACOS_SIGNING_MODE}' (dry_run='${DRY_RUN}')." >&2
+            exit 1
+          fi
       - name: Generate and self-verify desktop-update.json and SHA256SUMS.txt
         shell: bash
         env:
