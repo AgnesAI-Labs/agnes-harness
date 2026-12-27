@@ -34,7 +34,7 @@
 
 桌面端发布使用严格三位 SemVer 标签（`desktop-v<X.Y.Z>`），且必须与 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 一致。打标签前先在 [release-notes.json](../../packages/desktop/release-notes.json) 补充面向用户的中英文更新说明。
 
-[Release Desktop](../../.github/workflows/release-desktop.yml) 流水线在 `macos-15`、`macos-15-intel` 和 `windows-latest` 上并行构建三个安装包，直接上传至 Draft Release，使用 [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs) 生成并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后保持在 Draft 状态。维护者下载并完成实机冒烟测试后，再手动 Publish 并设为 Latest。
+[Release Desktop](../../.github/workflows/release-desktop.yml) 流水线在 `macos-15`、`macos-15-intel` 和 `windows-latest` 上并行构建三个安装包，直接上传至 Draft Release，使用 [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs) 生成并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后保持在 Draft 状态。维护者下载并完成实机冒烟测试后，再手动 Publish 并设为 Latest。开发人员的完整操作步骤见[打包与发布桌面端](desktop-release.zh-CN.md)。
 
 签名密钥管理：
 

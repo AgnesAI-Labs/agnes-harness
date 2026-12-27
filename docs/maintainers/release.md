@@ -40,7 +40,7 @@ Use these fixed asset names on every desktop release so the README's `/releases/
 
 Desktop releases use strict 3-part SemVer tags (`desktop-v<X.Y.Z>`) that must match `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs). Add bilingual user-facing entries to [release-notes.json](../../packages/desktop/release-notes.json) before tagging.
 
-The [Release Desktop](../../.github/workflows/release-desktop.yml) workflow builds all three installers (`macos-15`, `macos-15-intel`, and `windows-latest`), uploads them directly to a Draft Release, generates and self-verifies `desktop-update.json` and `SHA256SUMS.txt` with [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs), and leaves the release in Draft. Download and smoke-test the Draft Release assets before clicking Publish and marking Latest.
+The [Release Desktop](../../.github/workflows/release-desktop.yml) workflow builds all three installers (`macos-15`, `macos-15-intel`, and `windows-latest`), uploads them directly to a Draft Release, generates and self-verifies `desktop-update.json` and `SHA256SUMS.txt` with [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs), and leaves the release in Draft. Download and smoke-test the Draft Release assets before clicking Publish and marking Latest. For the full developer step-by-step runbook, see [Release the desktop app](desktop-release.md).
 
 Signing key management:
 
