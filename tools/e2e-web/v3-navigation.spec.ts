@@ -673,7 +673,9 @@ it('v3 settings exposes separate run configuration, diagnostics and legacy plugi
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
   await expect.poll(composerFlow).toEqual(['composer-outline-rotate', 'paused'])
-  // The sweep plays once, for 3.8 s. Look at it while the open settings hold it still.
+  // The sweep plays once, for 3.8 s, and can end before a slow page opens its settings. Start it again
+  // now that the open settings hold it still.
+  await local.locator('.empty-state-lockup').dispatchEvent('pointerover', { pointerType: 'mouse' })
   await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
   await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
   // Both backgrounds must share a screen-space origin throughout the sweep.

@@ -280,6 +280,9 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     }
   }, [selectTab, listed, wanted])
   const canInstall = view?.canPrepare('packages.install') ?? false
+  // A re-read of the plugin list revokes effects until it ends. Skills and external tools have their
+  // own list and save through their own API, so only the permission itself decides their controls.
+  const canManageResources = view?.canPrepare('packages.activate') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
   const actionLabel = actionText('install')
   const action = (
@@ -353,7 +356,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             actionsHost={actionsHost}
             t={t}
             workspaceId={typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined}
-            canSave={view?.canEffect('packages.activate') ?? false}
+            canSave={canManageResources}
             packageRevision={view?.state.externalPackages}
             packageName={packageNameOf}
             onSkillsChanged={() => void skillMarket.load(false)}
@@ -367,7 +370,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         actionsHost={actionsHost}
         t={t}
         workspaceId={undefined}
-        canSave={view?.canEffect('packages.activate') ?? false}
+        canSave={canManageResources}
         packageRevision={view?.state.externalPackages}
         packageName={packageNameOf}
       />

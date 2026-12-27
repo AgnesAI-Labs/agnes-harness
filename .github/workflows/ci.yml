@@ -98,9 +98,11 @@ jobs:
     with:
       runner: ubuntu-latest
       artifact: ${{ needs.static.outputs.native }}
+  # Pull requests run no macOS check or heavy job, so nothing there consumes the macOS native
+  # build or local package. Hosted macOS runners are scarce and were the last to finish.
   native-macos:
     needs: changes
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-native.yml
     with: { runner: macos-latest }
   native-windows:
@@ -117,7 +119,7 @@ jobs:
       types: ${{ needs.static.outputs.types }}
   local-macos:
     needs: [changes, static, native-macos]
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-local.yml
     with:
       runner: macos-latest
@@ -183,16 +185,19 @@ jobs:
       types: ${{ needs.static.outputs.types }}
       local: ${{ needs.local-linux.outputs.artifact }}
       shards: '[""]'
+  # Pull requests run the fast tier on Linux and Windows; pushes to main, the nightly run and
+  # manual runs add macOS. The runtime-package and SEA jobs still build and smoke macOS on PRs.
   check-macos:
     needs: [changes, static, native-macos, local-macos]
-    if: needs.changes.outputs.docs-only != 'true'
+    if: needs.changes.outputs.docs-only != 'true' && github.event_name != 'pull_request'
     uses: ./.github/workflows/ci-platform-check.yml
     with:
       runner: macos-latest
       native: ${{ needs.native-macos.outputs.artifact }}
       types: ${{ needs.static.outputs.types }}
       local: ${{ needs.local-macos.outputs.artifact }}
-      shards: '["1/6","2/6","3/6","4/6","5/6","6/6"]'
+      # Hosted macOS runners are scarce: three larger shards need half the runners of six.
+      shards: '["1/3","2/3","3/3"]'
   check-windows:
     needs: [changes, static, native-windows, local-windows]
     if: needs.changes.outputs.docs-only != 'true'
@@ -218,9 +223,11 @@ jobs:
           CI_NEEDS: ${{ toJSON(needs) }}
           PLATFORM_LAYER: check
   windows-check-result:
-    # Preserve the existing required check name; this job needs every platform test shard.
+    # Preserve the existing required check name; this job needs every platform test shard. Pull
+    # requests skip the macOS shards, and without always() GitHub would then skip this job too.
     name: check (windows-latest)
     needs: check
+    if: always() && needs.check.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

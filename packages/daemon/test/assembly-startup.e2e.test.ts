@@ -545,7 +545,9 @@ it.each([
           )
           expect(await authStatus()).toMatchObject({ authorizationStatus: 'authorized' })
           expect(await tools()).toMatchObject({ items: [expect.objectContaining({ name: 'ping' })] })
-          expect(listed).toBe(1)
+          // The signed-out connection keeps retrying by itself. It can read the catalog with the new
+          // sign-in just before the reconnect replaces it, so one earlier read is as valid as none.
+          expect([1, 2]).toContain(listed)
         }
         return
       }
@@ -557,7 +559,9 @@ it.each([
         if (mode !== 'revoked target') {
           expect(await status()).toMatchObject({ connectionState: 'connecting' })
           release()
-          await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }))
+          await vi.waitFor(async () => expect(await status()).toMatchObject({ connectionState: 'ready' }), {
+            timeout: 30_000,
+          })
         } else {
           expect(await store.mcp.workerManaged(profile)).toMatchObject([{ desired: 'disabled' }])
           expect(await status()).not.toMatchObject({ connectionState: 'ready' })

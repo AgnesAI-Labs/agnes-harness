@@ -334,23 +334,28 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     skills: {
       view: async ({ profile, skills, signal }) => {
         if (profile !== o.profile.name) throw new Error('resource profile mismatch')
-        // A publish or worker replacement during the read leaves a view of neither snapshot. Read
-        // again against the new one; a resource that keeps changing gets a typed, retryable refusal.
+        // A publish or worker replacement during the read leaves a view of neither snapshot, and may
+        // fail the read itself: the worker refuses a revision that is no longer on disk, and a
+        // retired worker rejects what it had not answered. Read again against the new one; a
+        // resource that keeps changing gets a typed, retryable refusal.
         let read: Readonly<{ raw: unknown; snapshotRevision: string }> | undefined
         for (let attempt = 0; attempt < SKILL_VIEW_READS && !read; attempt++) {
           const snapshotRevision = await currentSnapshotRevision()
           const link = await sharedWorker(signal)
-          const raw = await link.command(
-            'resourceSkillView',
-            { skills, snapshotRevision },
-            { timeoutMs: 31_000 },
-          )
+          const reply = await link
+            .command('resourceSkillView', { skills, snapshotRevision }, { timeoutMs: 31_000 })
+            .then(
+              (raw) => ({ raw }),
+              (error: unknown) => ({ error }),
+            )
           if (
-            link.alive !== false &&
-            (await pool.acquireSharedWorker()) === link &&
-            (await currentSnapshotRevision()) === snapshotRevision
+            link.alive === false ||
+            (await pool.acquireSharedWorker()) !== link ||
+            (await currentSnapshotRevision()) !== snapshotRevision
           )
-            read = { raw, snapshotRevision }
+            continue
+          if ('error' in reply) throw reply.error
+          read = { raw: reply.raw, snapshotRevision }
         }
         if (!read)
           throw rpcError('GENERATION_STALE', {
