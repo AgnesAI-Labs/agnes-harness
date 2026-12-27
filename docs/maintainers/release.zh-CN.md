@@ -38,9 +38,9 @@
 
 签名密钥管理：
 
-- 在离线环境运行 `node packages/desktop/scripts/release-manifest.mjs --generate-keypair` 生成 Ed25519 密钥对。
-- 仅将 SPKI 公钥按 `keyId` 写入 [keys.mjs](../../packages/desktop/src/updater/keys.mjs)。
-- 仅将 PKCS#8 私钥存入 GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 及维护者离线安全备份，严禁将私钥提交进仓库。
+- 更新清单签名（`AGH_DESKTOP_UPDATE_SIGNING_KEY`）：在离线环境运行 `node packages/desktop/scripts/release-manifest.mjs --generate-keypair` 生成 Ed25519 密钥对，仅将 SPKI 公钥按 `keyId` 写入 [keys.mjs](../../packages/desktop/src/updater/keys.mjs)，仅将 PKCS#8 私钥存入 GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 及维护者离线备份。
+- 固定 macOS 本地代码签名（`AGH_MACOS_LOCAL_SIGNING_BUNDLE`）：使用 [mac-local-signing-keys.mjs](../../packages/desktop/scripts/mac-local-signing-keys.mjs) 在仓库外离线生成并打包四个签名文件，将单行 base64 JSON 载体存入 GitHub 仓库 Secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE` 并保留离线加密备份。跨版本复用同一证书指纹可在自动更新后保留 macOS 辅助功能与屏幕录制权限，不消除首次安装 Gatekeeper 弹窗，未来切换 Apple Developer ID 时需重新授权一次。步骤见[打包与发布桌面端](desktop-release.zh-CN.md#配置固定-macos-本地签名证书)。
+- 严禁将任何私钥或签名载体提交进仓库。
 
 ## Desktop 的 Computer Use 验收
 
