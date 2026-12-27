@@ -81,7 +81,12 @@ export async function runWindowsCommand(command: Command, payload: WindowsPayloa
       if (command !== 'status' || !(error instanceof Error) || error.message !== 'NOT_INSTALLED') throw error
       print(
         json
-          ? JSON.stringify({ installed: false, ready: false, channel: payload.channel ?? 'debug' })
+          ? JSON.stringify({
+              installed: false,
+              ready: false,
+              channel: payload.channel ?? 'debug',
+              ...(env.AGH_DESKTOP_CHILD === '1' ? { firstInstall: installer.firstInstall() } : {}),
+            })
           : '尚未安装，请运行 agh computer-use install。',
       )
       return 1

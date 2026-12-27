@@ -25,6 +25,123 @@ it('selects a native Desktop helper only for supported targets and respects expl
 })
 
 it.each([
+  'timeout',
+  'pending',
+  'restart',
+  'removed',
+  'disabled',
+  'foreign',
+  'untrusted',
+  'wrong-digest',
+  'cancel',
+  'failure',
+  'probe-failure',
+  'disabled-during-probe',
+  'wrong-channel',
+])(
+  'recovers only confirmed Windows CU activation (%s)',
+  async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-cu-recovery-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const digest = `sha256-${'a'.repeat(64)}`
+    writeFileSync(
+      join(dir, 'bundled-plugin-digests.json'),
+      JSON.stringify({ 'bundled-plugins/computer-use': digest }),
+    )
+    const commands: string[] = []
+    const existing = [
+      'restart',
+      'removed',
+      'probe-failure',
+      'disabled-during-probe',
+      'wrong-channel',
+    ].includes(mode)
+    let installed = false
+    let reads = 0
+    const controller = computerUseController(
+      {
+        entry: join(dir, 'agnes.mjs'),
+        home: dir,
+        workspace: dir,
+        node: process.execPath,
+        windowsRelease: true,
+      },
+      {},
+      true,
+      { snapshot: () => ({}) },
+      async (_node: string, [_entry, ...args]: string[], options: { timeout: number }) => {
+        const cmd = args.slice(0, 2).join(' ')
+        commands.push(cmd)
+        if (cmd === 'plugins add') {
+          if (mode === 'failure') throw Object.assign(Error('DENIED'), { code: 1, stderr: 'DENIED' })
+          if (mode === 'pending')
+            throw Object.assign(Error('pending'), {
+              code: 1,
+              stderr: 'command failed',
+            })
+          if (mode === 'cancel') controller.dispose()
+          expect(options.timeout).toBeGreaterThan(60_000)
+          throw Object.assign(Error('timeout'), { killed: true, signal: 'SIGTERM', code: null })
+        }
+        if (cmd === 'package status') {
+          reads++
+          const row = {
+            id: '@agnes/computer-use',
+            source: {
+              type: 'file',
+              ref: mode === 'foreign' ? 'file:./other' : 'file:./bundled-plugins/computer-use',
+            },
+            desired:
+              mode === 'disabled' || (mode === 'disabled-during-probe' && reads > 1)
+                ? 'installed-disabled'
+                : 'enabled',
+            actual: mode === 'timeout' && reads === 2 ? 'starting' : 'running',
+            trusted: mode !== 'untrusted',
+            integrity: mode === 'wrong-digest' ? 'different' : digest,
+          }
+          return {
+            stdout: JSON.stringify({
+              packages: mode === 'failure' || (!existing && reads === 1) ? [] : [row],
+            }),
+          }
+        }
+        if (cmd === 'computer-use status') {
+          if (mode === 'probe-failure') throw Error('UNVERIFIED_HELPER')
+          if (!installed)
+            throw Object.assign(Error('missing'), {
+              code: 1,
+              stdout: JSON.stringify({
+                installed: false,
+                ready: false,
+                channel: mode === 'wrong-channel' ? 'debug' : 'release',
+                firstInstall: mode !== 'removed',
+              }),
+            })
+          return { stdout: '{"installed":true}' }
+        }
+        if (cmd !== 'computer-use install') throw Error(cmd)
+        installed = true
+        return { stdout: '{"installed":true}' }
+      },
+    )
+    if (mode === 'timeout' || mode === 'restart' || mode === 'pending') {
+      await Promise.all([controller.defaults(), controller.defaults()])
+      await controller.defaults()
+      expect(commands.filter((c) => c === 'computer-use install')).toHaveLength(1)
+      expect(await controller.enabled()).toBe(true)
+    } else {
+      if (existing && mode !== 'probe-failure') await controller.defaults()
+      else await expect(controller.defaults()).rejects.toThrow()
+      expect(commands).not.toContain('computer-use install')
+    }
+    expect(commands.filter((c) => c === 'plugins add')).toHaveLength(existing ? 0 : 1)
+    if (mode === 'cancel') expect(reads).toBe(1)
+    if (mode === 'failure') expect(reads).toBe(7)
+  },
+  15_000,
+)
+
+it.each([
   'first-install',
   'windows-install',
   'staged',

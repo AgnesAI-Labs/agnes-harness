@@ -58,7 +58,9 @@ it('shares the LocalAppData installation across owners and leaves legacy files u
   const app = join(local, 'Agnes Harness', 'Computer Use', 'a'.repeat(64))
   expect(first.verify).toThrow('NOT_INSTALLED')
   expect(existsSync(join(local, 'Agnes Harness'))).toBe(false)
+  expect(first.firstInstall()).toBe(true)
   first.install()
+  expect(first.firstInstall()).toBe(false)
   expect(first.verify().app).toBe(app)
   expect(readFileSync(join(app, executable), 'utf8')).toBe('test')
   const second = windowsInstaller(payload, { ...scope, home: join(home, 'other') }, env)
@@ -66,6 +68,7 @@ it('shares the LocalAppData installation across owners and leaves legacy files u
   expect(first.uninstall()).toBe('retained')
   expect(second.verify().app).toBe(app)
   expect(second.uninstall()).toBe('removed')
+  expect(second.firstInstall()).toBe(false)
   expect(existsSync(app)).toBe(false)
   expect(readFileSync(join(old, executable), 'utf8')).toBe('legacy')
 })
@@ -98,6 +101,7 @@ it('retries a failed first registration and keeps the previous generation usable
   fault.registration = true
   expect(first.install).toThrow('INSTALL_FAILED')
   expect(first.verify).toThrow('NOT_INSTALLED')
+  expect(first.firstInstall()).toBe(true)
   fault.registration = false
   const bin = join(first.app, executable)
   writeFileSync(bin, 'changed')
