@@ -294,7 +294,7 @@ it('keeps an unknown action outcome visible while folding technical provenance g
     ),
   )
   expect(host.querySelector('[role="status"]')?.textContent).toContain(
-    'Check the current state before retrying',
+    'The outcome is uncertain. Do not repeat the operation.',
   )
   const gap = host.querySelector('[data-testid="trace-gaps"]')
   expect(gap?.closest('[data-open]')?.getAttribute('data-open')).toBe('false')

@@ -4,12 +4,14 @@ English | [简体中文](tool-runtime.zh-CN.md)
 
 [Plugin author kit](README.md) · [Loop events](loop-events.md)
 
-Completion checks preserve an explicit `RepairSeam.decide` result of `complete` without changing the recorded verdict. Core bounds further repair/escalation requests to one correction. Verifier or repair infrastructure failures end the turn with a trusted audit that verification could not be completed; content rejection remains distinct. The retired verifier `park` path no longer creates an unknown-outcome human acceptance request (including its former `always`/`budget` risks). Operation reviews, unknown-effect reconciliation and budget quotes keep their existing decision channels.
+Completion checks preserve an explicit `RepairSeam.decide` result of `complete` without changing the recorded verdict. Core bounds further repair/escalation requests to one correction. Verifier or repair infrastructure failures end the turn with a trusted audit that verification could not be completed; content rejection remains distinct. The retired verifier `park` path no longer creates an unknown-outcome human acceptance request (including its former `always`/`budget` risks). Operation reviews and budget quotes keep their decision channels. Core records uncertain tool outcomes directly and prevents replay, including after a restart.
 
 `@agnes/extension-api` provides two contracts:
 
 - `ToolRuntimeProvider.create({ maxParallel }): ToolRuntime` creates a session-owned instance with `execute(call, execution, signal)`, `batch(calls, execution, signal)`, `cancel()` and `dispose()`.
 - `ToolPolicy.decide(input, signal, ports?)` returns `{ effect: 'allow' | 'ask' | 'deny', reason, review?, approval? }`. Input includes the resolved tool policy, actor, workspace, taint and full-access setting.
+
+A provider can implement `ToolPolicy.settings(context, signal)` to select a policy and interpret its own JSON settings. The Host passes deployment context and forwards that selection. The official approval policy uses `AutoReviewSettingsStore` for automatic review settings.
 
 Ordinary Cordis plugins inject `providers` and call `providers.register(toolRuntimeKind, provider)` or `providers.register(toolPolicyKind, policy)`. Registration belongs to the calling plugin fiber. Read `providers.catalog()` and filter by `kind`; entries include id, version, sourcePackage, capabilities and selection/lifecycle metadata. Selection is by id; duplicate ids and missing selections fail explicitly. Unloading a selected provider cancels its lifetime and refuses later calls.
 

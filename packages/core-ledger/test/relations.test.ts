@@ -4,6 +4,7 @@ import { checkRelations } from '../src/log/relations.js'
 import { SurfaceCache } from '../src/project/surface.js'
 import { foldEvents } from '../src/reduce/reducer.js'
 import { effectTree, MAINTENANCE_LANE } from '../src/reduce/state.js'
+import { answeredDecision, pendingDecision } from '../testkit/decision.js'
 
 const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 let seq = 0
@@ -258,6 +259,39 @@ describe('checkRelations', () => {
       ev('step/start', { turn: 1, step: 2 }),
     ])
     expect(() => checkRelations([result('t1')], laterStep)).toThrow('E_RELATION')
+  })
+
+  it('verifies old outcome history but rejects live answers, consumption and continuations', () => {
+    seq = 0
+    const pending = pendingDecision('old', { owner: 'core/unknown-outcome', operationId: 't1' })
+    pending.request.spec.purpose = 'unknown-outcome'
+    const decision = (data: typeof pending) => ev('decision/state', data, { register: 'decision/state' })
+    const first = decision(pending)
+    const answered = answeredDecision(pending, 2)
+    const answer = decision(answered)
+    const history = foldEvents([first, answer])
+    expect(() => checkRelations([unnumbered(first)], foldEvents([]))).toThrow('retired decision')
+    expect(() => checkRelations([unnumbered(answer)], foldEvents([]))).toThrow('retired decision')
+    const resume = ev('turn/start', {
+      turn: 2,
+      trigger: 'approval-resume',
+      continues: { turn: 1, step: 1, requestId: 'old', toolUseId: 't1' },
+    })
+    expect(() => checkRelations([answer, resume], foldEvents([first]))).not.toThrow()
+    expect(() => checkRelations([unnumbered(answer)], foldEvents([first]))).toThrow('E_RELATION')
+    expect(() => checkRelations([unnumbered(resume)], history)).toThrow('E_RELATION')
+    const consumption = decision({
+      ...answered,
+      revision: 3,
+      consumption: { operationId: 't1', effectId: null, at: answered.result!.at },
+    })
+    expect(() => checkRelations([unnumbered(consumption)], history)).toThrow('retired decision')
+    const withdrawn = decision({
+      ...answered,
+      revision: 3,
+      invalidation: { at: answered.result!.at, code: 'OUTCOME_REVIEW_RETIRED' },
+    })
+    expect(() => checkRelations([unnumbered(withdrawn)], history)).not.toThrow()
   })
 
   it('allows approval-resume continuation results pointing at the parked tool/call', () => {

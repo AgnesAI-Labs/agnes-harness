@@ -31,21 +31,20 @@ _agh() {
   esac
   local cmd="\${w[1]}"
   if [[ $n -eq 1 ]]; then
-    if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --data-dir --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --include --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --skip --standalone --steer --text --timeout --title --tools --turn --tz --unattended --upgrade --version --weekly --yes" -- "$cur"))
-    else COMPREPLY=($(compgen -W "acp agents api app app-server approvals batch completion computer-use config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web" -- "$cur")); fi
+    if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur"))
+    else COMPREPLY=($(compgen -W "acp agents api app app-server approvals batch completion config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web" -- "$cur")); fi
     return
   fi
-  if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --data-dir --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --include --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --skip --standalone --steer --text --timeout --title --tools --turn --tz --unattended --upgrade --version --weekly --yes" -- "$cur")); return; fi
+  if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur")); return; fi
   if [[ $n -eq 2 ]]; then
     case "$cmd" in
       resume) _agh_sessions "$cur" ;;
       app) COMPREPLY=($(compgen -W "clear show preview adopt" -- "$cur")) ;;
       approvals) COMPREPLY=($(compgen -W "grants revoke suggest" -- "$cur")) ;;
       completion) COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
-      computer-use) COMPREPLY=($(compgen -W "status install restart rescue operation cancel permissions" -- "$cur")) ;;
       credentials) COMPREPLY=($(compgen -W "list rename delete" -- "$cur")) ;;
       daemon) COMPREPLY=($(compgen -W "start stop status" -- "$cur")) ;;
-      doctor) COMPREPLY=($(compgen -W "platform network provider storage credentials profile extensions daemon binary code-runtime computer-use subagents" -- "$cur")) ;;
+      doctor) COMPREPLY=($(compgen -W "platform network provider storage credentials profile extensions daemon binary code-runtime subagents" -- "$cur")) ;;
       home) COMPREPLY=($(compgen -W "info" -- "$cur")) ;;
       mcp) COMPREPLY=($(compgen -W "list get status tools add update trust enable disable test reconnect remove login logout" -- "$cur")) ;;
       package) COMPREPLY=($(compgen -W "inspect add trust enable disable rollback remove status list catalog operation cancel source-policy" -- "$cur")) ;;
@@ -71,14 +70,13 @@ complete -o default -o bashdefault -F _agh agh
 exports[`agh completion > prints the fish script 1`] = `
 "# fish completion for agh. Load it with: agh completion fish | source
 complete -c agh -f
-complete -c agh -n '__fish_use_subcommand' -a 'acp agents api app app-server approvals batch completion computer-use config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web'
+complete -c agh -n '__fish_use_subcommand' -a 'acp agents api app app-server approvals batch completion config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web'
 complete -c agh -n '__fish_seen_subcommand_from app' -a 'clear show preview adopt'
 complete -c agh -n '__fish_seen_subcommand_from approvals' -a 'grants revoke suggest'
 complete -c agh -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
-complete -c agh -n '__fish_seen_subcommand_from computer-use' -a 'status install restart rescue operation cancel permissions'
 complete -c agh -n '__fish_seen_subcommand_from credentials' -a 'list rename delete'
 complete -c agh -n '__fish_seen_subcommand_from daemon' -a 'start stop status'
-complete -c agh -n '__fish_seen_subcommand_from doctor' -a 'platform network provider storage credentials profile extensions daemon binary code-runtime computer-use subagents'
+complete -c agh -n '__fish_seen_subcommand_from doctor' -a 'platform network provider storage credentials profile extensions daemon binary code-runtime subagents'
 complete -c agh -n '__fish_seen_subcommand_from home' -a 'info'
 complete -c agh -n '__fish_seen_subcommand_from mcp' -a 'list get status tools add update trust enable disable test reconnect remove login logout'
 complete -c agh -n '__fish_seen_subcommand_from package' -a 'inspect add trust enable disable rollback remove status list catalog operation cancel source-policy'
@@ -105,7 +103,6 @@ complete -c agh -l continue
 complete -c agh -l cron -r -F
 complete -c agh -l cwd -r -F
 complete -c agh -l daily -r -F
-complete -c agh -l data-dir -r -F
 complete -c agh -l days -r -F
 complete -c agh -l disallowed-tools -r -F
 complete -c agh -l ephemeral
@@ -117,7 +114,6 @@ complete -c agh -l from -x -a 'claude-code codex pi auto'
 complete -c agh -l help
 complete -c agh -l html
 complete -c agh -l ignore-rules
-complete -c agh -l include -r -F
 complete -c agh -l json
 complete -c agh -l keep-background-jobs
 complete -c agh -l key -r -F
@@ -153,7 +149,6 @@ complete -c agh -l safe-mode
 complete -c agh -l save -r -F
 complete -c agh -l session -x -a '(agh __complete sessions (commandline -ct) 2>/dev/null)'
 complete -c agh -l since -r -F
-complete -c agh -l skip -r -F
 complete -c agh -l standalone
 complete -c agh -l steer
 complete -c agh -l text -r -F
@@ -163,7 +158,6 @@ complete -c agh -l tools -r -F
 complete -c agh -l turn -r -F
 complete -c agh -l tz -r -F
 complete -c agh -l unattended -x -a 'notify refuse'
-complete -c agh -l upgrade
 complete -c agh -l version
 complete -c agh -l weekly -r -F
 complete -c agh -l yes
@@ -191,21 +185,20 @@ _agh() {
     --resume|--session) _agh_sessions "$cur"; return ;;
   esac
   if (( n == 1 )); then
-    if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --data-dir --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --include --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --skip --standalone --steer --text --timeout --title --tools --turn --tz --unattended --upgrade --version --weekly --yes
-    else compadd -- acp agents api app app-server approvals batch completion computer-use config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web; fi
+    if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes
+    else compadd -- acp agents api app app-server approvals batch completion config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web; fi
     return
   fi
-  if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --data-dir --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --include --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --skip --standalone --steer --text --timeout --title --tools --turn --tz --unattended --upgrade --version --weekly --yes; return; fi
+  if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes; return; fi
   if (( n == 2 )); then
     case "$cmd" in
       resume) _agh_sessions "$cur" ;;
       app) compadd -- clear show preview adopt ;;
       approvals) compadd -- grants revoke suggest ;;
       completion) compadd -- bash zsh fish ;;
-      computer-use) compadd -- status install restart rescue operation cancel permissions ;;
       credentials) compadd -- list rename delete ;;
       daemon) compadd -- start stop status ;;
-      doctor) compadd -- platform network provider storage credentials profile extensions daemon binary code-runtime computer-use subagents ;;
+      doctor) compadd -- platform network provider storage credentials profile extensions daemon binary code-runtime subagents ;;
       home) compadd -- info ;;
       mcp) compadd -- list get status tools add update trust enable disable test reconnect remove login logout ;;
       package) compadd -- inspect add trust enable disable rollback remove status list catalog operation cancel source-policy ;;

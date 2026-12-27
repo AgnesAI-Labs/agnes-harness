@@ -3,6 +3,11 @@ import type { RuntimeUpdateCheck, RuntimeVersionSnapshot } from '@agnes/protocol
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import type {
+  DesktopUpdaterBridge,
+  DesktopUpdaterSnapshot,
+  DesktopUpdaterState,
+} from '../src/settings/desktop-updater-types.js'
 import { useVersionCheck } from '../src/settings/use-version-check.js'
 import { type VersionApi, VersionRequestError, versionApi } from '../src/settings/version-api.js'
 import { VersionCheck } from '../src/settings/version-check.js'
@@ -79,6 +84,8 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = undefined
   document.body.replaceChildren()
+  document.documentElement.lang = 'en'
+  Reflect.deleteProperty(globalThis, 'aghDesktopUpdater')
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -474,3 +481,167 @@ it.each(['headers', 'body'] as const)(
     expect(await cancelled).toMatchObject({ name: 'AbortError' })
   },
 )
+
+function createDesktopBridgeFixture(
+  initialState: DesktopUpdaterState = { kind: 'up-to-date', latestVersion: '0.1.1', releaseUrl: null },
+) {
+  let current: DesktopUpdaterSnapshot = {
+    currentVersion: '0.1.1',
+    currentCommit: '033863d380000000000000000000000000000000',
+    platform: 'darwin',
+    arch: 'arm64',
+    channel: 'latest',
+    lastCheckedAt: '2026-12-24T00:00:00Z',
+    state: initialState,
+  }
+  const listeners = new Set<(snapshot: DesktopUpdaterSnapshot) => void>()
+  const emit = (state: DesktopUpdaterState) => {
+    current = { ...current, state }
+    for (const listener of listeners) listener(current)
+  }
+  const bridge: DesktopUpdaterBridge = {
+    getState: vi.fn(async () => current),
+    checkForUpdates: vi.fn(async () => current),
+    cancelDownload: vi.fn(async () => {
+      emit({ kind: 'idle' })
+      return current
+    }),
+    installAndRestart: vi.fn(async () => current),
+    openManualInstaller: vi.fn(async () => {}),
+    openReleasePage: vi.fn(async () => {}),
+    subscribe: vi.fn((listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }),
+    onNavigateDiagnostics: vi.fn(() => () => {}),
+  }
+  return { bridge, emit }
+}
+
+it('renders all desktop updater states, actions, and bilingual release notes when window.aghDesktopUpdater is present', async () => {
+  const { bridge, emit } = createDesktopBridgeFixture()
+  Object.assign(globalThis, { aghDesktopUpdater: bridge })
+  const client = api()
+  const host = await mount(client)
+
+  expect(host.querySelector('[data-testid="runtime-version-semver"]')?.textContent).toBe('v0.1.1')
+  expect(host.querySelector('[data-testid="runtime-version-commit"]')?.textContent).toBe('033863d')
+  expect(host.querySelector('[data-testid="runtime-version-result"]')?.textContent).toContain('Up to date')
+
+  await act(async () => emit({ kind: 'checking' }))
+  expect(host.querySelector('[data-testid="runtime-version-block"]')?.getAttribute('aria-busy')).toBe('true')
+  expect(host.textContent).toContain('Checking for updates')
+
+  const notes = {
+    en: ['Add signed desktop auto-update'],
+    'zh-CN': ['新增桌面端签名自动更新'],
+  }
+  const releaseUrl = 'https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/desktop-v0.1.2'
+
+  await act(async () =>
+    emit({
+      kind: 'downloading',
+      targetVersion: '0.1.2',
+      receivedBytes: 12 * 1024 * 1024,
+      totalBytes: 48 * 1024 * 1024,
+      percent: 25,
+      notes,
+      releaseUrl,
+    }),
+  )
+  expect(host.textContent).toContain('Downloading v0.1.2 (25%)')
+  expect(host.querySelector('[data-testid="desktop-updater-size"]')?.textContent).toBe('12.0 MB / 48.0 MB')
+  expect(host.querySelector('progress')?.getAttribute('aria-valuenow')).toBe('25')
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-cancel"]')?.click(),
+  )
+  expect(bridge.cancelDownload).toHaveBeenCalledOnce()
+
+  await act(async () =>
+    emit({
+      kind: 'ready',
+      targetVersion: '0.1.2',
+      notes,
+      releaseUrl,
+      assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+      sha256: 'a'.repeat(64),
+      size: 48 * 1024 * 1024,
+    }),
+  )
+  expect(host.querySelector('[data-testid="desktop-updater-notes"]')?.textContent).toContain(
+    'Add signed desktop auto-update',
+  )
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-install"]')?.click(),
+  )
+  expect(bridge.installAndRestart).toHaveBeenCalledOnce()
+
+  await act(async () =>
+    emit({
+      kind: 'blocked-busy',
+      targetVersion: '0.1.2',
+      activeCount: 2,
+      runningCount: 1,
+      waitingCount: 1,
+      reason: 'active-tasks',
+      notes,
+      releaseUrl,
+    }),
+  )
+  expect(host.querySelector('[data-testid="desktop-updater-busy-banner"]')?.textContent).toContain(
+    '2 active task(s)',
+  )
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-recheck-install"]')?.click(),
+  )
+  expect(bridge.installAndRestart).toHaveBeenCalledTimes(2)
+
+  await act(async () =>
+    emit({
+      kind: 'manual-required',
+      targetVersion: '0.1.2',
+      reason: 'app-translocated',
+      assetPath: '/tmp/Agnes-Harness-macos-arm64.dmg',
+      notes,
+      releaseUrl,
+    }),
+  )
+  expect(host.querySelector('[data-testid="desktop-updater-manual-banner"]')?.textContent).toContain(
+    'drag Agnes Harness into Applications',
+  )
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-open-installer"]')?.click(),
+  )
+  expect(bridge.openManualInstaller).toHaveBeenCalledOnce()
+
+  for (const [code, expectedCopy] of [
+    ['signing-key-unconfigured', 'signing key is not configured'],
+    ['invalid-signature', 'signature verification failed'],
+    ['sha256-mismatch', 'SHA-256 verification'],
+    ['daemon-stop-failed', 'stop the local daemon cleanly'],
+    ['network-error', 'Could not reach GitHub Releases'],
+  ] as const) {
+    await act(async () =>
+      emit({
+        kind: 'error',
+        code,
+        message: 'raw message',
+        retryable: code !== 'signing-key-unconfigured',
+        releaseUrl,
+        targetVersion: '0.1.2',
+      }),
+    )
+    expect(host.querySelector('[data-testid="runtime-version-result"]')?.textContent).toContain(expectedCopy)
+  }
+
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-retry"]')?.click(),
+  )
+  expect(bridge.checkForUpdates).toHaveBeenCalledOnce()
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-release"]')?.click(),
+  )
+  expect(bridge.openReleasePage).toHaveBeenCalledOnce()
+})

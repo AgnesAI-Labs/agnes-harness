@@ -71,6 +71,19 @@ function platformCheckRows(workflow: string) {
     return (JSON.parse(shards) as string[]).map((shard) => ['', runner, shard])
   })
 }
+function platformCheckOs(workflow: string, event: string): string[] {
+  return ['linux', 'macos', 'windows'].flatMap((platform) => {
+    const body = workflowJob(workflow, `check-${platform}`)
+    const runner = /^ {6}runner: (.+)$/m.exec(body)?.[1]
+    const condition = /^ {4}if: (.+)$/m.exec(body)?.[1]
+    const expected =
+      "needs.changes.outputs.docs-only != 'true'" +
+      (platform === 'macos' ? " && github.event_name != 'pull_request'" : '')
+    expect(condition).toBe(expected)
+    if (!runner) throw new Error('Missing check runner')
+    return platform !== 'macos' || event !== 'pull_request' ? [runner] : []
+  })
+}
 function platformHeavyOs(workflow: string, event: string): string[] {
   return ['linux', 'macos', 'windows'].flatMap((platform) => {
     const body = workflowJob(workflow, `heavy-${platform}`)
@@ -168,11 +181,12 @@ describe('CI scope', () => {
     const excluded = /AGNES_TEST_EXCLUDE: \$\{\{ runner.os == 'Windows' && '([^']*)' \|\| '' \}\}/.exec(heavy)
     expect(excluded === null).toBe(false)
     const held = new Set(excluded?.[1]?.split(',') ?? [])
-    const shardOwners = [1, 2, 3, 4, 5, 6].filter((index) => {
-      const shard = heavyShard(`${index}/6`, lists)
+    const last = lists.length + 1
+    const shardOwners = Array.from({ length: last }, (_, at) => at + 1).filter((index) => {
+      const shard = heavyShard(`${index}/${last}`, lists)
       return !held.has(file) && (shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file))
     })
-    expect(shardOwners).toEqual([6])
+    expect(shardOwners).toEqual([last])
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch']) {
       const extra = checkRows.filter((row) => matches(osNames[row[1] as string] ?? '', row[2] ?? '', event))
       expect(
@@ -196,7 +210,8 @@ describe('CI scope', () => {
     const isolated = steps.filter((step) =>
       step.includes(`run: pnpm exec vitest run --project heavy ${file}`),
     )
-    expect(isolated).toHaveLength(2)
+    // Windows is the one platform that runs checks but no heavy shards on pull requests.
+    expect(isolated).toHaveLength(1)
     const commands = check
       .split('\n')
       .filter((line) => line.trimStart().startsWith('run:') && line.includes(file))
@@ -215,7 +230,8 @@ describe('CI scope', () => {
       expect(steps.indexOf(step)).toBeGreaterThan(steps.findIndex((s) => s.includes('id: suite')))
     }
     const rows = platformCheckRows(workflow)
-    expect(rows).toHaveLength(13)
+    // One Linux job, three macOS shards and six Windows shards.
+    expect(rows).toHaveLength(10)
     const osNames: Record<string, string> = {
       'ubuntu-latest': 'Linux',
       'macos-latest': 'macOS',
@@ -242,30 +258,33 @@ describe('CI scope', () => {
     const excluded = /AGNES_TEST_EXCLUDE: \$\{\{ runner.os == 'Windows' && '([^']*)' \|\| '' \}\}/.exec(heavy)
     expect(excluded === null).toBe(false)
     expect(new Set(excluded?.[1]?.split(',') ?? []).has(file)).toBe(false)
-    const owners = [1, 2, 3, 4, 5, 6].filter((index) => {
-      const shard = heavyShard(`${index}/6`, lists)
+    const last = lists.length + 1
+    const owners = Array.from({ length: last }, (_, at) => at + 1).filter((index) => {
+      const shard = heavyShard(`${index}/${last}`, lists)
       return shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file)
     })
-    expect(owners).toEqual([6])
+    expect(owners).toEqual([last])
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch']) {
-      const extra = rows.flatMap((row) =>
-        isolated
-          .filter((step) => matches(step, osNames[row[1] as string] ?? '', row[2] ?? '', event))
-          .map(() => [row[1], row[2]]),
-      )
-      expect(extra, event).toEqual(
-        event === 'pull_request'
-          ? [
-              ['macos-latest', '1/6'],
-              ['windows-latest', '1/6'],
-            ]
-          : [],
-      )
+      const checkOs = platformCheckOs(workflow, event)
+      const extra = rows
+        .filter((row) => checkOs.includes(row[1] as string))
+        .flatMap((row) =>
+          isolated
+            .filter((step) => matches(step, osNames[row[1] as string] ?? '', row[2] ?? '', event))
+            .map(() => [row[1], row[2]]),
+        )
+      expect(extra, event).toEqual(event === 'pull_request' ? [['windows-latest', '1/6']] : [])
       const heavyOs = platformHeavyOs(workflow, event)
       for (const os of Object.keys(osNames)) {
         const nativeExtra = extra.filter((row) => row[0] === os).length
-        expect(nativeExtra + (heavyOs.includes(os) ? owners.length : 0), `${event}/${os}`).toBe(1)
+        // macOS runs neither lane on pull requests, so the file has no macOS owner there.
+        const lanes = checkOs.includes(os) || heavyOs.includes(os) ? 1 : 0
+        expect(nativeExtra + (heavyOs.includes(os) ? owners.length : 0), `${event}/${os}`).toBe(lanes)
       }
+      expect(
+        Object.keys(osNames).filter((os) => !checkOs.includes(os) && !heavyOs.includes(os)),
+        event,
+      ).toEqual(event === 'pull_request' ? ['macos-latest'] : [])
     }
   })
 
@@ -371,9 +390,9 @@ function results(
     sea: { result: docsOnly ? 'skipped' : 'success' },
     'native-linux': { result: 'success' },
     'local-linux': { result: 'success' },
-    'local-macos': { result: docsOnly ? 'skipped' : 'success' },
+    'local-macos': { result: docsOnly || event === 'pull_request' ? 'skipped' : 'success' },
     'local-windows': { result: docsOnly ? 'skipped' : 'success' },
-    'native-macos': { result: docsOnly ? 'skipped' : 'success' },
+    'native-macos': { result: docsOnly || event === 'pull_request' ? 'skipped' : 'success' },
     'native-windows': { result: docsOnly ? 'skipped' : 'success' },
     'linux-fast': { result: docsOnly ? 'skipped' : 'success' },
     web: { result: 'success' },
@@ -382,10 +401,39 @@ function results(
   }
 }
 
+describe('macOS on pull requests', () => {
+  it('runs the macOS preparation, check and heavy jobs on every event except pull requests', () => {
+    const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+    const code = "needs.changes.outputs.docs-only != 'true'"
+    const condition = (name: string) => /^ {4}if: (.+)$/m.exec(workflowJob(workflow, name))?.[1]
+    // Nothing on a pull request consumes the macOS native build or local package.
+    for (const name of ['native-macos', 'local-macos', 'check-macos', 'heavy-macos'])
+      expect(condition(name), name).toBe(`${code} && github.event_name != 'pull_request'`)
+    for (const name of ['native-windows', 'local-windows', 'check-linux', 'check-windows'])
+      expect(condition(name), name).toBe(code)
+    // The runtime package and the standalone executable still build and smoke on macOS.
+    expect(workflowJob(workflow, 'runtime-package')).toContain(
+      'os: [ubuntu-latest, macos-latest, windows-latest]',
+    )
+    expect(workflowJob(workflow, 'sea')).toContain('target: darwin-arm64')
+    for (const name of ['runtime-package', 'sea']) expect(condition(name), name).toBe(code)
+  })
+})
+
 describe('CI result', () => {
   it.each([true, false])('accepts all expected results (docs-only: %s)', (docsOnly) => {
     for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch'])
       expect(() => verifyResults(results(docsOnly, event), event), event).not.toThrow()
+  })
+
+  it('receives the results it accepts when every job that starts in ci.yml succeeds', () => {
+    for (const event of EVENTS)
+      for (const web of event === 'workflow_dispatch' ? [false, true] : [false]) {
+        const needs = settledJobs(actualWorkflows['ci.yml'] ?? '', event, false, web)
+        expect(() => verifyResults(needs, event), `${event}, browsers: ${web}`).not.toThrow()
+      }
+    const docs = settledJobs(actualWorkflows['ci.yml'] ?? '', 'pull_request', true, false)
+    expect(() => verifyResults(docs, 'pull_request')).not.toThrow()
   })
 
   it('requires the Windows ACL job on code pull requests only', () => {
@@ -421,12 +469,26 @@ describe('CI result', () => {
     'web-result',
     'browser-acceptance',
   ])('fails closed for a failed, cancelled, skipped or missing code job: %s', (job) => {
+    // Pull requests skip the macOS preparation jobs, so those two are required on the other events.
+    const event = ['native-macos', 'local-macos'].includes(job) ? 'push' : 'pull_request'
     for (const state of ['failure', 'cancelled', 'skipped', undefined]) {
-      const needs = results(false)
+      const needs = results(false, event)
       if (state) needs[job] = { ...needs[job], result: state }
       else delete needs[job]
-      expect(() => verifyResults(needs, 'pull_request')).toThrow()
+      expect(() => verifyResults(needs, event)).toThrow()
     }
+  })
+
+  it('accepts the macOS preparation jobs on pull requests only when they were skipped', () => {
+    for (const job of ['native-macos', 'local-macos'])
+      for (const state of ['success', 'failure', 'cancelled', undefined]) {
+        const needs = results(false)
+        if (state) needs[job] = { result: state }
+        else delete needs[job]
+        expect(() => verifyResults(needs, 'pull_request'), `${job}/${state}`).toThrow(
+          `${job}: expected skipped`,
+        )
+      }
   })
 
   it('accepts intentional browser exclusion while still requiring code validation', () => {
@@ -560,13 +622,51 @@ function holds(condition: string | undefined, context: Readonly<Record<string, s
   const expression = condition.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '')
   return expression.split('&&').every((part) => {
     const match =
-      /^(runner\.os|matrix\.shard|github\.event_name|needs\.changes\.outputs\.docs-only) (==|!=) (?:'([^']*)'|(\d+))$/.exec(
+      /^(runner\.os|matrix\.shard|github\.event_name|needs\.changes\.outputs\.(?:docs-only|web)|needs\.[\w-]+\.result) (==|!=) (?:'([^']*)'|(\d+))$/.exec(
         part.trim(),
       )
-    if (!match?.[1]) throw new Error(`unsupported condition: ${part.trim()}`)
+    if (!match?.[1] || !(match[1] in context)) throw new Error(`unsupported condition: ${part.trim()}`)
     const same = context[match[1]] === (match[3] ?? match[4])
     return match[2] === '==' ? same : !same
   })
+}
+
+/**
+ * The result of every ci.yml job when each job that starts succeeds. A condition without always()
+ * also requires every job before this one, direct or not, to have succeeded: GitHub skips the job
+ * when one of them was skipped.
+ */
+function settledJobs(text: string, event: string, docsOnly: boolean, web: boolean) {
+  const jobs = workflowJobs(text)
+  const settled: Record<string, { result: string; outputs?: Record<string, string> }> = {}
+  const before = (name: string): string[] => {
+    const job = jobs.get(name)
+    if (!job) throw new Error(`unknown job: ${name}`)
+    const direct = (jobField(job, 'needs', 4) ?? '').match(/[\w-]+/g) ?? []
+    return [...new Set(direct.flatMap((need) => [...before(need), need]))]
+  }
+  for (const target of jobs.keys())
+    for (const name of [...before(target), target]) {
+      if (settled[name]) continue
+      const always = 'always() && '
+      const condition = jobField(jobs.get(name) as Job, 'if', 4)
+      const unconditional = condition === 'always()' || condition?.startsWith(always)
+      const context: Record<string, string> = {
+        'github.event_name': event,
+        'needs.changes.outputs.docs-only': String(docsOnly),
+        'needs.changes.outputs.web': String(web),
+      }
+      for (const need of before(name)) context[`needs.${need}.result`] = settled[need]?.result ?? ''
+      const starts =
+        (unconditional || before(name).every((need) => settled[need]?.result === 'success')) &&
+        (condition === 'always()' ||
+          holds(unconditional ? condition?.slice(always.length) : condition, context))
+      settled[name] = { result: starts ? 'success' : 'skipped' }
+    }
+  return {
+    ...settled,
+    changes: { result: 'success', outputs: { 'docs-only': String(docsOnly), web: String(web) } },
+  }
 }
 
 /** The runner and matrix shard of every leg a ci.yml job starts, directly or through a reusable workflow. */

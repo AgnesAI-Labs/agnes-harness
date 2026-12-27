@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { API_VERSION } from '@agnes/extension-api'
 import { build } from 'esbuild'
 import { afterEach, expect, it, vi } from 'vitest'
 import { provenBundledOrigin, shippedBundledRelease } from '../src/bundled-origin.js'
@@ -30,7 +31,12 @@ const fixture = () => {
 }
 
 it('keeps the optional catalogue limited to shipped payloads without reserving ordinary workspace sources', () => {
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual([
+    'computer-use',
+    'jev-loop',
+    'judgment',
+    'knowledge',
+  ])
   expect(DEFAULT_ENABLED_BUNDLED_PACKAGES).toContainEqual(
     expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: true }),
   )
@@ -96,7 +102,7 @@ function offlineManager() {
     policySnapshot: {
       // Every category an optional bundled package declares, so each one previews without a blocker.
       capabilityCeiling: [
-        ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams'],
+        ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams', 'wake'],
         ...['autoTitle', 'events', 'filesystem.read', 'network.publicRead', 'projections', 'sessionWork'],
       ],
       workspacePackages: 'require-project-trust',
@@ -380,6 +386,8 @@ it('generates an executable tool plugin using the current owned registration por
     if (part?.type !== 'text') throw new Error('guide returned no text')
     expect(Buffer.byteLength(part.text), kind).toBeLessThanOrEqual(32 * 1024)
     const view = JSON.parse(part.text)
+    expect(view.apiVersion, kind).toBe(API_VERSION)
+    expect(response.structured).toMatchObject({ apiVersion: API_VERSION })
     if (kind !== 'tool-with-panel') expect(response.structured).toMatchObject({ files: view.files })
     if (kind === 'skin') expect(view.authoringPath).toContain('--agnes-brand-primary')
   }
@@ -408,7 +416,7 @@ it('generates an executable tool plugin using the current owned registration por
     authoringPath: string
     files: { path: string; content: string }[]
   }
-  expect(data.apiVersion).toBe('5.0.0')
+  expect(data.apiVersion).toBe(API_VERSION)
   for (const rule of ['interface ToolMeta', "'default' is invalid", 'statefulFs', 'BOTH survive'])
     expect(data.authoringPath).toContain(rule)
   const source = data.files.find((file) => file.path === 'index.mjs')!

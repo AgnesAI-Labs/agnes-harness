@@ -28,21 +28,21 @@ agh plugins reload --profile local-dev
 
 ## 声明实时资源消费
 
-随包发布的扩展通过 `package.json` 里的插件条目声明消费实时 Skills：
+只有随产品发布的内置扩展可在 `package.json` 插件条目中声明 `liveResources`。第三方插件使用这个字段会在清单校验时被拒绝。下面只展示内置条目的相关字段。
 
 ```json
-{ "agnes": { "plugins": [{ "id": "ext:agnes/skills", "liveResources": ["skills"] }] } }
+{ "agnes": { "plugins": [{ "id": "ext:agnes/skills", "export": "main", "apiRange": "^5.0.0", "liveResources": ["skills"] }] } }
 ```
 
 可选数组目前支持 `skills`，重复或未知种类会被拒绝。省略或空数组表示资源变化不触发该 row 刷新。声明后，扩展工厂上下文会获得按 composition 过滤、按工作区限定的 Skill 输入；声明不会额外授予 capability，也不会绕过资源信任或读取授权。
 
-Host 刷新所有声明该种类的 row，包括替代插件和第三方扩展 row，同时保留固定代码、配置和禁用状态。代码与实时资源修订使用独立身份；有效修订相同会跳过重新挂载，但全局目录未变的新工作区限定来源仍会替换读取来源。所有受影响 row 一起发布，失败恢复原 row 和资源视图。保留的代码 generation 和冷恢复会使用当前实时资源。
+Host 刷新声明该资源的内置插件条目，同时保留固定代码、配置和禁用状态。代码与实时资源修订使用独立身份；有效修订相同会跳过重新挂载，但全局目录未变的新工作区限定来源仍会替换读取来源。所有受影响 row 一起发布，失败恢复原 row 和资源视图。保留的代码 generation 和冷恢复会使用当前实时资源。
 
 ## 哪些需要重启
 
 persistence/storage provider、sandbox 及其他进程基础后端仍标记 `restart-required`，不能被包重载替换。恢复检查部署兼容性与会话已持久化的 loop id/version。代码快照缺失、固定包目录被修改或部署不兼容会产生明确的 `E_GENERATION_*` 错误，不会替换为当前代码。
 
-冷恢复从当前资源取得 MCP 定义、revision 与 SecretRef，连接时才解析密钥，部署 transport 策略继续生效。恢复使用固定代码和当前 Skills，并在初始 MCP 目录同步时有界等待（目前 20 秒）。历史资源归档只作证据，不作为实时读取来源。不变的有效 MCP 配置可在同一 worker 与 opener/policy/credential 边界内共享连接，不跨 worker 或凭据范围共享。
+冷恢复从当前资源取得 MCP 定义、revision 与 SecretRef，连接时才解析密钥，部署 transport 策略继续生效。恢复使用固定代码和当前 Skills，并在初始 MCP 目录同步时有界等待（首次尝试目前为 10 秒）。历史资源归档只作证据，不作为实时读取来源。不变的有效 MCP 配置可在同一 worker 与 opener/policy/credential 边界内共享连接，不跨 worker 或凭据范围共享。
 
 ## 恢复边界
 

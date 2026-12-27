@@ -83,10 +83,7 @@ function fixture() {
       ? ['packages/host-infrastructure/dist/native/pty-relay']
       : []),
     ...(process.platform === 'darwin'
-      ? [
-          'packages/host-infrastructure/dist/native/macos-process-identity',
-          'packages/host-computer-use/dist/native/macos-live-app-identity',
-        ]
+      ? ['packages/host-infrastructure/dist/native/macos-process-identity']
       : []),
   ]
   for (const path of native) {

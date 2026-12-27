@@ -17,6 +17,7 @@ import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
 import { verifyInlineRetry } from '../../request/inline-tool-image-snapshot.js'
 import { watchPrefix } from '../../request/prefix-commit.js'
+import { computerFrames, type FrameCandidate } from '../../request/transient-computer-frames.js'
 import { finishAborted } from '../../step/control.js'
 import { PublishedStreams } from '../../step/preview.js'
 import { closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
@@ -32,7 +33,13 @@ import {
 } from './action-evidence.js'
 import { currentPlanNote } from './plan.js'
 import { freezeRequestModel } from './request-freeze.js'
-import { prepareTurnMedia } from './request-media.js'
+import {
+  type FrameOffer,
+  frameOffer,
+  prepareTurnMedia,
+  recordFrameOffer,
+  transientToolImages,
+} from './request-media.js'
 import { bindCallRows } from './request-offer.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
 
@@ -91,7 +98,7 @@ import { historyLocationNote } from '../../request/history-locations.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
-import { toProviderRequest } from '../../request/to-provider.js'
+import { frameBudgetWire, toProviderRequest } from '../../request/to-provider.js'
 import { attemptProviderCount, countCalibration, type ProviderCountAttempt } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
 import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step/model-tools.js'
@@ -260,6 +267,7 @@ export async function assembleRequestPrefix(
   history?: ContextHistory,
   mode: 'request' | 'prepare' | 'projection' = 'request',
   durableSections?: Merged['sections'],
+  imageInput = s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }),
 ): Promise<{
   merged: Merged
   catalogSections: Merged['sections']
@@ -278,7 +286,7 @@ export async function assembleRequestPrefix(
       .map((o) => ({ op: o.name, ...(o.contribute as NonNullable<typeof o.contribute>)(ctx) })),
   ]
   const layered = usesLayeredAssembly(s)
-  const imageAllowed = layered && s.computerUseAllowed(ctx.model)
+  const imageAllowed = layered && imageInput
   const catalog = layered
     ? ctx.snapshot.defs.filter(
         (tool) =>
@@ -366,10 +374,7 @@ export async function assembleRequestPrefix(
       : await hooks.context(merged.sections)
   t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
   merged.sections = hookContext.sections
-  if (
-    !s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }) &&
-    t.snapshot.byName.has('computer_use')
-  )
+  if (!imageInput && t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true)
     merged.sections.push({
       id: 'core:computer-use-model',
       order: 111,
@@ -377,7 +382,7 @@ export async function assembleRequestPrefix(
       text: 'Computer Use is configured but is not offered to this model: its capability record does not include image input. For desktop-control requests, explain that the user needs to select a model that supports images. This model restriction does not mean that the desktop driver is missing or broken.',
     })
   const disclosed = merged.tools.flatMap((name) => {
-    const def = t.snapshot.byName.get(name)
+    const def = ctx.snapshot.byName.get(name)
     return def ? [def] : []
   })
   return {
@@ -430,6 +435,7 @@ const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze
 export type PreparedInferenceRequest = DeriveOutput & {
   stamp: ExperienceStamp | undefined
   sentPrefix: ReturnType<typeof preparePrefix>
+  offeredFrames: FrameOffer | undefined
 }
 
 function activeRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
@@ -488,7 +494,15 @@ export async function prepareInferenceRequest(
     untrustedContext,
     preloaded,
     memoryRevision,
-  } = await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
+  } = await assembleRequestPrefix(
+    s,
+    ctx,
+    op.meta.triggerSeq,
+    history,
+    'request',
+    undefined,
+    computerUseAllowed,
+  )
   const identity = s.d.log.contextIdentity
   const sentPrefix = preparePrefix(s, model, merged, options)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
@@ -512,6 +526,7 @@ export async function prepareInferenceRequest(
   const offeredDefs = assembly
     ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
     : disclosed
+  const offeredFrames = options === PRIMARY && computerUseAllowed ? frameOffer(s, offeredDefs) : undefined
   const preparedMedia = await prepareTurnMedia(s, op, t, {
     step,
     attempt,
@@ -555,6 +570,7 @@ export async function prepareInferenceRequest(
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
     inlineImages: {
+      ...(attempt === 0 && !auxiliaryVision ? transientToolImages(s, surface, model, offeredFrames) : {}),
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
@@ -619,7 +635,7 @@ export async function prepareInferenceRequest(
       : out.request.maxTokens,
   )
   if (attempt > 0 && s.d.requestMedia && t.lastHeader) verifyInlineRetry(t.lastHeader, out.header)
-  const prepared = attachAssembly({ ...out, stamp, sentPrefix }, assembly)
+  const prepared = attachAssembly({ ...out, stamp, sentPrefix, offeredFrames }, assembly)
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
     prepareToolAvailability(prepared, {
@@ -649,38 +665,12 @@ function admissionEstimate(s: SessionImpl, wire: WireBody, projectPreparedWire: 
     : ((s.latest('budget.state') as BudgetState | undefined)?.lastPreflight?.tokens ?? 0)
 }
 
-/** Shared request admission, including image bounds, tree reservations and overage disposition. */
-export async function admitInferenceRequest(
+async function checkAdmissionBudget(
   s: SessionImpl,
-  initial: DeriveOutput,
-  projectPreparedWire = false,
-): Promise<
-  | {
-      output: DeriveOutput
-      wire: WireBody
-      inputTokens?: number
-      window?: { input: number; limit: number }
-      calibration: Awaited<ReturnType<typeof countCalibration>>
-    }
-  | StepOutcome
-> {
-  let out: DeriveOutput = initial
-  const slot = out.request.model.slot
-  const target = { route: out.request.model.route, model: out.request.model.model }
-  const hard = s.turn?.hardBudgetCap !== undefined
-  const treeApplies = await treeBudgetApplies(s)
-  const record = resolvedModelRecord(s.d.provider, target)
-  if (hard && (!record || record.pricingUnknown)) {
-    await s.endTurn('budget')
-    return { phase: 'terminal', reason: 'budget' }
-  }
-  const remint = (limit: number) => {
-    const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
-    out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
-    return composeAdmissionWire(s, out, initial)
-  }
-  const owner = composeAdmissionWire(s, initial, initial)
-  let wire = owner
+  wire: WireBody,
+  slot: DeriveOutput['request']['model']['slot'],
+  projectPreparedWire: boolean,
+): Promise<number | StepOutcome> {
   const contextError = contextBudgetError(s, slot, { system: wire.system, tools: wire.tools })
   if (contextError) {
     await s.endTurn('budget', { error: contextError })
@@ -691,9 +681,51 @@ export async function admitInferenceRequest(
   // its complete prepared wire so a tiny inbox prompt cannot authorize a large private request.
   const cap = s.turnBudgetCap()
   if (projectPreparedWire && cap !== null) {
-    const overCap = await preparedWireOverCap(s, cap, estimate, target.model)
+    const overCap = await preparedWireOverCap(s, cap, estimate, wire.model)
     if (overCap) return overCap
   }
+  return estimate
+}
+
+/** Shared request admission, including image bounds, tree reservations and overage disposition. */
+export async function admitInferenceRequest(
+  s: SessionImpl,
+  initial: DeriveOutput,
+  projectPreparedWire = false,
+  frames: readonly FrameCandidate[] = [],
+): Promise<
+  | {
+      output: DeriveOutput
+      wire: WireBody
+      inputTokens?: number
+      window?: { input: number; limit: number }
+      calibration: Awaited<ReturnType<typeof countCalibration>>
+    }
+  | StepOutcome
+> {
+  let out = initial
+  const slot = out.request.model.slot
+  const target = { route: out.request.model.route, model: out.request.model.model }
+  const hard = s.turn?.hardBudgetCap !== undefined
+  const treeApplies = await treeBudgetApplies(s)
+  const record = resolvedModelRecord(s.d.provider, target)
+  if (hard && (!record || record.pricingUnknown)) {
+    await s.endTurn('budget')
+    return { phase: 'terminal', reason: 'budget' }
+  }
+  const owner = composeAdmissionWire(s, initial, initial)
+  let transport = owner
+  // Budget every remint with the frame cost. Only the pixel-free transport
+  // can acquire a physical send binding, permit or provider receipt.
+  const remint = (limit: number) => {
+    const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
+    out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
+    transport = composeAdmissionWire(s, out, initial)
+    return frameBudgetWire(transport, frames)
+  }
+  let wire = frameBudgetWire(owner, frames)
+  const estimate = await checkAdmissionBudget(s, wire, slot, projectPreparedWire)
+  if (typeof estimate !== 'number') return estimate
   const strictBounds =
     typeof s.d.provider.catalogPricing === 'function' ||
     (!!s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy')
@@ -775,7 +807,7 @@ export async function admitInferenceRequest(
         await s.endTurn('budget')
         return { phase: 'terminal', reason: 'budget' }
       }
-      const factor = hard && record ? s.d.provider.bindPricing?.(wire, record) : undefined
+      const factor = hard && record ? s.d.provider.bindPricing?.(transport, record) : undefined
       const { tree, reservedInput } = await reservePrimaryInput(s, wire, owner, holdInput, earlyCount, {
         ...(record ? { quotedCost: record.cost } : {}),
         ...(factor === undefined ? {} : { creditsPerUsd: factor }),
@@ -845,7 +877,7 @@ export async function admitInferenceRequest(
   }
   let projection: Awaited<ReturnType<typeof verifyProjectedPrimary>>
   try {
-    checkStrictPrimarySend(s, wire, initial.notes)
+    checkStrictPrimarySend(s, transport, initial.notes)
     projection = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount, hostImages.tokens)
   } catch (error) {
     await releaseTreeReservation(s, owner)
@@ -854,12 +886,12 @@ export async function admitInferenceRequest(
     return { phase: 'terminal', reason: 'budget' }
   }
   admittedAssembly(initial, out)
-  bindToolAvailability(initial, wire)
-  bindPreparedWire(wire, initial, projection?.check)
-  bindPrimaryPermit(owner, wire)
+  bindToolAvailability(initial, transport)
+  bindPreparedWire(transport, initial, projection?.check)
+  bindPrimaryPermit(owner, transport)
   return {
     output: out,
-    wire,
+    wire: transport,
     ...(projection ? { window: projection.window } : {}),
     ...(imageCount ? { inputTokens: admittedInputTokens(wire, earlyCount) } : {}),
     calibration: cal,
@@ -931,7 +963,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   // body that will actually be sent: counting the derived shape would bill against a request the
   // provider never sees. Tools, system, and messages are all on that wire; omitting any of them
   // lets a legal request reserve below the bytes that actually ship.
-  const admitted = await admitInferenceRequest(s, out)
+  const store = computerFrames(s)
+  const frames = closing || attempt > 0 ? [] : store.selected()
+  const admitted = await admitInferenceRequest(s, out, false, frames)
   if ('phase' in admitted) return admitted
   out = admitted.output
   const wire = admitted.wire
@@ -957,6 +991,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     publicationCheck: publicationCheck(preparedOutput),
     ...(action ? { action } : {}),
     ...(prefixAttempts ? { transport: prefixAttempts.transport } : {}),
+    ...(frames.length ? { retry: false as const, replaceable: false as const } : {}),
     ...(admitted.inputTokens === undefined ? {} : { inputTokens: admitted.inputTokens }),
     softClosing: closing === 'deadline',
     wire,
@@ -1127,10 +1162,11 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     streams,
   )
   try {
+    if (frames.length) store.bind(s, wire, frames)
     for await (const ev of execution.stream()) {
       if (ev.type === 'sent') {
         preparedOutput.sentPrefix?.(out.request)
-        t.lastPrefix = mintedPrefix
+        t.lastPrefix = recordFrameOffer(mintedPrefix, preparedOutput.offeredFrames)
         sentWritten = true
       } else if (ev.type === 'text_delta') {
         text += ev.delta
@@ -1213,7 +1249,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         s,
         execution,
         cur,
-        error,
+        frames.length ? { ...error, retryable: false } : error,
         attempt,
         stepEnd(),
         outputStarted || calls.length > 0,
@@ -1224,7 +1260,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const truncated = done?.reason === 'length'
     if (action) text = calls.length || truncated ? '' : actionAnswer(action)
     const empty = !truncated && !unparsed && !calls.length && !text.trim()
-    const exhausted = empty && attempt + 1 >= s.preset.model.retry.maxAttempts
+    const exhausted = empty && (frames.length > 0 || attempt + 1 >= s.preset.model.retry.maxAttempts)
     // An empty text block is not shipped. It is content the model never produced, it goes back to the
     // provider on the next request as part of the assistant turn, and a provider that rejects empty
     // text blocks refuses the whole request over a block core invented.
@@ -1385,5 +1421,14 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   }
   if (!execution.settled)
     await execution.commit(execution.rows(execution.outcome, execution.outcome !== 'ok'), (cur) => cur)
+  store.clear(
+    !!done &&
+      done.reason !== 'length' &&
+      sentWritten &&
+      !error &&
+      !unparsed &&
+      (!partialTool || calls.length > 0) &&
+      (settlement.result.phase === 'tools' || settlement.result.phase === 'checkpoint'),
+  )
   return settlement.result
 }

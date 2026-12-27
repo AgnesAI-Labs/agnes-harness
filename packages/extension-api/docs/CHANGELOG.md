@@ -32,8 +32,9 @@ system-input wake path, without owner-identity input or additional approval auth
 - Tool argument recovery no longer disables a tool with `meta.isReadOnly: true`: each invalid call
   gets its field-specific error and the model may retry. `meta.invalidArgumentLimit` still applies to
   every other tool.
-- A decision nobody answers in an unattended turn (`agh -p`, `agh run`, `runHeadless`) whose preset
-  does not park for approval (`limits."approval.park"`) is refused instead of parking the turn. A
+- `agh -p` explicitly sets `unattendedApproval: 'refuse'` regardless of `limits."approval.park"`.
+  For unattended turns such as `agh run` or `runHeadless` without an explicit override, a preset
+  that disables approval parking also causes unanswered decisions to be refused. A
   tool permission request or outward checkpoint is withdrawn after delivery and the call's result is
   `UNATTENDED_APPROVAL_REFUSED`; a `business.confirm` request that full access cannot answer is
   answered at once with `{ reason: 'unavailable', code: 'unattended-refused' }`, which

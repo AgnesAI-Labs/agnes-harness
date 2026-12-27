@@ -14,7 +14,7 @@
 
 官方模型适配器、MCP HTTP/SSE、URL/npm/git 包下载和 OTLP HTTP 导出遵循 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`，小写名称优先。未配置 HTTPS 代理时使用 HTTP 代理；`NO_PROXY` 匹配的主机直连。显式为空的小写值覆盖大写值。修改进程环境后重启 daemon。`agnes doctor network` 仅报告有效代理的主机/端口及是否配置绕过规则，不显示用户名、密码或查询参数。工作区 `web_fetch` 保留独立的公网访问策略。
 
-在 **设置 → 模型 → 账户详情** 中继续用 Base URL 覆盖账户端点。由共享 schema 表单渲染的网络字段配置可选 `networkTimeouts.requestMs`、`connectMs`、`streamIdleMs`，均为 1–3600000 的整数毫秒。配置保存、OAuth 提交输入及 `provider.routes[]` 也支持这些字段。留空使用默认值：请求 300000、连接 10000、流空闲 60000 毫秒；现有更严格的模型/回合期限仍然生效。`{}` 重置已保存覆盖。变更作用于新装配会话，不会重定向在途请求。请求期限是首段输出前的等待上限；回合自身的模型请求在这段等待上最长 600000 毫秒，请求期限设得超过 600000 毫秒也不会延长它。事件流（`text/event-stream`）从调用开始另有 30 分钟的总时限。其他响应直到结束都受请求期限约束。流空闲限制首个输出到达之后的模型输出间隔；等待首个输出同时受首字期限约束（Bedrock 的 SDK 将流空闲作为全程的套接字超时）。Agnes 网关在工具调用完整生成后才下发，因此 Agnes 路由上不设首字期限，首个输出只由请求期限约束（同样不超过上述 600000 毫秒），输出之间允许的空闲不低于 600000 毫秒，请求期限更大时取请求期限。取消会清理定时器并中止在途操作。Codex 使用 SSE 传输，以应用相同的代理和超时设置。社区自定义适配器自行负责其传输行为。
+在 **设置 → 模型与账号 → 账户详情** 中继续用 Base URL 覆盖账户端点。由共享 schema 表单渲染的网络字段配置可选 `networkTimeouts.requestMs`、`connectMs`、`streamIdleMs`，均为 1–3600000 的整数毫秒。配置保存、OAuth 提交输入及 `provider.routes[]` 也支持这些字段。留空使用默认值：请求 300000、连接 10000、流空闲 60000 毫秒；现有更严格的模型/回合期限仍然生效。`{}` 重置已保存覆盖。变更作用于新装配会话，不会重定向在途请求。请求期限是首段输出前的等待上限；回合自身的模型请求在这段等待上最长 600000 毫秒，请求期限设得超过 600000 毫秒也不会延长它。事件流（`text/event-stream`）从调用开始另有 30 分钟的总时限。其他响应直到结束都受请求期限约束。流空闲限制首个输出到达之后的模型输出间隔；等待首个输出同时受首字期限约束（Bedrock 的 SDK 将流空闲作为全程的套接字超时）。Agnes 网关在工具调用完整生成后才下发，因此 Agnes 路由上不设首字期限，首个输出只由请求期限约束（同样不超过上述 600000 毫秒），输出之间允许的空闲不低于 600000 毫秒，请求期限更大时取请求期限。取消会清理定时器并中止在途操作。Codex 使用 SSE 传输，以应用相同的代理和超时设置。社区自定义适配器自行负责其传输行为。
 
 ## 位置与层级
 
@@ -23,6 +23,8 @@
 | `AGH_HOME` | 绝对 home 根，缺省 `~/.agh`；相对路径拒绝 |
 | `AGNES_HOME` | 已移除，设置后会拒绝启动；取消该变量并用 `AGH_HOME` 指向新的空私有目录 |
 | `AGNES_PROFILE` / `--profile` | Profile 选择，通常为 `local-dev` |
+| `AGNES_WS_TOKEN` 或 `AGNES_CONNECT_TOKEN` | CLI 用 `--connect` 连接 WebSocket 时需要的令牌，优先使用前者。 |
+| `AGNES_CONNECT_JWT` | 需要 JWT 认证的远端 WSS 服务使用的应用凭据。未设置时使用本地认证。 |
 | `AGH_HOME/profiles/NAME/profile.yaml` | 用户 profile 层 |
 | `AGH_HOME/profiles/NAME/configuration.json.models-{0,1}` | Host 管理的模型输入覆盖和媒体声明，按配置版本匹配。备份时请保留整个配置目录。 |
 | `AGH_HOME/profiles/NAME/configuration.json` | Host 配置服务管理的账号、默认模型、辅助模型档位默认值与引用，不能当成手工配置模板 |
@@ -76,7 +78,7 @@ builtin 模板是基础，用户 profile 与 Host configuration overlay 合并�
 
 ## 模型与密钥
 
-启用账号的凭据丢失或无法读取时，启动会排除该账号的路由，同时保留设置入口。账号仍出现在列表中，返回 `credentialConfigured: false`，以及原因码 `credentialIssue: CONFIG_CREDENTIAL_REQUIRED`（缺失或不可用）或 `CONFIG_CREDENTIAL_UNREADABLE`（存储读取失败）。设置 → 模型显示**需要重新填写 API key**和重新填写操作；模型选择器不提供不可用账号，doctor 报告警告。有效默认账号改为下一个可用且已配置的对话账号，已保存的默认偏好及已有会话的 pin 不变。全部账号不可用时不会替换为其他外部 Provider 或 Demo：产品仍可启动，打开模型会话或执行推理时明确拒绝并提示配置模型账号。全新、未配置的 local-dev 显式 Demo 回退保持原状。在账号详情重新填写并保存 key，配置刷新或重启后的新会话即可使用恢复的账号。新 key 可以替换无法读取的旧凭据，但不安全的存储权限仍须修复。
+启用账号的凭据丢失或无法读取时，启动会排除该账号的路由，同时保留设置入口。账号仍出现在列表中，返回 `credentialConfigured: false`，以及原因码 `credentialIssue: CONFIG_CREDENTIAL_REQUIRED`（缺失或不可用）或 `CONFIG_CREDENTIAL_UNREADABLE`（存储读取失败）。设置 → 模型与账号显示**需要重新填写 API key**和重新填写操作；模型选择器不提供不可用账号，doctor 报告警告。有效默认账号改为下一个可用且已配置的对话账号，已保存的默认偏好及已有会话的 pin 不变。全部账号不可用时不会替换为其他外部 Provider 或 Demo：产品仍可启动，打开模型会话或执行推理时明确拒绝并提示配置模型账号。全新、未配置的 local-dev 显式 Demo 回退保持原状。在账号详情重新填写并保存 key，配置刷新或重启后的新会话即可使用恢复的账号。新 key 可以替换无法读取的旧凭据，但不安全的存储权限仍须修复。
 
 现行配置服务支持账号列表、每账号 route 和默认账号，账号路由可能为 `account-...`。选择界面返回的 route/model，不假设所有 DeepSeek 账号共享同一路由。Provider/模型能力来自目录和合同，保存时还校验所选项；修改默认值不追溯改写旧会话。
 

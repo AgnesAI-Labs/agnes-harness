@@ -1,4 +1,4 @@
-import { baseToolTitle, localizeToolSummary } from '@agnes/web-ui'
+import { baseToolTitle, isRetiredDecision, localizeToolSummary } from '@agnes/web-ui'
 // What the live approval card says about a tool call: what it will do, the arguments it will run with,
 // and what the session-wide choice covers. Pure, so the wording and the "can everything be seen"
 // rule are tested without a page.
@@ -24,25 +24,41 @@ export type ApprovalCard = {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
-export function approvalToolName(toolCall: Record<string, unknown>): string | undefined {
+function approvalMetadata(toolCall: Record<string, unknown>) {
   const meta = toolCall._meta
   const harness = isRecord(meta) ? meta['ai.agnes.harness'] : undefined
-  const tool = isRecord(harness) ? harness.tool : undefined
+  return isRecord(harness) ? harness : undefined
+}
+
+export function approvalToolName(toolCall: Record<string, unknown>): string | undefined {
+  const tool = approvalMetadata(toolCall)?.tool
   return typeof tool === 'string' && tool !== '' ? tool : undefined
 }
 
 /** Unknown/older transport requests remain visible until the backend classifies them. */
 export function approvalIsPermission(toolCall: Record<string, unknown>): boolean {
-  const meta = toolCall._meta
-  const harness = isRecord(meta) ? meta['ai.agnes.harness'] : undefined
-  return isRecord(harness) && harness.category === 'permission'
+  return approvalMetadata(toolCall)?.category === 'permission'
+}
+
+export function isRetiredLiveRequest(request: {
+  toolCall: Record<string, unknown>
+  options: readonly { kind: string; name: string }[]
+}): boolean {
+  const meta = approvalMetadata(request.toolCall)
+  if (meta && isRetiredDecision(meta)) return true
+  // Older unclassified requests used this specific pair of fact answers. Never infer from tool text.
+  return (
+    !meta?.category &&
+    !meta?.purpose &&
+    request.options.length === 2 &&
+    request.options.some((option) => option.kind === 'allow_once' && option.name === 'Executed') &&
+    request.options.some((option) => option.kind === 'reject_once' && option.name === 'Not executed')
+  )
 }
 
 /** Delivery metadata only: the child, rather than its parent turn, owns this question's lifetime. */
 export function approvalIsDelegated(toolCall: Record<string, unknown>): boolean {
-  const meta = toolCall._meta
-  const harness = isRecord(meta) ? meta['ai.agnes.harness'] : undefined
-  return isRecord(harness) && isRecord(harness.delegation)
+  return isRecord(approvalMetadata(toolCall)?.delegation)
 }
 
 /** Translate delivery labels around backend identity and purpose; arguments never supply them. */
@@ -52,9 +68,7 @@ function delegatedSummary(
   t: Translate,
   tool?: string,
 ): string {
-  const meta = toolCall._meta
-  const harness = isRecord(meta) ? meta['ai.agnes.harness'] : undefined
-  const delegation = isRecord(harness) ? harness.delegation : undefined
+  const delegation = approvalMetadata(toolCall)?.delegation
   if (!isRecord(delegation)) return localizeToolSummary(title, t, tool)
   const { role, childSessionKey, reason } = delegation
   if (typeof role !== 'string' || typeof childSessionKey !== 'string' || typeof reason !== 'string')

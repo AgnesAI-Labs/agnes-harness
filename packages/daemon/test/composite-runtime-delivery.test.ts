@@ -92,6 +92,23 @@ describe('CompositeRuntimeDelivery', () => {
     expect(store.pending()).toBe(false)
     expect(store.lastGood()?.digest).toBe(newer.digest)
     expect(qualified).toEqual([newer.digest])
+
+    // A new worker can reject the previously working snapshot after a paired runtime upgrade.
+    expect(
+      store.qualifyFailed(5, newer, {
+        generation: 5,
+        digest: newer.digest,
+        identity: newer.identity,
+        phase: 'apply',
+        message: 'incompatible',
+      }),
+    ).toBe(true)
+    const replacement = artifact('ext:replacement')
+    store.publishDesired(replacement)
+    const restart = new CompositeRuntimeDelivery(store)
+    expect(restart.bootFor(6)).toEqual({ artifact: replacement, source: 'bootstrap' })
+    expect(store.lastGood()?.digest).toBe(newer.digest)
+    expect(store.pending()).toBe(true)
   })
 
   it.each(['success', 'refusal', 'exit'] as const)(

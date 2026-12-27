@@ -157,14 +157,13 @@ describe('complete extension API capability boundary', () => {
     expect((await h.bag.disposeAllAsync()).failed).toBe(0)
     expect(h.tools.size + h.slots.size + h.resources.snapshot().length).toBe(0)
   })
-  it('preserves classifiers and requires a Host grant for the Computer Use domain', () => {
+  it('preserves classifiers without granting a retired builtin the Host domain', () => {
     const m = manifest()
     m.id = 'agnes/computer-use'
     const h = setup(m, undefined, {
       packageIdentity: '@agnes/base',
       packageVersion: '1.0.0',
       trust: 'builtin',
-      hostGrants: { computerUse: true },
     })
     const tool = fixtureTool('fx_one')
     tool.policyVersion = 'computer-use-v1'
@@ -179,7 +178,7 @@ describe('complete extension API capability boundary', () => {
     expect(h.tools.resolve('fx_one')).toMatchObject({
       packageIdentity: '@agnes/base',
       packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
       policyVersion: 'computer-use-v1',
     })
     expect(h.tools.resolve('fx_one')?.classify).toBeTypeOf('function')

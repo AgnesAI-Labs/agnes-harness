@@ -18,7 +18,6 @@ import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { assistantPublication, currentAction, publicationCheck } from '../execution/turn/action-evidence.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
 import { requestEvidenceRevision, settleToolGate } from '../execution/turn/tool-gate-contract.js'
-import { unrecordedParkEvents } from '../execution/turn/unknown-outcome.js'
 import { hasCompleteToolPolicyEnvelope } from '../registry/tool-policy.js'
 import { ExperienceChangedSinceDerive, loopRequestStale } from '../request/experience-dispatch.js'
 import { toProviderRequest } from '../request/to-provider.js'
@@ -222,10 +221,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   async function closeParked(events: import('@agnes/core-common/types').EventInput[]) {
     const step = s.state.openStep.get(s.lane)
     await s.endTurn('parked', {
-      events: [
-        ...unrecordedParkEvents(s, events),
-        ...(step ? [s.ev('step/end', { turn: step.turn, step: step.step })] : []),
-      ],
+      events: [...events, ...(step ? [s.ev('step/end', { turn: step.turn, step: step.step })] : [])],
     })
   }
   async function invoke(

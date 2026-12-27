@@ -59,6 +59,14 @@ it.each([
   },
 )
 
+it('keeps locally paired macOS helpers out of release builds', () => {
+  const args = parseBuildArgs(['--with-mac-cua'])
+  expect(resolveBuildTarget(args, '0.0.0')).toMatchObject({ macCua: true, distribution: 'dev' })
+  for (const channel of ['sea', 'desktop', 'npm'])
+    expect(() => resolveBuildTarget(args, '0.0.0', channel)).toThrow(/local development/)
+  expect(() => resolveBuildTarget(args, '1.0.0')).toThrow(/local development/)
+})
+
 it.each(['dev', 'npm', 'sea', 'desktop'])(
   'parses --distribution %s alongside other options',
   (distribution) => {
@@ -77,14 +85,27 @@ it('changes the desktop runtime identity when the daemon bundle changes in place
       await writeFile(join(root, `${name}-main.mjs`), 'export const revision = 1')
     }
     const manifest = join(root, 'desktop-runtime.json')
-    await writeDesktopRuntimeManifest(root, '0.1.0')
+    const commit = '0123456789abcdef0123456789abcdef01234567'
+    await writeDesktopRuntimeManifest(root, '0.1.1', commit)
     const original = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(original.version).toBe('0.1.1')
+    expect(original.commit).toBe(commit)
 
     await writeFile(join(root, 'daemon-main.mjs'), 'export const revision = 2')
-    await writeDesktopRuntimeManifest(root, '0.1.0')
+    await writeDesktopRuntimeManifest(root, '0.1.1')
     const replacement = JSON.parse(await readFile(manifest, 'utf8'))
     expect(replacement.version).toBe(original.version)
+    expect(replacement.commit).toBeNull()
     expect(replacement.runtimeId).not.toBe(original.runtimeId)
+
+    await writeDesktopRuntimeManifest(root, '0.1.1', 'not-a-sha')
+    const invalidCommit = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(invalidCommit.commit).toBeNull()
+    await rm(manifest)
+    await writeDesktopRuntimeManifest(root, '0.1.0', null, true)
+    await expect(readFile(manifest)).rejects.toMatchObject({ code: 'ENOENT' })
+    const dev = JSON.parse(await readFile(join(root, 'mac-development-runtime.json'), 'utf8'))
+    expect(dev.runtimeId).toBe(replacement.runtimeId)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -105,14 +126,22 @@ it.each([...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES])(
       const original = await readFile(join(source.root, source.path, 'package.json'), 'utf8')
       await mkdir(root, { recursive: true })
       const file = join(root, 'package.json')
-      const preserved = ['0.0.0', '0.1.0-alpha.0', PUBLIC_PACKAGE_VERSION]
-      for (const version of [...preserved, '1.2.3', '1.2.4-alpha.1']) {
+      const preserved = ['0.0.0', '0.1.0-alpha.0', helper.version]
+      if (helper.id === '@agnes/computer-use') preserved.push('1.2.3', '1.2.4-alpha.1')
+      const expectedVersion = (version: string): string => {
+        if (preserved.includes(version)) return helper.version
+        if (version === PUBLIC_PACKAGE_VERSION) {
+          return helper.version === '0.1.0' ? PUBLIC_PACKAGE_VERSION : helper.version
+        }
+        return version
+      }
+      for (const version of [...preserved, PUBLIC_PACKAGE_VERSION, '2.2.3', '2.2.4-alpha.1']) {
         await copyFile(join(source.root, source.path, 'package.json'), file)
         await stampBundledPackageVersion(root, version)
         const stamped = JSON.parse(await readFile(file, 'utf8'))
         expect(stamped).toEqual({
           ...JSON.parse(original),
-          version: preserved.includes(version) ? helper.version : version,
+          version: expectedVersion(version),
         })
         expect(stamped.version).not.toBe('0.0.0')
       }
@@ -143,6 +172,7 @@ it.each([
   ['0.2.0-9007199254740993', '0.2.0-9007199254740992', '0.2.0-9007199254740993'],
   ['1.0.0', '0.9.9', '1.0.0'],
   ['1.2.0', '1.1.9', '1.2.0'],
+  ['1.3.0', '1.2.3', '1.3.0'],
 ])('stamps declared %s for build %s as %s without downgrading', async (declared, build, expected) => {
   const root = await mkdtemp(join(tmpdir(), 'agh-bundle-placeholder-'))
   try {

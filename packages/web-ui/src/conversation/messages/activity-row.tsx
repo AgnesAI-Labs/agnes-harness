@@ -51,7 +51,7 @@ export function ActivityRow({
   tooltip?: string | undefined
   state?: ActivityState
   /** Short reason beside a failed or waiting step, e.g. exit code 1. */
-  note?: string | undefined
+  note?: ReactNode
   expanded: boolean
   onToggle: () => void
   testId?: string

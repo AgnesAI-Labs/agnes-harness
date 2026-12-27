@@ -13,8 +13,10 @@ import {
   requestMediaForProvider,
   requestMemoryRevision,
 } from './derive.js'
+import { frameLabel } from './inline-images.js'
 import { legacyImageIndex, legacyImageLabel } from './legacy-image-surface.js'
 import { isLedgerRequest, type LedgerRequest, type RequestMessage } from './mint.js'
+import type { FrameCandidate } from './transient-computer-frames.js'
 
 type ProviderMediaBlock =
   | Readonly<{ type: 'text'; text: string }>
@@ -195,4 +197,37 @@ function toWireMessage(m: RequestMessage, media: readonly MediaPair[], session: 
       .filter((b) => b.type === 'text' || b.type === 'image')
       .map((b) => (b.type === 'text' ? { type: 'text' as const, text: b.text } : { ...b })),
   }
+}
+
+const frameBudgets = new WeakSet<WireBody>()
+export const isFrameBudgetWire = (wire: WireBody) => frameBudgets.has(wire)
+
+// Local budget fallback only. Never give a counter, trace or hook the private pixels.
+// Preserve each original inline proof at its shifted ordinal and account for the
+// exact Base64 length without encoding (or consuming) the frame.
+export function frameBudgetWire(wire: WireBody, frames: readonly FrameCandidate[]) {
+  if (!frames.length) return wire
+  const remaining = new Map(frames.map((c) => [c.toolUseId, c]))
+  const images: (object | undefined)[] = []
+  let ordinal = 0
+  const messages = wire.messages.map((m) => {
+    for (const b of m.content)
+      if (b.type === 'image') images.push(isVerifiedInlineToolImage(wire, ordinal++, b) ? b : undefined)
+    if (m.role !== 'tool_result' || m.isError) return m
+    const c = remaining.get(m.toolUseId)
+    if (!c) return m
+    remaining.delete(m.toolUseId)
+    const placeholder = Object.freeze({
+      type: 'image' as const,
+      mimeType: 'image/png',
+      data: 'A'.repeat(4 * Math.ceil(c.bytes / 3)),
+    })
+    images.push(placeholder)
+    return { ...m, content: [...m.content, { type: 'text' as const, text: frameLabel }, placeholder] }
+  })
+  if (remaining.size) throw new CoreError('E_ENVELOPE', 'Computer frame lacks its tool result')
+  const copy = { ...wire, messages }
+  frameBudgets.add(copy)
+  legacyWires.set(copy, { session: wire.sessionKey, hash: wire.derivedHash, images })
+  return copy
 }

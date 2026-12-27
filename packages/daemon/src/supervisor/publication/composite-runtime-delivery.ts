@@ -126,6 +126,14 @@ export class CompositeRuntimeDelivery {
     if (desired && desired.digest === this.#bootTargetDigest)
       return Object.freeze({ artifact: desired, source: 'bootstrap' as const })
     const lastGood = this.#store.lastGood()
+    // A new host may have rejected the formerly good snapshot (e.g. a paired
+    // native plugin was replaced). Retrying it blocks application of its
+    // published replacement. Bootstrap still requires the worker's full report.
+    if (lastGood && desired && desired.digest !== lastGood.digest) {
+      const failure = this.#store.lastFailure()
+      if (failure?.digest === lastGood.digest && failure.phase === 'apply')
+        return Object.freeze({ artifact: desired, source: 'bootstrap' as const })
+    }
     if (lastGood) return Object.freeze({ artifact: lastGood, source: 'lastGood' as const })
     if (desired) return Object.freeze({ artifact: desired, source: 'bootstrap' as const })
     return undefined

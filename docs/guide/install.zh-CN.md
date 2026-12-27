@@ -4,9 +4,9 @@
 
 [文档导航](../README.zh-CN.md) · 下一步：[模型配置与首次运行](quickstart.zh-CN.md)
 
-旧版用户请先按[旧版升级指南](upgrade-from-previous.zh-CN.md)备份并清理环境；本页的新环境步骤不迁移旧数据。
+已有 AGH 环境？先查看[升级与数据格式](install.zh-CN.md#数据格式与升级)。下方的独立试用目录仅用于新环境。
 
-从源码构建后，你会得到一套包含 CLI、后台和 Web 工作台的本地运行目录。按本页准备环境、完成构建，再进入[首次运行](quickstart.zh-CN.md)。想先看预期结果，可以阅读[演示指南](demo.zh-CN.md)。
+从源码构建后，你会得到一套包含 CLI、后台和 Web 工作台的本地运行目录。按本页准备环境、完成构建，再进入[首次运行](quickstart.zh-CN.md)。想先看预期结果，可以阅读[演示指南](demos.zh-CN.md)。
 
 从本仓库安装仍使用源码构建。下面的 npm 包是发布候选，还没有发布到注册表。
 
@@ -18,7 +18,7 @@
 | --- | --- |
 | 公共包名 | `@agnes/harness` |
 | 命令 | `agh` |
-| 版本方案 | 语义化版本（当前候选为 `0.1.0`） |
+| 版本方案 | 语义化版本（当前候选为 `0.1.1`） |
 | Node.js | `>=24.10` |
 | 平台 | macOS arm64 与 x64、Linux arm64 与 x64、Windows x64 |
 
@@ -103,7 +103,7 @@ Docker sysroot 在不依赖宿主 libc 的环境中编译 addon 与 PTY 辅助�
 
 Linux L1 命令隔离使用 bubblewrap，并验证文件、进程与网络的完整边界。版本检查或可用的 Landlock ABI 不能证明隔离有效：目前 Landlock 仅用于诊断，并非 AGH 命令后端。用户命名空间限制（包括容器 seccomp 或发行版安全策略）可能阻止 bubblewrap 运行。默认在 L1 不可用时拒绝命令；明确选择 **full-access** 后，命令不受操作系统隔离。不要为消除诊断而绕过锁或修改系统安全策略。
 
-凭据使用归当前用户所有的私有目录（`0700`）与文件（`0600`），无需桌面 secret-service。当前 Computer Use 不支持 Linux：固定驱动尚无通过准入的 Linux 平台证据，仅安装图形桌面不能启用。PTY 与 Web 工作台不依赖桌面。
+凭据使用归当前用户所有的私有目录（`0700`）与文件（`0600`），无需桌面 secret-service。新版 Computer Use 暂不支持 Linux。PTY 与 Web 工作台不依赖桌面。
 
 本地 Web gate 首次使用前安装固定版本浏览器及系统库，再运行离线 fixture 套件：
 
@@ -173,7 +173,15 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
 
 在 `packages/desktop/dist/bundles/` 的对应平台目录中，打开 macOS 的 `.app`，或运行 Windows 的 `Agnes Harness.exe` 和 Linux 的 `Agnes Harness`。搬运时保留整个应用包，其中包含匹配的 Node 运行时以及本地 CLI、daemon、worker 和 Web 资源。打包命令生成供本地使用的独立应用，发布者签名、公证和安装器分发是独立的发布步骤。
 
+macOS arm64、x64 和 Windows x64 打包时默认包含 [Computer Use 插件和原生组件](../../packages/computer-use/README.md#desktop-packaging)。首次启动后，在插件页确认已连接。macOS 需为 AGH Computer Use.app 开启辅助功能和屏幕录制，Windows 需保持交互桌面解锁。使用时在对话中授权目标应用。
+
 也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
+
+打包发布的 macOS 与 Windows 桌面端（`0.1.1` 及之后版本）会自动从 GitHub Releases 检查经过 Ed25519 签名的 `desktop-update.json` 更新清单，在后台下载对应平台的安装包并校验字节数与 SHA-256，完成后在侧边栏、**设置 → 高级与诊断**和原生应用菜单中提供**安装并重启**入口：
+
+- 安装前桌面端会查询本地 daemon 是否存在运行中或等待审批/回答的活跃任务。若有活跃任务，更新会被拦截直至任务完成或手动停止；确认空闲后，桌面端会优雅停止本地 daemon，绝不改动 `<userData>/harness` 和 `<userData>/workspace`。
+- 在 macOS 上，若应用运行在只读卷或系统 App Translocation 隔离路径，更新器会打开已校验的 `.dmg` 提示你手动将 `Agnes Harness.app` 拖入“应用程序”文件夹。在尚未配置 Apple Developer ID 签名证书的阶段，替换 `.app` 后 macOS 可能会重置隐私权限（如麦克风授权），需重新允许。
+- 从 `v0.1.0-desktop-preview.033863d38` 或 `v0.1.0-desktop.60c09e60b` 升级时，按[手动升级步骤](install.zh-CN.md#数据格式与升级)操作。
 
 ## 独立试用目录
 
@@ -201,7 +209,11 @@ Windows 下请让 AGH 创建新 home，确保目录、布局标记和初始化�
 
 ## 数据格式与升级
 
-AGH 不迁移运行数据。home 布局闸门（`E_HOME_VERSION`）与 SQLite 数据目录闸门相互独立。不支持的 home 布局必须改用新的私有空 `AGH_HOME`；不要给旧目录补写标记。
+**桌面版 0.1.0 → 0.1.1**（包括预览版和正式安装包）：等待任务结束，按上文步骤退出应用并停止旧后台，备份数据，再手动安装一次 0.1.1。两个版本使用相同的 home 布局（1）和数据格式（2），正常升级保留原目录。安装后核对历史会话、账号及插件状态。macOS 与 Windows 的打包桌面端从 0.1.1 起支持自动检查和下载更新，Linux 和源码构建需手动更新。
+
+**插件内核推出前的旧环境**请按[旧版升级指南](upgrade-from-previous.zh-CN.md)备份并另建运行目录。
+
+home 布局闸门（`E_HOME_VERSION`）与 SQLite 数据目录闸门相互独立。不支持的 home 布局必须改用新的私有空 `AGH_HOME`；不要给旧目录补写标记。
 
 home 布局受支持时，SQLite 会在打开存储前检查数据格式：
 
@@ -235,6 +247,6 @@ node (Join-Path $aghBuildOutput 'agnes.mjs') --help
 
 上述 POSIX 构建流程已有按版本保存的运行证据；PowerShell 示例仅核对了参数与路径构造。环境与结果见[验证记录](../maintainers/verification.zh-CN.md)。
 
-在原实例结束任务后，用原分发的入口显式 `daemon stop`，结束旧 Web 服务，再启动新分发。构建锁、失败暂存目录和 owner 记录属于恢复证据，不能用删除它们来掩盖构建或后台问题。没有自动安装、自动更新或开机启动承诺。
+在原实例结束任务后，用原分发的入口显式 `daemon stop`，结束旧 Web 服务，再启动新分发。构建锁、失败暂存目录和 owner 记录属于恢复证据，不能用删除它们来掩盖构建或后台问题。源码构建需要手动更新。AGH 不会注册登录自启动。
 
 实现依据：[工具链](../../package.json)、[本地构建](../../packages/cli/tools/build-local.ts)、[npx 包](../../tools/release/pack-npx.ts)、[Windows headers](../../.github/scripts/prepare-windows-native.ps1)。

@@ -85,21 +85,6 @@ describe('bundled extensions declare what they use', () => {
         }
       }
     ).capabilities
-    // P0 driver-lock/supply-chain gate: the wrapper is statically reviewable, but production assembly must
-    // remain unable to expose it until Host can inject the attested per-session backend. Keep this exception
-    // exact so no other unloaded extension can claim dormant authority.
-    if (name === 'computer-use') {
-      expect(caps?.tools?.names).toEqual(['computer_use'])
-      expect(caps?.hooks ?? []).toEqual(['compact'])
-      expect(caps?.slots ?? []).toEqual([])
-      expect(caps?.resources ?? []).toEqual([])
-      const used = usedCapabilities(join(extensionsDir, name, 'src'))
-      expect([...used.tools]).toEqual(['computer_use'])
-      expect([...used.hooks]).toEqual(['compact'])
-      expect([...used.slots, ...used.resources]).toEqual([])
-      expect(loaded.has(name)).toBe(false)
-      return
-    }
     expect(caps?.tools?.names ?? [], `${name} declares tools but is not in agnes.extensions`).toEqual([])
     expect(caps?.hooks ?? []).toEqual([])
     expect(caps?.slots ?? []).toEqual([])

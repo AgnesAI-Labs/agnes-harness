@@ -21,8 +21,8 @@
 | `agh -p [--max-budget <credits>] [--max-turns <1-1000>] [--timeout <seconds>] [--output-file <file>] [--keep-background-jobs]` | 打印模式上限与生命周期参数（`-p` 或 `--mode text\|json\|stream-json`）。`--max-budget` 限制额度，`--max-turns` 限制步数（1 到 1000），`--timeout` 限制墙钟时长（最高 `86400` 秒），`--output-file` 将最终输出写入文件。`--keep-background-jobs` 在退出后保留后台作业，仅支持连接 daemon 的打印会话（与 `--standalone` 或 `--ephemeral` 互斥） |
 | `agh -p --output-schema FILE` | 要求最终回复是一个符合 `FILE` 里 JSON Schema（2020-12，最大 64 KiB）的 JSON 值并加以校验；不符合时退出码 6，文件不可用时退出码 2 |
 | `agh --mode text\|json\|stream-json` | 自动 print（`stream-json`：每个事件一行，最后是结果行）；ACP 为单独模式 |
-| `agh --model main=ROUTE/MODEL` | 显式槽位与运行目录中的路由/模型 |
-| `agh --profile NAME --preset NAME --permission LEVEL --cwd DIR` | 普通运行选项，不是所有转发子命令均支持。`LEVEL` 为 `read-only`、`workspace-write`、`full-access` 或 `default`（部署默认），只作用于新会话 |
+| `agh --model primary=ROUTE/MODEL` | 显式槽位与运行目录中的路由/模型 |
+| `agh --profile NAME --preset NAME --permission LEVEL --cwd DIR` | 普通运行选项，不是所有转发子命令均支持。`LEVEL` 为 `read-only`、`workspace-write`、`full-access` 或 `default`（部署默认），适用于新会话。本地所有者还可用 `agh -p --resume ID --permission read-only` 恢复未加载的空闲会话，仅为这一轮降权 |
 | `agh --append-system-prompt 文本` / `--append-system-prompt-file 路径` | 把所有者的文本（1 到 8192 个字符，文件不超过 8 KiB，且不能是符号链接）追加到新会话的系统提示词；与恢复选项或 `--agent` 同用会报错 |
 | `agh --continue` / `agh --resume ID` | 互斥；恢复最近/指定会话。`--continue` 优先接回本终端窗格上次用的会话（同目录、未归档），见 [CLI 指南](../guide/cli.zh-CN.md) |
 | `agh --no-alt-screen` | 仅交互模式：保留 shell 屏幕，把已定稿的回合写入终端自己的滚动区；限制见 [CLI 指南](../guide/cli.zh-CN.md) |
@@ -84,17 +84,25 @@
 | `agh stats deviation --json` | 偏差统计 |
 | `agh conformance gateway --json` | 网关一致性检查入口 |
 
-转发子命令（`daemon`、`mcp`、`resources`、`skills`、`serve`、`web`、`start`、`app`、`home`、`app-server`、`run`、`batch`、`runtime`、`plugin`、`ext`）将剩余参数交给各自解析器，不可任意混用普通运行参数。在普通解析器中，`--data-dir` 只对 `computer-use rescue` 开放；`serve`/`web`/`start` 在各自解析器中接受 `--data-dir`，`daemon` 在其解析器中接受 `--home`、`--profile`、`--workspace` 和 `--data-dir`。
+转发子命令（`daemon`、`mcp`、`resources`、`skills`、`serve`、`web`、`start`、`app`、`home`、`app-server`、`run`、`batch`、`runtime`、`plugin`、`ext`）将剩余参数交给各自解析器，不可任意混用普通运行参数。`serve`/`web`/`start` 在各自解析器中接受 `--data-dir`，`daemon` 在其解析器中接受 `--home`、`--profile`、`--workspace` 和 `--data-dir`。
 
 ## 包、资源与 Computer Use
 
-包：`package status|list|catalog|inspect|add|trust|enable|disable|rollback|remove|operation|cancel|source-policy`（最后一个显示允许的包来源）；`install SOURCE` 是 add 别名；`packages pins inspect|release` 管理保留引用。更新走 Web、TUI `/package update ID SOURCE INTEGRITY` 或 SDK；TUI update 直接提交所指定摘要，先 inspect，不声称它有额外 preview/confirm 向导。
+包：`package status|list|catalog|inspect|add|trust|enable|disable|rollback|remove|operation|cancel|source-policy`（最后一个显示允许的包来源）；`install SOURCE` 是 add 别名；`packages pins inspect|release` 管理保留引用。更新已安装的插件可运行 `agh plugins add SOURCE` 并核对变更，也可使用 Web、TUI `/package update ID SOURCE INTEGRITY` 或 SDK；TUI update 直接提交所指定摘要，先 inspect，不声称它有额外 preview/confirm 向导。
 
 资源：`resources list|get|operation|cancel|enable|disable`；`skills list|refresh|trust`（`skills list [--workspace-id <id>] [--cursor <cursor>]`）；`mcp list|get|add|update|remove|test|trust|enable|disable|status|reconnect|tools|login|logout`（`mcp add [<id>] --preset playwright [--sandbox-workspace <absolute-path>] [--yes]` 添加 Playwright 连接模板，`mcp login|logout <id>` 用 OAuth 登录或登出 HTTP 服务）。变更操作通常要求 expected revision 与交互确认，详见[Skills](../guide/skills.zh-CN.md)、[MCP](../guide/mcp.zh-CN.md)。
 
 当前源码包含的 Skills 永久删除/优先级动作使用 Web 或 Node SDK；shell/TUI 的 Skills 语法仍是 `list`/`refresh`/`trust` 等既有命令，不能执行猜测的 `skills remove` 或 `skills priority`。见[Skills 指南](../guide/skills.zh-CN.md)。
 
-Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`、`cancel ID`、`permissions status|grant`、`rescue status|install|repair`。诊断用 `doctor computer-use [--include CHECK] [--skip CHECK] --json`。有写入/安装/权限副作用的命令不能当作普通只读 doctor 自动运行。
+仅 macOS 本机开发构建提供 `agh computer-use install | status | permissions | start | demo | uninstall` 和 `agh doctor computer-use`。先用 `status` 检查本机状态。安装、卸载及权限设置均须由用户主动发起。旧驱动管理命令已移除。
+
+在带有配套组件的 macOS Desktop 中，打开「插件 → 已安装 → 电脑控制」。插件默认关闭。确认启用后，分别为 AGH Computer Use 开启「辅助功能」和「屏幕录制」。两项均显示已允许后才能使用，无需开启输入监控。若系统提示重启，按提示操作后再检查状态。
+
+首次使用时核对对话卡中的应用名称、标识和授权范围。选择「允许」仅在当前会话使用，选择「始终允许」会保存可验证的应用授权。可在插件详情中撤销。按步骤授权模式会另外确认需要审批的操作。启动尚未运行的应用和向模型提供窗口图片需要单独确认。授权前请关闭含敏感信息的窗口。
+
+建议先新建一份空白文档，试用“在文本编辑的新文档中输入「春风又绿江南岸」”。只有能够确定唯一空白输入框时才会尝试写入。若结果不确定，请先检查目标应用，避免重复执行。
+
+同一用户的多个配置可以共用相同构建的组件。移除配置时请核对提示，最后一个配置移除后才会删除组件，macOS 权限记录仍会保留。如果组件已被移走，可从原配置重新运行 `agh computer-use install` 恢复相同构建。安装器不会覆盖身份不符的同名应用。
 
 权威语法：[args/usage](../../packages/cli/src/args.ts)、[package](../../packages/cli/src/commands/package.ts)、[resources](../../packages/resource-control-cli/src/resources.ts)、[TUI package](../../packages/cli-tui/src/package-controller.ts)。
 

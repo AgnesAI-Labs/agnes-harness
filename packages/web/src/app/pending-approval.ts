@@ -1,5 +1,6 @@
 import type { DecisionSnapshot, UINode } from '@agnes/protocol'
 import type { Translate } from '@agnes/web-conversation/presentation'
+import { isRetiredDecision } from '@agnes/web-ui'
 
 export type ApprovalNode = Extract<UINode, { kind: 'approval' }>
 
@@ -10,42 +11,23 @@ const options = {
   rejected: 'reject_once',
 } as const
 
-/** Only the exact, still-pending decision and its offered approval options are actionable. */
-export function pendingApproval(
+/** Retirement follows the decision identity across revisions, answers and consumption. */
+export function lookupApproval(
   decisions: readonly DecisionSnapshot[],
   ref: NonNullable<ApprovalNode['decisionRef']>,
-): ApprovalNode | undefined {
-  const value = decisions.find(
-    (item) =>
-      item.handle.sessionId === ref.sessionId &&
-      item.handle.id === ref.id &&
-      item.revision === ref.revision &&
-      !item.result &&
-      !item.invalidation &&
-      !item.consumption,
+): ApprovalNode | 'retired' | undefined {
+  const matching = decisions.filter(
+    ({ handle }) => handle.sessionId === ref.sessionId && handle.id === ref.id,
   )
+  if (matching.some(({ request }) => isRetiredDecision(request) || isRetiredDecision(request.spec)))
+    return 'retired'
+  const current = matching.filter((item) => !item.invalidation && !item.consumption)
+  // Only a pending request at this exact revision can be answered. A later answer is read-only.
+  const value =
+    current.find((item) => item.revision === ref.revision && !item.result) ??
+    current.find((item) => item.result?.reason === 'answered')
   if (!value?.request.spec.options.every((option) => Object.hasOwn(options, option))) return
-  return approvalNode(value, ref, 'pending')
-}
-
-/**
- * A decision someone already answered whose turn has not picked the answer up yet: the composer
- * says it was answered and the Agent will continue, never that the approval failed to load.
- */
-export function answeredApproval(
-  decisions: readonly DecisionSnapshot[],
-  ref: NonNullable<ApprovalNode['decisionRef']>,
-): ApprovalNode | undefined {
-  const value = decisions.find(
-    (item) =>
-      item.handle.sessionId === ref.sessionId &&
-      item.handle.id === ref.id &&
-      item.result?.reason === 'answered' &&
-      !item.invalidation &&
-      !item.consumption,
-  )
-  if (!value?.request.spec.options.every((option) => Object.hasOwn(options, option))) return
-  return approvalNode(value, ref, 'decided')
+  return approvalNode(value, ref, value.result ? 'decided' : 'pending')
 }
 
 /** Core's command-prefix offer, as recorded in the decision subject; absent when malformed. */
@@ -96,10 +78,6 @@ function approvalNode(
     // Show the complete decision subject, including the tool arguments and original summary.
     subjectText: JSON.stringify(spec.subject, null, 2),
     ...(expiresAt ? { expiresAt } : {}),
-    // Core asking whether a call that lost its result ran: a reconciliation, not a permission.
-    ...(value.request.owner === 'core/unknown-outcome'
-      ? { reconcile: { tool: typeof subject?.name === 'string' && subject.name ? subject.name : 'tool' } }
-      : {}),
     ...(state === 'decided' && value.result?.reason === 'answered'
       ? {
           decision: {

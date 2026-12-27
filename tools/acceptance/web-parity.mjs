@@ -52,7 +52,6 @@ export const STATE_MATRIX = Object.freeze(
     ['settings-model', ['settings-pane', 'dialog']],
     ['settings-plugins', ['settings-pane', 'dialog']],
     ['settings-resources', ['settings-pane', 'dialog']],
-    ['settings-computer-use', ['settings-pane', 'dialog']],
     ['settings-archived', ['settings-pane', 'dialog']],
     ['settings-appearance', ['settings-pane', 'dialog']],
     ['account-dialog-before', ['dialog']],
@@ -672,7 +671,6 @@ async function setupState(page, runtime, stateId) {
       'settings-model': 'model-settings',
       'settings-plugins': 'plugin-management',
       'settings-resources': 'skills-tab',
-      'settings-computer-use': 'computer-use-management',
       'settings-archived': 'archived-settings',
       'settings-appearance': 'appearance-settings',
     }
@@ -1010,11 +1008,6 @@ async function settleState(page, stateId) {
   if (stateId === 'settings-archived')
     await page.locator('#archived-empty, #archived-list > *').first().waitFor()
   if (stateId === 'settings-appearance') await page.locator('#skin-option-items > *').first().waitFor()
-  if (stateId === 'settings-computer-use')
-    await page.waitForFunction(() => {
-      const state = document.querySelector('#computer-use-state')?.textContent ?? ''
-      return state !== '' && !/正在读取/u.test(state)
-    })
   // Let the completed projection finish its post-commit layout pass.  This is deliberately
   // bounded after the concrete state predicates above: it covers browser layout/paint, not an
   // unbounded wait for backend work.

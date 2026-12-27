@@ -6,7 +6,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./search": "./extensions/tools-web/src/search/index.ts",
-    "./computer-use": "./extensions/computer-use/src/index.ts",
     "./schedule": "./extensions/schedule/src/runtime.ts",
     "./approval-policy": "./extensions/approval-policy/src/settings.ts",
     "./testkit": "./testkit/index.ts",
@@ -416,7 +415,6 @@
       "./extensions/hooks-runner",
       "./extensions/privacy",
       "./extensions/skills",
-      "./extensions/computer-use",
       "./extensions/interaction",
       "./extensions/goal",
       "./extensions/deliverables",

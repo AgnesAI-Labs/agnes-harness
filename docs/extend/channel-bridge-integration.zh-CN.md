@@ -136,7 +136,7 @@ channel-example/
 
 ## 5. 注册提供者
 
-`src/index.ts` 示例；`createExampleAdapter` 由作者在下一节实现：
+在 `src/adapter.ts` 中实现下一节的 `createExampleAdapter`，再从入口 `src/index.ts` 导入它。
 
 ```ts
 import type { PluginContextFacets } from '@agnes/plugin-runtime'
@@ -158,7 +158,6 @@ export const provider: ChannelProvider = {
 }
 
 export const main = {
-  inject: ['profileRuntime', 'services', 'providers'],
   apply(ctx: Pick<PluginContextFacets, 'profileRuntime'>, config: Partial<ChannelConfiguration> = {}) {
     if (!ctx.profileRuntime.registerChannel) throw new Error('Channel bridge unavailable')
     ctx.profileRuntime.registerChannel(provider, { instances: config.instances ?? [] })
@@ -177,7 +176,7 @@ export const main = {
 ```js
 import { readFile, writeFile } from 'node:fs/promises'
 import { managedServiceCapabilities } from '@agnes/plugin-runtime'
-import { CHANNEL_CONFIG_SCHEMA, channelServiceCapabilities } from '@agnes/plugin-runtime/channel-contract'
+import { CHANNEL_CONFIG_SCHEMA } from '@agnes/plugin-runtime/channel-contract'
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
 pkg.name = '@your-org/channel-example'

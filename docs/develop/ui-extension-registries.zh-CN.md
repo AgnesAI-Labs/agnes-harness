@@ -6,6 +6,8 @@
 
 设置区注册 `{ group, id, titleKey, groupTitleKey, icon, order, component }`。ID 以小写字母开头，仅包含小写字母、数字、点和连字符，必须唯一；order 为有限数值。渲染前向现有语言服务注册标题键。icon 指定共享设置图标。component 接收 `{ context }`，包括取词函数、可选会话和资源服务，以及由宿主拥有的不透明 data。
 
+设置项可声明 `runtimeCatalog: false`，由自身服务提供刷新、加载和错误状态，不读取插件目录；标题与导航仍由统一 shell 管理。
+
 ```tsx
 const dispose = ctx.settingsSections.register({
   group: 'example', id: 'example.inspector', order: 52,
@@ -14,7 +16,7 @@ const dispose = ctx.settingsSections.register({
 })
 ```
 
-设置弹窗固定列出四组（通用、模型、权限、应用）；「显示高级设置」打开时多出「高级」分组。这个开关默认打开：只有读者在本机浏览器里明确关闭才隐藏，未保存或读不到存储都算打开。`group` 决定设置区出现的位置：`general`、`accounts`、`security`、`application` 作为对应分组的一个页签；`advanced` 列在「高级」分组里，只在开关打开时可见；其他取值按设置区自己的标题列在「扩展」下，始终可见。外壳拥有导航、页签键盘操作、布局和 `?settings=<id>` 深链接。内置账户页和通用页通过原生面板生命周期桥接字段 nativePane、navigationId 保留已有 DOM、控制器和皮肤钩子，其余设置区通过同一注册表在弹窗自己的页面宿主里渲染。插件、技能、MCP、自动化、会话搜索和归档不再是设置页；旧的 `?settings=<id>` 链接会打开取代它们的整页或侧栏视图。页面内的高级选项用 `@agnes/web-ui` 的 `SettingsAdvanced`，它跟随同一个开关（`useAdvancedSettings`）。宿主的运行上下文不透明；扩展读取和操作自己的数据应使用已声明的客户端服务。
+设置有六个日常分组（通用、模型与账号、运行配置、权限与凭据、云端连接、界面与应用）。技术选项在常驻的「高级与诊断」中，其他插件分组列在「扩展」下。按导航顺序，六组对应的 `group` 值为 `general`、`accounts`、`run-configuration`、`security`、`cloud-connection`、`application`。`advanced` 和扩展条目各自独立显示，日常分组中的条目共享页签。外壳负责导航、键盘操作和 `?settings=<id>` 深链接。`nativePane` 和 `navigationId` 是内置面板的桥接字段。插件、技能、MCP、自动化、会话搜索和归档已有独立入口，旧链接会转到对应页面或侧栏。插件通过已声明的客户端服务读取和操作自己的数据。
 
 导航 test id 为 settings-navigation；导航项为 settings-nav-ID（带页签的内置页用其首个设置区的 ID）；页签为 settings-nav-ID-tab，保留 role=tab、aria-selected 和游走焦点。内置控制器 ID 保留，运行页面使用 settings-page-ID。SettingsPage、SettingsCard、Field、共享表单控件和 SettingsState 负责视觉模式。
 
@@ -54,8 +56,6 @@ register 返回幂等且绑定该注册项身份的卸载函数，须绑定到�
 会话工具组和 session-info 数据结构属于后台。SessionToolsPanel 独立渲染 SessionCapabilitySet 的启用状态和 source/rule 来源说明，并兼容可选的旧 toolGroups；注册表不规范化、扩展或保存此数据。配置页面可通过下方链接的 schema UI API 声明后注册；保存和测试适配器不改变后台权限。
 
 配置页面声明与 shared forms 见 [schema 配置 UI](../extend/configuration-ui.zh-CN.md)。设置 context 的翻译器可解析已注册的扩展目录键。
-
-设置项可声明 `runtimeCatalog: false`，由自身服务提供刷新、加载和错误状态，不读取插件目录；标题与导航仍由统一 shell 管理。
 
 [会话工作台面板](../extend/workbench-panels.zh-CN.md)介绍右侧和底部停靠面板的注册方式。
 
@@ -108,9 +108,16 @@ profile client 须先在 descriptor 声明显式 `client.id` 和 `presentationRo
 读取历史 slot 节点。`goalCommand(input)` 仅生成通过普通会话输入提交的人类命令，
 不授权自动执行，也不改变平台预算。
 
-通用卡片输入包括：`session.actions` 的 `{timeline, disabled, command(text)}`、
-`composer.before-input`、`conversation.turn-tail` 和 `conversation.turn-actions` 的
-`{turn, nodes}`，以及 `conversation.node` 的 `UINode`（`context.data` 为原生回退内容）。
+通用会话卡片接收下表中的数据。
+
+| 类型 | 数据与上下文 |
+| --- | --- |
+| `session.actions` | `{ timeline, disabled, command(text) }` |
+| `composer.before-input` | 输入框展示区 |
+| `conversation.turn-tail` | `{ turn, nodes }` |
+| `conversation.turn-actions` | `{ turn, nodes }` |
+| `conversation.node` | `UINode`，`context.data` 为原生回退内容 |
+
 卡片可通过 `hiddenNodeIds(nodes, turns)` 折叠已被自身可见回执替代的节点；卸载后恢复原生节点。
 `composerCommands` 接收 `{id, order, route({text, sessionId, busy})}`：返回 `handled`
 表示呈现操作已处理，`steer` 请求正常后端准入的 steer 路径，`undefined` 保留普通输入流程。
@@ -119,7 +126,6 @@ profile client 须先在 descriptor 声明显式 `client.id` 和 `presentationRo
 `ctx.presentation` 提供可选的呈现导航 `revealConversation`、`focusApproval`，以及经过
 宿主认证的自定义组件名册读取、订阅 `listComponents`、`subscribeComponents`。
 问题和表单继续使用已有 SDK 的授权 UI 协议；回答不能作为执行许可。
-
 
 ## 作者任务与生命周期
 

@@ -79,6 +79,51 @@ function omitInlineMedia(value: unknown): unknown {
   return Object.fromEntries(Object.entries(record).map(([key, child]) => [key, omitInlineMedia(child)]))
 }
 
+// A diagnostics archive can contain both a partial timeline and multiple pages of
+// ledger events. Keep the action outcome, never the request, native result or previews.
+function computerTrace(timeline: UITimeline): UITimeline {
+  return {
+    ...timeline,
+    nodes: timeline.nodes.map((node) => {
+      if (node.kind !== 'tool' || node.name !== 'computer_use') return node
+      const { kind, name, id, seq, toolUseId, status, computerAction } = node
+      const base = { kind, name, id, seq, toolUseId, status, summary: name }
+      if (!computerAction) return base
+      const { action, phase, outcome, errorCode, durationMs } = computerAction
+      return {
+        ...base,
+        computerAction: {
+          action,
+          ...(phase && { phase }),
+          ...(outcome && { outcome }),
+          ...(errorCode && { errorCode }),
+          ...(durationMs !== undefined && { durationMs }),
+        },
+      }
+    }),
+  }
+}
+
+function computerEvent(event: EventEnvelope, calls: Set<string>) {
+  const { type, data } = event
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return event
+  const { toolUseId } = data
+  const key = typeof toolUseId === 'string' && JSON.stringify([event.lane ?? 'main', toolUseId])
+  if (type === 'tool/call' && data.name === 'computer_use') {
+    if (key) calls.add(key)
+    return { ...event, data: { toolUseId, name: data.name, ordinal: data.ordinal, args: {} } }
+  }
+  if (type === 'x/core/computer-action') {
+    if (event.origin !== 'system' || event.trust !== 'trusted' || data.v !== 1) return { ...event, data: {} }
+    const { v, callSeq, phase, revision, action, outcome, errorCode } = data
+    return { ...event, data: { v, toolUseId, callSeq, phase, revision, action, outcome, errorCode } }
+  }
+  if (type === 'tool/result' && (event.origin === 'tool:computer_use' || (key && calls.has(key))))
+    return { ...event, data: { toolUseId, isError: data.isError, content: [] } }
+  if (type === 'x/approval/review' && key && calls.has(key)) return { ...event, data: { toolUseId } }
+  return event
+}
+
 export function diagnosticsFileName(sessionId: string | null, now: Date): string {
   // agh session ids are namespaced (e.g. agnes:local:local-dev:cli:session:<uuid>); only the part
   // after the last ':' is meaningful for a short file-name id (spec §5).
@@ -218,6 +263,7 @@ export async function collectDiagnostics(
   ])
 
   const lines: string[] = []
+  const computerCalls = new Set<string>()
   const artifacts = new Map<string, DiagnosticsArtifact>()
   let ledger: DiagnosticsBundle['events']
   if (effective.conversation && sessionId !== null) {
@@ -247,7 +293,7 @@ export async function collectDiagnostics(
           const named = IMPORT_SOURCES.has(source) ? source : 'unknown'
           warnings.push({ source: 'session', reason: 'imported', detail: `imported from ${named}` })
         }
-        const line = JSON.stringify(redactDiagnostic(omitInlineMedia(event)))
+        const line = JSON.stringify(redactDiagnostic(omitInlineMedia(computerEvent(event, computerCalls))))
         bytes += encoder.encode(line).byteLength + 1
         if (bytes > limits.ledgerBytes) {
           truncated = true
@@ -302,7 +348,9 @@ export async function collectDiagnostics(
     sessionId,
     sessionTitle: input.sessionTitle,
     include: effective,
-    ...(effective.conversation && projection ? { trace: omitInlineMedia(projection) as UITimeline } : {}),
+    ...(effective.conversation && projection
+      ? { trace: omitInlineMedia(computerTrace(projection)) as UITimeline }
+      : {}),
     ...(ledger ? { events: ledger } : {}),
     artifacts: [...artifacts.values()],
     ...(effective.logs

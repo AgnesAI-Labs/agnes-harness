@@ -44,7 +44,6 @@ describe('plugin scaffolder', () => {
           )
           expect(parseAgnesPluginProvides(manifest.agnes.provides)).toEqual(['channel'])
           expect(() => parseAgnesPluginEntries(manifest.name, manifest.agnes.plugins)).not.toThrow()
-          expect(() => checkProvidedExternals(manifest.agnes.hostProvidedExternals)).not.toThrow()
           const source = await readFile(join(target, 'src/index.ts'), 'utf8')
           expect(source).toContain('registerChannel')
           expect(source).not.toMatch(/\binject\s*:/)
@@ -54,6 +53,7 @@ describe('plugin scaffolder', () => {
           expect(channelManifest.id).toBe('hello-world')
           expect(JSON.stringify(channelManifest)).not.toContain('__CHANNEL_ID__')
         }
+        expect(() => checkProvidedExternals(manifest.agnes.hostProvidedExternals)).not.toThrow()
         expect(manifest.scripts).toHaveProperty('build')
         expect(manifest.scripts).toHaveProperty('test')
         expect(manifest.agnes.provides).toEqual(
@@ -74,11 +74,13 @@ describe('plugin scaffolder', () => {
         expect(Object.values(manifest.dependencies)).not.toContain('workspace:*')
         const local = await scaffold(kind, 'local-plugin', join(temp, `local-${kind}`), { local: true })
         const localManifest = JSON.parse(await readFile(join(local, 'package.json'), 'utf8'))
+        expect(() => checkProvidedExternals(localManifest.agnes.hostProvidedExternals)).not.toThrow()
         expect(localManifest.exports).toBe('./src/index.ts')
         expect(localManifest.agnes.hostProvidedExternals).toHaveProperty('@agnes/plugin-runtime')
         const readme = await readFile(join(local, 'README.md'), 'utf8')
         expect(readme).toContain('No npm install, compilation or SDK links are needed to run it.')
         expect(readme).toContain('agh dev .agh/plugins/local-plugin')
+        expect(readme).toContain('github.com/AgnesAI-Labs/agnes-harness/blob/main/docs/extend/quickstart.md')
         expect(readme).toContain('agh plugins reload local-plugin')
         expect(readme).toContain('node templates/link-local.mjs "$AGH_PLUGIN"')
         expect(readme).toContain('node "$AGH_SOURCE/agnes.mjs" plugin test "$AGH_PLUGIN"')
@@ -145,7 +147,7 @@ describe('plugin scaffolder', () => {
   )
 
   it.each([
-    ...['tool', 'loop', 'model-adapter', 'channel'].map((kind) => ({ kind, local: false })),
+    ...['tool', 'loop', 'model-adapter', 'channel', 'mcp-skills'].map((kind) => ({ kind, local: false })),
     ...templateNames.map((kind) => ({ kind, local: true })),
   ])(
     'runs a $kind template outside the workspace (local=$local)',

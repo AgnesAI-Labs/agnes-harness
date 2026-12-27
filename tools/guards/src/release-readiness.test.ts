@@ -31,7 +31,6 @@ const LICENSE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
   '@agnes/host-providers': 'Apache-2.0 AND MIT',
   '@agnes/host-extensions': 'Apache-2.0 AND MIT',
   '@agnes/host-artifacts': 'Apache-2.0 AND MIT',
-  '@agnes/host-computer-use': 'Apache-2.0 AND MIT',
   '@agnes/host-infrastructure': 'Apache-2.0 AND MIT',
   '@agnes/host-common': 'Apache-2.0 AND MIT',
   '@agnes/package-manager': 'Apache-2.0 AND MIT',

@@ -1,0 +1,10 @@
+{
+  "appHandle": "app",
+  "windowId": "window",
+  "snapshotId": "obs",
+  "windows": [],
+  "hasUnreadableElements": false,
+  "tree": "{\"coverage\":{\"limits\":[],\"maxDepth\":50,\"maxElements\":5000,\"observed\":5,\"offset\":0,\"unreadable\":false},\"depth\":1,\"elementId\":\"row-2\",\"enabled\":true,\"label\":\"编辑 Editor 🪶\\n\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"/end\",\"position\":2,\"role\":\"AXButton\"}",
+  "truncated": true,
+  "nextCursor": "00000000-0000-0000-0000-000000000001"
+}

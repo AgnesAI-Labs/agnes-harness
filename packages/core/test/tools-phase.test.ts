@@ -8,6 +8,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, type Script, sent, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } from './helpers/open-session.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 /**
  * Mirrors the real subagent_collect tool's declared meta (packages/base/extensions/subagent/src/tools.ts):
@@ -238,7 +239,7 @@ describe('tools phase', () => {
     expect(liveInvocations).toBe(0)
   })
 
-  it('leases and revokes cached workspace capabilities for a host-computer-use tool', async () => {
+  it('does not open a workspace invocation for a native action', async () => {
     const seams = fakeSeams()
     let liveInvocations = 0
     const workspaceInvocation = createWorkspaceInvocationPort(() => {
@@ -286,13 +287,7 @@ describe('tools phase', () => {
       },
     } as unknown as ToolDef
     const registry = new ToolRegistry()
-    registry.add(tool, {
-      source: 'agnes/computer-use',
-      trust: 'builtin',
-      packageIdentity: '@agnes/base',
-      packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
-    })
+    registry.add(tool, reviewedAction())
     const opened = await openSession({
       provider: {
         ...fakeProvider([toolTurn('computer_use', {})]),
@@ -742,7 +737,9 @@ describe('tools phase', () => {
     }
     // The code and the settlement keep a possibly-applied mutation from ever being replayed.
     expect(res).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
-    expect(res.content[0]?.text).toMatch(/5 ms limit.*aborted.*partial.*in the background/s)
+    expect(res.content[0]?.text).toMatch(
+      /5 ms limit.*aborted.*partial.*do not rerun.*only when still authorized/s,
+    )
     expect((await s.log.scan({ type: 'effect/settled', limit: 10 })).at(-1)?.data).toMatchObject({
       outcome: 'unknown',
     })
@@ -895,9 +892,7 @@ describe('tools phase', () => {
           (value) => value.request.spec.purpose === 'unknown-outcome',
         ),
       ).toEqual([])
-      expect((await s.log.scan({ type: 'x/core/unknown-outcome', limit: 5 }))[0]?.data).toMatchObject({
-        waitEndedBy: 'stopped',
-      })
+      expect(await s.log.scan({ type: 'x/core/unknown-outcome', limit: 5 })).toEqual([])
     })
 
     it('is still recorded as cancelled, at once, for a read-only call', async () => {

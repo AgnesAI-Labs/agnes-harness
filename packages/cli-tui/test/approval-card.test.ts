@@ -21,6 +21,17 @@ const node = (options: ApprovalNode['options']): ApprovalNode => ({
   expiresAt: '2026-09-17T23:59:00Z',
 })
 
+it('keeps local full-message review reject-only including shortcuts', () => {
+  const onDecide = vi.fn(async () => undefined)
+  const card = new ApprovalCard(
+    { ...node(['allow_once', 'reject_once']), summary: 'Mac · 外发消息 · local' },
+    { ansi: PLAIN, onDecide },
+  )
+  card.handleInput('y')
+  expect(onDecide).not.toHaveBeenCalled()
+  card.handleInput('n')
+  expect(onDecide).toHaveBeenCalledWith(expect.anything(), 'rejected')
+})
 describe('ApprovalCard permanent grants', () => {
   it('renders and selects permanent only when that exact option was offered', async () => {
     const absent = new ApprovalCard(node(['allow_once', 'reject_once']), {

@@ -910,6 +910,79 @@ describe('installResourceServiceAdapters — Skill scan/removal over the shared 
     })
     expect(commands).toHaveLength(SKILL_VIEW_READS)
   })
+  it.each(['snapshot', 'worker'] as const)(
+    'reads the runtime view again when the read itself fails because the %s changed',
+    async (changes) => {
+      const { snapshotPath } = snapshotFile()
+      const { store, capturedAdapters } = fakeStoreWith({ snapshotPath })
+      let overtaken = 1
+      let written = 0
+      const commands: unknown[] = []
+      const worker = () => {
+        const link = {
+          alive: true,
+          hello: Promise.resolve({}),
+          close: () => undefined,
+          command: async (_method: string, params: unknown) => {
+            commands.push(params)
+            if (overtaken > 0) {
+              overtaken--
+              // The worker compares the revision with the file, so a publish that lands before the
+              // command does makes it refuse. A retired worker rejects what it had not answered.
+              if (changes === 'snapshot') {
+                writeFileSync(snapshotPath, `{"skills":[],"mcp":[],"published":${++written}}`)
+                throw new Error('resource snapshot changed before this Skill view completed')
+              }
+              link.alive = false
+              current = worker()
+              throw new Error('worker link closed')
+            }
+            return { skills: [], snapshotRevision: (params as { snapshotRevision: string }).snapshotRevision }
+          },
+        }
+        return link
+      }
+      let current = worker()
+      installResourceServiceAdapters({
+        store,
+        pool: { acquire: vi.fn(), acquireSharedWorker: async () => current },
+        profile: { name: 'local-dev', hash: 'a'.repeat(64) },
+        refreshPackageSkills: async () => undefined,
+      })
+      const view = capturedAdapters().skills.view
+      if (!view) throw new Error('missing runtime view adapter')
+      const input = { profile: 'local-dev', skills: [], signal: new AbortController().signal }
+      expect(await view(input)).toEqual([])
+      expect(commands).toHaveLength(2)
+
+      commands.length = 0
+      overtaken = Number.POSITIVE_INFINITY
+      await expect(view(input)).rejects.toMatchObject({
+        data: { code: 'RESOURCE_SKILL_VIEW_CHANGING', retryable: true },
+      })
+      expect(commands).toHaveLength(SKILL_VIEW_READS)
+    },
+  )
+  it('reports a runtime view failure at once when neither the snapshot nor the worker changed', async () => {
+    const { snapshotPath } = snapshotFile()
+    const { store, capturedAdapters } = fakeStoreWith({ snapshotPath })
+    const command = vi.fn(async () => {
+      throw new Error('runtime Skill registry is unavailable')
+    })
+    const link = { alive: true, hello: Promise.resolve({}), close: () => undefined, command }
+    installResourceServiceAdapters({
+      store,
+      pool: { acquire: vi.fn(), acquireSharedWorker: async () => link },
+      profile: { name: 'local-dev', hash: 'a'.repeat(64) },
+      refreshPackageSkills: async () => undefined,
+    })
+    const view = capturedAdapters().skills.view
+    if (!view) throw new Error('missing runtime view adapter')
+    await expect(
+      view({ profile: 'local-dev', skills: [], signal: new AbortController().signal }),
+    ).rejects.toThrow('runtime Skill registry is unavailable')
+    expect(command).toHaveBeenCalledTimes(1)
+  })
   it('refresh sends resourceSkillScan with the resolved workspace root, rootKey and current snapshot revision', async () => {
     const { snapshotPath } = snapshotFile()
     const admittedSnapshot = '{"skills":[],"mcp":[{"serverId":"concurrently-created"}]}'

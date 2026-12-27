@@ -13,6 +13,22 @@ const { app, dialog, openExternal, prepareWorkbench, rememberPort, startWorkbenc
   }),
 )
 
+const initializeControl = vi.fn(async () => {})
+const historyBinding = vi.fn()
+let nativeRelease: 'macRelease' | 'windowsRelease' | undefined
+vi.mock('../src/computer-transport.mjs', () => ({ computerTransport: () => nativeRelease && {} }))
+vi.mock('../src/computer-use.mjs', () => ({
+  computerUseController: () => ({ defaults: initializeControl }),
+}))
+vi.mock('../src/computer-access.mjs', () => ({
+  computerAccess: () => ({}),
+  bindHistoryRequests: historyBinding,
+}))
+vi.mock('../src/submission-preview.mjs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/submission-preview.mjs')>()),
+  bindSubmissionReview: () => () => {},
+}))
+
 const url = 'http://127.0.0.1:4183/'
 const portFile = '/synthetic/desktop/workbench-port'
 const icon = '/synthetic/desktop/icon.png'
@@ -102,6 +118,7 @@ vi.mock('electron', () => ({
       return packaged
     },
     on: (type: string, listener: EventListener) => app.addEventListener(type, listener),
+    once: vi.fn(),
     quit,
     exit,
     setName: vi.fn(),
@@ -111,25 +128,37 @@ vi.mock('electron', () => ({
     getAppPath: () => '/synthetic/desktop',
     getPath: () => '/synthetic/user-data',
     getLocale,
+    getVersion: () => '0.1.1',
   },
+  session: { defaultSession: { webRequest: {} } },
   BrowserWindow: TestWindow,
   dialog,
-  ipcMain: { on: vi.fn() },
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
-  shell: { openExternal },
+  shell: { openExternal, openPath: vi.fn().mockResolvedValue('') },
   systemPreferences: {},
 }))
 
 vi.mock('../src/runtime.mjs', () => ({
+  checkDesktopDaemonStatus: vi.fn().mockResolvedValue({ ok: true, running: false }),
   prepareWorkbench,
+  readDesktopRuntimeInfo: () => ({
+    version: '0.1.1',
+    commit: null,
+    platform: process.platform,
+    arch: process.arch,
+    runtimeId: null,
+  }),
   rememberPort,
   startWorkbench,
-  workbenchPaths: () => ({ icon, portFile }),
+  stopDesktopDaemon: vi.fn().mockResolvedValue({ ok: true, outcome: 'stopped' }),
+  workbenchPaths: () => ({ icon, portFile, ...(nativeRelease ? { [nativeRelease]: true } : {}) }),
   workbenchPort: () => 4183,
 }))
 
 let ready: ReturnType<typeof Promise.withResolvers<{ url: string }>>
+let ended: ReturnType<typeof Promise.withResolvers<{ code: number | null; signal: string | null }>>
 let stop: ReturnType<typeof vi.fn>
 const listeners: Array<[string, EventListenerOrEventListenerObject]> = []
 
@@ -145,12 +174,14 @@ beforeEach(() => {
   vi.spyOn(process, 'once').mockImplementation(() => process)
   windows.length = 0
   getLocale.mockReturnValue('en-US')
+  nativeRelease = undefined
   packaged = false
   ready = Promise.withResolvers<{ url: string }>()
+  ended = Promise.withResolvers<{ code: number | null; signal: string | null }>()
   stop = vi.fn(async () => {})
   prepareWorkbench.mockResolvedValue(undefined)
   rememberPort.mockResolvedValue(undefined)
-  startWorkbench.mockReturnValue({ ready: ready.promise, ended: new Promise(() => {}), stop })
+  startWorkbench.mockReturnValue({ ready: ready.promise, ended: ended.promise, stop })
 })
 
 afterEach(() => {
@@ -177,6 +208,33 @@ async function finishFeedbackLoad(feedback: TestWindow) {
   feedback.emit('ready-to-show')
   await vi.advanceTimersByTimeAsync(0)
 }
+
+it.each(['macRelease', 'windowsRelease'] as const)(
+  'binds %s Computer Use to the workbench origin',
+  async (channel) => {
+    const setup = Promise.withResolvers<void>()
+    initializeControl.mockReturnValueOnce(setup.promise)
+    nativeRelease = channel
+    packaged = true
+    await start()
+    ready.resolve({ url: url + '?source=desktop' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialog.showErrorBox).not.toHaveBeenCalled()
+    expect(initializeControl).toHaveBeenCalled()
+    expect(historyBinding.mock.calls[0]?.[1]).toBe(new URL(url).origin)
+    expect(windows[0]?.options.webPreferences?.additionalArguments).toEqual([
+      `--agh-desktop-origin=${new URL(url).origin}`,
+      '--agh-control',
+      '--agh-release-review',
+    ])
+    windows[0].finishWorkbenchLoad()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(windows[0].visible).toBe(true)
+    expect(windows).toHaveLength(1)
+    setup.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+  },
+)
 
 it('routes new-window links only from the trusted workbench main frame', async () => {
   await start()
@@ -381,6 +439,7 @@ it.each([
   const failure = new Error(`Synthetic ${fixture.stage} failure`)
   if (fixture.stage === 'runtime') {
     ready.reject(failure)
+    ended.resolve({ code: 1, signal: null })
   } else {
     ready.resolve({ url })
     await vi.advanceTimersByTimeAsync(0)

@@ -4,6 +4,8 @@ English | [简体中文](upgrade-from-previous.zh-CN.md)
 
 [Documentation](../README.md) · [Installation](install.md) · [Quickstart](quickstart.md)
 
+> **Using desktop 0.1.0? Skip the cleanup steps on this page.** Follow the [desktop upgrade instructions](install.md#data-format-and-upgrade).
+
 This page is for people who ran AGH from `main` before the plugin-kernel release. This release is a new product: capabilities are composed as plugins, agents have explicit launch declarations, applications select their presentation, and the Web workbench has changed. **There is no migration of the old environment.** Start with a clean home and configure the new product again.
 
 Saved sessions, schedules, installed plugins and their trust, runtime generations, settings, model accounts and sign-ins do not carry over. Backups preserve old files for reference; copying them into the new home does not make them compatible. Plugin hot updates within the new architecture are a separate feature.

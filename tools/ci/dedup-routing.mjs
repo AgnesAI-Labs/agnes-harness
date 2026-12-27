@@ -34,10 +34,12 @@ export function verifyPlatformResults(needs, layer, event) {
     throw new Error('Invalid platform validation mode')
   if (needs.changes?.result !== 'success' || needs.changes?.outputs?.['docs-only'] !== 'false')
     throw new Error('Missing full-validation classification')
+  // Pull requests run the fast tier on Linux and Windows and the heavy tier on Linux.
+  const skippedOnPullRequests = { check: ['macos'], heavy: ['macos', 'windows'] }
   for (const platform of ['linux', 'macos', 'windows']) {
     const job = `${layer}-${platform}`
     const expected =
-      layer === 'heavy' && event === 'pull_request' && platform !== 'linux' ? 'skipped' : 'success'
+      event === 'pull_request' && skippedOnPullRequests[layer].includes(platform) ? 'skipped' : 'success'
     if (needs[job]?.result !== expected)
       throw new Error(`${job}: expected ${expected}, received ${needs[job]?.result ?? 'missing'}`)
   }

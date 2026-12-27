@@ -327,7 +327,6 @@ describe.skipIf(!bin || !harness)('SEA smoke', () => {
           'agnes/privacy',
           'agnes/plugin-creator',
           'agnes/skills',
-          'agnes/computer-use',
           'agnes/code-mode',
           'agnes/plan-mode',
           'agnes/mcp-resources',

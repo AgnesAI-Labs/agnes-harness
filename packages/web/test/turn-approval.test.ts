@@ -155,6 +155,53 @@ it.each(['fusion-x', 'standard'])(
   },
 )
 
+it('keeps a full-access local review rejectable without exposing or allowing the payload', async () => {
+  const { context, controller, decide } = await harness()
+  context.sessionRows = [
+    {
+      sessionId: 's',
+      createdAt: expiresAt,
+      lastSeq: 1,
+      generation: 1,
+      preset: 'standard',
+      permission: 'full-access',
+    },
+  ]
+  context.projection = timeline([
+    {
+      ...approval,
+      category: 'permission',
+      summary: 'Local decision',
+      subjectText: JSON.stringify({ localPreview: true }),
+    },
+  ])
+  controller.renderApproval()
+  const allow = () =>
+    document.querySelector<HTMLButtonElement>('[data-approval-action="durable:allowed-once"]')
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  expect(document.querySelector('[data-testid="approval-card"]')?.textContent).not.toContain('localPreview')
+  allow()?.click()
+  expect(decide).not.toHaveBeenCalled()
+  const slot = document.querySelector('[data-local-review]')
+  if (!slot) throw Error('Missing local review slot')
+  slot.dispatchEvent(new Event('agh-preview-ready'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(false))
+  slot.dispatchEvent(new Event('agh-preview-clear'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  document.querySelector<HTMLButtonElement>('[data-approval-action="durable:rejected"]')?.click()
+  await vi.waitFor(() =>
+    expect(decide).toHaveBeenCalledWith({
+      ...ref,
+      commandId: 'pending:1:rejected',
+      response: { option: 'rejected', value: null },
+    }),
+  )
+  expect(decide).toHaveBeenCalledTimes(1)
+  context.sessionPending = true
+  controller.renderApproval()
+  await vi.waitFor(() => expect(allow()).toBeNull())
+})
+
 it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo', 'auto-answered'])(
   'keeps %s approval display from authorizing an answer',
   async (mode) => {
@@ -187,6 +234,13 @@ it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo', 'auto-
     if (mode === 'full-access' || mode === 'full-plan' || mode === 'legacy-yolo')
       await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
     else expect(document.querySelector('[data-testid="approval-card"]')).toBeNull()
+    const region = document.querySelector('section')
+    if (!region) throw Error('Missing approval region')
+    region.dataset.computerPending = 's'
+    await vi.waitFor(() => expect(region.querySelectorAll('[data-computer-approval]')).toHaveLength(0))
+    context.stopping = true
+    controller.renderApproval()
+    expect(region.querySelector('[data-computer-approval]')).toBeNull()
     expect(decide).not.toHaveBeenCalled()
   },
 )
@@ -296,7 +350,7 @@ it('projects the current turn start and distinguishes running, approval, stoppin
   context.projection.opState = null
   context.receipts.set('s', { startSeq: 1, endSeq: 3, reason: 'parked' })
   controller.render()
-  expect(context.topbarRuntime.setStatus).toHaveBeenLastCalledWith('等待你审批', 'approval', {
+  expect(context.topbarRuntime.setStatus).toHaveBeenLastCalledWith('等待处理', 'parked', {
     sessionId: 's',
     startedAt,
     accessibleLabel: undefined,
@@ -667,7 +721,7 @@ it('formats expiry in the UI language as a relative duration instead of ISO', ()
   expect(approvalExpiry(expiry, zhT, now + 86400000)).toBe('已过期')
 })
 
-const reconcileSnapshot = {
+const retiredSnapshot = {
   ...snapshot,
   request: {
     ...snapshot.request,
@@ -680,9 +734,15 @@ const reconcileSnapshot = {
   },
 } as unknown as DecisionSnapshot
 
-it.each(['empty', 'stale-permission', 'stale-automatic'])(
-  'review: full-access retains a live factual reconciliation with %s projection',
-  async (projection) => {
+it.each(
+  ['empty', 'stale-permission', 'stale-automatic'].flatMap((projection) => [
+    { projection, source: 'legacy' },
+    { projection, source: 'computer_use' },
+    { projection, source: 'shell' },
+  ]),
+)(
+  'full-access discards a retired live $source question with $projection projection',
+  async ({ projection, source }) => {
     const { context, controller, decide } = await harness()
     context.sessionRows = [
       {
@@ -710,60 +770,134 @@ it.each(['empty', 'stale-permission', 'stale-automatic'])(
             },
           ],
     )
+    const classified = source !== 'legacy'
+    const finish = vi.fn()
     context.liveApproval = {
       request: {
         sessionId: 's',
         toolCall: {
           toolCallId: 'unknown-effect',
-          title: 'Did the operation happen?',
+          ...(classified
+            ? {
+                _meta: { 'ai.agnes.harness': { category: 'question', purpose: 'unknown-outcome' } },
+                title: `did ${source} happen? allowed = it happened, rejected = it did not`,
+              }
+            : { title: 'Did the operation happen?' }),
           kind: 'other',
           status: 'pending',
         },
-        options: [
-          { optionId: 'allow_once', kind: 'allow_once', name: 'Executed' },
-          { optionId: 'reject_once', kind: 'reject_once', name: 'Not executed' },
-        ],
+        options: classified
+          ? [
+              { optionId: 'ran', kind: 'allow_once', name: 'allow_once' },
+              { optionId: 'session', kind: 'allow_always', name: 'allow_always' },
+              { optionId: 'missed', kind: 'reject_once', name: 'reject_once' },
+            ]
+          : [
+              { optionId: 'allow_once', kind: 'allow_once', name: 'Executed' },
+              { optionId: 'reject_once', kind: 'reject_once', name: 'Not executed' },
+            ],
       },
-      finish: vi.fn(),
+      finish,
       afterSeq: 1,
     } as unknown as typeof context.liveApproval
+    const render = vi.spyOn(context.approvalRuntime, 'render')
     controller.renderApproval()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
+    expect(render).toHaveBeenLastCalledWith(undefined)
+    expect(document.querySelector('[data-testid="approval-card"]')).toBeNull()
+    expect(document.querySelector('[data-approval-action]')).toBeNull()
+    expect(finish).not.toHaveBeenCalled()
     expect(decide).not.toHaveBeenCalled()
   },
 )
 
-it('asks whether a call that lost its result ran, in plain words, with «执行了 / 没执行»', async () => {
-  const { controller, list, decide } = await harness()
-  list.mockResolvedValue({ decisions: [reconcileSnapshot] })
-  controller.searchApproval(3)
-  await vi.waitFor(() => expect(document.querySelectorAll('[data-approval-action]')).toHaveLength(2))
-  const card = document.querySelector('[data-testid="approval-card"]')
-  expect(card?.getAttribute('data-kind')).toBe('reconcile')
-  expect(card?.querySelector('h2')?.textContent).toBe('这个操作执行了吗？')
-  expect(card?.textContent).toContain('mcp_manage 已经发出，但没收到结果')
-  // Neither the raw English prompt nor the bookkeeping subject is shown.
-  expect(card?.textContent).not.toContain('did mcp_manage happen')
-  expect(document.querySelector('[data-testid="approval-preview"]')).toBeNull()
-  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-approval-action]')]
-  expect(buttons.map((button) => [button.dataset.approvalAction, button.textContent])).toEqual([
-    ['durable:allowed-once', '执行了'],
-    ['durable:rejected', '没执行'],
-  ])
-  buttons[1]?.click()
-  await vi.waitFor(() =>
-    expect(decide).toHaveBeenCalledWith({
-      ...ref,
-      commandId: 'pending:1:rejected',
-      response: { option: 'rejected', value: null },
-    }),
-  )
+it.each(['pending', 'answered', 'consumed', 'expired', 'revoked'])(
+  'does not restore a retired %s decision as a permission, answer or locate action',
+  async (state) => {
+    const { context, controller, list, decide, showError } = await harness()
+    const old = {
+      ...retiredSnapshot,
+      revision: state === 'pending' ? 1 : 2,
+      ...(state === 'answered'
+        ? { request: { ...snapshot.request, spec: { ...snapshot.request.spec, purpose: 'unknown-outcome' } } }
+        : {}),
+      ...(state === 'answered' || state === 'consumed'
+        ? { result: { reason: 'answered', response: { option: 'allowed-once', value: null } } }
+        : {}),
+      ...(state === 'consumed' ? { consumption: {} } : {}),
+      ...(state === 'expired' || state === 'revoked' ? { invalidation: { reason: state } } : {}),
+    } as unknown as DecisionSnapshot
+    list.mockResolvedValue({ decisions: [old] })
+    const render = vi.spyOn(context.approvalRuntime, 'render')
+    controller.render()
+    await vi.waitFor(() => {
+      expect(list).toHaveBeenCalledWith('s')
+      expect(context.approvalSearch).not.toBe('searching')
+    })
+    controller.render()
+    expect(render.mock.calls.every(([card]) => !card)).toBe(true)
+    expect(context.topbarRuntime.setStatus).not.toHaveBeenLastCalledWith(
+      expect.anything(),
+      'approval',
+      expect.anything(),
+    )
+    expect(document.querySelector('[data-approval-action]')).toBeNull()
+    expect(decide).not.toHaveBeenCalled()
+    expect(showError).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['pending', 'decided'] as const)(
+  'ignores retired %s transcript decisions on reopen',
+  async (state) => {
+    const { context, controller, decide, list } = await harness()
+    const render = vi.spyOn(context.approvalRuntime, 'render')
+    context.projection = timeline([{ ...approval, state, purpose: 'unknown-outcome' }])
+    controller.render()
+    controller.renderApproval()
+    expect(render.mock.calls.every(([card]) => !card)).toBe(true)
+    expect(list).not.toHaveBeenCalled()
+    expect(decide).not.toHaveBeenCalled()
+  },
+)
+
+it('blocks cached actions when a retired marker arrives and preserves the next real question', async () => {
+  const { context, controller, decide } = await harness()
+  const render = vi.spyOn(context.approvalRuntime, 'render')
+  context.projection = timeline([approval])
+  controller.renderApproval()
+  const previous = render.mock.calls.at(-1)?.[0]
+  expect(previous?.actions).toHaveLength(2)
+  context.projection = timeline([{ ...approval, ...{ reconcile: { tool: 'shell' } } }])
+  controller.renderApproval()
+  previous?.actions[0]?.onSelect()
+  previous?.rejectWithReason?.onSubmit('late')
+  expect(decide).not.toHaveBeenCalled()
+  const finish = vi.fn()
+  context.liveApproval = {
+    request: {
+      sessionId: 's',
+      toolCall: {
+        toolCallId: 'new',
+        title: 'Approve submission?',
+        _meta: { 'ai.agnes.harness': { category: 'question', purpose: 'business.confirm' } },
+      },
+      options: [{ optionId: 'no', kind: 'reject_once', name: 'reject_once' }],
+    },
+    finish,
+    afterSeq: 1,
+  }
+  controller.renderApproval()
+  const next = render.mock.calls.at(-1)?.[0]
+  expect(next?.summary).toBe('Approve submission?')
+  next?.actions[0]?.onSelect()
+  expect(finish).toHaveBeenCalledWith({ optionId: 'no' })
+  expect(decide).not.toHaveBeenCalled()
 })
 
 it('says an answered, not yet consumed decision is waiting for the Agent, never that it failed to load', async () => {
   const { controller, list, showError } = await harness()
   const answered = {
-    ...reconcileSnapshot,
+    ...snapshot,
     result: {
       reason: 'answered',
       response: { option: 'allowed-once', value: null },
@@ -779,7 +913,7 @@ it('says an answered, not yet consumed decision is waiting for the Agent, never 
   )
   const card = document.querySelector('[data-testid="approval-card"]')
   expect(card?.querySelector('h2')?.textContent).toBe('已回答，等待 Agent 继续')
-  expect(card?.textContent).toContain('你确认：执行了')
+  expect(card?.textContent).toContain('Review command')
   expect(card?.textContent).not.toContain('暂时无法加载审批')
   // No backend action resumes it yet: a status, not a button.
   expect(document.querySelectorAll('[data-approval-action]')).toHaveLength(0)
@@ -792,7 +926,6 @@ it('reads the answered state straight from the transcript while the turn is stil
     {
       ...approval,
       state: 'decided',
-      reconcile: { tool: 'mcp_manage' },
       decision: { verdict: 'rejected', via: 'human', reason: 'user-rejected' },
     },
   ])
@@ -803,18 +936,21 @@ it('reads the answered state straight from the transcript while the turn is stil
     ),
   )
   const card = document.querySelector('[data-testid="approval-card"]')
-  expect(card?.textContent).toContain('你确认：没执行')
+  expect(card?.textContent).toContain('Review command')
   expect(list).not.toHaveBeenCalled()
 })
 
-it('settles the search and offers «定位审批» again when the decision lookup throws at once', async () => {
+it('offers only record lookup when the decision cannot be classified', async () => {
   const { controller, list, showError } = await harness()
   list.mockImplementation(() => {
     throw new Error('not connected')
   })
   controller.searchApproval()
   await vi.waitFor(() => expect(document.querySelector('[data-approval-action="locate"]')).not.toBeNull())
-  expect(document.querySelector('[data-testid="approval-card"]')?.textContent).toContain('有一项审批等待处理')
+  const card = document.querySelector('[data-testid="approval-card"]')
+  expect(card?.textContent).toContain('暂时无法加载等待原因')
+  expect(card?.textContent).not.toMatch(/审批|允许|拒绝/)
+  expect(card?.querySelectorAll('button')).toHaveLength(1)
   expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: 'not connected' }))
 })
 

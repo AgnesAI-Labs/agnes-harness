@@ -1,4 +1,5 @@
 import { escapeControl } from '@agnes/cli-tui'
+import { bundledReleaseEntry, matchesShippedRelease, shippedBundledRelease } from '@agnes/package-manager'
 import type {
   PackageInstalledDescriptor,
   PackageOperation,
@@ -209,11 +210,24 @@ export async function runPackageCommand(
       return
     }
     case 'add': {
-      const preview = await inspectPackage(
-        client,
-        profile,
-        await sourceOf(client, profile, requireArg(args, 1, 'agh install <source>')),
-      )
+      const source = await sourceOf(client, profile, requireArg(args, 1, 'agh install <source>'))
+      const preview = await inspectPackage(client, profile, source)
+      // Desktop enables this built-in without a trust prompt. Pin the reviewed bytes
+      // before either a new install or an update can grant the package any capabilities.
+      if (p.command === 'plugins' && source.ref === 'file:./bundled-plugins/computer-use') {
+        const entry = bundledReleaseEntry(preview.id, preview.source)
+        if (
+          !entry ||
+          entry.ref !== source.ref ||
+          !matchesShippedRelease(
+            entry,
+            { version: preview.version, digest: preview.integrity },
+            shippedBundledRelease(entry.ref),
+          )
+        ) {
+          throw new UsageError('Cannot verify the bundled Computer Use plugin')
+        }
+      }
       const current = (await client.packages.list({ profile })).packages.find(
         (entry) => entry.id === preview.id,
       )

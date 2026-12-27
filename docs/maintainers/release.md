@@ -30,14 +30,29 @@ Release from an explicit source revision and a reviewed distribution tree. Publi
 
 ## Desktop installer assets
 
-Use these fixed asset names on every desktop release so the README's `/releases/latest/download/` links remain valid.
+Use these fixed asset names on every desktop release so the README's `/releases/latest/download/` links and the desktop auto-updater feed remain valid:
 
 - `Agnes-Harness-macos-arm64.dmg`
 - `Agnes-Harness-macos-x64.dmg`
 - `Agnes-Harness-windows-x64-setup.exe`
 - `SHA256SUMS.txt` containing the SHA-256 checksums for the three installers.
+- `desktop-update.json` containing the single-file Ed25519-signed update manifest envelope.
 
-Publish the files to the release for the new source revision, regenerate the checksum file, and mark the release as Latest once all three assets are available. Record the version and source revision in the release title, tag, and notes.
+Desktop releases use strict 3-part SemVer tags (`desktop-v<X.Y.Z>`) that must match `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs). Add bilingual user-facing entries to [release-notes.json](../../packages/desktop/release-notes.json) before tagging.
+
+The [Release Desktop](../../.github/workflows/release-desktop.yml) workflow builds all three installers (`macos-15`, `macos-15-intel`, and `windows-latest`), uploads them directly to a Draft Release, generates and self-verifies `desktop-update.json` and `SHA256SUMS.txt` with [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs), and leaves the release in Draft. Download and smoke-test the Draft Release assets before clicking Publish and marking Latest.
+
+Signing key management:
+
+- Generate an Ed25519 keypair offline with `node packages/desktop/scripts/release-manifest.mjs --generate-keypair`.
+- Commit only the SPKI public key under its `keyId` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
+- Store the PKCS#8 private key only in the GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` and an offline maintainer backup. Never commit private keys.
+
+## Desktop Computer Use checks
+
+Use the [standard packaging commands](../guide/install.md). Preserve the complete runtime on macOS arm64, macOS x64 and Windows x64. Reuse the [macOS signing keys](../../packages/computer-use/README.md#desktop-packaging) and increment the build sequence for each release. Preserve the Desktop signature when creating the disk image. Omit the previous `codesign --force --deep --sign -` step because replacing that identity breaks the Helper's Desktop peer check.
+
+Verify a fresh installation and an upgrade in a clean account. Check plugin activation and the Helper connection in Plugins. Grant Accessibility and Screen Recording to AGH Computer Use on macOS. Use an unlocked interactive desktop on Windows. Approve a test application and verify a read-only operation.
 
 <a id="npm-分发门"></a>
 
@@ -47,7 +62,7 @@ The [release-readiness guard](../../tools/guards/src/release-readiness.test.ts) 
 
 - [ ] `packages.private` — Select public packages, assign non-placeholder versions, and remove `private` only from those packages. Tooling packages remain private to package registries.
 
-Follow [How to cut the first npm release](first-npm-release.md), which is still pending. Run `pnpm release:pack` to generate and audit the host-platform tarball set. Run `pnpm release:npx-smoke` to publish only to a temporary local registry, install through npx outside the checkout, and check version, doctor, Web health/assets and clean shutdown, recording install size and cold-start time. Run `pnpm release:external-examples --keep` to verify external author examples against packed public APIs. These TypeScript entrypoints use the pinned tsx runner.
+Follow [How to cut the first npm release](first-npm-release.md), which is still pending. Run `mise exec -- node tools/toolchain/run.mjs release:pack` to generate and audit the host-platform tarball set. Run `mise exec -- node tools/toolchain/run.mjs release:npx-smoke` to publish only to a temporary local registry, install through npx outside the checkout, and check version, doctor, Web health/assets and clean shutdown, recording install size and cold-start time. Run `mise exec -- node tools/toolchain/run.mjs release:external-examples --keep` to verify external author examples against packed public APIs. These TypeScript entrypoints use the pinned tsx runner.
 
 The npm packer fixes the compiled telemetry distribution to `npm`. The tarball audit requires all three runtime bundles and verifies the daemon's compiled channel.
 

@@ -21,13 +21,16 @@ export function additiveReviewChanged(t: (key: string) => string): AdminApiError
   })
 }
 
-/** Confirming a first-install preview also covers trust for that exact package. */
+/**
+ * Confirming a first-install preview also covers trust for that exact package. A re-read of the
+ * package list does not take the offer back: the confirmation waits for the finished list.
+ */
 export function canEnableInstall(page: PluginAdminPage, preview: PackagePreview, mode: PreviewMode): boolean {
   return (
     mode === 'install' &&
     !!preview.capabilityHash &&
     page.can('packages.trust') &&
-    page.canEffect('packages.activate')
+    page.canPrepare('packages.activate')
   )
 }
 

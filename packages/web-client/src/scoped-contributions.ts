@@ -77,7 +77,16 @@ export function bindContributions(
       configurable: true,
     })
   expose('settingsSections', settingsSections)
-  expose('conversationCards', conversationCards)
+  expose('conversationCards', {
+    register(entry: Parameters<typeof conversationCards.register>[0]) {
+      if (
+        entry.id === 'agh-desktop-activity' &&
+        (module.packageId !== '@agnes/computer-use' || module.rowId !== 'ext:agnes.computer-use/main')
+      )
+        throw Error('Reserved desktop history card')
+      return conversationCards.register(entry)
+    },
+  })
   expose('workbenchPanels', workbenchPanels)
   expose('fileViewerActions', fileViewerActions)
   expose('composerCommands', composerCommands)

@@ -19,12 +19,14 @@ export function verifyResults(needs, event) {
   }
   const webSelected = needs.changes?.outputs?.web
   if (!['true', 'false'].includes(webSelected)) throw new Error('Missing or invalid Web selection')
+  // Pull requests run no macOS check or heavy job, so they skip the macOS preparation too.
+  const macosPreparation = docsOnly === 'true' || event === 'pull_request' ? 'skipped' : 'success'
   Object.assign(expected, {
     'native-linux': 'success',
     'local-linux': 'success',
-    'local-macos': docsOnly === 'true' ? 'skipped' : 'success',
+    'local-macos': macosPreparation,
     'local-windows': docsOnly === 'true' ? 'skipped' : 'success',
-    'native-macos': docsOnly === 'true' ? 'skipped' : 'success',
+    'native-macos': macosPreparation,
     'native-windows': docsOnly === 'true' ? 'skipped' : 'success',
     'linux-fast': docsOnly === 'true' ? 'skipped' : 'success',
     web: webSelected === 'true' ? 'success' : 'skipped',
@@ -40,5 +42,5 @@ export function verifyResults(needs, event) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   verifyResults(JSON.parse(process.env.CI_NEEDS), process.env.GITHUB_EVENT_NAME)
-  console.log('All required jobs passed; only documentation-only skips are accepted.')
+  console.log('All required jobs passed; only the skips this event and change scope select are accepted.')
 }

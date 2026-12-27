@@ -1,6 +1,7 @@
 import { createApiKeyProviderConfigs, modelAdaptersPlugin } from '@agnes/ai'
 import type { Context } from '@agnes/cordis'
 import { CompactionRunner, inProcessChildAgentProvider } from '@agnes/core'
+import { bindDefaultProvider } from '@agnes/core/command-table'
 import type {
   CompactionEngine,
   CompactionPlan,
@@ -8,6 +9,7 @@ import type {
   ModelAdapter,
   ModelAdapterCatalogEntry,
   ProviderPluginContext,
+  ToolPolicy,
 } from '@agnes/extension-api'
 import {
   childAgentKind,
@@ -18,8 +20,35 @@ import {
 } from '@agnes/extension-api'
 import { scriptedAdapter } from '@agnes/model-adapters'
 import { type AgnesPluginManifestEntry, isReleasePackage, RELEASE_DEFAULTS } from '@agnes/package-manager'
-import { normalizePluginExport, type VerifiedRowEntry } from '@agnes/plugin-runtime/host'
+import {
+  normalizePluginExport,
+  type RowOriginLookup,
+  type VerifiedRowEntry,
+} from '@agnes/plugin-runtime/host'
 import type { ModelRecord, RouteDecl } from '@agnes/protocol'
+
+// Preserve only the shipped default's ordinary ask through the Host lifetime wrapper.
+// Stop at the nearest verified row. A nested install must not inherit its parent's trust.
+export function bindDistributionPolicy(
+  ctx: Context,
+  origins: RowOriginLookup | undefined,
+  wrapper: ToolPolicy,
+) {
+  if (!origins || wrapper.id !== defaultToolPolicy.id || wrapper.version !== defaultToolPolicy.version) return
+  for (let fiber = ctx.fiber; fiber !== fiber.parent.fiber; fiber = fiber.parent.fiber) {
+    const row = origins.lookup(fiber)
+    if (!row) continue
+    if (
+      row.trustTier === 'builtin' &&
+      row.packageId === 'builtin' &&
+      row.ownerPackage === '@agnes/base' &&
+      row.rowId === 'tool-policy:default' &&
+      row.exportName === 'builtin:@agnes/base/toolPolicyPlugin'
+    )
+      bindDefaultProvider(wrapper)
+    return
+  }
+}
 
 type ReleaseCompactionContext = {
   providers: {

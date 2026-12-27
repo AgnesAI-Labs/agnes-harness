@@ -24,14 +24,29 @@
 
 ## 桌面端安装包
 
-每次发布桌面端使用以下固定文件名，保持 README 中的 `/releases/latest/download/` 下载链接有效。
+每次发布桌面端使用以下固定文件名，保持 README 中的 `/releases/latest/download/` 下载链接与桌面端自动更新清单地址有效：
 
 - `Agnes-Harness-macos-arm64.dmg`
 - `Agnes-Harness-macos-x64.dmg`
 - `Agnes-Harness-windows-x64-setup.exe`
 - `SHA256SUMS.txt`，记录三个安装包的 SHA-256 校验值。
+- `desktop-update.json`，包含单文件 Ed25519 签名更新清单信封。
 
-将文件上传至对应新源码版本的 Release，重新生成校验文件，三个安装包齐全后将该 Release 标记为 Latest。版本号与源码 revision 记录在发布标题、标签和说明中。
+桌面端发布使用严格三位 SemVer 标签（`desktop-v<X.Y.Z>`），且必须与 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 一致。打标签前先在 [release-notes.json](../../packages/desktop/release-notes.json) 补充面向用户的中英文更新说明。
+
+[Release Desktop](../../.github/workflows/release-desktop.yml) 流水线在 `macos-15`、`macos-15-intel` 和 `windows-latest` 上并行构建三个安装包，直接上传至 Draft Release，使用 [release-manifest.mjs](../../packages/desktop/scripts/release-manifest.mjs) 生成并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后保持在 Draft 状态。维护者下载并完成实机冒烟测试后，再手动 Publish 并设为 Latest。
+
+签名密钥管理：
+
+- 在离线环境运行 `node packages/desktop/scripts/release-manifest.mjs --generate-keypair` 生成 Ed25519 密钥对。
+- 仅将 SPKI 公钥按 `keyId` 写入 [keys.mjs](../../packages/desktop/src/updater/keys.mjs)。
+- 仅将 PKCS#8 私钥存入 GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 及维护者离线安全备份，严禁将私钥提交进仓库。
+
+## Desktop 的 Computer Use 验收
+
+按[标准命令](../guide/install.zh-CN.md)打包。macOS arm64、x64 和 Windows x64 均要保留完整运行目录。macOS 发布构建应复用[签名密钥](../../packages/computer-use/README.md#desktop-packaging)，每次发布递增构建序号。生成磁盘映像时保留 Desktop 原签名，跳过原有的 `codesign --force --deep --sign -`，否则 Helper 会拒绝 Desktop 连接。
+
+在干净的用户环境验证首次安装和升级。进入插件页，检查内置插件已启用且 Helper 已连接。macOS 为 AGH Computer Use 开启辅助功能和屏幕录制，Windows 使用已解锁的交互桌面。授权测试应用后验证一次只读操作。
 
 ## npm 分发门
 
@@ -39,7 +54,7 @@
 
 - [ ] `packages.private` — 选定公开包集合、赋予非占位版本，并仅对这些包移除 `private`；工具包继续保持私有发布标记。
 
-按[首次 npm 发布清单](first-npm-release.zh-CN.md)准备；首次发布尚未完成。执行 `pnpm release:pack` 生成并审计宿主平台 tarball 集合。执行 `pnpm release:npx-smoke`，仅发布到临时本地 registry，在仓库外通过 npx 安装，检查版本、doctor、Web 健康/资源及干净停机，并记录安装体积和冷启动时间。执行 `pnpm release:external-examples --keep`，用打包后的公开 API 验证外部作者示例。这些 TypeScript 入口均使用锁定的 tsx。
+按[首次 npm 发布清单](first-npm-release.zh-CN.md)准备；首次发布尚未完成。执行 `mise exec -- node tools/toolchain/run.mjs release:pack` 生成并审计宿主平台 tarball 集合。执行 `mise exec -- node tools/toolchain/run.mjs release:npx-smoke`，仅发布到临时本地 registry，在仓库外通过 npx 安装，检查版本、doctor、Web 健康/资源及干净停机，并记录安装体积和冷启动时间。执行 `mise exec -- node tools/toolchain/run.mjs release:external-examples --keep`，用打包后的公开 API 验证外部作者示例。这些 TypeScript 入口均使用锁定的 tsx。
 
 npm 打包时将遥测分发渠道编译为 `npm`。tarball 审计要求三个运行时 bundle 齐全，并核对守护进程中编译后的渠道。
 

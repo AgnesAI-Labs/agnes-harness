@@ -52,6 +52,12 @@
       "path": "../cli-tui"
     },
     {
+      "path": "../computer-use/computer-use"
+    },
+    {
+      "path": "../distribution"
+    },
+    {
       "path": "../host"
     },
     {

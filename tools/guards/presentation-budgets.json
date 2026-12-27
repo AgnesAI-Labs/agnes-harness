@@ -1,4 +1,8 @@
 {
+  "computer-use": {
+    "bytes": 16384,
+    "inputs": 10
+  },
   "conversation-ui": {
     "bytes": 2048,
     "inputs": 1

@@ -2,6 +2,7 @@ import type { RequestBody } from '@agnes/protocol'
 import type {
   Api,
   AssistantMessage,
+  AssistantMessageEvent,
   AssistantMessageEventStream,
   Context,
   Model,
@@ -206,3 +207,11 @@ export function compatiblePayload(api: string, payload: unknown, req: RequestBod
     }
   }
 }
+
+// Only the async iteration is used, so that is all this asks for: a test can hand in a plain async
+// generator, and the real function satisfies it because its stream is one.
+export type PiStream = (
+  model: Model<Api>,
+  context: Context,
+  options?: ProviderStreamOptions,
+) => AsyncIterable<AssistantMessageEvent>

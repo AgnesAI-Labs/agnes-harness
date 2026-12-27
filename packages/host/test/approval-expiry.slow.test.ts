@@ -114,7 +114,10 @@ describe('Host approval expiry lifecycle', () => {
     // A writable stand-in for the session's pending approvals, which the fold never changes in place.
     const decisionStates = new Map<string, DecisionCell>()
     const state = { ...initialState(), registers: { ...initialState().registers, decisionStates } }
-    decisionStates.set('request', decisionCell('request', 1, new Date(now + 10).toISOString()))
+    const retired = decisionCell('retired', 1, new Date(now + 10).toISOString())
+    retired.value.request.spec.purpose = 'unknown-outcome'
+    decisionStates.set('retired', retired)
+    decisionStates.set('request', decisionCell('request', 2, new Date(now + 500).toISOString()))
     let calls = 0
     let active = 0
     let maximumActive = 0
@@ -172,6 +175,7 @@ describe('Host approval expiry lifecycle', () => {
 
     const first = queued.shift()
     if (!first) throw new Error('missing first wake-up')
+    expect(first.ms).toBe(500)
     first.fn()
     // A duplicate callback cannot overlap the first storage operation, even if a timer source fires
     // it twice. The operation is deliberately held until after this assertion.

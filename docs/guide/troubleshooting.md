@@ -30,7 +30,7 @@ Web session diagnostic ZIPs redact cloud Keys and the ticket segment of cloud co
 | --- | --- |
 | Old Node / SQLite module error | Confirm Node >=24.10; your default shell and build may use different Node installations |
 | `E_HOME_VERSION` | Unsupported home layout: preserve it and select a new empty private `AGH_HOME` |
-| `E_DATA_DIR_STALE` | Stop AGH, back up the named data directory, delete only `sessions.db`, its `-wal`/`-shm` files and `tables/`, keeping `profiles/`. Sessions, schedules, workspace bindings and plugin settings are lost; reinstall your plugins. Nothing is migrated; see [recovery](install.md#data-format-and-upgrade) |
+| `E_DATA_DIR_STALE` | Stop AGH and back up the data directory named in the error. Resetting removes sessions and plugin settings. Review [data format and upgrade](install.md#data-format-and-upgrade) before proceeding. |
 | `E_DATA_DIR_NEWER` | Upgrade AGH to support this data format; the refusal changes nothing |
 | Missing `dist/local/agnes.mjs` | Run the complete `build:local` from the repository root; stopping the daemon will not create a missing build |
 | Missing or incompatible native helper | Keep the full distribution and rebuild for the current OS/architecture/Node; do not copy a single binary from another platform |
@@ -87,7 +87,7 @@ If AGH reports an unsupported layout, choose a new empty private directory with 
 
 Linux daemon identity binds `/proc/sys/kernel/random/boot_id`, PID and `/proc/<pid>/stat` start ticks. Clock adjustments cannot change that identity. PID reuse and reboot change it; unreadable or malformed records remain unknown. Zombies/dead tasks retain a PID but cannot run a daemon and are reported dead. Never repair an unknown identity by matching only PID or by deleting locks.
 
-Missing native helpers require a rebuild for the current Node and architecture. Linux development builds use the host compiler; portable builds explicitly select `AGNES_NATIVE_BUILDER=glibc228` and require Docker; see [Linux builds](install.md#linux-build). A system-node GLIBC loader failure identifies the native cause; install a compatible build rather than upgrading system libc in place. For a browser launch failure, provision Chromium with `playwright install --with-deps chromium` before the gate; do not download a browser during tests. Computer Use currently refuses Linux platform admission; installing a desktop alone does not establish driver evidence. Do not inject fake desktop capabilities.
+Missing native helpers require a rebuild for the current Node and architecture. Linux development builds use the host compiler; portable builds explicitly select `AGNES_NATIVE_BUILDER=glibc228` and require Docker; see [Linux builds](install.md#linux-build). A system-node GLIBC loader failure identifies the native cause; install a compatible build rather than upgrading system libc in place. For a browser launch failure, provision Chromium with `playwright install --with-deps chromium` before the gate; do not download a browser during tests. Native Computer Use is unavailable on Linux.
 
 ## First-run checks
 
@@ -107,7 +107,7 @@ Restore a known-good backup to an isolated directory, or recover a separate copy
 
 ## Check runtime status and version
 
-Open **Settings → Advanced & diagnostics → Status check**. A full-width row above the four diagnostic groups shows the running build's embedded commit and the version-check status, with the same indicator dots as the diagnostic groups. The row does not display a check timestamp. There is no separate version card or check button. Changing the source checkout does not change the identity of an already running daemon; builds without Git metadata show an unknown commit.
+Open **Settings → Advanced & diagnostics → Status check** to see the running build’s commit and check status. Changing the checkout leaves an existing daemon running its original build. A build without Git metadata shows an unknown commit.
 
 Choose **Check** to run the status checks and compare the full running commit with official `AgnesAI-Labs/agnes-harness` `main`. The local backend anonymously reads Git's HTTPS reference advertisement; checking requires neither an installed Git executable nor a GitHub Token. It does not use the GitHub REST API, though network failures and Git service limits remain possible. Both checks run independently; each result remains visible if the other check fails. The shared button stays busy until both finish. The version result appears in the top row. A **Visit the official repository** link appears alongside the message only for different or unknown commits, or a failed check. It is hidden before checking and after a matching result. There is no update-notes dialog or credential selector. A difference does not determine which branch is newer.
 
@@ -117,4 +117,4 @@ Each browser management request has a 60-second limit covering daemon reconnecti
 
 Local-read retries retain the original check identifier or failure until the runtime snapshot can be verified. They do not contact GitHub again or turn an earlier success into a successful latest check. A changed connection discards the previous connection's pending check context.
 
-This feature checks metadata only and does not change the official main publication workflow. Update manually using the [installation guide](install.md); the check does not fetch source, build, stop or restart services.
+The commit comparison checks metadata only. Packaged macOS and Windows desktop builds from 0.1.1 can also show desktop updates and release notes here. After the installer is verified, let active tasks finish and choose **Install and restart**. For 0.1.0, Linux or source builds, follow the [manual upgrade instructions](install.md#data-format-and-upgrade).

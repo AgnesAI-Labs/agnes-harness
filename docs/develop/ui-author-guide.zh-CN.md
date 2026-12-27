@@ -36,7 +36,7 @@ const dispose = ctx.workbenchPanels.register({
 
 ## 设置分组
 
-通过 `settingsSections` 注册 `SettingsSection`，提供稳定 `id`、`titleKey`、`groupTitleKey`、`group`、`icon`、有限数值 `order` 和 `component`。使用 `general`、`accounts`、`security` 或 `application` 为对应日常分组添加页签；技术控件使用 `advanced`，仅在“显示高级设置”开启时可见。其他 group ID 以各自名称列在“扩展”下，须提供本地化标题。插件、技能、MCP 和自动化已有独立产品页面，不再是设置分组。不要设置内置桥专用的 `nativePane` 或 `navigationId`。面板自行管理加载和失败时设 `runtimeCatalog: false`。
+通过 `settingsSections` 注册 `SettingsSection`，提供稳定 `id`、`titleKey`、`groupTitleKey`、`group`、`icon`、有限数值 `order` 和 `component`。六个日常分组使用 `general`、`accounts`、`run-configuration`、`security`、`cloud-connection`、`application`。技术选项使用 `advanced`，列在「高级与诊断」下。其他 group ID 以各自名称列在“扩展”下，须提供本地化标题。插件、技能、MCP 和自动化已有独立产品页面，不再是设置分组。不要设置内置桥专用的 `nativePane` 或 `navigationId`。面板自行管理加载和失败时设 `runtimeCatalog: false`。
 
 ## Intelligent UI 摘要
 

@@ -56,7 +56,12 @@ function annotation(value: unknown, depth = 0): string {
 }
 
 export function renderTypeScript(defs: readonly ToolDef[]): string {
-  const rendered = defs.filter((t) => t.name !== 'run_code' && !t.meta.deferLoading)
+  const rendered = defs.filter(
+    (t) =>
+      t.name !== 'run_code' &&
+      !t.meta.deferLoading &&
+      !('executionDomain' in t && t.executionDomain === 'host-native-action'),
+  )
   return (
     'declare const tools: {\n' +
     rendered

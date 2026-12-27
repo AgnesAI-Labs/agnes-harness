@@ -195,6 +195,7 @@ describe('tool types', () => {
       | 'sessionModel'
       | 'store'
       | 'wake'
+      | 'nativeActionInvocation'
       | 'skillInstall'
       | 'mcpManage'
       | 'pluginManage'

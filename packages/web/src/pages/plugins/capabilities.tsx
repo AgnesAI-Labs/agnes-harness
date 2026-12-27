@@ -11,7 +11,7 @@ import {
   Tabs,
   useUiText,
 } from '@agnes/web-ui'
-import { type ReactNode, useState } from 'react'
+import { useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import type { Capability } from './route.js'
 import type { CapabilitySummary } from './summaries.js'
@@ -20,7 +20,6 @@ type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => s
 
 export const CAPABILITY_ICONS: Readonly<Record<Capability, IconName>> = {
   search: 'globe',
-  'computer-use': 'monitor',
   subagents: 'git-branch',
 }
 
@@ -34,14 +33,11 @@ export function CapabilityDetail({
   view,
   t,
   summary,
-  computerUse,
 }: {
   capability: Capability
   view: PluginView | undefined
   t: Text
   summary: CapabilitySummary | undefined
-  /** The computer-use panel is composed by the page: its state lives with the conversation package. */
-  computerUse: ReactNode
 }) {
   const { t: settingsText } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
   const [tab, setTab] = useState('settings')
@@ -96,7 +92,6 @@ export function CapabilityDetail({
               children: (
                 <SettingsPageSlots actions={actions}>
                   {capability === 'search' && <SearchPanel canSave={canSave} t={settingsText} />}
-                  {capability === 'computer-use' && computerUse}
                   {capability === 'subagents' && (
                     <>
                       <SettingsGroup>

@@ -196,6 +196,14 @@ function recordingClientModules(events: ClientModulesChanged[]): ClientModuleReg
   }
 }
 
+/** The operation settles before its module change is published, so a reader of the first waits for the second. */
+async function expectClientModuleEvents(
+  events: ClientModulesChanged[],
+  expected: Partial<ClientModulesChanged>[],
+): Promise<void> {
+  await expect.poll(() => events, { timeout: 10_000 }).toMatchObject(expected)
+}
+
 async function operation(
   admin: ReturnType<typeof service>,
   profileName: string,
@@ -544,7 +552,13 @@ it('untrusts a package through the admin plane and refreshes its roster authorit
   })
 
   expect((await manager.inventory(profileDir)).packages[0]).toMatchObject({ trusted: false, enabled: false })
-  expect(events.at(-1)).toMatchObject({ reason: 'trust', packageId: 'acme/pkg-a' })
+  await expectClientModuleEvents(
+    events,
+    (['inventory', 'trust', 'activation', 'trust'] as const).map((reason) => ({
+      reason,
+      packageId: 'acme/pkg-a',
+    })),
+  )
 })
 
 it('trusts a package without enabling or activating it', async () => {
@@ -1395,7 +1409,9 @@ it('replays a received install after a process crash without treating desired st
   await expect(restarted.call('_agnes/v1/packages.install', params, authority)).rejects.toMatchObject({
     data: { reason: 'PACKAGE_COMMAND_ID_CONFLICT' },
   })
-  expect(clientModuleEvents).toMatchObject([{ profile, reason: 'inventory', packageId: 'acme/pkg-a' }])
+  await expectClientModuleEvents(clientModuleEvents, [
+    { profile, reason: 'inventory', packageId: 'acme/pkg-a' },
+  ])
 })
 
 it('projects manager diagnostics with fixed safe text instead of package-provided messages or local paths', async () => {
@@ -1556,7 +1572,9 @@ it('does not report cancellation after PackageManager committed desired state wh
   expect(
     (await manager.inventory(profileDir)).packages.find((entry) => entry.id === 'acme/pkg-a')?.enabled,
   ).toBe(true)
-  expect(clientModuleEvents).toMatchObject([{ profile, reason: 'activation', packageId: 'acme/pkg-a' }])
+  await expectClientModuleEvents(clientModuleEvents, [
+    { profile, reason: 'activation', packageId: 'acme/pkg-a' },
+  ])
 })
 
 it('keeps a cancellation reported before the run starts its effect, and never runs the manager call', async () => {
@@ -1820,7 +1838,9 @@ it('keeps committed desired state and projects safe activation and unload-blocke
   expect(
     (await manager.inventory(profileDir)).packages.find((entry) => entry.id === 'acme/pkg-a')?.enabled,
   ).toBe(true)
-  expect(clientModuleEvents).toMatchObject([{ profile, reason: 'activation', packageId: 'acme/pkg-a' }])
+  await expectClientModuleEvents(clientModuleEvents, [
+    { profile, reason: 'activation', packageId: 'acme/pkg-a' },
+  ])
 
   const blocked = Object.assign(new Error(`reference ${root}`), {
     code: 'E_PACKAGE_BLOCKED',

@@ -283,6 +283,36 @@ it.each(['updated', 'reopened'])(
   },
 )
 
+it('detaches legacy unknown-outcome questions without suppressing ordinary permissions', async () => {
+  const { context, controller } = setupOpening()
+  await controller.open('A')
+  const [, { onPermissionRequest: permission }] = context.client.session.open.mock.calls[0] as unknown as [
+    string,
+    { onPermissionRequest: Parameters<Session['onPermissionRequest']>[0] },
+  ]
+  const request = {
+    sessionId: 'A',
+    toolCall: {
+      toolCallId: 'old',
+      _meta: { 'ai.agnes.harness': { category: 'question', purpose: 'unknown-outcome' } },
+    },
+    options: [{ kind: 'allow_once' as const, name: 'allow_once', optionId: 'once' }],
+  }
+  context.render.mockClear()
+  const abort = new AbortController()
+  const result = permission(request, { signal: abort.signal })
+  expect(context.render).not.toHaveBeenCalled()
+  await expect(result).resolves.toEqual({ unanswered: 'detached' })
+  // A normal question still reaches the session. Tool arguments cannot retire it.
+  const ordinary = permission(
+    { ...request, toolCall: { toolCallId: 'new', rawInput: { purpose: 'unknown-outcome' } } },
+    { signal: abort.signal },
+  )
+  expect(context.render).toHaveBeenCalled()
+  abort.abort()
+  await expect(ordinary).resolves.toEqual({ unanswered: 'detached' })
+})
+
 it('shows the preview without a title but recovers from the same failed admission lookup', async () => {
   const { context, controller } = setupOpening()
   const denied = new Error('Metadata denied')

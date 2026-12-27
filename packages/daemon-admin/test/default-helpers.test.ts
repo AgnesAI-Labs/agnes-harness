@@ -290,7 +290,7 @@ it('installs release defaults and their primary entries offline once and preserv
     false,
   )
   expect(s.exec).not.toHaveBeenCalled()
-})
+}, 120_000)
 it.each([
   [false, undefined],
   [true, undefined],

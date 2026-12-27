@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.60',
+    version: '0.2.62',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -73,6 +73,15 @@ type BundledPackage = {
 
 /** Shipped discovery choices; never auto-installed or enabled in profiles. */
 export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freeze([
+  {
+    name: 'computer-use',
+    id: '@agnes/computer-use',
+    version: '1.3.0',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/computer-use',
+    sourcePath: 'package-manager/bundled-plugins/computer-use',
+    build: 'pnpm --filter @agnes/package-manager build:computer-use-payload',
+  },
   {
     name: 'jev-loop',
     id: '@agnes/jev-loop',

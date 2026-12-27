@@ -47,10 +47,8 @@ describe('completion table', () => {
     expect(spec.commands).toEqual(expect.arrayContaining([...COMMANDS]))
     for (const flag of spec.flags) {
       const given = spec.valueFlags.includes(flag) ? [flag, spec.enums[flag]?.[0] ?? 'x'] : [flag]
-      // --include and --skip belong to doctor's grammar.
-      const argv = flag === '--include' || flag === '--skip' ? ['doctor', ...given] : given
       try {
-        parseArgs(argv)
+        parseArgs(given)
       } catch (error) {
         expect((error as Error).message).not.toMatch(/unknown flag/)
       }

@@ -612,7 +612,7 @@
       }
     },
     "ExecutionDomain": {
-      "enum": ["workspace", "host-computer-use"]
+      "enum": ["workspace", "host-computer-use", "host-native-action"]
     },
     "DispatchPhase": {
       "enum": ["not_sent", "may_have_sent", "responded"]

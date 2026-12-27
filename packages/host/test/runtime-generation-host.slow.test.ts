@@ -911,8 +911,7 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
             : {}),
         })
     }
-    // A formal, consumed human reconciliation acknowledges one exact unknown call, without
-    // rewriting history or clearing a different effect merely because it has the same tool name.
+    // Even a valid consumed answer with a matching checkpoint leaves the original effect unresolved.
     for (const mode of [
       'allowed',
       'rejected',
@@ -1108,12 +1107,18 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
       const beforeFacts = await storage.scan(key, { toSeq: log.lastSeq })
       const beforePin = store.session(key)
       const migration = required(host.migrateSessionGeneration)(key)
-      if (mode === 'allowed' || mode === 'rejected')
-        await expect(migration).resolves.toMatchObject({ changed: true })
-      else {
-        await expect(migration).rejects.toThrow()
-        expect(store.session(key)).toEqual(beforePin)
-      }
+      if (['bad-digest', 'bad-receipt', 'expired'].includes(mode)) await expect(migration).rejects.toThrow()
+      else
+        await expect(migration).rejects.toMatchObject({
+          code: 'E_GENERATION_EXECUTION_UNSETTLED',
+          detail: {
+            reasons: expect.arrayContaining([
+              expect.objectContaining({ kind: 'unknown-external-outcome', id: 'tool:unknown-call' }),
+              expect.objectContaining({ kind: 'unknown-external-outcome', id: 'unknown-effect' }),
+            ]),
+          },
+        })
+      expect(store.session(key)).toEqual(beforePin)
       expect(await storage.scan(key, { toSeq: log.lastSeq })).toEqual(beforeFacts)
       expect((await storage.scan(key, { order: 'desc', limit: 1 }))[0]?.seq).toBe(log.lastSeq)
       await required(host.releaseSessionGeneration)(key)

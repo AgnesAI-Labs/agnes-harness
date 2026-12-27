@@ -334,6 +334,70 @@ describe('collectDiagnostics', () => {
     expect(files.get('index.html')).toContain(`and ${REDACTED}`)
   })
 
+  it('exports computer dispatch status without raw input across ledger pages or the trace', async () => {
+    const raw = { key: 'PRIVATE_KEY', title: 'PRIVATE_TITLE', point: [719283, 456789], text: 'PRIVATE_TEXT' }
+    const toolUseId = 'cu'
+    const name = 'computer_use'
+    const { call } = fake(
+      standard([
+        [ev(1, 'tool/call', { toolUseId, name, args: { request: { action: 'click', ...raw } } })],
+        [
+          ev(2, 'x/core/computer-action', {
+            v: 1,
+            toolUseId,
+            action: 'click',
+            callSeq: 1,
+            phase: 'settled',
+            revision: 1,
+            outcome: 'unknown',
+            detail: raw,
+          }),
+          ev(3, 'tool/result', {
+            toolUseId,
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify(raw) }],
+            structured: raw,
+          }),
+          ev(4, 'tool/result', { toolUseId: 'other', content: [{ type: 'text', text: 'ordinary output' }] }),
+          ev(
+            5,
+            'x/core/computer-action',
+            { toolUseId, action: raw.text },
+            { origin: 'model', trust: 'untrusted' },
+          ),
+          ev(6, 'x/approval/review', { toolUseId, review: { scopePreview: { args: JSON.stringify(raw) } } }),
+        ],
+      ]),
+    )
+    const source = input(call)
+    if (!source.projection) throw Error('Missing test projection')
+    source.projection.nodes.push({
+      kind: 'tool',
+      id: 'node',
+      seq: 1,
+      name,
+      toolUseId,
+      summary: name,
+      status: 'failed',
+      computerAction: {
+        ...raw,
+        action: 'click',
+        phase: 'settled',
+        outcome: 'unknown',
+        errorCode: 'USER_BUSY',
+      },
+      argsPreview: JSON.stringify(raw),
+      resultPreview: raw.title,
+    })
+    const out = await collectDiagnostics(source, ALL, new AbortController().signal)
+    const files = readZip(out.zip)
+    for (const [file, text] of files) expect(text.match(/PRIVATE_|719283|456789/), file).toBeNull()
+    expect(files.get('events.jsonl')).toContain('ordinary output')
+    expect(files.get('trace.json')).toContain('USER_BUSY')
+    expect(files.get('trace.json')).toContain('unknown')
+    expect(JSON.stringify(source.projection)).toContain('PRIVATE_KEY')
+  })
+
   it('omits inline base64 media from trace.json and index.html without touching the live projection', async () => {
     const b64 = 'iVBORw0KGgo' + 'Q'.repeat(64)
     const image = { type: 'image', mimeType: 'image/png', data: b64 }
