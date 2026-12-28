@@ -20,16 +20,22 @@ git -C "$SOURCE" fetch -q --depth 1 "$REPO" "$COMMIT"
 git -C "$SOURCE" checkout -q --detach FETCH_HEAD
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$COMMIT" ]
 
-docker build --platform "$PLATFORM" --build-arg "NODE_VERSION=$NODE_VERSION" \
-  -t "agnes-native-glibc228:$NODE_VERSION-x64" "$SOURCE/tools/native"
-docker build --platform "$PLATFORM" --build-arg "NODE_VERSION=$NODE_VERSION" \
-  -t "agh-bench-builder:$NODE_VERSION" -f "$HERE/Dockerfile.builder" "$HERE"
+# Both images are named by the Node version and stay; with them a build needs no registry. To make them
+# again, remove them with `docker image rm`.
+NATIVE="agnes-native-glibc228:$NODE_VERSION-x64"
+BUILDER="agh-bench-builder:$NODE_VERSION"
+have() { docker image inspect "$1" >/dev/null 2>&1; }
+have "$BUILDER" || have "$NATIVE" ||
+  docker build --platform "$PLATFORM" --build-arg "NODE_VERSION=$NODE_VERSION" -t "$NATIVE" "$SOURCE/tools/native"
+have "$BUILDER" ||
+  docker build --platform "$PLATFORM" --build-arg "NODE_VERSION=$NODE_VERSION" -t "$BUILDER" \
+    -f "$HERE/Dockerfile.builder" "$HERE"
 
 mkdir -p "$HERE/out"
 docker run --rm --platform "$PLATFORM" \
   -e AGNES_NATIVE_BUILDER=glibc228 -e npm_config_store_dir=/work/pnpm-store -e "COMMIT=$COMMIT" \
   -v "$SOURCE:/export:ro" -v agh-bench-build:/work -v "$HERE/out:/out" \
-  "agh-bench-builder:$NODE_VERSION" bash -euo pipefail -c '
+  "$BUILDER" bash -euo pipefail -c '
     git config --global --add safe.directory "*"
     mkdir -p /work/src && cd /work/src
     find . -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
