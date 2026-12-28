@@ -1,5 +1,4 @@
 #!/bin/bash
-# Run from the repository root. Keep AGH_CU_RELEASE_KEYS outside the checkout with mode 0700.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../.."
@@ -133,7 +132,6 @@ else
   exit 1
 fi
 
-# Fast preflight probes before Swift compilation: verify signing key access and default keychain notary profile.
 echo "int main(void) { return 0; }" | /usr/bin/clang -x c - -o "$work/probe"
 /usr/bin/codesign --force --sign "$IDENTITY" --timestamp --options runtime "$work/probe"
 /usr/bin/codesign --verify --strict "$work/probe"

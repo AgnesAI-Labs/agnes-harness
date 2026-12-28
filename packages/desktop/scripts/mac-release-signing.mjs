@@ -82,13 +82,15 @@ function readExistingExternalFile(filePath, { repoRoot, label, encoding }) {
   return encoding ? readFileSync(canonical, encoding) : readFileSync(canonical)
 }
 
-function extractPkcs12Part(openssl, p12Path, passwordFilePath, extraArgs, label) {
-  const run = (args) => execFileSync(openssl, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+function extractPkcs12Part(openssl, p12Path, p12Password, extraArgs, label) {
+  const env = { ...process.env, AGH_P12_PASS: p12Password }
+  const run = (args) =>
+    execFileSync(openssl, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] })
   try {
-    return run(['pkcs12', '-in', p12Path, ...extraArgs, '-passin', `file:${passwordFilePath}`])
+    return run(['pkcs12', '-in', p12Path, ...extraArgs, '-passin', 'env:AGH_P12_PASS'])
   } catch {
     try {
-      return run(['pkcs12', '-legacy', '-in', p12Path, ...extraArgs, '-passin', `file:${passwordFilePath}`])
+      return run(['pkcs12', '-legacy', '-in', p12Path, ...extraArgs, '-passin', 'env:AGH_P12_PASS'])
     } catch {
       throw new Error(`OpenSSL failed while extracting ${label} from .p12 (verify file and password).`)
     }
@@ -217,17 +219,11 @@ export function packReleaseSigningBundle({
   const rawCert = extractPkcs12Part(
     openssl,
     safeP12Path,
-    safeP12PassPath,
+    p12Password,
     ['-clcerts', '-nokeys'],
     'leaf certificate',
   )
-  const rawKey = extractPkcs12Part(
-    openssl,
-    safeP12Path,
-    safeP12PassPath,
-    ['-nocerts', '-nodes'],
-    'private key',
-  )
+  const rawKey = extractPkcs12Part(openssl, safeP12Path, p12Password, ['-nocerts', '-nodes'], 'private key')
   const certPem = extractPemCertificate(rawCert)
 
   let leafPrivateKey

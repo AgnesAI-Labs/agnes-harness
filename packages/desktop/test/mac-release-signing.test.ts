@@ -200,7 +200,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
     expect(encodedAppleId.meta.notaryMode).toBe('apple-id')
     expect(validateReleaseBundle(encodedAppleId.bundleBase64).meta.notaryMode).toBe('apple-id')
 
-    // Expiring soon warning (<90 days) and expired / not-yet-valid rejections
     const soonDir = join(work, 'soon')
     await mkdir(soonDir, { recursive: true })
     const soonCert = await createSyntheticDevIdP12(soonDir, { days: 30 })
@@ -222,7 +221,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       }),
     ).toThrow(/not yet valid/i)
 
-    // Non-Developer-ID CN rejected
     const badCnDir = join(work, 'bad-cn')
     await mkdir(badCnDir, { recursive: true })
     const badCn = await createSyntheticDevIdP12(badCnDir, { cn: 'Agnes Harness Local Desktop' })
@@ -234,25 +232,21 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       }),
     ).toThrow(/Developer ID Application/)
 
-    // Team ID / OU mismatch rejected
     const badOuDir = join(work, 'bad-ou')
     await mkdir(badOuDir, { recursive: true })
     const badOu = await createSyntheticDevIdP12(badOuDir, { ou: 'ZZZZZ99999' })
     expect(() => encodeReleaseBundle({ ...apiKeyPayload, certPem: badOu.certPem })).toThrow(/teamId/)
 
-    // Missing codeSigning EKU rejected
     const noEkuDir = join(work, 'no-eku')
     await mkdir(noEkuDir, { recursive: true })
     const noEku = await createSyntheticDevIdP12(noEkuDir, { includeCodeSigningEku: false })
     expect(() => encodeReleaseBundle({ ...apiKeyPayload, certPem: noEku.certPem })).toThrow(/codeSigning/)
 
-    // CA cert rejected
     const caDir = join(work, 'ca')
     await mkdir(caDir, { recursive: true })
     const caCert = await createSyntheticDevIdP12(caDir, { isCa: true })
     expect(() => encodeReleaseBundle({ ...apiKeyPayload, certPem: caCert.certPem })).toThrow(/CA certificate/)
 
-    // Mismatched Ed25519 pair and CRLF manifestPubPem rejected
     const otherEd = makeEd25519Pair()
     expect(() => encodeReleaseBundle({ ...apiKeyPayload, manifestPubPem: otherEd.manifestPubPem })).toThrow(
       /does not match manifestPubPem/,
@@ -261,7 +255,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       encodeReleaseBundle({ ...apiKeyPayload, manifestPubPem: ed.manifestPubPem.replaceAll('\n', '\r\n') }),
     ).toThrow(/canonical LF/)
 
-    // Unknown top-level key, unknown notary key, unknown notary mode rejected
     expect(() => encodeReleaseBundle({ ...apiKeyPayload, extraKey: 'nope' })).toThrow(/unexpected: extraKey/)
     expect(() =>
       encodeReleaseBundle({ ...apiKeyPayload, notary: { ...apiKeyPayload.notary, extra: true } }),
@@ -270,7 +263,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       /Unsupported notary mode/,
     )
 
-    // Invalid API key UUID or non-EC key rejected
     expect(() =>
       encodeReleaseBundle({
         ...apiKeyPayload,
@@ -284,7 +276,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       }),
     ).toThrow(/EC private key/)
 
-    // Invalid Apple ID rejected
     expect(() =>
       encodeReleaseBundle({
         ...apiKeyPayload,
@@ -310,10 +301,8 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       expect((await stat(join(manifestDir, 'manifest.pub'))).mode & 0o777).toBe(0o644)
     }
 
-    // Refuse overwrite on --generate-manifest-key
     expect(() => generateReleaseManifestKey({ outDir: manifestDir })).toThrow(/overwrite/i)
 
-    // Pack api-key bundle
     const apiBundleFile = join(work, 'release-api.b64')
     const packStdout = runCli(signingScriptPath, [
       '--pack',
@@ -347,7 +336,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
     expect(apiBundleRaw).not.toContain('\n')
     expect(packStdout).not.toContain(apiBundleRaw)
 
-    // Refuse overwrite on --pack without --force
     expect(() =>
       packReleaseSigningBundle({
         p12Path: devId.p12Path,
@@ -360,12 +348,10 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       }),
     ).toThrow(/overwrite/i)
 
-    // Refuse paths inside repo root
     expect(() =>
       generateReleaseManifestKey({ outDir: join(repoRoot, '.tmp-forbidden-release-keys') }),
     ).toThrow(/outside the repository root/)
 
-    // Reject wrong .p12 password
     const wrongPassFile = join(work, 'wrong.pass')
     await writeFile(wrongPassFile, 'wrong-pass\n', { mode: 0o600 })
     expect(() =>
@@ -380,7 +366,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       }),
     ).toThrow(/OpenSSL failed/)
 
-    // Validate env and restore api-key bundle
     const validated = JSON.parse(
       runCli(signingScriptPath, ['--validate-env', '--json'], {
         env: { ...process.env, [DEFAULT_RELEASE_ENV_NAME]: apiBundleRaw },
@@ -414,7 +399,6 @@ describe('macOS release signing bundle validation and CLI lifecycle', () => {
       notaryIssuerId: ISSUER_UUID,
     })
 
-    // Pack and restore apple-id bundle
     const applePassFile = join(work, 'apple.pass')
     await writeFile(applePassFile, 'app-pass\n', { mode: 0o600 })
     const appleBundleFile = join(work, 'release-apple.b64')
@@ -479,7 +463,6 @@ describe('macOS inside-out desktop signer planner and executor', () => {
     expect(isMachOBuffer(Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]))).toBe(true)
     expect(isMachOBuffer(Buffer.from([0xfe, 0xed, 0xfa, 0xcf]))).toBe(true)
     expect(isMachOBuffer(Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02]))).toBe(true)
-    // Java .class (version 61 = 0x3d)
     expect(isMachOBuffer(Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x3d]))).toBe(false)
     expect(isMachOBuffer(Buffer.from('plain text'))).toBe(false)
   })
@@ -533,13 +516,11 @@ describe('macOS inside-out desktop signer planner and executor', () => {
     expect(paths).not.toContain(join(appPath, 'Contents/Resources/runtime/link-rg'))
     expect(paths).not.toContain(join(fwDir, 'Foo'))
 
-    // Verify monotonic phase order 1 -> 2 -> 3 -> 4
     const phases = plan.items.map((item) => item.phase)
     expect(phases).toEqual([...phases].sort((a, b) => a - b))
     expect(phases[0]).toBe(1)
     expect(phases.at(-1)).toBe(4)
 
-    // Verify entitlements mapping
     const byPath = new Map(plan.items.map((item) => [item.path, item]))
     expect(byPath.get(nodeBin)).toEqual({ phase: 1, path: nodeBin, entitlements: 'node' })
     expect(byPath.get(rgBin)).toEqual({ phase: 1, path: rgBin, entitlements: 'none' })
@@ -625,7 +606,6 @@ describe('macOS release bundle verifier', () => {
     })
     expect(mockRunner).toHaveBeenCalledTimes(8)
 
-    // Failure on wrong TeamIdentifier in codesign --display
     expect(() =>
       verifyReleaseBundle({
         appPath,
@@ -645,7 +625,6 @@ describe('macOS release bundle verifier', () => {
       }),
     ).toThrow(/TeamIdentifier/)
 
-    // Failure on spctl rejection
     expect(() =>
       verifyReleaseBundle({
         appPath,
@@ -662,7 +641,6 @@ describe('macOS release bundle verifier', () => {
       }),
     ).toThrow(/spctl assessment failed/)
 
-    // Failure on runtime metadata teamId mismatch
     await writeFile(
       join(runtimeDir, 'desktop-runtime.json'),
       JSON.stringify({ macCua: { channel: 'release', keyId: 'release-1', teamId: 'OTHER99999' } }),
