@@ -235,6 +235,7 @@ describe('standard.yaml', () => {
         'schedule_update',
         'schedule_delete',
       ],
+      logical_changes: true,
     })
     expect(doc.mcp).toEqual({ defer: true })
     // The permission is not the recipe's: sandbox, approval table and subagent isolation come from the

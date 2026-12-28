@@ -27,12 +27,12 @@ import { EditParams, parseEdits } from './schemas.js'
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
 
-export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, logicalChanges = false) {
+export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
   return defineTool({
     name: 'edit',
-    description: logicalChanges
-      ? 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
-      : 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
+    // A preset with `logical_changes` shows other text, chosen for each request from the session's preset.
+    description:
+      'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
     parameters: EditParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],

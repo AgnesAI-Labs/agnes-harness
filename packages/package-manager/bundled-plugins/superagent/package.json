@@ -1,6 +1,6 @@
 {
   "name": "@agnes/superagent",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "A proactive agent for one GitHub repository, installed and enabled by default, waiting for configuration.",
   "type": "module",
   "license": "Apache-2.0",
@@ -906,7 +906,8 @@
               ]
             },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }
@@ -956,7 +957,8 @@
               ]
             },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }

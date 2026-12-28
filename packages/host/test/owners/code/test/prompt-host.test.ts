@@ -248,7 +248,10 @@ it.each(['standard', 'channel', 'minimal-rl'])(
           'English tool descriptions, results, examples, or source text do not change the reply language',
         )
         expect(runtimeContextText(request)).toContain(JSON.stringify(dataDir).slice(1, -1))
-        expect(system).toContain(loadPrompt('coding-doctrine'))
+        // standard adds its rule on related changes to the doctrine; channel sends the doctrine as it is.
+        const rule = /^- Make one logical change at a time;.*\n/m
+        expect(rule.test(system)).toBe(preset === 'standard')
+        expect(system.replace(rule, '')).toContain(loadPrompt('coding-doctrine'))
       }
       if (preset === 'channel') expect(system).toContain(loadPrompt('channel-style'))
       else expect(system).not.toContain(loadPrompt('channel-style'))

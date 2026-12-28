@@ -898,7 +898,8 @@
               ]
             },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }
@@ -948,7 +949,8 @@
               ]
             },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }

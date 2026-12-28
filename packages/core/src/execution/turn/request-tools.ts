@@ -3,8 +3,8 @@ import { actionReviewFor, type RegistrySnapshot, resolveAutoDeferral } from '../
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { computerFrameRoute } from '../../request/transient-computer-frames.js'
 import {
-  directToolViews,
   modelVisibleTool,
+  presetToolViews,
   toolNamesForModel,
   toolsForModel,
 } from '../../step/model-tools.js'
@@ -85,7 +85,7 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   if (coreTools.some((name) => !t.snapshot.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
   return {
-    snapshot: directToolViews(snapshot, s.preset.model.promptSections, coreTools),
+    snapshot: presetToolViews(snapshot, s.preset, coreTools),
     disclosed: coreTools,
   }
 }

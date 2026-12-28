@@ -77,7 +77,10 @@ describe('permission overlays preserve real recipe documents', () => {
       model.prompt_sections.splice(environment + 1, 0, 'tools-available')
       // standard, and the Windows recipe that takes its list, end with the delivery check.
       if (name.startsWith('standard')) model.prompt_sections.push('delivery-check')
-      const core = (want.tools as { core: string[] }).core
+      // The same two ask for related changes in one edit; the others say they do not.
+      const tools = want.tools as { core: string[]; logical_changes?: boolean }
+      tools.logical_changes = name.startsWith('standard')
+      const { core } = tools
       const todo = core.indexOf('todo')
       if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
       const ask = core.indexOf('ask_user_question')

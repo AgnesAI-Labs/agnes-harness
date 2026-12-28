@@ -150,6 +150,7 @@ describe('preset matrix through the host resolver', () => {
         generate_image: 180000,
         generate_video: 900000,
       },
+      logical_changes: false,
     })
   })
 
@@ -220,7 +221,7 @@ describe('recipes no factory Profile template can select yet', () => {
 
 /**
  * What the shipped recipes say to the model, compared byte for byte with a recording made before
- * `standard` gained its delivery check. The recording keeps each section's text once and lists the
+ * `standard` gained its delivery check and its rule on related changes. The recording keeps each section's text once and lists the
  * sections of every recipe, the ones the bundled Superagent and Fusion plugins bring included.
  */
 describe('the system prompt of every shipped recipe', () => {
@@ -259,13 +260,28 @@ describe('the system prompt of every shipped recipe', () => {
       model: { slot: 'primary', route: 'r', model: 'm' },
     } as unknown as OpContext)?.promptSections ?? []
   const ADDED = ['standard', 'standard-windows']
+  const RELATED_CHANGES =
+    '- Make one logical change at a time; it may span several edits or files. Verify the change as a unit before moving on. Prefer the smallest change that works. Independent reads, searches and checks can be issued together in one reply.'
 
-  it.each(Object.keys(recorded.presets))('%s sends the recorded prompt', (name) => {
-    const want = (recorded.presets[name] ?? []).map((id) => recorded.sections[id])
-    if (ADDED.includes(name))
-      want.splice(want.indexOf(recorded.sections['coding-doctrine']) + 1, 0, loadPrompt('delivery-check'))
+  // The recording holds the recipe `minimal` was before it became a different one.
+  const compared = Object.keys(recorded.presets).filter((name) => name !== 'minimal')
+  it.each(compared)('%s sends the recorded prompt', (name) => {
+    let want = (recorded.presets[name] ?? []).map((id) => recorded.sections[id])
+    if (ADDED.includes(name)) {
+      const read = '- Read the file before editing it.\n'
+      want = want.map((text) => text?.replace(read, `${read}${RELATED_CHANGES}\n`))
+      want.push(loadPrompt('delivery-check'))
+      expect(want.join('\n').split(RELATED_CHANGES)).toHaveLength(2)
+    }
     const got = sections(name, [name === 'ptc' ? 'run_code' : 'read'])
     expect(got.map((section) => section.text)).toEqual(want)
+  })
+
+  it('groups related edits in standard and minimal only, so the others keep their edit text', () => {
+    const grouped = Object.keys(recorded.presets).filter(
+      (name) => toPresetView(resolvePreset(name, all).doc).tools.logicalChanges,
+    )
+    expect(grouped).toEqual(['standard', 'standard-windows', 'minimal'])
   })
 
   it('leaves the delivery check out of a request without tools', () => {

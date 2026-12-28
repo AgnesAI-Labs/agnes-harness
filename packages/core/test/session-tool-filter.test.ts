@@ -7,7 +7,7 @@ import { inferenceAssembly } from '../src/execution/turn/compaction-projection.j
 import { primaryPrefix } from '../src/execution/turn/compaction-summary.js'
 import { selectRequestTools } from '../src/execution/turn/request-tools.js'
 import { Kernel } from '../src/kernel.js'
-import { directToolViews } from '../src/step/model-tools.js'
+import { presetToolViews } from '../src/step/model-tools.js'
 import {
   foldToolFilter,
   mergeToolFilter,
@@ -169,10 +169,13 @@ const descriptions = (tools: readonly { name: string; description?: string }[] =
 
 describe('direct tool descriptions', () => {
   const all = [...Object.keys(SHORT), 'grep']
-  const open = async (sections: string[] | undefined, provider = fakeProvider([textTurn('ok')])) => {
+  const sections = (promptSections: string[] | undefined) => {
     const preset = presetDefaults()
-    if (sections) preset.model.promptSections = sections
-    const k = base({ preset, provider })
+    if (promptSections) preset.model.promptSections = promptSections
+    return preset
+  }
+  const open = async (listed: string[] | undefined, provider = fakeProvider([textTurn('ok')])) => {
+    const k = base({ preset: sections(listed), provider })
     for (const name of all) k.tools.add(described(name), name.startsWith('job_') ? jobs : core)
     return { k, provider, session: await k.session('direct', sessionOpts) }
   }
@@ -246,17 +249,73 @@ describe('direct tool descriptions', () => {
       const k = base()
       for (const name of Object.keys(SHORT)) k.tools.add(described(name), owner)
       const snapshot = k.tools.snapshot(1)
-      expect(directToolViews(snapshot, ['tools-direct'])).toBe(snapshot)
+      expect(presetToolViews(snapshot, sections(['tools-direct']))).toBe(snapshot)
       await k.close()
     }
     const { k, session } = await open(['tools-available'])
     const snapshot = session.currentTools().snapshot(1)
-    expect(directToolViews(snapshot, ['tools-available'])).toBe(snapshot)
-    expect(directToolViews(snapshot, undefined)).toBe(snapshot)
-    const view = directToolViews(snapshot, ['tools-direct'])
+    expect(presetToolViews(snapshot, sections(['tools-available']))).toBe(snapshot)
+    expect(presetToolViews(snapshot, sections(undefined))).toBe(snapshot)
+    const view = presetToolViews(snapshot, sections(['tools-direct']))
     expect(view.hash).not.toBe(snapshot.hash)
     expect(view.byName.get('grep')).toBe(snapshot.byName.get('grep'))
     await k.close()
+  })
+})
+
+const GROUPED_EDIT =
+  'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
+
+describe('the edit text of a preset that groups related changes', () => {
+  it('follows the session preset from one request to the next, and the short text wins', async () => {
+    const view = (logicalChanges: boolean, promptSections?: string[]) => {
+      const preset = presetDefaults()
+      preset.tools.logicalChanges = logicalChanges
+      if (promptSections) preset.model.promptSections = promptSections
+      return preset
+    }
+    const provider = fakeProvider([textTurn('1'), textTurn('2'), textTurn('3'), textTurn('4')])
+    const k = base({ preset: view(false), provider })
+    for (const name of ['edit', 'read']) k.tools.add(described(name), core)
+    const session = await k.session('grouped', sessionOpts)
+    try {
+      const plain = { edit: 'Original edit.', read: 'Original read.' }
+      for (const [preset, want] of [
+        [view(false), plain],
+        [view(true), { ...plain, edit: GROUPED_EDIT }],
+        [view(true, ['tools-direct']), { edit: SHORT.edit, read: SHORT.read }],
+        [view(false), plain],
+      ] as const) {
+        await session.setPreset(preset)
+        await prompt(session)
+        await session.acceptInput()
+        expect(descriptions((await primaryPrefix(session)).tools)).toEqual(want)
+        expect(descriptions(inferenceAssembly(session, session.surface()).ctx.snapshot.defs)).toEqual(want)
+        expect((await run(session)).reason).toBe('completed')
+        expect(descriptions(provider.requests.at(-1)?.tools)).toEqual(want)
+        expect(descriptions(session.toolCatalog().tools)).toEqual(want)
+      }
+      expect(provider.requests).toHaveLength(4)
+      expect(session.currentTools().resolve('edit')?.description).toBe('Original edit.')
+    } finally {
+      await k.close()
+    }
+  })
+
+  it('leaves an edit tool of another owner alone', async () => {
+    const preset = presetDefaults()
+    preset.tools.logicalChanges = true
+    for (const owner of [
+      { ...core, packageIdentity: 'other-package' },
+      { ...core, trust: 'trusted' as const },
+      { ...core, source: 'agnes/other' },
+    ]) {
+      const k = base()
+      k.tools.add(described('edit'), owner)
+      const snapshot = k.tools.snapshot(1)
+      expect(presetToolViews(snapshot, preset)).toBe(snapshot)
+      await k.close()
+    }
   })
 })
 

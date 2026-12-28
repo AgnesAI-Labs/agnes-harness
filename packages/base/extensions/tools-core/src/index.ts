@@ -34,7 +34,6 @@ export function createToolsCoreExtension(
   lsp: LspSessions = standaloneLsp,
   preset: Record<string, unknown> = {},
 ) {
-  const logicalChanges = (preset.tools as { logical_changes?: boolean } | undefined)?.logical_changes ?? false
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
@@ -46,7 +45,7 @@ export function createToolsCoreExtension(
       const tools = [
         readTool,
         withStaleWriteHint(createWriteTool(record, lsp)),
-        createEditTool(record, lsp, logicalChanges),
+        createEditTool(record, lsp),
         createShellTool(jobs, observationMs),
         todoTool,
         updatePlanTool,

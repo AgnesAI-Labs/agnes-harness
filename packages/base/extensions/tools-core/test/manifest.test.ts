@@ -28,7 +28,7 @@ const manifest = bundledExtensionManifest(
 
 describe('tools-core manifest', () => {
   it.each([false, true])(
-    'registers the descriptions selected by the resolved preset (%s)',
+    'registers the shell text of the resolved preset, and one edit text for every preset (%s)',
     async (enabled) => {
       const tools = new Map<string, ToolDef>()
       const api = {
@@ -43,8 +43,10 @@ describe('tools-core manifest', () => {
       })
       const dispose = await extensionFactoryOf(plugin)(api)
       try {
+        expect(tools.get('edit')?.description).toBe(
+          TOOLS_CORE.find((tool) => tool.name === 'edit')?.description,
+        )
         if (enabled) {
-          expect(tools.get('edit')?.description).toContain('a later edit sees earlier replacements')
           expect(tools.get('shell')?.description).toContain('after 10000ms')
           expect(tools.get('shell')?.description).not.toContain('after 5 minutes')
         } else for (const tool of TOOLS_CORE) expect(tools.get(tool.name)?.description).toBe(tool.description)

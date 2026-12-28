@@ -42,6 +42,9 @@ const finish: InferenceEvent[] = [
 
 const TEN = ['edit', 'find', 'grep', 'job_kill', 'job_list', 'job_output', 'ls', 'read', 'shell', 'write']
 
+/** Said only by the edit text of a recipe that groups related changes. */
+const GROUPED = 'Put several edits to one file in one call.'
+
 type Script = ConstructorParameters<typeof ScriptedProvider>[0]['scripts']
 
 async function open(scripts: Script) {
@@ -190,6 +193,7 @@ it('changes the request, not the history or the permission, when a session switc
       return {
         tools: toolNames(request),
         shell: request.tools.find((tool) => tool.name === 'shell')?.description ?? '',
+        edit: request.tools.find((tool) => tool.name === 'edit')?.description ?? '',
         system: request.system,
         outside: JSON.stringify(
           request.messages.find((message) => JSON.stringify(message).includes('a line from outside')),
@@ -209,12 +213,44 @@ it('changes the request, not the history or the permission, when a session switc
     expect(minimal.system).toContain('Outside content.')
     expect(minimal.system).not.toContain('tool_search')
     expect(minimal.shell.length).toBeLessThan(before.shell.length / 2)
+    expect(before.edit).toContain(GROUPED)
+    expect(minimal.edit).toContain('Pass old_string/new_string for one edit')
     expect(session.permissionContext.policy).toBe(permission)
     expect((await session.scan({ toSeq: session.lastSeq })).slice(0, history.length)).toEqual(history)
 
     await host.setSessionPreset(session.key, 'standard')
     await run(session, 'And back.')
     expect(last()).toEqual(before)
+  } finally {
+    await host.close()
+  }
+})
+
+it('gives each session the edit text of its own recipe, not that of the recipe the Host starts with', async () => {
+  const { host, dataDir, provider, run } = await open([finish])
+  try {
+    // The Host also sends small requests of its own, which offer no tools.
+    const edit = () =>
+      provider.calls
+        .findLast((request) => request.tools.length > 0)
+        ?.tools.find(({ name }) => name === 'edit')?.description
+    const text = async (preset: string) => {
+      const session = await host.createSession({ key: `edit-${preset}`, cwd: dataDir, preset })
+      expect(await run(session, 'Say done.')).toMatchObject({ reason: 'completed' })
+      return { session, text: edit() }
+    }
+    const { session, text: standard } = await text('standard')
+    const { text: channel } = await text('channel')
+    expect(standard).toContain(GROUPED)
+    expect(channel).toContain('and the edits are applied in the order given')
+    expect(channel).not.toContain(GROUPED)
+
+    await host.setSessionPreset(session.key, 'channel')
+    await run(session, 'Under the other recipe.')
+    expect(edit()).toBe(channel)
+    await host.setSessionPreset(session.key, 'standard')
+    await run(session, 'And back.')
+    expect(edit()).toBe(standard)
   } finally {
     await host.close()
   }

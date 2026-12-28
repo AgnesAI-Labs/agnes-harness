@@ -38,16 +38,6 @@ function textOf(r: ToolResult): string {
 }
 
 describe('edit feedback', () => {
-  it('opts in to sequential batch guidance while preserving the default description', () => {
-    expect(createEditTool().description).toBe(editTool.description)
-    expect(createEditTool(undefined, undefined, false).description).toBe(editTool.description)
-    expect(createEditTool(undefined, undefined, true).description).toContain(
-      'a later edit sees earlier replacements',
-    )
-    expect(createEditTool(undefined, undefined, true).description).toContain(
-      'Put several edits to one file in one call',
-    )
-  })
   it.each([
     ['not_found', 1, false],
     ['not_found', 1, true],

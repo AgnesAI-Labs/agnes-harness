@@ -129,7 +129,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'superagent',
     id: '@agnes/superagent',
-    version: '0.2.8',
+    version: '0.2.9',
     // The payload is Apache-2.0; its NOTICE carries the MIT license of the ported code and of zod.
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/superagent',
@@ -143,7 +143,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'fusion-x',
     id: '@agnes/fusion-x',
-    version: '0.1.20',
+    version: '0.1.21',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/fusion-x',
     // The entry and skills are generated from packages/fusion-x. Only new profiles get it;

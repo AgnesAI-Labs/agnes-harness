@@ -1,4 +1,5 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import type { PresetView } from '@agnes/core-common/step/preset'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ModelRecord, Provider } from '@agnes/protocol'
 import { validateAgainst } from '@agnes/protocol'
@@ -102,28 +103,38 @@ function directShellDescription(controls: readonly string[]): string {
       ].join(' ')
 }
 
+/** The usage text of `edit` under a preset that asks for related changes to be made together. */
+const GROUPED_EDIT_DESCRIPTION =
+  'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
+
 /**
- * The model's view of the built-in tools for a recipe that lists the tools-direct section: the same
- * tools with shorter descriptions. Only the text changes; calls, approvals and argument checks use
- * the registration. `disclosed` is what a request offers, when that is less than the snapshot.
+ * The model's view of the built-in tools under the session's preset: short descriptions where it
+ * lists the tools-direct section, else the grouped text of `edit` where it sets `logical_changes`.
+ * Read from the preset for each request, so a session that switches preset gets the other text next.
+ * Only the text changes; calls, approvals and argument checks use the registration. `disclosed` is
+ * what a request offers, when that is less than the snapshot.
  */
-export function directToolViews(
+export function presetToolViews(
   snapshot: RegistrySnapshot,
-  promptSections: readonly string[] | undefined,
+  preset: Pick<PresetView, 'model' | 'tools'>,
   disclosed?: readonly string[],
 ): RegistrySnapshot {
-  if (!promptSections?.includes('tools-direct')) return snapshot
+  const direct = preset.model.promptSections?.includes('tools-direct') === true
+  if (!direct && !preset.tools.logicalChanges) return snapshot
   const controls = JOB_CONTROLS.filter((name) =>
     disclosed ? disclosed.includes(name) : snapshot.byName.has(name),
   )
+  const descriptionOf = (name: string, source: string): string | undefined => {
+    if (!direct)
+      return name === 'edit' && source === 'agnes/tools-core' ? GROUPED_EDIT_DESCRIPTION : undefined
+    return name === 'shell' && source === 'agnes/tools-core'
+      ? directShellDescription(controls)
+      : DIRECT_DESCRIPTIONS[source]?.[name]
+  }
   const byName = new Map(snapshot.byName)
   for (const [name, tool] of snapshot.byName) {
     if (tool.source.trust !== 'builtin' || tool.packageIdentity !== '@agnes/base') continue
-    const { source } = tool.source
-    const description =
-      name === 'shell' && source === 'agnes/tools-core'
-        ? directShellDescription(controls)
-        : DIRECT_DESCRIPTIONS[source]?.[name]
+    const description = descriptionOf(name, tool.source.source)
     if (description) byName.set(name, Object.freeze({ ...tool, description }))
   }
   const defs = Object.freeze(snapshot.defs.map((def) => byName.get(def.name) ?? def))
