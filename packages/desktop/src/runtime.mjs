@@ -390,7 +390,9 @@ export function startWorkbench(paths, port, locale) {
         typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
       startup.resolve({ url, cloudFrameOrigin })
     } else if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
-      startup.reject(new Error(message.message))
+      const error = new Error(message.message)
+      if (typeof message.code === 'string' && message.code.length > 0) error.code = message.code
+      startup.reject(error)
     }
   }
 

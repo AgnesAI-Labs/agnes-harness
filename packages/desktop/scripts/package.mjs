@@ -22,6 +22,7 @@ import { buildComputerPreload } from '../../web/tools/build-computer-preload.ts'
 
 import { bundleWithHelper, defaultHelper } from './bundle-cu.mjs'
 import { desktopId, signDesktop, verifyRuntime } from './mac-release.mjs'
+import { pngToIco } from './windows-icon.mjs'
 
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliRuntime =
@@ -118,8 +119,11 @@ async function packageDesktop() {
       await copyFile(join(repositoryRoot, 'LICENSE'), license)
       await copyFile(join(repositoryRoot, 'NOTICE'), notice)
 
-      const icon = join(work, 'Agnes.icns')
-      if (runtimeManifest.macCua?.channel === 'local') {
+      const icon = join(work, windows ? 'Agnes.ico' : 'Agnes.icns')
+      if (windows) {
+        const png = await readFile(join(runtime, 'web', 'favicon.png'))
+        await writeFile(icon, pngToIco(png))
+      } else if (runtimeManifest.macCua) {
         // The helper has already been verified against the build pin.
         const { execFileSync } = await import('node:child_process')
         const archive = join(
@@ -138,7 +142,7 @@ async function packageDesktop() {
         )
       }
       const [packagedApp] = await packager({
-        ...(runtimeManifest.macCua?.channel === 'local' ? { icon } : {}),
+        ...(windows || runtimeManifest.macCua ? { icon } : {}),
         name: productName,
         appBundleId: desktopId,
         appVersion,

@@ -12,16 +12,79 @@
 
 - 你在 `AgnesAI-Labs/agnes-harness` 拥有推送 Tag、运行 GitHub Actions 以及发布 GitHub Release 的权限。
 - GitHub 仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 已配置 Ed25519 PKCS#8 私钥，用于签发 `desktop-update.json`，且与 [keys.mjs](../../packages/desktop/src/updater/keys.mjs) 中 `DEFAULT_KEY_ID` 对应的 SPKI 公钥配对。
-- GitHub 仓库 Secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE` 已配置单行 base64 JSON 载体，内含固定 macOS 本地签名所需的四个文件（`code.pem`、`cert.pem`、`manifest.pem`、`manifest.pub`），用于签发 `Agnes Harness.app` 和 `AGH Computer Use.app`。该 Secret 与 `AGH_DESKTOP_UPDATE_SIGNING_KEY` 职责独立。
-- 如需在 macOS 上生成固定签名证书或做加密备份，先通过 Homebrew 安装 OpenSSL 3（`brew install openssl@3`）；macOS 自带的 `/usr/bin/openssl` 为 LibreSSL，不支持 Ed25519 生成与 `-pbkdf2`。
+- 使用以下任一仓库 Secret 配置 macOS 签名（两者均独立于 `AGH_DESKTOP_UPDATE_SIGNING_KEY`）：
+	- **推荐（`release` 模式）**：`AGH_MACOS_RELEASE_SIGNING_BUNDLE` 保存单行 base64 JSON 载体，内含 Apple Developer ID Application `.p12` 证书与私钥、密码、叶证书 PEM、Ed25519 清单密钥对以及 Apple 公证凭证（App Store Connect API Key `.p8` 或 Apple ID 专用密码）。
+	- **回退（`fixed` 模式）**：`AGH_MACOS_LOCAL_SIGNING_BUNDLE` 保存单行 base64 JSON 载体，内含固定 macOS 本地签名所需的四个自签名文件（`code.pem`、`cert.pem`、`manifest.pem`、`manifest.pub`），适用于尚未配备 Apple Developer 账号的环境。
+	- **优先级与 fail-closed 规则**：`release-desktop.yml` 按 `release` > `fixed` > `ephemeral`（仅 Dry Run）依次选择。如果已配置 `AGH_MACOS_RELEASE_SIGNING_BUNDLE` 但内容非法或证书过期，`preflight` 会直接报错退出，绝不静默降级到 `fixed` 或 `ephemeral`。
+- 如需在 macOS 上打包签名载体或做加密备份，先通过 Homebrew 安装 OpenSSL 3（`brew install openssl@3`）；macOS 自带的 `/usr/bin/openssl` 为 LibreSSL，不支持 Ed25519 生成与 `-pbkdf2`。
 - 如需在本地构建或运行端到端测试，先在仓库根目录执行 `mise trust` 和 `mise install`，确保 Node 与 `.node-version` 一致、pnpm 与 `package.json` 一致。
 - 如需在 Windows 本地生成 `.exe` 安装程序，需安装 Inno Setup 6（`ISCC.exe`）或配置 `ISCC_PATH`。
 
+## 配置 Apple Developer ID 正式签名与公证（推荐）
+
+正式版 macOS 发布使用 Apple **Developer ID Application** 证书（`AGH_CU_BUILD=release`）签发 `AGH Computer Use.app`、`Agnes Harness.app` 和 `Agnes-Harness-macos-<arch>.dmg`，将辅助进程、主应用与 DMG 提交至 Apple 公证，装订（staple）公证票据并通过 Gatekeeper（`spctl`）核验。
+
+该方案可消除 macOS 首次安装时的 Gatekeeper 弹窗，并在后续自动更新中保持辅助功能与屏幕录制权限稳定。老用户从早期自签名版本升级到首个 Developer ID 公证版时需重新授权一次系统权限。
+
+由仓库管理员在可信 macOS 机器上、仓库目录之外完成一次性配置：
+
+1. 在 Apple Developer 后台签发 **Developer ID Application** 证书，导入钥匙串访问（Keychain Access）后将证书连同私钥导出为仓库外的 `.p12` 文件（例如 `$HOME/.local/share/agnes-apple-release-v1/dev-id.p12`），并将 `.p12` 密码写入仓库外的 `0600` 权限文件。
+2. 准备以下任一种 Apple 公证凭证：
+	- **App Store Connect API Key（推荐）**：在 App Store Connect 创建 API Key，将 `.p8` 私钥保存到仓库外的 `0600` 路径，并记录 **Key ID** 与 **Issuer ID**（UUID）。
+	- **Apple ID App 专用密码**：在 `account.apple.com` 生成 App 专用密码，写入仓库外的 `0600` 文件。
+3. 在仓库外的私有目录生成 Ed25519 清单密钥对（`manifest.pem` 与 `manifest.pub`）：
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --generate-manifest-key \
+	--out-dir "$HOME/.local/share/agnes-apple-release-v1"
+```
+
+4. 将所有材料打包为仓库外的单行 base64 JSON 载体文件（权限自动设为 `0600`），并记录终端输出的 `teamId`、`fingerprint` 与 `validTo`。
+
+使用 App Store Connect API Key（推荐）：
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --pack \
+	--p12 "$HOME/.local/share/agnes-apple-release-v1/dev-id.p12" \
+	--p12-password-file "$HOME/.local/share/agnes-apple-release-v1/p12.pass" \
+	--manifest-dir "$HOME/.local/share/agnes-apple-release-v1" \
+	--notary-key-file "$HOME/.local/share/agnes-apple-release-v1/AuthKey.p8" \
+	--notary-key-id "<KEY_ID>" \
+	--notary-issuer-id "<ISSUER_UUID>" \
+	--out-file "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+或使用 Apple ID 与 App 专用密码：
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --pack \
+	--p12 "$HOME/.local/share/agnes-apple-release-v1/dev-id.p12" \
+	--p12-password-file "$HOME/.local/share/agnes-apple-release-v1/p12.pass" \
+	--manifest-dir "$HOME/.local/share/agnes-apple-release-v1" \
+	--apple-id "<APPLE_ID_EMAIL>" \
+	--apple-password-file "$HOME/.local/share/agnes-apple-release-v1/apple.pass" \
+	--out-file "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+5. 将载体写入仓库 Secret `AGH_MACOS_RELEASE_SIGNING_BUNDLE`，然后立即删除临时明文载体文件：
+
+```sh
+gh secret set AGH_MACOS_RELEASE_SIGNING_BUNDLE --repo AgnesAI-Labs/agnes-harness < "$HOME/.local/share/agnes-apple-release-v1.b64"
+rm -f "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+6. 使用 OpenSSL 3 对签名目录做加密离线备份，并将密文归档、Team ID 与 SHA-1 指纹存入维护者密码库：
+
+```sh
+COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-apple-release-v1 | \
+	"$(brew --prefix openssl@3)/bin/openssl" enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-apple-release-v1.tar.enc"
+```
+
+严禁将 `.p12`、`.p8`、`.pem`、密码文件、`.b64` 载体或 `.tar.enc` 备份提交到仓库。
+
 ## 配置固定 macOS 本地签名证书
 
-云端桌面端发布在 `arm64`、`x64` 和后续版本间复用同一套 5 年有效期自签名证书。保持相同的证书叶 SHA-1 指纹，可让 macOS 用户在自动更新后保留已授予的辅助功能和屏幕录制权限，无需逐版重新授权。
-
-该方案不消除 macOS 首次安装时的 Gatekeeper 弹窗。如果后续切换为 Apple Developer ID 证书与苹果公证，老用户在升级到首个公证版时需重新授权一次系统权限，之后保持稳定。
+未配置 `AGH_MACOS_RELEASE_SIGNING_BUNDLE` 时，云端桌面端发布回退到 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`，在 `arm64`、`x64` 和后续版本间复用同一套 5 年有效期自签名证书。保持相同的证书叶 SHA-1 指纹可让 macOS 用户在自动更新后保留已授予的辅助功能和屏幕录制权限，但不会消除首次安装时的 Gatekeeper 弹窗。
 
 由仓库管理员在可信 macOS 机器上、仓库目录之外完成一次性配置：
 
@@ -67,13 +130,14 @@ COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | 
 
 ## 先执行一次无害演练（Dry Run）
 
-首次发版前，或修改过 [release-desktop.yml](../../.github/workflows/release-desktop.yml) 及打包脚本后，建议先执行一次演练。演练会真实构建三平台安装包并自校验签名清单，但不会创建或修改 GitHub Release。
+首次发版前，或修改过 [release-desktop.yml](../../.github/workflows/release-desktop.yml) 及打包脚本后，建议先执行一次演练。演练会真实构建三平台安装包并校验签名与公证，但不会创建或修改 GitHub Release。
 
 1. 打开仓库的 GitHub **Actions**，选择 **Release Desktop**，点击 **Run workflow**。
 2. 分支选择 `main`，保持 **dry_run** 为 `true`，**version** 留空以默认使用 `PUBLIC_PACKAGE_VERSION`。
 3. 等待五个任务全部通过：`preflight`、`build-macos-arm64`、`build-macos-x64`、`build-windows-x64` 与 `publish-manifest`。
-4. 确认 `preflight` 输出 `macos_signing_mode=fixed` 及预期的 40 位 SHA-1 指纹，且 `build-macos-arm64`、`build-macos-x64` 与 `publish-manifest` 校验到完全一致的指纹。
-5. 确认 `publish-manifest` 在 `--require-builtin-key` 模式下通过，这说明仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 与代码内置公钥完全配对。
+4. 确认 `preflight` 输出 `macos_signing_mode=release` 及预期的 `teamId` 和 40 位 SHA-1 指纹（使用自签名回退方案时输出 `macos_signing_mode=fixed`）。
+5. 确认 `build-macos-arm64`、`build-macos-x64` 与 `publish-manifest` 校验到一致的 `teamId` 与 SHA-1 指纹，且在 `release` 模式下同时通过 `.app` 与 `.dmg` 的 `codesign`、`stapler validate` 和 `spctl` 校验。
+6. 确认 `publish-manifest` 在 `--require-builtin-key` 模式下通过，这说明仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 与代码内置公钥完全配对。
 
 ## 推送 Tag 触发云端打包草稿
 
@@ -95,9 +159,9 @@ git push origin desktop-v0.1.1
 ```
 
 3. 在 GitHub **Actions** 中查看 **Release Desktop** 运行进度。流水线会自动完成以下全部工作：
-	- `preflight` 校验三位 SemVer 格式，核对 Tag 版本号严格等于 `PUBLIC_PACKAGE_VERSION`，校验 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`（缺失、非法或过期时在创建 Draft Release 前直接失败），若该 Tag 已有已发布的正式 Release 则直接报错拒绝覆盖，否则创建 GitHub Draft Release。
-	- `build-macos-arm64`（`macos-15`）、`build-macos-x64`（`macos-15-intel`）和 `build-windows-x64`（`windows-latest`）并行构建原生扩展、打包桌面运行时、生成各平台安装包并上传至该 Draft Release。两个 macOS 任务会在打包前将固定签名密钥还原至 `$RUNNER_TEMP/agh-desktop-signing`，打包后调用 [mac-local-signing-keys.mjs](../../packages/desktop/scripts/mac-local-signing-keys.mjs) 复核 `.app` 签名指纹，并在结束时清理临时密钥目录。
-	- `publish-manifest` 核对两个 macOS 任务产出的签名指纹均等于预期的固定 SHA-1 指纹，再读取 `AGH_DESKTOP_UPDATE_SIGNING_KEY` 签出并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后上传至该 Draft Release。
+	- `preflight` 校验三位 SemVer 格式，核对 Tag 版本号严格等于 `PUBLIC_PACKAGE_VERSION`，生成跨架构共享的递增 `macos_release_sequence`，校验 `AGH_MACOS_RELEASE_SIGNING_BUNDLE`（仅在未设置正式 Secret 时回退校验 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`），若该 Tag 已有已发布的正式 Release 则直接报错拒绝覆盖，否则创建 GitHub Draft Release。
+	- `build-macos-arm64`（`macos-15`）、`build-macos-x64`（`macos-15-intel`）和 `build-windows-x64`（`windows-latest`）并行构建原生扩展、打包桌面运行时、生成各平台安装包并上传至该 Draft Release。在 `release` 模式下，两个 macOS 任务会将凭证还原至 `$RUNNER_TEMP/agh-release-signing`，通过 [package-release-cu.sh](../../packages/desktop/scripts/package-release-cu.sh) 在隔离临时钥匙串中完成辅助进程、主应用与 DMG 的签名与公证，再由 [mac-release-signing.mjs](../../packages/desktop/scripts/mac-release-signing.mjs) 复核 `.app` 与 `.dmg`，并在结束时清理临时目录。
+	- `publish-manifest` 核对两个 macOS 任务产出的 Team ID 与 SHA-1 指纹完全一致，再读取 `AGH_DESKTOP_UPDATE_SIGNING_KEY` 签出并自检验签 `desktop-update.json` 与 `SHA256SUMS.txt`，随后上传至该 Draft Release。
 
 ## 抽检草稿并手动正式发布
 
@@ -189,7 +253,9 @@ node packages/desktop/scripts/release-manifest.mjs --generate-keypair --key-id a
 | Tag 版本号与 `PUBLIC_PACKAGE_VERSION` 不一致 | 在 `main` 上更新 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION`，或删除打错的 Tag 后重新推送与之一致的 Tag。 |
 | 提示 Release 已正式发布 | `preflight` 会拒绝覆盖已发布的线上包。请将 `PUBLIC_PACKAGE_VERSION` 递增到下一个修订号并推送新 Tag。 |
 | 提示缺少 `AGH_DESKTOP_UPDATE_SIGNING_KEY` 或验签不匹配 | 更新仓库 Secret 后先在 `main` 上运行一次 Dry Run，确认 `publish-manifest` 在 `--require-builtin-key` 模式下通过。 |
-| 提示缺少 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`、格式错误或证书已过期 | `preflight` 会在创建 Draft Release 前直接失败。使用 `mac-local-signing-keys.mjs --pack` 重新打包有效密钥（证书过期时重新生成），更新仓库 Secret 后重跑 Dry Run 确认 `macos_signing_mode=fixed`。 |
-| 提示 macOS 签名证书剩余有效期不足 90 天 | `preflight` 输出告警但不阻断当次发布。请在到期前规划证书轮换或迁移至 Apple Developer ID 签名。 |
-| 提示 macOS `arm64` 与 `x64` 签名指纹不一致 | 确认运行期间未修改 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`，检查两个 macOS 任务的签名核验日志后重跑流水线。 |
+| 提示 `AGH_MACOS_RELEASE_SIGNING_BUNDLE` 格式错误或证书已过期 | `preflight` 会直接报错退出且绝不降级到 `fixed`。使用 `mac-release-signing.mjs --pack` 重新打包有效的 Developer ID `.p12`、清单密钥对与公证凭证，更新仓库 Secret 后重跑 Dry Run 确认 `macos_signing_mode=release`。 |
+| 提示缺少 `AGH_MACOS_LOCAL_SIGNING_BUNDLE`、格式错误或证书已过期 | `preflight` 会在创建 Draft Release 前直接失败。请配置 `AGH_MACOS_RELEASE_SIGNING_BUNDLE`，或用 `mac-local-signing-keys.mjs --pack` 重新打包有效的回退密钥后重跑 Dry Run。 |
+| Apple 公证失败或超时 | 在 macOS 任务日志中查看 `notarytool` 提交 ID，通过 `xcrun notarytool log <id>` 排查缺失 hardened runtime 或时间戳等问题，确认 App Store Connect API Key 或 Apple ID 凭证未失效后重跑流水线。 |
+| 提示 macOS 签名证书剩余有效期不足 90 天 | `preflight` 输出告警但不阻断当次发布。请在到期前续期 Developer ID Application 证书（或自签名证书）并重新打包 Secret。 |
+| 提示 macOS `arm64` 与 `x64` 的 Team ID 或签名指纹不一致 | 确认运行期间未修改 macOS 签名 Secret，检查两个 macOS 任务的签名核验日志后重跑流水线。 |
 | macOS 自动更新降级为手动安装 | 当应用直接从 `/Volumes/`、macOS AppTranslocation 路径或只读目录启动时属于预期保护。将 `Agnes Harness.app` 移动到 `/Applications` 等可写目录后重试。 |
