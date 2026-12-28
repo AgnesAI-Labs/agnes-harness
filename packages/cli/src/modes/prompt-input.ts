@@ -1,6 +1,7 @@
 import type { ContentBlock } from '@agnes/protocol'
 import { UsageError } from '../errors.js'
 import type { ParsedArgs } from '../types.js'
+import { readFlagFile } from './flag-file.js'
 
 const WAIT_HINT_MS = 3000
 
@@ -40,6 +41,18 @@ async function readAll(s: NodeJS.ReadableStream, hint?: () => void, delayMs = WA
 export function promptWords(p: ParsedArgs): string[] {
   const words = p.command === 'resume' ? p.positional.slice(1) : p.positional
   return p.prompt === undefined ? words : [p.prompt, ...words]
+}
+
+/**
+ * `--prompt-file <file>` is `--prompt "$(cat <file>)"` without the text in the command line, where
+ * anything that matches processes by command line (`pkill -f <a word of the task>`) would find this
+ * client. Trailing newlines are dropped, as the shell's command substitution drops them, so both
+ * forms send the same prompt; nothing else is changed.
+ */
+export async function withPromptFile(p: ParsedArgs, cwd: string): Promise<ParsedArgs> {
+  if (p.promptFile === undefined) return p
+  const text = await readFlagFile('--prompt-file', p.promptFile, cwd)
+  return { ...p, prompt: text.replace(/\n+$/, '') }
 }
 
 /**

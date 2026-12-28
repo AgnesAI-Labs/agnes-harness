@@ -17,7 +17,7 @@
 | `agh [prompt]` | TTY 为 TUI；非 TTY 为 print |
 | `agh [--worktree[=<name>]] [--add-dir <dir>]...` | 仅用于新建非 ACP 会话（无子命令）。`--worktree` 在独立 git worktree 中启动会话（`--worktree=名称` 指定名称；与 `--connect` 或 `AGNES_CONNECT` 同用会被拒绝）。`--add-dir` 可重复传入最多 8 个额外目录（使用 `--connect` 或 `AGNES_CONNECT` 时须传绝对路径） |
 | `agh [--tools <a,b>] [--disallowed-tools <c,d>]` | 将新建或恢复的非 ACP 会话限制在（或排除）最多 128 个逗号分隔的精确工具名（仅限字母、数字和下划线，不支持通配符）。每个标志最多出现一次；会话只能收窄工具范围 |
-| `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非用 `--continue`、`--resume ID` 或 `--session ID` 选择已有会话，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
+| `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非用 `--continue`、`--resume ID` 或 `--session ID` 选择已有会话，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；`--prompt-file PATH` 从普通文件（不接受符号链接）读取同样的文本，去掉末尾换行，不能与 `--prompt` 同时使用；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
 | `agh -p [--max-budget <credits>] [--max-turns <1-1000>] [--timeout <seconds>] [--output-file <file>] [--keep-background-jobs]` | 打印模式上限与生命周期参数（`-p` 或 `--mode text\|json\|stream-json`）。`--max-budget` 限制额度，`--max-turns` 限制步数（1 到 1000），`--timeout` 限制墙钟时长（最高 `86400` 秒），`--output-file` 将最终输出写入文件。`--keep-background-jobs` 在退出后保留后台作业，仅支持连接 daemon 的打印会话（与 `--standalone` 或 `--ephemeral` 互斥） |
 | `agh -p --output-schema FILE` | 要求最终回复是一个符合 `FILE` 里 JSON Schema（2020-12，最大 64 KiB）的 JSON 值并加以校验；不符合时退出码 6，文件不可用时退出码 2 |
 | `agh --mode text\|json\|stream-json` | 自动 print（`stream-json`：每个事件一行，最后是结果行）；ACP 为单独模式 |
