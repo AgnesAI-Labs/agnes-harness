@@ -115,6 +115,14 @@ describe('edit on a memory file that hides paragraphs', () => {
     expect(stored()).toBe(`alpha changed\nbeta line\n${HIDDEN}gamma changed\n`)
   })
 
+  it('does not show the changed lines of such a file', async () => {
+    const { ctx } = await observed()
+    const path = 'memory/MEMORY.md'
+    const edits = [{ oldText: 'alpha line', newText: 'alpha changed' }]
+    const result = await editTool.execute({ path, edits }, { ...ctx, editEcho: true })
+    expect(textOf(result)).toBe(`applied 1 edit(s) to ${path} (+0 lines)`)
+  })
+
   it('falls back as well when the rewrite would change the text of a managed paragraph', async () => {
     const { ctx, calls, stored } = await observed({ writeCode: 'MEMORY_PARAGRAPH_TEXT_CHANGED' })
     const result = await editTool.execute(

@@ -142,6 +142,10 @@
               "type": "boolean",
               "description": "Opt in to logical-change prompt and sequential batch-edit guidance. Default false preserves existing prompt bytes."
             },
+            "edit_echo": {
+              "type": "boolean",
+              "description": "Show the changed lines in the result of a successful edit, numbered as read numbers them, with three lines either side and up to 2 KB. Default false leaves the result as it is."
+            },
             "shell_observation_ms": {
               "type": "integer",
               "minimum": 1000,

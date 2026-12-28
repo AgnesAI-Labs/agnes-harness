@@ -7,7 +7,7 @@ const DEADLINE_MARGIN_MS = 5_000
 const DEADLINE_FLOOR_MS = 1_000
 
 /**
- * The limits a tool call is handed: its own timeout, the preset's default timeout and output cap,
+ * The limits a tool call is handed: its own timeout, the preset's default timeout and output settings,
  * and the turn's wall-clock limit when the prompt set one, so a tool that waits (a foreground
  * command) can stop short of the turn's deadline. In such a turn the timeout itself is also cut to
  * the time left less a small margin, so a tool that only honours its timeout cannot wait past the
@@ -24,6 +24,7 @@ export function toolCallLimits(s: SessionImpl, t: TurnMemory | null, timeoutMs: 
     defaultTimeoutMs: s.preset.tools.timeoutMs,
     outputMaxBytes: s.preset.tools.outputMaxBytes,
     collapseRepeatedOutput: s.preset.tools.collapseRepeatedOutput,
+    ...(s.preset.tools.editEcho ? { editEcho: true } : {}),
     ...(limit ? { turnTimeLimit: limit } : {}),
   }
 }

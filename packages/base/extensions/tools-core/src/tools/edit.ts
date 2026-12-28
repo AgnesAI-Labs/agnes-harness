@@ -8,6 +8,7 @@ import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/
 import { osWriteFailure } from '../guards/os-write-errors.js'
 import { crlf, usesCrlf } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
+import { editEcho } from './edit-echo.js'
 import { editFailure, mismatchFeedback } from './edit-feedback.js'
 import { matchEdit } from './edit-match.js'
 import {
@@ -238,11 +239,13 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
         if (exact?.failure) return exactFailure(ctx, exact, planned.length)
         const delta = text.split('\n').length - original.split('\n').length
         wrote.text = text
+        // A file that hides paragraphs was changed piece by piece, so `text` need not be what it shows now.
+        const echo = ctx.editEcho && !exact && text !== original ? editEcho(text, planned) : ''
         return {
           content: [
             {
               type: 'text',
-              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)`,
+              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)${echo}`,
             },
           ],
           details: { path: args.path, bytes: enc.encode(text).byteLength },

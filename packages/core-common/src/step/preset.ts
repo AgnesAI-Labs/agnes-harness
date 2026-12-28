@@ -68,6 +68,8 @@ export type PresetView = {
     outputMaxBytes: number
     collapseRepeatedOutput: boolean
     logicalChanges?: boolean
+    /** Show the changed lines in the result of a successful edit. */
+    editEcho?: true
   }
   verifier: { timeoutMs: number; defaultTier: 0 | 1 | 2 }
   repair: { timeoutMs: number }
@@ -250,6 +252,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       outputMaxBytes: pick(raw, 'tools.output_max_bytes', d.tools.outputMaxBytes),
       collapseRepeatedOutput: pick(raw, 'tools.collapse_repeated_output', d.tools.collapseRepeatedOutput),
       logicalChanges: pick(raw, 'tools.logical_changes', false),
+      ...(get(raw, 'tools.edit_echo') === true ? { editEcho: true as const } : {}),
     },
     verifier: {
       timeoutMs: pick(raw, 'verifier.timeout_ms', d.verifier.timeoutMs),

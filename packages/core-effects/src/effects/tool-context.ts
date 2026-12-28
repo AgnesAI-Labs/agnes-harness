@@ -342,6 +342,7 @@ export function buildToolContext(
     defaultTimeoutMs?: number
     outputMaxBytes: number
     collapseRepeatedOutput?: boolean
+    editEcho?: boolean
     turnTimeLimit?: { timeLimitMs: number; deadlineAt: number }
   },
 ): ToolContext {
@@ -768,6 +769,7 @@ export function buildToolContext(
     ...(call.defaultTimeoutMs === undefined ? {} : { defaultTimeoutMs: call.defaultTimeoutMs }),
     outputMaxBytes: call.outputMaxBytes,
     collapseRepeatedOutput: call.collapseRepeatedOutput ?? false,
+    ...(call.editEcho ? { editEcho: true } : {}),
     ...(call.turnTimeLimit ? { turnTimeLimit: { ...call.turnTimeLimit } } : {}),
     lease: {
       expiresAt: new Date(Date.now() + d.lease.remainingMs()).toISOString(),

@@ -183,4 +183,9 @@ describe('the shipped presets, loaded from disk', () => {
     )
     expect(omitting.sort()).toEqual(MAY_OMIT_ENVELOPE)
   })
+
+  it('leaves the changed lines out of edit results in every preset', () => {
+    for (const name of PRESET_NAMES)
+      expect((shipped[name] as { tools?: { edit_echo?: unknown } }).tools?.edit_echo, name).toBeUndefined()
+  })
 })

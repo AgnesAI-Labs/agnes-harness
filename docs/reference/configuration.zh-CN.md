@@ -102,6 +102,8 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 `tools.collapse_repeated_output`（布尔值，默认 `false`）可为 `shell` 和 `job_output` 折叠连续相同的输出行，或仅数字字段（包括计数、百分比和时间戳）不同的连续行。每种错误行的首次出现、状态与退出码行、不同内容的行和末尾 40 行保持原样。以下输出不折叠：stdout 或 stderr 整体是一个完整的 JSON 对象或数组；`job_output` 从 `cursor` 读取的内容；采集上限已丢掉一部分的输出。折叠前将原文保存到结果中的 `artifact://…?size=…` 路径，一次 `read` 即可打开（大 artifact 仍按常规分页）。存储失败则跳过折叠。现有字节／行数首尾截断在折叠后执行，可能进一步缩短显示内容。省略或设为 `false` 保持原输出。
 
+`tools.edit_echo`（布尔值，默认 `false`）让 `edit` 成功后的结果带上改动的行：按文件现在的内容显示，行号与 `read` 一致，每处改动前后各三行。以下情况不附加：超过 2 KB；编辑后文件为空或没有变化；其中某一行含有 `read` 会遮盖的值；隐藏了段落的记忆文件。该字段跟随会话的预设。内置预设都不开启；省略或设为 `false` 时结果不变。
+
 `job_output` 始终返回 `structured.cursor` 和 `structured.gap`。对同一 `jobId` 传入 `cursor` 后仅返回新增 stdout/stderr，仍返回状态；不传则返回当前捕获的输出。游标经认证并绑定会话、lane、job 和 registry 实例；跨所有者、篡改或重启前的游标会被拒绝，可不传游标重新读取。UTF-8 字符保持完整。缓冲区丢弃未读数据时明确提示输出缺口并返回 `gap: true`；捕获上限标记仍反映整个 job 的捕获情况。
 
 预设的 `tools.timeout_ms`（整数，至少 1000，默认 120000）约束普通工具调用，`tools.timeouts` 按工具名覆盖；随包 base 预设为 `web_fetch` 设置 30000 毫秒、`skill_helper_import` 设置 240000 毫秒、`shell` 设置 600000 毫秒、`job_output` 设置 310000 毫秒（使一次 `job_output` 等待可用满 5 分钟）、`generate_image` 设置 180000 毫秒、`generate_video` 设置 900000 毫秒。Shell 的 `timeoutMs` 在已准入期限内选择前台等待时长。同时省略 `tools.shell_observation_ms` 和 `timeoutToBackground` 时，前台超时会终止整个进程组并返回退出码 `124`（`SHELL_TIMEOUT`），不受 5 分钟上限限制；需要超时后继续作为后台作业运行，必须显式传入 `timeoutToBackground: true`（前台等待上限 5 分钟）或在预设中启用 `tools.shell_observation_ms`。`background: true` 立即后台运行；即使设置了 `tools.shell_observation_ms`，传入 `timeoutToBackground: false` 仍请求终止。通过 `job_output` 核对返回的作业身份与实际状态；工具返回不证明后台进程已结束。取消与会话关闭会终止所属进程。已有会话保留解析后的预设，见[默认工具](default-tools.zh-CN.md)。

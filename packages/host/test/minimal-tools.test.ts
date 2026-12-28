@@ -47,10 +47,10 @@ const GROUPED = 'Put several edits to one file in one call.'
 
 type Script = ConstructorParameters<typeof ScriptedProvider>[0]['scripts']
 
-async function open(scripts: Script) {
+async function open(scripts: Script, more: Record<string, PresetDoc> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agnes-minimal-tools-'))
   roots.push(dataDir)
-  const { base, ...product } = docs
+  const { base, ...product } = { ...docs, ...more }
   const models = [fakeModel({ route: 'gw', id: 'm1' })]
   const provider = new ScriptedProvider({ models, scripts })
   const { host } = await createTestHost({
@@ -299,6 +299,34 @@ it('gives each session the edit text of its own recipe, not that of the recipe t
     await host.setSessionPreset(session.key, 'standard')
     await run(session, 'And back.')
     expect(edit()).toBe(standard)
+  } finally {
+    await host.close()
+  }
+})
+
+it('shows the changed lines in an edit result while the recipe of the session asks for it', async () => {
+  const replace = (from: string, to: string) =>
+    call('edit', { path: 'a.txt', old_string: from, new_string: to })
+  const { host, dataDir, run } = await open(
+    [replace('one', 'two'), finish, replace('two', 'three'), finish, replace('three', 'four'), finish],
+    { echoing: { name: 'echoing', extends: 'minimal', tools: { edit_echo: true } } },
+  )
+  try {
+    writeFileSync(join(dataDir, 'a.txt'), 'one\nlast\n')
+    const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission: 'full-access' })
+    const texts: unknown[] = []
+    for (const preset of ['minimal', 'echoing', 'minimal']) {
+      await host.setSessionPreset(session.key, preset)
+      expect(await run(session, 'Edit.')).toMatchObject({ reason: 'completed' })
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      const data = results.at(-1)?.data as { content: { text: string }[] } | undefined
+      texts.push(data?.content.map((block) => block.text))
+    }
+    const plain = 'applied 1 edit(s) to a.txt (+0 lines)'
+    const header =
+      'The file now reads as follows around the change (line number, tab, text); there is no need to read it again:'
+    expect(texts).toEqual([[plain], [`${plain}\n${header}\n1\tthree\n2\tlast`], [plain]])
+    expect(readFileSync(join(dataDir, 'a.txt'), 'utf8')).toBe('four\nlast\n')
   } finally {
     await host.close()
   }

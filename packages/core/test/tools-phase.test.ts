@@ -1,6 +1,6 @@
 import { createWorkspaceInvocationPort, type FsOps, type WorkspaceInvocationSource } from '@agnes/core'
 import { withPhase } from '@agnes/core-common/step/op-state'
-import { presetDefaults } from '@agnes/core-common/step/preset'
+import { presetDefaults, readPreset } from '@agnes/core-common/step/preset'
 import { defaultToolPolicy, type ToolContext, type ToolDef, type ToolPolicyInput } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
@@ -930,6 +930,21 @@ describe('tools phase', () => {
     expect(seen).toBe(9000)
     expect(collapse).toBe(true)
   })
+
+  it.each([true, false])(
+    'tells a tool to show changed lines only where the preset says so (%s)',
+    async (on) => {
+      let seen: Partial<Pick<ToolContext, 'editEcho'>> | undefined
+      const tool = readTool(async (_args, ctx) => {
+        seen = 'editEcho' in ctx ? { editEcho: ctx.editEcho } : {}
+        return { content: [{ type: 'text' as const, text: 'ok' }] }
+      })
+      const s = await atTools([toolTurn('read', {})], withTool(tool))
+      s.session.preset = readPreset({ tools: { edit_echo: on } }, 'custom')
+      await s.session.runToolsPhase()
+      expect(seen).toEqual(on ? { editEcho: true } : {})
+    },
+  )
 
   it('a per-tool timeout overrides the default', async () => {
     const s = await atTools([toolTurn('read', {})], withTool(readTool(() => new Promise(() => undefined))))
