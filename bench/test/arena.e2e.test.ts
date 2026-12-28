@@ -28,22 +28,45 @@ function scratch() {
   return root
 }
 
-/** Stands in for `agh`: notes what it was started with, and ends the turn with `$EXIT`. */
-const STUB = `#!/bin/sh
-echo "$*" >> "$STUB/calls"
-env > "$STUB/env-$1"
-case "$1" in
-  daemon) mkdir -p "$AGH_HOME/profiles" "$AGH_HOME/data/audit" "$AGH_HOME/data/model-requests" ;;
-  api) cat > "$STUB/account.json" ;;
-  package) echo "independent-work@1.0.0 desired=\${WANTED:-enabled} actual=running trusted=true" ;;
-  -p)
-    ls "$AGH_HOME/plugins/independent-work" > "$STUB/plugin"
-    echo '{"schema":"agnes-cli-event/v1","event":{"lane":"main","seq":1,"ts":"t","type":"turn/end","origin":"system","trust":"trusted","data":{"reason":"completed"}}}'
-    exit "\${EXIT:-0}" ;;
-esac
+/**
+ * Stands in for `agh`: notes what it was started with, and plays a turn that ends with `$EXIT` and the
+ * `$END` record. `$LEAK` is a text the model came across, `$SILENT` an endpoint that never answers.
+ */
+const STUB = `#!${process.execPath}
+const fs = require('node:fs')
+const { STUB, STATE, AGH_HOME, LEAK, SILENT, WANTED = 'enabled', END, EXIT = '0' } = process.env
+const [what] = process.argv.slice(2)
+fs.appendFileSync(STUB + '/calls', process.argv.slice(2).join(' ') + '\\n')
+fs.writeFileSync(STUB + '/env-' + what, JSON.stringify(process.env))
+if (what === 'daemon')
+  for (const folder of ['secrets', 'profiles', 'data/audit', 'data/model-requests'])
+    fs.mkdirSync(AGH_HOME + '/' + folder, { recursive: true })
+if (what === 'api') fs.writeFileSync(STUB + '/account.json', fs.readFileSync(0))
+if (what === 'package') console.log('independent-work@1.0.0 desired=' + WANTED + ' actual=running trusted=true')
+if (what === '-p') {
+  fs.writeFileSync(STUB + '/plugin', fs.readdirSync(AGH_HOME + '/plugins/independent-work').join('\\n'))
+  fs.writeFileSync(STUB + '/seen', fs.readdirSync(STATE).join('\\n'))
+  let seq = 0
+  const row = (ts, type, origin, data) => {
+    const event = { lane: 'main', seq: ++seq, ts: '2026-01-01T00:' + ts + 'Z', type, origin, trust: 'trusted', data }
+    console.log(JSON.stringify({ schema: 'agnes-cli-event/v1', event }))
+  }
+  row('00:00', 'request/sent', 'system', {})
+  if (!SILENT) {
+    row('00:01', 'assistant/message', 'model', { content: [] })
+    row('00:02', 'request/sent', 'system', {})
+  }
+  if (LEAK) {
+    row('00:03', 'tool/result', 'tool', { content: [{ type: 'text', text: 'found ' + LEAK + ' here' }] })
+    fs.writeFileSync(AGH_HOME + '/data/model-requests/one.json', JSON.stringify(LEAK))
+    console.error(LEAK)
+  }
+  row('10:02', 'turn/end', 'system', JSON.parse(END ?? '{"reason":"completed"}'))
+  process.exitCode = Number(EXIT)
+}
 `
 
-function attempt(env: Record<string, string>) {
+function attempt({ key = KEY, ...env }: Record<string, string>) {
   const root = scratch()
   const [state, logs, bin] = ['state', 'logs', 'bin'].map((name) => join(root, name)) as [
     string,
@@ -52,6 +75,7 @@ function attempt(env: Record<string, string>) {
   ]
   for (const folder of [state, bin]) mkdirSync(folder)
   writeFileSync(join(state, 'instruction.txt'), 'Do it.')
+  if (key) writeFileSync(join(state, 'key'), key)
   writeFileSync(join(bin, 'agh'), STUB)
   chmodSync(join(bin, 'agh'), 0o755)
   const { status, stderr } = spawnSync('bash', [join(BENCH, 'arena/attempt.sh')], {
@@ -75,7 +99,10 @@ function attempt(env: Record<string, string>) {
   const evidence = existsSync(logs)
     ? readdirSync(logs).map((name) => readFileSync(join(logs, name), 'latin1'))
     : []
-  return { status, stderr, read, evidence }
+  const outcome = existsSync(join(logs, 'exit.json'))
+    ? JSON.parse(readFileSync(join(logs, 'exit.json'), 'utf8'))
+    : undefined
+  return { status, stderr, read, evidence, outcome, root, logs, home: join(state, 'home') }
 }
 
 // The scripts run in Linux containers and on the machine that starts them; neither is Windows.
@@ -83,13 +110,13 @@ const posix = process.platform !== 'win32' // guards-allow-platform: shell scrip
 
 describe.runIf(posix)('one attempt', () => {
   it('registers the model, installs the interceptor and runs the shipped preset', () => {
-    const { status, read, evidence } = attempt({ AGH_BENCH_API_KEY: KEY, TIME_LIMIT_S: '900' })
+    const { status, read, evidence } = attempt({ TIME_LIMIT_S: '900' })
     expect(status).toBe(0)
     const turn = read('calls')
       ?.split('\n')
       .find((line) => line.startsWith('-p'))
     expect(turn).toMatch(
-      /^-p --mode stream-json --standalone --keep-background-jobs --preset minimal --permission full-access --timeout 8[45]\d --prompt-file \S+\/instruction\.txt$/,
+      /^-p --mode stream-json --standalone --keep-background-jobs --allow-bulk-delete --preset minimal --permission full-access --timeout 8[45]\d --prompt-file \S+\/instruction\.txt$/,
     )
     expect(read('plugin')?.split('\n')).toEqual(
       expect.arrayContaining(['index.mjs', 'package.json', 'policy.mjs']),
@@ -107,14 +134,27 @@ describe.runIf(posix)('one attempt', () => {
     expect(account.models[0]).not.toHaveProperty('cost')
     // The key went to the one request that needs it.
     for (const name of ['env-api', 'env--p', 'env-daemon']) expect(read(name)).not.toContain(KEY)
+    expect(read('seen')?.split('\n')).not.toContain('key')
     expect(evidence.length).toBeGreaterThan(3)
     for (const text of evidence) expect(text).not.toContain(KEY)
   })
 
+  // Whoever runs in the container can read the store AGH keeps the key in; what is published must not say it.
+  it('takes the key out of everything the attempt leaves, also when the model has read it', () => {
+    const { status, evidence, outcome, logs, home } = attempt({ LEAK: KEY })
+    expect(status).toBe(0)
+    for (const text of evidence) expect(text).not.toContain(KEY)
+    expect(readFileSync(join(logs, 'agh-stream.jsonl'), 'utf8')).toContain('found [key removed] here')
+    const kept = spawnSync('tar', ['-xzOf', join(logs, 'model-requests.tar.gz')], { encoding: 'utf8' })
+    expect(kept.stdout).toContain('[key removed]')
+    expect(outcome.keyRemoved).toBe(3)
+    expect(existsSync(join(home, 'secrets'))).toBe(false)
+  })
+
   it.each([
-    [{}, 'no key'],
-    [{ AGH_BENCH_API_KEY: KEY, OPENAI_BASE_URL: '' }, 'OPENAI_BASE_URL is not set'],
-    [{ AGH_BENCH_API_KEY: KEY, WANTED: 'disabled' }, 'the interceptor is not active'],
+    [{ key: '' }, 'no key'],
+    [{ OPENAI_BASE_URL: '' }, 'OPENAI_BASE_URL is not set'],
+    [{ WANTED: 'disabled' }, 'the interceptor is not active'],
   ])('does not start the turn when something it needs is missing: %j', (env, message) => {
     const { status, stderr, read } = attempt(env as Record<string, string>)
     expect(status).toBe(2)
@@ -122,16 +162,29 @@ describe.runIf(posix)('one attempt', () => {
     expect(read('calls') ?? '').not.toMatch(/^-p/m)
   })
 
-  it('counts a turn its time limit ended as finished, and nothing else', () => {
-    const key = { AGH_BENCH_API_KEY: KEY }
-    expect(attempt({ ...key, TIME_LIMIT_S: '900', EXIT: '124' }).status).toBe(0)
-    expect(attempt({ ...key, EXIT: '124' }).status).toBe(124)
-    expect(attempt({ ...key, TIME_LIMIT_S: '900', EXIT: '1' }).status).toBe(1)
+  const limit = { TIME_LIMIT_S: '900' }
+  const ended = (reason: string, code?: string) =>
+    JSON.stringify({ reason, ...(code ? { error: { code, message: 'why' } } : {}) })
+  it.each([
+    ['its time limit', { ...limit, EXIT: '124', END: ended('aborted', 'TIMEOUT') }, 0, null],
+    ['a stop nobody asked for', { EXIT: '124', END: ended('aborted') }, 124, null],
+    ['being refused again and again', { EXIT: '4', END: ended('blocked') }, 0, null],
+    ['its number of steps', { EXIT: '5', END: ended('max_steps') }, 0, null],
+    ['a fault of AGH', { ...limit, EXIT: '1', END: ended('error', 'INTERNAL') }, 1, null],
+    ['the endpoint', { ...limit, EXIT: '1', END: ended('error', 'TRANSPORT') }, 75, 'endpoint'],
+    ['a refused key', { ...limit, EXIT: '1', END: ended('error', 'AUTH') }, 75, 'endpoint'],
+    ['an endpoint that never answered', { ...limit, EXIT: '124', SILENT: '1' }, 75, 'endpoint'],
+  ])('tells a finished attempt from a fault: %s', (_name, env, status, fault) => {
+    const run = attempt(env as Record<string, string>)
+    expect({ status: run.status, fault: run.outcome.fault }).toEqual({ status, fault })
+  })
+
+  it('says how long the last request had been waiting', () => {
+    expect(attempt({ ...limit, EXIT: '124' }).outcome).toMatchObject({ replies: 1, unansweredSeconds: 600 })
   })
 
   it('declares the levels of a model with another name', () => {
     const { read } = attempt({
-      AGH_BENCH_API_KEY: KEY,
       MODEL: 'alias',
       THINKING_LEVELS: 'high,max',
       IMAGE_INPUT: '0',
@@ -197,6 +250,28 @@ describe.runIf(posix)('the runner', () => {
   })
 })
 
+it('survives a request that is given up halfway', async () => {
+  const { spawn } = await import('node:child_process')
+  const { connect } = await import('node:net')
+  const child = spawn(process.execPath, [join(BENCH, 'arena/pin.mjs'), 'http://127.0.0.1:9/v1', 'one'])
+  try {
+    const url = new URL(
+      await new Promise<string>((done) => child.stdout.once('data', (d) => done(String(d)))),
+    )
+    await new Promise<void>((done) => {
+      const socket = connect(Number(url.port), '127.0.0.1', () => {
+        socket.write('POST /v1/x HTTP/1.1\r\nhost: a\r\ncontent-length: 100\r\n\r\nhalf')
+        setTimeout(() => socket.destroy(), 50)
+      })
+      socket.on('close', () => setTimeout(done, 100))
+    })
+    // Port 9 answers nobody, so this is the forwarder's own reply.
+    expect((await fetch(new URL('/x', url), { method: 'POST', body: '{}' })).status).toBe(502)
+  } finally {
+    child.kill()
+  }
+})
+
 it('pins every request to the named provider and passes the rest through', async () => {
   const seen: { url?: string; authorization?: string; body: string }[] = []
   const upstream = createServer(async (request, response) => {
@@ -231,27 +306,37 @@ it('pins every request to the named provider and passes the rest through', async
   }
 })
 
-it('tells an attempt whose grader could not start from one the model failed', () => {
+it('names what a person has to look at before the job counts', () => {
   const job = scratch()
-  const attempt = (name: string, reward: number, output: string) => {
+  const attempt = (name: string, reward: number, output: string, more = {}, prompt = 'prompt') => {
     mkdirSync(join(job, name, 'verifier'), { recursive: true })
     mkdirSync(join(job, name, 'agent'))
-    writeFileSync(join(job, name, 'agent/system-prompt.txt'), 'prompt')
+    writeFileSync(join(job, name, 'agent/system-prompt.txt'), prompt)
     writeFileSync(join(job, name, 'verifier/test-stdout.txt'), output)
+    const outcome = { reason: 'completed', interceptorLoaded: true, commit: 'aaa', replies: 3, ...more }
     writeFileSync(
       join(job, name, 'result.json'),
       JSON.stringify({
         task_name: 'group/one',
-        agent_result: { metadata: { outcome: { reason: 'completed', interceptorLoaded: true } } },
+        agent_result: { metadata: { outcome } },
         verifier_result: { rewards: { reward } },
       }),
     )
   }
-  attempt('one__a', 0, 'failed to download uv\ntest.sh: line 18: uvx: command not found\n')
-  attempt('one__b', 0, '1 failed in 0.2s\n')
+  attempt('one__a', 0, 'curl: (18) stream was not closed cleanly\ntest.sh: line 18: uvx: command not found\n')
+  attempt('one__b', 0, "E  assert 'python: command not found' == 'ok'\n1 failed, 3 passed in 0.2s\n")
   attempt('one__c', 1, '1 passed in 0.2s\n')
+  attempt('one__d', 0, 'error: Failed to fetch: https://pypi.org/simple/pytest/\n')
+  attempt('one__e', 0, '1 failed in 0.1s\n', { exitCode: 124, reason: 'aborted', unansweredSeconds: 700 })
+  attempt('one__f', 1, '1 passed in 0.1s\n', { keyRemoved: 2, commit: 'bbb' }, 'another')
   const { stdout } = spawnSync('python3', [join(BENCH, 'arena/summary.py'), job], { encoding: 'utf8' })
-  expect(stdout).toContain('1 of 3 graded attempts passed')
-  expect(stdout.match(/grader could not start/g)).toHaveLength(1)
-  expect(stdout).toMatch(/one__a: .*grader could not start/)
+  expect(stdout).toContain('2 of 6 graded attempts passed')
+  const note = (name: string) => stdout.split('\n').find((line) => line.startsWith(`  one__${name}:`))
+  expect(note('a')).toContain('no test result')
+  expect(note('d')).toContain('no test result')
+  for (const name of ['b', 'c']) expect(note(name)).toBeUndefined()
+  expect(note('e')).toContain('waited 700 s for the model')
+  expect(note('f')).toContain('the model read the key')
+  expect(stdout).toContain('2 builds')
+  expect(stdout).toContain('2 system prompts')
 })

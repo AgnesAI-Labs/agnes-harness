@@ -1,8 +1,8 @@
 """Harbor agent that runs AGH with its shipped `minimal` preset; attempt.sh does the work in the container.
 
 The key comes from AGH_BENCH_API_KEY (or OPENAI_API_KEY) and the address from OPENAI_BASE_URL, both of
-the process that runs Harbor. They are passed with the command that starts the attempt, so neither is in
-the job's configuration.
+the process that runs Harbor. The key goes into the container as a file that attempt.sh reads and removes:
+what is passed with a command can be read in the process list. Neither is in the job's configuration.
 """
 
 import json
@@ -11,7 +11,11 @@ import re
 import tomllib
 from pathlib import Path
 
-from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
+from harbor.agents.installed.base import (
+    BaseInstalledAgent,
+    NonZeroAgentExitCodeError,
+    with_prompt_template,
+)
 
 STATE = '/tmp/agh'
 ROOT = '/opt/agh'
@@ -32,20 +36,28 @@ agh --version
 """
 WARMUP = f"""export AGH_HOME={STATE}/home
 end=$(( $(date +%s) + 600 ))
-until agh daemon start >/dev/null 2>&1; do
-  [ "$(date +%s)" -lt "$end" ] || {{ echo "agh did not start within 10 minutes" >&2; exit 3; }}
+until agh daemon start >/dev/null 2>{STATE}/start.err; do
+  [ "$(date +%s)" -lt "$end" ] || {{
+    echo "agh did not start within 10 minutes: $(tail -n 5 {STATE}/start.err)" >&2
+    exit 3
+  }}
+  sleep 1
 done
 agh daemon stop >/dev/null 2>&1 || true
 """
 
-# The names packages/ai/src/known-models.ts knows. For these AGH sends a reply's reasoning back and allows
-# the declared output; under any other name the output of one reply is held to 65,536 tokens.
-KNOWN_MODEL = re.compile(
-    r'^(?:(?:deepseek|z-ai|zai|zhipuai|moonshotai|qwen|alibaba|anthropic|google|openai)/)?'
-    r'(?:deepseek-v4(?:\.1)?-(?:flash|pro)(?:-\d{4,8})?|deepseek-v4\.1-flash-.+|glm-5.*|kimi-k[23].*|qwen3.*|'
-    r'claude-.*|gemini-.*|gpt-[56].*)$',
-    re.I,
-)
+# Names that packages/ai/src/known-models.ts is sure to know: AGH sends the reasoning of their replies back
+# and allows the declared output. Declaring the levels of any other model costs nothing where AGH knows it,
+# and where it does not, that is what sends the reasoning back.
+KNOWN_MODEL = re.compile(r'^(?:deepseek/)?deepseek-v4(?:\.1)?-(?:flash|pro)(?:-\d{4,8})?$', re.I)
+
+
+class SetupFault(NonZeroAgentExitCodeError):
+    """The turn never started."""
+
+
+class EndpointFault(NonZeroAgentExitCodeError):
+    """The model's endpoint failed or never answered, so the attempt says nothing about the model."""
 
 
 def _task_folder(task: dict) -> Path:
@@ -60,6 +72,8 @@ def _task_folder(task: dict) -> Path:
 class AghAgent(BaseInstalledAgent):
     # attempt.sh writes trajectory.json from the log.
     SUPPORTS_ATIF = True
+    # Harbor allows 6 minutes by default. An emulated or busy machine needs more to unpack and to start.
+    DEFAULT_SETUP_TIMEOUT_SEC = 1200
 
     def __init__(
         self,
@@ -81,8 +95,8 @@ class AghAgent(BaseInstalledAgent):
         self._model = self.model_name.removeprefix('openai/')
         if not KNOWN_MODEL.match(self._model) and not thinking_levels:
             raise ValueError(
-                f'AGH does not know the model name {self._model!r}: it would not send the reasoning of a reply '
-                'back. Use a name it knows, or declare the levels the model has, e.g. thinking_levels=max.'
+                f'AGH may not know the model name {self._model!r}, and would then not send the reasoning of a '
+                'reply back. Declare the levels the model has, e.g. thinking_levels=max.'
             )
         self._settings = {
             'CONTEXT_WINDOW': str(context_window),
@@ -136,23 +150,48 @@ class AghAgent(BaseInstalledAgent):
         if not key or not address:
             raise RuntimeError('AGH_BENCH_API_KEY and OPENAI_BASE_URL have to be set where Harbor runs')
         limit = self._time_limit()
+        logs = self.environment_logs_dir.as_posix()
         await self._write(environment, 'instruction.txt', instruction)
-        await self.exec_as_agent(
-            environment,
-            f'bash {ROOT}/bench/arena/attempt.sh',
-            env={
-                'STATE': STATE,
-                'BENCH': f'{ROOT}/bench',
-                'LOGS': self.environment_logs_dir.as_posix(),
-                'MODEL': self._model,
-                **self._settings,
-                'TIME_LIMIT_S': str(limit),
-                'OPENAI_BASE_URL': address,
-                'AGH_BENCH_API_KEY': key,
-            },
-        )
+        await self._write(environment, 'key', key)
+        try:
+            await self.exec_as_agent(
+                environment,
+                f'bash {ROOT}/bench/arena/attempt.sh',
+                env={
+                    'STATE': STATE,
+                    'BENCH': f'{ROOT}/bench',
+                    'LOGS': logs,
+                    'MODEL': self._model,
+                    **self._settings,
+                    'TIME_LIMIT_S': str(limit),
+                    'OPENAI_BASE_URL': address,
+                },
+            )
+        except NonZeroAgentExitCodeError as error:
+            # Harbor grades the attempt all the same. The type is what `run.sh resume -f` goes by.
+            try:
+                outcome = json.loads((await environment.exec(f'cat {logs}/exit.json')).stdout)
+            except (TypeError, ValueError):
+                raise SetupFault(str(error)) from error
+            if outcome.get('fault') == 'endpoint':
+                raise EndpointFault(str(error)) from error
+            raise
+
+    def _take_out_key(self) -> list[str]:
+        """Takes the key out of the logs of an attempt that was stopped before attempt.sh did. Returns the
+        files it could not change."""
+        key = (os.environ.get('AGH_BENCH_API_KEY') or os.environ.get('OPENAI_API_KEY') or '').encode()
+        left = []
+        for path in sorted(self.logs_dir.rglob('*')) if key else ():
+            try:
+                if path.is_file() and key in (content := path.read_bytes()):
+                    path.write_bytes(content.replace(key, b'[key removed]'))
+            except OSError:
+                left.append(path.name)
+        return left
 
     def populate_context_post_run(self, context) -> None:
+        left = self._take_out_key()
         stream = self.logs_dir / 'agh-stream.jsonl'
         if not stream.is_file():
             return
@@ -186,4 +225,5 @@ class AghAgent(BaseInstalledAgent):
             'tool_calls': tool_calls,
             'tokens': totals,
             'outcome': outcome,
+            **({'keyLeftIn': left} if left else {}),
         }

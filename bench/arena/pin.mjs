@@ -17,7 +17,12 @@ const provider = { only: providers.split(','), allow_fallbacks: false }
 
 const server = createServer(async (incoming, outgoing) => {
   const chunks = []
-  for await (const chunk of incoming) chunks.push(chunk)
+  try {
+    for await (const chunk of incoming) chunks.push(chunk)
+  } catch {
+    // Given up before it was complete: there is nobody left to answer.
+    return
+  }
   let body = Buffer.concat(chunks)
   if (incoming.method === 'POST')
     try {

@@ -67,7 +67,7 @@ async function readRun(path) {
     if (type === 'tool/call') {
       run.calls.push({ id: data.toolUseId, name: data.name, args: data.args })
       const call = { tool_call_id: data.toolUseId, function_name: data.name, arguments: data.args }
-      const answered = run.steps.findLast((one) => one.source === 'agent')
+      const answered = lastReply(run)
       if (answered) {
         answered.tool_calls ??= []
         answered.tool_calls.push(call)
@@ -94,9 +94,15 @@ async function readRun(path) {
     if (type === 'session/start') run.opening = data
     if (type === 'step/start') at = { turn: data.turn, step: data.step }
     if (type === 'request/header') hashes.add(data.prompt_prefix_hash)
-    if (type === 'cost/ledger' && data.purpose === 'inference' && data.tokens) {
-      const answered = run.steps.findLast((one) => one.source === 'agent')
+    if (type === 'cost/ledger' && data.tokens) {
+      const answered = data.purpose === 'inference' ? lastReply(run) : undefined
       if (answered && !answered.metrics) answered.metrics = metrics(data.tokens)
+      // A summary, or a reply that was cut: nothing of it is in the conversation, but it was paid for.
+      else
+        step('agent', '', {
+          metrics: metrics(data.tokens),
+          extra: { agh: { seq, type, purpose: data.purpose } },
+        })
     }
     const record = { seq, type, ...at }
     if (type === 'user/message') {
@@ -136,6 +142,11 @@ async function readRun(path) {
     events: records,
   }
   return run
+}
+
+/** The last step that is a reply in the conversation. */
+function lastReply(run) {
+  return run.steps.findLast((one) => one.source === 'agent' && !one.extra)
 }
 
 function metrics({ input = 0, output = 0, cacheRead = 0, cacheWrite = 0, reasoning = 0 }) {

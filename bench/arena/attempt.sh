@@ -2,9 +2,11 @@
 # One attempt at one task: registers the model, installs the interceptor, runs `agh -p` on
 # $STATE/instruction.txt with the shipped preset, and leaves the evidence in $LOGS.
 #
-# Runs in the task's container, started by agh_agent.py, and on any machine by dry-run.mjs. Everything it
-# needs comes from the environment. The key is read once, handed to AGH on standard input, and is in no
-# file this script writes and in no process it starts afterwards.
+# Runs in the task's container, started by agh_agent.py, and on any machine by dry-run.mjs. What it needs
+# comes from the environment, except the key: that is in $STATE/key, which is read and removed first, so no
+# process list and no environment ever has it. AGH keeps it in its own store while the turn runs.
+#
+# Ends with 0 when the attempt is one to grade, 75 when the endpoint failed, 2 when the turn never started.
 set -uo pipefail
 umask 022
 
@@ -22,9 +24,9 @@ stop() {
   echo "$1" >&2
   exit 2
 }
-key="${AGH_BENCH_API_KEY:-${OPENAI_API_KEY:-}}"
-unset AGH_BENCH_API_KEY OPENAI_API_KEY
-[ -n "$key" ] || stop "attempt: no key in AGH_BENCH_API_KEY"
+key="$(cat "$STATE/key" 2>/dev/null)"
+rm -f "$STATE/key"
+[ -n "$key" ] || stop "attempt: no key in $STATE/key"
 [ -n "${OPENAI_BASE_URL:-}" ] || stop "attempt: OPENAI_BASE_URL is not set"
 
 # An OpenRouter request can name the one provider that may serve it. AGH has no setting for that, so a
@@ -54,7 +56,6 @@ for _ in 1 2 3 4 5 6; do
   fi
   sleep 3
 done
-key=
 [ -n "$saved" ] || stop "attempt: the model could not be registered: $(tail -n 3 "$LOGS/config-save.err")"
 
 agh package status 2>/dev/null | grep '^independent-work@' >"$LOGS/interceptor.txt"
@@ -68,14 +69,19 @@ if [ -n "${TIME_LIMIT_S:-}" ]; then
   [ "$limit" -ge 60 ] || limit=60
 fi
 began=$(date +%s)
-agh -p --mode stream-json --standalone --keep-background-jobs \
+# The container is thrown away and nobody is there to ask, so a deletion runs like any other command.
+agh -p --mode stream-json --standalone --keep-background-jobs --allow-bulk-delete \
   --preset "$PRESET" --permission "$PERMISSION" ${limit:+--timeout "$limit"} \
   --prompt-file "$STATE/instruction.txt" \
   </dev/null >"$LOGS/agh-stream.jsonl" 2>"$LOGS/stderr.log"
 status=$?
 
+removed="$(printf '%s' "$key" | "$NODE" "$BENCH/arena/redact.mjs" "$LOGS" "$AGH_HOME/data/model-requests")"
+key=
+rm -rf "$AGH_HOME/secrets"
 "$NODE" "$BENCH/arena/outcome.mjs" "$LOGS/agh-stream.jsonl" "$status" "$limit" "$AGH_HOME/data/audit" "$began" \
-  >"$LOGS/exit.json"
+  "$removed" >"$LOGS/exit.json"
+ended=$?
 # The kept requests may hold anything the model read. They prove the system prompt and stay private.
 {
   tar -czf "$LOGS/model-requests.tar.gz" -C "$AGH_HOME/data" --exclude '*.sqlite*' model-requests
@@ -83,7 +89,5 @@ status=$?
   "$NODE" "$BENCH/trajectory.mjs" "$LOGS/agh-stream.jsonl" --create "$LOGS/trajectory.json"
 } >"$LOGS/export.log" 2>&1
 
-# A turn that its own time limit ended is a finished attempt: what it left is what gets checked.
-[ "$status" = 124 ] && [ -n "$limit" ] && exit 0
-[ "$status" = 0 ] || tail -n 5 "$LOGS/stderr.log" >&2
-exit "$status"
+[ "$ended" = 0 ] || tail -n 5 "$LOGS/stderr.log" >&2
+exit "$ended"

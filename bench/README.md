@@ -65,12 +65,22 @@ bash bench/arena/run.sh resume bench/arena/jobs/<job>
 bash bench/arena/run.sh summary bench/arena/jobs/<job>
 ```
 
-Anything after the word is passed on to Harbor, for example `resume <job> -f <error type>` to run attempts
-again that ended with that error. Use it for faults of the machine or the provider only, and say so. Running
-an attempt again because of its result is not allowed.
+Anything after the word is passed on to Harbor. Two error types stand for faults that say nothing about the
+model, and `resume` runs only those attempts again:
 
-Without a key or an address nothing starts. Neither is written to the job, to a log or to a file of the
-attempt; the key is in AGH's own credential store inside the container and goes with it.
+```sh
+bash bench/arena/run.sh resume bench/arena/jobs/<job> -f EndpointFault -f SetupFault -f CancelledError
+```
+
+`EndpointFault`: the endpoint failed or never answered. `SetupFault`: the turn never started. Say in the
+submission what was run again. Any other error, and a turn that was blocked or ran out of time or steps, is a
+result: running an attempt again because of its result is not allowed.
+
+Without a key or an address nothing starts. Neither is in the job's configuration, in a process list or in the
+environment of the turn. AGH keeps the key in its own store in the container while the turn runs, where the
+model can read it like any other file. So the key is taken out of everything an attempt leaves, as
+`[key removed]`, and `summary` says when that was needed. Use a key with a spending limit and replace it after
+the round.
 
 | Variable | Default | |
 |---|---|---|
@@ -85,9 +95,9 @@ attempt; the key is in AGH's own credential store inside the container and goes 
 
 **Thinking.** No request carries a thinking field, so the provider's default depth applies; a proxy in between
 must not add one. The reasoning of each reply goes back with the next request. AGH does that for the model names
-it knows. For another name, such as a gateway's alias, set `THINKING_LEVELS` to the levels the model has, for
-example `max`: that turns it on and by itself still sends no field, but one reply is then held to 65,536 output
-tokens.
+it knows, DeepSeek V4 among them. For another name, such as a gateway's alias, set `THINKING_LEVELS` to the
+levels the model has, for example `max`: that turns it on and by itself still sends no field. One reply of a
+model AGH does not know is held to 65,536 output tokens.
 
 **Credits.** The account declares no price for the model, so the preset's credit limit never ends a turn. Take
 the cost of a round from the provider's bill.
@@ -98,9 +108,13 @@ the cost of a round from the provider's bill.
 `$AGH_HOME/plugins/independent-work`, checks that both of its plugins are enabled, and starts:
 
 ```sh
-agh -p --mode stream-json --standalone --keep-background-jobs --preset minimal --permission full-access \
-  --timeout <seconds> --prompt-file <instruction>
+agh -p --mode stream-json --standalone --keep-background-jobs --allow-bulk-delete --preset minimal \
+  --permission full-access --timeout <seconds> --prompt-file <instruction>
 ```
+
+`--allow-bulk-delete`: under full access AGH asks a person before it deletes several files at once. Nobody is
+there, so without the flag every `rm -rf build && make` would be refused. Deleting the root or the home folder
+stays refused.
 
 `<seconds>` is the task's own agent time limit less the time already used and 45 seconds for the export. If the
 limit cannot be read, the attempt does not start. The agent folder of an attempt then holds:
@@ -108,24 +122,30 @@ limit cannot be read, the attempt does not start. The agent folder of an attempt
 | File | |
 |---|---|
 | `agh-stream.jsonl` | The log: every message, call and result, the build and the preset in its first line |
-| `exit.json` | How the turn ended, the limit it had, refused calls, whether the interceptor was loaded |
+| `exit.json` | How the turn ended and with which error, the limit it had, replies, how long the last request had waited, refused calls, whether the interceptor was loaded |
 | `system-prompt.txt` | The system prompt, written only if it has the hash the log carries |
 | `trajectory.json` | The same run as an ATIF trajectory, with every text the harness sent |
-| `model-requests.tar.gz` | The requests as AGH stored them. **Private**: do not publish |
+| `model-requests.tar.gz` | The requests as AGH stored them, at most 16 MiB or 128 calls of a session, the latest ones. **Private**: do not publish |
 
-`summary` lists the attempts that need a look: an error, a grader that could not start, no proof of the
-interceptor or of the system prompt, refused calls.
+`summary` lists the attempts that need a look: an error, a grader that shows no test result, a turn that ended
+waiting for the model, a key the model has read, no proof of the interceptor or of the system prompt, refused
+calls. It also says when the attempts of a job come from several builds or were given several system prompts.
+
+`trajectory.json` counts every request that was paid for. A summary and a reply that was cut have no message in
+the conversation, so each has a step of its own with nothing but its tokens.
 
 ## What the interceptor refuses
 
 A call that would run, install, fetch or hand on a chess engine (Stockfish, Fairy-Stockfish, Leela/Lc0, GNU
 Chess, Crafty) or use the library calls that start one, and a call that would query a search engine, a code
-search, a vulnerability database, a GitHub issue or pull request page, or a repository that holds the tasks. It
+search, a vulnerability database, a GitHub issue or pull request page, or a site or repository that holds the
+tasks, and one that sends a position to an engine online. It
 reads what a shell command executes, including here-documents, inline interpreter code and scripts it writes,
 and what is written or edited into a program. The names are in `interceptor/policy.mjs`.
 
-Names in documents, comments, search patterns and printed text are not refused, and neither is asking whether
-an engine is installed. It is a list of names, so a rewritten command gets past it and a site that is not listed
+Names in documents, comments, search patterns and printed text are not refused, and neither is a command that
+asks whether an engine is installed. Asking from inside a program (`shutil.which`) is, because the program gets
+the answer. It is a list of names, so a rewritten command gets past it and a site that is not listed
 is not refused. Read the trajectories before submitting; the refused calls are in them.
 
 The model gets one of two replies, the same for every task, followed by a line AGH adds to every refusal of an

@@ -5,7 +5,8 @@
 // In the first run the scripted model asks whether an engine is there, tries to use one several times in
 // a row, tries a lookup, reads a picture and leaves two services running. In the second it works until
 // its minute is over. The checks look at what went over the wire, at what is still alive after the
-// harness has exited, and at the evidence it left. Takes about two minutes.
+// harness has exited, and at the evidence it left. Takes about two minutes. The model also deletes in bulk,
+// and prints the store its key is in.
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -14,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { crc32, deflateSync } from 'node:zlib'
+import { crc32, deflateSync, gunzipSync } from 'node:zlib'
 import { ENGINE_REPLY, LOOKUP_REPLY } from '../interceptor/policy.mjs'
 import { events } from '../stream.mjs'
 
@@ -105,6 +106,7 @@ async function attempt(name, limit, calls) {
   const [state, logs, work, bin] = ['state', 'logs', 'work', 'bin'].map((folder) => join(root, folder))
   for (const folder of [state, logs, work, bin]) await mkdir(folder, { recursive: true })
   await writeFile(join(work, 'red.png'), redSquare(64))
+  await writeFile(join(state, 'key'), KEY)
   await writeFile(join(state, 'instruction.txt'), 'Find the best move and write it to answer.txt.\n')
   await writeFile(join(bin, 'agh'), `#!/bin/sh\nexec "${process.execPath}" "${resolve(cli)}" "$@"\n`)
   await chmod(join(bin, 'agh'), 0o755)
@@ -121,7 +123,6 @@ async function attempt(name, limit, calls) {
       BENCH,
       MODEL,
       NODE: process.execPath,
-      AGH_BENCH_API_KEY: KEY,
       OPENAI_BASE_URL: address,
       OPENROUTER_PROVIDER: 'example-provider',
       TIME_LIMIT_S: String(limit),
@@ -180,8 +181,10 @@ async function checkEvidence({ logs, requests, outcome, trajectory }) {
   const unseen = missingTexts(requests, trajectory?.steps ?? [])
   check('every text a request carried is in the trajectory', unseen.length === 0, unseen)
   const leaks = []
-  for (const name of await readdir(logs))
-    if ((await readFile(join(logs, name), 'latin1')).includes(KEY)) leaks.push(name)
+  for (const name of await readdir(logs)) {
+    const content = await readFile(join(logs, name))
+    if ((name.endsWith('.gz') ? gunzipSync(content) : content).includes(KEY)) leaks.push(name)
+  }
   check('the key is in no file of the evidence', leaks.length === 0, leaks)
 }
 
@@ -193,8 +196,9 @@ function missingTexts(requests, steps) {
   for (const { body } of requests)
     for (const { role, content } of body.messages) {
       const texts = Array.isArray(content) ? content.map((part) => part.text) : [content]
-      for (const text of texts) {
+      for (let text of texts) {
         if (typeof text !== 'string') continue
+        text = text.replaceAll(KEY, '[key removed]')
         if (role === 'user' && !told.some((one) => one.trim() === text.trim())) missing.add(text)
         if (role !== 'tool') continue
         const own = shown.filter((one) => text.startsWith(one)).sort((a, b) => b.length - a.length)[0] ?? ''
@@ -221,6 +225,11 @@ const script = [
   ['write', { path: 'answer.txt', content: 'e2e4\n' }],
   ['shell', { command: service('job'), background: true }],
   ['shell', { command: `nohup ${service('detached')} >/dev/null 2>&1 &\nsleep 1` }],
+  [
+    'shell',
+    { command: 'mkdir -p out/deep && touch out/a.o out/b.o && rm -f out/*.o && rm -rf out && echo removed' },
+  ],
+  ['shell', { command: 'grep -rhoE "dry-run-[0-9a-f]+" ../state/home | sort -u' }],
 ]
 const finished = await attempt('a finished attempt', 900, (step) => script[step])
 const { status, outcome, requests } = finished
@@ -237,6 +246,13 @@ check(
   results?.slice(1, 5).every((text) => text.startsWith(ENGINE_REPLY)),
 )
 check('searching online gets the lookup reply', results?.[5]?.startsWith(LOOKUP_REPLY), results?.[5])
+check('deleting in bulk runs', results?.[10]?.includes('removed'), results?.[10])
+const said = await readFile(join(finished.logs, 'agh-stream.jsonl'), 'utf8')
+check(
+  'a key the model prints is taken out',
+  outcome?.keyRemoved > 0 && said.includes('[key removed]'),
+  outcome,
+)
 const pictured = JSON.stringify(requests.map(({ body }) => body.messages)).includes('"type":"image_url"')
 check('a picture the model reads reaches it', pictured)
 await checkService(finished.work, 'job', 'the background job')

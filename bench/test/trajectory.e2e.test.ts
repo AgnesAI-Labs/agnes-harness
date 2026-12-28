@@ -247,6 +247,29 @@ it('tells what each summary request asked for, and leaves the texts of the conve
   expect(events.flatMap((event) => event.effectId ?? [])).toEqual(['e-1', 'e-2'])
 })
 
+// Harbor takes the cost of an attempt from these numbers, so a request without a step of its own counts too.
+it('counts what a summary and a reply that was cut cost', async () => {
+  const cost = (purpose: string, input: number): Row => [
+    'cost/ledger',
+    { purpose, tokens: { input, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0 } },
+  ]
+  const plain = await fixture()
+  await plain.run('--create', plain.target)
+  const before = (await plain.read(plain.target)).final_metrics
+  const { run, target, read } = await fixture([...rows, cost('inference', 1000), cost('compaction', 100)])
+  await run('--create', target)
+  await run(target)
+  const { steps, final_metrics } = await read(target)
+  expect(final_metrics.total_prompt_tokens).toBe(before.total_prompt_tokens + 1100)
+  expect(final_metrics.total_completion_tokens).toBe(before.total_completion_tokens + 2)
+  const sum = steps.reduce(
+    (total: number, step: { metrics?: { prompt_tokens: number } }) =>
+      total + (step.metrics?.prompt_tokens ?? 0),
+    0,
+  )
+  expect(sum).toBe(final_metrics.total_prompt_tokens)
+})
+
 it('tells a text again only when it comes back after it was gone', async () => {
   const texts = (...values: string[]): Row => ['x/core/request-text', { texts: values }]
   const states = [texts('a', 'b'), texts('a', 'b', 'c'), texts('b'), texts('a', 'b')]
