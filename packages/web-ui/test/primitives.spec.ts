@@ -512,6 +512,15 @@ for (const theme of ['light', 'dark'])
       const heading = page.locator('.workspace-group .workspace-heading'),
         session = page.locator('.session')
       await expect(session).toHaveAttribute('aria-current', 'page')
+      // Chromium can serialize flex-start as flow-start. Compare against this engine's computed value.
+      const flexStart = await page.evaluate(() => {
+        const reference = document.createElement('div')
+        reference.style.cssText = 'display: flex; justify-content: flex-start'
+        document.body.append(reference)
+        const value = getComputedStyle(reference).justifyContent
+        reference.remove()
+        return value
+      })
       for (const [locator, weight] of [
         [heading, '500'],
         [session, '400'],
@@ -521,7 +530,7 @@ for (const theme of ['light', 'dark'])
             const style = getComputedStyle(node)
             return { justify: style.justifyContent, weight: style.fontWeight, border: style.borderColor }
           }),
-        ).toEqual({ justify: 'flex-start', weight, border: 'rgba(0, 0, 0, 0)' })
+        ).toEqual({ justify: flexStart, weight, border: 'rgba(0, 0, 0, 0)' })
         await locator.focus()
         expect(await locator.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe('solid')
       }
