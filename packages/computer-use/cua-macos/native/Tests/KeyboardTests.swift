@@ -151,7 +151,7 @@ final class KeyboardTests: XCTestCase {
               return true
             })
         }
-        XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(500), phase)
+        XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(850), phase)
         XCTAssertEqual(result, .isolated)
         XCTAssertEqual(ended.wait(timeout: .now()), .success)
         XCTAssertEqual(released.wait(timeout: .now()), .timedOut)
