@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION as HOST_PARSER_VERSION } from '@agnes/ai'
-import { loadPrompt, operations, presets } from '@agnes/code'
+import { loadPrompt, operations, presets, systemPromptPlugin } from '@agnes/code'
 import { fakeProvider, textTurn } from '@agnes/core/testkit'
 import { createTestHost, runOnce } from '@agnes/host/testkit'
+import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { RequestBody, RouteDecl } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 
@@ -256,6 +257,94 @@ it.each(['standard', 'channel', 'minimal-rl'])(
     }
   },
 )
+
+it('drops the Skill and session search guides, and shortens the built-in tools, for a fixed tool list', async () => {
+  const core = ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill', 'grep', 'find', 'ls']
+  const send = async (guide: 'tools-available' | 'tools-direct') => {
+    const dataDir = scratch()
+    const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
+    const { host } = await createTestHost({
+      dataDir,
+      provider,
+      skillResources: {
+        list: () => [
+          {
+            kind: 'skill',
+            resourceId: `skill/user/user-agnes/${'a'.repeat(64)}`,
+            name: 'release-notes',
+            revision: 'b'.repeat(64),
+            sourceIdentity: { scope: 'user', rootKey: 'user-agnes', sourceId: 'a'.repeat(64) },
+            priority: 400,
+            resolution: { winner: true, shadowed: [] },
+            trust: 'trusted',
+            desired: 'enabled',
+            actual: 'ready',
+            stale: false,
+          },
+        ],
+        read: () => ({ ok: false, code: 'NOT_FOUND' }),
+        readFile: () => ({ ok: false, code: 'NOT_FOUND' }),
+        runInWorkspace: (_key, invoke) => invoke(),
+      },
+      packageDirs: { '@agnes/base': BASE_PACKAGE_DIR },
+      packages: {
+        '@agnes/code': {
+          operations,
+          presets: {
+            ...presets,
+            fixed: {
+              name: 'fixed',
+              extends: 'standard',
+              model: { prompt_sections: ['persona', 'environment', guide, 'coding-doctrine'] },
+              tools: { core, allow: core },
+            },
+          },
+          plugins: [
+            {
+              declaration: {
+                id: 'system-prompt:default',
+                export: 'systemPromptPlugin',
+                apiRange: '^5.0.0',
+                inject: ['providers'],
+                runtime: 'in-process',
+                default: true,
+              },
+              entry: normalizePluginExport(systemPromptPlugin),
+            },
+          ],
+        },
+      },
+      profileInputs: { user: { name: 'fixed-tools', presets: { default: 'fixed', allowed: ['fixed'] } } },
+    })
+    try {
+      expect((await runOnce(host, { cwd: dataDir, prompt: 'hello' })).reason).toBe('completed')
+    } finally {
+      await host.close()
+    }
+    const request = provider.requests[0]
+    if (!request) throw new Error('provider received no request')
+    return request
+  }
+  const standard = await send('tools-available')
+  const direct = await send('tools-direct')
+  const elsewhere = /tool_search|tool_describe|skill_read|session_search|session_recall|session_event/
+  // The same recipe with the standard guide carries both, so their absence below is the filter's work.
+  expect(standard.system).toContain('release-notes')
+  expect(standard.system).toMatch(elsewhere)
+  expect(direct.system).toContain(loadPrompt('tools-direct').trim())
+  expect(direct.system).not.toContain('release-notes')
+  expect(direct.system).not.toMatch(elsewhere)
+
+  expect(direct.tools.map((tool) => tool.name)).toEqual([...core].sort())
+  const changed = direct.tools.filter((tool, i) => tool.description !== standard.tools[i]?.description)
+  expect(changed.map((tool) => tool.name)).toEqual(core.slice(0, 7).sort())
+  const size = (request: RequestBody) =>
+    request.tools.reduce((sum, tool) => sum + (tool.description?.length ?? 0), 0)
+  expect(size(direct)).toBeLessThan(size(standard) / 2)
+  expect(direct.tools.map(({ description: _text, ...rest }) => rest)).toEqual(
+    standard.tools.map(({ description: _text, ...rest }) => rest),
+  )
+}, 30_000)
 
 it('an inherited explicit declaration filters out unrequested code sections', async () => {
   const dataDir = scratch()

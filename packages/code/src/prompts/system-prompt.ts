@@ -17,6 +17,10 @@ export const defaultSystemPrompt: SystemPromptProvider = {
         },
       ]
     }
+    // These two built-in guides teach tools that a fixed tool list does not offer.
+    const direct = sections.some((s) => s.id === 'tools-direct' && s.source === '@agnes/code')
+    const guides: Record<string, string> = { skills: 'agnes/skills', 'session-query': 'agnes/session-query' }
+    const visible = direct ? sections.filter((s) => guides[s.id] !== s.source) : sections
     return [
       ...(config.personaPrefix
         ? [
@@ -28,7 +32,7 @@ export const defaultSystemPrompt: SystemPromptProvider = {
             },
           ]
         : []),
-      ...sections,
+      ...visible,
       ...(config.personaSuffix
         ? [
             {

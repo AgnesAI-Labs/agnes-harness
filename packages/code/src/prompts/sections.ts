@@ -55,6 +55,8 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'mcp:tool-review', order: 119, source: 'dynamic', owner: 'base' },
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
+  // Takes the place of tools-available for a recipe whose tool list is fixed.
+  { id: 'tools-direct', order: 124, source: 'dynamic', owner: 'code' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
   { id: 'delivery-check', order: 135, source: 'file', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },

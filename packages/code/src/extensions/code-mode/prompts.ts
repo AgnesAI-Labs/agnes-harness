@@ -123,7 +123,15 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : ''),
         ),
       ]
-      sections.push(section('tools-available', renderTools(ctx.disclosed)))
+      // A recipe with a fixed tool list lists tools-direct, which does not teach tool discovery.
+      sections.push(
+        declared?.includes('tools-direct')
+          ? section(
+              'tools-direct',
+              ctx.disclosed.length ? loadPrompt('tools-direct') : renderTools(ctx.disclosed),
+            )
+          : section('tools-available', renderTools(ctx.disclosed)),
+      )
       // The code preset offers run_code alone, and the general working rules are written for an
       // agent that edits and runs things directly.
       if (ctx.preset.disclosure !== 'code')

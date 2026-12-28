@@ -1,7 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
-import { createPromptOperation, loadPreset, operations, PROMPT_SECTIONS } from '../src/index.js'
+import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
   shell: () => 'posix',
@@ -207,6 +207,25 @@ describe('the prompt operation', () => {
       expect(c?.runtimeContext).not.toHaveProperty('tools')
       expect(JSON.stringify(c?.runtimeContext)).not.toContain('tool_search')
     }
+  })
+
+  it('swaps the tool discovery guide for the direct one only for a recipe that lists it', () => {
+    const listed = ['persona', 'environment', 'tools-direct', 'coding-doctrine']
+    const direct = contribute(ctxFor({ promptSections: listed }))
+    expect(direct.map((s) => s.id)).toEqual(listed)
+    expect(direct[2]).toEqual({
+      id: 'tools-direct',
+      order: 124,
+      source: '@agnes/code',
+      text: loadPrompt('tools-direct'),
+    })
+    expect(direct.map((s) => s.text).join('\n')).not.toMatch(/tool_search|tool_describe/)
+    // It takes the place of the standard guide even where a recipe lists both.
+    const both = contribute(ctxFor({ promptSections: ['tools-available', ...listed] }))
+    expect(both).toEqual(direct)
+    const empty = contribute(ctxFor({ promptSections: listed, disclosed: [] }))
+    expect(empty.find((s) => s.id === 'tools-direct')?.text).toBe(loadPrompt('tools-none'))
+    expect(contribute(ctxFor({})).map((s) => s.id)).not.toContain('tools-direct')
   })
 
   // The two doctrine sections are the pair that can lie about what the model can do, so each is
