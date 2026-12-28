@@ -462,7 +462,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         <HomePageFrame
           id="plugins"
           pushTitle={context.t('home.entry.plugins')}
-          title={context.t('home.entry.plugins')}
+          title={route.tab === 'market' ? t('tab.market') : context.t('home.entry.plugins')}
           actions={
             <div ref={setActionsHost} className="plugins-page-action-slot">
               {route.tab === 'channels' && (

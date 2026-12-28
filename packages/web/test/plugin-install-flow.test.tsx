@@ -449,10 +449,12 @@ it('cancels from the breadcrumb without installing', async () => {
   expect(installButton()?.disabled).toBe(false)
 })
 
-it('checks the exact selected community pin without submitting an install', async () => {
-  const selected = `git:https://github.com/fixture/community.git#${'b'.repeat(40)}`
+it('blocks incompatible versions and checks only the newly selected community pin without installing', async () => {
+  const repository = 'AgnesAI-Labs/agh-plugins'
+  const url = `https://github.com/${repository}`
+  const selected = `git:${url}.git#${'b'.repeat(40)}`
   const kit = backend({
-    inspect: 'running',
+    inspect: 'failed',
     communityIndex: {
       state: 'ready',
       lastSuccessAt: timestamp,
@@ -462,18 +464,23 @@ it('checks the exact selected community pin without submitting an install', asyn
       items: [
         {
           id: 'fixture/community',
-          fullName: 'fixture/community',
+          fullName: repository,
           description: 'Fixture for checking explicit pins.',
           versions: [
             {
               version: '1.0.0',
-              source: { type: 'git', ref: `git:https://github.com/fixture/community.git#${'a'.repeat(40)}` },
+              source: { type: 'git', ref: `git:${url}.git#${'a'.repeat(40)}` },
               compatibility: { kind: 'undeclared' },
+            },
+            {
+              version: '3.0.0',
+              source: { type: 'git', ref: `git:${url}.git#${'c'.repeat(40)}` },
+              compatibility: { kind: 'incompatible', range: '^99.0.0' },
             },
             {
               version: '2.0.0',
               source: { type: 'git', ref: selected },
-              compatibility: { kind: 'incompatible', range: '^99.0.0' },
+              compatibility: { kind: 'undeclared' },
             },
           ],
         },
@@ -483,24 +490,52 @@ it('checks the exact selected community pin without submitting an install', asyn
   await mountMarket(kit.fetcher)
   await click('[data-testid="community-view"]')
   const details = document.querySelector('[data-testid="community-details"]')
-  const picker = details?.querySelector('[aria-label="版本"]')
-  expect(picker).toBeTruthy()
-  await act(async () => picker?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
-  const list = document.getElementById(picker?.getAttribute('aria-controls') ?? '')
-  const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
-    (entry) => entry.textContent === '2.0.0',
-  )
-  expect(option).toBeDefined()
-  await act(async () => option?.click())
+  const sourceLink = () =>
+    document.querySelector<HTMLAnchorElement>('[role="dialog"] a[href*="/tree/"]')?.href
+  expect(sourceLink()).toBe(`${url}/tree/${'a'.repeat(40)}`)
+  const choose = async (version: string) => {
+    const picker = details?.querySelector('[aria-label="版本"]')
+    expect(picker).toBeTruthy()
+    await act(async () => picker?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    const list = document.getElementById(picker?.getAttribute('aria-controls') ?? '')
+    const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
+      (entry) => entry.textContent?.replace(/^v/, '') === version,
+    )
+    expect(option).toBeDefined()
+    await act(async () => option?.click())
+  }
+  const check = () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) =>
+      ['检查安装条件', '版本不兼容'].includes(button.textContent ?? ''),
+    )
+  await choose('3.0.0')
+  expect(sourceLink()).toBe(`${url}/tree/${'c'.repeat(40)}`)
   expect(details?.textContent).toContain('明确不兼容')
-  const check = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
-    (button) => button.textContent === '检查安装条件',
-  )
-  expect(check?.disabled).toBe(false)
+  expect(check()?.disabled).toBe(true)
+  await act(async () => check()?.click())
   expect(kit.inspections).toEqual([])
-  await act(async () => check?.click())
+  await choose('2.0.0')
+  expect(sourceLink()).toBe(`${url}/tree/${'b'.repeat(40)}`)
+  expect(details?.textContent).toContain('b'.repeat(40))
+  expect(check()?.disabled).toBe(false)
+  await act(async () => check()?.click())
   expect(kit.inspections).toEqual([{ type: 'git', ref: selected }])
   expect(kit.calls).toEqual(['inspect'])
+  const failure = () => document.querySelector('[data-testid="community-card"] [role="alert"]')
+  await vi.waitFor(() => expect(failure()?.textContent).toContain('The source folder could not be read.'), {
+    timeout: 5000,
+  })
+  expect(failure()?.textContent).toContain('v2.0.0')
+  expect(document.querySelector('[data-testid="market-card"] [role="alert"]')).toBeNull()
+  kit.outcome.inspect = 'completed'
+  await click('[data-testid="community-card"] [data-testid="market-install-retry"]')
+  await vi.waitFor(() => expect(review()).not.toBeNull(), { timeout: 5000 })
+  expect(failure()).toBeNull()
+  expect(kit.inspections).toEqual([
+    { type: 'git', ref: selected },
+    { type: 'git', ref: selected },
+  ])
+  expect(kit.calls).toEqual(['inspect', 'inspect'])
 })
 
 it('never opens 插件操作 by itself; a running install is reachable from the activity line', async () => {

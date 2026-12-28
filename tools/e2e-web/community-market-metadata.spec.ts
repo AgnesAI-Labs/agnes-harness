@@ -275,11 +275,12 @@ const test = base.extend<{
       checks,
       beginInteraction: async () => {
         await settled(page)
-        // Overview and runtime reads can schedule a second pass after the first cards render.
-        lastRead = Date.now()
+        // A cold host can invalidate the inventory several seconds after the first cards
+        // render. Count the quiet period from the last completed read, not from the click.
         await expect
-          .poll(() => catalogLoaded && pendingReads.size === 0 && Date.now() - lastRead >= 500, {
+          .poll(() => catalogLoaded && pendingReads.size === 0 && Date.now() - lastRead >= 4_000, {
             message: 'Initial Marketplace reads finish before measuring the interaction',
+            timeout: 30_000,
           })
           .toBe(true)
         return requests.length
@@ -303,7 +304,7 @@ const labels = {
     official: 'Official',
     capability: 'Capability',
     search: 'Search plugins',
-    all: 'All capabilities',
+    all: 'All types',
     tool: 'Tool',
     ui: 'UI',
     mcp: 'MCP',
@@ -325,7 +326,7 @@ const labels = {
     official: '官方',
     capability: '能力',
     search: '搜索插件',
-    all: '全部能力',
+    all: '全部类型',
     tool: '工具',
     ui: '界面',
     mcp: 'MCP',
@@ -507,6 +508,13 @@ for (const locale of ['en', 'zh-CN'] as const) {
         .getByTestId('market-card')
         .and(page.locator('[data-plugin-id="@agnes-examples/client-multi-panel"]'))
       await expect(official).toBeVisible()
+      const pin = official.locator('[data-market-pin]')
+      await pin.click()
+      await expect(page.getByTestId('market-pinned').locator('[data-market-pin]')).toHaveCount(1)
+      await expect(pin).toHaveAttribute('aria-pressed', 'true')
+      await page.getByTestId('market-undo').click()
+      await expect(page.getByTestId('market-pinned')).toHaveCount(0)
+      await expect(pin).toHaveAttribute('aria-pressed', 'false')
       await selectFilter(sourceFilter, text.local)
       await expect(local).toBeVisible()
       await expect(official).toHaveCount(0)
@@ -553,24 +561,30 @@ for (const locale of ['en', 'zh-CN'] as const) {
       const trigger = card(observerTitle[locale]).getByRole('button', { name: text.view, exact: true })
       const drawer = page.getByRole('dialog', { name: observerTitle[locale], exact: true })
       await trigger.click()
-      await expect(drawer.getByText(text.community, { exact: true })).toBeVisible()
+      await expect(
+        drawer.getByText(`${text.community} · ${observed.split('/')[0]}`, { exact: true }),
+      ).toBeVisible()
       await expect(drawer.getByText(`${text.tool} · ${text.ui}`, { exact: true })).toBeVisible()
       await expect(drawer.getByText(text.incompatible, { exact: true })).toBeVisible()
       await expect(drawer.getByText(excludedRange, { exact: true })).toBeVisible()
-      await expect(drawer.getByRole('button', { name: text.check, exact: true })).toBeEnabled()
+      await expect(drawer.getByTestId('community-inspect')).toBeDisabled()
       await commitTime(drawer, locale, defaultTime)
       await commitFacts(drawer, observed, defaultSha)
       await captureDrawer(page, drawer, info, 'community-default-version')
 
       const picker = drawer.getByTestId('community-version-picker').getByRole('combobox')
       await picker.click()
-      await expect(drawer.getByRole('option')).toHaveText([defaultVersion.version, selectedVersion.version])
-      await drawer.getByRole('option', { name: selectedVersion.version, exact: true }).click()
+      await expect(drawer.getByRole('option')).toHaveText([
+        `v${defaultVersion.version}`,
+        `v${selectedVersion.version}`,
+      ])
+      await drawer.getByRole('option', { name: `v${selectedVersion.version}`, exact: true }).click()
       await expect(drawer.getByText(text.mcp, { exact: true })).toBeVisible()
       await expect(drawer.getByText(`${text.tool} · ${text.ui}`, { exact: true })).toHaveCount(0)
       await expect(drawer.getByText(text.incompatible, { exact: true })).toHaveCount(0)
       await expect(drawer.getByText(excludedRange, { exact: true })).toHaveCount(0)
       await expect(drawer.getByText(text.compatible, { exact: true })).toBeVisible()
+      await expect(drawer.getByRole('button', { name: text.check, exact: true })).toBeEnabled()
       await commitTime(drawer, locale, selectedTime)
       await commitFacts(drawer, observed, selectedSha)
       await expect(drawer.getByRole('link', { name: defaultSha, exact: true })).toHaveCount(0)

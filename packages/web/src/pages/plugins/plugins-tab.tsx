@@ -162,6 +162,7 @@ export function PluginToolbar({
   leading,
   trailing,
   searchId = 'plugin-search',
+  placeholder,
   unknownKind,
 }: {
   view: PluginView
@@ -171,11 +172,13 @@ export function PluginToolbar({
   leading?: ReactNode
   trailing?: ReactNode
   searchId?: string
+  placeholder?: string
   unknownKind?: { label: string; selected: boolean; setSelected(selected: boolean): void } | undefined
 }) {
+  const market = searchId === 'market-plugin-search'
   const filtered = !!view.kind || unknownKind?.selected === true
   const kindOptions = [
-    { value: 'all' as const, label: view.t('kind.all') },
+    { value: 'all' as const, label: market ? t('market.type.all') : view.t('kind.all') },
     ...PLUGIN_KINDS.map((kind) => ({ value: kind, label: view.t(`kind.${kind}`) })),
     ...(unknownKind ? [{ value: 'unknown' as const, label: unknownKind.label }] : []),
   ]
@@ -184,7 +187,7 @@ export function PluginToolbar({
       className="plugin-catalog-toolbar"
       data-testid="plugin-toolbar"
       label={view.t('shell.search.aria')}
-      placeholder={view.purposeText('search')}
+      placeholder={placeholder ?? view.purposeText('search')}
       value={view.queryRaw}
       onChange={(value) => {
         view.queryRaw = value
@@ -199,7 +202,7 @@ export function PluginToolbar({
             className="plugin-toolbar-select"
             data-testid="plugin-filter"
             data-filtered={filtered}
-            aria-label={view.t('kind.filter')}
+            aria-label={market ? t('market.type') : view.t('kind.filter')}
             value={unknownKind?.selected ? 'unknown' : view.kind || 'all'}
             options={kindOptions}
             labelRender={({ label }) => (

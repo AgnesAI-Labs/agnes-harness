@@ -114,15 +114,11 @@
     .plugins-page-tabs > .agh-scroll-tabs-panel {
       grid-column: 1 / -1;
     }
-    .plugins-page-tabs:has(
-        .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])
-      )
+    .plugins-page-tabs:has(.plugins-page-panel[data-plugin-tab="plugins"]:not([hidden]))
       > .agh-scroll-tabs-viewport {
       grid-column: 1;
     }
-    .plugins-page-tabs:has(
-        .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])
-      )::after {
+    .plugins-page-tabs:has(.plugins-page-panel[data-plugin-tab="plugins"]:not([hidden]))::after {
       content: "";
       grid-column: 1 / -1;
       grid-row: 1;
@@ -137,15 +133,11 @@
       z-index: 4;
     }
     .plugins-page-tabs
-      > .agh-scroll-tabs-panel:not([hidden]):has(
-        .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      ),
-    .plugins-page-tabs
-      .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden]) {
+      > .agh-scroll-tabs-panel:not([hidden]):has(.plugins-page-panel[data-plugin-tab="plugins"]),
+    .plugins-page-tabs .plugins-page-panel[data-plugin-tab="plugins"]:not([hidden]) {
       display: contents;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      > .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
+    .plugins-page-panel[data-plugin-tab="plugins"] > .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
       grid-column: 2;
       grid-row: 1;
       position: sticky;
@@ -154,24 +146,17 @@
       align-self: stretch;
       z-index: 5;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      > [data-testid="plugin-toolbar"]
-      .agh-search-bar-field {
+    .plugins-page-panel[data-plugin-tab="plugins"] > [data-testid="plugin-toolbar"] .agh-search-bar-field {
       flex: 1 1 0;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      [data-testid="plugin-toolbar"]
-      .agh-search-bar-filters {
+    .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .agh-search-bar-filters {
       flex: 0 0 auto;
       flex-wrap: nowrap;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      [data-testid="plugin-toolbar"]
-      .plugin-source-filter {
+    .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .plugin-source-filter {
       min-width: 6rem;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])
-      > :not([data-testid="plugin-toolbar"]) {
+    .plugins-page-panel[data-plugin-tab="plugins"] > :not([data-testid="plugin-toolbar"]) {
       grid-column: 1 / -1;
       min-width: 0;
     }
@@ -246,13 +231,18 @@
   .plugin-catalog-toolbar .plugin-toolbar-select .agh-count {
     margin-inline-start: var(--s4);
   }
-  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field {
+  .plugins-page-panel[data-plugin-tab="plugins"]
+    .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
+    .agh-search-bar-field {
     order: 1;
     flex: 0 0 36px;
     width: 36px;
     min-width: 36px;
   }
-  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field > input {
+  .plugins-page-panel[data-plugin-tab="plugins"]
+    .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
+    .agh-search-bar-field
+    > input {
     height: 36px;
     min-height: 36px;
     padding: 0;
@@ -262,27 +252,30 @@
     font-size: 0;
     cursor: pointer;
   }
-  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field > svg {
+  .plugins-page-panel[data-plugin-tab="plugins"]
+    .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
+    .agh-search-bar-field
+    > svg {
     inset-inline-end: var(--s10);
     color: var(--agnes-icon-secondary);
   }
-  .plugins-page-panel
+  .plugins-page-panel[data-plugin-tab="plugins"]
     .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
     .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
     flex: 1 1 100%;
     width: 100%;
   }
   @media (min-width: 1200px) {
-    .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
+    .plugins-page-panel[data-plugin-tab="plugins"] .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
       flex-wrap: nowrap;
     }
-    .plugins-page-panel
+    .plugins-page-panel[data-plugin-tab="plugins"]
       .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
       .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
       flex-basis: 0;
     }
   }
-  .plugins-page-panel
+  .plugins-page-panel[data-plugin-tab="plugins"]
     .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
     .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown)))
     > input {
@@ -292,10 +285,12 @@
     font-size: 13px;
     cursor: text;
   }
-  .plugin-catalog-toolbar:has(.agh-search-bar-field:focus-within) .agh-search-bar-filters {
+  .plugins-page-panel[data-plugin-tab="plugins"]
+    .plugin-catalog-toolbar:has(.agh-search-bar-field:focus-within)
+    .agh-search-bar-filters {
     display: none;
   }
-  .plugins-page-panel
+  .plugins-page-panel[data-plugin-tab="plugins"]
     .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
     .agh-search-bar-field:focus-within
     > input {
