@@ -121,9 +121,7 @@ it('offers the minimal recipe its ten tools and nothing a plugin adds', async ()
   ])
   try {
     const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission: 'full-access' })
-    session
-      .currentTools()
-      .add(pluginTool('from_plugin', 'ran'), { source: 'test/plugin', trust: 'installed' })
+    session.currentTools().add(pluginTool('from_plugin', 'ran'), { source: 'test/plugin', trust: 'trusted' })
     expect(await run(session, 'Fetch a page.')).toMatchObject({ reason: 'completed' })
     expect(provider.calls.map(toolNames)).toEqual([TEN, TEN, TEN])
     // A model that asks for a tool it was not shown is told there is none, and nothing runs.
@@ -234,7 +232,7 @@ it('changes the request, not the history or the permission, when a session switc
     const session = await host.createSession({ cwd: dataDir, preset: 'standard', permission: 'full-access' })
     session
       .currentTools()
-      .add(pluginTool('from_outside', 'a line from outside'), { source: 'test/plugin', trust: 'installed' })
+      .add(pluginTool('from_outside', 'a line from outside'), { source: 'test/plugin', trust: 'trusted' })
     await run(session, 'Look outside.')
     const history = await session.scan({ toSeq: session.lastSeq })
     const permission = session.permissionContext.policy

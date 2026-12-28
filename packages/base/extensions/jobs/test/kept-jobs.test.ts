@@ -5,15 +5,19 @@ import { createShellTool } from '../../tools-core/src/tools/shell.js'
 import { jobHooks } from '../src/index.js'
 import { ShellJobs } from '../src/registry.js'
 
+type Exit = Awaited<SandboxProcess['exited']>
+const letGo = async (): Promise<void> => undefined
+
 /** One background job in an unattended session, on a process that records how it was let go. */
 async function backgroundJob(release?: () => Promise<void>) {
   const calls: string[] = []
-  let exit!: (value: { code: number | null; signal: null }) => void
-  const exited = new Promise<{ code: number | null; signal: null }>((done) => {
+  let exit!: (value: Exit) => void
+  const exited = new Promise<Exit>((done) => {
     exit = done
   })
   const handle: SandboxProcess = {
     pid: 4242,
+    enforcement: { level: 'none', scope: [] },
     exited,
     onOutput: () => () => undefined,
     write: async () => undefined,
@@ -21,7 +25,7 @@ async function backgroundJob(release?: () => Promise<void>) {
     signal: async () => undefined,
     close: async () => {
       calls.push('close')
-      exit({ code: -1, signal: null })
+      exit({ code: -1 })
     },
     ...(release
       ? {
@@ -67,13 +71,13 @@ async function listedJob(release?: () => Promise<void>) {
 
 describe('jobs an unattended turn left running', () => {
   it.each([
-    ['lets go of the job when the session closes', 'close', async () => undefined, ['release']],
-    ['stops the job when its extension is revoked', 'revoke', async () => undefined, ['close']],
-    ['stops the job when its extension is reloaded', 'reload', async () => undefined, ['close']],
+    ['lets go of the job when the session closes', 'close', letGo, ['release']],
+    ['stops the job when its extension is revoked', 'revoke', letGo, ['close']],
+    ['stops the job when its extension is reloaded', 'reload', letGo, ['close']],
     [
       'stops a job it could not let go of',
       'close',
-      async () => {
+      async (): Promise<void> => {
         throw new Error('no drain')
       },
       ['release', 'close'],
@@ -91,11 +95,9 @@ describe('jobs an unattended turn left running', () => {
     ['lets go of a job no turn listed when the Host keeps its jobs', true, 'close', ['release']],
     ['stops it without that wish', false, 'close', ['close']],
     ['stops it when its extension is revoked', true, 'revoke', ['close']],
-    ['stops one that cannot outlive the Host', true, 'close', ['close'], false],
-  ] as const)('%s', async (_name, keepAll, reason, expected, releasable = true) => {
-    const { calls, jobs, ctx, hooks, hook } = await backgroundJob(
-      releasable ? async () => undefined : undefined,
-    )
+    ['stops one that cannot outlive the Host', true, 'close', ['close'], 'bound'],
+  ] as const)('%s', async (_name, keepAll, reason, expected, bound?: 'bound') => {
+    const { calls, jobs, ctx, hooks, hook } = await backgroundJob(bound ? undefined : letGo)
     jobs.keepAll = keepAll
     await hooks.shutdown({ reason }, hook)
     expect(calls).toEqual(expected)
@@ -103,7 +105,7 @@ describe('jobs an unattended turn left running', () => {
   })
 
   it('says a job that can outlive the session is not stopped, and one that cannot is', async () => {
-    const kept = await listedJob(async () => undefined)
+    const kept = await listedJob(letGo)
     const [id] = kept.jobs.list(kept.ctx).map((job) => job.id)
     expect(kept.note).toBe(
       `Before you finish: this background job is still running, and nobody will stop it after your answer: ${id} (serve). Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
@@ -117,9 +119,10 @@ describe('jobs an unattended turn left running', () => {
 
   it('tells the two apart when both kinds are running, and keeps only the first', async () => {
     const calls: string[] = []
-    const { jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
+    const { jobs, ctx, hooks, hook } = await listedJob(letGo)
     const process = (name: string, release: boolean): SandboxProcess => ({
       pid: 4243,
+      enforcement: { level: 'none', scope: [] },
       exited: new Promise(() => undefined),
       onOutput: () => () => undefined,
       write: async () => undefined,
@@ -161,8 +164,8 @@ describe('jobs an unattended turn left running', () => {
   })
 
   it('says in one note which job ended and which still runs', async () => {
-    const { jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
-    let end!: (value: { code: number; signal: null }) => void
+    const { jobs, ctx, hooks, hook } = await listedJob(letGo)
+    let end!: (value: Exit) => void
     const run = async (name: string, exited: SandboxProcess['exited']) => {
       const known = new Set(jobs.list(ctx).map((job) => job.id))
       await createShellTool(jobs).execute({ command: name, background: true, persistent: false }, {
@@ -185,12 +188,12 @@ describe('jobs an unattended turn left running', () => {
     }
     const build = await run(
       'build',
-      new Promise((done) => {
+      new Promise<Exit>((done) => {
         end = done
       }),
     )
     const server = await run('server', new Promise(() => undefined))
-    end({ code: 2, signal: null })
+    end({ code: 2 })
     await new Promise((settled) => setTimeout(settled, 0))
     const stop = () => hooks.turn_stopping({ turn: 1, step: 2, proposedReason: 'completed' }, hook)
     const both = await stop()
@@ -205,7 +208,7 @@ describe('jobs an unattended turn left running', () => {
   })
 
   it('stops a job the model killed after it was listed', async () => {
-    const { calls, jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
+    const { calls, jobs, ctx, hooks, hook } = await listedJob(letGo)
     await jobs.kill(ctx, jobs.list(ctx)[0]!.id)
     await hooks.shutdown({ reason: 'close' }, hook)
     expect(calls).toEqual(['close'])
@@ -213,7 +216,7 @@ describe('jobs an unattended turn left running', () => {
 
   // Several extensions close the same session's jobs, and the first one decides what is stopped.
   it('lets go of the job when the web extension closes the session first', async () => {
-    const { calls, jobs, hook } = await listedJob(async () => undefined)
+    const { calls, jobs, hook } = await listedJob(letGo)
     let shutdown: ((payload: { reason: string }, ctx: unknown) => Promise<void>) | undefined
     const plugin = {
       services: { register: () => () => undefined },
@@ -224,7 +227,7 @@ describe('jobs an unattended turn left running', () => {
         },
       },
     }
-    createJobsWebExtension(jobs).apply(plugin as never, undefined as never)
+    createJobsWebExtension(jobs).apply(plugin as never)
     await shutdown!({ reason: 'close' }, hook)
     expect(calls).toEqual(['release'])
   })

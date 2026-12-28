@@ -1,4 +1,5 @@
-import type { ChildTaskRecord, ExtensionAPI } from '@agnes/extension-api'
+import type { ChildTaskRecord } from '@agnes/extension-api'
+import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { describe, expect, it, vi } from 'vitest'
 import * as containerMemoryModule from '../extensions/jobs/src/container-memory.js'

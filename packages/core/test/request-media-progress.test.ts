@@ -336,7 +336,7 @@ async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) 
     const progress = rows.filter((r) => r.type === 'x/core/computer-action')
     const images = provider.requests
       .at(-1)
-      ?.messages.flatMap((m) => m.content)
+      ?.messages.flatMap((m): { type: string }[] => m.content)
       .filter((b) => b.type === 'image').length
     return { received, delivered, progress, rows, key: session.key, images }
   } finally {
