@@ -50,6 +50,7 @@ import {
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
 import { compatiblePayload, geminiToolSignatures, type PiStream, streamOverApi } from './wire.js'
+import { wireText } from './wire-text.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -309,6 +310,7 @@ export class PiAdapter extends WireAdapter {
       return
     }
     const transforms: Array<{ event: string; ext: string }> = []
+    const added = { text: [] as string[] }
     if (
       dropThinking &&
       req.messages.some((m) => m.role === 'assistant' && m.content.some((c) => c.type === 'thinking'))
@@ -399,7 +401,7 @@ export class PiAdapter extends WireAdapter {
       network.fetch,
       isOpenAIStream ? idleMs : undefined,
       captureMinimum,
-      { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+      { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal, added },
       frames,
     )
     try {
@@ -576,6 +578,7 @@ export class PiAdapter extends WireAdapter {
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
               checkPayloadBytes(serializedPayloadBytes(payload))
+              added.text = wireText(payload)
             },
             ...(requestAuth?.apiKey === undefined ? {} : { apiKey: requestAuth.apiKey }),
             // pi-ai checks header-owned authentication in stream options before it

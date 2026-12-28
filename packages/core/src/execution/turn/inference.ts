@@ -135,6 +135,7 @@ export { surfaceToolCalls } from './message-producers.js'
 import { preparePrefix } from '../../request/prefix-window.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
+import { requestTextRows } from './request-texts.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
@@ -982,6 +983,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const admitted = await admitInferenceRequest(s, out, false, frames)
   if ('phase' in admitted) return admitted
   out = admitted.output
+  out.notes.push(...(await requestTextRows(s, out.request, out.media, frames.length)))
   const wire = admitted.wire
   const cal = admitted.calibration
   await releaseTreeReservationOnError(s, wire, () =>

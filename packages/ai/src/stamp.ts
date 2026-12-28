@@ -16,7 +16,12 @@ export function toolSchemaHash(tools: RequestBody['tools']): string {
   return sha256Hex(canonicalJson(disclosed).normalize('NFC'))
 }
 
-export type SentReport = { sentHash: string; transforms: ContractStamp['transforms'] }
+export type SentReport = {
+  sentHash: string
+  transforms: ContractStamp['transforms']
+  /** Text the wire format added to the request. */
+  wireText?: string[]
+}
 
 export function renderPrefixedPrompt(req: RequestBody, contract: ContractStore): Uint8Array {
   const system = new TextEncoder().encode(req.system)
@@ -88,5 +93,6 @@ export function buildStamp(
     derived_hash: req.derivedHash,
     sent_hash: sent?.sentHash ?? req.derivedHash,
     transforms: sent?.transforms ?? [{ event: 'sent_hash', ext: 'unreported' }],
+    ...(sent?.wireText ? { wireText: sent.wireText } : {}),
   }
 }

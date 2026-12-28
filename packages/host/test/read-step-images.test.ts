@@ -269,6 +269,7 @@ async function play(
   } as never)
   session = opened.session
   const outcomes: string[] = []
+  let rows: Awaited<ReturnType<typeof session.d.log.scan>> = []
   try {
     for (const { uploads = 0 } of turns) {
       const pictures = Array.from({ length: uploads }, (_, i) => upload(200 + i))
@@ -288,9 +289,31 @@ async function play(
       }
     }
   } finally {
+    rows = await session.d.log.scan({ type: 'x/core/request-text', limit: 100 }).catch(() => [])
     await session.close()
     wired?.close()
   }
+  // Whatever is sent and however often: the ledger states, word for word, each text a request has
+  // for its images, and states it again only when it changes.
+  const shown = provider.requests.map((request) =>
+    request.messages.flatMap((message) =>
+      message.role !== 'tool_result'
+        ? []
+        : message.content.flatMap((b, i) =>
+            b.type !== 'text'
+              ? []
+              : i > 0
+                ? [b.text]
+                : (b.text.match(/\[(?:image omitted|no image )[^\]]*\]/g) ?? []),
+          ),
+    ),
+  )
+  const changes = shown
+    .map((texts) => JSON.stringify([...new Set(texts)].sort()))
+    .filter((texts, i, all) => texts !== (all[i - 1] ?? '[]'))
+  expect(rows.map((row) => JSON.stringify([...(row.data as { texts: string[] }).texts].sort()))).toEqual(
+    changes,
+  )
   /** `a+` was shown, `b-` is missing without a word, `c![…]` is missing and its receipt says so. */
   const requests = provider.requests.map((request) =>
     request.messages
