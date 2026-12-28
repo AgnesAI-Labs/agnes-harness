@@ -179,6 +179,16 @@ describe.runIf(posix)('the runner', () => {
     expect(args?.join('\n')).not.toMatch(/synthetic-key|models\.example/)
   })
 
+  it('asks nothing, since nobody may be there to answer', () => {
+    for (const mode of ['smoke', 'full']) expect(run([mode], ready).args).toContain('-y')
+  })
+
+  it('takes a folder of tasks in place of the published dataset', () => {
+    const { args } = run(['full'], { ...ready, DATASET: tmpdir() })
+    expect(args?.slice(0, 3)).toEqual(['run', '-p', tmpdir()])
+    expect(args).not.toContain('-d')
+  })
+
   it('takes five tasks once each for the smoke round', () => {
     const { args } = run(['smoke', '--quiet'], { ...ready, OPENROUTER_PROVIDER: 'one' })
     expect(args?.filter((arg) => arg === '-i')).toHaveLength(5)

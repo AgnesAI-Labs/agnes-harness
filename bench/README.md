@@ -78,7 +78,8 @@ attempt; the key is in AGH's own credential store inside the container and goes 
 | `CONTEXT_WINDOW`, `MAX_OUTPUT_TOKENS` | 1048576, 131072 | What the account declares for the model |
 | `IMAGE_INPUT` | 1 | 0 for a model that takes no pictures |
 | `THINKING_LEVELS` | none | Only for a model name AGH does not know, see below |
-| `DATASET`, `JOBS_DIR`, `JOB_NAME`, `ARTIFACT`, `HARBOR_BIN` | | Where things are |
+| `DATASET` | the published dataset | Another one, or a folder of tasks to try things out |
+| `JOBS_DIR`, `JOB_NAME`, `ARTIFACT`, `HARBOR_BIN` | | Where things are |
 
 **Thinking.** No request carries a thinking field, so the provider's default depth applies; a proxy in between
 must not add one. The reasoning of each reply goes back with the next request. AGH does that for the model names

@@ -45,12 +45,15 @@ case "$MODE" in
     fi
     [ -z "${OPENROUTER_PROVIDER:-}" ] || chosen+=(--ak "openrouter_provider=$OPENROUTER_PROVIDER")
     [ -z "${THINKING_LEVELS:-}" ] || chosen+=(--ak "thinking_levels=$THINKING_LEVELS")
+    # Tasks from a folder are for trying things out; a round that is submitted uses the dataset.
+    source=(-d "$DATASET")
+    [ ! -d "$DATASET" ] || source=(-p "$DATASET")
     echo "job $JOB: $DATASET, $MODEL, $attempts attempts, ${CONCURRENCY:-4} at a time"
-    "$HARBOR" run -d "$DATASET" --agent agh_agent:AghAgent -m "$MODEL" \
+    "$HARBOR" run "${source[@]}" --agent agh_agent:AghAgent -m "$MODEL" \
       --ak "artifact=$ARTIFACT" --ak "image_input=${IMAGE_INPUT:-1}" \
       --ak "context_window=${CONTEXT_WINDOW:-1048576}" --ak "max_output_tokens=${MAX_OUTPUT_TOKENS:-131072}" \
       ${chosen[@]+"${chosen[@]}"} \
-      -k "$attempts" -n "${CONCURRENCY:-4}" --jobs-dir "$JOBS_DIR" --job-name "$JOB" "${@:2}"
+      -k "$attempts" -n "${CONCURRENCY:-4}" --jobs-dir "$JOBS_DIR" --job-name "$JOB" -y "${@:2}"
     python3 "$HERE/summary.py" "$JOBS_DIR/$JOB"
     ;;
   resume)
