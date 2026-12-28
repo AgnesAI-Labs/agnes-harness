@@ -26,7 +26,7 @@ final class VisualStream {
   fileprivate let visible: () -> Bool
   fileprivate var expires: ContinuousClock.Instant
   fileprivate var renewal: ContinuousClock.Instant?
-  fileprivate var verified: ContinuousClock.Instant?
+  fileprivate var pending: VisualFeedbackAction?
   fileprivate var hidden = false
   fileprivate var lit = false
   fileprivate var seq = 0
@@ -104,13 +104,11 @@ final class VisualCoordinator {
 
   func beginTurn(connection: String, turn: String) {
     let prior = lock.withLock { () -> VisualSlot? in
-      if owner?.connection == connection, owner?.turn != turn {
-        return resetLocked()
-      }
+      let previous = owner?.connection == connection && owner?.turn != turn ? resetLocked() : nil
       if turns[connection]?.id != turn {
         turns[connection] = Turn(id: turn, until: now() + .milliseconds(650))
       }
-      return nil
+      return previous
     }
     clearSlot(prior)
   }
@@ -288,7 +286,7 @@ final class VisualCoordinator {
   func post(_ source: VisualStream, seq: Int? = nil, point: CGPoint, event: VisualEvent) {
     let time = now()
     let allowed = lock.withLock {
-      () -> (String, String, Int, CGPoint, VisualGesture)? in
+      () -> VisualFeedbackAction? in
       guard stream === source, time < source.expires, source.seq < Int.max else { return nil }
       let next = seq ?? (source.seq + 1)
       guard next > source.seq else { return nil }
@@ -303,19 +301,36 @@ final class VisualCoordinator {
         gesture = .drag(to: end, milliseconds: durationMs)
       case .release: return nil
       }
-      return (source.slot.connection, source.slot.turn, next, local, gesture)
+      let action = VisualFeedbackAction.point(window: UInt32(source.target.window),
+        owner: source.slot.turn, sequence: next, x: Double(local.x), y: Double(local.y), gesture: gesture)
+      // A fast AX action can finish before the worker validates its first frame.
+      // Never draw early or let an old stream carry a cue into another action.
+      guard source.lit else {
+        source.pending = action
+        return nil
+      }
+      return action
     }
-    guard let allowed else { return }
-    emit(
-      connection: allowed.0,
-      .point(window: UInt32(source.target.window), owner: allowed.1, sequence: allowed.2,
-        x: Double(allowed.3.x), y: Double(allowed.3.y), gesture: allowed.4))
+    if let allowed { emit(connection: source.slot.connection, allowed) }
+  }
+
+  private func takePending(_ source: VisualStream) -> VisualFeedbackAction? {
+    lock.withLock {
+      guard stream === source, !source.hidden, now() < source.expires else { return nil }
+      guard let pending = source.pending else {
+        source.lit = true
+        return nil
+      }
+      source.pending = nil
+      return pending
+    }
   }
 
   func verify(_ source: VisualStream) {
     let start = now()
-    guard lock.withLock({ stream === source && start < source.expires }) else { return }
-    let visible = source.visible()
+    guard lock.withLock({ stream === source }) else { return }
+    // Even a late timer must retire a stale drawing. Never probe an expired lease.
+    let visible = lock.withLock { start < source.expires } && source.visible()
     var light = false
     var clear: VisualSlot?
     lock.withLock {
@@ -331,13 +346,10 @@ final class VisualCoordinator {
           source.renewal = nil
         }
         source.hidden = false
-        source.verified = start
-        if !source.lit {
-          source.lit = true
-          light = true
-        }
+        light = !source.lit
       } else {
         source.hidden = true
+        source.pending = nil
         if source.lit {
           source.lit = false
           clear = source.slot
@@ -346,6 +358,12 @@ final class VisualCoordinator {
     }
     if light {
       emit(connection: source.slot.connection, .light(window: UInt32(source.target.window), owner: source.slot.turn))
+      // Keep new posts on the pending path until the worker finishes sending
+      // the first frame. Hand off to direct posts atomically with the empty
+      // check, and never hold the coordinator lock while writing to the Host.
+      while let pending = takePending(source) {
+        emit(connection: source.slot.connection, pending)
+      }
     }
     if let clear {
       emit(connection: clear.connection, .clear(owner: clear.turn))

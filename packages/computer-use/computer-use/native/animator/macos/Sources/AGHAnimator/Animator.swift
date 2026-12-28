@@ -51,7 +51,7 @@ struct AnimatorInstruction: Decodable {
         let gesture = Self.gesture(instruction.gesture)
       else { break }
       WindowOverlay.shared.showPoint(
-        window, at: CGPoint(x: x, y: y), gesture: gesture, owner: owner, sequence: id)
+        window, at: CGPoint(x: x, y: y), gesture: gesture, owner: owner)
       reply(["id": id])
       return
     case "clear":
