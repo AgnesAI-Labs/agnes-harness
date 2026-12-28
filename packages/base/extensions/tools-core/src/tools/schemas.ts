@@ -68,39 +68,57 @@ export const WriteParams = Type.Object(
 
 const OldText = Type.Optional(Type.String({ minLength: 1 }))
 const NewText = Type.Optional(Type.String())
-export const EditParams = Type.Object(
+const EditNames = { oldText: OldText, newText: NewText, old_string: OldText, new_string: NewText }
+
+/** What the model is shown for `edit`. */
+export const EditModelParams = Type.Object(
   {
     path: Path,
     old_string: OldText,
     new_string: NewText,
     edits: Type.Optional(
-      Type.Array(
-        Type.Object(
-          { oldText: OldText, newText: NewText, old_string: OldText, new_string: NewText },
-          { additionalProperties: false },
-        ),
-        { minItems: 1 },
-      ),
+      Type.Array(Type.Object(EditNames, { additionalProperties: false }), { minItems: 1 }),
     ),
   },
   { additionalProperties: false },
 )
 
+// What a call is checked against. Models carry other names for the two texts over from other tools.
+const AnyEditNames = {
+  ...EditNames,
+  old_text: OldText,
+  new_text: NewText,
+  oldString: OldText,
+  newString: NewText,
+}
+export const EditParams = Type.Object(
+  {
+    path: Path,
+    ...AnyEditNames,
+    edits: Type.Optional(
+      Type.Array(Type.Object(AnyEditNames, { additionalProperties: false }), { minItems: 1 }),
+    ),
+  },
+  { additionalProperties: false },
+)
+type EditItem = { [Name in keyof typeof AnyEditNames]?: string }
+
+/** The one text given under any of `names`; none, or two names for it, is not a text. */
+function oneOf(item: EditItem, ...names: (keyof EditItem)[]): string | undefined {
+  const given = names.filter((name) => item[name] !== undefined)
+  return given.length === 1 ? item[given[0]!] : undefined
+}
+
 // Keep the provider schema flat. Check the mutually exclusive call shapes before reading a file.
 export function parseEdits(args: Static<typeof EditParams>) {
   const edits: { oldText: string; newText: string }[] = []
-  if (args.edits && (args.old_string !== undefined || args.new_string !== undefined)) return { index: null }
-  const items: NonNullable<typeof args.edits> = args.edits ?? [args]
+  if (args.edits && Object.keys(AnyEditNames).some((name) => args[name as keyof EditItem] !== undefined))
+    return { index: null }
+  const items: EditItem[] = args.edits ?? [args]
   for (const [index, item] of items.entries()) {
-    const oldText = item.oldText ?? item.old_string
-    const newText = item.newText ?? item.new_string
-    if (
-      !oldText ||
-      newText === undefined ||
-      (item.oldText !== undefined && item.old_string !== undefined) ||
-      (item.newText !== undefined && item.new_string !== undefined)
-    )
-      return { index: args.edits ? index : null }
+    const oldText = oneOf(item, 'oldText', 'old_string', 'old_text', 'oldString')
+    const newText = oneOf(item, 'newText', 'new_string', 'new_text', 'newString')
+    if (!oldText || newText === undefined) return { index: args.edits ? index : null }
     edits.push({ oldText, newText })
   }
   return edits.length ? { edits } : { index: null }

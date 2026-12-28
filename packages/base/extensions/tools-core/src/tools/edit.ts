@@ -21,7 +21,7 @@ import {
 } from './hidden-paragraphs.js'
 import { withLspNote } from './lsp-note.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
-import { EditParams, parseEdits } from './schemas.js'
+import { EditModelParams, EditParams, parseEdits } from './schemas.js'
 
 // Keep the BOM in the decoded text so an unrelated edit preserves it on writeback.
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -34,6 +34,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
     description:
       'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
     parameters: EditParams,
+    modelParameters: EditModelParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
       isReadOnly: false,

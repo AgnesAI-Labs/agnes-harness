@@ -7,6 +7,7 @@ import {
 import type { RegisteredTool } from '../../registry/tools.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { modelToolSchema } from '../../request/tool-schema.js'
+import { diagnoseCall } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { diagnoseToolArguments } from '../../step/tool-args.js'
 import {
@@ -100,7 +101,7 @@ export function checkModelToolCall(
       events: [],
     }
   }
-  let diagnostic = diagnoseToolArguments(def.parameters, call.args)
+  let diagnostic = diagnoseCall(def, call.args)
   // Name only the fields this turn's shell was shown with; its hidden `description` is still taken.
   if (diagnostic && def.name === 'shell' && def.modelParameters && s.turn && resultOnly(s, s.turn))
     diagnostic = diagnoseToolArguments(def.modelParameters, call.args) ?? diagnostic

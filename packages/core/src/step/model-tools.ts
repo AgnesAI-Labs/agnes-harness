@@ -5,6 +5,7 @@ import type { ModelRecord, Provider } from '@agnes/protocol'
 import { validateAgainst } from '@agnes/protocol'
 import { ModelRecord as ModelRecordSchema } from '@agnes/protocol/gen/model'
 import type { RegisteredTool, RegistrySnapshot } from '../registry/tools.js'
+import { diagnoseToolArguments, type ToolArgumentDiagnostic } from './tool-args.js'
 
 export type ModelInput = readonly ('text' | 'image')[]
 
@@ -68,7 +69,33 @@ export function modelVisibleTool(tool: Pick<ToolDef, 'meta'>, computerUseAllowed
 
 /** Filter model discovery and operation-owned renderers such as the code-mode SDK. */
 export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: boolean): RegistrySnapshot {
-  return narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
+  const visible = narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
+  const edit = visible.byName.get('edit')
+  if (!edit || !takesFurtherNames(edit)) return visible
+  const { modelParameters: parameters, ...rest } = edit
+  const shown = Object.freeze({ ...rest, parameters })
+  const defs = Object.freeze(visible.defs.map((def) => (def.name === edit.name ? shown : def)))
+  return Object.freeze({ ...visible, defs, byName: new Map(visible.byName).set(edit.name, shown) })
+}
+
+/**
+ * The built-in `edit` also takes the names other tools give its two texts. Only calls are checked
+ * against those: every listing, and the answer to a wrong call, names the documented ones.
+ */
+const takesFurtherNames = (
+  tool: RegisteredTool,
+): tool is RegisteredTool & Required<Pick<ToolDef, 'modelParameters'>> =>
+  tool.name === 'edit' &&
+  tool.modelParameters !== undefined &&
+  tool.source.trust === 'builtin' &&
+  tool.source.source === 'agnes/tools-core' &&
+  tool.packageIdentity === '@agnes/base'
+
+/** What is wrong with the arguments of a call, in the names the model was shown. */
+export function diagnoseCall(tool: RegisteredTool, args: unknown): ToolArgumentDiagnostic | undefined {
+  const diagnostic = diagnoseToolArguments(tool.parameters, args)
+  if (!diagnostic || !takesFurtherNames(tool)) return diagnostic
+  return diagnoseToolArguments(tool.modelParameters, args) ?? diagnostic
 }
 
 const JOB_CONTROLS = ['job_output', 'job_list', 'job_kill']

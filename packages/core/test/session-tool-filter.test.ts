@@ -16,7 +16,7 @@ import {
   ToolFilterError,
 } from '../src/step/tool-filter.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sent, textTurn, usage } from './helpers/fake-provider.js'
+import { fakeProvider, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
 
@@ -316,6 +316,90 @@ describe('the edit text of a preset that groups related changes', () => {
       expect(presetToolViews(snapshot, preset)).toBe(snapshot)
       await k.close()
     }
+  })
+})
+
+describe('an edit tool that takes more names than it is shown with', () => {
+  const Text = Type.Optional(Type.String())
+  const shown = Type.Object({ oldText: Text }, { additionalProperties: false })
+  const taken = Type.Object({ oldText: Text, old_text: Text }, { additionalProperties: false })
+  const ran: unknown[] = []
+  const edit = (): ToolDef => ({
+    ...tool('edit', async (args) => {
+      ran.push(args)
+      return { content: [{ type: 'text', text: 'edited' }] }
+    }),
+    parameters: taken,
+    modelParameters: shown,
+  })
+
+  it('shows the documented names everywhere, takes the others, and answers a wrong call with the first', async () => {
+    const calls = [{ old_text: 'a' }, { oldtext: 'a' }]
+    const provider = fakeProvider([
+      toolTurn('list', {}),
+      ...calls.map((args) => toolTurn('edit', args)),
+      toolTurn('nested', {}),
+      textTurn('done'),
+    ])
+    const k = base({ provider })
+    const seen: unknown[] = []
+    k.tools.add(edit(), core)
+    k.tools.add(
+      tool('list', async (_args, ctx) => {
+        seen.push(ctx.tools.list().find((tool) => tool.name === 'edit'))
+        return { content: [{ type: 'text', text: 'listed' }] }
+      }),
+      own,
+    )
+    k.tools.add(
+      tool('nested', async (_args, ctx) => {
+        await ctx.tools.invoke('edit', { old_text: 'b' })
+        const refused = await ctx.tools
+          .invoke('edit', { oldtext: 'b' })
+          .catch((error: Error) => error.message)
+        return { content: [{ type: 'text', text: `nested ${JSON.stringify(refused)}` }] }
+      }),
+      own,
+    )
+    const session = await k.session('names', sessionOpts)
+    try {
+      await prompt(session)
+      expect((await run(session)).reason).toBe('completed')
+      expect(ran).toEqual([{ old_text: 'a' }, { old_text: 'b' }])
+      const results = (await session.scan({ type: 'tool/result', toSeq: session.lastSeq })).map((row) =>
+        JSON.stringify(row.data),
+      )
+      const refusals = results.filter((text) => text.includes('unknown parameter; allowed fields: oldText.'))
+      expect(refusals).toHaveLength(2)
+
+      seen.push(
+        session.toolCatalog().tools.find((tool) => tool.name === 'edit'),
+        session.operationContext().snapshot.byName.get('edit'),
+        session.operationContext().snapshot.defs.find((tool) => tool.name === 'edit'),
+      )
+      for (const tool of seen) {
+        expect(tool).toMatchObject({ name: 'edit', parameters: shown })
+        expect(tool).not.toHaveProperty('modelParameters')
+      }
+      expect(provider.requests[0]?.tools.find((tool) => tool.name === 'edit')).toMatchObject({
+        parameters: JSON.parse(JSON.stringify(shown)),
+      })
+      expect(JSON.stringify(provider.requests)).not.toMatch(/allowed fields[^"]*old_text/)
+      expect(session.currentTools().resolve('edit')).toMatchObject({ parameters: taken })
+    } finally {
+      await k.close()
+    }
+  })
+
+  it('leaves a tool of the same name from another owner as it was registered', async () => {
+    const k = base()
+    k.tools.add(edit(), { ...core, packageIdentity: 'other-package' })
+    const session = await k.session('other', sessionOpts)
+    expect(session.operationContext().snapshot.byName.get('edit')).toMatchObject({
+      parameters: taken,
+      modelParameters: shown,
+    })
+    await k.close()
   })
 })
 

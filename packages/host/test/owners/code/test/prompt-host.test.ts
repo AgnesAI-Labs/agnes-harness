@@ -189,6 +189,9 @@ it.each(['standard', 'hybrid', 'code'] as const)(
         expect(request.system).toContain('class tools:')
         expect(request.system).toContain('async def read(')
         expect(request.system).not.toContain('async def run_code(')
+        // edit takes further names for its two texts; the SDK gives the documented ones.
+        expect(request.system).toContain('old_string')
+        expect(request.system).not.toMatch(/old_text|oldString/)
       }
     } finally {
       await host.close()

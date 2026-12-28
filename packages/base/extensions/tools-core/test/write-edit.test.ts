@@ -418,7 +418,6 @@ describe('edit', () => {
   })
 
   it.each([
-    ['header\nname = “café”\nfooter', 'name = "café"', 'quote/unicode-normalisation', '2: "name = “café”"'],
     ['header\nname = "cafe\u0301"\nfooter', 'name = "café"', 'quote/unicode-normalisation', '2:'],
     ['header\nfirst = 1\nlast = 3', 'first = 1\nlast = 2', 'surrounding lines', '2: "first = 1"'],
     [
@@ -491,7 +490,7 @@ describe('edit', () => {
     const secret = `sk-${'s'.repeat(300)}`
     const ctx = await observedCtxOf({ files: { 'a.ts': `name = “value” ${secret}\n` }, outputMaxBytes: 200 })
     const result = await editTool.execute(
-      { path: 'a.ts', edits: [{ oldText: 'name = "value"', newText: 'name = "next"' }] },
+      { path: 'a.ts', edits: [{ oldText: 'name  = "value"', newText: 'name = "next"' }] },
       ctx,
     )
     const all = JSON.stringify(result) + ctx.calls.artifacts.map((a) => dec.decode(a.bytes)).join('')

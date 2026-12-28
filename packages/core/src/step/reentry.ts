@@ -13,7 +13,7 @@ import { checkDelivery } from '../loop/delivery.js'
 import { type ResolvedToolPolicyEnvelope, resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import { usesLayeredAssembly } from '../request/context-layers.js'
 import { assertThinking } from '../request/derive.js'
-import { modelAllowsTool } from './model-tools.js'
+import { diagnoseCall, modelAllowsTool } from './model-tools.js'
 import { operationDecisionPort } from './operation-decisions.js'
 import type {
   CoreReplacementInputMap,
@@ -25,7 +25,7 @@ import type {
   SessionImpl,
   SlotOperation,
 } from './session.js'
-import { diagnoseToolArguments, toolArgumentFeedback } from './tool-args.js'
+import { toolArgumentFeedback } from './tool-args.js'
 import { recordToolArgumentCheck, restoreToolArgumentRecovery } from './tool-argument-recovery.js'
 import { toolCallPayload } from './tool-call.js'
 import { toolFilterRule } from './tool-filter.js'
@@ -131,7 +131,7 @@ export async function validatedCallPolicy(
   args: unknown,
 ): Promise<ResolvedToolPolicyEnvelope> {
   await restoreToolArgumentRecovery(s)
-  const check = recordToolArgumentCheck(s, def, diagnoseToolArguments(def.parameters, args))
+  const check = recordToolArgumentCheck(s, def, diagnoseCall(def, args))
   if (check.events.length) await s.d.log.append(check.events)
   const argumentError = check.error
   if (argumentError)
