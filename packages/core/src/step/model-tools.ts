@@ -83,7 +83,7 @@ const DIRECT_DESCRIPTIONS: Readonly<Record<string, Readonly<Record<string, strin
   'agnes/jobs': {
     job_output:
       'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
-    job_list: "List this session's background shell jobs and their status.",
+    job_list: "List this session's background shell jobs and persistent shells, with their status.",
     job_kill: 'Stop a background shell job and its process group by jobId.',
   },
 }

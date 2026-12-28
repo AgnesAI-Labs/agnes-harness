@@ -152,7 +152,7 @@ const SHORT: Record<string, string> = {
     'Run a command in the session shell. Long output may be truncated. Set timeoutMs within the deployment limit; foreground timeouts stop the process group (exit 124) unless timeoutToBackground:true. Use background:true or timeoutToBackground:true for long jobs, and job_output/job_list/job_kill to monitor or stop them. Foreground calls can reuse interpreter state; use persistent:false for a fresh command.',
   job_output:
     'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
-  job_list: "List this session's background shell jobs and their status.",
+  job_list: "List this session's background shell jobs and persistent shells, with their status.",
   job_kill: 'Stop a background shell job and its process group by jobId.',
 }
 const FEW_CONTROLS =
