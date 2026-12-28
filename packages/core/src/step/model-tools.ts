@@ -70,6 +70,70 @@ export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: bo
   return narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
 }
 
+const JOB_CONTROLS = ['job_output', 'job_list', 'job_kill']
+
+/** Short usage text for the built-in tools of a fixed tool list, by owning extension. */
+const DIRECT_DESCRIPTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'agnes/tools-core': {
+    read: 'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local PNG/JPEG images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
+    write:
+      'Create or overwrite a file with content. Read a nonempty existing file before overwriting it, or use edit. Set allowShrink:true only when intentionally shrinking a file by more than half.',
+    edit: 'Replace unique text in a file. Pass old_string/new_string for one edit, or edits:[{oldText,newText}] to apply multiple edits in sequence. Each search string must match exactly one location; include surrounding lines if needed.',
+  },
+  'agnes/jobs': {
+    job_output:
+      'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
+    job_list: "List this session's background shell jobs and their status.",
+    job_kill: 'Stop a background shell job and its process group by jobId.',
+  },
+}
+
+/** The shell's text names only the job controls that are offered with it. */
+function directShellDescription(controls: readonly string[]): string {
+  return controls.length === JOB_CONTROLS.length
+    ? [
+        'Run a command in the session shell. Long output may be truncated. Set timeoutMs within the deployment limit; foreground timeouts stop the process group (exit 124) unless timeoutToBackground:true.',
+        'Use background:true or timeoutToBackground:true for long jobs, and job_output/job_list/job_kill to monitor or stop them. Foreground calls can reuse interpreter state; use persistent:false for a fresh command.',
+      ].join(' ')
+    : [
+        'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124.',
+        'Background commands and commands set to continue after a timeout may keep running. Foreground calls can reuse interpreter state. Use persistent:false for a fresh command.',
+        controls.length ? `Available job controls: ${controls.join(', ')}.` : 'No job controls are offered.',
+      ].join(' ')
+}
+
+/**
+ * The model's view of the built-in tools for a recipe that lists the tools-direct section: the same
+ * tools with shorter descriptions. Only the text changes; calls, approvals and argument checks use
+ * the registration. `disclosed` is what a request offers, when that is less than the snapshot.
+ */
+export function directToolViews(
+  snapshot: RegistrySnapshot,
+  promptSections: readonly string[] | undefined,
+  disclosed?: readonly string[],
+): RegistrySnapshot {
+  if (!promptSections?.includes('tools-direct')) return snapshot
+  const controls = JOB_CONTROLS.filter((name) =>
+    disclosed ? disclosed.includes(name) : snapshot.byName.has(name),
+  )
+  const byName = new Map(snapshot.byName)
+  for (const [name, tool] of snapshot.byName) {
+    if (tool.source.trust !== 'builtin' || tool.packageIdentity !== '@agnes/base') continue
+    const { source } = tool.source
+    const description =
+      name === 'shell' && source === 'agnes/tools-core'
+        ? directShellDescription(controls)
+        : DIRECT_DESCRIPTIONS[source]?.[name]
+    if (description) byName.set(name, Object.freeze({ ...tool, description }))
+  }
+  const defs = Object.freeze(snapshot.defs.map((def) => byName.get(def.name) ?? def))
+  if (defs.every((def, i) => def === snapshot.defs[i])) return snapshot
+  const hash = sha256Hex(
+    canonicalJson(defs.map(({ name, description, parameters }) => ({ name, description, parameters }))),
+  )
+  return Object.freeze({ ...snapshot, defs, byName, hash })
+}
+
 /**
  * The turn catalog for a turn nobody attends: tools that need a person present are left out
  * entirely, so the model is neither offered them nor able to call them, and discovery cannot find

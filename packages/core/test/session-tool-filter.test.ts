@@ -3,7 +3,11 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
+import { inferenceAssembly } from '../src/execution/turn/compaction-projection.js'
+import { primaryPrefix } from '../src/execution/turn/compaction-summary.js'
+import { selectRequestTools } from '../src/execution/turn/request-tools.js'
 import { Kernel } from '../src/kernel.js'
+import { directToolViews } from '../src/step/model-tools.js'
 import {
   foldToolFilter,
   mergeToolFilter,
@@ -135,6 +139,124 @@ describe('session tool filter: request and merge', () => {
     })
     expect(foldToolFilter([])).toBe(NO_TOOL_FILTER)
     expect(() => foldToolFilter([{ data: { deny: ['a'] } }, { data: { deny: 5 } }])).toThrow(ToolFilterError)
+  })
+})
+
+/** The whole text of each short description, since that text is what the model is given. */
+const SHORT: Record<string, string> = {
+  read: 'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local PNG/JPEG images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
+  write:
+    'Create or overwrite a file with content. Read a nonempty existing file before overwriting it, or use edit. Set allowShrink:true only when intentionally shrinking a file by more than half.',
+  edit: 'Replace unique text in a file. Pass old_string/new_string for one edit, or edits:[{oldText,newText}] to apply multiple edits in sequence. Each search string must match exactly one location; include surrounding lines if needed.',
+  shell:
+    'Run a command in the session shell. Long output may be truncated. Set timeoutMs within the deployment limit; foreground timeouts stop the process group (exit 124) unless timeoutToBackground:true. Use background:true or timeoutToBackground:true for long jobs, and job_output/job_list/job_kill to monitor or stop them. Foreground calls can reuse interpreter state; use persistent:false for a fresh command.',
+  job_output:
+    'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
+  job_list: "List this session's background shell jobs and their status.",
+  job_kill: 'Stop a background shell job and its process group by jobId.',
+}
+const FEW_CONTROLS =
+  'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124. Background commands and commands set to continue after a timeout may keep running. Foreground calls can reuse interpreter state. Use persistent:false for a fresh command.'
+const jobs = { source: 'agnes/jobs', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
+const core = { ...own, packageIdentity: '@agnes/base' }
+const described = (name: string) => ({
+  ...tool(name),
+  description: `Original ${name}.`,
+  parameters: Type.Object({ [name]: Type.Optional(Type.String({ description: `${name} argument` })) }),
+})
+const descriptions = (tools: readonly { name: string; description?: string }[] = []) =>
+  Object.fromEntries(tools.map((t) => [t.name, t.description]))
+
+describe('direct tool descriptions', () => {
+  const all = [...Object.keys(SHORT), 'grep']
+  const open = async (sections: string[] | undefined, provider = fakeProvider([textTurn('ok')])) => {
+    const preset = presetDefaults()
+    if (sections) preset.model.promptSections = sections
+    const k = base({ preset, provider })
+    for (const name of all) k.tools.add(described(name), name.startsWith('job_') ? jobs : core)
+    return { k, provider, session: await k.session('direct', sessionOpts) }
+  }
+
+  it('gives the seven built-in tools their short text in the request, the catalog and a compaction', async () => {
+    const originals = Object.fromEntries(all.map((name) => [name, `Original ${name}.`]))
+    const plain = await open(undefined)
+    const direct = await open(
+      ['tools-direct'],
+      fakeProvider([batch('read'), textTurn('done'), textTurn('ok')]),
+    )
+    try {
+      for (const { session } of [plain, direct]) {
+        await prompt(session)
+        expect((await run(session)).reason).toBe('completed')
+      }
+      const [before, after] = [plain.provider.requests[0], direct.provider.requests[0]]
+      expect(descriptions(before?.tools)).toEqual(originals)
+      expect(descriptions(after?.tools)).toEqual({ ...originals, ...SHORT })
+      const fields = (request: typeof before) => request?.tools.map(({ description: _text, ...rest }) => rest)
+      expect(fields(after)).toEqual(fields(before))
+      expect(after?.system).toBe(before?.system)
+      // The registration a call runs on keeps its own text.
+      expect(await results(direct.session)).toEqual([expect.objectContaining({ isError: false })])
+      expect(direct.session.currentTools().resolve('read')?.description).toBe('Original read.')
+
+      const catalog = () => descriptions(direct.session.toolCatalog().tools)
+      expect(catalog()).toEqual({ ...originals, ...SHORT })
+      expect(descriptions(plain.session.toolCatalog().tools)).toEqual(originals)
+      // A turn that compacts before its first request has no sent prefix to reuse.
+      await prompt(direct.session)
+      await direct.session.acceptInput()
+      expect(direct.session.turn?.lastPrefix).toBeUndefined()
+      expect((await primaryPrefix(direct.session)).tools).toEqual(after?.tools)
+      const planned = inferenceAssembly(direct.session, direct.session.surface()).ctx.snapshot
+      expect(descriptions(planned.defs)).toEqual({ ...originals, ...SHORT })
+      // A Loop can offer less than the catalog holds.
+      const chosen = selectRequestTools(direct.session, true, ['shell', 'job_list']).snapshot
+      expect(chosen.byName.get('shell')?.description).toBe(
+        `${FEW_CONTROLS} Available job controls: job_list.`,
+      )
+      expect(catalog()).toEqual({ ...originals, ...SHORT })
+    } finally {
+      await plain.k.close()
+      await direct.k.close()
+    }
+  })
+
+  it.each([
+    [['job_output', 'shell'], 'Available job controls: job_output.'],
+    [['shell'], 'No job controls are offered.'],
+  ])('names only the job controls that come with the shell (%j)', async (allow, ending) => {
+    const { k, provider, session } = await open(['tools-direct'])
+    try {
+      await session.setToolFilter({ allow })
+      await prompt(session)
+      expect((await run(session)).reason).toBe('completed')
+      expect(descriptions(provider.requests[0]?.tools).shell).toBe(`${FEW_CONTROLS} ${ending}`)
+      expect(descriptions(session.toolCatalog().tools).shell).toBe(`${FEW_CONTROLS} ${ending}`)
+    } finally {
+      await k.close()
+    }
+  })
+
+  it('leaves tools of another owner alone, and every tool of a recipe that does not list the section', async () => {
+    for (const owner of [
+      { ...core, packageIdentity: 'other-package' },
+      { ...core, trust: 'trusted' as const },
+      { ...core, source: 'agnes/other' },
+    ]) {
+      const k = base()
+      for (const name of Object.keys(SHORT)) k.tools.add(described(name), owner)
+      const snapshot = k.tools.snapshot(1)
+      expect(directToolViews(snapshot, ['tools-direct'])).toBe(snapshot)
+      await k.close()
+    }
+    const { k, session } = await open(['tools-available'])
+    const snapshot = session.currentTools().snapshot(1)
+    expect(directToolViews(snapshot, ['tools-available'])).toBe(snapshot)
+    expect(directToolViews(snapshot, undefined)).toBe(snapshot)
+    const view = directToolViews(snapshot, ['tools-direct'])
+    expect(view.hash).not.toBe(snapshot.hash)
+    expect(view.byName.get('grep')).toBe(snapshot.byName.get('grep'))
+    await k.close()
   })
 })
 
