@@ -6,7 +6,7 @@ import { jobHooks } from '../src/index.js'
 import { ShellJobs } from '../src/registry.js'
 
 /** One background job in an unattended session, on a process that records how it was let go. */
-async function listedJob(release?: () => Promise<void>) {
+async function backgroundJob(release?: () => Promise<void>) {
   const calls: string[] = []
   let exit!: (value: { code: number | null; signal: null }) => void
   const exited = new Promise<{ code: number | null; signal: null }>((done) => {
@@ -54,9 +54,15 @@ async function listedJob(release?: () => Promise<void>) {
   const hooks = jobHooks(jobs)
   const hook = { session, signal, unattended: true } as never
   await createShellTool(jobs).execute({ command: 'serve', background: true, persistent: false }, ctx)
+  return { calls, jobs, ctx, hooks, hook }
+}
+
+/** The same job once the turn has listed it to the model as left running. */
+async function listedJob(release?: () => Promise<void>) {
+  const { hooks, hook, ...job } = await backgroundJob(release)
   const stopping = await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, hook)
   expect(stopping).toMatchObject({ action: 'continue' })
-  return { calls, jobs, ctx, hooks, hook, note: (stopping as { note: string }).note }
+  return { ...job, hooks, hook, note: (stopping as { note: string }).note }
 }
 
 describe('jobs an unattended turn left running', () => {
@@ -75,6 +81,22 @@ describe('jobs an unattended turn left running', () => {
     ['stops a job whose process cannot be let go of', 'close', undefined, ['close']],
   ] as const)('%s', async (_name, reason, release, expected) => {
     const { calls, jobs, ctx, hooks, hook } = await listedJob(release)
+    await hooks.shutdown({ reason }, hook)
+    expect(calls).toEqual(expected)
+    expect(jobs.list(ctx)).toEqual([])
+  })
+
+  // A turn that a limit ended never listed its jobs, so nothing but the Host's own wish keeps them.
+  it.each([
+    ['lets go of a job no turn listed when the Host keeps its jobs', true, 'close', ['release']],
+    ['stops it without that wish', false, 'close', ['close']],
+    ['stops it when its extension is revoked', true, 'revoke', ['close']],
+    ['stops one that cannot outlive the Host', true, 'close', ['close'], false],
+  ] as const)('%s', async (_name, keepAll, reason, expected, releasable = true) => {
+    const { calls, jobs, ctx, hooks, hook } = await backgroundJob(
+      releasable ? async () => undefined : undefined,
+    )
+    jobs.keepAll = keepAll
     await hooks.shutdown({ reason }, hook)
     expect(calls).toEqual(expected)
     expect(jobs.list(ctx)).toEqual([])

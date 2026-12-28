@@ -206,6 +206,7 @@ const bundled = {
     createJobsExtension(
       shellJobsFor(init.signal),
       init.adapters.remoteExec ? { memory: () => undefined } : {},
+      init.keepJobsOnClose,
     ),
   'agnes/tools-search': (): BundledPlugin => toolsSearchExtension,
   'agnes/tools-web': (init: SeamInitContext): BundledPlugin =>

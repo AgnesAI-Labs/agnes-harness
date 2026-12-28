@@ -58,6 +58,8 @@ Background jobs that such a turn started outlive its answer, and nobody is there
 
 For daemon-backed sessions, `agh -p --keep-background-jobs` requests detach before writing the terminal result. If the daemon rejects detach or takes more than one second to confirm, the CLI reports that on stderr. The terminal result and process exit code both describe the completed turn.
 
+With `--standalone` there is no daemon to hand the session to, so the flag lets go of every background job that can outlive the process when the session closes, whether or not the model was shown it. That covers a turn ended by `--timeout`, `--max-turns` or `--max-budget`, which never lists its jobs. What cannot be let go (terminals, jobs on Windows, jobs a sandbox ends with the process) is still stopped. The kept jobs belong to nobody afterwards: stop them yourself. `--ephemeral` refuses the flag.
+
 A schedule or webhook trigger whose unattended policy is **Refuse** (`--unattended refuse`) declares that nobody will answer, so its turns are unattended in the same way. Under the default **Hand off and notify** the owner can answer later in the Web or a bound channel, so those turns stay attended and keep `ask_user_question` and the UI surface tools.
 
 ## Turn limits

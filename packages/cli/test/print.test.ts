@@ -315,8 +315,20 @@ describe('runPrint in text mode', () => {
         params: { sessionId: FAKE_SESSION_ID },
       }),
     )
-    for (const flag of ['--ephemeral', '--standalone'])
-      expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
+    // A home that goes with the run has nowhere to keep them, and only a print run ends by itself.
+    for (const argv of [['-p', '--ephemeral'], ['-p', '--standalone', '--ephemeral'], ['--standalone']])
+      expect(() => parseArgs([...argv, '--keep-background-jobs']), argv.join(' ')).toThrow(
+        '--keep-background-jobs',
+      )
+  })
+
+  it('leaves the session to the private host, which keeps the jobs, instead of detaching from it', async () => {
+    const ep = scriptedEndpoint()
+    const o = io()
+    const argv = ['-p', 'serve', '--standalone', '--keep-background-jobs']
+    expect(await runPrint(await booted(ep), parseArgs(argv), o)).toBe(0)
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.detach')
+    expect(o.err()).not.toContain('detach')
   })
 
   it.each(['success', 'failure', 'timeout', 'signal'])(

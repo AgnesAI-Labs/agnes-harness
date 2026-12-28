@@ -518,7 +518,8 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
         `agh: no turn/end row arrived within ${DRAIN_MS} ms; the reason below is the one the reply carried\n`,
       )
 
-    if (p.keepBackgroundJobs) {
+    // A private host has nobody to hand the session to; it keeps the jobs itself as it closes.
+    if (p.keepBackgroundJobs && !p.standalone) {
       let detached = false
       await settleWithin(
         session.detach().then(() => {

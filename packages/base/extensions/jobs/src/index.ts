@@ -362,7 +362,10 @@ export function createJobsExtension(
     memory?: () => ContainerMemory | undefined
     host?: () => Readonly<{ memoryBytes: number; cpus: number }>
   }> = {},
+  /** The Host's wish that its jobs go on without it, whether or not a turn listed them. */
+  keepAll = false,
 ) {
+  jobs.keepAll = keepAll
   // Where a cgroup memory limit can be read, three things follow from it: the model is told the
   // limits once, it is told when the kernel kills a process at the limit, and each command's shell
   // is marked to be killed before the harness. Without a readable limit none of the three happens,

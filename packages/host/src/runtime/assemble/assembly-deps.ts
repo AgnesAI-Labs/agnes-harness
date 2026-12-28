@@ -57,6 +57,11 @@ export type AssembleDeps = HostPaths &
     audit: AuditSink
     log: Logger
     prompter?: Prompter
+    /**
+     * Whoever started this Host wants its background jobs to go on without it: closing a session
+     * lets go of every job that can outlive the Host instead of stopping it.
+     */
+    keepJobsOnClose?: boolean
     signal?: AbortSignal
     clock?: () => number
     /** Advisory invalidation after a durable profile decision change. */

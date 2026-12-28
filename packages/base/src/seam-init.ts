@@ -225,6 +225,8 @@ export type SeamInitContext = {
   childControl?: ChildWorktreePort
   /** Present only after seam assembly; ecosystem extensions must not substitute adapters.exec. */
   sandbox?: SandboxSeam
+  /** The Host was asked to leave its background jobs running when a session closes. */
+  keepJobsOnClose?: boolean
   /** Connects the refinement tools to the host's managed refinement; supplied only to agnes/refine. */
   refinementRuns?: ConnectRefinement
   /**

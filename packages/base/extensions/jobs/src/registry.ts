@@ -72,6 +72,8 @@ export class ShellJobs {
   private readonly closes = new Map<string, Promise<void>>()
   /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
   readonly kept = new KeptJobs()
+  /** Set where the Host was asked to leave its jobs running: session close lets every one it can go. */
+  keepAll = false
   /** Set by the jobs extension where a container memory limit can be read: what the kernel killed at it. */
   oom?: import('./oom-notice.js').OomNotice
   /** Set with `oom`: the first line of each command's shell. */
@@ -779,7 +781,9 @@ export class ShellJobs {
   private async closeOwner(ownerKey: string, releaseKept: boolean): Promise<void> {
     this.closing.add(ownerKey)
     await Promise.allSettled([...(this.starting.get(ownerKey) ?? [])])
-    await this.kept.drainOwner(ownerKey, this.sessions.get(ownerKey), releaseKept)
+    const jobs = this.sessions.get(ownerKey)
+    if (releaseKept && this.keepAll) this.kept.add(ownerKey, [...(jobs?.keys() ?? [])], jobs)
+    await this.kept.drainOwner(ownerKey, jobs, releaseKept)
     this.sessions.delete(ownerKey)
     this.directChildren.delete(ownerKey)
     this.descendants.delete(ownerKey)
