@@ -74,6 +74,8 @@ export class ShellJobs {
   readonly kept = new KeptJobs()
   /** Set where the Host was asked to leave its jobs running: session close lets every one it can go. */
   keepAll = false
+  /** Per session and lane, whether the request behind its last shell call offered job_output, where known. */
+  readonly outputOffered = new Map<string, boolean>()
   /** Set by the jobs extension where a container memory limit can be read: what the kernel killed at it. */
   oom?: import('./oom-notice.js').OomNotice
   /** Set with `oom`: the first line of each command's shell. */
@@ -554,10 +556,10 @@ export class ShellJobs {
     const shell = job.view.sessionId ? jobs?.get(job.view.sessionId) : undefined
     if (shell && shell.view.status !== 'running') shell.shownInline = true
   }
-  /** The completions the model has not been told about yet, each returned once. */
-  announceCompletions(ctx: JobOwner): ShellJobView[] {
+  /** The completions the model has not been told about yet, each returned once; `due` limits which. */
+  announceCompletions(ctx: JobOwner, due: (job: ShellJobView) => boolean = () => true): ShellJobView[] {
     const told = this.told.get(owner(ctx))
-    const fresh = this.completions(ctx).filter((job) => !told?.has(job.id))
+    const fresh = this.completions(ctx).filter((job) => !told?.has(job.id) && due(job))
     if (fresh.length)
       this.markTold(
         owner(ctx),

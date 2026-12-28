@@ -55,23 +55,36 @@ async function runTurn(
   jobs: ShellJobs,
   script: Script[],
   tools: ToolDef[],
-  o: { hook?: boolean; limitsLine?: string } = {},
+  o: {
+    hook?: boolean
+    limitsLine?: string
+    unattended?: boolean
+    during?: (call: number) => Promise<void>
+  } = {},
 ) {
   const registry = new ToolRegistry()
   for (const tool of tools) registry.add(tool, { source: 'agnes/jobs', trust: 'builtin' })
   const provider = fakeProvider(script)
+  const { infer } = provider
+  // What happens while the model is writing: its request has gone out and its reply is not complete.
+  if (o.during)
+    provider.infer = async function* (request, ...rest) {
+      await o.during!(provider.requests.length + 1)
+      yield* infer(request, ...rest)
+    }
   const { session, log } = await openSession({ key: SESSION, provider, registry })
   if (o.hook !== false) {
     const engine = new HookEngine({ diag: () => undefined, onFailure: () => undefined, platform })
-    engine.on('context', jobHooks(jobs, o.limitsLine ? { limitsLine: o.limitsLine } : {}).context, {
-      source: 'agnes/jobs',
-      trust: 'builtin',
-    })
+    const hooks = jobHooks(jobs, o.limitsLine ? { limitsLine: o.limitsLine } : {})
+    const source = { source: 'agnes/jobs', trust: 'builtin' } as const
+    engine.on('context', hooks.context, source)
+    engine.on('turn_stopping', hooks.turn_stopping, source)
     session.hooks = new SessionHookPort(engine, {
       context: () => ({
         session: { key: SESSION, lane: 'main', workspaceRoot: '/w' },
         lease: { expiresAt: '2099-01-01T00:00:00Z', scope: {}, budget: { remaining: 10 } },
         replayed: false,
+        ...(o.unattended ? { unattended: true } : {}),
         signal: new AbortController().signal,
         log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
       }),
@@ -127,6 +140,28 @@ it('tells the model a background job ended on the very next request, once, and a
       'assistant',
       'tool_result',
     ])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each([
+  ['asks an unattended turn for one more reply', true, 3],
+  ['lets an attended turn end', false, 2],
+])('%s when a job ended while the model wrote its answer', async (_name, unattended, count) => {
+  const jobs = new ShellJobs()
+  try {
+    const job = await backgroundJob(jobs)
+    // The job ends while the second request, which ends the turn, is being answered.
+    const during = async (call: number) => {
+      if (call === 2) await job.end(3)
+    }
+    const script = [toolTurn('read', { path: 'a' }), textTurn('answer'), textTurn('answer with the result')]
+    const { requests } = await runTurn(jobs, script, [readTool()], { unattended, during })
+    expect(requests).toHaveLength(count)
+    const about = requests.map((request) => texts(request).filter((text) => text.includes(job.id)))
+    const note = `Before you finish: this background job has ended since your last request: ${job.id}: failed (exit 3). Read its output with job_output if your answer depends on it.`
+    expect(about).toEqual([[], [], [expect.stringContaining(note)]].slice(0, count))
   } finally {
     await jobs.dispose()
   }

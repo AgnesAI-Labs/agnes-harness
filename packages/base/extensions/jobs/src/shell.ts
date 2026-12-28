@@ -18,7 +18,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
-import { type OomWatch, oomFor, withOomLines } from './oom-notice.js'
+import { type OomWatch, oomFor, oomKey, withOomLines } from './oom-notice.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
@@ -130,6 +130,9 @@ async function runShellCall(
   watch?: OomWatch,
 ): Promise<ToolResult> {
   let id: string | undefined
+  // A stop hook sees no tool list, so what it may advise about these jobs is noted here.
+  const offer = ctx.tools?.availability?.('job_output').status
+  if (offer) jobs.outputOffered.set(oomKey(ctx), offer === 'offered')
   try {
     // An opt-in preset shell_observation_ms yields long foreground commands into background jobs
     // unless the caller explicitly asks for termination (timeoutToBackground: false). Without it,

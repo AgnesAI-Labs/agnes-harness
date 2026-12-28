@@ -966,7 +966,7 @@ it('lists the jobs an unattended turn leaves running before it ends, once', asyn
     // A job that already ended is not listed.
     Object.assign(tool.session, { toolUseId: 'second' })
     const done = await jobs.start('true', tool.cwd, tool)
-    await jobs.kill(tool, done.id)
+    await createJobTools(jobs)[2]!.execute({ jobId: done.id }, tool)
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
   } finally {
     await jobs.dispose()
@@ -1033,6 +1033,104 @@ it('announces each ended job once, and never one whose end a tool result already
     expect(await context()).toEqual(notice(`Jobs completed: ${lint.id}: failed (exit 2)`))
     // Another lane of the session owns none of these.
     expect(await context({ ...tool.session, lane: 'other' })).toEqual({ refreshOnRequest: true })
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+// A job that ended while the model wrote its last message had no next request to be announced in, so
+// an unattended run answered without its result.
+it('tells an unattended turn about to end which jobs ended since its last request, each once', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'ended' })
+  const opened = fakeProcesses(tool)
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  const hooks = jobHooks(jobs)
+  const at = (unattended: boolean) =>
+    ({
+      session: tool.session,
+      signal: tool.signal,
+      ...(unattended ? { unattended } : {}),
+    }) as unknown as HookContext
+  const stop = (unattended = true) =>
+    hooks.turn_stopping({ turn: 1, step: 4, proposedReason: 'completed' }, at(unattended))
+  const read = createJobTools(jobs)[1]!
+  try {
+    const started: ShellJobView[] = []
+    for (let n = 0; n < 6; n++) started.push(await jobs.start(`make ${n}`, tool.cwd, call(`${n}`)))
+    const ids = started.map((job) => job.id)
+    // The jobs still running are listed first, so that only ended ones are left to report.
+    expect(await stop()).toMatchObject({ action: 'continue' })
+    expect(await stop()).toEqual({ action: 'stop' })
+    await opened[0]!.end(1)
+    expect(await stop()).toEqual({
+      action: 'continue',
+      note: `Before you finish: this background job has ended since your last request: ${ids[0]}: failed (exit 1). Read its output with job_output if your answer depends on it.`,
+    })
+    expect(await stop()).toEqual({ action: 'stop' })
+    // Nor does the next request repeat it.
+    expect(await hooks.context({} as never, at(true))).toEqual({ refreshOnRequest: true })
+    await opened[1]!.end(0)
+    await opened[2]!.end(2)
+    expect(await stop()).toEqual({
+      action: 'continue',
+      note: `Before you finish: these background jobs have ended since your last request: ${ids[1]}: completed (exit 0), ${ids[2]}: failed (exit 2). Read their output with job_output if your answer depends on it.`,
+    })
+    // Announced with a request, or read by the model: it knows.
+    await opened[3]!.end(0)
+    expect(JSON.stringify(await hooks.context({} as never, at(true)))).toContain(ids[3])
+    await opened[4]!.end(0)
+    await read.execute({ jobId: ids[4]! }, tool)
+    expect(await stop()).toEqual({ action: 'stop' })
+    // An attended turn ends as before, and the next request still announces the job.
+    await opened[5]!.end(0)
+    expect(await stop(false)).toEqual({ action: 'stop' })
+    expect(JSON.stringify(await hooks.context({} as never, at(false)))).toContain(ids[5])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('leaves a terminal the user opened to the next request when an unattended turn ends', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'human' })
+  const opened = fakeProcesses(tool)
+  const hooks = jobHooks(jobs)
+  const at = { session: tool.session, signal: tool.signal, unattended: true } as unknown as HookContext
+  try {
+    const terminal = await jobs.openTerminal(tool, 'bash', tool.cwd, undefined, true, 'human')
+    await opened[0]!.end(0)
+    expect(await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, at)).toEqual({
+      action: 'stop',
+    })
+    expect(jobs.announceCompletions(tool).map((job) => job.id)).toEqual([terminal.id])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each([
+  ['offered', true],
+  ['discoverable', false],
+  [undefined, true],
+] as const)('names job_output for an ended job when the session has it as %s: %s', async (status, named) => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'offers' })
+  const opened = fakeProcesses(tool)
+  if (status) Object.assign(tool.tools, { availability: () => ({ status }) })
+  const at = { session: tool.session, signal: tool.signal, unattended: true } as unknown as HookContext
+  try {
+    const { details } = await runShellJob(
+      jobs,
+      { command: 'make', background: true, persistent: false },
+      tool,
+    )
+    await opened[0]!.end(0)
+    const stopped = await jobHooks(jobs).turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, at)
+    expect(stopped).toEqual({
+      action: 'continue',
+      note: `Before you finish: this background job has ended since your last request: ${(details as { jobId: string }).jobId}: completed (exit 0).${named ? ' Read its output with job_output if your answer depends on it.' : ''}`,
+    })
   } finally {
     await jobs.dispose()
   }

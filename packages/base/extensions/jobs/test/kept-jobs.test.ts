@@ -160,6 +160,50 @@ describe('jobs an unattended turn left running', () => {
     expect(calls.sort()).toEqual(['close y', 'close z', 'release x'])
   })
 
+  it('says in one note which job ended and which still runs', async () => {
+    const { jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
+    let end!: (value: { code: number; signal: null }) => void
+    const run = async (name: string, exited: SandboxProcess['exited']) => {
+      const known = new Set(jobs.list(ctx).map((job) => job.id))
+      await createShellTool(jobs).execute({ command: name, background: true, persistent: false }, {
+        ...ctx,
+        session: { ...ctx.session, toolUseId: name },
+        sandbox: {
+          openProcess: async () => ({
+            pid: 4244,
+            exited,
+            onOutput: () => () => undefined,
+            write: async () => undefined,
+            resize: async () => undefined,
+            signal: async () => undefined,
+            close: async () => undefined,
+            release: async () => undefined,
+          }),
+        },
+      } as unknown as ToolContext)
+      return jobs.list(ctx).find((job) => !known.has(job.id))!.id
+    }
+    const build = await run(
+      'build',
+      new Promise((done) => {
+        end = done
+      }),
+    )
+    const server = await run('server', new Promise(() => undefined))
+    end({ code: 2, signal: null })
+    await new Promise((settled) => setTimeout(settled, 0))
+    const stop = () => hooks.turn_stopping({ turn: 1, step: 2, proposedReason: 'completed' }, hook)
+    const both = await stop()
+    expect(both).toMatchObject({ action: 'continue' })
+    expect((both as { note: string }).note.split('\n')).toEqual([
+      `Before you finish: this background job has ended since your last request: ${build}: failed (exit 2). Read its output with job_output if your answer depends on it.`,
+      expect.stringContaining(
+        `nobody will stop it after your answer: ${server} (server). Stop with job_kill`,
+      ),
+    ])
+    expect(await stop()).toEqual({ action: 'stop' })
+  })
+
   it('stops a job the model killed after it was listed', async () => {
     const { calls, jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
     await jobs.kill(ctx, jobs.list(ctx)[0]!.id)

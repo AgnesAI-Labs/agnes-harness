@@ -243,6 +243,19 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },
 })
 
+/** A job the model started itself: a command or a terminal, not a child agent or something the user opened. */
+const isModelJob = (job: ShellJobView) =>
+  job.owner === 'agent' && (job.kind === 'shell' || job.kind === 'pty')
+
+const endedJobs = (jobs: readonly ShellJobView[]) =>
+  jobs.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')
+
+const endedJobsNote = (jobs: readonly ShellJobView[], outputOffered: boolean) => {
+  const one = jobs.length === 1
+  const advice = ` Read ${one ? 'its' : 'their'} output with job_output if your answer depends on it.`
+  return `Before you finish: ${one ? 'this background job has' : 'these background jobs have'} ended since your last request: ${endedJobs(jobs)}.${outputOffered ? advice : ''}`
+}
+
 const namedJobs = (jobs: readonly ShellJobView[]) =>
   jobs.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
 
@@ -265,11 +278,13 @@ const boundJobsNote = (jobs: readonly ShellJobView[]) =>
  * whenever another contributor's line changed. Jobs whose end a tool result already showed (a
  * foreground command, a read of a finished job, a kill) are left out.
  *
- * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs): jobs it leaves running
- * outlive the answer with nobody to stop them, and may disturb whatever runs next. Whether one is a
- * server the task asked to keep up cannot be told from the job, so the model is shown each
- * still-running job once and decides. A job that has to end with the session (a terminal, any job on
- * Windows) is named as such, so that the model does not count on it afterwards.
+ * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs). A job that ended while the
+ * model wrote its last message has no next request to be announced with, so the turn goes on once to
+ * say so; the `context` notice does not repeat it. Jobs the turn leaves running outlive the answer
+ * with nobody to stop them, and may disturb whatever runs next. Whether one is a server the task
+ * asked to keep up cannot be told from the job, so the model is shown each still-running job once
+ * and decides. A job that has to end with the session (a terminal, any job on Windows) is named as
+ * such, so that the model does not count on it afterwards.
  */
 export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string | undefined }> = {}) {
   const notices = new Map<string, string>()
@@ -281,11 +296,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
     async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
       const key = keyOf(ctx)
       const ended = jobs.announceCompletions(ownerOf(ctx))
-      if (ended.length)
-        notices.set(
-          key,
-          `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
-        )
+      if (ended.length) notices.set(key, `Jobs completed: ${endedJobs(ended)}`)
       const notice = notices.get(key)
       // The container's limits: one line, the same on every request, so it is sent once. A kill at
       // the memory limit that no tool result has reported reaches the model with this request.
@@ -314,14 +325,9 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       const seen = listed.get(key) ?? new Set<string>()
       const running = jobs
         .list(ownerOf(ctx))
-        .filter(
-          (job) =>
-            job.status === 'running' &&
-            job.owner === 'agent' &&
-            (job.kind === 'shell' || job.kind === 'pty') &&
-            !seen.has(job.id),
-        )
-      if (!running.length) return { action: 'stop' }
+        .filter((job) => job.status === 'running' && isModelJob(job) && !seen.has(job.id))
+      const ended = jobs.announceCompletions(ownerOf(ctx), isModelJob)
+      if (!running.length && !ended.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
       // The note says what becomes of each job once the session closes, and session close does that.
@@ -334,6 +340,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       return {
         action: 'continue',
         note: [
+          ...(ended.length ? [endedJobsNote(ended, jobs.outputOffered.get(key) ?? true)] : []),
           ...(leaving.length ? [boundJobsNote(leaving)] : []),
           ...(staying.length ? [keptJobsNote(staying)] : []),
         ].join('\n'),
@@ -342,6 +349,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
     async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane, payload.reason === 'close')
       notices.delete(keyOf(ctx))
+      jobs.outputOffered.delete(keyOf(ctx))
       oomNotices.delete(keyOf(ctx))
       jobs.oom?.forget(keyOf(ctx))
       listed.delete(keyOf(ctx))
