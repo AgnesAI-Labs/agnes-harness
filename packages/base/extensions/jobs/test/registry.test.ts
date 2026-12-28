@@ -712,6 +712,12 @@ it.each<[string, JobFacts, string]>([
     }),
     'job-1 child running 4m20s (view only) review the diff',
   ],
+  // Only a job the user started says so; the model's own jobs carry no mark.
+  [
+    'a terminal the user opened',
+    facts({ view: { owner: 'human', kind: 'pty', status: 'running', command: 'bash' } }),
+    'job-1 pty running 4m20s (opened by the user) bash',
+  ],
   // An idle child waits for its next turn: it has neither ended nor been running since it started.
   [
     'an idle child',

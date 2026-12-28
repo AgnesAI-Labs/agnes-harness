@@ -59,7 +59,7 @@ function otherDirectory(dir: string, cwd: string): string | undefined {
  * One job on one line. A plain command shows its id, status, run time or exit code, and how it
  * starts; anything else is written only where it applies: the kind of another job (a persistent
  * shell's id is the `sessionId` that keeps using it), a command that ended before the processes it
- * backgrounded, a child that cannot be stopped from here, and another directory.
+ * backgrounded, a child that cannot be stopped from here, a job the user opened, and another directory.
  */
 export function jobLine(job: JobFacts, cwd: string, now: number): string {
   const { view } = job
@@ -79,6 +79,7 @@ export function jobLine(job: JobFacts, cwd: string, now: number): string {
       ? [`(command ended exit=${view.foregroundCode}, its background processes still run)`]
       : []),
     ...(job.readOnly ? ['(view only)'] : []),
+    ...(view.owner === 'human' ? ['(opened by the user)'] : []),
     ...(dir === undefined ? [] : [`in ${dir.replace(/[\r\n]+/g, ' ')}`]),
     command.length > LISTED_COMMAND ? `${command.slice(0, LISTED_COMMAND).join('')}…` : command.join(''),
   ].join(' ')
