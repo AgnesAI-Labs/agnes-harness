@@ -96,8 +96,23 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS"
 unset KC_PASS
 
 identities=$(security find-identity -v -p codesigning "$KEYCHAIN")
-printf '%s\n' "$identities" | grep -Fq "$FINGERPRINT"
-printf '%s\n' "$identities" | grep -Fq "$IDENTITY"
+if ! printf '%s\n' "$identities" | grep -Fq "$FINGERPRINT"; then
+  g2_cer="$work/DeveloperIDG2CA.cer"
+  g2_sha256="f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a"
+  /usr/bin/curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$g2_cer"
+  actual_g2_sha256=$(/usr/bin/shasum -a 256 "$g2_cer" | awk '{print $1}')
+  if [[ "$actual_g2_sha256" != "$g2_sha256" ]]; then
+    echo "Downloaded DeveloperIDG2CA.cer SHA-256 mismatch: expected=${g2_sha256} actual=${actual_g2_sha256}." >&2
+    exit 1
+  fi
+  security import "$g2_cer" -k "$KEYCHAIN" -T /usr/bin/codesign
+  identities=$(security find-identity -v -p codesigning "$KEYCHAIN")
+fi
+if ! printf '%s\n' "$identities" | grep -Fq "$FINGERPRINT" || ! printf '%s\n' "$identities" | grep -Fq "$IDENTITY"; then
+  echo "Expected valid Developer ID identity '${IDENTITY}' (${FINGERPRINT}) not found in temporary keychain:" >&2
+  printf '%s\n' "$identities" >&2
+  exit 1
+fi
 
 if [[ "$NOTARY_MODE" == "api-key" ]]; then
   [[ -f "$keys/notary-key.p8" && ! -L "$keys/notary-key.p8" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER_ID" ]] || {

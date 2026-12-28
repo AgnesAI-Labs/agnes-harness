@@ -282,5 +282,6 @@ describe('macOS DMG installer builder (installer-macos.mjs)', () => {
         },
       }),
     ).rejects.toThrow(/DMG notarization was not accepted.*Invalid/)
+    expect(existsSync(outDmg)).toBe(false)
   })
 })

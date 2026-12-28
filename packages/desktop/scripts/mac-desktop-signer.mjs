@@ -81,32 +81,33 @@ function collectFrameworkEntries(frameworksDir) {
     return { frameworkMachOs, frameworkDirs, helperApps, looseMachOs }
   }
 
-  const walk = (dir, insideFramework) => {
+  const walk = (dir, frameworkStem) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue
       const fullPath = join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (entry.name.endsWith('.app') && !insideFramework) {
+        if (entry.name.endsWith('.app') && !frameworkStem) {
           helperApps.push(fullPath)
           continue
         }
         if (entry.name.endsWith('.framework')) {
           frameworkDirs.push(fullPath)
-          walk(fullPath, true)
+          walk(fullPath, entry.name.slice(0, -'.framework'.length))
           continue
         }
-        walk(fullPath, insideFramework)
+        walk(fullPath, frameworkStem)
       } else if (entry.isFile()) {
         if (SKIPPED_ARCHIVE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
+        if (frameworkStem && entry.name === frameworkStem) continue
         if (isMachOFile(fullPath)) {
-          if (insideFramework) frameworkMachOs.push(fullPath)
+          if (frameworkStem) frameworkMachOs.push(fullPath)
           else looseMachOs.push(fullPath)
         }
       }
     }
   }
 
-  walk(frameworksDir, false)
+  walk(frameworksDir, null)
   frameworkMachOs.sort(compareDeepestFirst)
   looseMachOs.sort(compareDeepestFirst)
   frameworkDirs.sort(compareDeepestFirst)

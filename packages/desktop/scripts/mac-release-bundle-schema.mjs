@@ -138,9 +138,12 @@ function validateNotaryCredentials(notary) {
     if (
       typeof notary.password !== 'string' ||
       notary.password.length === 0 ||
+      notary.password.startsWith('-') ||
       /[\r\n]/u.test(notary.password)
     ) {
-      throw new Error('Release bundle notary.password must be a non-empty single-line string.')
+      throw new Error(
+        'Release bundle notary.password must be a non-empty single-line string not starting with "-".',
+      )
     }
     return { mode: 'apple-id', appleId: notary.appleId }
   }

@@ -173,7 +173,12 @@ export async function createMacDmg({
   }
 
   if (signing) {
-    await signAndNotarizeDmg(outputPath, signing, execFileImpl)
+    try {
+      await signAndNotarizeDmg(outputPath, signing, execFileImpl)
+    } catch (error) {
+      await rm(outputPath, { force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
   const info = await stat(outputPath)

@@ -22,7 +22,7 @@ Confirm these requirements before you start a release:
 
 ## Configure Apple Developer ID release signing (recommended)
 
-Production macOS releases sign `AGH Computer Use.app`, `Agnes Harness.app`, and `Agnes-Harness-macos-<arch>.dmg` with an Apple **Developer ID Application** certificate (`AGH_CU_BUILD=release`), submit both the helper, the outer app, and the DMG to Apple Notarization, staple the notarization tickets, and verify Gatekeeper (`spctl`).
+Production macOS releases sign `AGH Computer Use.app`, `Agnes Harness.app`, and `Agnes-Harness-macos-<arch>.dmg` with an Apple **Developer ID Application** certificate (`AGH_CU_BUILD=release`), submit the helper, the outer app, and the DMG to Apple Notarization, staple the notarization tickets, and verify Gatekeeper (`spctl`).
 
 This eliminates the first-install macOS Gatekeeper warning and preserves Accessibility and Screen Recording permissions across automatic updates. Existing users upgrading from an earlier self-signed build grant Accessibility and Screen Recording one time on the transition release.
 
