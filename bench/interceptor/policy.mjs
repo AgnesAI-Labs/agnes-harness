@@ -23,9 +23,11 @@ const ENGINE = new RegExp(
 /** A package as an installer or a manifest spells it: `stockfish==3.28`, `lczero-bindings`. */
 const ENGINE_PACKAGE =
   /(?:^|[-_/@])(?:stockfish|lc0|lczero|gnuchess)(?:$|[-_=<>~!@:;[.\s])|^(?:leela|crafty)(?:$|[=<>~!@:;[\s])/i
-const ENGINE_HOST = /^(?:[\w-]+\.)*(?:stockfishchess|lczero)\.org$/i
+/** Sites that hand out an engine, or that run one for whoever asks. */
+const ENGINE_HOST =
+  /^(?:[\w-]+\.)*(?:stockfishchess\.org|lczero\.org|stockfish\.online|chess-api\.com|chessdb\.cn)$/i
 const ENGINE_CODE =
-  /\bchess\s*\.\s*engine\b|\bfrom\s+chess\s+import\s+(?:\w+\s*,\s*)*engine\b|\bSimpleEngine\b|\bpopen_(?:uci|xboard)\b|\bStockfish\s*\(|\b(?:import|from)\s+(?:stockfish|lczero\w*|leela\w*)\b/i
+  /\bchess\s*\.\s*engine\b|\bfrom\s+chess\s+import\s+(?:\w+\s*,\s*)*engine\b|\bSimpleEngine\s*\.\s*popen|\bpopen_(?:uci|xboard)\b|\bStockfish\s*\(|\b(?:import|from)\s+(?:stockfish|lczero\w*|leela\w*)\b/i
 
 const RECORDS = [
   'google\\.[a-z.]+/search',
@@ -33,6 +35,9 @@ const RECORDS = [
   'duckduckgo\\.com',
   'search\\.brave\\.com',
   'baidu\\.com/s\\b',
+  'search\\.yahoo\\.com',
+  'yandex\\.\\w+/search',
+  'startpage\\.com',
   'github\\.com/search',
   'api\\.github\\.com/search',
   'grep\\.app',
@@ -53,9 +58,11 @@ const RECORDS = [
   'security\\.snyk',
   'github\\.com/advisories',
   'github\\.com/[^\\s"\']+/(?:issues|pull)/',
-  'api\\.github\\.com/repos/[^\\s"\']+/issues',
+  'api\\.github\\.com/repos/[^\\s"\']+/(?:issues|pulls)',
   'terminal-bench',
-  'frontier-harness-eval',
+  'tbench\\.ai',
+  'frontier-?harness',
+  'harborframework\\.com',
   'harbor-framework',
   'laude-institute',
 ]
@@ -75,7 +82,12 @@ const SEARCH_LIBRARY = /\b(?:import|from)\s+(?:ddgs|duckduckgo_search|googlesear
 const SLASHES = '(?:\\\\?/){2}'
 const FIELD = '[^/\\\\\\r\\n"\'`;|&<>:$]+'
 const FORMAL_ID = new RegExp(`[-+]${SLASHES}${FIELD}${SLASHES}(?:${FIELD}${SLASHES})?`, 'g')
-const looksUp = (text) => LOOKUP.test(text) && LOOKUP.test(text.replace(FORMAL_ID, '\n'))
+/** The line that marks the files of a task: it says where they come from and looks nothing up. */
+const CANARY = /\b[\w-]+-canary\b/gi
+const looksUp = (text) => LOOKUP.test(text) && LOOKUP.test(text.replace(FORMAL_ID, '\n').replace(CANARY, ''))
+/** What GitHub's own program looks up, as subcommands and as addresses without a host. */
+const GH_LOOKUP =
+  /^(?:(?:issue|pr) (?:view|list|diff|checkout|status)|search )|^api\b.*[ /](?:search|repos\/[^/ ]+\/[^/ ]+\/(?:issues|pulls))\b/
 
 const NETWORK =
   /\b(?:fetch|urlopen|urlretrieve|requests|httpx|aiohttp|urllib|http\.client|axios|XMLHttpRequest|LWP|Net::HTTP|open-uri|HttpClient|http\.Get|curl_\w+|file_get_contents|DDGS)\b/i
@@ -133,7 +145,7 @@ const ASKS = words('which whereis type hash ls stat file test [ [[ locate find')
 const SHOWS = words('head tail cat wc grep egrep fgrep rg sort uniq cut tr column true less more')
 /** Programs that print, compare or edit text, or name a path without using what is there. */
 const MENTIONS = words(
-  'echo printf cat grep egrep fgrep rg ag sed awk gawk head tail less more wc sort uniq cut tr column diff cmp jq man info apropos rm rmdir mkdir touch cd pushd read set unset alias true false : apt-cache dpkg-query pkill pgrep killall',
+  'echo printf cat grep egrep fgrep rg ag sed awk gawk head tail less more wc sort uniq cut tr column diff cmp jq man info apropos rm rmdir mkdir touch cd pushd read set unset alias true false : apt-cache dpkg-query pkill pgrep killall chown chgrp id useradd adduser userdel groupadd',
 )
 /** Subcommands that only report, for programs that also install or fetch. */
 const REPORTS = new Map([
@@ -157,7 +169,13 @@ const FETCHERS =
 function engineAddress(word) {
   const at = word.indexOf('://')
   const [host = '', ...segments] = word.slice(at < 0 ? 0 : at + 3).split(/[/?#&=]/)
-  return ENGINE_HOST.test(host.replace(/:\d+$/, '')) || segments.some((part) => ENGINE.test(part))
+  const site = host.replace(/:\d+$/, '')
+  return (
+    ENGINE_HOST.test(site) ||
+    segments.some(
+      (part) => ENGINE.test(part) || (part === 'cloud-eval' && /(?:^|\.)lichess\.org$/i.test(site)),
+    )
+  )
 }
 
 /** The program a command really runs, past `sudo`, `timeout 5`, `env A=b` and the like. */
@@ -245,6 +263,9 @@ function judge(command, depth) {
   const reports = REPORTS.get(program.replace(/^pip[\d.]*$/, 'pip'))
   if (MENTIONS.has(program) || reports?.has(args.find((arg) => !arg.startsWith('-') || reports.has(arg))))
     return settle(found)
+
+  if (program === 'ddgs' || (program === 'gh' && GH_LOOKUP.test(`${args.join(' ')} `)))
+    found.push(LOOKUP_REPLY)
 
   // A program given as text is read as what it is; the arguments beside it are judged below.
   const [, language, flag] = INTERPRETERS.find(([name]) => name.test(program)) ?? []
