@@ -17,7 +17,7 @@ function rules(): { selectors: string[]; body: string }[] {
 const ruleBody = (selector: string) => rules().find((rule) => rule.selectors.includes(selector))?.body
 
 describe('home page layout', () => {
-  it('shares a shrinking 776px column across chat, composer and marketplace', () => {
+  it('shares a shrinking 776px column across chat, composer and default plugin views', () => {
     expect(css).toContain('--chat-content-width: 776px;')
     expect(css).toContain('--composer-card-max-width: var(--chat-content-width);')
     expect(ruleBody('.home-page[data-testid="home-page-plugins"]')).toMatch(
@@ -132,24 +132,23 @@ describe('home page layout', () => {
     expect(ruleBody('.agent-feed > .agent-card')).toMatch(/break-inside: avoid;/)
   })
 
-  it('shares typography across content page headings and across agent and marketplace cards', () => {
+  it('keeps agent typography and enlarges titles and summaries in the marketplace', () => {
     expect(ruleBody('.home-page-heading h1')).toContain('font-size: var(--font-size-xl)')
     const runningMode = ruleBody('.agent-card-general .agent-running-mode-select')
     expect(runningMode).toContain('--ant-font-size: var(--font-size-sm)')
     expect(runningMode).toContain('--ant-control-height: var(--control-height-form)')
-    const title = rules().find(
-      ({ selectors }) =>
-        selectors.includes('.agent-card-heading > h3') &&
-        selectors.includes('.plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3'),
-    )
-    expect(title?.body).toContain('font-size: var(--font-size-body)')
-    expect(title?.body).toContain('font-weight: var(--font-weight-medium)')
-    const summary = rules().find(
-      ({ selectors }) =>
-        selectors.includes('.agent-card-summary') &&
-        selectors.includes('.plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > p'),
-    )
-    expect(summary?.body).toContain('font-size: var(--font-size-xs)')
+    expect(css).toContain('max-width: 934px')
+    expect(css).toContain('@container (width < 864px)')
+    const fontRule = (selector: string) =>
+      rules().find(({ selectors, body }) => selectors.includes(selector) && body.includes('font-size:'))?.body
+    const agent = fontRule('.agent-card-heading > h3')
+    expect(agent).toContain('font-size: var(--font-size-body)')
+    expect(agent).toContain('font-weight: var(--font-weight-medium)')
+    expect(fontRule('.agent-card-summary')).toContain('font-size: var(--font-size-xs)')
+    const market = '.plugins-page-panel[data-plugin-tab="market"] .plugins-page-card'
+    expect(fontRule(`${market} h3`)).toContain('font-size: 0.90625rem')
+    expect(fontRule(`${market} h3`)).toContain('font-weight: 610')
+    expect(fontRule(`${market} > p`)).toContain('font-size: var(--font-size-sm)')
   })
 
   it('lifts the brand mark onto the midline of the name and the collapse button', () => {

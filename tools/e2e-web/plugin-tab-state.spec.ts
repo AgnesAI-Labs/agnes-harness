@@ -91,13 +91,20 @@ test('plugin tabs align while both catalogs keep sticky controls and the light r
       await expect
         .poll(async () => {
           await scrollTo(offset)
-          return (await toolbar.boundingBox())?.y
+          const strip = await tabs.locator('.agh-scroll-tabs-viewport').first().boundingBox()
+          const target = tab === 'market' && strip ? strip.y + strip.height : top
+          return ((await toolbar.boundingBox())?.y ?? -1) - target
         })
-        .toBeCloseTo(top, 0)
+        .toBeCloseTo(0, 0)
       await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBe(offset)
       expect((await tablist.boundingBox())?.y).toBeLessThan(top + 8)
     }
     await expect(catalog.getByTestId('plugin-filter')).toBeInViewport()
+    if (tab === 'market') {
+      await expect(toolbar).toHaveCSS('position', 'sticky')
+      await expect(toolbar).toHaveCSS('background-color', 'rgb(250, 250, 250)')
+      continue
+    }
     expect(await tabs.evaluate((element) => getComputedStyle(element, '::after').backgroundColor)).toBe(
       'rgb(250, 250, 250)',
     )
