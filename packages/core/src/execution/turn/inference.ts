@@ -84,7 +84,6 @@ import {
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { durableContextSections } from '../../request/durable-context.js'
 import { omitsEnvelope } from '../../request/envelope.js'
@@ -610,6 +609,7 @@ export async function prepareInferenceRequest(
       ...(assembly ? [assembly.freshness] : []),
       { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },
       ...(progressCheck ? [progressCheck] : []),
+      ...(turnTime ? [turnTime] : []),
       ...(preloaded
         ? [
             {
@@ -623,11 +623,7 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    requestNotes: [
-      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
-      ...(location ? [location] : []),
-      ...(planNote ? [planNote] : []),
-    ],
+    requestNotes: [...(location ? [location] : []), ...(planNote ? [planNote] : [])],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
