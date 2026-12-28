@@ -145,6 +145,7 @@ export async function runShellJob(
       if (!args.background && !continues) {
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
+        jobs.markShown(ctx, id)
         const text = capped
           ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
           : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
@@ -182,7 +183,11 @@ export async function runShellJob(
     const fields = shellFields(ctx, job, rawCode, false)
     const code = fields.exitCode
     // This result tells the model how the job ended; a completion notice would only repeat it.
-    if (job.status !== 'running') jobs.acknowledge(ctx, id)
+    // One that left processes running is a background job from here on, so a list keeps naming it.
+    if (job.status !== 'running') {
+      jobs.acknowledge(ctx, id)
+      jobs.markShown(ctx, id)
+    }
     const ended =
       job.status === 'failed' && job.signal
         ? `\n${signalNote(ctx.platform.shell === 'posix' ? '' : args.command, job.signal)}`

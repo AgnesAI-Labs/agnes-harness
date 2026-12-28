@@ -939,6 +939,17 @@ describe('shell near the turn deadline', () => {
     )
     expect(one).toMatch(/; use job_output with jobId job-1$/)
     expect(one).not.toMatch(/job_list|job_kill/)
+    // job_list takes no arguments, so it is never told the job id.
+    const hint = async (offered: string[]) => {
+      offer(offered)
+      const args = { command: 'make', timeoutMs: 600_000, timeoutToBackground: true }
+      return /the same process continues\); (.*)$/.exec(textOf(await tool.execute(args, ctx)))?.[1]
+    }
+    expect(await hint(['job_output', 'job_list', 'job_kill'])).toBe(
+      'use job_output or job_kill with jobId job-1',
+    )
+    expect(await hint(['job_list', 'job_kill'])).toBe('use job_kill with jobId job-1')
+    expect(await hint(['job_list'])).toBe('use job_list to check on it')
     offer(['tool_describe'])
     const none = textOf(
       await tool.execute({ command: 'make', timeoutMs: 600_000, timeoutToBackground: true }, ctx),

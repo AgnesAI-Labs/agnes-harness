@@ -13,7 +13,7 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
+import { copy, copySummary, type Job, JobCapacity, jobFacts, jobView, outputPage } from './job-record.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
@@ -27,6 +27,7 @@ import {
 } from './persistent-shell.js'
 import { PtyInteraction } from './pty-interaction.js'
 
+export type { JobFacts } from './job-record.js'
 export type { ShellJobView }
 export type ProcessJobContext = Pick<ToolContext, 'session' | 'cwd' | 'signal' | 'fs'> & {
   sandbox: Pick<ToolContext['sandbox'], 'openProcess'> | ToolContext['sandbox']
@@ -116,6 +117,7 @@ export class ShellJobs {
         if (view.status !== 'running' && view.status !== 'killed') return
         if (view.code !== null) return
         view.code = code ?? -1
+        job.endedAt = Date.now()
         if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
         if (!quiet) {
           const queue = this.notifications.get(owner(ctx)) ?? []
@@ -484,13 +486,16 @@ export class ShellJobs {
       )
     return copy(job)
   }
+  /** This session/lane's own jobs, its direct children and its read-only descendants. */
+  private tables(ctx: JobOwner): (Map<string, Job> | undefined)[] {
+    return [this.sessions, this.directChildren, this.descendants].map((jobs) => jobs.get(owner(ctx)))
+  }
   list(ctx: JobOwner): ShellJobView[] {
-    const key = owner(ctx)
-    return [
-      ...(this.sessions.get(key)?.values() ?? []),
-      ...(this.directChildren.get(key)?.values() ?? []),
-      ...(this.descendants.get(key)?.values() ?? []),
-    ].map(copySummary())
+    return this.listFacts(ctx).map((job) => job.view)
+  }
+  /** The jobs of `list`, with what the model's job list decides on. */
+  listFacts(ctx: JobOwner) {
+    return this.tables(ctx).flatMap((jobs) => [...(jobs?.values() ?? [])].map(jobFacts))
   }
   /**
    * Bounded list for the public `jobs.read` RPC (`maxItems: 128`). Real session jobs always come
@@ -498,13 +503,7 @@ export class ShellJobs {
    * selected job if it falls past the window.
    */
   listBounded(ctx: JobOwner, selectedJobId?: string, limit = MAX_JOBS, outputLimit = 65536): ShellJobView[] {
-    const key = owner(ctx)
-    return collectBoundedJobs(
-      [this.sessions.get(key), this.directChildren.get(key), this.descendants.get(key)],
-      selectedJobId,
-      limit,
-      copySummary(outputLimit),
-    )
+    return collectBoundedJobs(this.tables(ctx), selectedJobId, limit, copySummary(outputLimit))
   }
   findLocalJob(ctx: JobOwner, id: string): ShellJobView | undefined {
     const job = this.sessions.get(owner(ctx))?.get(id)
@@ -525,6 +524,19 @@ export class ShellJobs {
     const key = owner(ctx)
     const job = this.sessions.get(key)?.get(id) ?? this.directChildren.get(key)?.get(id)
     if (job && job.view.code !== null) this.markTold(key, [id])
+  }
+  /**
+   * The shell call that started this job has returned its result. Unlike `acknowledge`, a read or a
+   * kill of a background job does not count: the job list still names that job. A persistent shell
+   * that ended with its command (a timeout, `exit`) is part of the same result.
+   */
+  markShown(ctx: JobOwner, id: string): void {
+    const jobs = this.sessions.get(owner(ctx))
+    const job = jobs?.get(id)
+    if (!job) return
+    job.shownInline = true
+    const shell = job.view.sessionId ? jobs?.get(job.view.sessionId) : undefined
+    if (shell && shell.view.status !== 'running') shell.shownInline = true
   }
   /** The completions the model has not been told about yet, each returned once. */
   announceCompletions(ctx: JobOwner): ShellJobView[] {

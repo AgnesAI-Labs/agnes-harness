@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
@@ -51,6 +51,51 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(result.isError).toBeUndefined()
       const id = jobs.list(ctx)[0]!.id
       expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })
+    } finally {
+      await jobs.dispose()
+    }
+  })
+  // The list gives a persistent shell's id; that id is the sessionId a later shell call names to keep
+  // using the shell, so the model can pick the shell up from the list.
+  it('lists a persistent shell under the id a later shell call names, and counts its commands', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('list-continue')
+    // bash reports the physical directory; a session's cwd is one too.
+    Object.assign(ctx, { cwd: realpathSync(ctx.cwd) })
+    const shell = createShellTool(jobs)
+    const [list] = createJobTools(jobs)
+    const listed = async () => ((await list!.execute({}, ctx)).content[0] as { text: string }).text
+    const run = (toolUseId: string, args: Record<string, unknown>) => {
+      Object.assign(ctx.session, { toolUseId })
+      return shell.execute(args as never, ctx)
+    }
+    try {
+      await run('first', { command: 'export AGH_LISTED=yes' })
+      const [line, counted, ...rest] = (await listed()).split('\n')
+      expect(line).toMatch(/^\S+ shell-session running 0m\d\ds bash$/)
+      expect(counted).toBe('1 other finished job not listed; job_output still reads it by id.')
+      expect(rest).toEqual([])
+      const sessionId = line!.split(' ')[0]!
+      const next = await run('second', { command: 'printf "%s" "$AGH_LISTED"', sessionId })
+      expect(JSON.stringify(next)).toContain('yes')
+      expect((next.details as { sessionId: string }).sessionId).toBe(sessionId)
+      // The command is over, but what it started runs on as its job, and is listed when it ends too.
+      const left = await run('third', { command: 'sleep 1 & echo ok', sessionId })
+      const { jobId } = left.details as { jobId: string }
+      expect(await listed()).toMatch(
+        new RegExp(
+          `^${jobId} running 0m\\d\\ds \\(command ended exit=0, its background processes still run\\) sleep 1 & echo ok$`,
+          'm',
+        ),
+      )
+      expect(await jobs.wait(ctx, jobId, 5000)).toMatchObject({ status: 'completed' })
+      expect(await listed()).toMatch(new RegExp(`^${jobId} completed exit=0 sleep 1 & echo ok$`, 'm'))
+      // A timeout ends the shell with its command; neither takes a background job's place in the list.
+      const timedOut = await run('fourth', { command: 'sleep 9', timeoutMs: 50 })
+      expect(timedOut.details).toMatchObject({ code: 'SHELL_TIMEOUT' })
+      expect(await listed()).toBe(
+        `${jobId} completed exit=0 sleep 1 & echo ok\n4 other finished jobs not listed; job_output still reads them by id.`,
+      )
     } finally {
       await jobs.dispose()
     }

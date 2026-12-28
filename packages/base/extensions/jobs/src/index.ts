@@ -1,3 +1,4 @@
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
@@ -9,7 +10,7 @@ import {
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
-import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
+import { type JobFacts, type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
 
 /** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
@@ -41,6 +42,67 @@ function jobReceipt(
   }
 }
 
+/** The most characters of a command one line of the job list shows. */
+const LISTED_COMMAND = 120
+/** How many finished jobs the list names; the rest are only counted. */
+const LISTED_FINISHED = 5
+
+/** The directory a job runs in, when it is not the session's own: relative inside it, else absolute. */
+function otherDirectory(dir: string, cwd: string): string | undefined {
+  const path = resolve(cwd, dir)
+  const inside = relative(cwd, path)
+  if (!inside) return undefined
+  return inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside) ? path : inside
+}
+
+/**
+ * One job on one line. A plain command shows its id, status, run time or exit code, and how it
+ * starts; anything else is written only where it applies: the kind of another job (a persistent
+ * shell's id is the `sessionId` that keeps using it), a command that ended before the processes it
+ * backgrounded, a child that cannot be stopped from here, and another directory.
+ */
+export function jobLine(job: JobFacts, cwd: string, now: number): string {
+  const { view } = job
+  const child = view.kind === 'child'
+  const running = view.status === 'running'
+  // A child that waits for its next turn has no exit code yet.
+  const exit = running || (child && job.alive) ? null : processStatus(view.code, view.signal).exitCode
+  const dir = otherDirectory(view.cwd, cwd)
+  const command = [...((child && view.childLabel) || view.command).replace(/\s+/g, ' ').trim()]
+  return [
+    view.id,
+    ...(view.kind === 'shell' ? [] : [view.kind]),
+    (child && view.childStatus) || view.status,
+    ...(running ? [runningFor(now - job.startedAt)] : []),
+    ...(exit === null ? [] : [`exit=${exit}`]),
+    ...(running && view.foregroundCode !== undefined
+      ? [`(command ended exit=${view.foregroundCode}, its background processes still run)`]
+      : []),
+    ...(job.readOnly ? ['(view only)'] : []),
+    ...(dir === undefined ? [] : [`in ${dir.replace(/[\r\n]+/g, ' ')}`]),
+    command.length > LISTED_COMMAND ? `${command.slice(0, LISTED_COMMAND).join('')}…` : command.join(''),
+  ].join(' ')
+}
+
+/**
+ * The job list the model reads: every job still in use, then the background jobs that finished last,
+ * then how many finished jobs are left out. Every shell command is registered as a job, so a finished
+ * command whose own call already returned its result is only counted: it would crowd the others out.
+ */
+export function jobListText(jobs: readonly JobFacts[], cwd: string, now: number): string {
+  if (!jobs.length) return 'No jobs.'
+  const finished = jobs.filter((job) => !job.alive)
+  const recent = finished
+    .filter((job) => !job.shownInline)
+    .sort((a, b) => (a.endedAt ?? now) - (b.endedAt ?? now))
+    .slice(-LISTED_FINISHED)
+  const lines = [...jobs.filter((job) => job.alive), ...recent].map((job) => jobLine(job, cwd, now))
+  const rest = finished.length - recent.length
+  if (rest === 1) lines.push('1 other finished job not listed; job_output still reads it by id.')
+  if (rest > 1) lines.push(`${rest} other finished jobs not listed; job_output still reads them by id.`)
+  return lines.join('\n')
+}
+
 export function createJobTools(jobs: ShellJobs) {
   const meta = {
     isReadOnly: true,
@@ -58,17 +120,14 @@ export function createJobTools(jobs: ShellJobs) {
     defineTool({
       name: 'job_list',
       description:
-        "List this session and lane's background shell jobs, PTYs, persistent shells and child agents, including completed jobs.",
+        "List this session and lane's background shell jobs, PTYs, persistent shells and child agents: everything still running, and the five that finished last.",
       parameters: Type.Object({}, { additionalProperties: false }),
       meta,
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
-        const views = jobs.list(ctx)
-        return guardedResult(
-          ctx,
-          JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
-          { jobs: views.map(jobReceipt) },
-        )
+        return guardedResult(ctx, jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now()), {
+          jobs: jobs.list(ctx).map(jobReceipt),
+        })
       },
     }),
     defineTool({
