@@ -12,6 +12,69 @@ const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
 const DEVELOPER_ID_RE = /^Developer ID Application: [^\r\n]+ \([A-Z0-9]{10}\)$/u
 const TEAM_ID_RE = /^[A-Z0-9]{10}$/u
 const NOTARY_TIMEOUT_MS = 30 * 60_000
+const HDIUTIL_CREATE_MAX_ATTEMPTS = 4
+const HDIUTIL_RETRY_BASE_DELAY_MS = 2_000
+const HDIUTIL_RESOURCE_BUSY_RE = /resource busy/i
+
+function defaultSleep(ms) {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, ms)
+  })
+}
+
+function isHdiutilResourceBusyError(error) {
+  return [error?.stderr, error?.stdout, error?.message].some(
+    (value) => value != null && HDIUTIL_RESOURCE_BUSY_RE.test(String(value)),
+  )
+}
+
+function validateRetryOptions({ maxHdiutilAttempts, hdiutilRetryBaseDelayMs }) {
+  if (!Number.isInteger(maxHdiutilAttempts) || maxHdiutilAttempts < 1) {
+    throw new Error(
+      `Invalid maxHdiutilAttempts "${String(maxHdiutilAttempts)}". Expected a positive integer >= 1.`,
+    )
+  }
+  if (!Number.isInteger(hdiutilRetryBaseDelayMs) || hdiutilRetryBaseDelayMs < 0) {
+    throw new Error(
+      `Invalid hdiutilRetryBaseDelayMs "${String(hdiutilRetryBaseDelayMs)}". Expected a non-negative integer >= 0.`,
+    )
+  }
+  return {
+    maxAttempts: maxHdiutilAttempts,
+    baseDelayMs: hdiutilRetryBaseDelayMs,
+  }
+}
+
+async function createDmgWithRetry({
+  volname,
+  stagingRoot,
+  outputPath,
+  execFileImpl,
+  sleepImpl,
+  maxAttempts,
+  baseDelayMs,
+}) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await execFileImpl(
+        'hdiutil',
+        ['create', '-volname', volname, '-srcfolder', stagingRoot, '-ov', '-format', 'UDZO', outputPath],
+        { maxBuffer: 8 * 1024 * 1024 },
+      )
+      return
+    } catch (error) {
+      await rm(outputPath, { force: true }).catch(() => undefined)
+      if (!isHdiutilResourceBusyError(error) || attempt >= maxAttempts) {
+        throw error
+      }
+      const delayMs = baseDelayMs * 2 ** (attempt - 1)
+      process.stderr.write(
+        `hdiutil create failed with Resource busy (attempt ${attempt}/${maxAttempts}); retrying in ${delayMs}ms...\n`,
+      )
+      await sleepImpl(delayMs)
+    }
+  }
+}
 
 export function parseArgs(argv) {
   const defaultArch = process.arch // guards-allow-platform: default macOS DMG arch.
@@ -136,6 +199,9 @@ export async function createMacDmg({
   notaryProfile = null,
   teamId = null,
   execFileImpl = execFileAsync,
+  sleepImpl = defaultSleep,
+  maxHdiutilAttempts = HDIUTIL_CREATE_MAX_ATTEMPTS,
+  hdiutilRetryBaseDelayMs = HDIUTIL_RETRY_BASE_DELAY_MS,
   platform,
 } = {}) {
   const hostPlatform = platform ?? process.platform // guards-allow-platform: macOS DMG build tools check.
@@ -147,6 +213,7 @@ export async function createMacDmg({
     throw new Error(`Unsupported macOS arch "${targetArch}". Expected "arm64" or "x64".`)
   }
   const signing = validateSigningOptions({ signIdentity, notaryProfile, teamId })
+  const retry = validateRetryOptions({ maxHdiutilAttempts, hdiutilRetryBaseDelayMs })
   const resolvedAppPath = resolve(
     appPath ??
       join(desktopRoot, 'dist', 'bundles', `Agnes Harness-darwin-${targetArch}`, 'Agnes Harness.app'),
@@ -163,11 +230,15 @@ export async function createMacDmg({
     const stagedApp = join(stagingRoot, basename(resolvedAppPath))
     await execFileImpl('ditto', [resolvedAppPath, stagedApp], { maxBuffer: 8 * 1024 * 1024 })
     await symlink('/Applications', join(stagingRoot, 'Applications'))
-    await execFileImpl(
-      'hdiutil',
-      ['create', '-volname', volname, '-srcfolder', stagingRoot, '-ov', '-format', 'UDZO', outputPath],
-      { maxBuffer: 8 * 1024 * 1024 },
-    )
+    await createDmgWithRetry({
+      volname,
+      stagingRoot,
+      outputPath,
+      execFileImpl,
+      sleepImpl,
+      maxAttempts: retry.maxAttempts,
+      baseDelayMs: retry.baseDelayMs,
+    })
   } finally {
     await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
   }
