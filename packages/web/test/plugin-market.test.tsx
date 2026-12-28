@@ -307,7 +307,8 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       permissions: ['packages.read'] as const,
       readOnly: true,
     }
-    view.state.context = scope
+    view.state.connection = 'loading'
+    view.state.loading = true
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const render = () => act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
@@ -317,6 +318,13 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     const url = location.href
     try {
       await render()
+      expect(host.querySelector('.plugin-source-filter')).toBeNull()
+      expect(host.textContent).toContain('market.loading')
+      view.state.context = scope
+      view.state.connection = 'connected'
+      view.state.loading = false
+      await render()
+      expect(host.querySelector('.plugin-source-filter')).not.toBeNull()
       expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(2)
       await act(async () => pin('official').click())
       expect(pin('official').getAttribute('aria-pressed')).toBe('true')

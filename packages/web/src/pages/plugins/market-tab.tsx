@@ -279,7 +279,11 @@ function CatalogItem({
 type MarketProps = { view: PluginView; t: Text }
 
 export function MarketTab(props: MarketProps) {
-  const storageKey = marketStorageKey(props.view.state.context)
+  const { context, connection } = props.view.state
+  // The first resolved scope remounts the browser. Don't offer a menu that disappears on its first click.
+  if (!context && connection === 'loading')
+    return <SettingsState tone="loading">{props.t('market.loading')}</SettingsState>
+  const storageKey = marketStorageKey(context)
   return <MarketBrowser key={storageKey} storageKey={storageKey} {...props} />
 }
 
