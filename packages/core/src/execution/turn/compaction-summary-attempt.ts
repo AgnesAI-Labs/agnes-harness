@@ -4,6 +4,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 import type { SummaryFailure, SummarySegment } from './compaction-summary.js'
+import { summaryTextRow } from './request-texts.js'
 
 const CONFIG_CODES = new Set([
   'AUTH',
@@ -51,8 +52,11 @@ export async function recordSummaryIntent(
   op: OpStateObj,
   signal: AbortSignal,
 ) {
+  // First: the receipt of a paid attempt is found by the row right after its intent.
+  const told = summaryTextRow(s, wire, !segment.wide, effect.effectId)
   const intent = segment.paid
     ? [
+        told,
         effect.intent,
         s.ev(
           'x/core/compaction-intent',
@@ -65,7 +69,7 @@ export async function recordSummaryIntent(
           { ignorable: true },
         ),
       ]
-    : [effect.intent]
+    : [told, effect.intent]
   await s.transition(intent, (current) => {
     if (
       !current ||

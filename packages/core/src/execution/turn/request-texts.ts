@@ -1,4 +1,5 @@
 import type { EventInput } from '@agnes/core-common/types'
+import type { RequestBody } from '@agnes/protocol'
 import type { PreparedRequestMedia } from '../../orchestrator/request-media.js'
 import { SUMMARY_BRIDGE_TEXT } from '../../request/close-tool-results.js'
 import { frameLabel } from '../../request/inline-images.js'
@@ -14,6 +15,13 @@ const IMAGE_NOTE = /\[image omitted: [^\]\n]*\]$|\[no image artifact:[^\]\n]*\]|
 const ATTACHMENT_LABEL =
   /^\[(?:image (?:session-image:\/\/\d+\/\d+;|original saved )|attachment session-file:\/\/\d+\/\d+;)[^\n]*\](?=\n|$)/
 
+/** What a tool result or a user message of a request says that its row in the ledger does not. */
+function addedNotes(role: string, text: string): string[] {
+  if (role === 'user') return ATTACHMENT_LABEL.exec(text)?.slice(0, 1) ?? []
+  const notes: string[] = [...text.matchAll(IMAGE_NOTE)].map(([note]) => note)
+  return text.includes(FILE_REFERENCE_NOTICE) ? [...notes, FILE_REFERENCE_NOTICE] : notes
+}
+
 function requestTexts(
   request: LedgerRequest,
   media: PreparedRequestMedia | undefined,
@@ -24,16 +32,13 @@ function requestTexts(
   for (const [index, message] of request.messages.entries()) {
     const [first, ...rest] = message.content
     if (message.role === 'tool' && first?.type === 'tool_result') {
-      for (const [note] of first.text.matchAll(IMAGE_NOTE)) texts.add(note)
-      if (first.text.includes(FILE_REFERENCE_NOTICE)) texts.add(FILE_REFERENCE_NOTICE)
+      for (const note of addedNotes('tool', first.text)) texts.add(note)
       if (rest.some((block) => block.type === 'image')) texts.add(legacyImageLabel)
     } else if (index >= written)
       for (const block of message.content) if (block.type === 'text') texts.add(block.text)
     if (index < written && message.role === 'user')
-      for (const block of message.content) {
-        const label = block.type === 'text' && ATTACHMENT_LABEL.exec(block.text)
-        if (label) texts.add(label[0])
-      }
+      for (const block of message.content)
+        if (block.type === 'text') for (const note of addedNotes('user', block.text)) texts.add(note)
     if (message.seq === 0 && first?.type === 'text' && first.text === SUMMARY_BRIDGE_TEXT)
       texts.add(first.text)
   }
@@ -59,4 +64,18 @@ export async function requestTextRows(
   const before = (last?.data as { texts: string[] } | undefined)?.texts ?? []
   if (JSON.stringify(before) === JSON.stringify(texts)) return []
   return [s.ev(TYPE, { texts }, { ignorable: true })]
+}
+
+/**
+ * The same for the request that asks for a summary: what it asks for, and its system prompt where that
+ * is not the one of the session. It belongs to the effect that sends it and to no later request.
+ */
+export function summaryTextRow(s: SessionImpl, wire: RequestBody, ownSystem: boolean, effectId: string) {
+  const texts = new Set(ownSystem && wire.system ? [wire.system] : [])
+  for (const [index, { role, content }] of wire.messages.entries())
+    for (const block of content)
+      if (block.type === 'text' && role !== 'assistant')
+        if (index === wire.messages.length - 1) texts.add(block.text)
+        else for (const note of addedNotes(role, block.text)) texts.add(note)
+  return s.ev('x/core/summary-request-text', { effectId, texts: [...texts] }, { ignorable: true })
 }

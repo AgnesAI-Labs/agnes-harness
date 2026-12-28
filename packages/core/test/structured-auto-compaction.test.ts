@@ -4814,6 +4814,20 @@ it.each(['summary', 'summary-with-runtime-note', 'file-excerpt', 'structured-asy
     )
     const told = await log.scan({ type: 'x/core/request-text', limit: 100 })
     expect(told.some((row) => (row.data as { texts: string[] }).texts.includes(BRIDGE))).toBe(carried)
+    // So is what a summary request asks for, with the effect that sends it.
+    const asked = requests.filter((w) => w.kind === 'summary')
+    const stated = await log.scan({ type: 'x/core/summary-request-text', limit: 100 })
+    expect(asked.length > 0).toBe(mode !== 'file-excerpt')
+    expect(stated).toHaveLength(asked.length)
+    for (const [i, w] of asked.entries()) {
+      const { effectId, texts } = stated[i]!.data as { effectId: string; texts: string[] }
+      const last = w.messages.at(-1)!.content.flatMap((b) => (b.type === 'text' ? [b.text] : []))
+      expect(texts).toEqual(expect.arrayContaining(last))
+      const wide = last.join('').startsWith('Summarize the conversation only.')
+      expect(texts.includes(w.system as string)).toBe(!wide)
+      const intents = await log.scan({ type: 'effect/intent', limit: 500 })
+      expect(intents.some((row) => (row.data as { effectId: string }).effectId === effectId)).toBe(true)
+    }
     expect(offlineCount(finalPrimary) + 1024).toBeLessThanOrEqual(18_000)
   },
 )

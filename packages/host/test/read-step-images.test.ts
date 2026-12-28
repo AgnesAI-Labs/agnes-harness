@@ -277,6 +277,7 @@ async function play(
   session = opened.session
   const outcomes: string[] = []
   let rows: Awaited<ReturnType<typeof session.d.log.scan>> = []
+  let ledger = ''
   try {
     for (const { uploads = 0, files = 0 } of turns) {
       const pictures = Array.from({ length: uploads }, (_, i) => upload(200 + i))
@@ -301,6 +302,7 @@ async function play(
     }
   } finally {
     rows = await session.d.log.scan({ type: 'x/core/request-text', limit: 100 }).catch(() => [])
+    ledger = JSON.stringify(await session.d.log.scan({ fromSeq: 1, limit: 1000 }).catch(() => []))
     await session.close()
     wired?.close()
   }
@@ -327,6 +329,25 @@ async function play(
   expect(rows.map((row) => JSON.stringify([...(row.data as { texts: string[] }).texts].sort()))).toEqual(
     changes,
   )
+  // And whatever the texts are, each piece of a message is somewhere in the ledger. What a request
+  // only puts around such pieces is taken off: the tag of untrusted text, the brackets of a link, and
+  // the words between the name and the type of a file.
+  const missing = provider.requests.flatMap((request) =>
+    request.messages.flatMap((message) =>
+      message.content.flatMap((b) =>
+        b.type !== 'text'
+          ? []
+          : b.text
+              .replace(/<\/?untrusted [^>]*>/g, '\n')
+              .replace(/name="([^"]*)"; MIME="([^"]*)"/g, '\n$1\n$2\n')
+              .replace(/\[resource ([^\]]*)\]/g, '\n$1\n')
+              .replace(/\[[^\]\n]*\]/g, '\n$&\n')
+              .split('\n')
+              .filter((line) => !ledger.includes(JSON.stringify(line).slice(1, -1))),
+      ),
+    ),
+  )
+  expect(missing).toEqual([])
   /** `a+` was shown, `b-` is missing without a word, `c![…]` is missing and its receipt says so. */
   const requests = provider.requests.map((request) =>
     request.messages
