@@ -163,12 +163,15 @@ function trajectory({ opening, model, steps }) {
   }
 }
 
-/** Text parts as they are; for anything else, a line that says what stood there. */
+/** Content as the model reads it; a part that is no text is named where it stood. */
 function shownText(content) {
   return content
     .filter((part) => part.type !== 'thinking')
-    .map((part) => (part.type === 'text' ? part.text : `[${part.type}]`))
-    .join('\n')
+    .map((part) => {
+      if (part.type === 'text') return part.text
+      return part.type === 'resource_link' ? `[resource ${part.uri}]` : `[${part.type}]`
+    })
+    .join('')
 }
 
 /** Never drops a part that is not text to force a match. */

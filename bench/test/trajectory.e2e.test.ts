@@ -62,7 +62,14 @@ const rows: Row[] = [
   ],
   ['tool/call', { toolUseId: call.tool_call_id, name: call.function_name, args: call.arguments }, 'model'],
   ['cost/ledger', { purpose: 'inference', tokens }],
-  ['tool/result', { toolUseId: call.tool_call_id, content: content('private fixture output') }, 'tool'],
+  [
+    'tool/result',
+    {
+      toolUseId: call.tool_call_id,
+      content: [...content('private fixture output'), { type: 'resource_link', uri: 'artifact://1' }],
+    },
+    'tool',
+  ],
   ['step/start', { turn: 1, step: 2 }],
   ['request/header', { prompt_prefix_hash: HASH }],
   // The texts are stated once and hold until another row changes them.
@@ -206,7 +213,9 @@ it('makes a trajectory from the log alone, with every message of the harness in 
     reasoning_content: 'hm',
     model_name: 'm-1',
     tool_calls: [call],
-    observation: { results: [{ source_call_id: 't-1', content: 'private fixture output' }] },
+    observation: {
+      results: [{ source_call_id: 't-1', content: 'private fixture output[resource artifact://1]' }],
+    },
     metrics: { prompt_tokens: 16, completion_tokens: 4, cached_tokens: 6 },
   })
   // Only the owner's own message is unmarked; the rest says it came from the harness.
