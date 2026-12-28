@@ -19,6 +19,9 @@ import type { RequestMessage } from './mint.js'
 import { historyEvidence, structuredBlocks } from './structured-history.js'
 import { classifyToolImageRef, isToolImageLink } from './tool-image-policy.js'
 
+/** Told in a tool result that links images, whether or not the request carries their pixels. */
+export const FILE_REFERENCE_NOTICE = '[File references may omit pixels. Do not infer unseen image details.]'
+
 type Block = Record<string, unknown>
 export const blocksOf = (v: unknown): Block[] => (Array.isArray(v) ? (v as Block[]) : [])
 
@@ -174,10 +177,7 @@ export function toMessage(
     const blocks =
       history && source?.structured ? history.toolArtifacts(source, contentBlocks) : contentBlocks
     // A retry starts with a smaller manifest. The file notice depends only on immutable links.
-    const notice =
-      media && blocks.some(isToolImageLink)
-        ? '\n[File references may omit pixels. Do not infer unseen image details.]'
-        : ''
+    const notice = media && blocks.some(isToolImageLink) ? `\n${FILE_REFERENCE_NOTICE}` : ''
     const text = wrap(textOf(blocks) + notice)
     const content: RequestMessage['content'] = [
       {

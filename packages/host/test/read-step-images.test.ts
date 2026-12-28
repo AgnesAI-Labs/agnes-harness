@@ -41,6 +41,13 @@ const upload = (shade: number) => ({
   data: Buffer.from(png(shade, 24)).toString('base64'),
 })
 
+const attached = (name: string) => ({
+  type: 'file' as const,
+  name,
+  mimeType: 'text/plain',
+  data: Buffer.from(name).toString('base64'),
+})
+
 type Call = {
   id: string
   tool?: 'read' | 'document_read' | 'export'
@@ -122,7 +129,7 @@ const longInstructions = (length: number) => ({
 /** Runs scripted steps and turns, and returns what each request showed the model. */
 async function play(
   steps: (Call[] | string)[],
-  turns: { uploads?: number }[],
+  turns: { uploads?: number; files?: number }[],
   options: {
     cap?: number
     host?: 'worker' | 'cli'
@@ -271,11 +278,15 @@ async function play(
   const outcomes: string[] = []
   let rows: Awaited<ReturnType<typeof session.d.log.scan>> = []
   try {
-    for (const { uploads = 0 } of turns) {
+    for (const { uploads = 0, files = 0 } of turns) {
       const pictures = Array.from({ length: uploads }, (_, i) => upload(200 + i))
       await session.enqueue('next-turn', {
         actor,
-        content: [{ type: 'text', text: 'go' }, ...pictures],
+        content: [
+          { type: 'text', text: 'go' },
+          ...pictures,
+          ...Array.from({ length: files }, (_, i) => attached(`notes-${i}.txt`)),
+        ],
         ...(gate === 'budget' ? { budget: 1000, hardBudget: true } : {}),
       } as never)
       for (let i = 0; i < 4; i++) {
@@ -294,18 +305,20 @@ async function play(
     wired?.close()
   }
   // Whatever is sent and however often: the ledger states, word for word, each text a request has
-  // for its images, and states it again only when it changes.
+  // for its images and files, and states it again only when it changes.
   const shown = provider.requests.map((request) =>
     request.messages.flatMap((message) =>
-      message.role !== 'tool_result'
-        ? []
-        : message.content.flatMap((b, i) =>
-            b.type !== 'text'
-              ? []
-              : i > 0
-                ? [b.text]
-                : (b.text.match(/\[(?:image omitted|no image )[^\]]*\]/g) ?? []),
-          ),
+      message.content.flatMap((b, i) =>
+        b.type !== 'text'
+          ? []
+          : message.role === 'tool_result'
+            ? i > 0
+              ? [b.text]
+              : (b.text.match(/\[(?:image omitted|no image |File references )[^\]]*\]/g) ?? [])
+            : message.role === 'user'
+              ? (b.text.match(/^\[(?:image|attachment) .*\]$/m) ?? [])
+              : [],
+      ),
     ),
   )
   const changes = shown
@@ -328,7 +341,7 @@ async function play(
       })
       .join(' '),
   )
-  return { outcomes, requests }
+  return { outcomes, requests, rows }
 }
 const alone = '[image omitted: 1; read it again on its own to see it]'
 
@@ -433,6 +446,14 @@ describe('images of one reading step beside other images', () => {
       expect(outcomes, String(maxRequestBytes)).toEqual(['completed', 'completed', 'completed'])
       expect(requests[4], String(maxRequestBytes)).toContain('b+')
     }
+  })
+
+  it('states in the ledger how an attached file is named to the model', async () => {
+    const { outcomes, rows } = await play([[call('a')], 'ok', 'ok'], [{ files: 2 }, {}])
+    expect(outcomes).toEqual(['completed', 'completed'])
+    const texts = rows.flatMap((row) => (row.data as { texts: string[] }).texts)
+    expect(texts.filter((text) => text.startsWith('[attachment session-file://')).length).toBe(4)
+    expect(rows).toHaveLength(2)
   })
 
   it('gives no advice for the image of another tool', async () => {
