@@ -1279,6 +1279,27 @@ describe('Host.validatePresetSwitch / Host.validateModelSwitch', () => {
     }
   })
 
+  it('leaves a session that switched preset on a model it can call, as reopening it does', async () => {
+    const dataDir = scratch()
+    const { host } = await createTestHost({
+      dataDir,
+      presets: loadAllPresets(),
+      allowed: ['standard', 'minimal'],
+    })
+    try {
+      const session = await host.createSession({ cwd: dataDir, preset: 'standard' })
+      const { route, id } = session.preset.model
+      expect(route.primary).not.toBe('default')
+      // In process, as ACP does it, and through the worker's entry.
+      expect(host.validatePresetSwitch('minimal', session.key).view.model).toMatchObject({ route, id })
+      await host.setSessionPreset(session.key, 'minimal')
+      expect(session.preset.name).toBe('minimal')
+      expect(session.preset.model).toMatchObject({ route, id })
+    } finally {
+      await host.close()
+    }
+  })
+
   it('preserves pinned model slots and thinking on idempotent immutable bundle launch preset switches', async () => {
     const dataDir = scratch()
     const m1: ModelRecord = {
