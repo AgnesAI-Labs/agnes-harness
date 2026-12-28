@@ -148,7 +148,7 @@ describe('typographic quotes, dashes and spaces', () => {
     ['quotes', 'print("hi")\n', 'print(“hi”)', 'print(“hi there”)', 'print("hi there")\n'],
     ['one quote of a pair', "x = 'a'\n", 'x = ‘a’', 'x = ‘b’ + ‘c’', "x = 'b' + 'c'\n"],
     ['quotes in other text', "“a”: 'b'\n", '"a": ‘b’', '"a": ‘c’', "“a”: 'c'\n"],
-    ['dashes', 'a - b\n', 'a — b', 'a — b — c', 'a - b - c\n'],
+    ['a dash the edit does not write anew', 'a - b\n', 'a — b', 'a — c', 'a - c\n'],
     ['spaces', 'if (a)\n', 'if\u00a0(a)', 'if\u00a0(a &&\u00a0b)', 'if (a && b)\n'],
     ['a kind the search does not have', 'x - y\n', 'x — y', 'x — y “z”', 'x - y “z”\n'],
   ])('writes new text with the %s of the file', async (_name, file, oldText, newText, after) => {
@@ -158,6 +158,11 @@ describe('typographic quotes, dashes and spaces', () => {
   it('refuses new text whose dash stands for two kinds in the file', async () => {
     expect(await once('a - b – c\n', 'a – b – c', 'a – b – c – d')).toBe(NOT_FOUND)
     expect(await once('a - b – c\n', 'a – b – c', 'a – b – d')).toBe('a - b – d\n')
+  })
+
+  it('refuses a dash written anew, which may be a minus or part of a sentence', async () => {
+    expect(await once('x - 1\n', 'x – 1', 'x – 1 – y')).toBe(NOT_FOUND)
+    expect(await once('T = "A" # a - b\n', 'T = "A" # a — b', 'T = "A — B" # a — b')).toBe(NOT_FOUND)
   })
 
   it('writes the characters of the replacement where the edit is about them', async () => {

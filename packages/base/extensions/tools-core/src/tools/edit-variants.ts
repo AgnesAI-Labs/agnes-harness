@@ -88,8 +88,8 @@ function repeated(from: string[], to: string[]): (number | undefined)[] | undefi
 }
 
 /**
- * What the file has for each quote, dash or space of `oldText` that is not a plain one; null where it
- * has more than one thing for the same character.
+ * What the file has for each quote or space of `oldText` that is not a plain one; null for a dash, and
+ * where the file has more than one thing for the same character.
  */
 function fileCharacters(oldText: string, region: string): Map<string, string | null> {
   const found = new Map<string, string | null>()
@@ -97,7 +97,9 @@ function fileCharacters(oldText: string, region: string): Map<string, string | n
   for (let i = 0; i < oldText.length; i++) {
     const char = oldText[i]!
     if (char === plain[i]) continue
-    found.set(char, !found.has(char) || found.get(char) === region[i] ? region[i]! : null)
+    // Whether a dash it writes anew is a minus or belongs to a sentence cannot be told.
+    const same = plain[i] !== '-' && (!found.has(char) || found.get(char) === region[i])
+    found.set(char, same ? region[i]! : null)
   }
   return found
 }
