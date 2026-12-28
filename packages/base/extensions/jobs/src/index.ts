@@ -1,3 +1,4 @@
+import { cpus, totalmem } from 'node:os'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
@@ -9,6 +10,9 @@ import {
   typedGuard,
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
+import { type ContainerMemory, containerMemory } from './container-memory.js'
+import { containerLimitsLine, createOomNotice, oomFor, withOomLines } from './oom-notice.js'
+import { PROTECT_HARNESS_PRELUDE } from './persistent-shell.js'
 import { createPtyTools } from './pty-tools.js'
 import { type JobFacts, type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -126,9 +130,13 @@ export function createJobTools(jobs: ShellJobs) {
       meta,
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
-        return guardedResult(ctx, jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now()), {
-          jobs: jobs.list(ctx).map(jobReceipt),
-        })
+        // A kill at the container's memory limit that no result has reported yet goes after this one.
+        return withOomLines(
+          await guardedResult(ctx, jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now()), {
+            jobs: jobs.list(ctx).map(jobReceipt),
+          }),
+          [oomFor(jobs, ctx)?.take()],
+        )
       },
     }),
     defineTool({
@@ -147,13 +155,21 @@ export function createJobTools(jobs: ShellJobs) {
       async execute(args, ctx) {
         try {
           await jobs.syncChildren(ctx, undefined, args.jobId)
-          await jobs.wait(
-            ctx,
-            args.jobId,
-            // The job keeps running after the wait, as a continuing shell command does, so a timed turn
-            // ends this wait where it ends a shell wait: with half of the usable time still left.
-            deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs), { continues: true }).waitMs,
-          )
+          // A wait ends a grace period after the kernel kills a process at the container's memory
+          // limit, with the job as it then is.
+          const watch = (args.waitMs ?? 0) > 0 ? oomFor(jobs, ctx)?.watch() : undefined
+          try {
+            await jobs.wait(
+              ctx,
+              args.jobId,
+              // The job keeps running after the wait, as a continuing shell command does, so a timed turn
+              // ends this wait where it ends a shell wait: with half of the usable time still left.
+              deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs), { continues: true }).waitMs,
+              watch ? { interrupt: watch.hit } : {},
+            )
+          } finally {
+            watch?.stop()
+          }
           const job = jobs.output(ctx, args.jobId, args.cursor)
           // The model now knows how a finished job ended; a completion notice would only repeat it.
           if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
@@ -165,26 +181,29 @@ export function createJobTools(jobs: ShellJobs) {
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
           const marked = !!typedGuard(ctx)
-          return {
-            ...(await guardedCommandResult(
-              ctx,
-              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
-              {
-                stderr: capturedStream(job, 'stderr', marked),
-                structured: {
-                  ...receipt,
-                  cursor: job.cursor,
-                  nextCursor: job.nextCursor,
-                  cursorReset: job.cursorReset,
-                  gap: job.gap,
+          return withOomLines(
+            {
+              ...(await guardedCommandResult(
+                ctx,
+                `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
+                {
+                  stderr: capturedStream(job, 'stderr', marked),
+                  structured: {
+                    ...receipt,
+                    cursor: job.cursor,
+                    nextCursor: job.nextCursor,
+                    cursorReset: job.cursorReset,
+                    gap: job.gap,
+                  },
+                  capture: job.capture,
+                  cursorSlice: job.cursorSlice,
+                  ...captured(ctx, job, args.cursor !== undefined),
                 },
-                capture: job.capture,
-                cursorSlice: job.cursorSlice,
-                ...captured(ctx, job, args.cursor !== undefined),
-              },
-            )),
-            details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
-          }
+              )),
+              details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
+            },
+            [oomFor(jobs, ctx)?.take()],
+          )
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }
         }
@@ -201,15 +220,18 @@ export function createJobTools(jobs: ShellJobs) {
           const job = await jobs.kill(ctx, args.jobId)
           const receipt = jobReceipt(job)
           jobs.acknowledge(ctx, job.id)
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
-              },
-            ],
-            structured: receipt,
-          }
+          return withOomLines(
+            {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
+                },
+              ],
+              structured: receipt,
+            },
+            [oomFor(jobs, ctx)?.take()],
+          )
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }
         }
@@ -237,8 +259,10 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * server the task asked to keep up cannot be told from the job, so the model is shown each
  * still-running job once and decides; nothing is stopped behind its back.
  */
-export function jobHooks(jobs: ShellJobs) {
+export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string | undefined }> = {}) {
   const notices = new Map<string, string>()
+  // The newest kill at the memory limit that no tool result reported, kept so its text stays put.
+  const oomNotices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
   return {
@@ -251,16 +275,20 @@ export function jobHooks(jobs: ShellJobs) {
           `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
         )
       const notice = notices.get(key)
-      return {
-        refreshOnRequest: true,
-        ...(notice
-          ? {
-              sections: [
-                { id: 'jobs:completed', order: 117, content: notice, delivery: 'live-note' as const },
-              ],
-            }
-          : {}),
-      }
+      // The container's limits: one line, the same on every request, so it is sent once. A kill at
+      // the memory limit that no tool result has reported reaches the model with this request.
+      const killed = jobs.oom?.take()
+      if (killed) oomNotices.set(key, killed)
+      const oom = oomNotices.get(key)
+      const delivery = 'live-note' as const
+      const sections = [
+        ...(notice ? [{ id: 'jobs:completed', order: 117, content: notice, delivery }] : []),
+        ...(opts.limitsLine
+          ? [{ id: 'jobs:container-limits', order: 126, content: opts.limitsLine, delivery }]
+          : []),
+        ...(oom ? [{ id: 'jobs:oom', order: 127, content: oom, delivery }] : []),
+      ]
+      return { refreshOnRequest: true, ...(sections.length ? { sections } : {}) }
     },
     async turn_stopping(
       _payload: HookPayloadMap['turn_stopping'],
@@ -295,19 +323,43 @@ export function jobHooks(jobs: ShellJobs) {
     async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane, payload.reason === 'close')
       notices.delete(keyOf(ctx))
+      oomNotices.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
     },
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs) {
+/**
+ * What `free` and `nproc` print inside a container: the host's memory and CPUs. Not
+ * `availableParallelism()`, which already follows the container's CPU quota.
+ */
+const hostFigures = () => ({ memoryBytes: totalmem(), cpus: cpus().length })
+
+export function createJobsExtension(
+  jobs: ShellJobs,
+  /** Where the container's limits and the host's figures are read; tests replace it. */
+  facts: Readonly<{
+    memory?: () => ContainerMemory | undefined
+    host?: () => Readonly<{ memoryBytes: number; cpus: number }>
+  }> = {},
+) {
+  // Where a cgroup memory limit can be read, three things follow from it: the model is told the
+  // limits once, it is told when the kernel kills a process at the limit, and each command's shell
+  // is marked to be killed before the harness. Without a readable limit none of the three happens,
+  // so a machine with no limit keeps the kernel's own choice when all of its memory runs short.
+  const memory = (facts.memory ?? containerMemory)()
+  if (memory) {
+    jobs.oom = createOomNotice(memory)
+    jobs.prelude = PROTECT_HARNESS_PRELUDE
+  }
+  const limitsLine = memory ? containerLimitsLine(memory, (facts.host ?? hostFigures)()) : undefined
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
       const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
-      const hooks = jobHooks(jobs)
+      const hooks = jobHooks(jobs, { limitsLine })
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))

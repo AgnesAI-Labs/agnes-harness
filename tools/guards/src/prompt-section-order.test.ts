@@ -72,6 +72,10 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   // The knowledge base plugin's live note: titles of the workspace's trusted sources.
   { id: 'knowledge:index', order: 123, owner: 'knowledge' },
   { id: 'tools-direct', order: 124, owner: 'code' },
+  // The jobs extension's live notes inside a container with a readable memory limit: the limits, once,
+  // and the newest kill at the limit that no tool result has reported.
+  { id: 'jobs:container-limits', order: 126, owner: 'base' },
+  { id: 'jobs:oom', order: 127, owner: 'base' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'delivery-check', order: 135, owner: 'code' },
