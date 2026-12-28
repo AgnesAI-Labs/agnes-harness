@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { isStrictSemver } from '../src/updater/semver.mjs'
+import { pngToIco, shortcutIconName } from './windows-icon.mjs'
 
 const execFileAsync = promisify(execFile)
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -105,17 +107,27 @@ export async function createWindowsInstaller({
   await mkdir(resolvedOutDir, { recursive: true })
   const isccBin = await resolveIscc(iscc)
 
-  await execFileAsync(
-    isccBin,
-    [
-      `/DAppVersion=${appVersion}`,
-      `/DSourceDir=${resolvedSourceDir}`,
-      `/DOutputDir=${resolvedOutDir}`,
-      `/DOutputBaseFilename=${outName}`,
-      issPath,
-    ],
-    { maxBuffer: 8 * 1024 * 1024 },
-  )
+  const png = await readFile(join(resolvedSourceDir, 'resources', 'runtime', 'web', 'favicon.png'))
+  const ico = pngToIco(png)
+  const staging = await mkdtemp(join(tmpdir(), 'agh-shortcut-'))
+  try {
+    const iconPath = join(staging, shortcutIconName(ico))
+    await writeFile(iconPath, ico)
+    await execFileAsync(
+      isccBin,
+      [
+        `/DAppVersion=${appVersion}`,
+        `/DSourceDir=${resolvedSourceDir}`,
+        `/DShortcutIcon=${iconPath}`,
+        `/DOutputDir=${resolvedOutDir}`,
+        `/DOutputBaseFilename=${outName}`,
+        issPath,
+      ],
+      { maxBuffer: 8 * 1024 * 1024 },
+    )
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
 
   const outputPath = join(resolvedOutDir, `${outName}.exe`)
   if (!existsSync(outputPath)) {
