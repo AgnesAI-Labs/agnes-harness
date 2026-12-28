@@ -232,6 +232,21 @@ it('makes a trajectory from the log alone, with every message of the harness in 
   await expect(run('--create', target)).rejects.toThrow()
 })
 
+it('tells what each summary request asked for, and leaves the texts of the conversation alone', async () => {
+  const asked = (id: string): Row => ['x/core/summary-request-text', { effectId: id, texts: ['Summarize.'] }]
+  const held: Row = ['x/core/request-text', { texts: ['a'] }]
+  const { run, target, read } = await fixture([...rows.slice(0, 6), held, asked('e-1'), asked('e-2'), held])
+  await run('--create', target)
+  await run(target)
+  const { steps, extra } = await read(target)
+  const told = steps.filter((step: { extra?: { agh?: { type: string } } }) =>
+    step.extra?.agh?.type.endsWith('request-text'),
+  )
+  expect(told.map((step: { message: string }) => step.message)).toEqual(['a', 'Summarize.', 'Summarize.'])
+  const events = extra.agh.events as { type: string; effectId?: string }[]
+  expect(events.flatMap((event) => event.effectId ?? [])).toEqual(['e-1', 'e-2'])
+})
+
 it('tells a text again only when it comes back after it was gone', async () => {
   const texts = (...values: string[]): Row => ['x/core/request-text', { texts: values }]
   const states = [texts('a', 'b'), texts('a', 'b', 'c'), texts('b'), texts('a', 'b')]

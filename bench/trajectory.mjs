@@ -109,6 +109,11 @@ async function readRun(path) {
       tell(data.texts.filter((text) => !held[type].includes(text)))
       held[type] = data.texts
     }
+    // A summary is asked for in a request of its own, so its texts hold for no other.
+    if (type === 'x/core/summary-request-text') {
+      records.push({ ...record, effectId: data.effectId, texts: data.texts })
+      tell(data.texts)
+    }
     if (type === 'request/sent') {
       run.model ??= data.model?.id
       const texts = data.wireText ?? []

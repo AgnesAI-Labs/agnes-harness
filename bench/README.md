@@ -169,11 +169,11 @@ scripts read `.gz` logs. Neither removes anything private: read a log before pub
 
 ## What the log does not hold
 
-- The system prompt, only its hash; and the instruction of the request that writes a summary when the context is
-  compacted. The summary itself is there.
+- The system prompt, only its hash.
 - Pictures: their type, size and hash are there, and which ones went with a request, not the picture.
 - The whole of a long output: the log has the shortened text the model got.
 - Requests the provider refused for a passing reason and AGH sent again unchanged, and which provider served a
   request.
-- Two replacements AGH makes while it builds a request: imitations of its own tags, and invisible characters. The
-  log keeps the text as it was.
+- Three replacements AGH makes while it builds a request: imitations of its own tags, invisible characters, and a
+  link to a picture or a saved output, which the model sees as `[resource <address>]`. The log keeps the text as it
+  was and the address.
