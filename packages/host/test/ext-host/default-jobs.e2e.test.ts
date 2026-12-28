@@ -213,3 +213,84 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 )
+
+// Three extensions stop a session's jobs when it closes, and the Host wraps each process it hands
+// out, so only a real session shows whether a job the model was told about is let go of.
+it.skipIf(process.platform === 'win32')(
+  'lets a job an unattended turn left running outlive the session',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-kept-jobs-'))
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ route: 'gw', id: 'm1' })],
+      scripts: [
+        call('shell', { command: 'echo $$ > kept.pid; sleep 60', background: true }),
+        say('Serving.'),
+        say('Still serving.'),
+        call('shell', { command: 'echo $$ > attended.pid; sleep 60', background: true }),
+        say('Started another.'),
+      ],
+      onExhausted: 'error',
+    })
+    const { host } = await createTestHost({
+      dataDir: root,
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
+      provider,
+      disableSessionTitle: true,
+      sandboxSeam: createSandboxSeam(),
+      presets: {
+        standard: {
+          name: 'standard',
+          extends: 'base',
+          disclosure: 'standard',
+          sandbox: { level: 'L0', required: false, on_unavailable: 'allow' },
+        },
+      },
+    })
+    const pid = (name: string) => Number(readFileSync(join(root, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      const session = await host.createSession({ cwd: root })
+      const run = async (text: string, unattended: boolean) => {
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text }],
+          actor: unattended
+            ? { ...session.d.actor, attrs: { ...session.d.actor.attrs, interaction: 'unattended' } }
+            : session.d.actor,
+          kind: 'prompt',
+        })
+        return session.run({ until: 'turn-end', signal: new AbortController().signal })
+      }
+      for (const [name, unattended] of [
+        ['kept.pid', true],
+        ['attended.pid', false],
+      ] as const) {
+        expect(await run('Serve it', unattended)).toMatchObject({ reason: 'completed' })
+        await expect.poll(() => existsSync(join(root, name)) && pid(name)).toBeGreaterThan(0)
+        pids.push(pid(name))
+      }
+      const events = JSON.stringify(await session.scan({ toSeq: session.lastSeq }))
+      expect(events.split('nobody will stop it after your answer').length).toBeGreaterThan(1)
+      await session.close()
+      await host.close()
+      await expect.poll(() => alive(pids[1]!)).toBe(false)
+      expect(alive(pids[0]!)).toBe(true)
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(-value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await host.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

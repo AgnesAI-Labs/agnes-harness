@@ -587,6 +587,15 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                       await process.close()
                       release()
                     },
+                    // Without this a job the model was told would keep running is stopped at session close.
+                    ...(process.release
+                      ? {
+                          release: async () => {
+                            await process.release!()
+                            release()
+                          },
+                        }
+                      : {}),
                   }
                   return handle
                 } catch (error) {
