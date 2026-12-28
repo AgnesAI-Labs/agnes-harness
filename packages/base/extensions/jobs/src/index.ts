@@ -179,7 +179,7 @@ export function createJobTools(jobs: ShellJobs) {
                 },
                 capture: job.capture,
                 cursorSlice: job.cursorSlice,
-                ...captured(job),
+                ...captured(ctx, job, args.cursor !== undefined),
               },
             )),
             details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },

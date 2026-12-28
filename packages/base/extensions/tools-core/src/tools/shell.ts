@@ -5,6 +5,7 @@ import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields } from '../guards/output.js'
+import { canCollapse } from '../guards/repeated-output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -132,6 +133,10 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       // so only then is a killed-looking result that took the whole limit read as the timeout it was.
       const timedOut = r.timedOut ?? (r.code < 0 && Date.now() - startedAt >= timeoutMs)
       const fields = shellFields(ctx, r, r.code, timedOut)
+      const guard = {
+        stderr: r.stderr,
+        collapse: ctx.collapseRepeatedOutput === true && canCollapse(r, r.truncated),
+      }
       if (timedOut) {
         // Last line on purpose, and no exit line: the code of a killed command says nothing, and the UI
         // reads an `[exit N]` line only when it ends the text.
@@ -141,9 +146,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
             `[${deadlineStop(ctx, timeoutMs)}. The command and the processes in its process group were killed; the output above is what was captured, and the command may have taken partial effect. ${DEADLINE_ADVICE}]`,
           )
           return {
-            ...(await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
-              ...fields,
-              code: 'SHELL_TURN_DEADLINE',
+            ...(await guardedCommandResult(ctx, parts.join('\n'), {
+              ...guard,
+              fields: { ...fields, code: 'SHELL_TURN_DEADLINE' },
             })),
             isError: true,
           }
@@ -153,9 +158,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           `[timed out after ${timeoutMs}ms${requested !== undefined && requested > timeoutMs ? ` (requested ${requested}ms, capped)` : ''}: the command and the processes in its process group were killed; the output above is what was captured, and the command may have taken partial effect. Check the current state before retrying, and split the work into shorter steps or ask for a longer timeoutMs (capped by the deployment).]`,
         )
         return {
-          ...(await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
-            ...fields,
-            code: 'SHELL_TIMEOUT',
+          ...(await guardedCommandResult(ctx, parts.join('\n'), {
+            ...guard,
+            fields: { ...fields, code: 'SHELL_TIMEOUT' },
           })),
           isError: true,
         }
@@ -167,9 +172,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       parts.push(
         `[exit ${fields.exitCode ?? 'unknown'}]${r.truncated ? ' [output truncated by sandbox]' : ''}`,
       )
-      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
-        ...fields,
-        ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}),
+      const out = await guardedCommandResult(ctx, parts.join('\n'), {
+        ...guard,
+        fields: { ...fields, ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}) },
       })
       return { ...out, ...(r.code !== 0 ? { isError: true } : {}) }
     },

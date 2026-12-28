@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createJobTools, jobHooks } from '../../jobs/src/index.js'
 import { ShellJobs } from '../../jobs/src/registry.js'
-import { OUTPUT_LIMITS } from '../src/guards/output.js'
+import { OUTPUT_LIMITS, parseSpillLocator } from '../src/guards/output.js'
 import { createShellTool, SHELL_SENTINEL } from '../src/tools/shell.js'
 
 // Compatibility foreground executor for hosts without a session job registry.
@@ -136,6 +136,13 @@ describe('shell observation window with a live job registry', () => {
       const [receipt, timing] = status!.split('\n')
       expect(JSON.parse(receipt!)).toMatchObject({ jobId: id, workerAlive: true, terminalStatus: null })
       expect(timing).toBe('[running for 0m10s; exit pending]')
+      // What a cursor returns starts anywhere in the output, so it is given as it is.
+      h.emit({ stream: 'stdout', text: '\n' + 'compiling source file\n'.repeat(100) })
+      const more = await output.execute(
+        { jobId: id, cursor: (delta.structured as { cursor: string }).cursor },
+        h.ctx,
+      )
+      expect(textOf(more)).toContain('compiling source file\n'.repeat(100))
       expect(
         (
           await output.execute(
@@ -162,6 +169,118 @@ describe('shell observation window with a live job registry', () => {
       await h.jobs.dispose()
     }
   })
+
+  describe('with collapsing on', () => {
+    const numbers = JSON.stringify(
+      Array.from({ length: 128 }, (_, i) => i * 7),
+      null,
+      2,
+    )
+    const log = Array.from({ length: 1000 }, (_, i) => `building module ${i + 1}\n`).join('')
+    type Setup = ReturnType<typeof setup>
+    /** Start a one-shot command, let it print, and return its pending result. */
+    const print = async (h: Setup, stdout: string, args: Record<string, unknown> = {}) => {
+      const pending = h.tool.execute({ command: 'report', persistent: false, ...args }, h.ctx)
+      await vi.advanceTimersByTimeAsync(0)
+      h.emit({ stream: 'stdout', text: stdout })
+      return pending
+    }
+    const foreground = async (h: Setup, stdout: string, code = 0) => {
+      const pending = print(h, stdout)
+      await vi.advanceTimersByTimeAsync(0)
+      h.finish({ code })
+      await vi.advanceTimersByTimeAsync(0)
+      return pending
+    }
+    const moved = async (h: Setup, stdout: string) => {
+      const pending = print(h, stdout, { timeoutMs: 1000, timeoutToBackground: true })
+      await vi.advanceTimersByTimeAsync(1000)
+      return pending
+    }
+    const jobOutput = async (h: Setup, stdout: string) => {
+      const { jobId } = (await moved(h, stdout)).details as { jobId: string }
+      const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+      return output.execute({ jobId }, h.ctx)
+    }
+    const withoutJobs = (h: Setup, stdout: string, timedOut: boolean) => {
+      h.ctx.exec = async () => ({ code: timedOut ? -1 : 1, stdout, stderr: '', truncated: false, timedOut })
+      return shellTool.execute({ command: 'report' }, h.ctx)
+    }
+    const paths: [string, (h: Setup, stdout: string) => ReturnType<typeof shellTool.execute>][] = [
+      ['a foreground command', foreground],
+      ['a failed foreground command', (h, stdout) => foreground(h, stdout, 3)],
+      [
+        'a foreground command stopped at its timeout',
+        async (h, stdout) => {
+          const pending = print(h, stdout, { timeoutMs: 1000 })
+          await vi.advanceTimersByTimeAsync(1000)
+          return pending
+        },
+      ],
+      ['a command moved to the background', moved],
+      ['job_output', jobOutput],
+      ['a command on a host without session jobs', (h, stdout) => withoutJobs(h, stdout, false)],
+      ['a command stopped on a host without session jobs', (h, stdout) => withoutJobs(h, stdout, true)],
+    ]
+
+    // The receipt around the output makes the whole text invalid JSON, so the raw output decides.
+    it.each(paths)('keeps a JSON result of %s whole, and still collapses its log', async (_name, run) => {
+      const results = []
+      for (const stdout of [`${numbers}\n`, `${log}error: missing invoice_id\n`]) {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = true
+        try {
+          results.push(textOf(await run(h, stdout)))
+        } finally {
+          await h.jobs.dispose()
+          vi.useRealTimers()
+        }
+      }
+      const [json, collapsed] = results
+      expect(json).toContain(numbers)
+      expect(json).not.toContain('repeated')
+      expect(collapsed).toContain('building module 1\n… repeated ')
+      expect(collapsed).toContain('error: missing invoice_id')
+      expect(collapsed!.length).toBeLessThan(log.length / 4)
+    })
+
+    // The capture dropped its middle, so no stored copy could give the lines back.
+    it('gives output cut by the capture limit as its ordinary head and tail', async () => {
+      const h = setup()
+      h.ctx.collapseRepeatedOutput = true
+      try {
+        const text = textOf(await foreground(h, 'compiling source file\n'.repeat(160_000)))
+        expect(text).toMatch(/^compiling source file\ncompiling source file\n/)
+        expect(text).toContain('[truncated: ')
+        expect(text).not.toContain('repeated')
+      } finally {
+        await h.jobs.dispose()
+      }
+    })
+
+    it('stores the original of a log that ends in JSON, and names it', async () => {
+      const results = []
+      for (const collapse of [false, true]) {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = collapse
+        try {
+          const result = await foreground(h, `${log.slice(0, 2000)}\n${numbers}\n`)
+          results.push({ result, ctx: h.ctx })
+        } finally {
+          await h.jobs.dispose()
+          vi.useRealTimers()
+        }
+      }
+      const [plain, collapsed] = results
+      const text = textOf(collapsed!.result)
+      expect(text).toContain('… repeated ')
+      const locator = /repeated output collapsed; full output stored at (artifact:\/\/\S+)\./.exec(text)?.[1]
+      const stored = await collapsed!.ctx.artifacts.get(parseSpillLocator(locator!)!)
+      expect(new TextDecoder().decode(stored)).toBe(textOf(plain!.result))
+      expect(textOf(plain!.result)).toContain(numbers)
+    })
+  })
+
   // build-ocaml: the model asked job_output to wait 120 s, was refused at 60 s, and polled the same
   // build eight times. One wait now covers five minutes and still ends when the job does.
   it('lets job_output wait up to five minutes, returning as soon as the job ends', async () => {

@@ -13,7 +13,7 @@ import {
   refBlock,
   spillLocator,
 } from '../src/guards/output.js'
-import { collapseRepeatedLines } from '../src/guards/repeated-output.js'
+import { canCollapse, collapseRepeatedLines } from '../src/guards/repeated-output.js'
 import { readTool } from '../src/tools/read.js'
 
 // These cases were written against an 8 KiB limit, and the sizes below are built from it, so they
@@ -72,6 +72,18 @@ describe('guardOutput', () => {
     expect(result.text).toContain('… repeated')
     expect(result.text.endsWith('[exit 0]')).toBe(true)
     expect(new TextDecoder().decode(await ctx.artifacts.get(result.ref!))).toBe(text)
+  })
+
+  it.each([
+    ['plain lines', 'step 1\nstep 2\n', 'warning\n', false, true],
+    ['a bracketed log', '[12:00:01] step 1\n[12:00:02] step 2\n', '', false, true],
+    ['a log that ends in JSON', 'step 1\n[\n  1,\n  2\n]\n', '', false, true],
+    ['a JSON array', '\n [\n  1,\n  2\n]\n', '', false, false],
+    ['a JSON object after a byte order mark', '\ufeff{\n  "a": 1\n}\r\n', '', false, false],
+    ['JSON on stderr only', 'step 1\n', '{ "a": 1 }', false, false],
+    ['only a part of the output', 'step 1\nstep 2\n', '', true, false],
+  ])('decides from the raw streams whether %s may collapse', (_name, stdout, stderr, partial, expected) => {
+    expect(canCollapse({ stdout, stderr }, partial)).toBe(expected)
   })
 
   it('passes small output through without touching the artifact store', async () => {

@@ -710,6 +710,8 @@ export type CommandGuardOptions = CaptureScope & {
   captureOpen?: boolean
   captureTailComplete?: boolean
   captureLimitBytes?: number
+  /** `false` keeps repeated lines even where the preset collapses them; see `canCollapse`. */
+  collapse?: boolean
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
@@ -724,7 +726,7 @@ export async function guardedCommandResult(
       ? { ...(stderrOrOpts ? { stderr: stderrOrOpts } : {}), ...(fieldsArg ? { fields: fieldsArg } : {}) }
       : stderrOrOpts
   const g = await guardOutput(ctx, text, {
-    collapse: true,
+    collapse: opts.collapse !== false,
     ...(opts.stderr ? { stderr: opts.stderr } : {}),
     capture: opts.capture,
     cursorSlice: opts.cursorSlice,
