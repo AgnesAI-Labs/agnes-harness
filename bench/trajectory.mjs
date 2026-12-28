@@ -45,8 +45,9 @@ async function readRun(path) {
   const hashes = new Set()
   let previous = 0
   let at = {}
-  // Texts that go out with a request hold until a row states others, so each is told once.
-  let wire = []
+  // Texts that go out with a request hold until a row states others. Each row states the whole set, so
+  // only what the set did not have before is told.
+  const held = { 'x/core/request-text': [], 'request/sent': [] }
   for await (const { lane, type, data, seq, ts, trust, origin } of events(path, true)) {
     if (lane !== 'main') continue
     if (!Number.isSafeInteger(seq) || seq <= previous) throw new Error('Expected ordered primary events')
@@ -105,24 +106,25 @@ async function readRun(path) {
     }
     if (type === 'x/core/request-text') {
       records.push({ ...record, texts: data.texts })
-      tell(data.texts)
+      tell(data.texts.filter((text) => !held[type].includes(text)))
+      held[type] = data.texts
     }
     if (type === 'request/sent') {
       run.model ??= data.model?.id
       const texts = data.wireText ?? []
-      if (!isDeepStrictEqual(texts, wire)) {
+      if (!isDeepStrictEqual(texts, held[type])) {
         records.push({ ...record, texts })
-        tell(texts)
+        tell(texts.filter((text) => !held[type].includes(text)))
       }
-      wire = texts
+      held[type] = texts
     }
     if (type === 'x/core/request-thinking')
       records.push({ ...record, slot: data.slot, thinking: data.thinking, preset: data.preset })
   }
-  const { preset, version, commit, platform } = run.opening ?? {}
+  const { preset, agnesVersion, commit, platform } = run.opening ?? {}
   run.audit = {
     preset: preset ?? null,
-    version: version ?? null,
+    version: agnesVersion ?? null,
     commit: commit ?? null,
     platform: platform ?? null,
     promptHashes: [...hashes],
@@ -145,7 +147,11 @@ function trajectory({ opening, model, steps }) {
   return {
     schema_version: SCHEMA,
     session_id: opening?.key ?? 'unknown',
-    agent: { name: 'agh', version: opening?.version ?? 'unknown', ...(model ? { model_name: model } : {}) },
+    agent: {
+      name: 'agh',
+      version: opening?.agnesVersion ?? 'unknown',
+      ...(model ? { model_name: model } : {}),
+    },
     steps: steps.map((step, index) => ({ step_id: index + 1, ...step })),
     notes: 'User steps with extra.agh are messages of the harness, not of the person who gave the task.',
     final_metrics: {

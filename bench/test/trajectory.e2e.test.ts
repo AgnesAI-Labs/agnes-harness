@@ -34,7 +34,14 @@ const tokens = { input: 10, output: 4, cacheRead: 6, cacheWrite: 0, reasoning: 3
 const rows: Row[] = [
   [
     'session/start',
-    { key: 'session', version: '1.2.3', commit: 'a'.repeat(40), preset: 'minimal', platform: 'linux-x64' },
+    {
+      key: 'session',
+      preset: 'minimal',
+      agnesVersion: '1.2.3',
+      commit: 'a'.repeat(40),
+      platform: { os: 'linux', arch: 'x64' },
+      permission: 'full-access',
+    },
   ],
   ['user/message', { kind: 'prompt', content: content('Inspect the input.') }, 'principal'],
   ['step/start', { turn: 1, step: 1 }],
@@ -118,7 +125,7 @@ it('finds what the harness sent missing, and adds it to a copy that keeps every 
     preset: 'minimal',
     version: '1.2.3',
     commit: 'a'.repeat(40),
-    platform: 'linux-x64',
+    platform: { os: 'linux', arch: 'x64' },
     promptHashes: [HASH],
   })
   const events = copy.extra.agh.events as { type: string; text?: string; texts?: string[] }[]
@@ -214,4 +221,25 @@ it('makes a trajectory from the log alone, with every message of the harness in 
     false,
   ])
   await expect(run('--create', target)).rejects.toThrow()
+})
+
+it('tells a text again only when it comes back after it was gone', async () => {
+  const texts = (...values: string[]): Row => ['x/core/request-text', { texts: values }]
+  const states = [texts('a', 'b'), texts('a', 'b', 'c'), texts('b'), texts('a', 'b')]
+  const { run, target, read } = await fixture([...rows.slice(0, 6), ...states])
+  await run('--create', target)
+  await run(target)
+  const made = await read(target)
+  const told = made.steps.filter((step: { extra?: { agh?: { type: string } } }) =>
+    step.extra?.agh?.type.endsWith('request-text'),
+  )
+  expect(told.map((step: { message: string }) => step.message)).toEqual(['a', 'b', 'c', 'a'])
+  // The record keeps each state whole.
+  const events = made.extra.agh.events as { texts?: string[] }[]
+  expect(events.flatMap((event) => (event.texts ? [event.texts] : []))).toEqual([
+    ['a', 'b'],
+    ['a', 'b', 'c'],
+    ['b'],
+    ['a', 'b'],
+  ])
 })
