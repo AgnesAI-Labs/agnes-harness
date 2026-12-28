@@ -1,30 +1,25 @@
-import { startTransition, useEffect, useRef, useState } from 'react'
+import { canUseVisibleAnimationFrame } from '@agnes/web-ui'
+import { startTransition, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 
 const BATCH_SIZE = 6
 const SCROLL_BATCH_SIZE = 6
 const INITIAL_RAMP_STEP = 1
 
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 export function useMarketPagination(view: PluginView, listKey: string, length: number) {
   const tail = useRef<HTMLDivElement>(null)
   const latestView = useRef(view)
   latestView.current = view
-  const initialCount = hasNativeRaf() ? 0 : BATCH_SIZE
+  const initialCount = canUseVisibleAnimationFrame() ? 0 : BATCH_SIZE
   const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const count = display.key === listKey ? display.count : initialCount
   const target = display.key === listKey ? display.target : BATCH_SIZE
-  if (display.key !== listKey) setDisplay({ key: listKey, count: initialCount, target: BATCH_SIZE })
+  useLayoutEffect(() => {
+    // Queue the reset between updates from the old list and the new list's first frame.
+    setDisplay((current) =>
+      current.key === listKey ? current : { key: listKey, count: initialCount, target: BATCH_SIZE },
+    )
+  }, [initialCount, listKey])
   // The controller keeps one list; until it has switched to the catalog there is nothing to show.
   const moreEntries = count < length
   const { loading, error, nextCursor } = view.state
@@ -33,8 +28,8 @@ export function useMarketPagination(view: PluginView, listKey: string, length: n
   const rampPending = count < Math.min(target, length)
   useEffect(() => {
     if (!rampPending) return
-    const nextCount = hasNativeRaf() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
-    if (!hasNativeRaf()) {
+    const nextCount = canUseVisibleAnimationFrame() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
+    if (!canUseVisibleAnimationFrame()) {
       setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
       return
     }
@@ -64,8 +59,14 @@ export function useMarketPagination(view: PluginView, listKey: string, length: n
       }
       active = false
       const nextTarget = target + SCROLL_BATCH_SIZE
-      const nextCount = hasNativeRaf() ? Math.min(nextTarget, count + INITIAL_RAMP_STEP) : nextTarget
-      startTransition(() => setDisplay({ key: listKey, count: nextCount, target: nextTarget }))
+      const nextCount = canUseVisibleAnimationFrame()
+        ? Math.min(nextTarget, count + INITIAL_RAMP_STEP)
+        : nextTarget
+      startTransition(() => {
+        setDisplay((current) =>
+          current.key === listKey ? { ...current, count: nextCount, target: nextTarget } : current,
+        )
+      })
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
     }
     const observer = new IntersectionObserver(onApproach, {
