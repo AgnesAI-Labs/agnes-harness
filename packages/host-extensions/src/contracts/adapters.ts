@@ -26,4 +26,6 @@ export type SeamAdapters = {
     namespace(name: string): PersistenceMetadataNamespace
   }
   prompter?: Prompter
+  /** Commands run on another machine, so what this one reports about itself does not apply to them. */
+  remoteExec?: true
 }

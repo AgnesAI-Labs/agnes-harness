@@ -19,14 +19,22 @@ export type OomWatch = Readonly<{
   stop(): void
 }>
 
-export type OomNotice = Readonly<{
+/** One session's view of the kills: every session is told of each one by itself. */
+export type OomSession = Readonly<{
   /**
    * One line for the kills not yet reported, which are then reported; undefined when there are
    * none. With `during`, the line gives the time into that foreground command; without it, how
    * recent the kills are and the running total, which keeps two successive lines different.
    */
   take(during?: Readonly<{ startedAt: number; seenAt?: number | undefined }>): string | undefined
+  /** Leaves the kills up to now out: this session has run nothing that they could have hit. */
+  pass(): void
   watch(): OomWatch
+}>
+
+export type OomNotice = Readonly<{
+  of(session: string): OomSession
+  forget(session: string): void
 }>
 
 /** How often a wait reads the kill count, and how long a command gets to end by itself after a kill. */
@@ -46,24 +54,33 @@ export function createOomNotice(
   const now = opts.now ?? Date.now
   const pollMs = opts.pollMs ?? OOM_POLL_MS
   const graceMs = opts.graceMs ?? OOM_GRACE_MS
-  // Kills from before this session are not its own.
-  const baseline = memory.oomKills()
-  let reported = baseline
-  let checkedAt = now()
+  // Kills from before this was created are nobody's here.
+  const created = { baseline: memory.oomKills(), checkedAt: now() }
+  const sessions = new Map<string, { baseline: number; reported: number; checkedAt: number }>()
+  const stateOf = (session: string) => {
+    const state = sessions.get(session) ?? { ...created, reported: created.baseline }
+    sessions.set(session, state)
+    return state
+  }
   const limit = `The container's memory limit is ${gb(memory.limitBytes)} (cgroup); free and /proc/meminfo show the host's memory instead.`
-  return {
+  const of = (session: string): OomSession => ({
     take(during) {
+      const state = stateOf(session)
       const count = memory.oomKills()
       const at = now()
-      const fresh = count - reported
-      const since = checkedAt
-      checkedAt = at
+      const fresh = count - state.reported
+      const since = state.checkedAt
+      state.checkedAt = at
       if (fresh <= 0) return undefined
-      reported = count
+      state.reported = count
       const when = during
         ? `${seconds((during.seenAt ?? at) - during.startedAt)}s after this command started`
-        : `within the last ${Math.max(1, Math.ceil((at - since) / 1000))}s (${count - baseline} so far)`
+        : `within the last ${Math.max(1, Math.ceil((at - since) / 1000))}s (${count - state.baseline} so far)`
       return `[container memory limit reached: the kernel killed ${processes(fresh)} in this container ${when}. ${limit}]`
+    },
+    pass() {
+      const count = memory.oomKills()
+      sessions.set(session, { baseline: count, reported: count, checkedAt: now() })
     },
     watch() {
       const from = memory.oomKills()
@@ -95,7 +112,8 @@ export function createOomNotice(
         },
       }
     },
-  }
+  })
+  return { of, forget: (session) => void sessions.delete(session) }
 }
 
 /**
@@ -111,6 +129,9 @@ export function containerLimitsLine(
     : `Container limits (cgroup): memory ${gb(memory.limitBytes)}, ${cpuCount(memory.cpus)}. free and nproc report the host (${gb(host.memoryBytes)}, ${cpuCount(host.cpus)}), not these limits.`
 }
 
+type SessionScoped = Readonly<{ session: Readonly<{ key: string; lane: string }> }>
+export const oomKey = ({ session }: SessionScoped): string => `${session.key}\0${session.lane}`
+
 /**
  * The notice a call may use. The limit it reads is this machine's, so it applies only to calls whose
  * commands run here: through the Host's process port. A remote workspace has none, and its commands
@@ -118,8 +139,8 @@ export function containerLimitsLine(
  */
 export const oomFor = (
   jobs: { oom?: OomNotice | undefined },
-  ctx: { sandbox?: { openProcess?: unknown } },
-): OomNotice | undefined => (ctx.sandbox?.openProcess ? jobs.oom : undefined)
+  ctx: SessionScoped & { sandbox?: { openProcess?: unknown } },
+): OomSession | undefined => (ctx.sandbox?.openProcess ? jobs.oom?.of(oomKey(ctx)) : undefined)
 
 /**
  * A result with the given lines after it, as one more text block the output guards never see. A

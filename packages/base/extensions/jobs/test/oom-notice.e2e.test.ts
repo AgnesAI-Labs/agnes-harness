@@ -264,13 +264,16 @@ describe.skipIf(process.platform === 'win32')('oom notice on the job tools', () 
   })
 
   it('sends a kill no tool result reported with the next request, once', async () => {
-    const { state, jobs, ctx } = setup('hook')
+    const { state, jobs, ctx, run } = setup('hook')
     const hooks = jobHooks(jobs)
     const hook = { session: ctx.session, signal: new AbortController().signal }
     const payload = { sections: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }
     const oom = async () =>
       ((await hooks.context(payload, hook as never))?.sections ?? []).find((s) => s.id === 'jobs:oom')
     try {
+      expect(await oom()).toBeUndefined()
+      // One foreground command is enough for a later kill to be this session's.
+      await run({ command: 'true' })
       expect(await oom()).toBeUndefined()
       state.kills = 1
       const first = await oom()

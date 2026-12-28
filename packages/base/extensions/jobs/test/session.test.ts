@@ -11,7 +11,7 @@ import {
   toolTurn,
 } from '@agnes/core/testkit'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
-import type { ProcessExit, ToolDef } from '@agnes/extension-api'
+import type { HookContext, ProcessExit, ToolDef } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
@@ -216,6 +216,8 @@ it('tells the model about a kill no tool result reported on the next request, on
   const state = { kills: 0 }
   jobs.oom = createOomNotice({ limitBytes: 8 * 2 ** 30, oomKills: () => state.kills })
   try {
+    // Something of this session's own is running, so the kill may be its.
+    await backgroundJob(jobs)
     let reads = 0
     const read = readTool(async () => {
       // The kernel kills a background process while the model is busy with its second step.
@@ -240,6 +242,27 @@ it('tells the model about a kill no tool result reported on the next request, on
       'assistant',
       'tool_result',
     ])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('leaves a kill to the sessions that run commands, whichever sends a request first', async () => {
+  const jobs = new ShellJobs()
+  const state = { kills: 0 }
+  jobs.oom = createOomNotice({ limitBytes: 8 * 2 ** 30, oomKills: () => state.kills })
+  const hooks = jobHooks(jobs)
+  const next = async (key: string) => {
+    const session = { key, lane: 'main', workspaceRoot: '/w' }
+    const { sections = [] } = await hooks.context({} as never, { session } as unknown as HookContext)
+    return sections.some((section) => section.id === 'jobs:oom')
+  }
+  try {
+    await backgroundJob(jobs)
+    expect([await next('idle'), await next(SESSION)]).toEqual([false, false])
+    state.kills = 1
+    // The idle session asks first and neither hears of the kill nor uses it up.
+    expect([await next('idle'), await next(SESSION), await next('idle')]).toEqual([false, true, false])
   } finally {
     await jobs.dispose()
   }

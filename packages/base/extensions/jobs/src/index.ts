@@ -11,7 +11,7 @@ import {
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { type ContainerMemory, containerMemory } from './container-memory.js'
-import { containerLimitsLine, createOomNotice, oomFor, withOomLines } from './oom-notice.js'
+import { containerLimitsLine, createOomNotice, oomFor, oomKey, withOomLines } from './oom-notice.js'
 import { PROTECT_HARNESS_PRELUDE } from './persistent-shell.js'
 import { createPtyTools } from './pty-tools.js'
 import { type JobFacts, type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
@@ -276,7 +276,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
   // The newest kill at the memory limit that no tool result reported, kept so its text stays put.
   const oomNotices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
-  const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
+  const keyOf = oomKey
   return {
     async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
       const key = keyOf(ctx)
@@ -289,7 +289,10 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       const notice = notices.get(key)
       // The container's limits: one line, the same on every request, so it is sent once. A kill at
       // the memory limit that no tool result has reported reaches the model with this request.
-      const killed = jobs.oom?.take()
+      // A session that has run nothing here is not told of it: the kill hit somebody else's process.
+      const kills = jobs.oom?.of(key)
+      const ran = kills && jobs.list(ownerOf(ctx)).some((job) => job.kind !== 'child')
+      const killed = ran ? kills.take() : kills?.pass()
       if (killed) oomNotices.set(key, killed)
       const oom = oomNotices.get(key)
       const delivery = 'live-note' as const
@@ -340,6 +343,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       await jobs.closeSession(ctx.session.key, ctx.session.lane, payload.reason === 'close')
       notices.delete(keyOf(ctx))
       oomNotices.delete(keyOf(ctx))
+      jobs.oom?.forget(keyOf(ctx))
       listed.delete(keyOf(ctx))
     },
   }

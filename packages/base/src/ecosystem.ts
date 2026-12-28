@@ -202,7 +202,11 @@ const bundled = {
   'agnes/lsp': (init: SeamInitContext): BundledPlugin => createLspExtension(lspFor(init.signal)),
   'agnes/jobs-web': (init: SeamInitContext): BundledPlugin =>
     createJobsWebExtension(shellJobsFor(init.signal)),
-  'agnes/jobs': (init: SeamInitContext): BundledPlugin => createJobsExtension(shellJobsFor(init.signal)),
+  'agnes/jobs': (init: SeamInitContext): BundledPlugin =>
+    createJobsExtension(
+      shellJobsFor(init.signal),
+      init.adapters.remoteExec ? { memory: () => undefined } : {},
+    ),
   'agnes/tools-search': (): BundledPlugin => toolsSearchExtension,
   'agnes/tools-web': (init: SeamInitContext): BundledPlugin =>
     createToolsWebExtension(init.searchProvider ?? officialSearchProvider(init)),

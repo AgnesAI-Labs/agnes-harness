@@ -17,12 +17,12 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 describe('oom notice: the line', () => {
   it('says nothing while the kernel has killed nothing', () => {
     const { memory, now } = fake()
-    expect(createOomNotice(memory, { now }).take()).toBeUndefined()
+    expect(createOomNotice(memory, { now }).of('a').take()).toBeUndefined()
   })
 
   it('reports a kill during a foreground command with the time into that command', () => {
     const { state, memory, now } = fake()
-    const notice = createOomNotice(memory, { now })
+    const notice = createOomNotice(memory, { now }).of('a')
     const startedAt = state.now
     state.kills = 1
     state.now += 250_000
@@ -33,7 +33,7 @@ describe('oom notice: the line', () => {
 
   it('uses the time of the report when the command ended before the kill was seen', () => {
     const { state, memory, now } = fake(2 * GB)
-    const notice = createOomNotice(memory, { now })
+    const notice = createOomNotice(memory, { now }).of('a')
     const startedAt = state.now
     state.kills = 2
     state.now += 3_400
@@ -44,7 +44,7 @@ describe('oom notice: the line', () => {
 
   it('reports a kill outside a foreground command with how recent it is and the running total', () => {
     const { state, memory, now } = fake()
-    const notice = createOomNotice(memory, { now })
+    const notice = createOomNotice(memory, { now }).of('a')
     state.kills = 1
     state.now += 41_200
     expect(notice.take()).toBe(
@@ -54,7 +54,7 @@ describe('oom notice: the line', () => {
 
   it('reports each kill once, and later kills with a new total', () => {
     const { state, memory, now } = fake()
-    const notice = createOomNotice(memory, { now })
+    const notice = createOomNotice(memory, { now }).of('a')
     state.kills = 1
     state.now += 10_000
     expect(notice.take()).toContain('killed 1 process in this container within the last 10s (1 so far)')
@@ -68,16 +68,33 @@ describe('oom notice: the line', () => {
 
   it('does not count kills that happened before it was created', () => {
     const { state, memory, now } = fake(8 * GB, 7)
-    const notice = createOomNotice(memory, { now })
+    const notice = createOomNotice(memory, { now }).of('a')
     expect(notice.take()).toBeUndefined()
     state.kills = 8
     state.now += 1_000
     expect(notice.take()).toContain('killed 1 process in this container within the last 1s (1 so far)')
   })
 
-  it('a kill already reported in a command result is not reported again elsewhere', () => {
+  it('reports a kill to each session by itself, and not to one that lets it pass', () => {
     const { state, memory, now } = fake()
     const notice = createOomNotice(memory, { now })
+    const [a, b, c] = [notice.of('a'), notice.of('b'), notice.of('c')]
+    state.kills = 1
+    state.now += 1_000
+    c.pass()
+    expect(b.take()).toContain('(1 so far)')
+    expect(a.take({ startedAt: state.now - 1_000 })).toContain('1s after this command started')
+    for (const session of [a, b, c]) expect(session.take()).toBeUndefined()
+    state.kills = 2
+    state.now += 1_000
+    expect(b.take()).toContain('(2 so far)')
+    // What a session let pass is not its own, so it is not in its total either.
+    expect(c.take()).toContain('killed 1 process in this container within the last 1s (1 so far)')
+  })
+
+  it('a kill already reported in a command result is not reported again elsewhere', () => {
+    const { state, memory, now } = fake()
+    const notice = createOomNotice(memory, { now }).of('a')
     const startedAt = state.now
     state.kills = 1
     state.now += 2_000
@@ -89,7 +106,7 @@ describe('oom notice: the line', () => {
 describe('oom notice: watching a wait', () => {
   it('fires a grace period after the kill count first rises', async () => {
     const { state, memory } = fake()
-    const notice = createOomNotice(memory, { pollMs: 5, graceMs: 80 })
+    const notice = createOomNotice(memory, { pollMs: 5, graceMs: 80 }).of('a')
     const watch = notice.watch()
     await sleep(30)
     expect(watch.fired()).toBe(false)
@@ -107,7 +124,7 @@ describe('oom notice: watching a wait', () => {
 
   it('does not fire when nothing is killed', async () => {
     const { memory } = fake()
-    const watch = createOomNotice(memory, { pollMs: 5, graceMs: 10 }).watch()
+    const watch = createOomNotice(memory, { pollMs: 5, graceMs: 10 }).of('a').watch()
     await sleep(60)
     expect(watch.fired()).toBe(false)
     expect(watch.seenAt()).toBeUndefined()
@@ -116,7 +133,7 @@ describe('oom notice: watching a wait', () => {
 
   it('does not fire for kills that happened before the watch began', async () => {
     const { state, memory } = fake()
-    const notice = createOomNotice(memory, { pollMs: 5, graceMs: 10 })
+    const notice = createOomNotice(memory, { pollMs: 5, graceMs: 10 }).of('a')
     state.kills = 4
     const watch = notice.watch()
     await sleep(60)
@@ -126,7 +143,7 @@ describe('oom notice: watching a wait', () => {
 
   it('never fires once stopped, even inside the grace period', async () => {
     const { state, memory } = fake()
-    const watch = createOomNotice(memory, { pollMs: 5, graceMs: 60 }).watch()
+    const watch = createOomNotice(memory, { pollMs: 5, graceMs: 60 }).of('a').watch()
     state.kills = 1
     await sleep(25)
     expect(watch.seenAt()).toBeDefined()
