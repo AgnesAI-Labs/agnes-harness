@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolve as resolvePath } from 'node:path'
 import type { ProcessOutput, SandboxProcess, SessionChildJobs, ToolContext } from '@agnes/extension-api'
-import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
+import { SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import {
   type ChildJobListing,
   collectBoundedJobs,
@@ -19,12 +19,14 @@ import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
 import {
-  oneShotArgv,
+  oneShotArgvs,
   oneShotScript,
+  openInstalled,
   PersistentShell,
   type PersistentShellName,
   type ShellName,
   shellArgv,
+  typedArgvs,
 } from './persistent-shell.js'
 import { PtyInteraction } from './pty-interaction.js'
 
@@ -255,13 +257,13 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
-    const argv = oneShotArgv(command, shell, posix)
+    const argvs = oneShotArgvs(command, shell, posix)
     const body = posix ? oneShotScript(command, mark, this.prelude) : undefined
     // A sealed launch may execute before open returns. Admit the job before sending its script.
     const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
     let handle: SandboxProcess
     try {
-      handle = await this.open(ctx, argv, cwd, undefined, body)
+      handle = await openInstalled(argvs, (argv) => this.open(ctx, argv, cwd, undefined, body))
     } finally {
       releaseSlot()
     }
@@ -324,8 +326,9 @@ export class ShellJobs {
     timeoutMs: number,
     powershell = false,
   ): Promise<ShellJobView> {
-    const argv = powershell ? [SHELL_SENTINEL, command] : ['sh', '-c', command]
-    const handle = await this.open(ctx, argv, ctx.cwd)
+    const handle = await openInstalled(typedArgvs(command, !powershell), (argv) =>
+      this.open(ctx, argv, ctx.cwd),
+    )
     let job: Job
     try {
       job = this.add(

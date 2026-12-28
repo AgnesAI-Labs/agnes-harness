@@ -38,7 +38,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         throw new Error('expected session-owned process')
       },
       openProcess: async (argv, options) => {
-        expect(argv).toEqual(['sh', '-s'])
+        expect(argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
         expect(options.stdin).toContain('printf sealed')
         expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
         const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
@@ -48,7 +48,9 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     })
     ctx.sandbox.openProcess = seam.openProcess!
     try {
-      const result = await createShellTool(jobs).execute({ command: 'printf sealed', background: true }, ctx)
+      // Process substitution: bash runs it, sh does not, whether that is dash or bash in POSIX mode.
+      const command = 'cat <(printf sealed)'
+      const result = await createShellTool(jobs).execute({ command, background: true }, ctx)
       expect(result.isError).toBeUndefined()
       const id = jobs.list(ctx)[0]!.id
       expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })

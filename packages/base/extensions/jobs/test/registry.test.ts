@@ -486,7 +486,7 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
     (await control!.handler({ operation: 'run', ...input } as never, ctx)) as { id: string }
   try {
     const ok = await run({ command: 'ls -la' })
-    expect(procs[0]).toMatchObject({ argv: ['sh', '-c', 'ls -la'], cwd: tool.cwd })
+    expect(procs[0]).toMatchObject({ argv: ['bash', '-c', 'ls -la'], cwd: tool.cwd })
     expect(ok).toMatchObject({ owner: 'human', kind: 'shell', status: 'running', command: 'ls -la' })
     procs[0]!.emit('stdout', 'hello\n')
     procs[0]!.emit('stderr', 'warn\n')
@@ -630,8 +630,38 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   const opened = fakeProcesses(tool)
   try {
     await jobs.start('npm init', tool.cwd, tool)
-    expect(opened.at(-1)?.argv).toEqual(['sh', '-s'])
+    expect(opened.at(-1)?.argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
     expect(opened.at(-1)?.script).toContain("eval 'npm init' </dev/null")
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('starts a command with sh only where bash is not installed, and never for a shell that was asked for', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj') })
+  const opened = fakeProcesses(tool)
+  const open = tool.sandbox.openProcess!
+  let code = 'ENOENT'
+  tool.sandbox.openProcess = async (request) => {
+    if (request.argv[0] === 'bash') throw Object.assign(new Error('spawn bash'), { code })
+    return open(request)
+  }
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  try {
+    await jobs.start('echo ok', tool.cwd, call('model'))
+    await jobs.run(tool, 'echo ok', 1000)
+    expect(opened.map((process) => process.argv)).toEqual([
+      ['sh', '-s'],
+      ['sh', '-c', 'echo ok'],
+    ])
+    expect(opened[0]?.script).toContain("eval 'echo ok' </dev/null")
+    await expect(jobs.start('echo ok', tool.cwd, call('named'), 'bash')).rejects.toMatchObject({ code })
+    // Any other failure may have started the command, so it is not started a second time.
+    code = 'EACCES'
+    await expect(jobs.start('echo ok', tool.cwd, call('refused'))).rejects.toMatchObject({ code })
+    await expect(jobs.run(tool, 'echo ok', 1000)).rejects.toMatchObject({ code })
+    expect(opened).toHaveLength(2)
   } finally {
     await jobs.dispose()
   }

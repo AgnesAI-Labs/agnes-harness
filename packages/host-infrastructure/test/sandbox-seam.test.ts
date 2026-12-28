@@ -1,7 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { SeamWorkspace } from '@agnes/core'
 import { testFsPolicy } from '@agnes/core/testkit'
 import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSandboxSeam } from '../src/sandbox-seam.js'
 
 function workspace(overrides: Partial<SeamWorkspace> = {}) {
@@ -34,6 +37,19 @@ const executionPolicy = (value: SeamWorkspace) => ({
   },
   network: { mode: 'deny', hosts: [] },
   requiredEnforcement: value.enforcement,
+})
+
+/** A PATH of one directory that holds only the named executables. */
+let bin: string | undefined
+function pathWith(...names: string[]) {
+  bin = mkdtempSync(join(tmpdir(), 'agnes-seam-path-'))
+  for (const name of names) writeFileSync(join(bin, name), '', { mode: 0o755 })
+  vi.stubEnv('PATH', bin)
+}
+afterEach(() => {
+  vi.unstubAllEnvs()
+  if (bin) rmSync(bin, { recursive: true, force: true })
+  bin = undefined
 })
 
 describe('Host-bound sandbox seam', () => {
@@ -109,6 +125,7 @@ describe('Host-bound sandbox seam', () => {
         opts.stdin ? { ...handle, stdinSealed: true as const } : handle,
       ),
     })
+    pathWith('bash')
     const seam = await createSandboxSeam().forWorkspace(ws.value)
     await seam.exec(['/bin/true'], { cwd: ws.value.root })
     expect(ws.exec).toHaveBeenCalledWith(
@@ -121,6 +138,7 @@ describe('Host-bound sandbox seam', () => {
     )
     await expect(seam.openProcess!({ argv: ['$SHELL', 'node server.js'] })).resolves.toBe(handle)
     await expect(seam.openProcess!({ argv: ['sh', '-c', 'node server.js'] })).resolves.toBe(handle)
+    await expect(seam.openProcess!({ argv: ['bash', '-c', 'node server.js'] })).resolves.toBe(handle)
     const program = 'printf done'
     await expect(seam.openProcess!({ argv: ['sh', '-s'], oneShotScript: program })).resolves.toMatchObject({
       stdinSealed: true,
@@ -151,6 +169,7 @@ describe('Host-bound sandbox seam', () => {
       { argv: ['bash', '-lc', 'node server.js'] },
       { argv: ['sh', '-lc', 'node server.js'] },
       { argv: ['sh', '-c', 'node server.js', 'extra'] },
+      { argv: ['bash', '-c', 'node server.js', 'extra'] },
       { argv: ['sh', '--', '-s'] },
       { argv: ['env', 'sh', '-s'] },
       { argv: ['/usr/bin/env', '-S', 'sh -s'] },
@@ -171,6 +190,24 @@ describe('Host-bound sandbox seam', () => {
         'loopback serving requires a local L1 backend',
       )
     }
+  })
+
+  // The wrapper starts whether or not bash exists and reports a missing one as its own exit, so the
+  // caller would never learn that it can use sh instead.
+  it('refuses a sandboxed bash that is not installed the way a direct launch does', async () => {
+    const openProcess = vi.fn(async () => ({}) as never)
+    const local = workspace({ openProcess })
+    const seam = await createSandboxSeam().forWorkspace(local.value)
+    const bash = { argv: ['bash', '--noprofile', '--norc', '-s'] }
+    pathWith()
+    await expect(seam.openProcess!(bash)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(openProcess).not.toHaveBeenCalled()
+    await seam.openProcess!({ argv: ['sh', '-s'] })
+    expect(openProcess).toHaveBeenCalledTimes(1)
+    // A provider runs the command on its own machine, where this PATH says nothing.
+    const provider = workspace({ openProcess, providerId: 'docker' })
+    await (await createSandboxSeam().forWorkspace(provider.value)).openProcess!(bash)
+    expect(openProcess).toHaveBeenCalledTimes(2)
   })
 
   it('reports enforcement only while Host confirms the same bound digest', async () => {

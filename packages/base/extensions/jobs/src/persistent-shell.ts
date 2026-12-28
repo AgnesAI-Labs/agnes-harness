@@ -14,10 +14,37 @@ export function shellArgv(shell: PersistentShellName, pty: boolean): string[] {
   if (shell === 'zsh') return ['zsh', '-f', pty ? '-i' : '-s']
   throw new Error('unsupported shell; choose bash, zsh or pwsh')
 }
-export function oneShotArgv(command: string, shell: ShellName | undefined, posix: boolean): string[] {
-  if (shell === 'pwsh') return ['pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
-  if (shell) return shellArgv(shell, false)
-  return posix ? ['sh', '-s'] : [SHELL_SENTINEL, command]
+/**
+ * What starts a one-shot command, in order of preference. With no shell asked for, a command runs in
+ * the interpreter the session shell uses, so the same line works either way; sh only stands in where
+ * bash is not installed.
+ */
+export function oneShotArgvs(command: string, shell: ShellName | undefined, posix: boolean): string[][] {
+  if (shell === 'pwsh') return [['pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]]
+  if (shell) return [shellArgv(shell, false)]
+  return posix ? [shellArgv('bash', false), ['sh', '-s']] : [[SHELL_SENTINEL, command]]
+}
+/** The same for a command line a person typed. */
+export const typedArgvs = (command: string, posix: boolean): string[][] =>
+  posix
+    ? [
+        ['bash', '-c', command],
+        ['sh', '-c', command],
+      ]
+    : [[SHELL_SENTINEL, command]]
+
+/** Starts the first of `argvs` that is installed. A missing executable ran nothing, so the next is safe. */
+export async function openInstalled(
+  argvs: readonly string[][],
+  open: (argv: string[]) => Promise<SandboxProcess>,
+): Promise<SandboxProcess> {
+  const [argv, ...rest] = argvs
+  try {
+    return await open(argv!)
+  } catch (error) {
+    if (!rest.length || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return openInstalled(rest, open)
+  }
 }
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
 
