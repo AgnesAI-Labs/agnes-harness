@@ -93,6 +93,17 @@ describe('line numbers copied from read', () => {
     expect(await once('foo\n1\tfoo\n', '1\tfoo', '1\tbar')).toBe('foo\n1\tbar\n')
   })
 
+  it('needs whole lines or the number of the place found', async () => {
+    // The text begins a line in both, but is a part of it, and the numbers name another place.
+    expect(await once('alpha\nfoobar\n', '9\tfoo', '9\tbaz')).toBe(NOT_FOUND)
+    expect(await once('foo\tbar\nx\ty\n', '13\tfoo', '13\tbaz')).toBe(NOT_FOUND)
+    // A copy may stop inside its last line, and lines move when the file is edited above them.
+    expect(await once('alpha\nfoobar\n', '2\tfoo', '2\tbaz')).toBe('alpha\nbazbar\n')
+    expect(await once('alpha\nfoo\nbar\n', '9\tfoo', '9\tbaz')).toBe('alpha\nbaz\nbar\n')
+    expect(await once('alpha\r\nfoo\r\n', '9\tfoo', '9\tbaz')).toBe('alpha\r\nbaz\r\n')
+    expect(await once('alpha\nfoo', '9\tfoo', '9\tbaz')).toBe('alpha\nbaz')
+  })
+
   it('still forgives indentation and trailing spaces, and keeps line endings and a BOM', async () => {
     expect(await once('if x:\r\n\tone  \r\n\ttwo\r\n', '2\tone\n3\ttwo', '2\tONE\n3\ttwo')).toBe(
       'if x:\r\n\tONE\r\n\ttwo\r\n',
@@ -131,6 +142,22 @@ describe('typographic quotes, dashes and spaces', () => {
       'a = "z", b = “y”\n',
     )
     expect(await once('list: “a”\n', 'list: "a"', 'list: "b", "a"')).toBe('list: "b", “a”\n')
+  })
+
+  it.each([
+    ['quotes', 'print("hi")\n', 'print(“hi”)', 'print(“hi there”)', 'print("hi there")\n'],
+    ['one quote of a pair', "x = 'a'\n", 'x = ‘a’', 'x = ‘b’ + ‘c’', "x = 'b' + 'c'\n"],
+    ['quotes in other text', "“a”: 'b'\n", '"a": ‘b’', '"a": ‘c’', "“a”: 'c'\n"],
+    ['dashes', 'a - b\n', 'a — b', 'a — b — c', 'a - b - c\n'],
+    ['spaces', 'if (a)\n', 'if\u00a0(a)', 'if\u00a0(a &&\u00a0b)', 'if (a && b)\n'],
+    ['a kind the search does not have', 'x - y\n', 'x — y', 'x — y “z”', 'x - y “z”\n'],
+  ])('writes new text with the %s of the file', async (_name, file, oldText, newText, after) => {
+    expect(await once(file, oldText, newText)).toBe(after)
+  })
+
+  it('refuses new text whose dash stands for two kinds in the file', async () => {
+    expect(await once('a - b – c\n', 'a – b – c', 'a – b – c – d')).toBe(NOT_FOUND)
+    expect(await once('a - b – c\n', 'a – b – c', 'a – b – d')).toBe('a - b – d\n')
   })
 
   it('writes the characters of the replacement where the edit is about them', async () => {

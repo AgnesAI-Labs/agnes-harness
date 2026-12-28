@@ -1,5 +1,5 @@
 import { matchLocations } from './edit-feedback.js'
-import { matchVariants, startsLine, withoutLineNumbers } from './edit-variants.js'
+import { closesLine, matchVariants, startsLine, withoutLineNumbers } from './edit-variants.js'
 
 const indent = (line: string) => /^[ \t]*/.exec(line)![0]
 
@@ -55,6 +55,11 @@ type EditMatch = { count: number; lines: number[]; at: number; oldText: string; 
 const canRelax = (text: string, oldText: string) =>
   oldText.trim() !== '' && text.length <= 256 * 1024 && oldText.length <= 8192
 
+// What `read` numbers are whole lines. A copy can stop inside its last line; then the number has to be
+// that of the place, which a file edited since no longer guarantees for whole lines.
+const isCopiedPlace = (text: string, copied: string, { at, oldText, lines }: EditMatch) =>
+  startsLine(text, at) && (closesLine(text, at + oldText.length) || Number.parseInt(copied, 10) === lines[0])
+
 /**
  * Where `oldText` is in `text`, by the first way of looking that finds it: the exact text, whole lines
  * whose spacing differs, the text without the line numbers of `read`, and other quotes, dashes or
@@ -67,7 +72,7 @@ export function matchEdit(text: string, oldText: string, newText: string): EditM
   if (direct.count || direct.oldText !== oldText || !canRelax(text, oldText)) return direct
   const bare = withoutLineNumbers(oldText, newText)
   const unnumbered = bare && matchLines(text, bare.oldText, bare.newText)
-  if (unnumbered && (unnumbered.count > 1 || (unnumbered.count && startsLine(text, unnumbered.at))))
+  if (unnumbered && (unnumbered.count > 1 || (unnumbered.count && isCopiedPlace(text, oldText, unnumbered))))
     return unnumbered
   return matchVariants(text, oldText, newText) ?? direct
 }

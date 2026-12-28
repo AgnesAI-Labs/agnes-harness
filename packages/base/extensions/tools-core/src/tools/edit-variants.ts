@@ -36,6 +36,10 @@ export function withoutLineNumbers(oldText: string, newText: string) {
 export const startsLine = (text: string, at: number) =>
   at === 0 || text[at - 1] === '\n' || (at === 1 && text[0] === '\uFEFF')
 
+/** Whether a line of `text` ends at `end`, before or after its line break. */
+export const closesLine = (text: string, end: number) =>
+  end === text.length || text[end] === '\n' || text.startsWith('\r\n', end) || text[end - 1] === '\n'
+
 // One character for one character, so an index in the folded text is the same index in the file.
 const fold = (text: string) =>
   text
@@ -84,8 +88,25 @@ function repeated(from: string[], to: string[]): (number | undefined)[] | undefi
 }
 
 /**
+ * What the file has for each quote, dash or space of `oldText` that is not a plain one; null where it
+ * has more than one thing for the same character.
+ */
+function fileCharacters(oldText: string, region: string): Map<string, string | null> {
+  const found = new Map<string, string | null>()
+  const plain = fold(oldText)
+  for (let i = 0; i < oldText.length; i++) {
+    const char = oldText[i]!
+    if (char === plain[i]) continue
+    found.set(char, !found.has(char) || found.get(char) === region[i] ? region[i]! : null)
+  }
+  return found
+}
+
+/**
  * Where `oldText` is in `text` when quotes, dashes and spaces of any kind count as the plain ones.
- * What the replacement repeats from `oldText` keeps the characters it has in the file.
+ * What the replacement repeats from `oldText` keeps the characters it has in the file. In the rest, a
+ * character that is not a plain one becomes what the file has where `oldText` has it: code with plain
+ * quotes gets no others because the search was written with them.
  */
 export function matchVariants(text: string, oldText: string, newText: string) {
   // Punctuation alone is no anchor, and an edit that repeats itself would change nothing in the file.
@@ -100,9 +121,17 @@ export function matchVariants(text: string, oldText: string, newText: string) {
   if (!kept) return
   const starts: number[] = []
   for (let start = 0, i = 0; i < from.length; start += from[i++]!.length) starts.push(start)
-  const replacement = to.map((piece, i) => {
+  const characters = fileCharacters(oldText, region)
+  let replacement = ''
+  for (const [i, piece] of to.entries()) {
     const start = kept[i] === undefined ? undefined : starts[kept[i]!]
-    return start === undefined ? piece : region.slice(start, start + piece.length)
-  })
-  return { ...found, at, oldText: region, newText: replacement.join('') }
+    if (start !== undefined) replacement += region.slice(start, start + piece.length)
+    else
+      for (const char of piece) {
+        const own = characters.get(char)
+        if (own === null) return
+        replacement += own ?? char
+      }
+  }
+  return { ...found, at, oldText: region, newText: replacement }
 }
