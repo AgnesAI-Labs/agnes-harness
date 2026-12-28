@@ -1,6 +1,7 @@
 """Prints the results of a Harbor job: python3 summary.py <job folder>."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -8,6 +9,14 @@ job = Path(sys.argv[1])
 trials = sorted(job.glob('*/result.json'))
 if not trials:
     sys.exit(f'no attempt has a result under {job}')
+
+
+def grader_failed(folder: Path) -> bool:
+    """Whether the grader never ran: many fetch their tools first, and score 0 when that fails."""
+    output = folder / 'verifier' / 'test-stdout.txt'
+    text = output.read_text(errors='replace') if output.is_file() else ''
+    return bool(re.search(r'\b(uvx?|pytest|pip3?|python3?): (command )?not found', text))
+
 
 tasks: dict[str, list[int]] = {}
 tokens = dict.fromkeys(('input', 'cached', 'output', 'reasoning'), 0)
@@ -32,6 +41,8 @@ for path in trials:
     # What a person has to look at before the job counts for anything.
     fault = (trial.get('exception_info') or {}).get('exception_type')
     problems = [f'error {fault}'] if fault else []
+    if 'reward' in rewards and not float(rewards['reward']) and grader_failed(path.parent):
+        problems.append('grader could not start, so its 0 says nothing')
     if not outcome:
         problems.append('no exit record')
     else:

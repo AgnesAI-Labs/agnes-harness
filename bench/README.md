@@ -44,7 +44,9 @@ command checks a Linux container: `runtime/node bench/arena/dry-run.mjs agnes.mj
 
 ## Run
 
-Needs Docker, Python 3.12 and Harbor 0.24 or later on the machine that runs the tasks.
+Needs Docker, Python 3.12 and Harbor 0.24 or later on the machine that runs the tasks, linux/x64 at best: an
+arm64 machine emulates the task images and is slower. Its network has to be good. Many graders fetch their
+tools from GitHub and PyPI first, and score an attempt 0 when that fails, whatever the model did.
 
 ```sh
 export OPENAI_BASE_URL=...       # an OpenAI-compatible address
@@ -111,8 +113,8 @@ limit cannot be read, the attempt does not start. The agent folder of an attempt
 | `trajectory.json` | The same run as an ATIF trajectory, with every text the harness sent |
 | `model-requests.tar.gz` | The requests as AGH stored them. **Private**: do not publish |
 
-`summary` lists the attempts that need a look: an error, no proof of the interceptor or of the system prompt,
-refused calls.
+`summary` lists the attempts that need a look: an error, a grader that could not start, no proof of the
+interceptor or of the system prompt, refused calls.
 
 ## What the interceptor refuses
 

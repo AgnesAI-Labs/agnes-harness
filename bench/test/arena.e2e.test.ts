@@ -230,3 +230,28 @@ it('pins every request to the named provider and passes the rest through', async
     upstream.closeAllConnections()
   }
 })
+
+it('tells an attempt whose grader could not start from one the model failed', () => {
+  const job = scratch()
+  const attempt = (name: string, reward: number, output: string) => {
+    mkdirSync(join(job, name, 'verifier'), { recursive: true })
+    mkdirSync(join(job, name, 'agent'))
+    writeFileSync(join(job, name, 'agent/system-prompt.txt'), 'prompt')
+    writeFileSync(join(job, name, 'verifier/test-stdout.txt'), output)
+    writeFileSync(
+      join(job, name, 'result.json'),
+      JSON.stringify({
+        task_name: 'group/one',
+        agent_result: { metadata: { outcome: { reason: 'completed', interceptorLoaded: true } } },
+        verifier_result: { rewards: { reward } },
+      }),
+    )
+  }
+  attempt('one__a', 0, 'failed to download uv\ntest.sh: line 18: uvx: command not found\n')
+  attempt('one__b', 0, '1 failed in 0.2s\n')
+  attempt('one__c', 1, '1 passed in 0.2s\n')
+  const { stdout } = spawnSync('python3', [join(BENCH, 'arena/summary.py'), job], { encoding: 'utf8' })
+  expect(stdout).toContain('1 of 3 graded attempts passed')
+  expect(stdout.match(/grader could not start/g)).toHaveLength(1)
+  expect(stdout).toMatch(/one__a: .*grader could not start/)
+})
