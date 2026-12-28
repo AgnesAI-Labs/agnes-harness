@@ -1,5 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { presets as basePresets } from '@agnes/base'
-import { loadAllPresets, PRESET_NAMES, type PresetDoc } from '@agnes/code'
+import {
+  createPromptOperation,
+  loadAllPresets,
+  loadPrompt,
+  PRESET_NAMES,
+  type PresetDoc,
+  type PromptDeps,
+} from '@agnes/code'
+import type { OpContext } from '@agnes/core'
 import { resolvePreset, toPresetView } from '@agnes/host'
 import { describe, expect, it } from 'vitest'
 
@@ -206,5 +215,64 @@ describe('recipes no factory Profile template can select yet', () => {
       // Selecting them requires a Profile that names them; nothing in this package can.
       expect(() => resolvePreset(name, docs), name).not.toThrow()
     }
+  })
+})
+
+/**
+ * What the shipped recipes say to the model, compared byte for byte with a recording made before
+ * `standard` gained its delivery check. The recording keeps each section's text once and lists the
+ * sections of every recipe, the ones the bundled Superagent and Fusion plugins bring included.
+ */
+describe('the system prompt of every shipped recipe', () => {
+  const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+  const recorded = read('../../../fixtures/preset-system-prompts.json') as {
+    sections: Record<string, string>
+    presets: Record<string, string[]>
+  }
+  const all = { ...docs }
+  for (const plugin of ['superagent', 'fusion-x'])
+    for (const bundle of Object.values(read(`../../../../../${plugin}/package.json`).agnes.bundles))
+      Object.assign(all, (bundle as { presets: Record<string, PresetDoc> }).presets)
+  const deps: PromptDeps = {
+    adapters: {
+      platform: {
+        shell: () => 'posix',
+        snapshot: () => ({ os: 'linux', arch: 'x64' }),
+        capability: () => ({ level: 'full' }),
+      },
+    },
+  }
+  const sections = (name: string, disclosed: string[]) =>
+    createPromptOperation(deps).contribute?.({
+      session: {
+        key: 's',
+        d: {
+          runtime: { enforcement: () => ({ level: 'full', scope: [] }) },
+          cwd: '/w',
+          agnesVersion: '0.1.0',
+          clock: () => 0,
+        },
+      },
+      preset: toPresetView(resolvePreset(name, all).doc),
+      snapshot: { defs: [], byName: new Map() },
+      disclosed,
+      model: { slot: 'primary', route: 'r', model: 'm' },
+    } as unknown as OpContext)?.promptSections ?? []
+  const ADDED = ['standard', 'standard-windows']
+
+  it.each(Object.keys(recorded.presets))('%s sends the recorded prompt', (name) => {
+    const want = (recorded.presets[name] ?? []).map((id) => recorded.sections[id])
+    if (ADDED.includes(name))
+      want.splice(want.indexOf(recorded.sections['coding-doctrine']) + 1, 0, loadPrompt('delivery-check'))
+    const got = sections(name, [name === 'ptc' ? 'run_code' : 'read'])
+    expect(got.map((section) => section.text)).toEqual(want)
+  })
+
+  it('leaves the delivery check out of a request without tools', () => {
+    for (const name of ADDED)
+      expect(
+        sections(name, []).map((section) => section.id),
+        name,
+      ).toEqual(['persona', 'environment', 'tools-available', 'coding-doctrine'])
   })
 })

@@ -56,6 +56,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
+  { id: 'delivery-check', order: 135, source: 'file', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },
   { id: 'tools:sdk', order: 150, source: 'dynamic', owner: 'code' },
   // Skill routing catalog. It is a context-hook section, not additionalContext: the shared

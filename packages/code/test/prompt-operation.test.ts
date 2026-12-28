@@ -137,6 +137,16 @@ describe('the prompt operation', () => {
       )
   })
 
+  it('adds the delivery check only for a recipe that lists it, and only where tools are offered', () => {
+    const listed = ['persona', 'environment', 'tools-available', 'coding-doctrine', 'delivery-check']
+    const sections = contribute(ctxFor({ promptSections: listed }))
+    expect(sections.map((s) => s.id)).toEqual(listed)
+    expect(sections.at(-1)).toMatchObject({ order: 135, source: '@agnes/code/prompts/delivery-check.md' })
+    const ids = (over: Parameters<typeof ctxFor>[0]) => contribute(ctxFor(over)).map((s) => s.id)
+    expect(ids({ promptSections: listed, disclosed: [] })).toEqual(listed.slice(0, -1))
+    expect(ids({ promptSections: listed.slice(0, -1) })).toEqual(listed.slice(0, -1))
+  })
+
   it('states stable platform and transcript guidance in prompt text; volatile facts in the tail runtime context', () => {
     const c = createPromptOperation(deps).contribute?.(
       ctxFor({ cwd: '/other/place', model: 'some-model-9', now: Date.parse('2027-01-02T00:00:00Z') }),

@@ -29,6 +29,7 @@ describe('prompt section order table', () => {
       ['mcp:tool-review', 119],
       ['agents-md', 120],
       ['coding-doctrine', 130],
+      ['delivery-check', 135],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
       ['skills', 160],
@@ -70,6 +71,7 @@ describe('prompt section order table', () => {
       'environment',
       'tools-available',
       'coding-doctrine',
+      'delivery-check',
       'code-doctrine',
       'tools:sdk',
       'channel-style',
@@ -80,7 +82,7 @@ describe('prompt section order table', () => {
 
   it('marks which sections this package ships as files', () => {
     const files = PROMPT_SECTIONS.filter((s) => s.source === 'file').map((s) => s.id)
-    expect(files).toEqual(['persona', 'coding-doctrine', 'code-doctrine', 'channel-style'])
+    expect(files).toEqual(['persona', 'coding-doctrine', 'delivery-check', 'code-doctrine', 'channel-style'])
   })
 
   // Which shipped file serves which registered section. Most sections are one file, but a dynamic
@@ -90,6 +92,7 @@ describe('prompt section order table', () => {
     'channel-style.md': 'channel-style',
     'code-doctrine.md': 'code-doctrine',
     'coding-doctrine.md': 'coding-doctrine',
+    'delivery-check.md': 'delivery-check',
     'environment.md': 'environment',
     'environment-powershell.md': 'environment',
     'persona.md': 'persona',
@@ -157,6 +160,8 @@ const PROMPT_TEXT: Record<string, string> = {
     '- Check the exit status of every shell result; investigate failures before moving on.',
     '- Create or edit deliverable files only when the user explicitly requests file output or workspace edits, or when the channel requires a file for artifact delivery. Resolve relative paths against the cwd in the latest runtime context. A leading `/` denotes an absolute operating-system path. Use a different destination only when the user explicitly requests it.',
   ].join('\n'),
+  'delivery-check':
+    'When the request asks you to create or change files: before the final reply, read the original request again and note every form it writes out literally: commands, names, paths, formats and exact strings. Open each file you are delivering and compare it with those forms character for character; a run that succeeds does not show that the form matches. Take the forms from the request itself, not from a check or pattern you wrote earlier. Where the request writes a form out, the deliverable uses exactly that form: another spelling that behaves the same is still a difference, and what is written wins over what is equivalent. Reuse relevant evidence obtained after the last change. Fix every difference, run your checks again, then reply.',
   'environment-powershell':
     "Run shell commands directly in the Host-selected PowerShell interpreter. Do not wrap them in another powershell/pwsh -Command. Use curl.exe when you need native curl, and PowerShell here-strings for multiline text. Use -Encoding utf8 for text file reads and writes. Follow the measured interpreter version: Windows PowerShell 5.1 does not support && or ||. Python commands receive UTF-8 and unbuffered output defaults. A timeout alone does not identify its cause; inspect captured output and current state before retrying. Never print a secret's value; check only whether it is set.",
   environment: [

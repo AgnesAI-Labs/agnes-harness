@@ -41,7 +41,7 @@ function section(id: string, text: string): PromptSection {
     order: sectionOrder(id),
     text,
     source:
-      id === 'persona' || id.endsWith('doctrine') || id === 'channel-style'
+      id === 'persona' || id.endsWith('doctrine') || id === 'delivery-check' || id === 'channel-style'
         ? `${SOURCE}/prompts/${id}.md`
         : SOURCE,
   }
@@ -138,6 +138,9 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : loadPrompt('coding-doctrine'),
           ),
         )
+      // Without tools there is no file to deliver.
+      if (declared?.includes('delivery-check') && ctx.disclosed.length > 0)
+        sections.push(section('delivery-check', loadPrompt('delivery-check')))
       // Keyed on the tool actually being offered rather than on the preset asking for it: the whole
       // section is instructions for calling run_code, and a session assembled without that tool
       // would be told how to use something it does not have.

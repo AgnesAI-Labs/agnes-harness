@@ -312,6 +312,7 @@ describe('standard.yaml', () => {
       'environment',
       'tools-available',
       'coding-doctrine',
+      'delivery-check',
     ])
     expect((doc.model as { contract_id: string }).contract_id).toBe('agnes-model-contract@v1')
   })
