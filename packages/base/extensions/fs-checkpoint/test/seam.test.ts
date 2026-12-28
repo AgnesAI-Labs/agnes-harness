@@ -506,6 +506,37 @@ describe('filesystem checkpoint seam', () => {
     },
   )
 
+  it.each(['FS_STALE_VERSION', 'EBUSY', 'ENOENT'])(
+    'starts over when another process writes the same new repository (%s)',
+    async (code) => {
+      const h = await setup()
+      const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+      await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+      const dataFs = realFs(h.data)
+      let other: string | undefined
+      const write: typeof dataFs.write = async (path, data) => {
+        if (other === undefined && path.endsWith('identity.json')) {
+          other = ''
+          other = (await (await h.make()).snapshot(['a.txt'], 'turn/1')).id
+          throw Object.assign(new Error('refused'), { code })
+        }
+        await dataFs.write(path, data)
+      }
+      const shadow = new ShadowGit({ ...dataFs, write }, `checkpoints/${hash.slice(0, 16)}`)
+      await shadow.init({ workspaceHash: hash })
+      expect((await shadow.list()).map(({ id }) => id)).toEqual([other])
+    },
+  )
+
+  it('gives up on a new repository whose files stay refused', async () => {
+    const h = await setup()
+    const refused = Object.assign(new Error('refused'), { code: 'FS_STALE_VERSION' })
+    const dataFs = { ...realFs(h.data), write: () => Promise.reject(refused) }
+    await expect(new ShadowGit(dataFs, 'refused').init({ workspaceHash: 'a'.repeat(64) })).rejects.toBe(
+      refused,
+    )
+  })
+
   it('serializes concurrent snapshots into complete, independently readable refs', async () => {
     const h = await setup()
     await fs.writeFile(join(h.workspace, 'a.txt'), 'same')

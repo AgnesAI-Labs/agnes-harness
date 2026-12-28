@@ -12,8 +12,12 @@ const HASH = /^[0-9a-f]{64}$/
 const INIT_FILES = ['config', 'HEAD', 'identity.json']
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
 const fault = (code: string, message: string) => Object.assign(new Error(`${code}: ${message}`), { code })
-// biome-ignore format: keep the complete hostile-error check visible as one predicate.
-const missing = (error: unknown) => typeof error === 'object' && error !== null && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ENOENT'
+// biome-ignore format: preserve hostile error objects without reading inherited getters.
+const codeOf = (error: unknown) => typeof error === 'object' && error !== null ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined
+const missing = (error: unknown) => codeOf(error) === 'ENOENT'
+/** What a write answers while another process writes the same file: refused on POSIX and on Windows,
+ * and ENOENT on macOS when both create it at the same moment. */
+const contended = (error: unknown) => ['FS_STALE_VERSION', 'EBUSY', 'ENOENT'].includes(codeOf(error))
 
 export type ManifestEntry =
   | { rel: string; state: 'absent' }
@@ -118,6 +122,18 @@ export class ShadowGit {
 
   async init(identity: { workspaceHash: string }): Promise<void> {
     this.workspaceHash = identity.workspaceHash
+    // Another process can be preparing the same new directory. Its writes are short; start over after them.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.open(identity)
+      } catch (error) {
+        if (!contended(error) || attempt === 20) throw error
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+  }
+
+  private async open(identity: { workspaceHash: string }): Promise<void> {
     let found = await this.identity()
     if (found === undefined && (await this.unused())) {
       // New, or a first init was stopped before its identity was complete: nothing is stored yet, so finish it.
