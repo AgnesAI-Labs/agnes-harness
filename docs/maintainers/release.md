@@ -44,9 +44,9 @@ The [Release Desktop](../../.github/workflows/release-desktop.yml) workflow buil
 
 Signing key management:
 
-- Generate an Ed25519 keypair offline with `node packages/desktop/scripts/release-manifest.mjs --generate-keypair`.
-- Commit only the SPKI public key under its `keyId` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
-- Store the PKCS#8 private key only in the GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` and an offline maintainer backup. Never commit private keys.
+- Update manifest signing (`AGH_DESKTOP_UPDATE_SIGNING_KEY`): generate an Ed25519 keypair offline with `node packages/desktop/scripts/release-manifest.mjs --generate-keypair`, commit only the SPKI public key under its `keyId` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs), and store the PKCS#8 private key only in the GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` and an offline maintainer backup.
+- Fixed macOS local code signing (`AGH_MACOS_LOCAL_SIGNING_BUNDLE`): generate and pack the four local signing files offline with [mac-local-signing-keys.mjs](../../packages/desktop/scripts/mac-local-signing-keys.mjs), store the single-line base64 JSON bundle in the GitHub repository secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE`, and keep an encrypted offline backup. Reusing one certificate fingerprint across releases preserves macOS Accessibility and Screen Recording permissions across upgrades. It does not remove the first-install Gatekeeper prompt, and migrating later to Apple Developer ID requires one permission re-grant. See [Release the desktop app](desktop-release.md#configure-fixed-macos-local-signing-keys).
+- Never commit private keys or signing bundles to the repository.
 
 ## Desktop Computer Use checks
 
