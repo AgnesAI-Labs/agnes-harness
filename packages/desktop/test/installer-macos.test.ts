@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createMacDmg } from '../scripts/installer-macos.mjs'
 import {
   buildMacSwapScript,
   inspectMacInstallTarget,
@@ -146,5 +148,140 @@ describe('macOS desktop updater installer', () => {
 
     expect(await readFile(join(rollbackTarget, 'Contents', 'version.txt'), 'utf8')).toBe('0.1.1-intact')
     expect(existsSync(rollbackBackup)).toBe(false)
+  })
+})
+
+describe('macOS DMG installer builder (installer-macos.mjs)', () => {
+  const TEAM_ID = 'ABCDE12345'
+  const IDENTITY = `Developer ID Application: Test Org (${TEAM_ID})`
+
+  it('rejects partial or mismatched signing options fail-closed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agh-dmg-validate-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const appPath = join(root, 'Agnes Harness.app')
+    await mkdir(appPath, { recursive: true })
+
+    await expect(
+      createMacDmg({
+        arch: 'arm64',
+        appPath,
+        out: join(root, 'out.dmg'),
+        signIdentity: IDENTITY,
+        platform: 'darwin',
+      }),
+    ).rejects.toThrow(/requires all three options/)
+
+    await expect(
+      createMacDmg({
+        arch: 'arm64',
+        appPath,
+        out: join(root, 'out.dmg'),
+        signIdentity: IDENTITY,
+        notaryProfile: 'agh-notary',
+        teamId: 'OTHER99999',
+        platform: 'darwin',
+      }),
+    ).rejects.toThrow(/Invalid Developer ID Application identity/)
+
+    await expect(
+      createMacDmg({
+        arch: 'arm64',
+        appPath,
+        out: join(root, 'out.dmg'),
+        signIdentity: IDENTITY,
+        notaryProfile: '--bad-profile',
+        teamId: TEAM_ID,
+        platform: 'darwin',
+      }),
+    ).rejects.toThrow(/Invalid notary keychain profile/)
+  })
+
+  it('signs, notarizes, staples, validates, and hashes post-staple DMG bytes in exact order', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agh-dmg-sign-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const appPath = join(root, 'Agnes Harness.app')
+    const outDmg = join(root, 'Agnes-Harness-macos-arm64.dmg')
+    await mkdir(appPath, { recursive: true })
+
+    const preStapleBytes = Buffer.from('raw-dmg-bytes-before-staple')
+    const postStapleBytes = Buffer.from('raw-dmg-bytes-after-apple-stapler-ticket-appended')
+    const calls: Array<{ bin: string; args: string[] }> = []
+
+    const mockExecFile = async (bin: string, args: string[]) => {
+      calls.push({ bin, args })
+      if (bin === 'hdiutil') {
+        await writeFile(outDmg, preStapleBytes)
+      } else if (bin === '/usr/bin/xcrun' && args[0] === 'notarytool') {
+        return { stdout: JSON.stringify({ status: 'Accepted', id: 'req-123' }), stderr: '' }
+      } else if (bin === '/usr/bin/xcrun' && args[0] === 'stapler' && args[1] === 'staple') {
+        await writeFile(outDmg, postStapleBytes)
+      }
+      return { stdout: '', stderr: '' }
+    }
+
+    const result = await createMacDmg({
+      arch: 'arm64',
+      appPath,
+      out: outDmg,
+      signIdentity: IDENTITY,
+      notaryProfile: 'agh-notary-1',
+      teamId: TEAM_ID,
+      platform: 'darwin',
+      execFileImpl: mockExecFile,
+    })
+
+    expect(calls.map((c) => `${c.bin} ${c.args[0]}`)).toEqual([
+      `ditto ${appPath}`,
+      'hdiutil create',
+      '/usr/bin/codesign --force',
+      '/usr/bin/codesign --verify',
+      '/usr/bin/xcrun notarytool',
+      '/usr/bin/xcrun stapler',
+      '/usr/bin/xcrun stapler',
+      '/usr/sbin/spctl --assess',
+    ])
+    expect(calls[5]?.args.slice(0, 2)).toEqual(['stapler', 'staple'])
+    expect(calls[6]?.args.slice(0, 2)).toEqual(['stapler', 'validate'])
+    expect(calls[7]?.args).toEqual([
+      '--assess',
+      '--type',
+      'open',
+      '--context',
+      'context:primary-signature',
+      '-v',
+      outDmg,
+    ])
+
+    const expectedPostHash = createHash('sha256').update(postStapleBytes).digest('hex')
+    expect(result.sha256).toBe(expectedPostHash)
+    expect(result.size).toBe(postStapleBytes.length)
+  })
+
+  it('rejects when notarytool returns a non-Accepted status', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agh-dmg-reject-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const appPath = join(root, 'Agnes Harness.app')
+    const outDmg = join(root, 'Agnes-Harness-macos-arm64.dmg')
+    await mkdir(appPath, { recursive: true })
+
+    await expect(
+      createMacDmg({
+        arch: 'arm64',
+        appPath,
+        out: outDmg,
+        signIdentity: IDENTITY,
+        notaryProfile: 'agh-notary-1',
+        teamId: TEAM_ID,
+        platform: 'darwin',
+        execFileImpl: async (bin: string, args: string[]) => {
+          if (bin === 'hdiutil') await writeFile(outDmg, 'dmg')
+          if (bin === '/usr/bin/xcrun' && args[0] === 'notarytool') {
+            return { stdout: JSON.stringify({ status: 'Invalid', id: 'req-bad' }), stderr: '' }
+          }
+          return { stdout: '', stderr: '' }
+        },
+      }),
+    ).rejects.toThrow(/DMG notarization was not accepted.*Invalid/)
+    expect(existsSync(outDmg)).toBe(false)
   })
 })

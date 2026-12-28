@@ -119,7 +119,7 @@ async function packageDesktop() {
       await copyFile(join(repositoryRoot, 'NOTICE'), notice)
 
       const icon = join(work, 'Agnes.icns')
-      if (runtimeManifest.macCua?.channel === 'local') {
+      if (runtimeManifest.macCua) {
         // The helper has already been verified against the build pin.
         const { execFileSync } = await import('node:child_process')
         const archive = join(
@@ -138,7 +138,7 @@ async function packageDesktop() {
         )
       }
       const [packagedApp] = await packager({
-        ...(runtimeManifest.macCua?.channel === 'local' ? { icon } : {}),
+        ...(runtimeManifest.macCua ? { icon } : {}),
         name: productName,
         appBundleId: desktopId,
         appVersion,
