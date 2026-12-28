@@ -182,6 +182,11 @@ export type KernelOptions = {
   workspacePublication?: NonNullable<SessionImpl['d']['workspacePublication']>
   /** Host-owned permanent approval store. Without it no permanent grant is read or written. */
   approvalGrants?: import('@agnes/core-effects/effects/seams').ApprovalGrantsPort
+  /**
+   * Under full access, run a detected bulk deletion without asking a person. For a Host nobody can answer
+   * and whose machine is thrown away afterwards. Hard-blocked commands stay refused.
+   */
+  allowBulkDelete?: true
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
@@ -701,6 +706,7 @@ export class Kernel {
         ...(this.o.memoryPreEffectProof ? { memoryPreEffectProof: this.o.memoryPreEffectProof } : {}),
         ...(so.roleDelegation ? { roleDelegation: so.roleDelegation } : {}),
         ...(this.commandRules(so) ? { outwardCommandRules: true as const } : {}),
+        ...(this.o.allowBulkDelete ? { allowBulkDelete: true as const } : {}),
         ...(so.delegation ? { delegation: so.delegation } : {}),
         ...(this.o.childRoles ? { childRoles: this.o.childRoles } : {}),
         log,

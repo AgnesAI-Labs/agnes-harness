@@ -97,6 +97,7 @@ export type ParsedArgs = {
   ephemeral: boolean
   /** Keep the historical embedded Host/daemon form for an intentional one-shot run. */
   keepBackgroundJobs?: boolean
+  allowBulkDelete?: boolean
   standalone?: boolean
   json: boolean
   repair: boolean

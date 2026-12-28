@@ -16,6 +16,11 @@ export function refuseFlagConflicts(p: ParsedArgs): void {
     throw new UsageError(
       '--keep-background-jobs requires a print session (-p or --mode text/json/stream-json) on the daemon or with --standalone, not --ephemeral',
     )
+  // It drops a question to a person, so the caller has to name the unattended, private run it is for.
+  if (p.allowBulkDelete && !(p.print && p.standalone && p.permission === 'full-access' && !p.command))
+    throw new UsageError(
+      '--allow-bulk-delete requires -p with --standalone and --permission full-access: it lets bulk deletions run with nobody to approve them',
+    )
   if (p.promptFile !== undefined && p.prompt !== undefined)
     throw new UsageError('--prompt and --prompt-file are mutually exclusive')
   if (p.promptFile !== undefined && p.command && p.command !== 'resume')

@@ -404,6 +404,7 @@ export async function createKernel(
     ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     workspacePublication: publicationDispatch,
     approvalGrants: input.approvalGrants,
+    ...(deps.allowBulkDelete ? { allowBulkDelete: true as const } : {}),
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),

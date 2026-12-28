@@ -466,6 +466,7 @@ export interface SessionDeps
   extends ContextPorts,
     Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission' | 'uiComponentDeclarations'>,
     SessionMemoryDeps {
+  allowBulkDelete?: true
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
   commandPathScope?: import('../command-table/floor.js').CommandPathScope

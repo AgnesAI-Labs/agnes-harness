@@ -129,6 +129,7 @@ export const BOOL_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Object
   '--continue': 'continue',
   '--park': 'park',
   ...HOST_LIFETIME_FLAGS,
+  '--allow-bulk-delete': 'allowBulkDelete',
   '--new': 'newSession',
   '--new-session': 'newSession',
   '--all': 'all',

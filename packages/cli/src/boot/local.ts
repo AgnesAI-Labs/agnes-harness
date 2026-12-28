@@ -119,6 +119,8 @@ export type LocalBootDeps = BootDeps & {
   skillDecisionsDataDir?: string
   /** Internal, composed by bootLocal from `--keep-background-jobs`. */
   keepJobsOnClose?: boolean
+  /** Internal, composed by bootLocal from `--allow-bulk-delete`. */
+  allowBulkDelete?: boolean
   /**
    * Where the default loader keeps transpiled plugin source, instead of the profile's cacheDir (an
    * isolated one-shot run otherwise starts cold). Entries are checked against the current source.
@@ -240,6 +242,7 @@ export async function assembleLocalHost(
     ...(deps.extensionIsolation ? { extensionIsolation: deps.extensionIsolation } : {}),
     ...(deps.loader ? { loader: deps.loader } : await defaultPackages(deps, profile, profileDir, hostRoot)),
     ...(deps.keepJobsOnClose ? { keepJobsOnClose: true } : {}),
+    ...(deps.allowBulkDelete ? { allowBulkDelete: true } : {}),
     ...(deps.signal ? { signal: deps.signal } : {}),
   })
   skillRefresh.set(host, local.refresh)
@@ -551,6 +554,7 @@ export async function bootLocal(p: ParsedArgs, deps: LocalBootDeps): Promise<Boo
     const flagDeps = {
       ...(p.safeMode ? { safeMode: true } : {}),
       ...(p.keepBackgroundJobs ? { keepJobsOnClose: true } : {}),
+      ...(p.allowBulkDelete ? { allowBulkDelete: true } : {}),
       ...(p.ephemeral ? { skillDecisionsDataDir: dataDir(resolveHome(deps.env)) } : {}),
     }
     host = await assembleLocalHost(

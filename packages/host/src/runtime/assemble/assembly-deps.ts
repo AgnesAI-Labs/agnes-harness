@@ -62,6 +62,8 @@ export type AssembleDeps = HostPaths &
      * lets go of every job that can outlive the Host instead of stopping it.
      */
     keepJobsOnClose?: boolean
+    /** Core's `allowBulkDelete`: with nobody to ask, a bulk deletion under full access runs. */
+    allowBulkDelete?: boolean
     signal?: AbortSignal
     clock?: () => number
     /** Advisory invalidation after a durable profile decision change. */
