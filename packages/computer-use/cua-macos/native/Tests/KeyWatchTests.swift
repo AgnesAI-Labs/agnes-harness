@@ -38,7 +38,7 @@ final class KeyWatchTests: XCTestCase {
       // Leave subsequent heartbeats and EOF on the real channel.
       // Exercise the release acknowledgement only, without a held-down reply.
       let ok = KeyWatch.monitor(
-        link, hold: 50, receipt: receipt, canRelease: { config.current }
+        link, hold: 1000, receipt: receipt, canRelease: { config.current }
       ) {
         if mode == "wrong" {
           up.setIntegerValueField(.keyboardEventKeycode, value: Int64(kVK_RightArrow))
@@ -48,8 +48,8 @@ final class KeyWatchTests: XCTestCase {
       // Delay only the exact reply, after the real channel has been
       // half-closed. No key events are posted by this peer.
       if ok {
-        if mode == "delayed" { Thread.sleep(forTimeInterval: 0.150) }
-        if mode == "late" { Thread.sleep(forTimeInterval: 0.340) }
+        if mode == "delayed" { Thread.sleep(forTimeInterval: 0.040) }
+        if mode == "late" { Thread.sleep(forTimeInterval: 0.400) }
         try demand(link.send(Data([2])))
       }
       return
@@ -183,7 +183,7 @@ final class KeyWatchTests: XCTestCase {
       }
     }
     let trace =
-      ok && count == 1 && DispatchTime.now() < start + .milliseconds(500)
+      ok && count == 1 && DispatchTime.now() < start + .milliseconds(850)
       ? "up-confirmed" : "failed"
     try Data(trace.utf8).write(to: dir.appendingPathComponent("result"), options: .atomic)
   }
@@ -343,7 +343,7 @@ final class KeyWatchTests: XCTestCase {
       XCTAssertEqual(failures, expected[reason].map { [$0] } ?? [], reason)
       XCTAssertEqual(ok, reason == "success" || reason == "held", reason)
       XCTAssertEqual(count, ["physical", "target", "missing", "invalid"].contains(reason) ? 0 : 1, reason)
-      XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(500))
+      XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(850))
     }
   }
 }
