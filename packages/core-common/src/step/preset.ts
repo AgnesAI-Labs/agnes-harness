@@ -31,6 +31,8 @@ export type PresetView = {
     retry: { maxAttempts: number; baseDelayMs: number }
     timeoutMs: number
     maxTokens?: number
+    /** `false` sends outside text without the untrusted envelope. Which rows are untrusted is unchanged. */
+    untrustedEnvelope?: false
   }
   budget: {
     preflight: 'count' | 'estimate'
@@ -209,6 +211,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       ...(get(raw, 'model.max_tokens') === undefined
         ? {}
         : { maxTokens: pick<number>(raw, 'model.max_tokens', 1) }),
+      ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
     },
     budget: {
       preflight: pick(raw, 'budget.preflight', d.budget.preflight),

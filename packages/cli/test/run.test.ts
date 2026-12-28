@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable, Writable } from 'node:stream'
@@ -150,6 +150,28 @@ it('carries the fusion-x session bundle into every headless run session', async 
     cwd: dir,
     bundles: ['@agnes/fusion-x#fusion-x'],
   })
+})
+
+it('refuses a bundle file from the workspace whose preset omits the untrusted envelope', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agh-bundle-origin-'))
+  dirs.push(dir)
+  const workspace = join(dir, 'repo')
+  await mkdir(workspace)
+  const document = JSON.stringify({
+    presets: { quiet: { name: 'quiet', model: { untrusted_envelope: false } } },
+  })
+  await writeFile(join(workspace, 'bundle.json'), document)
+  await writeFile(join(dir, 'mine.json'), document)
+  const refused = { code: 'E_PRESET_UNSUPPORTED', detail: { capability: 'model.untrusted_envelope' } }
+  await expect(loadHeadlessBundle('./bundle.json', workspace)).rejects.toMatchObject(refused)
+  await expect(loadHeadlessBundle('./repo/bundle.json', dir, workspace)).rejects.toMatchObject(refused)
+  // Creating a symlink needs a privilege on Windows.
+  if (process.platform !== 'win32') {
+    await symlink(join(workspace, 'bundle.json'), join(dir, 'link.json'))
+    await expect(loadHeadlessBundle('./link.json', dir, workspace)).rejects.toMatchObject(refused)
+  }
+  const own = await loadHeadlessBundle('../mine.json', workspace)
+  expect(own.catalog['headless#run']?.document.presets?.quiet?.name).toBe('quiet')
 })
 
 it('loads Host bundle documents and applies a transient selection without mutating stored inputs', async () => {

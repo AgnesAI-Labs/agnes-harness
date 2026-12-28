@@ -23,7 +23,7 @@ import { CompactionRunner } from '../src/step/compaction.js'
 import type { SessionDeps } from '../src/step/session.js'
 import { fakeProvider, offlineBounds, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, openSession, readTool, testFsOps, writeTool } from './helpers/open-session.js'
+import { actor, openSession, openWorldTool, readTool, testFsOps, writeTool } from './helpers/open-session.js'
 import { record as modelRecord } from './helpers/side-call-session.js'
 
 const typedPins = {
@@ -1589,6 +1589,41 @@ it('settles cleanly without terminating when outputMaxBytes is smaller than an e
   expect(toolReply).toMatchObject({ isError: false, content: [{ type: 'text', text: '' }] })
   expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 4 })).toEqual([])
 })
+
+it.each([undefined, false] as const)(
+  'reserves the bytes an outside result takes on the wire, untrustedEnvelope=%s',
+  async (untrustedEnvelope) => {
+    const preset = presetDefaults()
+    if (untrustedEnvelope === false) preset.model.untrustedEnvelope = false
+    let reserved = 0
+    const { requests } = await run(
+      openWorldTool(),
+      [toolTurn('fetch_page', {}), textTurn('done')],
+      { preset },
+      {
+        drive: async (s) => {
+          expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+            'completed',
+          )
+          const { receiptWireCost } = await import('../src/execution/turn/tool-result-records.js')
+          const [call] = await s.d.log.scan({ type: 'tool/call', limit: 1 })
+          const { toolUseId } = call!.data as { toolUseId: string }
+          reserved = receiptWireCost(
+            s,
+            toolUseId,
+            'fetch_page',
+            true,
+          )([{ type: 'text', text: 'from the web' }])
+        },
+      },
+    )
+    const sent = requests.at(-1)!.messages.find((m) => m.role === 'tool_result')
+    const bytes = Buffer.byteLength(JSON.stringify(sent))
+    // The envelope's id is charged at its widest; without the envelope there is nothing to charge.
+    if (untrustedEnvelope === false) expect(reserved).toBe(bytes)
+    else expect(reserved).toBeGreaterThan(bytes)
+  },
+)
 
 it('bounds a 16-call parallel batch statically to fit a 32k window and completes cleanly', async () => {
   const preset = presetDefaults()

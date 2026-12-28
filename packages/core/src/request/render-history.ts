@@ -82,7 +82,10 @@ export function validatePreparedMedia(
   }
 }
 
-/** `ownSignature`: the node's reasoning signature was minted by the model this request goes to. */
+/**
+ * `ownSignature`: the node's reasoning signature was minted by the model this request goes to.
+ * `plain`: untrusted text goes without the envelope.
+ */
 export function toMessage(
   node: SurfaceNode,
   nonce: string,
@@ -91,6 +94,7 @@ export function toMessage(
   history?: ContextHistory,
   media?: LedgerPreparedRequestMedia,
   toolTexts?: ToolImageTexts,
+  plain = false,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
   const untrusted = node.event.trust === 'untrusted' || historyEvidence(node.event)
@@ -121,8 +125,9 @@ export function toMessage(
         history.authEpoch,
         nonce,
         sha256Hex(canonicalJson([node.event, companion || null])),
+        ...(plain ? ['plain'] : []),
       ])
-    : `${node.seq}\0${nonce}`
+    : `${node.seq}\0${nonce}${plain ? '\0plain' : ''}`
   const cached = memoizable ? envelopeCache.get(memoKey) : undefined
   if (history && companion) {
     const content =
@@ -132,6 +137,7 @@ export function toMessage(
         node.seq - 1,
         companion.summary as unknown as import('@agnes/core-common/context-pipeline').StructuredSummaryV1,
         nonce,
+        plain,
       )
     if (!cached)
       envelopeCache.set(
@@ -157,8 +163,8 @@ export function toMessage(
       hit?.source === t && hit.dataNote === dataNote
         ? hit.text
         : dataNote
-          ? wrapNoteData(nonce, t, idx)
-          : wrapUntrusted(node, nonce, t, idx)
+          ? wrapNoteData(nonce, t, idx, plain)
+          : wrapUntrusted(node, nonce, t, idx, plain)
     produced.push({ source: t, dataNote, text })
     return text
   }
@@ -203,7 +209,7 @@ export function toMessage(
         render(selected) {
           if (images.every((image) => selected.has(image))) return text
           const source = textOf(projectToolImageOmissions(blocks, images, selected)) + notice
-          return untrusted ? wrapUntrusted(node, nonce, source, 0) : sanitize(source)
+          return untrusted ? wrapUntrusted(node, nonce, source, 0, plain) : sanitize(source)
         },
       })
     }

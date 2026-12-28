@@ -114,6 +114,8 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 两个独立的预设字段默认关闭：`tools.logical_changes: true` 在代码指导中加一条规则：按跨编辑、跨文件的逻辑变更整体验证，允许一次回复发起独立读取、搜索与检查，并为 `edit` 启用对应的顺序批量编辑说明；省略或设为 `false` 保持原提示词和编辑工具描述。`tools.shell_observation_ms: 10000`（整数，1000–30000）让前台 shell 调用在达到观察窗口后转为后台作业继续运行（除非显式传入 `timeoutToBackground: false` 请求终止）；省略时保持默认的前台超时终止行为（退出码 `124`、`SHELL_TIMEOUT`，不受 5 分钟上限限制），而显式传入 `timeoutToBackground: true` 时保留 300 秒上限。10 秒让普通命令有机会完成并尽早交付长命令的反馈，30 秒上限约束单次观察而不改变工具执行预算。显式更短的 `timeoutMs` 与 turn 期限仍优先；`timeoutToBackground: false` 保留终止约定，没有 jobs 后端的执行器保留原超时行为。运行中结果始终通过现有有界首尾输出守卫带回已捕获的 stdout/stderr，必要时含截断标记与 artifact；这只提前交付 `job_output` 已能读取的内容，不改变所有权、寿命或服务存活规则。
 
+`model.untrusted_envelope: false` 让工具输出、文件内容、抓取的网页和其他系统发来的消息不带 `<untrusted …>` 标签直接发给模型，原来的长规则换成一段短规则。哪些结果不可信仍照常记录，依赖它的审批仍会询问。请求会变短，但藏在这类文字里的指令更容易被当真，处理来路不明的仓库和网站时请保留标签。省略时保留标签。预设来自工作区本身时，写这个字段会报 `E_PRESET_UNSUPPORTED`：工作区 `.agh/plugins` 里的插件，或工作区内的 `agh run --bundle` 文件。
+
 字段写在导出的预设中，包括 [bundle 提供的预设](../extend/bundles-and-profiles.zh-CN.md)，不放在 profile 顶层。包通过 `exports` 或 `main` 指向的入口导出 `presets` 来提供预设，不需要再声明 `agnes.plugins`。在 `agnes.bundles` 中声明且不含 `agnes.plugins` 的静态 bundle 不会执行代码。无界面运行时，在 profile 的 `bundles` 选择该 bundle，设 `presets: { default: trial, allowed: [trial] }`，再运行 `AGNES_PROFILE=trial agh --preset trial -p '你的请求'`。`trial` 定义使用 `extends: standard`，每次只开启要测的字段；修改后新建会话。没有控制这些开关的环境变量。
 
 ### 恢复 Superagent 会话的角色模型跟随

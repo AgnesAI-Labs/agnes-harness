@@ -861,7 +861,10 @@ describe('Inference segment', () => {
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'text-only' } })
   })
 
-  it('settles auxiliary vision before deriving the text-only primary request', async () => {
+  it.each([
+    ['in the envelope', undefined],
+    ['plainly', false],
+  ] as const)('settles auxiliary vision before the text-only request, sent %s', async (_, envelope) => {
     let now = 1_757_203_200_000
     const provider = fakeProvider([
       toolTurn(auxiliaryMediaTool, {}),
@@ -897,6 +900,7 @@ describe('Inference segment', () => {
           ...preset.model,
           route: { ...preset.model.route, image: 'aux' },
           id: { ...preset.model.id, image: 'vision' },
+          ...(envelope === false ? { untrustedEnvelope: envelope } : {}),
         },
       },
       registry: mediaRegistry(auxiliaryMediaTool),
@@ -936,7 +940,7 @@ describe('Inference segment', () => {
     ).toBe(true)
     expect(JSON.stringify(provider.requests[1])).toContain('1: Save button')
     expect(JSON.stringify(provider.requests[3])).toContain('Save is visible')
-    expect(JSON.stringify(provider.requests[3])).toContain('<untrusted id=')
+    expect(JSON.stringify(provider.requests[3]).includes('<untrusted id=')).toBe(envelope !== false)
     expect(provider.requests[3]?.derivedHash).toBe(provider.requests[2]?.derivedHash)
     const headers = await log.scan({ type: 'request/header', limit: 10 })
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'auxiliary-vision' } })

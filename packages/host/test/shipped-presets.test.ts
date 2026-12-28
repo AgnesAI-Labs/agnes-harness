@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { presets as basePresets } from '@agnes/base'
@@ -137,5 +137,28 @@ describe('the shipped presets, loaded from disk', () => {
       for (const rule of doc.approval?.command_policy ?? [])
         expect(rule.tool, `${name}: ${rule.tool}`).not.toMatch(/shell/)
     }
+  })
+
+  // Outside text without the envelope is easier to mistake for an instruction, so each shipped preset
+  // that sends it that way is named here on purpose.
+  const MAY_OMIT_ENVELOPE: string[] = []
+
+  it('omits the untrusted envelope only in the presets listed here', () => {
+    const packages = new URL('../../', import.meta.url)
+    const bundled = readdirSync(packages).flatMap((dir) => {
+      const file = new URL(`${dir}/package.json`, packages)
+      if (!existsSync(file)) return []
+      const { agnes } = JSON.parse(readFileSync(file, 'utf8')) as {
+        agnes?: { bundles?: Record<string, { presets?: Record<string, PresetDoc> }> }
+      }
+      return Object.values(agnes?.bundles ?? {}).flatMap((bundle) => Object.entries(bundle.presets ?? {}))
+    })
+    expect(bundled.length).toBeGreaterThan(0)
+    const omitting = [...Object.entries(shipped), ...bundled].flatMap(([name, doc]) =>
+      (doc.model as { untrusted_envelope?: unknown } | undefined)?.untrusted_envelope === undefined
+        ? []
+        : [name],
+    )
+    expect(omitting.sort()).toEqual(MAY_OMIT_ENVELOPE)
   })
 })

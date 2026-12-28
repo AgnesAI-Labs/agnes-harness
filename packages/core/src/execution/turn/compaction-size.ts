@@ -3,6 +3,7 @@ import type { EventInput } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { PromptSection } from '../../request/contribute.js'
 import { deriveRequest, HOOK_CONTEXT_PREFIX, SKILL_LOADED_PREFIX } from '../../request/derive.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import { createEnvelopeCache } from '../../request/envelope-cache.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
@@ -53,6 +54,7 @@ export async function replacementSavings(
     }
     const derived = deriveRequest({
       kind: 'turn',
+      plainUntrusted: omitsEnvelope(s.preset),
       merged: { ...merged, sections },
       notes: [
         { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },

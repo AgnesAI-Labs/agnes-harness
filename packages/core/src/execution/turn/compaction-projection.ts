@@ -20,7 +20,7 @@ import {
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { renderDurableSections } from '../../request/durable-context.js'
-import { wrapNoteData } from '../../request/envelope.js'
+import { omitsEnvelope, wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { historyLocationNote } from '../../request/history-locations.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
@@ -338,6 +338,7 @@ export async function freezePrimary(
   const { preloaded, memoryRevision } = prefix
   const input: DeriveInput = {
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     history: p.history,
     surface,
     merged: structuredClone(prefix.merged),
@@ -554,7 +555,13 @@ export async function measureProjection(
   minimum = false,
 ) {
   const { p, selected } = issued
-  const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
+  const content = structuredBlocks(
+    p.history,
+    p.stamps.baseUpto,
+    summary,
+    s.turn!.nonce,
+    omitsEnvelope(s.preset),
+  )
   const visible = await countContent(s, p, 'primary', content)
   // The minimum and independent replacements must fit the planner's allowance.
   // After a funded threshold request, evaluate the finished summary or Core's

@@ -20,6 +20,7 @@ import {
 } from '../../orchestrator/context-paid-attempt.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
@@ -377,6 +378,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   const out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     merged,
     surface: [],

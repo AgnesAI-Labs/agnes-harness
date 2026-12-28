@@ -1,3 +1,4 @@
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
@@ -6,12 +7,14 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { contextStartRow } from '../src/context-session-open.js'
 import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { CORE_DIAG_NAMES, Kernel } from '../src/kernel.js'
 import { HookRegistry } from '../src/registry/hooks.js'
 import { ResourceRegistry } from '../src/registry/resources.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { PLAIN_UNTRUSTED_RULE_SECTION, UNTRUSTED_RULE_SECTION } from '../src/request/envelope.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextTokens } from '../src/step/gate.js'
 import { noopHooks } from '../src/step/session.js'
@@ -160,6 +163,36 @@ describe('Kernel (I1 assembly)', () => {
     await expect(missing.session('k1', sessionOpts)).rejects.toThrow('pinned system prompt')
     await missing.close()
   })
+
+  it.each([
+    ['states', undefined, UNTRUSTED_RULE_SECTION],
+    ['omits', false, PLAIN_UNTRUSTED_RULE_SECTION],
+  ] as const)(
+    'pins the outside-text rule a preset that %s the envelope sends',
+    async (_, untrustedEnvelope, rule) => {
+      const preset = presetDefaults()
+      if (untrustedEnvelope === false) preset.model.untrustedEnvelope = false
+      const provider = {
+        id: 'test.prompt',
+        version: '1.0.0',
+        defaults: () => [],
+        compose: () => [{ id: 'house', order: 1, source: 'profile:system-prompt', text: 'house rules' }],
+      }
+      const systemPrompt = { config: async () => ({}), resolve: () => provider }
+      const hash = sha256Hex(`${rule.text}\n\nhouse rules`)
+      const k = base({ preset, systemPrompt })
+      const s = await k.session('rule', sessionOpts)
+      const preview = await s.systemPromptPreview()
+      expect(preview.sections[0]).toEqual(rule)
+      expect(preview.hash).toBe(hash)
+      const row = await contextStartRow('rule', sessionOpts, preset, { id: 'loop', version: '1' }, {
+        systemPrompt,
+        provider: fakeProvider([]),
+      } as unknown as Parameters<typeof contextStartRow>[4])
+      expect(row.systemPrompt?.hash).toBe(hash)
+      await k.close()
+    },
+  )
 
   it('appends owner text to a new session pinned prompt, keeps it on resume, and refuses what it cannot honour', async () => {
     const storage = new MemoryStorage()
@@ -696,60 +729,71 @@ describe('Kernel (fix round 1)', () => {
    * non-read-only, non-destructive tool that asks for nothing in a clean turn and must be asked
    * about here. Before the taint was carried onto the counter, this ran with zero approvals.
    */
-  it('drives an open-world result into an escalated approval for the next write', async () => {
-    const asked: Array<{ tool: string | undefined; taint: boolean }> = []
-    const seams = fakeSeams({
-      approval: {
-        ask: async (req) => {
-          asked.push({ tool: req.tool?.name, taint: req.taint })
-          expect(req.summary).toContain('This turn contains untrusted tool output; changes require approval')
-          return { verdict: 'allowed-once' as const, answeredBy: actor }
+  it.each([
+    ['with', undefined],
+    ['without', false],
+  ] as const)(
+    'drives an open-world result %s the envelope into an escalated approval for the next write',
+    async (_, untrustedEnvelope) => {
+      const asked: Array<{ tool: string | undefined; taint: boolean }> = []
+      const seams = fakeSeams({
+        approval: {
+          ask: async (req) => {
+            asked.push({ tool: req.tool?.name, taint: req.taint })
+            expect(req.summary).toContain(
+              'This turn contains untrusted tool output; changes require approval',
+            )
+            return { verdict: 'allowed-once' as const, answeredBy: actor }
+          },
         },
-      },
-    })
-    const k = base({
-      provider: fakeProvider([
+      })
+      const preset = presetDefaults()
+      if (untrustedEnvelope === false) preset.model.untrustedEnvelope = false
+      const provider = fakeProvider([
         toolTurn('fetch_page', {}),
         toolTurn('write_note', { text: 'from the page' }),
         textTurn('done'),
-      ]),
-      seams,
-    })
-    k.tools.add(openWorldTool(), { source: 's', trust: 'builtin' })
-    let writes = 0
-    k.tools.add(
-      writeTool(async () => {
-        writes++
-        return { content: [{ type: 'text', text: 'written' }] }
-      }),
-      { source: 's', trust: 'builtin' },
-    )
-    const s = await k.session('taint', {
-      ...sessionOpts,
-      workspaceInvocation: testWorkspaceInvocation(testFsOps(), seams),
-    })
-    const ops = opHistory(s.d.log)
-    await s.enqueue('next-turn', { content: [{ type: 'text', text: 'read the page and note it' }], actor })
-    const out = await s.run({ until: 'turn-end', signal: new AbortController().signal })
-    expect(out.reason).toBe('completed')
-    // Exactly one question, and it is the one the untrusted text made necessary.
-    expect(asked).toEqual([{ tool: 'write_note', taint: true }])
-    expect(writes).toBe(1)
-    const rows = await s.scan({ fromSeq: 1, limit: 300 })
-    const untrusted = rows.filter((e) => e.type === 'tool/result' && e.trust === 'untrusted')
-    expect(untrusted).toHaveLength(1)
-    // The counter carries it too, so a resume that reads only op.state escalates the same way.
-    const counters = ops
-      .writes()
-      .filter((w) => w.data !== null)
-      .map((w) => (w.data as { taint: boolean }).taint)
-    expect(counters[0]).toBe(false)
-    expect(counters.at(-1)).toBe(true)
-    expect(counters.indexOf(true)).toBeGreaterThan(0)
-    const ask = rows.find((e) => e.type === 'decision/state')
-    expect(ask?.data).toMatchObject({ request: { spec: { subject: { risk: 'unknown' } } } })
-    await k.close()
-  })
+      ])
+      const k = base({ provider, seams, preset })
+      k.tools.add(openWorldTool(), { source: 's', trust: 'builtin' })
+      let writes = 0
+      k.tools.add(
+        writeTool(async () => {
+          writes++
+          return { content: [{ type: 'text', text: 'written' }] }
+        }),
+        { source: 's', trust: 'builtin' },
+      )
+      const s = await k.session('taint', {
+        ...sessionOpts,
+        workspaceInvocation: testWorkspaceInvocation(testFsOps(), seams),
+      })
+      const ops = opHistory(s.d.log)
+      await s.enqueue('next-turn', { content: [{ type: 'text', text: 'read the page and note it' }], actor })
+      const out = await s.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(out.reason).toBe('completed')
+      // Exactly one question, and it is the one the untrusted text made necessary.
+      expect(asked).toEqual([{ tool: 'write_note', taint: true }])
+      expect(writes).toBe(1)
+      expect(JSON.stringify(provider.requests[1]).includes('<untrusted id=')).toBe(
+        untrustedEnvelope !== false,
+      )
+      const rows = await s.scan({ fromSeq: 1, limit: 300 })
+      const untrusted = rows.filter((e) => e.type === 'tool/result' && e.trust === 'untrusted')
+      expect(untrusted).toHaveLength(1)
+      // The counter carries it too, so a resume that reads only op.state escalates the same way.
+      const counters = ops
+        .writes()
+        .filter((w) => w.data !== null)
+        .map((w) => (w.data as { taint: boolean }).taint)
+      expect(counters[0]).toBe(false)
+      expect(counters.at(-1)).toBe(true)
+      expect(counters.indexOf(true)).toBeGreaterThan(0)
+      const ask = rows.find((e) => e.type === 'decision/state')
+      expect(ask?.data).toMatchObject({ request: { spec: { subject: { risk: 'unknown' } } } })
+      await k.close()
+    },
+  )
 })
 
 describe('Kernel per-session hook factory', () => {

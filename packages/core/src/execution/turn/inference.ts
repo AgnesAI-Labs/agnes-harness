@@ -87,6 +87,7 @@ import {
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { durableContextSections } from '../../request/durable-context.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import {
   type ExperienceStamp,
   experienceStamp,
@@ -585,6 +586,7 @@ export async function prepareInferenceRequest(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     inlineImages: {
       ...imagePolicy,
       ...(attempt === 0 && !auxiliaryVision ? transientToolImages(s, surface, model, offeredFrames) : {}),
