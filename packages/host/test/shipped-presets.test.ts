@@ -141,7 +141,7 @@ describe('the shipped presets, loaded from disk', () => {
 
   // Outside text without the envelope is easier to mistake for an instruction, so each shipped preset
   // that sends it that way is named here on purpose.
-  const MAY_OMIT_ENVELOPE: string[] = []
+  const MAY_OMIT_ENVELOPE = ['minimal']
 
   it('omits the untrusted envelope only in the presets listed here', () => {
     const packages = new URL('../../', import.meta.url)

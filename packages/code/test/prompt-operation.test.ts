@@ -251,9 +251,9 @@ describe('the prompt operation', () => {
 
   it.each(['minimal', 'ptc'] as const)('shares delivery and workspace lookup rules with %s', (name) => {
     const preset = readPreset(loadPreset(name), name)
-    const disclosed = name === 'ptc' ? ['run_code'] : ['read', 'grep', 'find', 'ls']
+    const disclosed = name === 'ptc' ? ['run_code'] : preset.tools.core
     const sections = contribute({ ...ctxFor({ disclosed }), preset })
-    expect(sections.map((s) => s.id)).not.toContain('coding-doctrine')
+    expect(sections.map((s) => s.id).includes('coding-doctrine')).toBe(name === 'minimal')
     const text = sections.map((s) => s.text).join('\n')
     expect(text).toContain('complete requested content in the final reply')
     expect(text).toContain('search once by filename under cwd')

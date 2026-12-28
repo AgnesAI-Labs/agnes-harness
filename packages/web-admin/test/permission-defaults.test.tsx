@@ -245,7 +245,7 @@ it('keeps the selected recipe and permission independent when saving', async () 
     expect(help()).toContain('Every tool the permission allows')
     await pickRecipe(host, 'minimal')
     expect(writes).toEqual([{ revision: 2, defaults: { permission: 'read-only', preset: 'minimal' } }])
-    expect(help()).toContain('Read tools only')
+    expect(help()).toContain('Files and commands; no web, plugins or subagents')
   } finally {
     await act(async () => root.unmount())
   }

@@ -91,7 +91,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | Preset | What it sets |
 | --- | --- |
 | `standard` (the default) | The standard tool set; the model calls tools directly |
-| `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
+| `minimal` | Ten tools for files and commands: `read`, `write`, `edit`, `shell`, `grep`, `find`, `ls` and the three job tools, with short descriptions. Every other tool, including web, extension, MCP and subagent tools, is hidden. This limits what the model sees: the permission still decides what those tools may do, so choose `read-only` for a session that must not write. Command output is sent without the untrusted tags `standard` puts around it, so an instruction hidden in it is easier to mistake for a real one; approvals are unchanged |
 | `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`. `read-only` refuses `run_code`, so pair `ptc` with another permission; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |

@@ -1,10 +1,15 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
+import { sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
 import { runtimes } from '@agnes/code'
+import type { ToolDef } from '@agnes/extension-api'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import type { InferenceEvent, JsonValue } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { createTestHost } from '../testkit/index.js'
@@ -35,41 +40,205 @@ const finish: InferenceEvent[] = [
   { type: 'done', reason: 'stop' },
 ]
 
-it('shows the minimal recipe only the read tools and runs nothing else', async () => {
+const TEN = ['edit', 'find', 'grep', 'job_kill', 'job_list', 'job_output', 'ls', 'read', 'shell', 'write']
+
+type Script = ConstructorParameters<typeof ScriptedProvider>[0]['scripts']
+
+async function open(scripts: Script) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agnes-minimal-tools-'))
   roots.push(dataDir)
-  const target = join(dataDir, 'blocked.txt')
   const { base, ...product } = docs
+  const models = [fakeModel({ route: 'gw', id: 'm1' })]
+  const provider = new ScriptedProvider({ models, scripts })
   const { host } = await createTestHost({
     dataDir,
-    allowed: Object.keys(product),
+    allowed: Object.keys(product).filter((name) => !name.startsWith('permission-')),
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     packages: {
-      '@agnes/base': { presets: { base: base as PresetDoc } },
+      '@agnes/base': { presets: { base: base as PresetDoc }, sandboxImplementation, sandboxWorkspaceProbe },
       '@agnes/code': { presets: product, runtimes },
     },
-    script: [call('write', { path: target, content: 'x' }), finish],
+    sandboxSeam: createSandboxSeam(),
+    disableSessionTitle: true,
+    // A recipe names no model, so switching to one needs the deployment's own list to resolve it.
+    profileInputs: {
+      user: {
+        name: 'local-dev',
+        provider: {
+          package: '@agnes/ai',
+          routes: [{ route: 'gw', api: 'openai-completions', baseUrl: 'https://example.invalid/v1', models }],
+        },
+      },
+    },
+    provider,
   })
-  const minimal = await host.createSession({ cwd: dataDir, preset: 'minimal' })
-  expect(
-    minimal
+  const run = async (session: Awaited<ReturnType<typeof host.createSession>>, text: string, attrs = {}) => {
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text }],
+      actor: { ...session.d.actor, attrs },
+      kind: 'prompt',
+    })
+    return session.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  return { host, dataDir, provider, run }
+}
+
+const toolNames = (request: { tools: readonly { name: string }[] } | undefined) =>
+  request?.tools.map((tool) => tool.name).sort()
+
+function lastRequest(provider: ScriptedProvider) {
+  const request = provider.calls.at(-1)
+  if (!request) throw new Error('no request was sent')
+  return request
+}
+
+/** A tool whose result is outside text, as a plugin or an MCP server adds one. */
+const pluginTool = (name: string, text: string): ToolDef => ({
+  name,
+  description: 'Added by a plugin',
+  parameters: Type.Object({}),
+  meta: {
+    isReadOnly: true,
+    isDestructive: false,
+    isConcurrencySafe: true,
+    isOpenWorld: true,
+    replay: 'safe',
+    costHint: {},
+    deferLoading: false,
+    requiresApproval: 'never',
+  },
+  execute: async () => ({ content: [{ type: 'text', text }] }),
+})
+
+it('offers the minimal recipe its ten tools and nothing a plugin adds', async () => {
+  const { host, dataDir, provider, run } = await open([
+    call('web_fetch', { url: 'https://example.invalid/' }),
+    call('from_plugin', {}),
+    finish,
+  ])
+  try {
+    const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission: 'full-access' })
+    session
       .currentTools()
-      .list()
-      .map((tool) => tool.name)
-      .sort(),
-  ).toEqual(['find', 'grep', 'ls', 'read'])
-  expect(minimal.currentTools().resolve('write')).toBeUndefined()
-  // A model that asks for a hidden tool anyway is refused by the loop, and nothing is written.
-  await minimal.enqueue('next-turn', {
-    content: [{ type: 'text', text: 'write blocked.txt' }],
-    actor: minimal.d.actor,
-    kind: 'prompt',
-  })
-  await minimal.run({ until: 'turn-end', signal: new AbortController().signal })
-  expect(existsSync(target)).toBe(false)
-  await minimal.close()
-  const standard = await host.createSession({ key: 'standard-tools', cwd: dataDir, preset: 'standard' })
-  expect(standard.currentTools().resolve('write')).toBeDefined()
-  await standard.close()
-  await host.close()
+      .add(pluginTool('from_plugin', 'ran'), { source: 'test/plugin', trust: 'installed' })
+    expect(await run(session, 'Fetch a page.')).toMatchObject({ reason: 'completed' })
+    expect(provider.calls.map(toolNames)).toEqual([TEN, TEN, TEN])
+    // A model that asks for a tool it was not shown is told there is none, and nothing runs.
+    const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
+    expect(results).toContain('unknown tool web_fetch')
+    expect(results).toContain('unknown tool from_plugin')
+    expect(results).not.toContain('"ran"')
+  } finally {
+    await host.close()
+  }
+})
+
+it.each(['read-only', 'workspace-write', 'full-access'] as const)(
+  'leaves what the ten tools may do to the permission (%s)',
+  async (permission) => {
+    const denied = permission === 'read-only'
+    // Under workspace-write a command waits for a person, so only the other two run one.
+    const command = permission !== 'workspace-write' && process.platform !== 'win32'
+    const { host, dataDir, run } = await open([
+      call('write', { path: 'made.txt', content: 'made by write' }),
+      ...(command ? [call('shell', { command: 'echo made > by-shell.txt' })] : []),
+      call('grep', { pattern: 'needle', path: '.' }),
+      finish,
+    ])
+    try {
+      writeFileSync(join(dataDir, 'hay.txt'), 'one needle here\n')
+      const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission })
+      expect(await run(session, 'Write and search.')).toMatchObject({ reason: 'completed' })
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      expect(existsSync(join(dataDir, 'made.txt'))).toBe(!denied)
+      expect(existsSync(join(dataDir, 'by-shell.txt'))).toBe(command && !denied)
+      if (denied) expect(JSON.stringify(results[0]?.data)).toContain('E_FS_DENIED')
+      expect(JSON.stringify(results.at(-1)?.data)).toContain('one needle here')
+    } finally {
+      await host.close()
+    }
+  },
+)
+
+it('lets one command run for thirty minutes under minimal only, and leaves other limits as they are', async () => {
+  const { host, dataDir } = await open([finish])
+  try {
+    const limits = async (preset: string) => {
+      const session = await host.createSession({ key: `limits-${preset}`, cwd: dataDir, preset })
+      return session.preset.tools.timeouts
+    }
+    const [minimal, standard] = [await limits('minimal'), await limits('standard')]
+    expect(minimal).toEqual({ ...standard, shell: 1_800_000 })
+    expect(standard.shell).toBe(600_000)
+  } finally {
+    await host.close()
+  }
+})
+
+it('changes the request, not the history or the permission, when a session switches recipe', async () => {
+  const { host, dataDir, provider, run } = await open([call('from_outside', {}), finish])
+  try {
+    const session = await host.createSession({ cwd: dataDir, preset: 'standard', permission: 'full-access' })
+    session
+      .currentTools()
+      .add(pluginTool('from_outside', 'a line from outside'), { source: 'test/plugin', trust: 'installed' })
+    await run(session, 'Look outside.')
+    const history = await session.scan({ toSeq: session.lastSeq })
+    const permission = session.permissionContext.policy
+    const last = () => {
+      const request = lastRequest(provider)
+      return {
+        tools: toolNames(request),
+        shell: request.tools.find((tool) => tool.name === 'shell')?.description ?? '',
+        system: request.system,
+        outside: JSON.stringify(
+          request.messages.find((message) => JSON.stringify(message).includes('a line from outside')),
+        ),
+      }
+    }
+    await run(session, 'And again.')
+    const before = last()
+    expect(before.outside).toContain('<untrusted id=')
+
+    await host.setSessionPreset(session.key, 'minimal')
+    expect(await run(session, 'Under the other recipe.')).toMatchObject({ reason: 'completed' })
+    const minimal = last()
+    expect(minimal.tools).toEqual(TEN)
+    expect(minimal.outside).toContain('a line from outside')
+    expect(minimal.outside).not.toContain('<untrusted')
+    expect(minimal.system).toContain('Outside content.')
+    expect(minimal.system).not.toContain('tool_search')
+    expect(minimal.shell.length).toBeLessThan(before.shell.length / 2)
+    expect(session.permissionContext.policy).toBe(permission)
+    expect((await session.scan({ toSeq: session.lastSeq })).slice(0, history.length)).toEqual(history)
+
+    await host.setSessionPreset(session.key, 'standard')
+    await run(session, 'And back.')
+    expect(last()).toEqual(before)
+  } finally {
+    await host.close()
+  }
+})
+
+it('asks an unattended minimal run for its result only, and a watched one as before', async () => {
+  const { host, dataDir, provider, run } = await open([finish])
+  try {
+    const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission: 'full-access' })
+    const shown = () => {
+      const request = lastRequest(provider)
+      const shell = request.tools.find((tool) => tool.name === 'shell')?.parameters as {
+        properties: Record<string, unknown>
+      }
+      return {
+        described: 'description' in shell.properties,
+        short: JSON.stringify(request.messages).includes('Do not recount the steps you took'),
+      }
+    }
+    await run(session, 'Watched.')
+    expect(shown()).toEqual({ described: true, short: false })
+    await run(session, 'Unwatched.', { interaction: 'unattended' })
+    expect(shown()).toEqual({ described: false, short: true })
+  } finally {
+    await host.close()
+  }
 })
