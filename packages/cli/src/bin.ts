@@ -304,7 +304,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
     }
     if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
       const { runWebCommand } = await import('../launch/web-command.js')
-      const { startupFailure } = await import('./commands/first-run-locales.js')
+      const { describeStartupFailure } = await import('./commands/first-run-locales.js')
       const desktop = io.desktop
       try {
         await runWebCommand(p.rest, {
@@ -326,10 +326,10 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
             : {}),
         })
       } catch (error) {
-        const message = startupFailure(error, io.env)
-        if (!message) throw error
-        desktop?.reportFailure(message)
-        io.stderr.write(message + '\n')
+        const failure = describeStartupFailure(error, io.env)
+        if (!failure) throw error
+        desktop?.reportFailure(failure.message, failure.code)
+        io.stderr.write(`${failure.message}\n`)
         return ExitCode.ERROR
       }
       return ExitCode.OK
