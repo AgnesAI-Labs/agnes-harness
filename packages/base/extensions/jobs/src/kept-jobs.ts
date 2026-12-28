@@ -13,6 +13,10 @@ export async function stopJob(job: Job): Promise<void> {
   }
 }
 
+/** The job whose process runs this one: a command run in a persistent shell goes with that shell. */
+const holderOf = (job: Job | undefined, jobs: Map<string, Job> | undefined): Job | undefined =>
+  job?.view.sessionId ? jobs?.get(job.view.sessionId) : job
+
 /**
  * Per owner, the jobs an unattended turn showed the model as still running, saying nobody would
  * stop them after its answer. Closing the session lets them go instead of stopping them, so a
@@ -21,10 +25,11 @@ export async function stopJob(job: Job): Promise<void> {
 export class KeptJobs {
   private readonly owners = new Map<string, Set<string>>()
 
-  add(ownerKey: string, ids: readonly string[]): void {
-    const kept = this.owners.get(ownerKey) ?? new Set<string>()
-    for (const id of ids) kept.add(id)
-    this.owners.set(ownerKey, kept)
+  /** Keeps those of `ids` whose process can be let go of (not a terminal, not on Windows); returns them. */
+  add(ownerKey: string, ids: readonly string[], jobs: Map<string, Job> | undefined): Set<string> {
+    const added = new Set(ids.filter((id) => holderOf(jobs?.get(id), jobs)?.release))
+    if (added.size) this.owners.set(ownerKey, new Set([...(this.owners.get(ownerKey) ?? []), ...added]))
+    return added
   }
 
   deleteJob(ownerKey: string, id: string): void {
@@ -44,8 +49,7 @@ export class KeptJobs {
     for (const id of this.owners.get(ownerKey) ?? []) {
       const job = jobs?.get(id)
       if (job?.view.status !== 'running' || job.cleanupPending) continue
-      // A command run in a persistent shell is let go through that shell's own process.
-      const holder = job.view.sessionId ? jobs?.get(job.view.sessionId) : job
+      const holder = holderOf(job, jobs)
       if (!holder?.release || holder.view.status !== 'running' || holder.cleanupPending) continue
       const group = byHolder.get(holder) ?? []
       group.push(job)

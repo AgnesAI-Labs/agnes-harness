@@ -886,8 +886,8 @@ it('lists the jobs an unattended turn leaves running before it ends, once', asyn
     expect(listed).toMatchObject({ action: 'continue' })
     const note = (listed as { note: string }).note
     expect(note).toContain(`${server.id} (python3 -m http.server 8080)`)
-    expect(note).toContain('job_kill')
-    expect(note).toContain('leave running')
+    // These processes have no way to be let go of, so the job ends with the session.
+    expect(note).toContain('will be stopped when this session closes')
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
     // A job that already ended is not listed.
     Object.assign(tool.session, { toolUseId: 'second' })

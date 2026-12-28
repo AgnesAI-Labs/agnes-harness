@@ -54,10 +54,9 @@ async function listedJob(release?: () => Promise<void>) {
   const hooks = jobHooks(jobs)
   const hook = { session, signal, unattended: true } as never
   await createShellTool(jobs).execute({ command: 'serve', background: true, persistent: false }, ctx)
-  expect(await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, hook)).toMatchObject({
-    action: 'continue',
-  })
-  return { calls, jobs, ctx, hooks, hook }
+  const stopping = await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, hook)
+  expect(stopping).toMatchObject({ action: 'continue' })
+  return { calls, jobs, ctx, hooks, hook, note: (stopping as { note: string }).note }
 }
 
 describe('jobs an unattended turn left running', () => {
@@ -79,6 +78,64 @@ describe('jobs an unattended turn left running', () => {
     await hooks.shutdown({ reason }, hook)
     expect(calls).toEqual(expected)
     expect(jobs.list(ctx)).toEqual([])
+  })
+
+  it('says a job that can outlive the session is not stopped, and one that cannot is', async () => {
+    const kept = await listedJob(async () => undefined)
+    const [id] = kept.jobs.list(kept.ctx).map((job) => job.id)
+    expect(kept.note).toBe(
+      `Before you finish: this background job is still running, and nobody will stop it after your answer: ${id} (serve). Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
+    )
+    const bound = await listedJob()
+    const [other] = bound.jobs.list(bound.ctx).map((job) => job.id)
+    expect(bound.note).toBe(
+      `Before you finish: this background job is still running and will be stopped when this session closes, because it cannot outlive this session: ${other} (serve). Wait for it with job_output if your answer depends on its result.`,
+    )
+  })
+
+  it('tells the two apart when both kinds are running, and keeps only the first', async () => {
+    const calls: string[] = []
+    const { jobs, ctx, hooks, hook } = await listedJob(async () => undefined)
+    const process = (name: string, release: boolean): SandboxProcess => ({
+      pid: 4243,
+      exited: new Promise(() => undefined),
+      onOutput: () => () => undefined,
+      write: async () => undefined,
+      resize: async () => undefined,
+      signal: async () => undefined,
+      close: async () => {
+        calls.push(`close ${name}`)
+      },
+      ...(release
+        ? {
+            release: async () => {
+              calls.push(`release ${name}`)
+            },
+          }
+        : {}),
+    })
+    const ids: string[] = []
+    for (const [name, release] of [
+      ['x', true],
+      ['y', false],
+      ['z', false],
+    ] as const) {
+      const known = new Set(jobs.list(ctx).map((job) => job.id))
+      await createShellTool(jobs).execute({ command: name, background: true, persistent: false }, {
+        ...ctx,
+        session: { ...ctx.session, toolUseId: name },
+        sandbox: { openProcess: async () => process(name, release) },
+      } as unknown as ToolContext)
+      ids.push(jobs.list(ctx).find((job) => !known.has(job.id))!.id)
+    }
+    const stopping = await hooks.turn_stopping({ turn: 1, step: 2, proposedReason: 'completed' }, hook)
+    const lines = (stopping as { note: string }).note.split('\n')
+    expect(lines).toEqual([
+      `Before you finish: these background jobs are still running and will be stopped when this session closes, because they cannot outlive this session: ${ids[1]} (y), ${ids[2]} (z). Wait for them with job_output if your answer depends on their results.`,
+      expect.stringContaining(`nobody will stop it after your answer: ${ids[0]} (x). Stop with job_kill`),
+    ])
+    await hooks.shutdown({ reason: 'close' }, hook)
+    expect(calls.sort()).toEqual(['close y', 'close z', 'release x'])
   })
 
   it('stops a job the model killed after it was listed', async () => {

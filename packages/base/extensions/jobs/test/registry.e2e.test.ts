@@ -373,7 +373,10 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await vi.waitFor(() => expect(pid('a.pid') && pid('b.pid') && pid('d.pid')).toBeGreaterThan(0))
       pids.push(pid('a.pid'), pid('b.pid'), pid('d.pid'))
       const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
-      expect(await hooks.turn_stopping(stopping, hook as never)).toMatchObject({ action: 'continue' })
+      const listed = (await hooks.turn_stopping(stopping, hook as never)) as { action: string; note: string }
+      expect(listed.action).toBe('continue')
+      expect(listed.note).toContain('nobody will stop them after your answer')
+      expect(listed.note).not.toContain('will be stopped')
       // Started after the list: the model was never told it would be left running.
       Object.assign(ctx.session, { toolUseId: 'c' })
       await shell.execute({ command: `sleep 300 & echo $! > ${dir}/c.pid; wait`, background: true }, ctx)

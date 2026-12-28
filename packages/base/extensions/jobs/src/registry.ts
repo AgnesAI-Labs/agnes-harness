@@ -769,6 +769,10 @@ export class ShellJobs {
     if (!process) throw new Error('process is closed')
     await process.signal(signal)
   }
+  /** Keeps the jobs that can outlive the session when it closes; returns their ids. */
+  keep(ctx: JobOwner, ids: readonly string[]): Set<string> {
+    return this.kept.add(owner(ctx), ids, this.table(ctx))
+  }
   private async closeOwner(ownerKey: string, releaseKept: boolean): Promise<void> {
     this.closing.add(ownerKey)
     await Promise.allSettled([...(this.starting.get(ownerKey) ?? [])])

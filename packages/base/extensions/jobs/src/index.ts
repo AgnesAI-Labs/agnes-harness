@@ -243,6 +243,17 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },
 })
 
+const namedJobs = (jobs: readonly ShellJobView[]) =>
+  jobs.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+
+const keptJobsNote = (jobs: readonly ShellJobView[]) =>
+  `Before you finish: ${jobs.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${jobs.length === 1 ? 'it' : 'them'} after your answer: ${namedJobs(jobs)}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`
+
+const boundJobsNote = (jobs: readonly ShellJobView[]) =>
+  jobs.length === 1
+    ? `Before you finish: this background job is still running and will be stopped when this session closes, because it cannot outlive this session: ${namedJobs(jobs)}. Wait for it with job_output if your answer depends on its result.`
+    : `Before you finish: these background jobs are still running and will be stopped when this session closes, because they cannot outlive this session: ${namedJobs(jobs)}. Wait for them with job_output if your answer depends on their results.`
+
 /**
  * The session's job hooks.
  *
@@ -257,7 +268,8 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs): jobs it leaves running
  * outlive the answer with nobody to stop them, and may disturb whatever runs next. Whether one is a
  * server the task asked to keep up cannot be told from the job, so the model is shown each
- * still-running job once and decides; nothing is stopped behind its back.
+ * still-running job once and decides. A job that has to end with the session (a terminal, any job on
+ * Windows) is named as such, so that the model does not count on it afterwards.
  */
 export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string | undefined }> = {}) {
   const notices = new Map<string, string>()
@@ -309,15 +321,19 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       if (!running.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
-      // The note says nobody will stop these after the answer; session close keeps that promise.
-      jobs.kept.add(
-        key,
+      // The note says what becomes of each job once the session closes, and session close does that.
+      const kept = jobs.keep(
+        ownerOf(ctx),
         running.map((job) => job.id),
       )
-      const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+      const staying = running.filter((job) => kept.has(job.id))
+      const leaving = running.filter((job) => !kept.has(job.id))
       return {
         action: 'continue',
-        note: `Before you finish: ${running.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${running.length === 1 ? 'it' : 'them'} after your answer: ${items}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
+        note: [
+          ...(leaving.length ? [boundJobsNote(leaving)] : []),
+          ...(staying.length ? [keptJobsNote(staying)] : []),
+        ].join('\n'),
       }
     },
     async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
