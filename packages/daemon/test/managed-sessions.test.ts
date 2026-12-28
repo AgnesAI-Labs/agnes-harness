@@ -860,6 +860,9 @@ describe('driving a managed session', () => {
       result: { content: [{ type: 'text', text: '[exit 0]' }], isError: false },
     })
     state.tools.set(5, shell('printed [exit 0]\n[exit 1]', true))
+    // A query that found nothing is not an error, and its exit code still says so.
+    state.tools.set(6, shell('[exit 1]', false))
+    state.tools.set(7, shell('background job job-1 started\n[exit 2]', false))
     expect(await port(caller).toolResult(sessionId, 1)).toEqual({
       name: 'shell',
       state: 'done',
@@ -871,6 +874,8 @@ describe('driving a managed session', () => {
     expect((await port(caller).toolResult(sessionId, 3)).exitCode).toBeNull()
     expect((await port(caller).toolResult(sessionId, 4)).exitCode).toBeNull()
     expect((await port(caller).toolResult(sessionId, 5)).exitCode).toBe(1)
+    expect((await port(caller).toolResult(sessionId, 6)).exitCode).toBe(1)
+    expect((await port(caller).toolResult(sessionId, 7)).exitCode).toBeNull()
   })
 
   it('tells a call that has not finished from one that finished with no output', async () => {

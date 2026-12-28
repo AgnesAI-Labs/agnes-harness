@@ -2,6 +2,7 @@ import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
 import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import { queryMiss } from '../../tools-core/src/guards/query-miss.js'
 import { canCollapse } from '../../tools-core/src/guards/repeated-output.js'
 import {
   commandNotes,
@@ -267,6 +268,13 @@ async function runShellCall(
         : ''
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
+    const answered =
+      job.status === 'failed' &&
+      !job.truncated &&
+      !job.detachedOutput &&
+      (job.shell ?? args.shell) !== 'pwsh' &&
+      queryMiss(ctx, args.command, fields, job.stderr)
+    const failed = code !== 0 && !answered
     const details = {
       ...fields,
       jobId: id,
@@ -281,7 +289,7 @@ async function runShellCall(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${failed ? `\n${COMMAND_FAILED}` : ''}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
         {
           stderr: capturedStream(job, 'stderr'),
           fields: details,
@@ -289,7 +297,7 @@ async function runShellCall(
           ...captured(ctx, job),
         },
       )),
-      ...(code === 0 ? {} : { isError: true }),
+      ...(failed ? { isError: true } : {}),
     }
   } catch (e) {
     if (id && ctx.signal.aborted) await jobs.kill(ctx, id)

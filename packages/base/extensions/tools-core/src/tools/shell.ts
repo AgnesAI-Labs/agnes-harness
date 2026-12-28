@@ -5,6 +5,7 @@ import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields } from '../guards/output.js'
+import { queryMiss } from '../guards/query-miss.js'
 import { canCollapse } from '../guards/repeated-output.js'
 import {
   commandNotes,
@@ -165,7 +166,8 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           isError: true,
         }
       }
-      if (r.code !== 0)
+      const failed = r.code !== 0 && (r.truncated || !queryMiss(ctx, args.command, fields, r.stderr))
+      if (failed)
         parts.push(
           'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
         )
@@ -174,9 +176,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       )
       const out = await guardedCommandResult(ctx, parts.join('\n'), {
         ...guard,
-        fields: { ...fields, ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}) },
+        fields: { ...fields, ...(failed ? { code: 'SHELL_EXIT' } : {}) },
       })
-      return { ...out, ...(r.code !== 0 ? { isError: true } : {}) }
+      return { ...out, ...(failed ? { isError: true } : {}) }
     },
   })
 }

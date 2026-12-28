@@ -358,6 +358,37 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await jobs.dispose()
     }
   })
+  it('takes a query that found nothing as its answer, in the session shell and in a fresh one', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('query')
+    const shell = createShellTool(jobs)
+    const run = async (toolUseId: string, args: Record<string, unknown>) => {
+      Object.assign(ctx.session, { toolUseId })
+      const { isError, content, details } = await shell.execute(args as never, ctx)
+      return { isError, text: (content[0] as { text: string }).text, details }
+    }
+    try {
+      for (const [index, over] of [{}, { persistent: false }].entries()) {
+        const miss = await run(`miss-${index}`, { command: 'grep nowhere /dev/null', ...over })
+        expect(miss.isError).toBeUndefined()
+        expect(miss.text.trim()).toBe('[exit 1]')
+        expect(miss.details).toMatchObject({ code: 1 })
+        const trouble = await run(`trouble-${index}`, { command: 'grep nowhere /no/such/file', ...over })
+        expect(trouble.isError).toBe(true)
+        expect(trouble.text).toMatch(/Command failed; .*\n\[exit 2\]$/)
+        const list = await run(`list-${index}`, { command: 'grep nowhere /dev/null | cat; false', ...over })
+        expect(list.isError).toBe(true)
+      }
+      // A shell the query ended with is lost state, which the model has to hear of as a failure.
+      const reset = await run('reset', { command: 'set -e' })
+      expect(reset.isError).toBeUndefined()
+      const lost = await run('lost', { command: 'test -e /no/such/file' })
+      expect(lost).toMatchObject({ isError: true })
+      expect(lost.text).toContain('shell state reset')
+    } finally {
+      await jobs.dispose()
+    }
+  })
   // `agh -p` started a server the task asked for, said it would be left running, and closing the
   // session at exit killed it. Jobs an unattended turn listed as still running are now let go at
   // close; anything else is still stopped.

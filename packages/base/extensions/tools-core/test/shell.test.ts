@@ -582,6 +582,66 @@ describe('shell', () => {
     })
   })
 
+  // grep, rg, diff, cmp, test and [ answer "no" with exit code 1 and report trouble with 2 or more.
+  // Read as a failed command, "no match" sent the model looking for a mistake it had not made.
+  it.each([
+    ['grep word file', true],
+    ["grep -rnE 'foo(bar|baz)$' src", true],
+    ['rg -n "two words" .', true],
+    ['  diff a b  ', true],
+    ['cmp a b', true],
+    ['test -s out.txt', true],
+    ['[ -e f ]', true],
+    // Anything else can end with 1 for another reason, so it stays a failure.
+    ['make', false],
+    ['grep word file | sort', false],
+    ['false | grep word', false],
+    ['test -f a && make', false],
+    ['cd src && grep word file', false],
+    ['test -e f || make', false],
+    ['grep word file; false', false],
+    ['grep word file &', false],
+    ['grep word file\nfalse', false],
+    ['grep $(cat words) file', false],
+    ['grep `cat words` file', false],
+    ['grep "$(cat words)" file', false],
+    ['grep $WORD file', false],
+    ['diff <(a) <(b)', false],
+    ['grep word file 2>/dev/null', false],
+    ['grep word < file', false],
+    ['(grep word file)', false],
+    ['! grep word file', false],
+    ['[ -e f', false],
+    ['grep "word file', false],
+    // These keep the command's own errors quiet, so an empty stderr says nothing.
+    ['grep -rs word file', false],
+    ['rg --no-messages word', false],
+    ['cmp -s a b', false],
+    ['greps word file', false],
+    ['grep', false],
+  ])('reads exit code 1 of %j as an answer only where it can be nothing else', async (command, answer) => {
+    const run = async (result: { code: number; stderr?: string; truncated?: boolean }, shell = 'posix') => {
+      const ctx = fakeToolContext({ exec: () => ({ stdout: '', stderr: '', ...result }) })
+      Object.assign(ctx.platform, { shell })
+      return shellTool.execute({ command }, ctx)
+    }
+    const r = await run({ code: 1 })
+    if (answer) expect(r.content[0]).toEqual({ type: 'text', text: '[exit 1]' })
+    else expect(textOf(r)).toMatch(/^Command failed; .*\n\[exit 1\]$/)
+    expect(r.isError).toBe(answer ? undefined : true)
+    expect(r.exitCode).toBe(1)
+    expect((r.details as { code?: string }).code).toBe(answer ? undefined : 'SHELL_EXIT')
+    for (const failed of [
+      await run({ code: 2 }),
+      await run({ code: 1, stderr: 'grep: file: Permission denied' }),
+      await run({ code: 1, truncated: true }),
+      await run({ code: 1 }, 'powershell'),
+    ]) {
+      expect(failed.isError).toBe(true)
+      expect(textOf(failed)).toContain('Command failed')
+    }
+  })
+
   it('marks a negative exit code as a failure, not a success', async () => {
     // Runners report a signal death as a negative code. Only exactly zero is a success; anything
     // else, in either direction, has to reach the model as a failed call.

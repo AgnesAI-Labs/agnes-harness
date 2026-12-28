@@ -1,7 +1,13 @@
 import { resolve } from 'node:path'
 import { ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
-import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-api'
+import type {
+  HookContext,
+  ProcessExit,
+  ProcessOutput,
+  ServiceContext,
+  ToolResult,
+} from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
@@ -662,6 +668,44 @@ it('starts a command with sh only where bash is not installed, and never for a s
     await expect(jobs.start('echo ok', tool.cwd, call('refused'))).rejects.toMatchObject({ code })
     await expect(jobs.run(tool, 'echo ok', 1000)).rejects.toMatchObject({ code })
     expect(opened).toHaveLength(2)
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each<[string, Partial<ProcessExit>, string, string | undefined, boolean]>([
+  ['simply ends', {}, '', undefined, false],
+  ['prints more than is captured', {}, 'x'.repeat(5 * 1024 * 1024), undefined, true],
+  ['leaves its output held by another process', { detachedOutput: true }, '', undefined, true],
+  ['is refused something by the sandbox', { sandboxDenial: 'permission' }, '', undefined, true],
+  ['runs in PowerShell', {}, '', 'pwsh', true],
+])('decides whether a query that exits 1 has failed: it %s', async (_name, exit, output, shell, failed) => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj') })
+  let listener: (chunk: ProcessOutput) => void = () => {}
+  tool.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited: new Promise<ProcessExit>((done) =>
+      setTimeout(() => {
+        if (output) listener({ stream: 'stdout', text: output })
+        done({ code: 1, ...exit })
+      }, 0),
+    ),
+    onOutput: (fn) => {
+      listener = fn
+      return () => {}
+    },
+    write: async () => {},
+    resize: async () => {},
+    signal: async () => {},
+    close: async () => {},
+  })
+  try {
+    const args = { command: 'diff a b', persistent: false, ...(shell ? { shell: shell as 'pwsh' } : {}) }
+    const result = await runShellJob(jobs, args, tool)
+    expect(result.isError === true).toBe(failed)
+    expect(JSON.stringify(result.content).includes('Command failed')).toBe(failed)
+    expect(result.details).toMatchObject({ exitCode: 1 })
   } finally {
     await jobs.dispose()
   }
