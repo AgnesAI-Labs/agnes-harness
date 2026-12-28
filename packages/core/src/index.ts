@@ -479,7 +479,7 @@ export {
   stopGate,
 } from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
-export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
+export { claimFrom, inboxEvent, isUnattendedRefuse, unattendedTrigger } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'
 export { modelAllowsTool } from './step/model-tools.js'
 export type { PreviewDelta, PreviewSnapshot } from './step/preview.js'

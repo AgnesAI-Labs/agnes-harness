@@ -3,13 +3,13 @@ import type { InferenceEvent, RequestBody } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createSessionTasks } from '../src/runtime/sessions/session-tasks.js'
 
-function fixture(configured = true, verifier = false) {
+function fixture(configured = true, verifier = false, unattended?: 'result') {
   const ref = { key: 'synthetic', lane: 'main', workspaceRoot: '/synthetic' }
   const rows: Event[] = []
   const listeners = new Set<(events: Event[]) => void>()
   const calls: RequestBody[] = []
-  const append = (type: string, data: unknown) => {
-    const event = { seq: rows.length + 1, lane: 'main', type, data } as Event
+  const append = (type: string, data: unknown, actor?: Partial<Event['actor']>) => {
+    const event = { seq: rows.length + 1, lane: 'main', type, data, actor } as Event
     rows.push(event)
     for (const listener of listeners) listener([event])
   }
@@ -34,6 +34,7 @@ function fixture(configured = true, verifier = false) {
       model: {
         route: { fast: configured ? 'fake' : undefined, verifier: verifier ? 'fake' : undefined },
         id: { fast: configured ? 'fast' : undefined, verifier: verifier ? 'strong' : undefined },
+        ...(unattended ? { unattended } : {}),
       },
       budget: { perRequestCap: null },
       treeBudgetCredits: null,
@@ -146,6 +147,32 @@ it('uses the fake fast model and ordinary auxiliary accounting without transcrip
   await expect(f.tasks.generate(f.ref, input, new AbortController().signal)).resolves.toBeUndefined()
   expect(f.calls).toHaveLength(1)
 })
+
+it.each([
+  [undefined, 'attended', 1],
+  [undefined, 'unattended', 1],
+  ['result', 'attended', 1],
+  ['result', 'unattended', 0],
+] as const)(
+  'suggests a reply with model.unattended %s after an %s turn: %s request(s)',
+  async (field, interaction, requests) => {
+    const f = fixture(true, false, field)
+    const ask = async (turn: number, attrs: Record<string, string>, trigger = 'prompt') => {
+      if (trigger === 'prompt') f.append('user/message', { content: [] }, { attrs })
+      f.append('turn/start', { turn, trigger })
+      f.append('turn/end', { reason: 'completed', lastAssistantSeq: 1 })
+      const input = { turn, label: 'test', system: 'one question', messages: [] }
+      await f.tasks.generate(f.ref, input, new AbortController().signal)
+    }
+    await ask(1, interaction === 'attended' ? {} : { interaction })
+    expect(f.calls).toHaveLength(requests)
+    expect(f.rows.filter((row) => row.type === 'cost/ledger')).toHaveLength(requests)
+    // A person who approves the parked call attends the turn that continues, and so does the next prompt.
+    await ask(2, {}, 'approval-resume')
+    await ask(3, {})
+    expect(f.calls).toHaveLength(requests + 2)
+  },
+)
 
 it('drops a late fast-model answer and accounts for failed or cancelled inference silently at the plugin boundary', async () => {
   const f = fixture()

@@ -123,6 +123,7 @@ describe('preset view', () => {
           timeout_ms: 11,
           max_tokens: 32768,
           untrusted_envelope: false,
+          unattended: 'result',
         },
         budget: { preflight: 'count', per_request_cap: 13, on_exceed: 'deny', max_steps: 17 },
         approval: { timeout_ms: 19, on_unavailable: 'park', pending_ttl_ms: 23 },
@@ -163,6 +164,7 @@ describe('preset view', () => {
         timeoutMs: 11,
         maxTokens: 32768,
         untrustedEnvelope: false,
+        unattended: 'result',
       },
       budget: {
         preflight: 'count',

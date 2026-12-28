@@ -22,7 +22,13 @@ export const SessionTitleRecord = Type.Union([
   Type.Object({ ...identity, status: Type.Literal('pending') }, { additionalProperties: false }),
   Type.Object({ ...identity, status: Type.Literal('requested') }, { additionalProperties: false }),
   Type.Object(
-    { ...identity, status: Type.Literal('generated'), title: Type.String({ minLength: 1, maxLength: 256 }) },
+    {
+      ...identity,
+      status: Type.Literal('generated'),
+      title: Type.String({ minLength: 1, maxLength: 256 }),
+      // The first sentence of the prompt, shown because no model was asked for a title.
+      fromPrompt: Type.Optional(Type.Literal(true)),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

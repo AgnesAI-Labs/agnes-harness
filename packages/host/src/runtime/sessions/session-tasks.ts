@@ -11,6 +11,7 @@ import {
   hasChildControl,
   type SessionImpl,
   toProviderRequest,
+  unattendedTrigger,
 } from '@agnes/core'
 import { estimateTokens } from '@agnes/extension-api'
 import type { SessionTasks } from '@agnes/host-extensions/assemble/packages'
@@ -46,6 +47,20 @@ export function createSessionTasks(
       (end.data as { reason: string }).reason === 'completed' &&
       typeof (end.data as { lastAssistantSeq: number | null }).lastAssistantSeq === 'number'
     )
+  }
+  /** Nobody reads a suggestion after an unattended turn whose preset asks for its result only. */
+  const unread = async (s: SessionImpl) => {
+    if (s.preset.model.unattended !== 'result') return false
+    const [start] = await s.scan({ type: 'turn/start', lane: s.lane, order: 'desc', limit: 1 })
+    if (!start || (start.data as { trigger?: string }).trigger === 'approval-resume') return false
+    const [input] = await s.scan({
+      type: 'user/message',
+      lane: s.lane,
+      toSeq: start.seq,
+      order: 'desc',
+      limit: 1,
+    })
+    return unattendedTrigger(input)
   }
   return {
     watch(ref, listener) {
@@ -111,7 +126,7 @@ export function createSessionTasks(
       const s = resolve(ref)
       if (!s) throw new Error('session unavailable')
       const work = async () => {
-        if (signal.aborted || !(await current(s, input.turn))) return
+        if (signal.aborted || !(await current(s, input.turn)) || (await unread(s))) return
         const route = s.preset.model.route.fast
         const modelId = s.preset.model.id.fast
         // No primary fallback: this operation needs a configured auxiliary model.

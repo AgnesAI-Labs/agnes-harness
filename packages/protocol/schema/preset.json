@@ -121,6 +121,10 @@
               "const": false,
               "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."
             },
+            "unattended": {
+              "enum": ["result"],
+              "description": "Ask a run nobody attends for its result only: a short final reply, the stated steps and nothing added, a working version early when the turn has limits, no title or reply suggestion request, and no shell `description` argument when nothing can ask for approval. An attended turn, and omission, change nothing."
+            },
             "system_prompt": {
               "$ref": "agnes-v1.json#/$defs/SystemPromptConfig"
             }

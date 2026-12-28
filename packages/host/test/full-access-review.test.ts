@@ -401,3 +401,61 @@ it('round6: nested signed writes retain admission until the outer SQLite commit'
     rmSync(dataDir, { recursive: true, force: true })
   }
 })
+
+it.each([
+  ['full-access', false],
+  ['workspace-write', true],
+] as const)(
+  'an unattended run asked for its result under %s: shell description shown %s, accepted either way',
+  async (permission, described) => {
+    const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agh-result-only-')))
+    const shown: unknown[] = []
+    const h = await createTestHost({
+      dataDir,
+      allowed: ['standard'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      presets: {
+        standard: { name: 'standard', extends: 'base', model: { unattended: 'result' } },
+        [`permission-${permission}`]: loadPreset(`permission-${permission}`),
+      },
+      script: [
+        (request) => {
+          shown.push(request.tools.find((tool) => tool.name === 'shell')?.parameters)
+          const args = { command: 'echo served', description: 'Say one word' }
+          return [
+            { type: 'toolcall_end', call: { toolUseId: '', name: 'shell', args, ordinal: 0 }, via: 'native' },
+            { type: 'done', reason: 'toolUse' },
+          ]
+        },
+        () => [
+          { type: 'text_delta', delta: 'done' },
+          { type: 'done', reason: 'stop' },
+        ],
+      ],
+    })
+    try {
+      const session = await h.host.createSession({
+        key: 'result',
+        cwd: dataDir,
+        preset: 'standard',
+        permission,
+      })
+      await session.enqueue('next-turn', {
+        actor: { ...session.d.actor, attrs: { ...session.d.actor.attrs, interaction: 'unattended' } },
+        content: [{ type: 'text', text: 'Say it' }],
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(Object.hasOwn((shown[0] as { properties: object }).properties, 'description')).toBe(described)
+      expect(session.toolCatalog().tools.find((tool) => tool.name === 'shell')?.parameters).toHaveProperty(
+        'properties.description',
+      )
+      const calls = await session.scan({ type: 'tool/result', limit: 5 })
+      expect(calls).toHaveLength(1)
+      expect(JSON.stringify(calls[0]?.data)).not.toContain('TOOL_ARGS')
+      if (permission === 'full-access') expect(JSON.stringify(calls[0]?.data)).toContain('served')
+    } finally {
+      await h.host.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  },
+)

@@ -258,6 +258,7 @@ exports[`keeps the public runtime export surface stable 1`] = `
   "trackChildDispatch",
   "trackExternalChild",
   "turnsForNodes",
+  "unattendedTrigger",
   "unbindChildFactory",
   "updateExternalChild",
   "utf8",

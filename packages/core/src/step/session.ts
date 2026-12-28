@@ -1655,7 +1655,7 @@ export class SessionImpl {
         },
       )
       this.hooks.resetTurn?.()
-      this.turn = attend(this.freshTurn(), item)
+      this.turn = attend(this.freshTurn(), item, this)
       if (budget !== undefined) {
         this.turn.budgetCap = budget.creditsCap
         if (budget.hard) this.turn.hardBudgetCap = budget.creditsCap

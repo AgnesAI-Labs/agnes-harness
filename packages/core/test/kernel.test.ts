@@ -2,12 +2,15 @@ import { sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
+import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
 import type { WorkspaceInvocationPort } from '@agnes/core-effects/workspace/runtime'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ModelRecord } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { contextStartRow } from '../src/context-session-open.js'
+import { primaryPrefix } from '../src/execution/turn/compaction-summary.js'
 import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { CORE_DIAG_NAMES, Kernel } from '../src/kernel.js'
@@ -1884,5 +1887,198 @@ describe('Kernel (registries wiring — Task 37b)', () => {
     expect(firstInvalidate).toHaveBeenCalledOnce()
     expect(secondInvalidate).toHaveBeenCalledOnce()
     await k.close()
+  })
+})
+
+describe('an unattended run asked for its result only', () => {
+  const START = 1_757_203_200_000
+  const tools = { source: 'agnes/tools-core', trust: 'builtin' as const }
+  const shell = (properties: Record<string, unknown>) =>
+    ({
+      ...(readTool() as ToolDef),
+      name: 'shell',
+      parameters: Type.Object({ command: Type.String(), ...properties } as never, {
+        additionalProperties: false,
+      }),
+    }) as unknown as ToolDef
+  const described = { description: Type.Optional(Type.String({ description: 'Shown before approval.' })) }
+
+  /** A turn that reaches 50%, 75% and 90% of its time limit, with every request it sent. */
+  const turn = async (
+    unattended: 'result' | undefined,
+    attrs: Record<string, string>,
+    over: {
+      policy?: 'workspace-write'
+      rules?: 'preset' | 'outward'
+      identity?: string
+      parameters?: Record<string, unknown>
+      rebuilt?: true
+    } = {},
+  ) => {
+    let now = START
+    const preset = presetDefaults()
+    if (unattended) preset.model.unattended = unattended
+    const policy = over.policy ?? 'full-access'
+    preset.permission = policy
+    preset.approval.policy = policy
+    if (over.rules === 'preset')
+      preset.approval.commandTable = [{ tool: 'shell', argv: 'ls', action: 'require_approval' }]
+    const toolPolicies = new ToolPolicyRegistry()
+    toolPolicies.register('fixture', {
+      id: policy,
+      version: '1.0.0',
+      decide: () => ({ effect: 'allow', reason: 'fixture' }),
+    })
+    const provider = fakeProvider([
+      toolTurn('read', {}),
+      toolTurn('read', {}),
+      toolTurn('shell', { command: 'pwd', unknownField: true }),
+      toolTurn('shell', { command: 'pwd', description: 'Show the directory' }),
+      textTurn('done'),
+    ])
+    const k = base({ preset, provider, toolPolicies, clock: () => now })
+    const ran: unknown[] = []
+    k.tools.add(
+      readTool(async () => {
+        now += now === START ? 300_000 : 160_000
+        return { content: [{ type: 'text', text: 'ok' }] }
+      }),
+      tools,
+    )
+    k.tools.add(
+      {
+        ...shell(over.parameters ?? described),
+        execute: async (args) => {
+          ran.push(args)
+          now += 90_000
+          return { content: [{ type: 'text', text: '/w' }] }
+        },
+      },
+      { ...tools, packageIdentity: over.identity ?? '@agnes/base' },
+    )
+    const session = await k.session('result-only', {
+      ...sessionOpts,
+      workspaceInvocation: testWorkspaceInvocation(),
+      ...(over.rules === 'outward' ? { outwardCommandRules: true as const } : {}),
+    })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'go' }],
+      actor: { ...actor, attrs },
+      timeLimitMs: 600_000,
+    })
+    // A recovered turn can compact before it sends its first request.
+    await session.acceptInput()
+    if (over.rebuilt) {
+      // The ledger survives a kill; the turn in memory does not.
+      const op = session.op()
+      if (!op) throw new Error('the turn did not open')
+      session.turn = null
+      await session.rehydrateTurn(op)
+    }
+    const prefix = await primaryPrefix(session)
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    // The description is still an argument the tool takes: an older client that sends it is served.
+    expect(ran).toEqual([{ command: 'pwd', description: 'Show the directory' }])
+    await k.close()
+    const texts = (from = 0) =>
+      provider.requests
+        .slice(from)
+        .flatMap((request) =>
+          request.messages.flatMap((message) =>
+            message.content.flatMap((block) =>
+              'text' in block ? [block.text] : 'content' in block ? [JSON.stringify(block.content)] : [],
+            ),
+          ),
+        )
+    const parameters = provider.requests.map(
+      (request) => request.tools.find((tool) => tool.name === 'shell')?.parameters as { properties: object },
+    )
+    return {
+      prefix,
+      requests: provider.requests,
+      texts: texts(),
+      last: texts(-1),
+      parameters,
+      digest: sha256Hex(
+        JSON.stringify([provider.requests.map((r) => [r.system, r.tools]), texts()]).replace(
+          /[a-f0-9]{32,}/g,
+          '',
+        ),
+      ).slice(0, 32),
+    }
+  }
+
+  it.each([
+    [undefined, 'attended', '6fe9927b301535dc3a36dc69a421ce9a'],
+    [undefined, 'unattended', '2b4b019221ea7d5596048c9241f6cdbf'],
+    ['result', 'attended', '6fe9927b301535dc3a36dc69a421ce9a'],
+  ] as const)(
+    'sends what it sent before with the field %s and the turn %s',
+    async (field, interaction, pin) => {
+      // Recorded before the field existed. A deliberate prompt change moves them; this field must not.
+      expect((await turn(field, interaction === 'attended' ? {} : { interaction })).digest).toBe(pin)
+    },
+  )
+
+  it('rewords the unattended note and the limit reminders and drops the shell description, and changes nothing else', async () => {
+    const off = await turn(undefined, { interaction: 'unattended' })
+    const on = await turn('result', { interaction: 'unattended' })
+    const reworded = [
+      [
+        'Verify the result and summarize the actions you verified and any assumptions in your final reply.',
+        "Verify the result. When the result is in files or system state, the final reply is a few sentences: the outcome, anything you could not complete or verify, and any assumption that affects the result. Do not recount the steps you took or the checks that passed.\nWhere the request or the given materials state how something is done, carry over the steps and values they state, and do not add a step or value they leave out because it is the usual practice or because it makes a sample result look better. When a detail you need is stated nowhere, take the simplest reading and name it as an assumption in the final reply.\nWhen a step is needed but not specified there (for example how an input file becomes the model's input), do the plain conversion that the file format and the framework's default loader imply, and nothing more; say in the final reply which conversion was used. Do not fill the gap with a convention you remember for a dataset, library or model family, such as typical mean and standard-deviation constants, and do not choose between candidate transforms by which one makes a sample input score higher or look more confident: a convention being common is not evidence that it was used here, and rescaling an input can raise confidence without being part of the pipeline. Do not download outside datasets to decide. This holds even when you believe the original was probably trained or built differently: what is written wins over what is likely.",
+      ],
+      [
+        'and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.',
+        'and what is in place by then is the result. Put a working version of the requested result in place early, then use the remaining time to check it against the request. Have the result finished and checked before 80% of a limit is used.',
+      ],
+      [
+        'Prioritise the core requirement: if its result is not in place yet, put a working version in place and check it before refining anything. Once it works and its check passes, end the turn: what is left of a limit is not a budget for extra checks or refinements.',
+        'If the requested result is not in place yet, put a working version in place now and check it before refining anything.',
+      ],
+      [
+        'Finish the core requirement now and verify it; skip optional extras and further exploration. Once it passes, end the turn.',
+        'Finish the requested result now and verify it; stop exploring and skip optional extras.',
+      ],
+      // The argument error names the fields the model was shown.
+      ['allowed fields: command, description', 'allowed fields: command'],
+    ] as const
+    const before = off.last.join('\n')
+    for (const [text] of reworded) expect(before).toContain(text)
+    expect(before).toContain('90% of this turn')
+    expect(on.texts).toEqual(
+      off.texts.map((text) => reworded.reduce((out, [from, to]) => out.replaceAll(from, to), text)),
+    )
+    expect(on.requests.map((request) => request.system)).toEqual(
+      off.requests.map((request) => request.system),
+    )
+    for (const [index, request] of on.requests.entries()) {
+      const previous = off.requests[index]?.tools.map((tool) => {
+        if (tool.name !== 'shell') return tool
+        const { description: _text, ...properties } = (tool.parameters as { properties: object })
+          .properties as Record<string, unknown>
+        return { ...tool, parameters: { ...(tool.parameters as object), properties } }
+      })
+      expect(request.tools).toEqual(previous)
+    }
+    // A compaction before the first request freezes the schema the requests then send.
+    expect(on.prefix.tools).toEqual(on.requests[0]?.tools)
+    // The trigger row says nobody attends, so a turn rebuilt after a kill sends the same.
+    expect((await turn('result', { interaction: 'unattended' }, { rebuilt: true })).digest).toBe(on.digest)
+  })
+
+  it.each([
+    ['approvals can be asked', {}, { policy: 'workspace-write' }],
+    ['the preset has command rules', {}, { rules: 'preset' }],
+    ['the session has outward command rules', {}, { rules: 'outward' }],
+    ['a client answers questions', { clarificationCallback: 'available' }, {}],
+    ['another package owns the tool', {}, { identity: '@acme/shell' }],
+    ['the description is required', {}, { parameters: { description: Type.String() } }],
+  ] as const)('keeps the shell description while %s', async (_, attrs, over) => {
+    const { parameters } = await turn('result', { interaction: 'unattended', ...attrs }, over)
+    expect(parameters).toHaveLength(5)
+    for (const shown of parameters) expect(shown.properties).toHaveProperty('description')
   })
 })

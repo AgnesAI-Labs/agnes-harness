@@ -37,7 +37,7 @@ const COUNTS = {
   hooks: 32,
   slots: 8,
   model: 8,
-  preset: 152,
+  preset: 154,
   task20: 207,
   task21: 178,
   migrate: 1,
@@ -45,7 +45,7 @@ const COUNTS = {
   workerRuntimeTarget: 8,
   packageAdmin: 776,
 } as const
-const ALL_FIXTURE_COUNT = 1703
+const ALL_FIXTURE_COUNT = 1705
 
 describe('conformance fixtures', () => {
   it('all checked-in fixtures across the complete fixture tree pass', () => {

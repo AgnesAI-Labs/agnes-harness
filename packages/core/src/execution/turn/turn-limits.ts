@@ -3,6 +3,7 @@ import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type TurnTimeLimit, turnTimeLimit } from '../../step/time-limit.js'
+import { resultOnly } from '../../step/turn-restore.js'
 import { liveTurn } from '../../step/turn-view.js'
 import { admittedStep } from './gate.js'
 
@@ -33,6 +34,13 @@ const ADVICE = [
   'Prioritise the core requirement: if its result is not in place yet, put a working version in place and check it before refining anything. Once it works and its check passes, end the turn: what is left of a limit is not a budget for extra checks or refinements.',
   'Finish the core requirement now and verify it; skip optional extras and further exploration. Once it passes, end the turn.',
   'Wrap up: leave the work in its best checked state and end with a short reply saying what is done, how it was checked and what remains.',
+] as const
+
+/** The same thresholds for a run asked for its result only: a working version early, then checks. */
+const RESULT_ADVICE = [
+  'If the requested result is not in place yet, put a working version in place now and check it before refining anything.',
+  'Finish the requested result now and verify it; stop exploring and skip optional extras.',
+  ADVICE[2],
 ] as const
 
 /**
@@ -131,8 +139,18 @@ function remaining(limits: TurnLimits, kind: Kind, threshold: number): string {
 
 const KIND_NAME: Record<Kind, string> = { time: 'time limit', steps: 'step limit', credits: 'credit limit' }
 
-export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?: string): string {
+export function limitNoteText(
+  limits: TurnLimits,
+  notice: LimitNotice,
+  language?: string,
+  forResult = false,
+): string {
   const all = describe(limits)
+  if (notice.level === 0 && forResult)
+    return withNoteLanguage(
+      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is in place by then is the result. Put a working version of the requested result in place early, then use the remaining time to check it against the request. Have the result finished and checked before 80% of a limit is used.`,
+      language,
+    )
   if (notice.level === 0)
     return withNoteLanguage(
       `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
@@ -140,7 +158,7 @@ export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?
     )
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
   return withNoteLanguage(
-    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`,
+    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${(forResult ? RESULT_ADVICE : ADVICE)[notice.level - 1]}\nLimits for this turn: ${all}.`,
     language,
   )
 }
@@ -164,7 +182,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language) +
+      limitNoteText(limits, notice, language, resultOnly(s, t)) +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),

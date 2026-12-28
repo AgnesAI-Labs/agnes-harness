@@ -33,6 +33,8 @@ export type PresetView = {
     maxTokens?: number
     /** `false` sends outside text without the untrusted envelope. Which rows are untrusted is unchanged. */
     untrustedEnvelope?: false
+    /** `result` asks a run nobody attends for its result only. An attended turn is unchanged. */
+    unattended?: 'result'
   }
   budget: {
     preflight: 'count' | 'estimate'
@@ -212,6 +214,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
         ? {}
         : { maxTokens: pick<number>(raw, 'model.max_tokens', 1) }),
       ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
+      ...(get(raw, 'model.unattended') === 'result' ? { unattended: 'result' as const } : {}),
     },
     budget: {
       preflight: pick(raw, 'budget.preflight', d.budget.preflight),

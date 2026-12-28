@@ -72,6 +72,14 @@ export function unattendedInput(actor: Pick<Actor, 'attrs'> | undefined): boolea
   return actor?.attrs?.[UNATTENDED_ACTOR_ATTR.key] === UNATTENDED_ACTOR_ATTR.value
 }
 
+/** Whether the input that opens a turn says nobody attends it. */
+export function unattendedTrigger(input?: {
+  origin?: string | undefined
+  actor?: Pick<Actor, 'attrs'> | undefined
+}): boolean {
+  return isUnattendedRefuse(input) || unattendedInput(input?.actor)
+}
+
 /** Reference text is external evidence even when embedded in an authenticated human prompt. */
 export function inputTainted(item: Pick<InboxItem, 'content' | 'trust' | 'origin'>): boolean {
   return (

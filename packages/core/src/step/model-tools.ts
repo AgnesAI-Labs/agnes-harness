@@ -160,6 +160,30 @@ export function toolsForAttendance(
     : snapshot
 }
 
+/**
+ * The catalog with the built-in shell shown without its optional `description`, the text a person
+ * reads when deciding an approval. The registered schema still takes it, so a call that has one runs.
+ */
+export function shellWithoutDescription(snapshot: RegistrySnapshot): RegistrySnapshot {
+  const shell = snapshot.byName.get('shell')
+  const schema = shell?.modelParameters ?? shell?.parameters
+  if (
+    shell?.source.trust !== 'builtin' ||
+    shell.source.source !== 'agnes/tools-core' ||
+    shell.packageIdentity !== '@agnes/base' ||
+    !schema?.properties?.description ||
+    schema.required?.includes('description')
+  )
+    return snapshot
+  const { description: _approvalText, ...properties } = schema.properties
+  const shown: RegisteredTool = Object.freeze({
+    ...shell,
+    modelParameters: Object.freeze({ ...schema, properties: Object.freeze(properties) }),
+  })
+  const defs = Object.freeze(snapshot.defs.map((def) => (def.name === shell.name ? shown : def)))
+  return Object.freeze({ ...snapshot, defs, byName: new Map(snapshot.byName).set(shell.name, shown) })
+}
+
 function narrowSnapshot(
   snapshot: RegistrySnapshot,
   keep: (definition: ToolDef) => boolean,
