@@ -1999,6 +1999,31 @@ describe('Inference segment', () => {
     },
   )
 
+  it.each([true, false])(
+    'tells the retry about a dropped request only when a tool call had begun: %s',
+    async (begun) => {
+      const { session, provider } = await primed([
+        [
+          sent(),
+          ...(begun ? ([{ type: 'toolcall_delta', delta: '{"pa' }] satisfies Script) : []),
+          { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'dropped', retryable: true },
+        ],
+        textTurn('recovered'),
+      ])
+      session.preset.model.retry.baseDelayMs = 0
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(provider.requests).toHaveLength(2)
+      const retry = JSON.stringify(provider.requests[1]?.messages)
+      const note =
+        'The previous model request was interrupted (TRANSPORT). Its unfinished response was discarded and its tool calls were not executed.'
+      if (begun) expect(retry).toContain(note)
+      else expect(retry).not.toContain('interrupted')
+      expect(retry).not.toContain('{\\"pa')
+    },
+  )
+
   it.each(['RATE_LIMIT', 'TIMEOUT', 'TRANSPORT'] as const)(
     'a retryable %s past maxAttempts drains instead of retrying forever',
     async (code) => {

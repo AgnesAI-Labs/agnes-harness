@@ -31,7 +31,7 @@ import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
-import { failedBeforeConnect } from './network.js'
+import { failedBeforeConnect, networkFailure } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -125,6 +125,13 @@ export { requireAbsoluteHttpUrl } from './route-url.js'
 export type { PiStream } from './wire.js'
 
 const DEFAULT_MAX_RETRIES = 5
+/**
+ * How many requests of one call may end with output that was never forwarded, such as reasoning
+ * still being held back. That output is discarded and may be billed each time, so the bound is
+ * tighter than the transport budget. A dropped connection is a moment of the network and gets more
+ * requests than a response the far end itself ended early.
+ */
+const DISCARDED_ATTEMPTS = { dropped: 4, ended: 2 }
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -759,8 +766,10 @@ export class PiAdapter extends WireAdapter {
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
                   event.type === 'error' && event.error.usage?.output > 0 && w.code === 'TRANSPORT'
-                if (billedIncomplete || provisional.length) emptyFailures++
-                if (emptyFailures >= 2) {
+                if (
+                  (billedIncomplete || provisional.length) &&
+                  ++emptyFailures >= DISCARDED_ATTEMPTS[failures.has(wire) ? 'dropped' : 'ended']
+                ) {
                   yield { ...w, retryable: false }
                   return
                 }
@@ -825,8 +834,12 @@ export class PiAdapter extends WireAdapter {
             if (!knownUnsent && observed.status === 'not-sent') observed.status = 'unknown'
             initializationError = { ...event, retryable: false, ...response }
           } else if (event.retryable && canRetryFailure()) {
-            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
-            if (emptyFailures >= 2) {
+            const dropped =
+              !attemptWatch.signal.aborted && (failures.has(wire) || networkFailure(error, 'stream'))
+            if (
+              (attemptWatch.idleExpired || provisional.length) &&
+              ++emptyFailures >= DISCARDED_ATTEMPTS[dropped ? 'dropped' : 'ended']
+            ) {
               yield { ...event, retryable: false, ...response }
               return
             }
@@ -885,8 +898,8 @@ export class PiAdapter extends WireAdapter {
             yield { ...event, retryable: false }
             return
           }
-          if (provisional.length) emptyFailures++
-          if (emitted || !mayRetry || emptyFailures >= 2) {
+          const spent = provisional.length > 0 && ++emptyFailures >= DISCARDED_ATTEMPTS.ended
+          if (emitted || !mayRetry || spent) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }

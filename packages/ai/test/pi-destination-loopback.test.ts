@@ -266,6 +266,13 @@ const run = async (
   return out
 }
 
+const chatFrame = (delta: object, finish?: string) =>
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta, ...(finish ? { finish_reason: finish } : {}) }] })}\n\n`
+
+/** Flush what was written before cutting the socket, so the client reads it and then the drop. */
+const dropAfter = (response: ServerResponse, body: string) =>
+  response.write(body, () => setTimeout(() => response.destroy(), 50))
+
 describe('the request goes to the endpoint the route declared', () => {
   it('uses discovered thinking values on the OpenAI-compatible wire and refuses missing levels', async () => {
     const api = 'openai-completions'
@@ -333,6 +340,77 @@ describe('the request goes to the endpoint the route declared', () => {
       ])
       expect(events.at(-1)).toMatchObject({ type: 'done' })
       expect(requests).toBe(4)
+    } finally {
+      stall = undefined
+    }
+  })
+
+  // A gateway restart cuts every open response at once. Reasoning is still held back at that point,
+  // so nothing was forwarded and the same request can be sent again.
+  it.each([
+    [1, 2],
+    [3, 4],
+    [Number.POSITIVE_INFINITY, 4],
+  ])('resends a response whose connection dropped during reasoning (%d drops)', async (drops, sent) => {
+    let requests = 0
+    stall = (response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (++requests <= drops) dropAfter(response, chatFrame({ reasoning_content: 'dropped ' }))
+      else
+        response.end(
+          chatFrame({ reasoning_content: 'kept' }) +
+            chatFrame({ content: 'recovered' }, 'stop') +
+            'data: [DONE]\n\n',
+        )
+    }
+    try {
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { maxRetries: 5 })
+      expect(requests).toBe(sent)
+      expect(new Set(hits.map((hit) => hit.body)).size).toBe(1)
+      if (drops < sent) {
+        expect(
+          events.filter((event) => event.type === 'thinking_delta' || event.type === 'text_delta'),
+        ).toEqual([
+          { type: 'thinking_delta', delta: 'kept' },
+          { type: 'text_delta', delta: 'recovered' },
+        ])
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+      } else
+        expect(events).toMatchObject([
+          {
+            type: 'error',
+            code: 'TRANSPORT',
+            message: 'network phase=body code=UND_ERR_SOCKET',
+            retryable: false,
+          },
+        ])
+    } finally {
+      stall = undefined
+    }
+  })
+
+  // What was forwarded is already on someone's screen: a resend would show the answer twice.
+  it.each([
+    ['text', { content: 'Half an ' }, 'text_delta'],
+    [
+      'a tool call',
+      {
+        tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'read', arguments: '{"pa' } }],
+      },
+      'toolcall_delta',
+    ],
+  ])('never resends a response that dropped after %s was forwarded', async (_label, delta, forwarded) => {
+    let requests = 0
+    stall = (response) => {
+      requests++
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      dropAfter(response, chatFrame({ reasoning_content: 'planned' }) + chatFrame(delta))
+    }
+    try {
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { maxRetries: 5 })
+      expect(requests).toBe(1)
+      expect(events.map((event) => event.type)).toEqual(['thinking_delta', forwarded, 'error'])
+      expect(events.at(-1)).toMatchObject({ code: 'TRANSPORT', retryable: true })
     } finally {
       stall = undefined
     }

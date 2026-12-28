@@ -1157,6 +1157,79 @@ describe('timeouts and cancellation', () => {
     expect(attempts).toBe(2)
   })
 
+  it('asks four times when the connection keeps dropping under held-back reasoning', async () => {
+    let attempts = 0
+    const a = adapter({
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl: () =>
+        (async function* () {
+          attempts++
+          yield { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') } as const
+          throw Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
+        })(),
+    })
+    a.bindCredential('gw', 'k')
+    expect(await drain(a, { timeoutMs: slow })).toMatchObject([
+      {
+        type: 'error',
+        code: 'TRANSPORT',
+        message: 'network phase=stream code=UND_ERR_SOCKET',
+        retryable: false,
+      },
+    ])
+    expect(attempts).toBe(4)
+  })
+
+  it('asks twice when a response keeps going silent under held-back reasoning', async () => {
+    let attempts = 0
+    const a = adapter({
+      manualRoutes: [{ ...route, networkTimeouts: { streamIdleMs: 20 } }],
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl: () =>
+        (async function* () {
+          attempts++
+          yield { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') } as const
+          await new Promise<never>(() => {})
+        })(),
+    })
+    a.bindCredential('gw', 'k')
+    expect(await drain(a, { timeoutMs: slow })).toMatchObject([
+      { type: 'error', code: 'TIMEOUT', message: 'stream idle timeout', retryable: false },
+    ])
+    expect(attempts).toBe(2)
+  })
+
+  // A restarting gateway cuts the open responses and then refuses the next ones for a moment.
+  it('keeps the transport budget for a failure that discarded nothing after two drops', async () => {
+    let attempts = 0
+    const a = adapter({
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl: () =>
+        (async function* () {
+          attempts++
+          if (attempts <= 2) {
+            yield { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') } as const
+            throw Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
+          }
+          if (attempts === 3) yield { type: 'error', reason: 'error', error: msg('503 unavailable') } as const
+          else {
+            yield { type: 'text_delta', delta: 'recovered', contentIndex: 0, partial: msg('') } as const
+            yield { type: 'done', reason: 'stop', message: msg('') } as const
+          }
+        })(),
+    })
+    a.bindCredential('gw', 'k')
+    const events = await drain(a, { timeoutMs: slow })
+    expect(events.filter((event) => event.type !== 'usage')).toMatchObject([
+      { type: 'text_delta', delta: 'recovered' },
+      { type: 'done' },
+    ])
+    expect(attempts).toBe(4)
+  })
+
   // The default nobody walks. maxRetries defaults to 5 extra attempts, so one retryable failure
   // becomes six requests for anyone who does not pass the option. Every other case in this
   // package passes it explicitly, so the number a real assembly gets was proved by nothing.

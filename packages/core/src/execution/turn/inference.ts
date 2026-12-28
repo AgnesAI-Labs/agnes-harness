@@ -1268,7 +1268,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         frames.length ? { ...error, retryable: false } : error,
         attempt,
         stepEnd(),
-        outputStarted || calls.length > 0,
+        outputStarted || partialTool || calls.length > 0,
       )
     }
 
