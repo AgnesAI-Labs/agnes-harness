@@ -990,6 +990,20 @@ export class Session {
   }
 
   /**
+   * Each ledger row as it arrives, those an attach replays included. Unlike `events()` it keeps nothing
+   * for a slow reader, so it can watch a replay of any length.
+   */
+  onEvent(fn: (event: LedgerEvent) => void): () => void {
+    const listener: SessionNotificationListener = (method, params, meta) => {
+      if (method === EVENT_METHOD && meta) fn({ ...(params.event as EventEnvelope), _meta: meta })
+    }
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /**
    * Streamed model text for this session, as it arrives. It is not a ledger row: it has no seq, may
    * be lost or repeated, and is replaced by the committed answer; merge it with `PreviewMerger`.
    * Delivered only while this session is attached with `preview: true`.

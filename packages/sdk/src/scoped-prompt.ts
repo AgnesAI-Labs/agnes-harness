@@ -97,6 +97,7 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'attach',
     'joinEventStream',
     'detach',
+    'onEvent',
     'onPreview',
     'cursor',
     'budget',

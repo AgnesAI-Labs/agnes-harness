@@ -376,17 +376,17 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     // rows. A new session's log is its whole ledger; of an earlier session it shows that one row, which
     // for a fork is its own and not the one of its source.
     let firstRows: EventEnvelope[] = []
-    const keepFirstRows: Parameters<typeof session.listeners.add>[0] = (_method, params, meta) => {
-      const event = params.event as EventEnvelope | undefined
-      if (event?.type === 'session/start') firstRows = []
-      else if (!event || resumed) return
-      firstRows.push({ ...event, _meta: meta } as EventEnvelope)
-    }
-    if (streaming) session.listeners.add(keepFirstRows)
+    const stopWatching = streaming
+      ? session.onEvent((event) => {
+          if (event.type === 'session/start') firstRows = []
+          else if (resumed) return
+          firstRows.push(event)
+        })
+      : undefined
     try {
       await session.attach({ filter: { acpUpdates: false } })
     } finally {
-      session.listeners.delete(keepFirstRows)
+      stopWatching?.()
     }
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
