@@ -22,6 +22,8 @@ const dimensions = (columns: number, rows: number) => {
   if (![columns, rows].every((n) => Number.isInteger(n) && n >= 1 && n <= 1000))
     throw new Error('terminal dimensions must be integers between 1 and 1000')
 }
+/** Whether bubblewrap was told to end the command when the process that started it, this one, ends. */
+const tiedToHost = (argv: readonly string[]) => argv.includes('--die-with-parent')
 /** Raw Host spawner. Only the policy-bound sandbox provider may call it. */
 export async function openLocalProcess(
   request: SandboxProcessRequest & { loopbackFd?: number; onExit?: () => void },
@@ -236,7 +238,7 @@ export async function openLocalProcess(
       await write(control!, `resize ${columns} ${rows}\n`)
     },
     signal,
-    ...(windows || request.pty ? {} : { release }),
+    ...(windows || request.pty || tiedToHost(argv) ? {} : { release }),
     close() {
       closing ??= (async () => {
         await signal('SIGKILL')

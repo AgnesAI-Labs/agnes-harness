@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
@@ -8,6 +8,7 @@ import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
+import { bwrapConfine } from '../../sandbox/src/backends.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
 import { createJobTools, jobHooks } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
@@ -53,6 +54,32 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })
     } finally {
       await jobs.dispose()
+    }
+  })
+  // bubblewrap ends its command when the process that started it ends, so nothing may promise more.
+  it('does not offer to let go of a process its sandbox ties to the Host', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-bwrap-'))
+    // Stands in for the real one, which only Linux has: runs what follows `--`.
+    writeFileSync(join(dir, 'bwrap'), '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n', {
+      mode: 0o755,
+    })
+    const open = (argv: string[]) =>
+      openLocalProcess({ argv, cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } })
+    const tied = await open(
+      bwrapConfine(['/bin/sh', '-c', 'sleep 30'], {
+        cwd: dir,
+        allowPaths: [dir],
+        denyPaths: [],
+        networkAllow: [],
+      }),
+    )
+    const free = await open(['/bin/sh', '-c', 'sleep 30'])
+    try {
+      expect(tied.release).toBeUndefined()
+      expect(free.release).toBeTypeOf('function')
+    } finally {
+      await Promise.all([tied.close(), free.close()])
+      rmSync(dir, { recursive: true, force: true })
     }
   })
   // The list gives a persistent shell's id; that id is the sessionId a later shell call names to keep
