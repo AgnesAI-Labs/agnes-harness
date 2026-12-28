@@ -1,3 +1,10 @@
+import { createHash } from 'node:crypto'
+
+// Explorer caches shortcut icons by path, even across same-version reinstalls.
+export function shortcutIconName(ico) {
+  return `Agnes-${createHash('sha256').update(ico).digest('hex').slice(0, 16)}.ico`
+}
+
 // ICO can store the original PNG after a 6-byte header and one 16-byte directory entry.
 export function pngToIco(png) {
   if (png.length < 33 || png.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452') {
