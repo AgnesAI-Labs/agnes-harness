@@ -894,6 +894,8 @@ it('oneShotFrame shares model, tool and screenshot budgets in newest result orde
       toolUseId: 'c' + i,
       bytes: large && i > 0 ? 1024 : png.length,
       pixels: 256,
+      width: 16,
+      height: 16,
       selected: false,
     }))
     const body: import('../src/request/mint.js').RequestBody = {
@@ -935,11 +937,12 @@ it('oneShotFrame shares model, tool and screenshot budgets in newest result orde
           maxSelectedBlocks: 8,
           maxSelectedBytes: large ? 1100 : 2048,
         },
+        nonRead: { maxImages: 4, maxPixels: Infinity },
         maxCaptures,
         captureSeqs: new Set<number>(),
       },
     }
-    selectRequestImages(body, policy, ordinary ? doc : undefined, new Map())
+    selectRequestImages(body, policy, ordinary ? doc : undefined, new Map(), [])
     return frames.filter((f) => f.selected).map((f) => f.toolUseId)
   }
   expect(choose(2, 4, 4)).toEqual(['c1', 'c2'])
@@ -947,4 +950,55 @@ it('oneShotFrame shares model, tool and screenshot budgets in newest result orde
   expect(choose(0, 8, 4, 4, true)).toEqual(['c1', 'c2', 'c3'])
   expect(choose(0, 8, 1, 4, true)).toEqual(['c3'])
   expect(choose(0, 8, 4, 3, false, true)).toEqual(['c0', 'c2'])
+})
+
+it('chooses a new screenshot before the uploads sent beside an earlier reading step', () => {
+  const picture = () => ({
+    type: 'image' as const,
+    mimeType: 'image/png',
+    data: Buffer.from(png).toString('base64'),
+  })
+  const receipt = (toolUseId: string) => ({
+    type: 'tool_result' as const,
+    toolUseId,
+    isError: false,
+    text: '',
+  })
+  const files = [picture(), picture()]
+  const body: import('../src/request/mint.js').RequestBody = {
+    kind: 'turn',
+    sections: [],
+    tools: [],
+    nonce: 'test',
+    contractId: null,
+    model: { route: 'default', model: 'vision', slot: 'primary' },
+    messages: [
+      { role: 'user', seq: 1, content: [picture(), picture()] },
+      { role: 'assistant', seq: 2, content: [] },
+      { role: 'tool', seq: 3, content: [receipt('files'), ...files] },
+      { role: 'assistant', seq: 4, content: [] },
+      { role: 'tool', seq: 5, content: [receipt('shot')] },
+    ],
+  }
+  const surface = [
+    { kind: 'assistant', seq: 2, event: { data: {} } },
+    { kind: 'tool_result', seq: 3, event: { origin: 'tool:read', data: { content: files } } },
+    { kind: 'assistant', seq: 4, event: { data: {} } },
+    { kind: 'tool_result', seq: 5, event: { origin: 'tool:computer_use', data: { content: [] } } },
+  ] as never
+  const frame = { toolUseId: 'shot', seq: 5, bytes: 100, pixels: 256, width: 16, height: 16, selected: false }
+  const policy = {
+    model: { ...imageModel, inputLimits: { images: { maxPerRequest: 2 } } },
+    canRead: true,
+    fitOptionalToolImages: true,
+    computer: {
+      frames: [frame],
+      limits,
+      nonRead: { maxImages: 4, maxPixels: Infinity },
+      maxCaptures: 4,
+      captureSeqs: new Set([5]),
+    },
+  }
+  selectRequestImages(body, policy, undefined, new Map(), surface)
+  expect(frame.selected).toBe(true)
 })

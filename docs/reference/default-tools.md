@@ -73,7 +73,15 @@ Local artifact stores accept a configured read limit from zero through a 100 MiB
 
 Automatic tool image feedback has a separate inspection budget of eight candidates, 40 MiB
 and 64 million pixels per request. Each original is limited to 20 MiB. The default delivery
-budget is four images, 16 MiB and 8,479,744 pixels in total. Model and screenshot limits
+budget is four images, 16 MiB and 8,479,744 pixels in total. When a step reads image files with
+`read`, the images of that step are sent together: up to eight images and 16,959,488 pixels,
+within the same 16 MiB. The last result of the step has priority, then earlier uploads, then its
+other results from the last call to the first. Once the model has replied to the step, earlier
+uploads come before all of them. The other results are sent only while they fit the model's context
+window beside the text and the output. A limit per message counts the images of a step together.
+The result of each image left out ends with
+`[image omitted: …]` and its position in that result. When no bytes are left for that line, the
+link reads `[no image …]` instead of `[resource …]`. Model and screenshot limits
 can reduce these allowances. See [tool images in sessions](../guide/sessions.md).
 
 Questions, reminders and workflow tables use Intelligent UI. With `@agnes/deliverables-ui` enabled, an `artifact-file` card can offer preview and download actions depending on the file type and retained artifact.

@@ -16,6 +16,7 @@ import {
   REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
   type Rendition,
   type RequestMediaArtifactReader,
+  RequestMediaSurfaceError,
   type RequestMediaSurfaceLimits,
   readDecoded,
 } from './request-media-reader.js'
@@ -42,6 +43,7 @@ import {
   isPreparedRequestMedia,
   type PreparedRequestMedia,
   prepareRequestMedia,
+  READ_IMAGE_WINDOW,
   REQUEST_MEDIA_NODE_WINDOW,
   type RequestMediaCandidate,
   type RequestMediaLimits,
@@ -413,13 +415,6 @@ type WindowCandidateInput = Readonly<{
   signal: AbortSignal
 }>
 
-function newestImageFirst(
-  a: Pick<ImageReference, 'nodeSeq' | 'blockIndex'>,
-  b: Pick<ImageReference, 'nodeSeq' | 'blockIndex'>,
-) {
-  return b.nodeSeq - a.nodeSeq || a.blockIndex - b.blockIndex
-}
-
 /**
  * Both encodings compete for the same bounded window. Only references have manifest entries.
  * Only pre-snapshot headers need to reconstruct inline choices using the old window.
@@ -441,12 +436,20 @@ async function windowCandidates(
     input.onScanTruncated,
   )
   if (input.scanOnly) return []
-  const newestFirst = [...found].sort((a, b) => b.node.seq - a.node.seq)
+  // A step that read files is kept whole, see `latestReadStep`; its other images share the window.
+  const reads = found.some(({ node }) => node.event.origin === 'tool:read')
+  // Parallel results are stored as they finish. For files read together, newest means called last.
+  const calls = new Map(
+    reads ? found.map(({ node }) => [node.seq, node.event.sourceEventSeqs?.[0] ?? node.seq]) : [],
+  )
+  const rank = (seq: number) => calls.get(seq) ?? seq
+  const newestFirst = [...found].sort((a, b) => rank(b.node.seq) - rank(a.node.seq))
   const maxEntries = Math.min(scan.maxManifestEntries, media.maxManifestEntries)
   const used: CandidateBudget = replay?.used ?? { bytes: 0, pixels: 0, inspected: 0 }
   const admitted: { nodeSeq: number; sourceTool: string }[] = [...(replay?.media.selected ?? [])]
   const out: RequestMediaCandidate[] = []
-  let pixelsLeft = media.maxSelectedPixels,
+  const others = reads ? undefined : input.toolImages?.nonRead
+  let pixelsLeft = Math.min(media.maxSelectedPixels, others?.maxPixels ?? Infinity),
     bytesLeft = media.maxSelectedBytes
   for (const image of replay?.media.selected ?? []) {
     pixelsLeft -= image.width * image.height
@@ -454,7 +457,7 @@ async function windowCandidates(
   }
   const imagesIn = (nodes: typeof newestFirst) =>
     replay ? 0 : nodes.reduce((total, { images }) => total + images.length, 0)
-  let batch = newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
+  let batch = newestFirst.slice(0, reads ? READ_IMAGE_WINDOW : REQUEST_MEDIA_NODE_WINDOW)
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length
@@ -469,7 +472,12 @@ async function windowCandidates(
     }
     const allowed = input.userImageBudget
     const room = allowed
-      ? Math.min(allowed.remaining, media.maxSelectedImages, Math.floor(media.maxSelectedBlocks / 2))
+      ? Math.min(
+          allowed.remaining,
+          media.maxSelectedImages,
+          Math.floor(media.maxSelectedBlocks / 2),
+          others?.maxImages ?? Infinity,
+        )
       : Infinity
     if (admitted.length >= room) break
     // Frozen artifacts have already been restored from the ledger. Never reselect or reread them.
@@ -483,7 +491,9 @@ async function windowCandidates(
       )
     }
     const ordered = allowed
-      ? [...references, ...batch.flatMap((e) => e.inline)].sort(newestImageFirst)
+      ? [...references, ...batch.flatMap((e) => e.inline)].sort(
+          (a, b) => rank(b.nodeSeq) - rank(a.nodeSeq) || a.blockIndex - b.blockIndex,
+        )
       : references
     for (const ref of ordered) {
       if (admitted.length >= room) break
@@ -513,7 +523,13 @@ async function windowCandidates(
         input.render,
         policy,
         true,
-      )
+      ).catch((error: unknown): typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED => {
+        // One file that is gone must not cost the turn the others that were read with it.
+        const others = reads && ordered.length > 1 && !authority.signal.aborted
+        if (others && error instanceof RequestMediaSurfaceError && error.code === 'ARTIFACT_BYTES_MISSING')
+          return REQUEST_MEDIA_ARTIFACT_RECLAIMED
+        throw error
+      })
       if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED || image === REQUEST_MEDIA_ARTIFACT_TOO_LARGE) {
         input.onImageDecision?.(image === REQUEST_MEDIA_ARTIFACT_RECLAIMED ? 'reclaimed' : 'outside-limits')
         continue

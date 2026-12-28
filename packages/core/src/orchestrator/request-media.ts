@@ -9,6 +9,8 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+/** Files read in one step are kept together, up to this many. Model and host limits can be lower. */
+export const READ_IMAGE_WINDOW = 8
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -219,7 +221,8 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
 function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  const reads = candidates.some((candidate) => candidate.sourceTool === 'read')
+  return new Set(nodes.slice(-(reads ? READ_IMAGE_WINDOW : REQUEST_MEDIA_NODE_WINDOW)))
 }
 
 export function requestMediaRoute(

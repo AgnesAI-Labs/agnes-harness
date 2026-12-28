@@ -116,6 +116,7 @@ import {
 } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { hostImageMeasurement, measureImageInput, wireImageCount } from './image-input-bound.js'
+import { turnImagePolicy } from './image-policy.js'
 import {
   admittedInputTokens,
   commitInferenceDispatch,
@@ -563,6 +564,15 @@ export async function prepareInferenceRequest(
         )
       : undefined
   const planNote = currentPlanNote(s)
+  const imagePolicy = await turnImagePolicy(s, t, {
+    model: inlineImageModel,
+    slot,
+    maxTokens: options.sampling?.maxTokens,
+    attempt,
+    offered: offeredDefs,
+    requiredImageSeqs,
+    imageIndices,
+  })
   let out = deriveRequest({
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
@@ -570,14 +580,9 @@ export async function prepareInferenceRequest(
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
     inlineImages: {
+      ...imagePolicy,
       ...(attempt === 0 && !auxiliaryVision ? transientToolImages(s, surface, model, offeredFrames) : {}),
-      model: inlineImageModel,
       persistOmissions: options.messages === undefined,
-      fitOptionalToolImages: attempt === 0,
-      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
-      selectedImageIndices: imageIndices,
-      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
-      canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
     },
     merged,
     surface,

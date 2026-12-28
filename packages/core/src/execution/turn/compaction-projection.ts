@@ -40,6 +40,7 @@ import { identityContext, identityRequest, type SessionImpl } from '../../step/s
 import { activeSessionRules, prepareSessionRules } from '../../step/session-rules.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { turnView } from '../../step/turn-view.js'
+import { turnImagePolicy } from './image-policy.js'
 import {
   assembleRequestPrefix,
   estimateTokens,
@@ -347,14 +348,14 @@ export async function freezePrimary(
     nonce: t.nonce,
     envelopeCache: s.envelopeCache,
     envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
-    inlineImages: {
+    inlineImages: await turnImagePolicy(s, t, {
       model: inlineImageModel,
-      fitOptionalToolImages: attempt === 0,
-      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
-      selectedImageIndices: imageIndices,
-      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
-      canRead: !!runtime && offered.some((d) => d.name === 'read'),
-    },
+      slot: 'primary',
+      attempt,
+      offered,
+      requiredImageSeqs,
+      imageIndices,
+    }),
     toolCalls: p.budget!.calls,
     producers: await surfaceProducers(s, surface),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),

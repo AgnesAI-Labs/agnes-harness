@@ -63,6 +63,8 @@ export type FrameCandidate = {
   seq: number
   bytes: number
   pixels: number
+  width: number
+  height: number
   selected: boolean
 }
 type Entry = {
@@ -195,7 +197,15 @@ class TransientComputerFrames {
             current,
           },
         }),
-      candidate: { toolUseId: id, seq: 0, bytes: image.bytes.length, pixels: image.pixels, selected: false },
+      candidate: {
+        toolUseId: id,
+        seq: 0,
+        bytes: image.bytes.length,
+        pixels: image.pixels,
+        width,
+        height,
+        selected: false,
+      },
     })
   }
   committed(rows: readonly EventInput[], seqs: readonly number[]) {

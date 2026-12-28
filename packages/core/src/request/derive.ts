@@ -899,7 +899,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
-  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media, toolTexts)
+  const { media, omittedThrough } = selectRequestImages(
+    body,
+    input.inlineImages,
+    input.media,
+    toolTexts,
+    input.surface,
+  )
   const request = mintFrom(body)
   inheritDelegatedModelMessages(body.messages, request.messages)
   inheritRenderedMessages(body.messages, request.messages)
