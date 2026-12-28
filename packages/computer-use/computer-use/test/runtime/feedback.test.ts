@@ -24,7 +24,12 @@ it('sends local preferences only during the current turn and drops late aborts',
     const first = events[0]?.turn
     await control.begin(lease, a.signal)
     await control.begin({ ...lease }, a.signal)
-    expect(events.at(-1)?.turn).toBe(first)
+    expect(events.at(-1)).toEqual({ method: 'feedback.keepAlive', turn: first })
+    // Model and tool work can stall the main loop for 500 ms. Renew early
+    // enough for the Helper's 650 ms deadline even after such a stall.
+    const renewed = events.length
+    await vi.advanceTimersByTimeAsync(125)
+    expect(events.slice(renewed)).toContainEqual({ method: 'feedback.keepAlive', turn: first })
     writeFileSync(join(home, 'desktop-control-prefs.json'), '{"animations":false}', { mode: 0o600 })
     vi.advanceTimersByTime(75)
     expect(events).toContainEqual({ method: 'feedback.preference', animation: false, turn: events[0]?.turn })

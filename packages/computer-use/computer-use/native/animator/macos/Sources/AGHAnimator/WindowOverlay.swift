@@ -11,6 +11,12 @@ import QuartzCore
 
 @MainActor final class WindowOverlay: NSObject {
     static let shared = WindowOverlay()
+    private struct Cue {
+        let point: CGPoint
+        let gesture: OverlayGesture
+        let deadline: ContinuousClock.Instant
+    }
+
     @MainActor private final class Entry {
         var pointerOwner: String?
         let panel = FeedbackPanel(
@@ -23,8 +29,15 @@ import QuartzCore
         /// The owners of the border and of the pointer, and the fade of each after its last owner leaves.
         var lit = OverlayPresence()
         var pointed = OverlayPresence()
-        /// Owners whose pointer action has not finished; `finishedInput` starts the stay of their pointer.
-        var activePointers = Set<String>()
+        var gestures: [Cue] = []
+        func stopPointer() {
+            pointerTask?.cancel()
+            pointerTask = nil
+            gestures.removeAll()
+            pendingPoint = nil
+            pressed = false
+            pointerOwner = nil
+        }
         /// When the latest pointer action dispatched its input, whether it pressed, and the seconds from dispatch
         /// until its release starts (a click's hold or a drag's slide).
         var holdEnd = ContinuousClock.now
@@ -106,21 +119,13 @@ import QuartzCore
         refresh()
     }
 
-    func finishedInput(owner: String) {
-        for entry in entries.values where entry.activePointers.remove(owner) != nil {
-            entry.pointed.hold(owner, until: .now.advanced(by: .seconds(Self.stay)))
-        }
-    }
-
     /// The owner's borders and pointers fade out, unless another owner keeps them.
     func clear(owner: String) {
         for entry in entries.values {
             if entry.pointerOwner == owner {
-                entry.pointerOwner = nil
-                entry.pointerTask?.cancel()
+                entry.stopPointer()
             }
             entry.lit.release(owner)
-            entry.activePointers.remove(owner)
             entry.pointed.release(owner)
         }
         refresh()
@@ -129,7 +134,7 @@ import QuartzCore
     /// Hide every border and pointer immediately, used when animations are disabled.
     func dismiss() {
         for entry in entries.values {
-            entry.pointerTask?.cancel()
+            entry.stopPointer()
             entry.panel.close()
         }
         entries.removeAll()
@@ -146,7 +151,10 @@ import QuartzCore
 
     fileprivate func changed(window: UInt32, destroyed: Bool) {
         guard window == 0 || server.observes(window) else { return }
-        if destroyed { entries.removeValue(forKey: window)?.panel.close() }
+        if destroyed, let entry = entries.removeValue(forKey: window) {
+            entry.stopPointer()
+            entry.panel.close()
+        }
         invalidate()
     }
     // Interactive resize can deliver move notifications in batches. Sample only during a geometry burst.
@@ -222,7 +230,7 @@ import QuartzCore
             let lit = e.lit.phase(at: now, fades: fades)
             let pointed = e.pointed.phase(at: now, fades: fades)
             if lit == .gone && pointed == .gone {
-                e.pointerTask?.cancel()
+                e.stopPointer()
                 e.panel.close()
                 entries.removeValue(forKey: window)
                 continue
@@ -315,7 +323,7 @@ import QuartzCore
                 self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
         for entry in entries.values {
-            entry.pointerTask?.cancel()
+            entry.stopPointer()
             entry.panel.close()
         }
         entries.removeAll()
@@ -333,36 +341,48 @@ import QuartzCore
 
     /// Draw a pointer gesture at a window-local top-left point. Animation runs asynchronously and does not
     /// hold input dispatch.
-    func showPoint(
-        _ window: UInt32, at local: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int
-    ) {
+    func showPoint(_ window: UInt32, at local: CGPoint, gesture: OverlayGesture, owner: String) {
         guard let e = entry(window) else { return }
-        e.pointerTask?.cancel()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        if e.pointerOwner != owner {
+            e.stopPointer()
+            e.pointerOwner = owner
+        }
+        // Reserve both layers before yielding to WindowServer notifications. A point can
+        // precede the first light instruction, including on a newly opened window.
+        let now = ContinuousClock.now
+        e.lit.hold(owner, until: now.advanced(by: .seconds(Self.glow)))
+        e.pointed.hold(owner, until: now.advanced(by: .seconds(Self.stay)))
+        if e.pointer.layer.isHidden { e.pendingPoint = local }
+        refresh()
+        guard entries[window] === e else { return }
+        // Keep press/release together. Collapse superseded moves and bound backlog
+        // independently of the input lane, which never waits for this presentation.
+        if case .move = e.gestures.last?.gesture { e.gestures.removeLast() }
+        if e.gestures.count >= 8 { e.gestures.removeFirst() }
+        e.gestures.append(Cue(point: local, gesture: gesture, deadline: now.advanced(by: .seconds(10))))
+        guard e.pointerTask == nil else { return }
         e.pointerTask = Task { [weak self] in
             guard let self else { return }
-            try? await self.point(
-                window, at: local, gesture: gesture, owner: owner, sequence: sequence, deadline: deadline)
+            while !Task.isCancelled, e.pointerOwner == owner, !e.gestures.isEmpty {
+                let cue = e.gestures.removeFirst()
+                guard cue.deadline > .now else { continue }
+                do {
+                    try await self.point(e, at: cue.point, gesture: cue.gesture, owner: owner, deadline: cue.deadline)
+                } catch { break }
+            }
             guard !Task.isCancelled, e.pointerOwner == owner else { return }
+            e.pointerTask = nil
             e.pointed.hold(owner, until: .now.advanced(by: .seconds(Self.stay)))
             self.refresh()
         }
     }
 
-    func point(
-        _ window: UInt32, at pt: CGPoint, gesture: OverlayGesture, owner: String, sequence: Int,
-        deadline: ContinuousClock.Instant
+    private func point(
+        _ e: Entry, at pt: CGPoint, gesture: OverlayGesture, owner: String, deadline: ContinuousClock.Instant
     ) async throws {
-        guard let e = entry(window) else { return }
-        _ = sequence
-        if e.pointerOwner != owner { e.pointerOwner = owner }
-        e.pointerOwner = owner
-        e.activePointers.insert(owner)
-        // A pointer that is fading out stays and plays this action from where it rests.
-        e.pointed.hold(owner, until: deadline.advanced(by: .seconds(Self.stay)))
-        refresh()
         guard e.panel.isVisible else {
-            e.pendingPoint = pt
+            if case .drag(let end, _) = gesture { e.pendingPoint = end }
+            else { e.pendingPoint = pt }
             return
         }
         var taps = 0
@@ -396,7 +416,7 @@ import QuartzCore
         var next = ContinuousClock.now
         func wait(_ seconds: Double) async throws {
             next = next.advanced(by: .seconds(seconds))
-            try await Task.sleep(until: min(next, deadline), clock: .continuous)
+            if seconds > 0 { try await Task.sleep(until: min(next, deadline), clock: .continuous) }
             try Task.checkCancellation()
             guard e.pointerOwner == owner else { throw CancellationError() }
         }

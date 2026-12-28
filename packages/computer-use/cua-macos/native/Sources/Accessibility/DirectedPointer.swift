@@ -17,7 +17,7 @@ extension InputDispatch {
       return try access.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
         var attempted = false
         defer { if attempted { access.windowActivity?.didDispatch(scope.target) } }
-        return try hover.move(in: scope, path: target.path, inspect: target.inspect,
+        let result = try hover.move(in: scope, path: target.path, inspect: target.inspect,
           validate: target.validate, check: {
             guard desktopAvailable(), Permissions.accessibilityGranted, PointerPair.released,
               try access.held.inputs(target: scope.target).isEmpty else { throw Refusal.forbidden }
@@ -28,6 +28,21 @@ extension InputDispatch {
             attempted = true
             return try node.sendAXAction(name) == .success
           })
+        switch request.start {
+        case .element(let id):
+          if let box = observation.element(for: id)?.frame, !box.isEmpty,
+            observation.window.rect.contains(box)
+          {
+            presentMove(at: CGPoint(x: box.midX, y: box.midY))
+          }
+        case .point(let x, let y):
+          let frame = observation.visual
+          let geometry = frame?.geometry ?? FrameGeometry(bounds: observation.window.rect, width: 0, height: 0)
+          if let point = try? geometry.pointer(x, y, pixel: request.pixel, revealed: frame?.regions ?? []) {
+            presentMove(at: point)
+          }
+        }
+        return result
       }
     } catch {
       hover.clear(scope.target)
@@ -251,7 +266,7 @@ extension PointerPlan {
                   && .now + .milliseconds(remaining) < plan.deadline
               }
               // Position only. A down alone is never click evidence.
-              if let stream {
+              if let stream, prior == nil {
                 if let destination = end?.point {
                   feedback.post(stream, point: self.start.point,
                     event: .drag(to: destination, durationMs: press.drag?.duration ?? 400))

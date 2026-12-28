@@ -548,11 +548,15 @@ extension FrameTests {
     var points: [(window: UInt32, point: CGPoint, gesture: VisualGesture, owner: String, seq: Int)] = []
     var clears: [String] = []
     var clearsAll = 0
+    var onLight: (() -> Void)?
+    var onPoint: (() -> Void)?
     func deliver(connection: String?, event: VisualFeedbackAction) {
       switch event {
       case .light(let window, let owner):
         lights.append((window, owner))
+        onLight?()
       case .point(let window, let owner, let sequence, let x, let y, let gesture):
+        onPoint?()
         points.append((window, CGPoint(x: x, y: y), gesture, owner, sequence))
       case .clear(let owner):
         clears.append(owner)
@@ -705,9 +709,40 @@ extension FrameTests {
     let live = try XCTUnwrap(coordinator.track(current, target: target) { true })
     coordinator.verify(live)
     XCTAssertEqual(presenter.lights.count, 1)
+    let cleared = presenter.clears.count
     now += .milliseconds(700)
     coordinator.verify(live)
-    XCTAssertEqual(presenter.clears, ["t"])
+    XCTAssertEqual(presenter.clears.count, cleared + 1)
+    XCTAssertNil(coordinator.slot(fence, lease: "l", epoch: 1))
+    coordinator.keepAlive(connection: "c", turn: "t")
+    let fresh = try acquire()
+    let early = try XCTUnwrap(coordinator.track(fresh, target: target) { false })
+    coordinator.post(early, point: CGPoint(x: 20, y: 30), event: .move)
+    coordinator.verify(early)
+    XCTAssertTrue(presenter.points.isEmpty, "An unverified target must never receive a pointer")
+    let valid = try XCTUnwrap(coordinator.track(fresh, target: target) { true })
+    coordinator.post(valid, point: CGPoint(x: 20, y: 30), event: .move)
+    coordinator.verify(valid)
+    XCTAssertEqual(presenter.points.map(\.point), [CGPoint(x: 20, y: 30)])
+
+    // The input lane can advance while the worker is delivering the first border.
+    let racing = try XCTUnwrap(coordinator.track(fresh, target: target) { true })
+    coordinator.post(racing, point: CGPoint(x: 35, y: 40), event: .move)
+    presenter.onLight = {
+      coordinator.post(racing, point: CGPoint(x: 75, y: 80), event: .move)
+    }
+    presenter.onPoint = {
+      presenter.onPoint = nil
+      coordinator.post(racing, point: CGPoint(x: 90, y: 95), event: .move)
+    }
+    defer {
+      presenter.onLight = nil
+      presenter.onPoint = nil
+    }
+    coordinator.verify(racing)
+    XCTAssertEqual(presenter.points.suffix(2).map(\.point), [
+      CGPoint(x: 75, y: 80), CGPoint(x: 90, y: 95),
+    ])
   }
 }
 
@@ -749,7 +784,11 @@ extension FrameTests {
     XCTAssertNotNil(acquire())
     try send("turn.end", ["turn": "other"])
     XCTAssertNotNil(coordinator.slot(fence, lease: "l", epoch: 2))
+    // Control and work may cross when the Host replaces a turn on a live connection.
+    try send("turn.begin", ["turn": "second", "animation": true])
     try send("turn.end", ["turn": "first"])
+    XCTAssertEqual(acquire()?.turn, "second")
+    try send("turn.end", ["turn": "second"])
     XCTAssertNil(acquire())
   }
 }
