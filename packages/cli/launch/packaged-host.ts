@@ -17,6 +17,7 @@ import {
 } from '@agnes/host'
 import type { AgnesPluginManifestEntry } from '@agnes/package-manager'
 import { localCuaBuild } from '../src/mac-build.js'
+import { runtimeBuildInfo } from '../src/runtime-update/build-info.js'
 import { AGNES_BASE_PLUGIN_METADATA } from './base-plugin-metadata.js'
 
 declare const AGNES_BASE_EXTENSION_MANIFESTS: NonNullable<PackageModule['embeddedExtensions']> | undefined
@@ -357,6 +358,7 @@ export async function createPackagedHost(
     profile.computerUse.appAllowlist.length === 0
       ? (await import('@agnes/computer-use')).packagedNativeAction(profile.name, home)
       : undefined
+  const { commit } = runtimeBuildInfo()
   return createHost(profile, {
     ...(nativeAction ? { nativeAction } : {}),
     dataDir: profile.dataDir,
@@ -364,6 +366,7 @@ export async function createPackagedHost(
     workspaceRoot: cwd,
     hostRoot: dirname(entryFile),
     agnesVersion: '0.0.0',
+    ...(commit ? { buildCommit: commit } : {}),
     prompter,
     log: { debug() {}, info() {}, warn() {}, error() {} },
     ...packagedPackages(profile, home, entryFile),

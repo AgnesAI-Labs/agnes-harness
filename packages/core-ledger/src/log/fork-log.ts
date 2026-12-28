@@ -1,5 +1,5 @@
 import { CoreError, type Event, type EventInput, type Seq, type SessionKey } from '@agnes/core-common/types'
-import type { ThinkingLevel } from '@agnes/protocol'
+import type { SessionStart, ThinkingLevel } from '@agnes/protocol'
 import { assertLegalContextCut, checkPhysicalRow, optedIn } from './context-storage.js'
 import {
   type ForkBase,
@@ -33,6 +33,7 @@ export type ForkOpener = {
   contextPipeline?: import('@agnes/core-common/context-pipeline').ContextPipelinePins
   actor: Event['actor']
   agnesVersion: string
+  build?: Pick<SessionStart, 'commit' | 'platform'>
   preset: string | null
   permission?: 'read-only' | 'workspace-write' | 'full-access'
   resolvedProfileHash: string | null
@@ -134,6 +135,7 @@ export async function forkInto(
         preset: opener.preset,
         ...(opener.permission ? { permission: opener.permission } : {}),
         agnesVersion: opener.agnesVersion,
+        ...opener.build,
         ...(opener.delegation ? { delegation: opener.delegation } : {}),
       },
     },
