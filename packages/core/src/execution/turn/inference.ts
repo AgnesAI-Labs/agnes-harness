@@ -260,6 +260,12 @@ async function promptMemory(s: SessionImpl, turn: TurnMemory, turnNumber: number
   return value
 }
 
+/** A closing request offers no tools; the turn's own catalog answers then, so the note stays as sent. */
+function offersDiscovery(turn: TurnMemory, disclosed: readonly string[]): boolean {
+  const names = disclosed.length ? disclosed : [...turn.snapshot.byName.keys()]
+  return names.includes('tool_search') || names.includes('tool_describe')
+}
+
 /** Shared prompt assembly for a primary request and a cold compaction before its first send. */
 export async function assembleRequestPrefix(
   s: SessionImpl,
@@ -333,7 +339,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(language, hasClarificationCallback(t), offersDiscovery(t, ctx.disclosed)),
           delivery: 'live-note',
         },
       ],

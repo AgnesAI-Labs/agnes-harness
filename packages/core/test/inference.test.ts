@@ -676,7 +676,7 @@ describe('Inference segment', () => {
     expect(names(0)).not.toContain('ask_user')
     expect(names(0)).not.toContain('trusted_action')
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
-      JSON.stringify(unattendedNote('English')).slice(1, -1),
+      JSON.stringify(unattendedNote('English', false, false)).slice(1, -1),
     )
     // The system prompt stays the attended one: the note travels as a live tail note.
     expect(provider.requests[0]?.system).not.toContain('unattended')
@@ -787,6 +787,39 @@ describe('Inference segment', () => {
     const types = provider.requests[1]?.messages.flatMap((m) => m.content.map((b) => b.type))
     expect(types?.filter((type) => type === 'image')).toHaveLength(1)
   })
+
+  it.each([undefined, 'tool_search', 'tool_describe'])(
+    'names the discovery tools in the unattended note only when offered (%s), once through the closing request',
+    async (name) => {
+      const registry = readRegistry()
+      if (name)
+        registry.add({ ...(readTool() as ToolDef), name }, { source: 'agnes/mcp-search', trust: 'builtin' })
+      const provider = fakeProvider([toolTurn('read', {}), textTurn('done')])
+      const { session } = await openSession({ provider, registry })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'recover the file' }],
+        actor: { ...actor, attrs: { interaction: 'unattended' } },
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(provider.requests.map((request) => request.tools.map((tool) => tool.name))).toEqual([
+        name ? ['read', name] : ['read'],
+        [],
+      ])
+      const notes = provider.requests.map((request) =>
+        request.messages.flatMap((message) =>
+          message.content.flatMap((block) =>
+            block.type === 'text' && block.text.includes('Unattended run\n') ? [block.text] : [],
+          ),
+        ),
+      )
+      expect(notes[0]).toHaveLength(1)
+      expect(notes[0]?.[0]?.endsWith(`\n${unattendedNote('English', false, name !== undefined)}`)).toBe(true)
+      // The closing request offers no tools at all; the note in force is not sent a second time.
+      expect(notes[1]).toEqual(notes[0])
+    },
+  )
 
   it('keeps auxiliary routing closed without the private P0 admission and sends text only', async () => {
     const provider = fakeProvider([toolTurn(auxiliaryMediaTool, {}), textTurn('done')])
