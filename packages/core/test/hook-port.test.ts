@@ -489,6 +489,23 @@ describe('SessionHookPort', () => {
     expect(overflow).toEqual([{ ext: 'agnes/test', bytes: 9000 }])
   })
 
+  it('lets a context handler ask what the request offers, and leaves the question out when nobody can answer', async () => {
+    const { engine, port } = setup()
+    engine.on(
+      'context',
+      (_payload, { offersTool }) => ({
+        refreshOnRequest: true,
+        additionalContext: offersTool ? `browser: ${offersTool('browser')}` : 'unknown',
+      }),
+      meta,
+    )
+    expect(await port.context([])).toMatchObject({ additionalContext: 'unknown' })
+    expect(await port.context([], (name) => name === 'browser')).toMatchObject({
+      additionalContext: 'browser: true',
+    })
+    expect(await port.refreshContext([], () => false)).toMatchObject({ additionalContext: 'browser: false' })
+  })
+
   it.each(['agnes/test', 'agnes/live'])(
     'refreshes opted-in context from %s while retaining frozen contributors and dropping a failed live refresh',
     async (source) => {

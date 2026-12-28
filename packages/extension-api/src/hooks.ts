@@ -172,6 +172,12 @@ export interface HookContext {
   readonly projections: ProjectionReader
   readonly session: SessionRef
   readonly replayed: boolean // True when replayOnResume resends; handlers must be idempotent.
+  /**
+   * Whether the model request being prepared offers this tool: listed in it, or loadable through tool
+   * discovery. Only at `context`, and absent on a Host that cannot tell. The answer is for this
+   * request; return `refreshOnRequest: true` to be asked again before the next one.
+   */
+  offersTool?(name: string): boolean
   /** The current turn has nobody attending it (`agh -p`, scheduled runs): no one can answer or act. */
   readonly unattended?: boolean
   readonly signal: AbortSignal

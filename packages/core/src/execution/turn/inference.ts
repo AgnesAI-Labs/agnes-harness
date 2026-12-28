@@ -1,6 +1,6 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { beginLookupStep, lookupBoundary, resetLookupRepeat } from './lookup-repeat.js'
-import { selectRequestTools } from './request-tools.js'
+import { requestOffers, selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
 export { discloseTools } from './request-tools.js'
@@ -375,16 +375,17 @@ export async function assembleRequestPrefix(
     sha256Hex(canonicalJson(merged.sections)),
   ])
   const hooks = s.hooks
+  const offers = requestOffers(s, { snapshot: ctx.snapshot, disclosed: merged.tools }, imageInput)
   const hookContext =
     t.prefix?.key === prefixKey && t.prefix.hooks === hooks
       ? hooks.refreshContext && !preparedHookPrefixes.delete(t.prefix)
-        ? await hooks.refreshContext(merged.sections)
+        ? await hooks.refreshContext(merged.sections, offers)
         : structuredClone({
             sections: t.prefix.sections,
             additionalContext: t.prefix.additionalContext,
             untrustedContext: t.prefix.untrustedContext,
           })
-      : await hooks.context(merged.sections)
+      : await hooks.context(merged.sections, offers)
   t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
   merged.sections = hookContext.sections
   if (!imageInput && t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true)

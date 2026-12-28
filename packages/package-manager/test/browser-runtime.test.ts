@@ -756,6 +756,33 @@ it('returns known open refusals as terminal results while preserving uncertain o
   vi.restoreAllMocks()
 })
 
+it('describes a ready browser only to a request that offers it, and to a Host that cannot tell', async () => {
+  const { runtime } = fixture()
+  runtime.state = 'ready'
+  type Note = { additionalContext?: string; refreshOnRequest?: boolean }
+  const hooks = new Map<string, (payload: unknown, context: unknown) => Promise<Note>>()
+  main.apply({
+    profileRuntime: { register: () => ({ get: async () => runtime }), streams: { register() {} } },
+    services: { register() {} },
+    hooks: { register: (event: string, handler: never) => hooks.set(event, handler) },
+    tools: { register() {} },
+  })
+  const note = (context: { offersTool?(name: string): boolean; unattended?: boolean }) =>
+    hooks.get('context')!({}, context)
+  const today = { additionalContext: browserInstructions(runtime.status()), refreshOnRequest: true }
+  expect(today.additionalContext).toContain('Built-in browser is available')
+  expect(await note({})).toEqual(today)
+  for (const unattended of [false, true]) {
+    expect(await note({ unattended, offersTool: (name) => name === 'browser' })).toEqual(today)
+    expect(await note({ unattended, offersTool: () => false })).toEqual({ refreshOnRequest: true })
+  }
+  // The tool is withdrawn while the runtime is down, so those notes cannot depend on it being offered.
+  runtime.enabled = false
+  expect((await note({ offersTool: () => false })).additionalContext).toBe(
+    browserInstructions({ enabled: false }),
+  )
+})
+
 it('uses one exact Page for navigation, display frames and human input; rejects other sessions and replay', async () => {
   const { runtime, pages, cdp, context, session } = fixture()
   expect(runtime.status().enabled).toBe(true)

@@ -10,7 +10,7 @@ import type { PresetDoc } from '@agnes/host-common/presets/types'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import type { InferenceEvent, JsonValue } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { createTestHost } from '../testkit/index.js'
 
@@ -135,6 +135,56 @@ it('offers the minimal recipe its ten tools and nothing a plugin adds', async ()
     await host.close()
   }
 })
+
+// A plugin that adds a tool also describes it in a context hook, and asks first whether it is offered.
+// `auto` defers here: the built-in tools of the standard recipe already reach the limit for listing it.
+it.each([
+  ['standard', 'listed', false, true],
+  ['standard', 'deferred', 'auto', true],
+  ['minimal', 'listed', false, false],
+  ['minimal', 'deferred', 'auto', false],
+] as const)(
+  'tells a context hook whether %s offers a tool added as %s',
+  async (preset, how, defer, offered) => {
+    const { host, dataDir, provider, run } = await open([call('ls', { path: '.' }), finish])
+    try {
+      const session = await host.createSession({ cwd: dataDir, preset, permission: 'full-access' })
+      const tool = pluginTool('browser', 'ran')
+      session
+        .currentTools()
+        .add(
+          { ...tool, meta: { ...tool.meta, deferLoading: defer } },
+          { source: 'test/plugin', trust: 'trusted' },
+        )
+      const answers: unknown[] = []
+      const { hooks } = session
+      const asking =
+        (send: typeof hooks.context): typeof hooks.context =>
+        (sections, offersTool) => {
+          answers.push(offersTool?.('browser'))
+          return send(sections, offersTool)
+        }
+      vi.spyOn(session, 'hooks', 'get').mockReturnValue(
+        new Proxy(hooks, {
+          get(target, key) {
+            if (key === 'context') return asking(target.context)
+            if (key === 'refreshContext' && target.refreshContext) return asking(target.refreshContext)
+            return Reflect.get(target, key)
+          },
+        }),
+      )
+      expect(await run(session, 'Look around.')).toMatchObject({ reason: 'completed' })
+      const listed = offered && how === 'listed'
+      expect(provider.calls.map((request) => toolNames(request)?.includes('browser'))).toEqual([
+        listed,
+        listed,
+      ])
+      expect(answers).toEqual([offered, offered])
+    } finally {
+      await host.close()
+    }
+  },
+)
 
 it.each(['read-only', 'workspace-write', 'full-access'] as const)(
   'leaves what the ten tools may do to the permission (%s)',

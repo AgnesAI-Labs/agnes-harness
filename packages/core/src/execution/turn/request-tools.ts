@@ -11,6 +11,7 @@ import {
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
+import { currentCatalogSnapshot } from './mcp-catalog.js'
 import { disclosureRestriction } from './tool-availability.js'
 import { loadedToolNames } from './tool-disclosure.js'
 /** What the core contribution discloses, which is the preset's disclosure policy read as names. */
@@ -87,5 +88,35 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   return {
     snapshot: presetToolViews(snapshot, s.preset, coreTools),
     disclosed: coreTools,
+  }
+}
+
+/**
+ * Whether the request with this selection offers a tool: its schema is listed, run_code can call it,
+ * or tool_describe can load it. A closing request lists no tools at all; the turn's own selection
+ * answers for it, so a note about a tool stays as it was sent.
+ */
+export function requestOffers(
+  s: SessionImpl,
+  request: { snapshot: RegistrySnapshot; disclosed: readonly string[] },
+  computerUseAllowed: boolean,
+): (name: string) => boolean {
+  let answer: ((name: string) => boolean) | undefined
+  return (name) => {
+    if (!answer) {
+      const { snapshot, disclosed } = request.disclosed.length
+        ? request
+        : selectRequestTools(s, computerUseAllowed)
+      const { byName } = currentCatalogSnapshot(s, snapshot)
+      const loaded = loadedToolNames(s)
+      const deferred = (tool: string) => byName.get(tool)?.meta.deferLoading === true && !loaded.has(tool)
+      const permitted = (tool: string) => byName.has(tool) && !disclosureRestriction(s, { name: tool }, true)
+      const callable = (tool: string) =>
+        !deferred(tool) && (disclosed.includes(tool) || disclosed.includes('run_code'))
+      answer = (tool) =>
+        permitted(tool) &&
+        (deferred(tool) ? permitted('tool_describe') && callable('tool_describe') : callable(tool))
+    }
+    return answer(name)
   }
 }

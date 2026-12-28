@@ -57,6 +57,7 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
 import { currentOp, type StateTracker } from '@agnes/core-ledger/reduce/tracker'
 import type {
+  HookContext,
   HookPayloadMap,
   HookReturnMap,
   Logger,
@@ -376,9 +377,11 @@ export type HookPort = {
   }): Promise<{ action: 'stop' } | { action: 'continue'; note: string }>
   context(
     sections: PromptSection[],
+    offersTool?: HookContext['offersTool'],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
   refreshContext?(
     sections: PromptSection[],
+    offersTool?: HookContext['offersTool'],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
   freezeContext?(): { context: HookPort['context']; check(): void }
   /** Whether foreground assembly must capture context results before projection. */
