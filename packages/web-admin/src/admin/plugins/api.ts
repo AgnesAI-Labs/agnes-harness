@@ -573,8 +573,10 @@ export class PluginAdminApi {
     const { community, communityIndex, ...page } = result
     if (version !== undefined && communityIndex) {
       // An old overview does not prevent the BFF from downgrading against its live daemon.
-      if (version !== 2 && !communityIndex.items.some((item) => item.versions?.length))
+      if (version !== 2 && !communityIndex.items.some((item) => item.versions?.length)) {
+        if (!validatePackageCatalogSnapshotVersion(result, version)) throw invalidSelection()
         return { ...page, community: communityIndex }
+      }
       if (version !== 2 && validatePackageCatalogSnapshotVersion(result, version))
         return { ...page, community: communityIndex, communityVersion: version }
       if (validatePackageCatalogSnapshotVersion(result, 2))

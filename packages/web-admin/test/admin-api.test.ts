@@ -951,6 +951,20 @@ it('refreshes the community catalog through catalog/refresh with v3/v2 negotiati
   responseBody = { items: [], nextCursor: null, communityIndex: v3Snapshot }
   await expect(v2Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
 
+  const v4Api = new PluginAdminApi(
+    { ...context, features: ['packages.community-discovery.v4', ADMIN_FEATURES.communityRefresh] },
+    fetcher,
+  )
+  for (const items of [[], [row]]) {
+    const snapshot = { ...v3Snapshot, items, featured: ['official:@example/host'] }
+    responseBody = { items: [], nextCursor: null, communityIndex: snapshot }
+    await expect(v3Api.catalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+    await expect(v3Api.refreshCatalog()).rejects.toMatchObject({
+      details: { code: 'ADMIN_RESPONSE_INVALID' },
+    })
+    await expect(v4Api.catalog()).resolves.toMatchObject({ community: snapshot })
+  }
+
   responseBody = { items: [], nextCursor: null, communityIndex: { state: 'ready', unexpected: true } }
   await expect(v3Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
 

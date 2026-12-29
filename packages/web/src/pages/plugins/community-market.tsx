@@ -34,8 +34,10 @@ export type CommunityRepository = Snapshot['items'][number]
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
 export function marketInstallBlocker(view: PluginView, t: Text) {
-  if (view.state.inventoryAuthoritative === false && view.state.connection !== 'forbidden')
-    return t(view.state.loading ? 'market.loading' : 'market.inventoryFailed')
+  if (view.state.connection !== 'forbidden') {
+    if (view.state.loading) return t('market.loading')
+    if (view.state.inventoryAuthoritative === false) return t('market.inventoryFailed')
+  }
   return view.canEffect('packages.install') ? undefined : t('add.forbidden')
 }
 

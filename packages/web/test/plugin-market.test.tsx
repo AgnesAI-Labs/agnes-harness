@@ -20,6 +20,7 @@ import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../src/pages/channel-mode
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { catalogCategories, groupCatalog } from '../src/pages/plugins/catalog-order.js'
 import { inspectSuiteMember } from '../src/pages/plugins/channel-suite-model.js'
+import { marketInstallBlocker } from '../src/pages/plugins/community-market.js'
 import { marketStorageKey } from '../src/pages/plugins/market-pins.js'
 import { marketDisplayName, marketVersion } from '../src/pages/plugins/market-presentation.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
@@ -297,6 +298,22 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     return { view, api, refresh, inspectView }
   }
 
+  it('distinguishes a catalog read from a denied install with an authoritative inventory', () => {
+    const { view } = createMarketHarness({})
+    const t = (key: string) => key
+    const blocked = { ...view, canEffect: () => false } as PluginView
+    view.state.loading = true
+    expect(marketInstallBlocker(blocked, t)).toBe('market.loading')
+    view.state.connection = 'forbidden'
+    expect(marketInstallBlocker(blocked, t)).toBe('add.forbidden')
+    view.state.connection = 'connected'
+    view.state.loading = false
+    expect(marketInstallBlocker(blocked, t)).toBe('add.forbidden')
+    expect(marketInstallBlocker(view, t)).toBeUndefined()
+    view.state.inventoryAuthoritative = false
+    expect(marketInstallBlocker(blocked, t)).toBe('market.inventoryFailed')
+  })
+
   it('isolates favorites by source, backend, profile and auth scope without pruning absent packages', async () => {
     const item = channelCatalogEntry('pinned', 'Example', '2')
     const local = {
@@ -416,6 +433,12 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       expect(button(`[data-market-pin="official:${two.id}"]`).getAttribute('aria-pressed')).toBe('true')
       await act(async () => button(`[data-market-pin="official:${one.id}"]`).click())
       expect(pins()).toEqual([`official:${one.id}`, `official:${two.id}`])
+      // Another tab removed the first favorite, but its storage event has not arrived yet.
+      localStorage.setItem(key, external)
+      await act(async () => button(`[data-market-pin="official:${one.id}"]`).click())
+      expect(pins()).toEqual([`official:${one.id}`, `official:${two.id}`])
+      await act(async () => button('[data-testid="market-undo"]').click())
+      expect(pins()).toEqual([`official:${two.id}`])
     } finally {
       await act(async () => root.unmount())
       localStorage.removeItem(key)

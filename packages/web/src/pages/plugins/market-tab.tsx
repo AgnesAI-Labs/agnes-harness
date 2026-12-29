@@ -588,6 +588,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
         view={view}
         t={t}
         searchId="market-plugin-search"
+        kindLabels={{ all: t('market.type.all'), filter: t('market.type') }}
         placeholder={t('market.search')}
         onQuery={() => void view.loadCatalog()}
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}

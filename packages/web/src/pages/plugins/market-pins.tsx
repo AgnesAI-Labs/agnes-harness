@@ -73,10 +73,10 @@ export function useMarketPins(storageKey: string | undefined, t: Text) {
     () => (storageKey && !memoryOnly.current ? load(storageKey) : preferences),
     [storageKey, preferences],
   )
-  const focus = useRef<string>()
+  const focus = useRef<{ key: string; after: Preferences }>()
   const results = useRef<HTMLDivElement>(null)
   const { pins } = preferences
-  const focusPin = (id: string) => {
+  const focusPin = useCallback((id: string) => {
     const button = Array.from(
       results.current?.querySelectorAll<HTMLButtonElement>('[data-market-pin]') ?? [],
     ).find((node) => node.dataset.marketPin === id && !node.closest('[hidden]'))
@@ -84,14 +84,15 @@ export function useMarketPins(storageKey: string | undefined, t: Text) {
     const target =
       button ?? results.current?.querySelector<HTMLButtonElement>('[data-testid="market-favorites"]')
     target?.focus()
-  }
+  }, [])
   useLayoutEffect(() => {
-    if (focus.current) focusPin(focus.current)
+    if (focus.current?.after === preferences) focusPin(focus.current.key)
     focus.current = undefined
-  })
+  }, [focusPin, preferences])
 
   const save = useCallback(
-    (next: Preferences) => {
+    (next: Preferences, focusKey?: string) => {
+      focus.current = focusKey ? { key: focusKey, after: next } : undefined
       setPreferences(next)
       try {
         if (storageKey) localStorage.setItem(storageKey, JSON.stringify(next))
@@ -105,16 +106,12 @@ export function useMarketPins(storageKey: string | undefined, t: Text) {
 
   const toggle = useCallback(
     (key: string, name: string, restore = true) => {
-      if (restore) focus.current = key
       const before = latest()
       setChange({ key, name, before })
-      save({
-        pins: pins.includes(key)
-          ? before.pins.filter((id) => id !== key)
-          : [key, ...before.pins.filter((id) => id !== key)],
-      })
+      const next = before.pins.includes(key) ? before.pins.filter((id) => id !== key) : [key, ...before.pins]
+      save({ pins: next }, restore ? key : undefined)
     },
-    [pins, latest, save],
+    [latest, save],
   )
 
   return {
@@ -133,10 +130,9 @@ export function useMarketPins(storageKey: string | undefined, t: Text) {
           size="small"
           data-testid="market-undo"
           onClick={() => {
-            focus.current = change.key
             const current = latest()
             if (current.pins.length === pins.length && current.pins.every((id, i) => id === pins[i]))
-              save(change.before)
+              save(change.before, change.key)
             else setPreferences(current)
             setChange(undefined)
           }}
