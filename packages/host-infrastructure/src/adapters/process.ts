@@ -185,22 +185,15 @@ export async function openLocalProcess(
     if (ended || released || closing) return
     released = true
     clearTimeout(drain)
-    const open = (stream: typeof child.stdout) =>
-      Boolean(stream && !stream.destroyed && !stream.readableEnded)
-    const keepOut = open(child.stdout)
-    const keepErr = open(child.stderr)
-    if (keepOut || keepErr) {
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream || stream.destroyed || stream.readableEnded) continue
       try {
-        const script =
-          keepOut && keepErr
-            ? 'cat <&3 >/dev/null & cat >/dev/null; wait'
-            : keepOut
-              ? 'cat >/dev/null'
-              : 'cat <&3 >/dev/null'
-        spawn('/bin/sh', ['-c', script], {
+        // One drain for each pipe, as its standard input: Node leaves any later descriptor in
+        // non-blocking mode, and on Linux `cat` gives up on that as soon as nothing is there to read.
+        spawn('/bin/sh', ['-c', 'cat >/dev/null'], {
           cwd: '/',
           env: baseEnvironment(),
-          stdio: [keepOut ? child.stdout! : 'ignore', 'ignore', 'ignore', keepErr ? child.stderr! : 'ignore'],
+          stdio: [stream, 'ignore', 'ignore'],
           detached: true,
         })
           .on('error', () => undefined)

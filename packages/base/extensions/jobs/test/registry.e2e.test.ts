@@ -411,12 +411,12 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     }
     const pids: number[] = []
     try {
-      // Detached by the command itself in the session shell, and one that keeps writing to its output.
+      // Detached by the command itself in the session shell, and one that keeps writing to both outputs.
       await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
       Object.assign(ctx.session, { toolUseId: 'b' })
       await shell.execute(
         {
-          command: `(while :; do echo tick; sleep 0.1; done) & echo $! > ${dir}/b.pid; wait`,
+          command: `(while :; do echo tick; echo tock >&2; sleep 0.1; done) & echo $! > ${dir}/b.pid; wait`,
           background: true,
         },
         ctx,
