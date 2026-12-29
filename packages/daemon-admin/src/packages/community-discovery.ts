@@ -148,6 +148,7 @@ export async function openCommunityDiscovery(options: {
   }
   const fingerprint = `index-v6|${COMMUNITY_INDEX_URL}`
   const path = join(options.directory, 'community-discovery-cache.json')
+  let needsShowcases = false
   let snapshot: CommunitySnapshot = {
     state: enabled ? 'pending' : 'disabled',
     lastSuccessAt: null,
@@ -171,6 +172,9 @@ export async function openCommunityDiscovery(options: {
         (!raw.snapshot.lastSuccessAt || Date.parse(raw.snapshot.lastSuccessAt) <= now()) &&
         (!raw.snapshot.nextAttemptAt || Number.isFinite(Date.parse(raw.snapshot.nextAttemptAt)))
       ) {
+        // Old caches remain readable while a single background refresh adds showcases.
+        // Never bypass a failure's retry deadline.
+        needsShowcases = raw.version < 6 && raw.snapshot.state === 'ready'
         snapshot = {
           ...raw.snapshot,
           state: raw.snapshot.state === 'syncing' ? 'pending' : raw.snapshot.state,
@@ -253,6 +257,7 @@ export async function openCommunityDiscovery(options: {
     if (active) return active
     if (stopped || !enabled) return Promise.resolve()
     clearTimeout(timer)
+    needsShowcases = false
     snapshot = { ...snapshot, state: 'syncing' }
     active = (async () => {
       try {
@@ -320,9 +325,11 @@ export async function openCommunityDiscovery(options: {
     start() {
       if (started || stopped || !enabled) return
       started = true
-      const due = snapshot.nextAttemptAt
-        ? Date.parse(snapshot.nextAttemptAt) - now()
-        : 10_000 + random() * 20_000
+      const due = needsShowcases
+        ? 1000
+        : snapshot.nextAttemptAt
+          ? Date.parse(snapshot.nextAttemptAt) - now()
+          : 10_000 + random() * 20_000
       snapshot = { ...snapshot, nextAttemptAt: new Date(now() + Math.max(1000, due)).toISOString() }
       schedule(due)
     },

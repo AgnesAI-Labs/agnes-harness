@@ -222,7 +222,7 @@ it('restores v4 offline, synchronizes once, and keeps facts rather than verdicts
   expect(network).not.toHaveBeenCalled()
   owner.start()
   owner.start()
-  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.advanceTimersByTimeAsync(1500)
   await vi.waitFor(() => expect(owner.read().items[0]?.id).toBe('@example/plugin'))
   expect(network).toHaveBeenCalledOnce()
   const snapshot = owner.read()
@@ -957,4 +957,29 @@ it('retains a gallery and its localized fallback without exposing the publishing
   const showcases = [{ ...example, factoryDigest: 'f'.repeat(64) }]
   const { owner } = await setup(async () => Response.json({ ...index(), metadata: { showcases } }))
   expect(projectCommunitySnapshot(await owner.refresh(), 4).showcases).toEqual([example])
+})
+
+it.each([5, 6])('keeps v%i cache visible and refreshes pre-showcase formats promptly', async (version) => {
+  fakeTimers()
+  const { directory, owner } = await setup()
+  const snapshot = await owner.refresh()
+  await owner.close()
+  const example = { id: entry().name, icon: 'code', zh: ['甲', '乙', '丙'], en: ['A', 'B', 'C'] }
+  const network = vi.fn(async () => Response.json({ ...index(), metadata: { showcases: [example] } }))
+  await writeFile(
+    join(directory, 'community-discovery-cache.json'),
+    JSON.stringify({ version, fingerprint: `index-v${version}|${COMMUNITY_INDEX_URL}`, snapshot }),
+  )
+  const next = await openCommunityDiscovery({ directory, fetch: network })
+  owners.push(next)
+  expect(next.read().items).toEqual(snapshot.items)
+  next.start()
+  await vi.advanceTimersByTimeAsync(1500)
+  if (version === 6) {
+    expect(network).not.toHaveBeenCalled()
+    return
+  }
+  expect(network).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(next.read().showcases).toEqual([example]))
+  expect(next.read().items).toEqual(snapshot.items)
 })

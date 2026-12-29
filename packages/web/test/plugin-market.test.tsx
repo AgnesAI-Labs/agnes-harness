@@ -570,7 +570,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       // Non-channel community package is filtered out; both community channel packages appear equally.
       const cards = host.querySelectorAll('[data-testid="community-card"]')
       expect(cards).toHaveLength(2)
-      expect(host.querySelectorAll('[data-testid="community-card"] .market-scenario')).toHaveLength(2)
+      expect(host.querySelectorAll('[data-testid="community-card"] .market-scenario')).toHaveLength(0)
       expect(host.querySelector('[data-testid="channel-suite-card"] .market-scenario')).not.toBeNull()
       expect(host.textContent).toContain('Slack Community Connector')
       expect(host.textContent).toContain('Discord Community Connector')

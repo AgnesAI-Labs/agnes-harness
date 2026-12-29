@@ -19,6 +19,8 @@ import type { RunAgnesdDeps } from './runtime.js'
 import type { resolveDaemonScope } from './scope.js'
 import { PACKAGE_MANAGER_VERSION } from './workspace-deployments.js'
 
+declare const AGNES_DISTRIBUTION: string | undefined
+
 type Scope = Awaited<ReturnType<typeof resolveDaemonScope>>
 type Platform = ReturnType<ReturnType<typeof createPlatform>['snapshot']>
 
@@ -75,7 +77,9 @@ export async function preparePackageRuntime(
     if (!(error instanceof PackageError) || error.legacyCode !== 'E_LOCK_MISMATCH') throw error
   }
   const packageOperations = new FilePackageOperationStore(join(scope.daemonDir, 'package-operations'))
-  const localExamplesCatalog = await discoverLocalExamples(scope.workspace)
+  // Repository fixtures are for source runs and development builds only.
+  const development = typeof AGNES_DISTRIBUTION === 'undefined' || AGNES_DISTRIBUTION === 'dev'
+  const localExamplesCatalog = await discoverLocalExamples(scope.workspace, development)
   // An explicitly injected resource service owns its own durable recovery; the default store
   // is recovered only after its service-worker adapters are installed in startSupervisor.
   const resourceService = deps.resources?.service

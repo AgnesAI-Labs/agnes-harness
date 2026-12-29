@@ -1016,9 +1016,7 @@ it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'i
               ? { compat: { chatTemplateKwargs: { instruction: 'extra prompt' } } }
               : {}),
           })
-        : (await huggingface.createAdapter({ modelIds: ['meta-llama/Llama-3.2-3B-Instruct'] })).models(
-            'huggingface',
-          )[0]!
+        : (await huggingface.createAdapter({ modelIds: ['openai/gpt-oss-20b'] })).models('huggingface')[0]!
       if (!image) expect(record).toMatchObject({ contextWindow: 131072, maxTokens: 131072 })
       const model = { ...record, route, baseUrl }
       const provider = createProvider({

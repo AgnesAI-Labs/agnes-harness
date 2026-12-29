@@ -283,6 +283,7 @@ beforeEach(async () => {
       'components',
       'runtime-version',
       'native',
+      'image-viewer',
       'doctor-groups',
       'mcp-tool-catalog',
       'refinement',

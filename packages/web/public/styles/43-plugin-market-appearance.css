@@ -7,10 +7,8 @@
   .agent-card-summary {
     font-size: var(--font-size-xs);
   }
-  /* Inactive tabs remain mounted. Keep the wider column local to the visible catalog. */
-  .home-page[data-testid="home-page-plugins"]:has(
-    .agh-push-root:not([hidden]) [data-plugin-tab="market"]:not([hidden])
-  ) {
+  /* Keep one frame across plugin tabs, but leave pushed detail pages at their default width. */
+  .home-page[data-testid="home-page-plugins"]:has(.agh-push-root:not([hidden]) .plugins-page-tabs) {
     width: calc(100% - 2rem);
     max-width: 934px;
 

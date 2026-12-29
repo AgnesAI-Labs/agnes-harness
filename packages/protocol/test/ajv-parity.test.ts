@@ -8538,11 +8538,27 @@ Object.assign(PackageAdminSamples, {
     note: 'Required MCP connection and whether it is configured, enabled and trusted',
   },
 })
+const marketShowcase = {
+  id: '@fixture/reports',
+  icon: 'file-text',
+  zh: ['按项目汇总进度', '周报', '进度表'],
+  en: ['Summarize progress by project', 'Weekly report', 'Progress table'],
+}
 const communityRelease = {
   version: '1.0.0',
   source: { type: 'git', ref: `git:https://github.com/acme/reports.git#${'a'.repeat(40)}` },
 }
 Object.assign(PackageAdminSamples, {
+  PackageMarketShowcase: {
+    valid: { ...marketShowcase, gallery: [{ thumb: 'a'.repeat(64), src: 'b'.repeat(64) }] },
+    invalid: [
+      { ...marketShowcase, zh: ['周报'] },
+      { ...marketShowcase, icon: 'unknown' },
+      { ...marketShowcase, gallery: [{ thumb: 'a'.repeat(64), src: 'https://example.org/image.webp' }] },
+      { ...marketShowcase, factoryDigest: 'f'.repeat(64) },
+    ],
+    note: 'Only localized examples and digest-bound gallery pairs reach the catalog client',
+  },
   PackageCommunityVersionV2: {
     valid: communityRelease,
     invalid: [
@@ -10433,6 +10449,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PackageOperationReceipt: PackageAdminGen.PackageOperationReceipt,
     PackageOperation: PackageAdminGen.PackageOperation,
     PackageCatalogPage: PackageAdminGen.PackageCatalogPage,
+    PackageMarketShowcase: PackageAdminGen.PackageMarketShowcase,
     PackageCollectionSummary: PackageAdminGen.PackageCollectionSummary,
     PackageCommunityCompatibility: PackageAdminGen.PackageCommunityCompatibility,
     PackageCommunityProvides: PackageAdminGen.PackageCommunityProvides,

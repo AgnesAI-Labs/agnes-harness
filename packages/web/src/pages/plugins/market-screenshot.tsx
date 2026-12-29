@@ -9,7 +9,7 @@ import {
   useUiText,
 } from '@agnes/web-ui'
 import { createContext, useContext, useState } from 'react'
-import { type Scenario, scenarios, setupExample } from './market-examples.js'
+import { type Scenario, scenarios } from './market-examples.js'
 import { galleries } from './market-images.js'
 import { MarketScenario } from './market-scenario.js'
 
@@ -23,10 +23,9 @@ function toScenario({ icon, zh, en }: Showcase): Scenario {
   return { icon, zh: [zh[0]!, zh[1]!, zh[2]!], en: [en[0]!, en[1]!, en[2]!] }
 }
 
-function Usage({ name, t, onView, detail, example }: { example: Scenario | undefined } & Props) {
+function Usage({ name, t, onView, detail, example: scenario }: { example: Scenario } & Props) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const language = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
-  const scenario = example ?? setupExample
   const label = t('market.shot.example')
   const prompt = scenario[language][0]
   const panel = <MarketScenario scenario={scenario} language={language} label={label} />
@@ -34,11 +33,7 @@ function Usage({ name, t, onView, detail, example }: { example: Scenario | undef
     return (
       <div className="market-usage">
         {panel}
-        <CopyButton
-          label={t('market.shot.copy')}
-          copiedLabel={t('market.shot.copied')}
-          text={example ? prompt : `「${name}」 ${prompt}`}
-        />
+        <CopyButton label={t('market.shot.copy')} copiedLabel={t('market.shot.copied')} text={prompt} />
       </div>
     )
   if (!onView) return <div className="market-shot">{panel}</div>
@@ -56,9 +51,7 @@ function Usage({ name, t, onView, detail, example }: { example: Scenario | undef
 
 /** Usage panels lead to selectable, copyable examples. Only actual UI has a zoom control. */
 export function MarketScreenshot(props: Props) {
-  const { id, name, t, detail } = props
-  const [index, setIndex] = useState<number>()
-  const [failed, setFailed] = useState(false)
+  const { id } = props
   const data = useContext(MarketShowcases).get(id)
   const shots = data?.gallery
     ? data.gallery.map(({ thumb, src }) => ({
@@ -67,7 +60,26 @@ export function MarketScreenshot(props: Props) {
       }))
     : galleries.get(id)
   const example = data ? toScenario(data) : scenarios.get(id)
-  if (!shots || failed) return <Usage {...props} example={example} />
+  const fallback = example ? <Usage {...props} example={example} /> : null
+  if (!shots?.length) return fallback
+  // Reset failed loads and viewer state when a refresh supplies different image pairs.
+  const key = JSON.stringify([id, shots])
+  return <Gallery key={key} {...props} shots={shots} fallback={fallback} />
+}
+
+function Gallery({
+  name,
+  t,
+  detail,
+  shots,
+  fallback,
+}: Props & {
+  shots: readonly { thumb: string; src: string }[]
+  fallback: React.ReactNode
+}) {
+  const [index, setIndex] = useState<number>()
+  const [failed, setFailed] = useState(false)
+  if (failed) return fallback
   const label = t('market.shot.interface')
   const items = shots.map(({ src, thumb }, i) => ({
     src,

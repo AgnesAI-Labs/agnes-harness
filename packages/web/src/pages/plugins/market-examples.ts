@@ -125,9 +125,3 @@ export const scenarios = new Map<string, Scenario>([
     },
   ],
 ])
-
-export const setupExample: Scenario = {
-  icon: 'message-square',
-  zh: ['使用这个插件前，需要做哪些准备？', '插件说明', '使用条件'],
-  en: ['What do I need before using this plugin?', 'Plugin guide', 'Prerequisites'],
-}
