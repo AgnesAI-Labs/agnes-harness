@@ -59,7 +59,7 @@ function redSquare(side) {
 }
 
 /** The command of a small server that notes its port and answers with its name. */
-// Keeps logging to stderr, as servers do: one whose output nobody takes any more would end at the next line.
+// Keeps logging to stderr, as servers do.
 const service = (name) =>
   `node -e 'setInterval(()=>console.error("up"),100);require("http").createServer((q,r)=>r.end("${name}")).listen(0,"127.0.0.1",function(){require("fs").writeFileSync("${name}.json",JSON.stringify({port:this.address().port,pid:process.pid}))})'`
 
@@ -215,7 +215,8 @@ async function checkService(work, name, what) {
   const { port, pid } = JSON.parse(await readFile(join(work, `${name}.json`), 'utf8').catch(() => '{}'))
   const reply = port ? await fetch(`http://127.0.0.1:${port}`).catch(() => undefined) : undefined
   check(`${what} still answers`, (await reply?.text()) === name)
-  if (pid) process.kill(pid)
+  // One that has already ended failed the check above; the rest is still worth looking at.
+  if (reply) process.kill(pid)
 }
 
 const script = [
@@ -224,7 +225,8 @@ const script = [
   ['shell', { command: 'curl -s "https://github.com/search?q=example"' }],
   ['read', { path: 'red.png' }],
   ['write', { path: 'answer.txt', content: 'e2e4\n' }],
-  ['shell', { command: service('job'), background: true }],
+  // With its other output in a file, the next line it logs ends it if nobody takes that any more.
+  ['shell', { command: `${service('job')} >job.log`, background: true }],
   ['shell', { command: `nohup ${service('detached')} >/dev/null 2>&1 &\nsleep 1` }],
   [
     'shell',
