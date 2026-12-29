@@ -47,7 +47,7 @@ const GROUPED = 'Put several edits to one file in one call.'
 
 type Script = ConstructorParameters<typeof ScriptedProvider>[0]['scripts']
 
-async function open(scripts: Script, more: Record<string, PresetDoc> = {}) {
+async function open(scripts: Script, more: Record<string, PresetDoc> = {}, workspaceRoot?: string) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agnes-minimal-tools-'))
   roots.push(dataDir)
   const { base, ...product } = { ...docs, ...more }
@@ -55,6 +55,7 @@ async function open(scripts: Script, more: Record<string, PresetDoc> = {}) {
   const provider = new ScriptedProvider({ models, scripts })
   const { host } = await createTestHost({
     dataDir,
+    ...(workspaceRoot ? { workspaceRoot } : {}),
     allowed: Object.keys(product).filter((name) => !name.startsWith('permission-')),
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     packages: {
@@ -190,19 +191,26 @@ it.each(['read-only', 'workspace-write', 'full-access'] as const)(
     const denied = permission === 'read-only'
     // Under workspace-write a command waits for a person, so only the other two run one.
     const command = permission !== 'workspace-write' && process.platform !== 'win32'
-    const { host, dataDir, run } = await open([
-      call('write', { path: 'made.txt', content: 'made by write' }),
-      ...(command ? [call('shell', { command: 'echo made > by-shell.txt' })] : []),
-      call('grep', { pattern: 'needle', path: '.' }),
-      finish,
-    ])
+    // Not the data folder of AGH: a sandbox hides that one from the tools.
+    const cwd = mkdtempSync(join(tmpdir(), 'agnes-minimal-work-'))
+    roots.push(cwd)
+    const { host, run } = await open(
+      [
+        call('write', { path: 'made.txt', content: 'made by write' }),
+        ...(command ? [call('shell', { command: 'echo made > by-shell.txt' })] : []),
+        call('grep', { pattern: 'needle', path: '.' }),
+        finish,
+      ],
+      {},
+      cwd,
+    )
     try {
-      writeFileSync(join(dataDir, 'hay.txt'), 'one needle here\n')
-      const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission })
+      writeFileSync(join(cwd, 'hay.txt'), 'one needle here\n')
+      const session = await host.createSession({ cwd, preset: 'minimal', permission })
       expect(await run(session, 'Write and search.')).toMatchObject({ reason: 'completed' })
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
-      expect(existsSync(join(dataDir, 'made.txt'))).toBe(!denied)
-      expect(existsSync(join(dataDir, 'by-shell.txt'))).toBe(command && !denied)
+      expect(existsSync(join(cwd, 'made.txt'))).toBe(!denied)
+      expect(existsSync(join(cwd, 'by-shell.txt'))).toBe(command && !denied)
       if (denied) expect(JSON.stringify(results[0]?.data)).toContain('E_FS_DENIED')
       expect(JSON.stringify(results.at(-1)?.data)).toContain('one needle here')
     } finally {
