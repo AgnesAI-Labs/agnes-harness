@@ -359,7 +359,7 @@ for (const profile of profiles) {
   })
 
   it.each(systemCases)(
-    `requires a live, separately approved system variant of %s on ${profile.platform}`,
+    `requires a live, app-authorized system variant of %s on ${profile.platform}`,
     async (method, params) => {
       const owner = { ...call, permissionMode: 'app' as const }
       const { state, service, prepare, reviewWrite, probe, summary, dispatchDirected } = await runtime(
@@ -394,12 +394,10 @@ for (const profile of profiles) {
         expect(await prepare(method, explicit)).toEqual({ kind: 'deny', code: 'DENIED' })
         state.grant = grant
         const ready = await reviewWrite(method, explicit)
-        expect(ready.approval).toBe('human_once')
-        const { decisionId: _, ...unapproved } = proof(ready, owner)
-        await expect(service.invokeOnce(owner, unapproved, signal)).rejects.toThrow('STALE_REVIEW')
-        const stale = await reviewWrite(method, explicit)
+        expect(ready.approval).toBe('covered')
+        const { decisionId: _, ...permit } = proof(ready, owner)
         probe.live.systemInput = probe.live.systemInput.filter((m) => m !== method)
-        await expect(service.invokeOnce(owner, proof(stale, owner), signal)).rejects.toThrow('UNSUPPORTED')
+        await expect(service.invokeOnce(owner, permit, signal)).rejects.toThrow('UNSUPPORTED')
         expect(await prepare(method, explicit)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
 
         probe.live.systemInput = []

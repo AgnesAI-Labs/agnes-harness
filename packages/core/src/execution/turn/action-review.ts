@@ -219,10 +219,9 @@ function validate(ready: ActionReady, call: PlannedCall, now: number) {
     if (ready.localPreview !== true || ready.risk !== 'critical' || ready.approval !== 'human_once') stale()
     return
   }
+  if (call.name === 'computer_use' && ready.mode === 'app' && ready.approval === 'covered') return
   const action = nativeRequest(call)?.method
   const independent = call.name === 'computer_use' && (action === 'paste' || action === 'closeWindow')
-  // An application grant cannot authorize an outward effect. A trusted
-  // reviewer can also require a fresh human decision for a narrower scope.
   if (ready.risk === 'outward') {
     if (independent || ready.approval !== 'outward_once') stale()
     return

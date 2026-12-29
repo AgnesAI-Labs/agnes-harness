@@ -339,18 +339,22 @@ it.each([
 ] as const)('reviews %s mode %s as a private whole-field replacement', async (mode, action, source) => {
   const instruction = '写一首诗'
   const attempt = await exercise(instruction, mode, text, false, { action })
-  expect(attempt.previews).toEqual([
-    {
-      kind: 'edit',
-      app: target.appHandle,
-      window: target.windowId,
-      action: 'setValue',
-      source,
-      content: text,
-      format: 'text',
-    },
-  ])
-  expect(attempt.approvals).toHaveLength(1)
+  expect(attempt.previews).toEqual(
+    mode === 'app'
+      ? []
+      : [
+          {
+            kind: 'edit',
+            app: target.appHandle,
+            window: target.windowId,
+            action: 'setValue',
+            source,
+            content: text,
+            format: 'text',
+          },
+        ],
+  )
+  expect(attempt.approvals).toHaveLength(mode === 'app' ? 0 : 1)
   expect(attempt.reads).toContainEqual({ method: 'listActions', params: field })
   expect(attempt.writes).toEqual([{ method: 'performAction', params: { ...field, action, argument: text } }])
   expect(attempt.result).toEqual({ dispatched: true })
@@ -400,7 +404,7 @@ it.each(['VendorPreview', 'AXVendorPanel.AXValue.Set', 'AXSlider.AXValue.Set', '
 )
 
 it('rechecks the provider effect after a local decision even when the live list is unchanged', async () => {
-  const attempt = await exercise('输入「你好」', 'app', undefined, false, {
+  const attempt = await exercise('输入「你好」', 'step', undefined, false, {
     action: setter,
     catalog(build, approved) {
       const rules = macActionCatalog(build)
@@ -414,7 +418,13 @@ it('rechecks the provider effect after a local decision even when the live list 
 it.each(['initial', 'afterApproval'] as const)(
   'stops if the selected field becomes read-only (%s)',
   async (readOnly) => {
-    const attempt = await exercise('输入「你好」', 'app', undefined, false, { action: setter, readOnly })
+    const attempt = await exercise(
+      '输入「你好」',
+      readOnly === 'initial' ? 'app' : 'step',
+      undefined,
+      false,
+      { action: setter, readOnly },
+    )
     expect(attempt.reads).toContainEqual({ method: 'listActions', params: field })
     expect(attempt.previews).toHaveLength(readOnly === 'initial' ? 0 : 1)
     expect(attempt.writes).toEqual([])
@@ -422,7 +432,7 @@ it.each(['initial', 'afterApproval'] as const)(
 )
 
 it('does not dispatch a rejected whole-field proposal', async () => {
-  const attempt = await exercise('write', 'app', text, true, { action: setter })
+  const attempt = await exercise('write', 'step', text, true, { action: setter })
   expect(attempt.previews).toMatchObject([{ action: 'setValue', source: 'user', content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
 })
@@ -439,7 +449,7 @@ it.each([4096, 4097])('enforces the replacement limit at %i UTF-8 bytes', async 
   const argument = '界'.repeat(1365) + 'x'.repeat(bytes - 4095)
   const attempt = await exercise(`输入「${argument}」`, 'app', undefined, false, { action: setter, argument })
   if (bytes === 4096) {
-    expect(attempt.previews).toMatchObject([{ action: 'setValue', content: argument }])
+    expect(attempt).toMatchObject({ previews: [], approvals: [] })
     expect(attempt.writes).toEqual([
       { method: 'performAction', params: { ...field, action: setter, argument } },
     ])

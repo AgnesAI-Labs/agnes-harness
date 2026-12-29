@@ -31,7 +31,7 @@ it.each(['actionRef', 'schemaRevision'] as const)(
   },
 )
 
-it('requires fresh human approval for each bounded native action even in app mode', async () => {
+it('binds native actions to the app grant and requires approval in step mode', async () => {
   const params = { ...element, action: 'VendorPanelV2' }
   const native = {
     installation: '1'.repeat(64),
@@ -50,7 +50,7 @@ it('requires fresh human approval for each bounded native action even in app mod
     expect(invoke).not.toHaveBeenCalled()
   }
   for (const change of ['version', 'process', 'installation', 'allowedEffect', 'decision', 'ok'] as const) {
-    const { device, prepare, invoke } = session('app')
+    const { device, prepare, invoke } = session(change === 'decision' ? 'step' : 'app')
     const scope = { ...native }
     device.label = 'Editor <app>\u202e'
     device.resolveAction = async () => ({
@@ -59,7 +59,10 @@ it('requires fresh human approval for each bounded native action even in app mod
       native: { ...scope },
     })
     const request = await prepare('performAction', params)
-    expect(request.ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+    expect(request.ready).toMatchObject({
+      kind: 'write',
+      approval: change === 'decision' ? 'human_once' : 'covered',
+    })
     if (request.ready.kind !== 'write') throw Error('expected a scoped review')
     expect(request.ready.summary).toContain(params.action)
     expect(request.ready.summary).toContain(native.allowedEffect)

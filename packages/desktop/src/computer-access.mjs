@@ -284,7 +284,7 @@ export function computerAccess(home, settings, ask, visible, changed = () => {},
     }
     try {
       verify()
-      if (resume && !preparing) {
+      if (mode === 'step' && resume && !preparing) {
         decision.finish?.()
         const once = new AbortController()
         try {
@@ -364,14 +364,14 @@ export function computerAccess(home, settings, ask, visible, changed = () => {},
         )
         requested = true
         const once = new AbortController()
-        if (offerFocus) {
+        if (mode === 'step' && offerFocus) {
           const answer = await prompt('launch', ['cancel', 'once'], AbortSignal.any([signal, once.signal]))
           current()
           if (answer !== 'once' || expired()) {
             once.abort()
             return { error: 'ACCESS_CANCELLED' }
           }
-        } else if (newInstance) {
+        } else if (mode === 'step' && newInstance) {
           if (identified || review !== undefined) {
             check(
               review &&

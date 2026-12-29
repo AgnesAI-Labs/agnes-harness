@@ -93,7 +93,7 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
           authorizationId: randomUUID(),
           effectId: randomUUID(),
           intentSeq: '1',
-          decisionId,
+          ...(ready.kind === 'write' && ready.approval !== 'covered' && { decisionId }),
           ...change,
         },
         signal,
