@@ -118,7 +118,7 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 `model.untrusted_envelope: false` 让工具输出、文件内容、抓取的网页和其他系统发来的消息不带 `<untrusted …>` 标签直接发给模型，原来的长规则换成一段短规则。哪些结果不可信仍照常记录，依赖它的审批仍会询问。请求会变短，但藏在这类文字里的指令更容易被当真，处理来路不明的仓库和网站时请保留标签。省略时保留标签。预设来自工作区本身时，写这个字段会报 `E_PRESET_UNSUPPORTED`：工作区 `.agh/plugins` 里的插件，或工作区内的 `agh run --bundle` 文件。
 
-`model.unattended: result` 让没人看着的运行（`agh -p`、`agh run`、无人值守策略为 `refuse` 的定时任务和 webhook，以及它们打开的子智能体）只交结果。最后答复只用几句话写结果、没做成或没验证的部分，以及影响结果的假设。模型照请求和材料里写明的步骤做，不自己加步骤。有时限时，提醒会要求先交出能用的版本，再用剩下的时间检查。不再请求模型起标题或建议下一句话：会话列表显示提示的第一句话，手动改名照常。没有任何审批会出现时，即 `full-access` 且没有命令规则，`shell` 不向模型展示 `description` 参数，传了仍然接受。有人看着的对话不变，省略这个键时也都不变。
+`model.unattended: result` 让没人看着的运行（`agh -p`、`agh run`、无人值守策略为 `refuse` 的定时任务和 webhook，以及它们打开的子智能体）只交结果。最后答复只用几句话写结果、没做成或没验证的部分，以及影响结果的假设。模型照请求和材料里写明的步骤做，不自己加步骤。有时限时，提醒会要求先交出能用的版本，再用剩下的时间检查。不再请求模型起标题或建议下一句话。会话列表显示提示的第一句话，识别出的凭据会被遮盖。该标题记录不再另存提示原文，手动改名照常。没有任何审批会出现时，即 `full-access` 且没有命令规则，`shell` 不向模型展示 `description` 参数，传了仍然接受。有人看着的对话不变，省略这个键时也都不变。
 
 字段写在导出的预设中，包括 [bundle 提供的预设](../extend/bundles-and-profiles.zh-CN.md)，不放在 profile 顶层。包通过 `exports` 或 `main` 指向的入口导出 `presets` 来提供预设，不需要再声明 `agnes.plugins`。在 `agnes.bundles` 中声明且不含 `agnes.plugins` 的静态 bundle 不会执行代码。无界面运行时，在 profile 的 `bundles` 选择该 bundle，设 `presets: { default: trial, allowed: [trial] }`，再运行 `AGNES_PROFILE=trial agh --preset trial -p '你的请求'`。`trial` 定义使用 `extends: standard`，每次只开启要测的字段；修改后新建会话。没有控制这些开关的环境变量。
 

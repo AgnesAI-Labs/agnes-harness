@@ -542,6 +542,7 @@ it.each([
     expect(f.calls.filter((call) => call.sessionKey.startsWith('title:'))).toHaveLength(copied ? 0 : 1)
     expect(await titleRecord(f.session)).toMatchObject({
       title: copied ? '修复 login.ts 的报错。' : '修复登录问题',
+      ...(copied ? { prompt: '', fromPrompt: true } : {}),
     })
     // Background work treats a title no model wrote as no title, as it does before one is written.
     const { acceptedSessionTitle } = await import('../src/runtime/sessions/title-refresh.js')

@@ -163,7 +163,9 @@ export async function startSessionTitle(
           }
           if (unattended && session.preset.model.unattended === 'result') {
             const title = firstSentence(firstPrompt)
-            if (title) submit(() => save({ ...pending, status: 'generated', title, fromPrompt: true }))
+            // No title request will consume the prompt. Keep only the redacted title in this record.
+            if (title)
+              submit(() => save({ ...pending, prompt: '', status: 'generated', title, fromPrompt: true }))
             continue
           }
           const override = events.find(
