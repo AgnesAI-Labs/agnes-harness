@@ -95,4 +95,7 @@ it('cleans up a server operation when cancellation races the start reply', async
   await vi.waitFor(() =>
     expect(client.oauth).toHaveBeenLastCalledWith({ action: 'cancel', operationId: 'a' }),
   )
+  expect(client.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+    [{ action: 'cancel', operationId: 'a' }],
+  ])
 })
