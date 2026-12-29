@@ -4,9 +4,8 @@ import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.
 import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
-import { guardedCommandResult, shellFields } from '../guards/output.js'
+import { canCollapseCommand, guardedCommandResult, shellFields } from '../guards/output.js'
 import { queryMiss } from '../guards/query-miss.js'
-import { canCollapse } from '../guards/repeated-output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -136,7 +135,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       const fields = shellFields(ctx, r, r.code, timedOut)
       const guard = {
         stderr: r.stderr,
-        collapse: ctx.collapseRepeatedOutput === true && canCollapse(r, r.truncated),
+        collapse: canCollapseCommand(ctx, r, r.truncated),
       }
       if (timedOut) {
         // Last line on purpose, and no exit line: the code of a killed command says nothing, and the UI

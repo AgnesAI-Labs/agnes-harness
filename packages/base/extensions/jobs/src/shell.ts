@@ -1,9 +1,13 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
-import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import {
+  type CaptureBounds,
+  canCollapseCommand,
+  guardedCommandResult,
+  shellFields,
+} from '../../tools-core/src/guards/output.js'
 import { queryMiss } from '../../tools-core/src/guards/query-miss.js'
-import { canCollapse } from '../../tools-core/src/guards/repeated-output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -32,11 +36,11 @@ const COMMAND_FAILED =
  * out, whether it can still grow, and whether its repeated lines may be collapsed.
  */
 export const captured = (
-  ctx: Pick<ToolContext, 'collapseRepeatedOutput'>,
+  ctx: ToolContext,
   job: CapturedStreams & { status: string; capture?: CaptureBounds | undefined },
   fromCursor = false,
 ) => ({
-  collapse: ctx.collapseRepeatedOutput === true && canCollapse(job, fromCursor || job.truncated),
+  collapse: canCollapseCommand(ctx, job, fromCursor || job.truncated),
   ...(job.capture
     ? {
         captureLimitBytes:

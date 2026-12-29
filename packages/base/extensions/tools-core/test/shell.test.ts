@@ -226,7 +226,8 @@ describe('shell observation window with a live job registry', () => {
     // The receipt around the output makes the whole text invalid JSON, so the raw output decides.
     it.each(paths)('keeps a JSON result of %s whole, and still collapses its log', async (_name, run) => {
       const results = []
-      for (const stdout of [`${numbers}\n`, `${log}error: missing invoice_id\n`]) {
+      const records = Array.from({ length: 128 }, (_, id) => JSON.stringify({ id, value: id * 2 })).join('\n')
+      for (const stdout of [`${numbers}\n`, `${log}error: missing invoice_id\n`, `${records}\n`]) {
         const h = setup()
         h.ctx.collapseRepeatedOutput = true
         try {
@@ -236,13 +237,32 @@ describe('shell observation window with a live job registry', () => {
           vi.useRealTimers()
         }
       }
-      const [json, collapsed] = results
+      const [json, collapsed, jsonLines] = results
+      expect(jsonLines).toContain(records)
       expect(json).toContain(numbers)
       expect(json).not.toContain('repeated')
       expect(collapsed).toContain('building module 1\n… repeated ')
       expect(collapsed).toContain('error: missing invoice_id')
       expect(collapsed!.length).toBeLessThan(log.length / 4)
     })
+
+    it.each(paths)(
+      'leaves %s whole when the typed result guard cannot offer the original',
+      async (_name, run) => {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = true
+        // The typed result pipeline receives the rendered blocks, with no artifact locator for the original.
+        Object.assign(h.ctx, {
+          [Symbol.for('agnes.context.resultGuard.v1')]: async (content: unknown) => ({ content, cut: false }),
+        })
+        try {
+          const lines = log.slice(0, log.lastIndexOf('\n', 3000) + 1)
+          expect(textOf(await run(h, lines))).toContain(lines.trimEnd())
+        } finally {
+          await h.jobs.dispose()
+        }
+      },
+    )
 
     // The capture dropped its middle, so no stored copy could give the lines back.
     it('gives output cut by the capture limit as its ordinary head and tail', async () => {

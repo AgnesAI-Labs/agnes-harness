@@ -7,15 +7,23 @@ const fingerprint = (line: string) => JSON.stringify(line.split(/\d+/))
 const diagnostic = /\b(?:error\w*|fail\w*|fatal|exception|panic|warning|warn)\b/i
 const status = /\b(?:exit|status|completed|killed|running)\b/i
 
-/** Whether the text is one JSON object or array with nothing but whitespace around it. */
+/** A complete JSON document, or a stream beginning with a JSON Lines object or array. */
 function isJsonDocument(text: string): boolean {
   if (!/^\s*[[{]/.test(text)) return false
+  const trimmed = text.trim()
   try {
-    JSON.parse(text.trim())
+    JSON.parse(trimmed)
     return true
   } catch {
-    // A command transcript can start with a bracketed status line.
-    return false
+    // Numeric fields of separate records are data. A bracketed log prefix alone is not a record.
+    const end = trimmed.indexOf('\n')
+    if (end < 0) return false
+    try {
+      JSON.parse(trimmed.slice(0, end))
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
