@@ -5,6 +5,8 @@ import {
   type DesktopIpcRuntime,
   openDesktopIpc,
 } from '../src/boot/desktop-ipc.js'
+import { describeStartupFailure, startupFailure } from '../src/commands/first-run-locales.js'
+import { BootError } from '../src/errors.js'
 
 function createFakeRuntime(
   overrides: { env?: NodeJS.ProcessEnv; connected?: boolean; withSend?: boolean } = {},
@@ -129,5 +131,60 @@ describe('openDesktopIpc', () => {
     session.dispose()
     expect(fake.listenerCount('message')).toBe(0)
     expect(fake.listenerCount('disconnect')).toBe(0)
+  })
+
+  it('forwards reportFailure with an optional non-empty error code', async () => {
+    const fake = createFakeRuntime()
+    const session = openDesktopIpc(['serve'], fake.runtime)
+    if (!session) throw new Error('expected IPC session')
+
+    session.desktop.reportFailure('Plain startup failure')
+    session.desktop.reportFailure('Empty code failure', '')
+    session.desktop.reportFailure('Runtime mismatch', 'E_DESKTOP_RUNTIME_MISMATCH')
+    await session.flush()
+
+    expect(fake.sent).toEqual([
+      { type: 'workbench-failed', message: 'Plain startup failure' },
+      { type: 'workbench-failed', message: 'Empty code failure' },
+      {
+        type: 'workbench-failed',
+        message: 'Runtime mismatch',
+        code: 'E_DESKTOP_RUNTIME_MISMATCH',
+      },
+    ])
+    session.dispose()
+  })
+})
+
+describe('describeStartupFailure', () => {
+  it('extracts E_DESKTOP_RUNTIME_MISMATCH directly and from nested causes while matching startupFailure', () => {
+    const direct = Object.assign(new Error('runtime mismatch'), {
+      code: 'E_DESKTOP_RUNTIME_MISMATCH',
+    })
+    const nested = new Error('wrapped startup error', { cause: direct })
+    const doubleWrappedBootError = Object.assign(
+      new Error('web launcher startup failure', {
+        cause: new BootError('the running desktop daemon was started by another runtime', {
+          code: 'E_DESKTOP_RUNTIME_MISMATCH',
+        }),
+      }),
+      { code: 2 },
+    )
+
+    for (const env of [{}, { AGNES_LOCALE: 'zh-CN' }]) {
+      const directDetail = describeStartupFailure(direct, env)
+      const nestedDetail = describeStartupFailure(nested, env)
+      const doubleWrappedDetail = describeStartupFailure(doubleWrappedBootError, env)
+
+      expect(directDetail).toEqual({
+        message: startupFailure(direct, env),
+        code: 'E_DESKTOP_RUNTIME_MISMATCH',
+      })
+      expect(nestedDetail).toEqual(directDetail)
+      expect(doubleWrappedDetail).toEqual(directDetail)
+      expect(directDetail?.message).toBeTruthy()
+    }
+
+    expect(describeStartupFailure(new Error('unmapped'), {})).toBeUndefined()
   })
 })

@@ -1,6 +1,13 @@
 import AppKit
 
 extension InputDispatch {
+  func presentMove(at point: CGPoint) {
+    guard let slot = VisualCoordinator.shared.slot(access, lease: lease, epoch: call.epoch,
+      actionID: call.operation), let stream = slot.follow(observation, activity: activity)
+    else { return }
+    VisualCoordinator.shared.post(stream, point: point, event: .move)
+  }
+
   func scroll(_ request: ScrollRequest, area: ElementState) throws {
     let scroll = try ScrollTarget(request, element: area)
     try send {
@@ -10,6 +17,7 @@ extension InputDispatch {
         try beforeSend()
       }
     }
+    presentMove(at: request.point(in: observation.window.rect))
   }
 }
 

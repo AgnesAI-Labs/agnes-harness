@@ -11,6 +11,11 @@
   #define OutputBaseFilename "Agnes-Harness-windows-x64-setup"
 #endif
 
+#ifndef ShortcutIcon
+  #error "Build with installer-windows.mjs to supply the shortcut icon"
+#endif
+#define ShortcutIconName ExtractFileName(ShortcutIcon)
+
 [Setup]
 AppId={{B2F69C8E-5D9F-4C6B-9E71-8A4C6B8D3F12}
 AppName=Agnes Harness
@@ -42,11 +47,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "{#ShortcutIcon}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Agnes Harness"; Filename: "{app}\Agnes Harness.exe"
-Name: "{autodesktop}\Agnes Harness"; Filename: "{app}\Agnes Harness.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Agnes Harness"; Filename: "{app}\Agnes Harness.exe"; IconFilename: "{app}\{#ShortcutIconName}"
+Name: "{autodesktop}\Agnes Harness"; Filename: "{app}\Agnes Harness.exe"; IconFilename: "{app}\{#ShortcutIconName}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Agnes Harness.exe"; Description: "{cm:LaunchProgram,Agnes Harness}"; Flags: nowait postinstall skipifsilent

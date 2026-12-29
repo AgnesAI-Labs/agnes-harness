@@ -40,7 +40,9 @@ export function desktopFeedback(
   connection: Pick<Connection, 'feedback' | 'onVisual'>,
   animator: Pick<Animator, 'request'> = sharedAnimator(),
 ) {
-  let active: { lease: Lease; signal: AbortSignal; ready: Promise<void>; finish(): void } | undefined
+  let active:
+    | { lease: Lease; signal: AbortSignal; ready: Promise<void>; renew(): void; finish(): void }
+    | undefined
   function end() {
     active?.finish()
   }
@@ -56,13 +58,16 @@ export function desktopFeedback(
       active.lease.id === lease.id &&
       active.lease.epoch === lease.epoch &&
       active.lease.ttlMs === lease.ttlMs
-    )
+    ) {
+      active.renew()
       return active.ready
+    }
     end()
     turns.get(signal)?.()
     const turn = randomUUID()
     let watcher: FSWatcher | undefined
     let timer: NodeJS.Timeout | undefined
+    let heartbeat: NodeJS.Timeout | undefined
     let release!: () => void
     const ready = new Promise<void>((resolve) => {
       release = resolve
@@ -113,6 +118,7 @@ export function desktopFeedback(
       stopVisual = undefined
       if (drew) animate({ method: 'clear', owner: turn })
       clearInterval(timer)
+      clearInterval(heartbeat)
       release()
       watcher?.close()
       void send({ method: 'turn.end', turn })
@@ -133,7 +139,16 @@ export function desktopFeedback(
       if (!next && drew) animate({ method: 'clearAll' })
       void send({ method: 'feedback.preference', turn, animation: next })
     }
-    active = { lease, signal, ready, finish }
+    function renew() {
+      // A busy tool can delay timers. Renew on entry as well as during
+      // inference, without overlapping control requests or awaiting paint.
+      if (!heartbeat || sending || active?.finish !== finish) return
+      sending = true
+      void send({ method: 'feedback.keepAlive', turn }).finally(() => {
+        sending = false
+      })
+    }
+    active = { lease, signal, ready, renew, finish }
     turns.set(signal, finish)
     signal.addEventListener('abort', finish, { once: true })
     try {
@@ -159,17 +174,13 @@ export function desktopFeedback(
     clearTimeout(timer)
     if (active?.finish !== finish) return
     // File events may be coalesced. Recheck within the disable budget.
-    let ticks = 0
     refresh()
-    timer = setInterval(() => {
-      refresh()
-      if (++ticks % 5 !== 0 || sending || active?.finish !== finish) return
-      sending = true
-      void send({ method: 'feedback.keepAlive', turn }).finally(() => {
-        sending = false
-      })
-    }, 50)
+    timer = setInterval(refresh, 50)
     timer.unref()
+    // Counting five preference ticks accumulated every event-loop stall.
+    // Leave room for a 500 ms stall within the native 650 ms deadline.
+    heartbeat = setInterval(renew, 100)
+    heartbeat.unref()
   }
   return { begin, end }
 }

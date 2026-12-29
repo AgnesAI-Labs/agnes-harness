@@ -4,6 +4,21 @@
 
 以下说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 的应用授权包含单窗截图，仅供视觉模型临时使用。
 
+## 验证桌面动画
+
+同一轮内，宿主在后续操作开始时和每 100 毫秒尝试续期。Helper 在 650 毫秒内未收到续期时清除旧反馈。验证时让 Agent 在同一窗口依次操作多个控件，检查模型思考期间描边和已出现的虚拟指针是否持续显示。描边和指针分别有 60 秒和 30 秒的空闲上限，回合结束时应淡出。
+
+在已解锁的 Mac 上从仓库根目录执行以下命令。测试只创建临时窗口，无需覆盖已安装的 Helper。
+
+```sh
+AGH_CUA_POINTER_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/computer-use/native/animator/macos
+mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter 'FrameTests|PointerTests|AXHoverTests'
+```
+
+第一条命令检查窗口刷新、连续点击和拖拽时的指针像素与边框，以及结束后的清理。第二条命令检查坐标、授权与操作生命周期。给第二条命令也加上 `AGH_CUA_POINTER_LAB=1` 可以运行 AppKit 和 WebKit 本机输入测试，期间请保持鼠标静止。
+
+虚拟指针仅显示在有已授权指针操作的窗口上。纯观察可以只显示边框，系统输入移动使用真实鼠标。窗口截图不包含虚拟指针。
+
 ## 构建与安装
 
 **开发和升级 Helper 时固定使用同一张代码签名证书。** 先按[开发签名说明](../README.md#use-a-fixed-signing-identity-for-macos-development)配置 `AGH_CU_DEBUG_IDENTITY`，使用独立钥匙串时设置 `AGH_CU_DEBUG_KEYCHAIN`。构建内容有变化时递增 `AGH_CU_DEBUG_SEQUENCE`。缺少签名身份会触发临时签名，重建后可能要重新授予辅助功能和屏幕录制权限。找不到原证书时停止覆盖共享 Helper。

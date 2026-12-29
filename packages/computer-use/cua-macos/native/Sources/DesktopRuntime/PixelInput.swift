@@ -15,9 +15,30 @@ private struct PixelPreflight {
   let layer: WindowLayer
   let handles: [PreparedPIDEvent]
   let steps: [PixelStep]
-  let startPoint: CGPoint?
-  let endPoint: CGPoint?
+  let startPoint: CGPoint
   let gesture: VisualGesture
+}
+
+extension PointerRequest {
+  // Input events use global points, while both ends of an animator gesture
+  // are relative to the same window, including on secondary displays.
+  func windowFeedback(in geometry: FrameGeometry, revealed: [CGRect]) throws
+    -> (point: CGPoint, gesture: VisualGesture)
+  {
+    func local(_ endpoint: Endpoint) throws -> CGPoint {
+      guard case .point(let x, let y) = endpoint else { throw Refusal.forbidden }
+      let point = try geometry.pointer(x, y, pixel: pixel, revealed: revealed)
+      return CGPoint(x: point.x - geometry.bounds.minX, y: point.y - geometry.bounds.minY)
+    }
+    let point = try local(start)
+    switch operation {
+    case .move, .scroll: return (point, .move)
+    case .click(let press):
+      return (point, .click(count: press.count, hold: press.extended ? press.duration : 0))
+    case .drag(let press, let to):
+      return (point, .drag(to: try local(to), milliseconds: press.duration))
+    }
+  }
 }
 
 // Window-local coordinate input authorized by a delivered screenshot. The
@@ -199,32 +220,11 @@ extension Desktop {
       let prepared = try preparePixelEvents(
         request, observation: observation, bounds: layer.bounds,
         acceptance: acceptance, postAllowed: postAllowed)
-      var startPoint: CGPoint?
-      var endPoint: CGPoint?
-      var gesture: VisualGesture = .move
-      if case .point(let x, let y) = request.start {
-        let pixel = request.space == .pixel
-        let point = try observation.geometry.pointer(
-          x, y, pixel: pixel, revealed: observation.regions)
-        startPoint = point
-        if case .drag(_, let to) = request.operation, case .point(let tx, let ty) = to {
-          endPoint = try observation.geometry.pointer(
-            tx, ty, pixel: pixel, revealed: observation.regions)
-        }
-      }
-      switch request.operation {
-      case .move: gesture = .move
-      case .scroll: gesture = .move
-      case .click(let press): gesture = .click(count: press.count, hold: press.duration)
-      case .drag(let press, _):
-        if let end = endPoint {
-          gesture = .drag(to: end, milliseconds: press.drag?.duration ?? press.duration)
-        }
-      }
+      let cue = try request.windowFeedback(in: observation.geometry, revealed: observation.regions)
       return PixelPreflight(
         observation: observation, request: request, layer: layer,
         handles: prepared.handles, steps: prepared.steps,
-        startPoint: startPoint, endPoint: endPoint, gesture: gesture)
+        startPoint: cue.point, gesture: cue.gesture)
     } catch let error as Refusal {
       switch error {
       case .stale: throw WindowChanged()
@@ -265,6 +265,14 @@ extension Desktop {
           guard observation.expires > .now else { throw Refusal.stale }
         }
         try validate()
+        // Start the gesture on the verified window before dispatch. The real
+        // system pointer already provides feedback for tooltip dwell.
+        if !system, let slot = VisualCoordinator.shared.slot(
+          access, lease: lease, epoch: call.epoch, actionID: call.operation)
+        {
+          VisualCoordinator.shared.present(slot, window: layer.id, pid: observation.pid,
+            at: preflight.startPoint, gesture: preflight.gesture, activity: activity)
+        }
         var pressed: (up: Int, button: PointerRequest.Button)?
         defer {
           if let pressed, handles.indices.contains(pressed.up) {
@@ -326,16 +334,6 @@ extension Desktop {
         }
         try validate()
         access.windowActivity?.didDispatch(target)
-        // The real pointer already provides feedback. Do not introduce a
-        // tracking panel while AppKit is measuring tooltip dwell.
-        if !system, let slot = VisualCoordinator.shared.slot(
-          access, lease: lease, epoch: call.epoch, actionID: call.operation),
-          let start = preflight.startPoint
-        {
-          let local = CGPoint(x: start.x - layer.bounds.minX, y: start.y - layer.bounds.minY)
-          VisualCoordinator.shared.present(slot, window: layer.id, pid: observation.pid,
-            at: local, gesture: preflight.gesture, activity: activity)
-        }
         return true
       }
     } catch {

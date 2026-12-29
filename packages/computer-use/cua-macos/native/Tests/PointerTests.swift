@@ -125,6 +125,11 @@ final class PointerTests: XCTestCase {
   func testDragEndpointsRequireOnePlaneAndDistinctPoints() throws {
     let params = base.merging(["fromX": 0, "fromY": 4, "toX": 40, "toY": 4, "relative": true]) { $1 }
     let press = try XCTUnwrap(PointerRequest(method: "drag", params: params).press)
+    let geometry = FrameGeometry(bounds: CGRect(x: -900, y: 80, width: 500, height: 500),
+      width: 1000, height: 1000)
+    let cue = try PointerRequest(method: "drag", params: params).windowFeedback(in: geometry, revealed: [])
+    XCTAssertEqual(cue.point, CGPoint(x: 0, y: 2))
+    XCTAssertEqual(cue.gesture, .drag(to: CGPoint(x: 20, y: 2), milliseconds: 400))
     XCTAssertEqual(press.duration, 400)
     XCTAssertEqual(press.drag?.steps, 20)
     for (duration, steps) in [(1, 1), (400, 3), (400, 20), (100, 4), (5000, 240)] {

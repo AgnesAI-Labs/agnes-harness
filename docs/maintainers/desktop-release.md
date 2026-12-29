@@ -12,16 +12,79 @@ Confirm these requirements before you start a release:
 
 - You have permission on `AgnesAI-Labs/agnes-harness` to push tags, run GitHub Actions workflows, and publish GitHub Releases.
 - The GitHub repository secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` holds the Ed25519 PKCS#8 private key that signs `desktop-update.json` and matches the SPKI public key for `DEFAULT_KEY_ID` in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
-- The GitHub repository secret `AGH_MACOS_LOCAL_SIGNING_BUNDLE` holds the single-line base64 JSON bundle of the four fixed macOS local signing files (`code.pem`, `cert.pem`, `manifest.pem`, and `manifest.pub`) used to sign `Agnes Harness.app` and `AGH Computer Use.app`. This secret is separate from `AGH_DESKTOP_UPDATE_SIGNING_KEY`.
-- For macOS fixed signing key generation and encrypted backup, install OpenSSL 3 via Homebrew (`brew install openssl@3`); stock macOS `/usr/bin/openssl` is LibreSSL and lacks Ed25519 keygen and `-pbkdf2`.
+- Configure macOS signing using one of these repository secrets (both are separate from `AGH_DESKTOP_UPDATE_SIGNING_KEY`):
+	- **Recommended (`release` mode)**: `AGH_MACOS_RELEASE_SIGNING_BUNDLE` holds a single-line base64 JSON bundle containing an Apple Developer ID Application `.p12`, its password, leaf certificate PEM, Ed25519 manifest keypair, and Apple Notarization credentials (App Store Connect API key `.p8` or Apple ID app-specific password).
+	- **Fallback (`fixed` mode)**: `AGH_MACOS_LOCAL_SIGNING_BUNDLE` holds a single-line base64 JSON bundle of four self-signed local signing files (`code.pem`, `cert.pem`, `manifest.pem`, and `manifest.pub`) for environments without an Apple Developer account.
+	- **Priority and fail-closed rule**: `release-desktop.yml` selects `release` > `fixed` > `ephemeral` (dry-run only). If `AGH_MACOS_RELEASE_SIGNING_BUNDLE` is set but invalid or expired, `preflight` fails immediately and never downgrades to `fixed` or `ephemeral`.
+- For macOS signing bundle packing and encrypted offline backup, install OpenSSL 3 via Homebrew (`brew install openssl@3`); stock macOS `/usr/bin/openssl` is LibreSSL and lacks Ed25519 keygen and `-pbkdf2`.
 - For local builds or end-to-end verification, run `mise trust` and `mise install` at the repository root so Node matches `.node-version` and pnpm matches `package.json`.
 - For local Windows installer builds, install Inno Setup 6 (`ISCC.exe`) or set `ISCC_PATH`.
 
+## Configure Apple Developer ID release signing (recommended)
+
+Production macOS releases sign `AGH Computer Use.app`, `Agnes Harness.app`, and `Agnes-Harness-macos-<arch>.dmg` with an Apple **Developer ID Application** certificate (`AGH_CU_BUILD=release`), submit the helper, the outer app, and the DMG to Apple Notarization, staple the notarization tickets, and verify Gatekeeper (`spctl`).
+
+This eliminates the first-install macOS Gatekeeper warning and preserves Accessibility and Screen Recording permissions across automatic updates. Existing users upgrading from an earlier self-signed build grant Accessibility and Screen Recording one time on the transition release.
+
+Complete this one-time setup on a trusted macOS machine outside the repository:
+
+1. Obtain a **Developer ID Application** certificate from the Apple Developer portal, install it in Keychain Access, and export the certificate with its private key to an external `.p12` file (for example, `$HOME/.local/share/agnes-apple-release-v1/dev-id.p12`). Write the `.p12` password to a mode `0600` file outside the repository.
+2. Prepare Apple Notarization credentials using either method:
+	- **App Store Connect API Key (recommended)**: create an API key in App Store Connect, download the `.p8` file to a mode `0600` path outside the repository, and record its **Key ID** and **Issuer ID** (UUID).
+	- **Apple ID app-specific password**: generate an app-specific password at `account.apple.com` and write it to a mode `0600` file outside the repository.
+3. Generate the Ed25519 manifest keypair (`manifest.pem` and `manifest.pub`) in a private directory outside the repository:
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --generate-manifest-key \
+	--out-dir "$HOME/.local/share/agnes-apple-release-v1"
+```
+
+4. Pack all inputs into a single-line base64 JSON bundle file outside the repository (mode `0600`) and record the printed `teamId`, `fingerprint`, and `validTo`.
+
+With an App Store Connect API Key (recommended):
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --pack \
+	--p12 "$HOME/.local/share/agnes-apple-release-v1/dev-id.p12" \
+	--p12-password-file "$HOME/.local/share/agnes-apple-release-v1/p12.pass" \
+	--manifest-dir "$HOME/.local/share/agnes-apple-release-v1" \
+	--notary-key-file "$HOME/.local/share/agnes-apple-release-v1/AuthKey.p8" \
+	--notary-key-id "<KEY_ID>" \
+	--notary-issuer-id "<ISSUER_UUID>" \
+	--out-file "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+Or with an Apple ID and app-specific password:
+
+```sh
+node packages/desktop/scripts/mac-release-signing.mjs --pack \
+	--p12 "$HOME/.local/share/agnes-apple-release-v1/dev-id.p12" \
+	--p12-password-file "$HOME/.local/share/agnes-apple-release-v1/p12.pass" \
+	--manifest-dir "$HOME/.local/share/agnes-apple-release-v1" \
+	--apple-id "<APPLE_ID_EMAIL>" \
+	--apple-password-file "$HOME/.local/share/agnes-apple-release-v1/apple.pass" \
+	--out-file "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+5. Upload the bundle as a repository administrator to `AGH_MACOS_RELEASE_SIGNING_BUNDLE`, then remove the temporary plaintext bundle file:
+
+```sh
+gh secret set AGH_MACOS_RELEASE_SIGNING_BUNDLE --repo AgnesAI-Labs/agnes-harness < "$HOME/.local/share/agnes-apple-release-v1.b64"
+rm -f "$HOME/.local/share/agnes-apple-release-v1.b64"
+```
+
+6. Create an encrypted offline backup of the signing directory with OpenSSL 3 and store the archive, Team ID, and SHA-1 fingerprint in the maintainer vault:
+
+```sh
+COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-apple-release-v1 | \
+	"$(brew --prefix openssl@3)/bin/openssl" enc -aes-256-cbc -pbkdf2 -salt -out "$HOME/.local/share/agnes-apple-release-v1.tar.enc"
+```
+
+Never commit `.p12`, `.p8`, `.pem`, password files, `.b64` bundles, or `.tar.enc` backups to the repository.
+
 ## Configure fixed macOS local signing keys
 
-Cloud desktop releases reuse one 5-year self-signed certificate across `arm64`, `x64`, and future versions. Reusing the same certificate leaf SHA-1 fingerprint preserves macOS Accessibility and Screen Recording permissions across automatic updates.
-
-This setup does not remove the first-install macOS Gatekeeper prompt for unsigned or self-signed applications. If the project later switches to an Apple Developer ID certificate and notarization, existing macOS users will grant Accessibility and Screen Recording one time on that transition release.
+When `AGH_MACOS_RELEASE_SIGNING_BUNDLE` is not configured, cloud desktop releases fall back to `AGH_MACOS_LOCAL_SIGNING_BUNDLE` and reuse one 5-year self-signed certificate across `arm64`, `x64`, and future versions. Reusing the same certificate leaf SHA-1 fingerprint preserves macOS Accessibility and Screen Recording permissions across automatic updates, but does not remove the first-install macOS Gatekeeper prompt.
 
 Complete this one-time setup on a trusted macOS machine outside the repository:
 
@@ -67,13 +130,14 @@ For the initial `0.1.1` release, [release-version.mjs](../../packages/cli/tools/
 
 ## Run a dry-run rehearsal
 
-Run a dry run before your first tag or after any change to [release-desktop.yml](../../.github/workflows/release-desktop.yml) or the packaging scripts. A dry run builds all three installers and validates signing without creating or modifying a GitHub Release.
+Run a dry run before your first tag or after any change to [release-desktop.yml](../../.github/workflows/release-desktop.yml) or the packaging scripts. A dry run builds all three installers and validates signing and notarization without creating or modifying a GitHub Release.
 
 1. Open GitHub **Actions**, select **Release Desktop**, and click **Run workflow**.
 2. Choose the `main` branch, keep **dry_run** set to `true`, and leave **version** empty to use `PUBLIC_PACKAGE_VERSION`.
 3. Wait for all five jobs to pass: `preflight`, `build-macos-arm64`, `build-macos-x64`, `build-windows-x64`, and `publish-manifest`.
-4. Confirm `preflight` outputs `macos_signing_mode=fixed` with your expected 40-character SHA-1 fingerprint, and confirm `build-macos-arm64`, `build-macos-x64`, and `publish-manifest` verify that same fingerprint.
-5. Confirm `publish-manifest` succeeds with `--require-builtin-key`, which verifies that `AGH_DESKTOP_UPDATE_SIGNING_KEY` matches the public key committed in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
+4. Confirm `preflight` outputs `macos_signing_mode=release` with your expected `teamId` and 40-character SHA-1 fingerprint (or `macos_signing_mode=fixed` when using the self-signed fallback).
+5. Confirm `build-macos-arm64`, `build-macos-x64`, and `publish-manifest` verify matching `teamId` and SHA-1 fingerprint parity, and in `release` mode verify `codesign`, `stapler validate`, and `spctl` on both `.app` and `.dmg`.
+6. Confirm `publish-manifest` succeeds with `--require-builtin-key`, which verifies that `AGH_DESKTOP_UPDATE_SIGNING_KEY` matches the public key committed in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
 
 ## Trigger the Draft Release with a tag
 
@@ -95,9 +159,9 @@ git push origin desktop-v0.1.1
 ```
 
 3. Monitor the **Release Desktop** run in GitHub **Actions**. The workflow performs these steps automatically:
-	- `preflight` checks strict three-part SemVer, verifies that the tag matches `PUBLIC_PACKAGE_VERSION`, validates `AGH_MACOS_LOCAL_SIGNING_BUNDLE` (failing before creating a Draft Release if the secret is missing, invalid, or expired), rejects tags that already have a published release, and creates a GitHub Draft Release.
-	- `build-macos-arm64` (`macos-15`), `build-macos-x64` (`macos-15-intel`), and `build-windows-x64` (`windows-latest`) build native helpers, package the desktop app, build the platform installers, and upload them to the Draft Release. Both macOS jobs restore the fixed signing keys into `$RUNNER_TEMP/agh-desktop-signing`, verify the signed `.app` bundle fingerprint with [mac-local-signing-keys.mjs](../../packages/desktop/scripts/mac-local-signing-keys.mjs), and remove the temporary key directory on exit.
-	- `publish-manifest` verifies that both macOS jobs produced the expected fixed SHA-1 fingerprint, signs and self-verifies `desktop-update.json` and `SHA256SUMS.txt` using `AGH_DESKTOP_UPDATE_SIGNING_KEY`, and uploads both files to the Draft Release.
+	- `preflight` checks strict three-part SemVer, verifies that the tag matches `PUBLIC_PACKAGE_VERSION`, computes a shared monotonic `macos_release_sequence`, validates `AGH_MACOS_RELEASE_SIGNING_BUNDLE` (or falls back to `AGH_MACOS_LOCAL_SIGNING_BUNDLE` only when the release secret is unset), rejects tags that already have a published release, and creates a GitHub Draft Release.
+	- `build-macos-arm64` (`macos-15`), `build-macos-x64` (`macos-15-intel`), and `build-windows-x64` (`windows-latest`) build native helpers, package the desktop app, build the platform installers, and upload them to the Draft Release. In `release` mode, both macOS jobs restore credentials to `$RUNNER_TEMP/agh-release-signing`, run [package-release-cu.sh](../../packages/desktop/scripts/package-release-cu.sh) inside an isolated temporary keychain to sign and notarize the helper, desktop app, and DMG, verify both `.app` and `.dmg` with [mac-release-signing.mjs](../../packages/desktop/scripts/mac-release-signing.mjs), and remove the temporary key directory on exit.
+	- `publish-manifest` verifies that both macOS jobs produced matching Team ID and SHA-1 fingerprint values, signs and self-verifies `desktop-update.json` and `SHA256SUMS.txt` using `AGH_DESKTOP_UPDATE_SIGNING_KEY`, and uploads both files to the Draft Release.
 
 ## Smoke-test and publish the release
 
@@ -189,7 +253,9 @@ node packages/desktop/scripts/release-manifest.mjs --generate-keypair --key-id a
 | Tag version does not match `PUBLIC_PACKAGE_VERSION` | Update `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs) on `main`, or delete the mistaken tag and push a matching tag. |
 | Release is already published | `preflight` refuses to overwrite a live GitHub Release. Bump `PUBLIC_PACKAGE_VERSION` to the next patch version and push a new tag. |
 | Missing or mismatched `AGH_DESKTOP_UPDATE_SIGNING_KEY` | Update the repository secret, run a dry run on `main`, and confirm `publish-manifest` passes `--require-builtin-key`. |
-| Missing, malformed, or expired `AGH_MACOS_LOCAL_SIGNING_BUNDLE` | `preflight` fails before creating a Draft Release. Repack valid signing files with `mac-local-signing-keys.mjs --pack` (or generate a new key set if expired), update the repository secret, and confirm a dry run reports `macos_signing_mode=fixed`. |
-| macOS signing certificate expires in fewer than 90 days | `preflight` prints a warning without blocking the release. Schedule a certificate replacement or Apple Developer ID migration before the expiry date. |
-| macOS `arm64` and `x64` signing fingerprint mismatch | Confirm `AGH_MACOS_LOCAL_SIGNING_BUNDLE` was not modified during the run, inspect both macOS verification logs, and rerun the workflow. |
+| Invalid or expired `AGH_MACOS_RELEASE_SIGNING_BUNDLE` | `preflight` fails closed and never falls back to `fixed`. Repack a valid Developer ID `.p12`, manifest keypair, and notarization credentials with `mac-release-signing.mjs --pack`, update the secret, and rerun a dry run to confirm `macos_signing_mode=release`. |
+| Missing, malformed, or expired `AGH_MACOS_LOCAL_SIGNING_BUNDLE` | `preflight` fails before creating a Draft Release. Configure `AGH_MACOS_RELEASE_SIGNING_BUNDLE` or repack valid fallback keys with `mac-local-signing-keys.mjs --pack`, update the secret, and rerun a dry run. |
+| Apple Notarization fails or times out | Inspect the `notarytool` submission ID in the macOS job log, check `xcrun notarytool log <id>` for missing hardened runtime or timestamp issues, confirm App Store Connect API key or Apple ID credentials are still active, and rerun the workflow. |
+| macOS signing certificate expires in fewer than 90 days | `preflight` prints a warning without blocking the release. Renew the Developer ID Application certificate (or local certificate) and repack the secret before the expiry date. |
+| macOS `arm64` and `x64` signing Team ID or fingerprint mismatch | Confirm the macOS signing secret was not modified during the run, inspect both macOS verification logs, and rerun the workflow. |
 | macOS updater falls back to manual install | Expected when running from `/Volumes/`, macOS AppTranslocation, or a read-only folder. Move `Agnes Harness.app` to a writable directory such as `/Applications` and retry. |

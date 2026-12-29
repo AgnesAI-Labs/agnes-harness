@@ -1,17 +1,25 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { app, dialog, openExternal, prepareWorkbench, rememberPort, startWorkbench, windows } = vi.hoisted(
-  () => ({
-    app: new EventTarget(),
-    dialog: { showErrorBox: vi.fn() },
-    openExternal: vi.fn().mockResolvedValue(undefined),
-    prepareWorkbench: vi.fn(),
-    rememberPort: vi.fn(),
-    startWorkbench: vi.fn(),
-    windows: [] as TestWindow[],
-  }),
-)
+const {
+  app,
+  dialog,
+  openExternal,
+  prepareWorkbench,
+  rememberPort,
+  startWorkbench,
+  stopDesktopDaemon,
+  windows,
+} = vi.hoisted(() => ({
+  app: new EventTarget(),
+  dialog: { showErrorBox: vi.fn(), showMessageBox: vi.fn() },
+  openExternal: vi.fn().mockResolvedValue(undefined),
+  prepareWorkbench: vi.fn(),
+  rememberPort: vi.fn(),
+  startWorkbench: vi.fn(),
+  stopDesktopDaemon: vi.fn(),
+  windows: [] as TestWindow[],
+}))
 
 const initializeControl = vi.fn(async () => {})
 const historyBinding = vi.fn()
@@ -152,7 +160,7 @@ vi.mock('../src/runtime.mjs', () => ({
   }),
   rememberPort,
   startWorkbench,
-  stopDesktopDaemon: vi.fn().mockResolvedValue({ ok: true, outcome: 'stopped' }),
+  stopDesktopDaemon,
   workbenchPaths: () => ({ icon, portFile, ...(nativeRelease ? { [nativeRelease]: true } : {}) }),
   workbenchPort: () => 4183,
 }))
@@ -181,6 +189,8 @@ beforeEach(() => {
   stop = vi.fn(async () => {})
   prepareWorkbench.mockResolvedValue(undefined)
   rememberPort.mockResolvedValue(undefined)
+  stopDesktopDaemon.mockResolvedValue({ ok: true, outcome: 'stopped' })
+  dialog.showMessageBox.mockResolvedValue({ response: 1 })
   startWorkbench.mockReturnValue({ ready: ready.promise, ended: ended.promise, stop })
 })
 
@@ -536,3 +546,178 @@ it.runIf(process.platform === 'darwin')(
     expect(stop).not.toHaveBeenCalled()
   },
 )
+
+it.each([
+  {
+    locale: 'en-US',
+    title: 'Previous Background Service Is Running',
+    confirmButton: 'Stop Previous Service & Continue',
+    cancelButton: 'Cancel',
+  },
+  {
+    locale: 'zh-CN',
+    title: '旧版后台服务仍在运行',
+    confirmButton: '停止旧服务并继续',
+    cancelButton: '取消',
+  },
+])(
+  'recovers from E_DESKTOP_RUNTIME_MISMATCH after $locale confirmation by stopping the old daemon and relaunching once',
+  async ({ locale, title, confirmButton, cancelButton }) => {
+    getLocale.mockReturnValue(locale)
+    const callOrder: string[] = []
+    const secondReady = Promise.withResolvers<{ url: string }>()
+    const secondEnded = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+    const secondStop = vi.fn(async () => {})
+    stop.mockImplementation(async () => {
+      callOrder.push('stop-first-workbench')
+    })
+    const promptChoice = Promise.withResolvers<{ response: number }>()
+    dialog.showMessageBox.mockImplementation(() => {
+      callOrder.push('show-confirm')
+      return promptChoice.promise
+    })
+    stopDesktopDaemon.mockImplementation(async () => {
+      callOrder.push('stop-daemon')
+      return { ok: true, outcome: 'stopped' }
+    })
+    startWorkbench
+      .mockReturnValueOnce({ ready: ready.promise, ended: ended.promise, stop })
+      .mockImplementationOnce(() => {
+        callOrder.push('start-second-workbench')
+        return { ready: secondReady.promise, ended: secondEnded.promise, stop: secondStop }
+      })
+
+    await start()
+    const feedback = await openFeedback()
+    await finishFeedbackLoad(feedback)
+
+    ready.reject(
+      Object.assign(new Error('Old desktop daemon is running'), { code: 'E_DESKTOP_RUNTIME_MISMATCH' }),
+    )
+    ended.resolve({ code: 1, signal: null })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(feedback.destroyed).toBe(true)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        title,
+        buttons: [confirmButton, cancelButton],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      }),
+    )
+    expect(stopDesktopDaemon).not.toHaveBeenCalled()
+
+    promptChoice.resolve({ response: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(callOrder).toEqual([
+      'stop-first-workbench',
+      'show-confirm',
+      'stop-daemon',
+      'start-second-workbench',
+    ])
+    expect(startWorkbench).toHaveBeenCalledTimes(2)
+
+    secondReady.resolve({ url })
+    await vi.advanceTimersByTimeAsync(0)
+    const main = windows.at(-1)
+    if (!main) throw new Error('expected main window')
+    main.finishWorkbenchLoad()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(main.visible).toBe(true)
+    expect(dialog.showErrorBox).not.toHaveBeenCalled()
+    expect(quit).not.toHaveBeenCalled()
+    expect(exit).not.toHaveBeenCalled()
+  },
+)
+
+it('quits cleanly without stopping the daemon or showing an error box when runtime mismatch recovery is cancelled', async () => {
+  dialog.showMessageBox.mockResolvedValue({ response: 1 })
+  await start()
+  const feedback = await openFeedback()
+  await finishFeedbackLoad(feedback)
+
+  ready.reject(
+    Object.assign(new Error('Old desktop daemon is running'), { code: 'E_DESKTOP_RUNTIME_MISMATCH' }),
+  )
+  ended.resolve({ code: 1, signal: null })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(feedback.destroyed).toBe(true)
+  expect(stop).toHaveBeenCalledOnce()
+  expect(dialog.showMessageBox).toHaveBeenCalledOnce()
+  expect(stopDesktopDaemon).not.toHaveBeenCalled()
+  expect(startWorkbench).toHaveBeenCalledOnce()
+  expect(dialog.showErrorBox).not.toHaveBeenCalled()
+  expect(quit).toHaveBeenCalledOnce()
+  expect(exit).not.toHaveBeenCalled()
+})
+
+it('shows an error box and does not relaunch when stopDesktopDaemon fails during mismatch recovery', async () => {
+  dialog.showMessageBox.mockResolvedValue({ response: 0 })
+  stopDesktopDaemon.mockResolvedValue({ ok: false, reason: 'daemon-stop-timeout' })
+  await start()
+
+  ready.reject(
+    Object.assign(new Error('Old desktop daemon is running'), { code: 'E_DESKTOP_RUNTIME_MISMATCH' }),
+  )
+  ended.resolve({ code: 1, signal: null })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(stopDesktopDaemon).toHaveBeenCalledOnce()
+  expect(startWorkbench).toHaveBeenCalledOnce()
+  expect(dialog.showErrorBox).toHaveBeenCalledWith(
+    'Agnes Harness could not continue',
+    expect.stringContaining('daemon-stop-timeout'),
+  )
+  expect(exit).toHaveBeenCalledWith(1)
+})
+
+it('fails closed without looping when the relaunched workbench hits E_DESKTOP_RUNTIME_MISMATCH again', async () => {
+  dialog.showMessageBox.mockResolvedValue({ response: 0 })
+  const secondReady = Promise.withResolvers<{ url: string }>()
+  const secondEnded = Promise.withResolvers<{ code: number | null; signal: string | null }>()
+  const secondStop = vi.fn(async () => {})
+  startWorkbench
+    .mockReturnValueOnce({ ready: ready.promise, ended: ended.promise, stop })
+    .mockReturnValueOnce({ ready: secondReady.promise, ended: secondEnded.promise, stop: secondStop })
+
+  await start()
+
+  ready.reject(Object.assign(new Error('First runtime mismatch'), { code: 'E_DESKTOP_RUNTIME_MISMATCH' }))
+  ended.resolve({ code: 1, signal: null })
+  await vi.advanceTimersByTimeAsync(0)
+
+  secondReady.reject(
+    Object.assign(new Error('Second runtime mismatch'), { code: 'E_DESKTOP_RUNTIME_MISMATCH' }),
+  )
+  secondEnded.resolve({ code: 1, signal: null })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(dialog.showMessageBox).toHaveBeenCalledOnce()
+  expect(stopDesktopDaemon).toHaveBeenCalledOnce()
+  expect(startWorkbench).toHaveBeenCalledTimes(2)
+  expect(secondStop).toHaveBeenCalledOnce()
+  expect(dialog.showErrorBox).toHaveBeenCalledWith(
+    'Agnes Harness could not continue',
+    'Second runtime mismatch',
+  )
+  expect(exit).toHaveBeenCalledWith(1)
+})
+
+it('skips the mismatch confirmation dialog for non-mismatch startup errors', async () => {
+  await start()
+  ready.reject(Object.assign(new Error('Synthetic port error'), { code: 'EADDRINUSE' }))
+  ended.resolve({ code: 1, signal: null })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(dialog.showMessageBox).not.toHaveBeenCalled()
+  expect(stopDesktopDaemon).not.toHaveBeenCalled()
+  expect(startWorkbench).toHaveBeenCalledOnce()
+  expect(dialog.showErrorBox).toHaveBeenCalledWith('Agnes Harness could not continue', 'Synthetic port error')
+  expect(exit).toHaveBeenCalledWith(1)
+})

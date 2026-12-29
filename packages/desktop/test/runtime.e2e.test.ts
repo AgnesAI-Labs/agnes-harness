@@ -147,6 +147,23 @@ it.each([
   await expect(ended).resolves.toEqual({ code, signal: null })
 })
 
+it('preserves error.code on workbench-failed IPC messages', async () => {
+  const { ready, ended, stop } = await launch(`
+    process.once('disconnect', () => process.exit(0))
+    process.send({
+      type: 'workbench-failed',
+      message: 'Desktop runtime mismatch',
+      code: 'E_DESKTOP_RUNTIME_MISMATCH',
+    })
+  `)
+  const error = await within(ready).catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error & { code?: string }).message).toBe('Desktop runtime mismatch')
+  expect((error as Error & { code?: string }).code).toBe('E_DESKTOP_RUNTIME_MISMATCH')
+  await within(stop())
+  await expect(ended).resolves.toEqual({ code: 0, signal: null })
+})
+
 it('reports a signal exit during startup', async () => {
   const { ready, ended, stop, child } = await launch('setInterval(() => {}, 1000)')
   child.kill('SIGTERM')

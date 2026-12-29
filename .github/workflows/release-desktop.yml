@@ -31,6 +31,8 @@ jobs:
       dry_run: ${{ steps.meta.outputs.dry_run }}
       macos_signing_mode: ${{ steps.macos_signing.outputs.mode }}
       macos_signing_fingerprint: ${{ steps.macos_signing.outputs.fingerprint }}
+      macos_signing_team_id: ${{ steps.macos_signing.outputs.team_id }}
+      macos_release_sequence: ${{ steps.macos_signing.outputs.release_sequence }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -85,10 +87,27 @@ jobs:
         shell: bash
         env:
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          AGH_MACOS_RELEASE_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_RELEASE_SIGNING_BUNDLE }}
           AGH_MACOS_LOCAL_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_LOCAL_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
-          if [ -n "${AGH_MACOS_LOCAL_SIGNING_BUNDLE:-}" ]; then
+          RELEASE_SEQ="$(( $(date +%s) - 1577836800 ))"
+          echo "release_sequence=${RELEASE_SEQ}" >> "$GITHUB_OUTPUT"
+          if [ -n "${AGH_MACOS_RELEASE_SIGNING_BUNDLE:-}" ]; then
+            META="$(node packages/desktop/scripts/mac-release-signing.mjs --validate-env --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+            TEAM_ID="$(node -e "console.log(JSON.parse(process.argv[1]).teamId)" "$META")"
+            NOTARY_MODE="$(node -e "console.log(JSON.parse(process.argv[1]).notaryMode)" "$META")"
+            EXPIRING="$(node -e "const meta = JSON.parse(process.argv[1]); console.log(meta.expiringSoon ? String(meta.daysRemaining) : '')" "$META")"
+            VALID_TO="$(node -e "console.log(JSON.parse(process.argv[1]).validTo)" "$META")"
+            if [ -n "$EXPIRING" ]; then
+              echo "::warning::macOS release signing certificate ${FP} (team ${TEAM_ID}) expires in ${EXPIRING} day(s) (${VALID_TO})."
+            fi
+            echo "Validated Apple Developer ID release signing bundle (teamId=${TEAM_ID}, fingerprint=${FP}, notaryMode=${NOTARY_MODE}, validTo=${VALID_TO})."
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
+            echo "team_id=${TEAM_ID}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${AGH_MACOS_LOCAL_SIGNING_BUNDLE:-}" ]; then
             META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --validate-env --json)"
             FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
             EXPIRING="$(node -e "const meta = JSON.parse(process.argv[1]); console.log(meta.expiringSoon ? String(meta.daysRemaining) : '')" "$META")"
@@ -99,13 +118,15 @@ jobs:
             echo "Validated fixed macOS signing bundle (fingerprint=${FP}, validTo=${VALID_TO})."
             echo "mode=fixed" >> "$GITHUB_OUTPUT"
             echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
+            echo "team_id=" >> "$GITHUB_OUTPUT"
           elif [ "$DRY_RUN" != "true" ]; then
-            echo "Missing AGH_MACOS_LOCAL_SIGNING_BUNDLE secret for desktop release." >&2
+            echo "Missing AGH_MACOS_RELEASE_SIGNING_BUNDLE or AGH_MACOS_LOCAL_SIGNING_BUNDLE secret for desktop release." >&2
             exit 1
           else
-            echo "::warning::AGH_MACOS_LOCAL_SIGNING_BUNDLE is not configured; dry run will use ephemeral macOS signing keys."
+            echo "::warning::Neither AGH_MACOS_RELEASE_SIGNING_BUNDLE nor AGH_MACOS_LOCAL_SIGNING_BUNDLE is configured; dry run will use ephemeral macOS signing keys."
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
             echo "fingerprint=" >> "$GITHUB_OUTPUT"
+            echo "team_id=" >> "$GITHUB_OUTPUT"
           fi
       - name: Ensure Draft Release exists
         if: steps.meta.outputs.dry_run != 'true'
@@ -134,10 +155,11 @@ jobs:
   build-macos-arm64:
     needs: preflight
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       meta: ${{ steps.installer.outputs.meta }}
       signing_fingerprint: ${{ steps.verify_signing.outputs.fingerprint }}
+      signing_team_id: ${{ steps.verify_signing.outputs.team_id }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -150,6 +172,40 @@ jobs:
           cache: pnpm
       - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
       - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Build host and system-node native modules
+        run: |
+          node tools/toolchain/run.mjs --filter @agnes/host build:native
+          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
+      - name: Restore release macOS signing bundle
+        if: needs.preflight.outputs.macos_signing_mode == 'release'
+        shell: bash
+        env:
+          AGH_MACOS_RELEASE_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_RELEASE_SIGNING_BUNDLE }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          EXPECTED_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/mac-release-signing.mjs --restore --out-dir "$RUNNER_TEMP/agh-release-signing" --json)"
+          ACTUAL_FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          ACTUAL_TEAM_ID="$(node -e "console.log(JSON.parse(process.argv[1]).teamId)" "$META")"
+          if [ "$ACTUAL_FP" != "$EXPECTED_FP" ] || [ "$ACTUAL_TEAM_ID" != "$EXPECTED_TEAM_ID" ]; then
+            echo "Restored macOS release signing identity (${ACTUAL_TEAM_ID}/${ACTUAL_FP}) does not match preflight (${EXPECTED_TEAM_ID}/${EXPECTED_FP})." >&2
+            exit 1
+          fi
+      - name: Build signed and notarized macOS arm64 bundle and DMG
+        if: needs.preflight.outputs.macos_signing_mode == 'release'
+        shell: bash
+        env:
+          AGH_CU_RELEASE_KEYS: ${{ runner.temp }}/agh-release-signing
+          AGH_CU_RELEASE_SEQUENCE: ${{ needs.preflight.outputs.macos_release_sequence }}
+          AGH_CU_DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
+          AGH_RELEASE_ARCH: arm64
+          AGH_RELEASE_INSTALLER_META_OUT: ${{ runner.temp }}/installer-meta.json
+        run: packages/desktop/scripts/package-release-cu.sh
+      - name: Clean up release macOS signing bundle
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-release-signing"
       - name: Restore fixed macOS signing keys
         if: needs.preflight.outputs.macos_signing_mode == 'fixed'
         shell: bash
@@ -164,28 +220,51 @@ jobs:
             echo "Restored macOS signing fingerprint '${ACTUAL_FP}' does not match preflight fingerprint '${EXPECTED_FP}'." >&2
             exit 1
           fi
-      - name: Build native helpers and desktop bundle
+      - name: Build desktop runtime and bundle (local signing)
+        if: needs.preflight.outputs.macos_signing_mode != 'release'
         env:
           AGH_CU_LOCAL_KEYS: ${{ runner.temp }}/agh-desktop-signing
         run: |
-          node tools/toolchain/run.mjs --filter @agnes/host build:native
-          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
-      - name: Clean up macOS signing keys
+      - name: Clean up local macOS signing keys
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
-      - name: Verify macOS bundle signing fingerprint
+      - name: Finalize macOS arm64 DMG
+        id: installer
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          RELEASE_META_FILE: ${{ runner.temp }}/installer-meta.json
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "release" ]; then
+            META="$(cat "$RELEASE_META_FILE")"
+            rm -f "$RELEASE_META_FILE"
+          else
+            META="$(node packages/desktop/scripts/installer-macos.mjs --arch arm64 --json)"
+          fi
+          echo "meta=${META}" >> "$GITHUB_OUTPUT"
+          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
+          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Verify macOS bundle and DMG signing
         id: verify_signing
         shell: bash
         env:
           SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
           EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          EXPECTED_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
           APP_PATH: packages/desktop/dist/bundles/Agnes Harness-darwin-arm64/Agnes Harness.app
+          DMG_PATH: ${{ steps.installer.outputs.path }}
         run: |
           set -euo pipefail
-          if [ "$SIGNING_MODE" = "fixed" ]; then
+          TEAM_ID=""
+          if [ "$SIGNING_MODE" = "release" ]; then
+            META="$(node packages/desktop/scripts/mac-release-signing.mjs --verify-bundle --app "$APP_PATH" --dmg "$DMG_PATH" --expected-team-id "$EXPECTED_TEAM_ID" --expected-fingerprint "$EXPECTED_FP" --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+            TEAM_ID="$(node -e "console.log(JSON.parse(process.argv[1]).teamId)" "$META")"
+          elif [ "$SIGNING_MODE" = "fixed" ]; then
             META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
             FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
           elif [ "$SIGNING_MODE" = "ephemeral" ]; then
@@ -198,17 +277,9 @@ jobs:
             echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
             exit 1
           fi
-          echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
+          echo "Verified macOS bundle signing (${SIGNING_MODE}): teamId=${TEAM_ID:-none} fingerprint=${FP}"
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
-      - name: Build macOS arm64 DMG
-        id: installer
-        shell: bash
-        run: |
-          set -euo pipefail
-          META="$(node packages/desktop/scripts/installer-macos.mjs --arch arm64 --json)"
-          echo "meta=${META}" >> "$GITHUB_OUTPUT"
-          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
-          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+          echo "team_id=${TEAM_ID}" >> "$GITHUB_OUTPUT"
       - name: Upload installer to Draft Release
         if: needs.preflight.outputs.dry_run != 'true'
         shell: bash
@@ -219,10 +290,11 @@ jobs:
   build-macos-x64:
     needs: preflight
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       meta: ${{ steps.installer.outputs.meta }}
       signing_fingerprint: ${{ steps.verify_signing.outputs.fingerprint }}
+      signing_team_id: ${{ steps.verify_signing.outputs.team_id }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -235,6 +307,40 @@ jobs:
           cache: pnpm
       - run: node tools/toolchain/run.mjs install --frozen-lockfile --ignore-scripts
       - run: node tools/toolchain/run.mjs run doctor:toolchain
+      - name: Build host and system-node native modules
+        run: |
+          node tools/toolchain/run.mjs --filter @agnes/host build:native
+          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
+      - name: Restore release macOS signing bundle
+        if: needs.preflight.outputs.macos_signing_mode == 'release'
+        shell: bash
+        env:
+          AGH_MACOS_RELEASE_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_RELEASE_SIGNING_BUNDLE }}
+          EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          EXPECTED_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
+        run: |
+          set -euo pipefail
+          META="$(node packages/desktop/scripts/mac-release-signing.mjs --restore --out-dir "$RUNNER_TEMP/agh-release-signing" --json)"
+          ACTUAL_FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+          ACTUAL_TEAM_ID="$(node -e "console.log(JSON.parse(process.argv[1]).teamId)" "$META")"
+          if [ "$ACTUAL_FP" != "$EXPECTED_FP" ] || [ "$ACTUAL_TEAM_ID" != "$EXPECTED_TEAM_ID" ]; then
+            echo "Restored macOS release signing identity (${ACTUAL_TEAM_ID}/${ACTUAL_FP}) does not match preflight (${EXPECTED_TEAM_ID}/${EXPECTED_FP})." >&2
+            exit 1
+          fi
+      - name: Build signed and notarized macOS x64 bundle and DMG
+        if: needs.preflight.outputs.macos_signing_mode == 'release'
+        shell: bash
+        env:
+          AGH_CU_RELEASE_KEYS: ${{ runner.temp }}/agh-release-signing
+          AGH_CU_RELEASE_SEQUENCE: ${{ needs.preflight.outputs.macos_release_sequence }}
+          AGH_CU_DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
+          AGH_RELEASE_ARCH: x64
+          AGH_RELEASE_INSTALLER_META_OUT: ${{ runner.temp }}/installer-meta.json
+        run: packages/desktop/scripts/package-release-cu.sh
+      - name: Clean up release macOS signing bundle
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/agh-release-signing"
       - name: Restore fixed macOS signing keys
         if: needs.preflight.outputs.macos_signing_mode == 'fixed'
         shell: bash
@@ -249,28 +355,51 @@ jobs:
             echo "Restored macOS signing fingerprint '${ACTUAL_FP}' does not match preflight fingerprint '${EXPECTED_FP}'." >&2
             exit 1
           fi
-      - name: Build native helpers and desktop bundle
+      - name: Build desktop runtime and bundle (local signing)
+        if: needs.preflight.outputs.macos_signing_mode != 'release'
         env:
           AGH_CU_LOCAL_KEYS: ${{ runner.temp }}/agh-desktop-signing
         run: |
-          node tools/toolchain/run.mjs --filter @agnes/host build:native
-          node tools/toolchain/run.mjs --filter @agnes/system-node build:native
           node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop --version "${{ needs.preflight.outputs.version }}"
           node tools/toolchain/run.mjs --filter @agnes/desktop package
-      - name: Clean up macOS signing keys
+      - name: Clean up local macOS signing keys
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP/agh-desktop-signing"
-      - name: Verify macOS bundle signing fingerprint
+      - name: Finalize macOS x64 DMG
+        id: installer
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          RELEASE_META_FILE: ${{ runner.temp }}/installer-meta.json
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "release" ]; then
+            META="$(cat "$RELEASE_META_FILE")"
+            rm -f "$RELEASE_META_FILE"
+          else
+            META="$(node packages/desktop/scripts/installer-macos.mjs --arch x64 --json)"
+          fi
+          echo "meta=${META}" >> "$GITHUB_OUTPUT"
+          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
+          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+      - name: Verify macOS bundle and DMG signing
         id: verify_signing
         shell: bash
         env:
           SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
           EXPECTED_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          EXPECTED_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
           APP_PATH: packages/desktop/dist/bundles/Agnes Harness-darwin-x64/Agnes Harness.app
+          DMG_PATH: ${{ steps.installer.outputs.path }}
         run: |
           set -euo pipefail
-          if [ "$SIGNING_MODE" = "fixed" ]; then
+          TEAM_ID=""
+          if [ "$SIGNING_MODE" = "release" ]; then
+            META="$(node packages/desktop/scripts/mac-release-signing.mjs --verify-bundle --app "$APP_PATH" --dmg "$DMG_PATH" --expected-team-id "$EXPECTED_TEAM_ID" --expected-fingerprint "$EXPECTED_FP" --json)"
+            FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
+            TEAM_ID="$(node -e "console.log(JSON.parse(process.argv[1]).teamId)" "$META")"
+          elif [ "$SIGNING_MODE" = "fixed" ]; then
             META="$(node packages/desktop/scripts/mac-local-signing-keys.mjs --verify-bundle --app "$APP_PATH" --expected-fingerprint "$EXPECTED_FP" --json)"
             FP="$(node -e "console.log(JSON.parse(process.argv[1]).fingerprint)" "$META")"
           elif [ "$SIGNING_MODE" = "ephemeral" ]; then
@@ -283,17 +412,9 @@ jobs:
             echo "Unsupported macOS signing mode '${SIGNING_MODE}'." >&2
             exit 1
           fi
-          echo "Verified macOS bundle signing fingerprint (${SIGNING_MODE}): ${FP}"
+          echo "Verified macOS bundle signing (${SIGNING_MODE}): teamId=${TEAM_ID:-none} fingerprint=${FP}"
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
-      - name: Build macOS x64 DMG
-        id: installer
-        shell: bash
-        run: |
-          set -euo pipefail
-          META="$(node packages/desktop/scripts/installer-macos.mjs --arch x64 --json)"
-          echo "meta=${META}" >> "$GITHUB_OUTPUT"
-          INSTALLER_PATH="$(node -e "console.log(JSON.parse(process.argv[1]).path)" "$META")"
-          echo "path=${INSTALLER_PATH}" >> "$GITHUB_OUTPUT"
+          echo "team_id=${TEAM_ID}" >> "$GITHUB_OUTPUT"
       - name: Upload installer to Draft Release
         if: needs.preflight.outputs.dry_run != 'true'
         shell: bash
@@ -365,11 +486,24 @@ jobs:
           DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
           MACOS_SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
           EXPECTED_MACOS_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
+          EXPECTED_MACOS_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
           ARM64_SIGNING_FP: ${{ needs.build-macos-arm64.outputs.signing_fingerprint }}
           X64_SIGNING_FP: ${{ needs.build-macos-x64.outputs.signing_fingerprint }}
+          ARM64_SIGNING_TEAM_ID: ${{ needs.build-macos-arm64.outputs.signing_team_id }}
+          X64_SIGNING_TEAM_ID: ${{ needs.build-macos-x64.outputs.signing_team_id }}
         run: |
           set -euo pipefail
-          if [ "$MACOS_SIGNING_MODE" = "fixed" ]; then
+          if [ "$MACOS_SIGNING_MODE" = "release" ]; then
+            if [ -z "$EXPECTED_MACOS_TEAM_ID" ] || [ -z "$EXPECTED_MACOS_FP" ] || \
+               [ "$ARM64_SIGNING_TEAM_ID" != "$EXPECTED_MACOS_TEAM_ID" ] || \
+               [ "$X64_SIGNING_TEAM_ID" != "$EXPECTED_MACOS_TEAM_ID" ] || \
+               [ "$ARM64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ] || \
+               [ "$X64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ]; then
+              echo "macOS release signing mismatch: expected=(${EXPECTED_MACOS_TEAM_ID}/${EXPECTED_MACOS_FP}) arm64=(${ARM64_SIGNING_TEAM_ID}/${ARM64_SIGNING_FP}) x64=(${X64_SIGNING_TEAM_ID}/${X64_SIGNING_FP})." >&2
+              exit 1
+            fi
+            echo "Verified macOS arm64 and x64 release signing parity: teamId=${EXPECTED_MACOS_TEAM_ID} fingerprint=${EXPECTED_MACOS_FP}"
+          elif [ "$MACOS_SIGNING_MODE" = "fixed" ]; then
             if [ -z "$EXPECTED_MACOS_FP" ] || [ "$ARM64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ] || [ "$X64_SIGNING_FP" != "$EXPECTED_MACOS_FP" ]; then
               echo "macOS signing fingerprint mismatch: expected='${EXPECTED_MACOS_FP}' arm64='${ARM64_SIGNING_FP}' x64='${X64_SIGNING_FP}'." >&2
               exit 1

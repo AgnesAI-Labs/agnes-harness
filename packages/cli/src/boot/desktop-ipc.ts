@@ -8,7 +8,7 @@ export type DesktopActiveTasksChecker = () => Promise<DesktopActiveTasksResult>
 
 type DesktopStatus =
   | ({ type: 'workbench-ready' } & DesktopReady)
-  | { type: 'workbench-failed'; message: string }
+  | { type: 'workbench-failed'; message: string; code?: string }
   | ({ type: 'active-tasks-result'; requestId: string } & DesktopActiveTasksResult)
 
 type DesktopCheckActiveTasksRequest = {
@@ -20,7 +20,7 @@ export type DesktopBridge = {
   shutdown: AbortSignal
   runtimeKey?: string
   reportReady: (info: DesktopReady) => void
-  reportFailure: (message: string) => void
+  reportFailure: (message: string, code?: string) => void
   setActiveTasksChecker: (checker: DesktopActiveTasksChecker | undefined) => void
 }
 
@@ -115,7 +115,12 @@ export function openDesktopIpc(
       shutdown: shutdown.signal,
       ...(runtimeKey ? { runtimeKey } : {}),
       reportReady: (info: DesktopReady) => report({ type: 'workbench-ready', ...info }),
-      reportFailure: (message: string) => report({ type: 'workbench-failed', message }),
+      reportFailure: (message: string, code?: string) =>
+        report(
+          typeof code === 'string' && code.length > 0
+            ? { type: 'workbench-failed', message, code }
+            : { type: 'workbench-failed', message },
+        ),
       setActiveTasksChecker: (checker) => {
         activeTasksChecker = checker
       },

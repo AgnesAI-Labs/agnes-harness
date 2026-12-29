@@ -28,6 +28,7 @@ import {
   workbenchPaths,
   workbenchPort,
 } from './runtime.mjs'
+import { isDesktopRuntimeMismatchError, recoverDesktopRuntimeMismatch } from './runtime-mismatch.mjs'
 import { createStartupFeedback } from './startup-feedback.mjs'
 import { bindSubmissionReview, reviewArgument } from './submission-preview.mjs'
 import { createUpdaterController } from './updater/controller.mjs'
@@ -901,8 +902,45 @@ async function launch() {
     )
   }
   bindWorkbench(startWorkbench(paths, port, locale))
-  const { url, cloudFrameOrigin } = await workbench.ready
+  let readyResult
+  try {
+    readyResult = await workbench.ready
+  } catch (error) {
+    if (!isDesktopRuntimeMismatchError(error) || startupInterrupted()) throw error
+    const failedWorkbench = workbench
+    await failedWorkbench?.stop()
+    if (workbench === failedWorkbench) workbench = undefined
+    if (startupInterrupted()) return
+    const recovery = await recoverDesktopRuntimeMismatch({
+      locale,
+      showMessageBox: (options) => dialog.showMessageBox(options),
+      stopDaemon: () => stopDesktopDaemon(paths),
+      startWorkbench: () => {
+        const next = startWorkbench(paths, port, locale)
+        bindWorkbench(next)
+        return next
+      },
+      dismissFeedback: dismissStartupFeedback,
+      onConfirm: () => {
+        clearTimeout(startupFeedbackTimer)
+        startupFeedbackTimer = setTimeout(showStartupFeedback, STARTUP_FEEDBACK_DELAY_MS)
+      },
+      isInterrupted: startupInterrupted,
+    })
+    if (recovery.kind === 'cancelled') {
+      dismissStartupFeedback()
+      if (!shuttingDown) {
+        shuttingDown = true
+        canQuit = true
+        app.quit()
+      }
+      return
+    }
+    if (recovery.kind === 'failed') throw recovery.error
+    readyResult = recovery.readyResult
+  }
   if (startupInterrupted()) return
+  const { url, cloudFrameOrigin } = readyResult
 
   const launchUrl = new URL(url)
   launchUrl.searchParams.set('desktop', '1')

@@ -60,17 +60,29 @@ const zh: Record<keyof typeof en, string> = {
 }
 export const firstRunText = (env: Readonly<Record<string, string | undefined>>, key: keyof typeof en) =>
   (env.AGNES_LOCALE === 'zh-CN' ? zh : en)[key]
-export function startupFailure(
+export type StartupFailureDetail = {
+  message: string
+  code?: string
+}
+
+export function describeStartupFailure(
   error: unknown,
   env: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-  const homeMessage = homeVersionMessage(error, env.AGNES_LOCALE)
-  if (homeMessage) return homeMessage
+): StartupFailureDetail | undefined {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-  if (code === 'E_DESKTOP_WEB_DISABLED') return firstRunText(env, 'desktopWebDisabled')
-  if (code === 'E_DESKTOP_RUNTIME_MISMATCH') return firstRunText(env, 'desktopRuntime')
+  const normalizedCode = typeof code === 'string' && code.length > 0 ? code : undefined
+  const homeMessage = homeVersionMessage(error, env.AGNES_LOCALE)
+  if (homeMessage) {
+    return normalizedCode ? { message: homeMessage, code: normalizedCode } : { message: homeMessage }
+  }
+  if (code === 'E_DESKTOP_WEB_DISABLED') {
+    return { message: firstRunText(env, 'desktopWebDisabled'), code }
+  }
+  if (code === 'E_DESKTOP_RUNTIME_MISMATCH') {
+    return { message: firstRunText(env, 'desktopRuntime'), code }
+  }
   if (code === 'E_DAEMON_WEB_ORIGIN_MISMATCH' && env.AGH_DESKTOP_CHILD === '1') {
-    return firstRunText(env, 'desktopOrigin')
+    return { message: firstRunText(env, 'desktopOrigin'), code }
   }
   if (
     code !== 'E_DAEMON_SCOPE_CONFLICT' &&
@@ -79,7 +91,7 @@ export function startupFailure(
     'cause' in error &&
     error.cause
   ) {
-    const cause = startupFailure(error.cause, env)
+    const cause = describeStartupFailure(error.cause, env)
     if (cause) return cause
   }
   const key =
@@ -111,7 +123,17 @@ export function startupFailure(
                     ].includes(String(code))
                   ? 'credentials'
                   : undefined
-  return key ? firstRunText(env, key) : undefined
+  if (!key) return undefined
+  return normalizedCode
+    ? { message: firstRunText(env, key), code: normalizedCode }
+    : { message: firstRunText(env, key) }
+}
+
+export function startupFailure(
+  error: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  return describeStartupFailure(error, env)?.message
 }
 
 const doctorCatalog = {
