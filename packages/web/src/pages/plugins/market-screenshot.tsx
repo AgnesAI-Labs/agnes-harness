@@ -1,3 +1,4 @@
+import type { PackageCatalogPage } from '@agnes/protocol'
 import {
   Button,
   CopyButton,
@@ -7,21 +8,27 @@ import {
   pluginPresentationCatalog,
   useUiText,
 } from '@agnes/web-ui'
-import { useState } from 'react'
-import { scenarios, setupExample } from './market-examples.js'
-import { examples, galleries, setupImage } from './market-images.js'
+import { createContext, useContext, useState } from 'react'
+import { type Scenario, scenarios, setupExample } from './market-examples.js'
+import { galleries } from './market-images.js'
 import { MarketScenario } from './market-scenario.js'
+
+type Showcase = NonNullable<NonNullable<PackageCatalogPage['communityIndex']>['showcases']>[number]
+export const MarketShowcases = createContext<ReadonlyMap<string, Showcase>>(new Map())
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Props = { id: string; name: string; t: Text; detail?: boolean; onView?: (trigger: HTMLElement) => void }
 
-function Usage({ id, name, t, onView, detail, failed }: { failed: boolean } & Props) {
+function toScenario({ icon, zh, en }: Showcase): Scenario {
+  return { icon, zh: [zh[0]!, zh[1]!, zh[2]!], en: [en[0]!, en[1]!, en[2]!] }
+}
+
+function Usage({ name, t, onView, detail, example }: { example: Scenario | undefined } & Props) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const language = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
-  const scenario = scenarios.get(id) ?? setupExample
+  const scenario = example ?? setupExample
   const label = t('market.shot.example')
   const prompt = scenario[language][0]
-  const [broken, setBroken] = useState(false)
   const panel = <MarketScenario scenario={scenario} language={language} label={label} />
   if (detail)
     return (
@@ -30,24 +37,11 @@ function Usage({ id, name, t, onView, detail, failed }: { failed: boolean } & Pr
         <CopyButton
           label={t('market.shot.copy')}
           copiedLabel={t('market.shot.copied')}
-          text={scenarios.has(id) ? prompt : `「${name}」 ${prompt}`}
+          text={example ? prompt : `「${name}」 ${prompt}`}
         />
       </div>
     )
-  const image = (examples.get(id) ?? setupImage)[language]
-  const content =
-    broken || failed ? (
-      panel
-    ) : (
-      <img
-        src={image}
-        loading="lazy"
-        decoding="async"
-        alt={`${name} · ${label} · ${prompt}`}
-        onError={() => setBroken(true)}
-      />
-    )
-  if (!onView) return <div className="market-shot">{content}</div>
+  if (!onView) return <div className="market-shot">{panel}</div>
   return (
     <Button
       appearance="ghost"
@@ -55,18 +49,25 @@ function Usage({ id, name, t, onView, detail, failed }: { failed: boolean } & Pr
       aria-label={`${name} · ${label} · ${prompt}`}
       onClick={(event) => onView(event.currentTarget)}
     >
-      {content}
+      {panel}
     </Button>
   )
 }
 
-/** Usage screenshots lead to selectable, copyable examples. Only actual UI has a zoom control. */
+/** Usage panels lead to selectable, copyable examples. Only actual UI has a zoom control. */
 export function MarketScreenshot(props: Props) {
   const { id, name, t, detail } = props
   const [index, setIndex] = useState<number>()
   const [failed, setFailed] = useState(false)
-  const shots = galleries.get(id)
-  if (!shots || failed) return <Usage {...props} failed={failed} />
+  const data = useContext(MarketShowcases).get(id)
+  const shots = data?.gallery
+    ? data.gallery.map(({ thumb, src }) => ({
+        thumb: `/market-gallery/${thumb}.webp`,
+        src: `/market-gallery/${src}.webp`,
+      }))
+    : galleries.get(id)
+  const example = data ? toScenario(data) : scenarios.get(id)
+  if (!shots || failed) return <Usage {...props} example={example} />
   const label = t('market.shot.interface')
   const items = shots.map(({ src, thumb }, i) => ({
     src,

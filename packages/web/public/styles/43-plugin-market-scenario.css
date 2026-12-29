@@ -1,26 +1,33 @@
 @layer app {
+  .plugins-page-panel[data-plugin-tab="market"] {
+    --market-scenario-tone: var(--agnes-brand-primary);
+  }
   .market-scenario {
-    --tone: var(--agnes-brand-primary);
+    --market-scenario-tone: var(--agnes-brand-primary);
     display: grid;
     gap: var(--s12);
     padding: 1.25rem;
     color: var(--agnes-text-primary);
-    background: color-mix(in srgb, var(--tone) 7%, var(--agnes-bg-surface));
+    background: color-mix(in srgb, var(--market-scenario-tone) 7%, var(--agnes-bg-surface));
     border-radius: var(--radius-md);
     overflow-wrap: anywhere;
   }
   .market-scenario[data-topic="file-text"] {
-    --tone: var(--agnes-status-success-solid);
+    --market-scenario-tone: var(--agnes-status-success-solid);
   }
   .market-scenario[data-topic="send"],
   .market-scenario[data-topic="globe"] {
-    --tone: var(--agnes-status-info-solid);
+    --market-scenario-tone: var(--agnes-status-info-solid);
   }
   .market-scenario[data-topic="code"] {
-    --tone: color-mix(in srgb, var(--agnes-brand-primary) 70%, var(--agnes-status-danger-solid));
+    --market-scenario-tone: color-mix(
+      in srgb,
+      var(--agnes-brand-primary) 70%,
+      var(--agnes-status-danger-solid)
+    );
   }
   .market-scenario[data-topic="sparkles"] {
-    --tone: var(--agnes-status-warning-solid);
+    --market-scenario-tone: var(--agnes-status-warning-solid);
   }
   .market-scenario-label,
   .market-scenario-flow {
@@ -30,7 +37,7 @@
     font-size: 0.875rem;
     font-weight: var(--font-weight-medium);
     line-height: 1.45;
-    color: color-mix(in srgb, var(--tone) 62%, var(--agnes-text-primary));
+    color: color-mix(in srgb, var(--market-scenario-tone) 62%, var(--agnes-text-primary));
   }
   .market-scenario-prompt {
     font-size: 1.125rem;
@@ -44,7 +51,7 @@
   .market-scenario-flow span {
     background: var(--agnes-bg-surface);
     color: var(--agnes-text-secondary);
-    border: 1px solid color-mix(in srgb, var(--tone) 16%, var(--agnes-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--market-scenario-tone) 16%, var(--agnes-bg-surface));
     padding: var(--s4) var(--s10);
     border-radius: var(--radius-md);
   }

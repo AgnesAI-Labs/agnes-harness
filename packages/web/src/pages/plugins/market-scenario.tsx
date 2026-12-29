@@ -1,7 +1,7 @@
 import { Icon } from '@agnes/web-ui'
 import type { Scenario } from './market-examples.js'
 
-/** The drawer keeps the example selectable. Cards show a capture of the same panel. */
+/** Use the same selectable text in cards and details, including inside buttons. */
 export function MarketScenario({
   scenario,
   language,
@@ -13,17 +13,17 @@ export function MarketScenario({
 }) {
   const [prompt, input, goal] = scenario[language]
   return (
-    <div className="market-scenario" data-topic={scenario.icon}>
-      <div className="market-scenario-label">
+    <span className="market-scenario" data-topic={scenario.icon}>
+      <span className="market-scenario-label">
         <Icon name={scenario.icon} size={18} />
         {label}
-      </div>
-      <div className="market-scenario-prompt">{prompt}</div>
-      <div className="market-scenario-flow">
+      </span>
+      <span className="market-scenario-prompt">{prompt}</span>
+      <span className="market-scenario-flow">
         <span>{input}</span>
         <Icon name="arrow-right" size={18} />
         <span>{goal}</span>
-      </div>
-    </div>
+      </span>
+    </span>
   )
 }
