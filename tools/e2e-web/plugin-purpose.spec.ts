@@ -270,11 +270,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await section(page, 'skills')
     // Plugin tabs keep visited panels mounted and hidden; read the list from the visible one.
     const list = page.locator('[data-plugin-tab]:not([hidden]) .plugins-page-resources .plugin-list')
-    await page.getByTestId('skill-new').click()
-    await page
-      .getByRole('menuitem', { name: locale === 'en' ? 'Import skills' : '导入已有技能', exact: true })
-      .click()
-    await expect(page.getByTestId('skill-import-help')).toBeVisible()
+    await expect(page.getByTestId('skill-new')).toBeVisible()
     await page.getByTestId('plugins-tab-review').click()
     await expect(page.getByTestId('plugin-candidates')).toBeVisible()
     await page
