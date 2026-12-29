@@ -85,7 +85,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const [checks, setChecks] = useState(new Map<string, string>())
   const recordCheck = (key: string, target: string) =>
     setChecks((previous) => new Map(previous).set(key, target))
-  const filtered = !!(source || query || kind || unknown || updatesOnly)
+  const filtered = !!(source || query.trim() || kind || unknown || updatesOnly)
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const listKey = JSON.stringify([source, query, kind, unknown, updatesOnly, favoritesOnly])
   const favorites = useMarketPins(storageKey, t)
@@ -100,12 +100,13 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
     [catalog, installed, source, kind, unknown],
   )
   const community = useMemo(
-    () => communityRows({ items: snapshot?.items, source, query, kind, unknown, locale }),
-    [snapshot?.items, source, query, kind, unknown, locale],
+    () => communityRows({ items: snapshot?.items, source, query, kind, unknown }),
+    [snapshot?.items, source, query, kind, unknown],
   )
   const { entries, communityInstallStates } = useMemo(
-    () => marketEntries(groups, community, installedById, communityCompatibilityKnown, filtered),
-    [groups, community, installedById, communityCompatibilityKnown, filtered],
+    () =>
+      marketEntries(groups, community, installedById, communityCompatibilityKnown, filtered, query, locale),
+    [groups, community, installedById, communityCompatibilityKnown, filtered, query, locale],
   )
   const featured = useMemo(() => {
     if (filtered || favoritesOnly || !snapshot?.featured?.length) return new Set<string>()
