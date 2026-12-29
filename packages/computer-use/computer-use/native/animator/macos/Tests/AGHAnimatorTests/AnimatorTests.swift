@@ -73,6 +73,7 @@ extension AnimatorTests {
     overlay.refresh()
     try await Task.sleep(for: .milliseconds(120))
     let panel = try XCTUnwrap(app.windows.first { $0 is NSPanel && $0.isVisible && $0.frame == target.frame })
+    XCTAssertEqual(panel.sharingType, .readOnly)
     let layers = try XCTUnwrap(panel.contentView?.layer?.sublayers)
     let pointer = try XCTUnwrap(layers.last)
     XCTAssertFalse(pointer.isHidden)
