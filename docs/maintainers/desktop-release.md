@@ -4,7 +4,7 @@ English | [简体中文](desktop-release.zh-CN.md)
 
 [Release checks](release.md) · [Versioning](versioning.md) · [Desktop installation](../guide/install.md#desktop)
 
-Merging `develop` into `main` runs the standard [ci](../../.github/workflows/ci.yml) checks and does not build or publish desktop installers. Use this guide to prepare a desktop version, trigger the cloud build, smoke-test the Draft Release, and publish the update to users.
+Merging a release branch into `main` runs the standard [ci](../../.github/workflows/ci.yml) checks and does not build or publish desktop installers. Use this guide to freeze a `release/v<X.Y.Z>` branch, build QA test installers via dry run, promote to `main` after QA sign-off, trigger the Draft Release, publish the update to users, and sync `develop`.
 
 ## Prerequisites
 
@@ -119,25 +119,43 @@ COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | 
 
 Never commit signing keys, `.b64` bundles, or `.tar.enc` backups to the repository.
 
-## Prepare the version on `main`
+## Freeze a release branch and prepare the version
 
-For the initial `0.1.1` release, [release-version.mjs](../../packages/cli/tools/release-version.mjs) and [release-notes.json](../../packages/desktop/release-notes.json) already contain `0.1.1`. For every subsequent release, complete these steps before tagging:
+Every release freezes on `release/v<X.Y.Z>` so `develop` stays open for the next release. Complete these steps before handing the build to QA:
 
-1. Set `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs) to the new strict three-part SemVer version (for example, `'0.1.2'`).
-2. Add matching `en` and `zh-CN` user-facing bullet lists under that exact version key in [release-notes.json](../../packages/desktop/release-notes.json).
-3. Run the documentation and desktop verification commands locally, open a pull request to `develop`, and wait for CI to pass.
-4. Merge `develop` into `main` and wait for the `ci` workflow on `main` to pass.
+1. Fetch the latest `develop` and cut `release/v<X.Y.Z>` from a green `develop` commit (for example, `release/v0.1.2`):
 
-## Run a dry-run rehearsal
+```sh
+git fetch origin develop
+git checkout -b release/v0.1.2 origin/develop
+git push -u origin release/v0.1.2
+```
 
-Run a dry run before your first tag or after any change to [release-desktop.yml](../../.github/workflows/release-desktop.yml) or the packaging scripts. A dry run builds all three installers and validates signing and notarization without creating or modifying a GitHub Release.
+2. Open a pull request into `release/v<X.Y.Z>` that updates `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs) to the strict three-part SemVer version (for example, `'0.1.2'`) and adds matching `en` and `zh-CN` entries in [release-notes.json](../../packages/desktop/release-notes.json).
+3. Wait for CI to pass and merge the preparation PR into `release/v<X.Y.Z>`.
+
+## Build QA test installers and run a dry-run rehearsal
+
+Run a dry run on `release/v<X.Y.Z>` to produce signed QA installers before merging to `main`, or on any branch after changing [release-desktop.yml](../../.github/workflows/release-desktop.yml) or the packaging scripts. A dry run builds all three installers, validates signing and notarization, and uploads QA artifacts without creating or modifying a GitHub Release.
 
 1. Open GitHub **Actions**, select **Release Desktop**, and click **Run workflow**.
-2. Choose the `main` branch, keep **dry_run** set to `true`, and leave **version** empty to use `PUBLIC_PACKAGE_VERSION`.
-3. Wait for all five jobs to pass: `preflight`, `build-macos-arm64`, `build-macos-x64`, `build-windows-x64`, and `publish-manifest`.
-4. Confirm `preflight` outputs `macos_signing_mode=release` with your expected `teamId` and 40-character SHA-1 fingerprint (or `macos_signing_mode=fixed` when using the self-signed fallback).
-5. Confirm `build-macos-arm64`, `build-macos-x64`, and `publish-manifest` verify matching `teamId` and SHA-1 fingerprint parity, and in `release` mode verify `codesign`, `stapler validate`, and `spctl` on both `.app` and `.dmg`.
-6. Confirm `publish-manifest` succeeds with `--require-builtin-key`, which verifies that `AGH_DESKTOP_UPDATE_SIGNING_KEY` matches the public key committed in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
+2. Choose the `release/v<X.Y.Z>` branch, keep **dry_run** set to `true`, and leave **version** empty to use `PUBLIC_PACKAGE_VERSION`.
+3. Also run the **ci** workflow manually on `release/v<X.Y.Z>` with **browsers** enabled to cover full Web E2E checks.
+4. Wait for all five desktop jobs to pass: `preflight`, `build-macos-arm64`, `build-macos-x64`, `build-windows-x64`, and `publish-manifest`.
+5. Confirm `preflight` outputs `macos_signing_mode=release` with your expected `teamId` and 40-character SHA-1 fingerprint (or `macos_signing_mode=fixed` when using the self-signed fallback).
+6. Confirm `build-macos-arm64`, `build-macos-x64`, and `publish-manifest` verify matching `teamId` and SHA-1 fingerprint parity, and in `release` mode verify `codesign`, `stapler validate`, and `spctl` on both `.app` and `.dmg`.
+7. Confirm `publish-manifest` succeeds with `--require-builtin-key`, which verifies that `AGH_DESKTOP_UPDATE_SIGNING_KEY` matches the public key committed in [keys.mjs](../../packages/desktop/src/updater/keys.mjs).
+8. Download the four QA artifacts from the workflow run summary (retained for 14 days) and hand them to QA:
+	- `desktop-qa-<X.Y.Z>-macos-arm64` (`Agnes-Harness-macos-arm64.dmg`)
+	- `desktop-qa-<X.Y.Z>-macos-x64` (`Agnes-Harness-macos-x64.dmg`)
+	- `desktop-qa-<X.Y.Z>-windows-x64` (`Agnes-Harness-windows-x64-setup.exe`)
+	- `desktop-qa-<X.Y.Z>-manifest` (`desktop-update.json` and `SHA256SUMS.txt`)
+9. Fix any QA-reported bugs through pull requests targeting `release/v<X.Y.Z>`, and re-run **Release Desktop** with **dry_run** set to `true` when QA needs updated installers.
+
+## Promote to `main` after QA sign-off
+
+1. Once QA signs off on `release/v<X.Y.Z>`, open a pull request from `release/v<X.Y.Z>` into `main` referencing the QA sign-off, dry-run workflow link, and full CI link.
+2. Merge the release PR into `main` using **Squash and merge** so `main` keeps one release commit per version, and wait for the `ci` workflow on `main` to pass.
 
 ## Trigger the Draft Release with a tag
 
@@ -177,6 +195,20 @@ The workflow leaves the release in Draft so end users do not receive unverified 
 3. On the Draft Release page, review the release notes, select **Set as the latest release**, and click **Publish release**.
 
 Once published as Latest, desktop clients running `0.1.1` or newer check `https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/desktop-update.json` 15 seconds after startup and every 6 hours. Each client verifies the Ed25519 signature, downloads the matching platform installer in the background, verifies its SHA-256 checksum, and shows an install prompt in the sidebar. Users on `0.1.0` do not have the updater and must install `0.1.1` manually once.
+
+## Back-merge and sync `develop` after publishing
+
+Complete these cleanup steps immediately after promoting to `main` and publishing the release so QA bugfixes do not regress in the next release and future release PRs stay free of false conflicts:
+
+1. Fetch the latest refs before merging so `origin/main` points to the new squash release commit:
+
+```sh
+git fetch origin main develop release/v<X.Y.Z>
+```
+
+2. Merge `release/v<X.Y.Z>` back into `develop` (using a normal merge commit) so all QA bugfixes, `PUBLIC_PACKAGE_VERSION`, and `release-notes.json` updates land in `develop`.
+3. Check whether `origin/main` has any direct commits absent from `origin/release/v<X.Y.Z>` (`git diff origin/release/v<X.Y.Z>..origin/main`). If the output is empty, align the merge base on `develop` with `git merge -s ours origin/main -m "chore: sync develop with main (#<PR>)"`; if `main` has extra hotfixes, perform a regular `git merge origin/main` instead.
+4. Delete the published `release/v<X.Y.Z>` branch (the `desktop-v<X.Y.Z>` tag preserves the exact shipped commit).
 
 ## Build and test installers locally
 

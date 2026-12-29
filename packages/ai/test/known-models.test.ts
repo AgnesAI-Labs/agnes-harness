@@ -15,9 +15,22 @@ describe('knownModel', () => {
       expect(knownModel(id)?.maxTokens).toBeGreaterThanOrEqual(131_072)
       expect(knownModel(id)).toMatchObject({ thinkingReplay: 'native', input: ['text', 'image'] })
     }
-    for (const id of ['anthropic/claude-opus-5-5', 'google/gemini-3.7-flash', 'gpt-6.2-astra', 'gpt-5']) {
+    for (const id of [
+      'anthropic/claude-opus-5-5',
+      'anthropic/claude-opus-5-6',
+      'google/gemini-3.7-flash',
+      'gpt-6.2-astra',
+      'gpt-5',
+      'kimi-k2.5',
+    ]) {
       expect(knownModel(id)?.input).toEqual(['text', 'image'])
     }
+    expect(knownModel('kimi-k2.5')).toEqual({
+      contextWindow: 262_144,
+      maxTokens: 98_304,
+      thinkingReplay: 'native',
+      input: ['text', 'image'],
+    })
     for (const id of ['deepseek/deepseek-v4.1-pro', 'glm-5', 'kimi-k2-thinking', 'qwen3-32b']) {
       expect(knownModel(id)?.thinkingReplay).toBe('native')
     }

@@ -107,6 +107,7 @@ it.each([false, true])(
             ]
           : []),
       ],
+      featured: ['acme/plugin'],
       totalReported: refreshed ? 2 : 1,
       lastSuccessAt: null,
       nextAttemptAt: null,
@@ -199,6 +200,7 @@ it.each([false, true])(
       const catalogFeatures = [
         'packages.community-discovery.v2',
         'packages.community-discovery.v3',
+        'packages.community-discovery.v4',
         'packages.community-discovery.refresh.v1',
       ]
       expect(info.features).toContain('packages.docs.v1')
@@ -223,7 +225,7 @@ it.each([false, true])(
       const legacyPage = await post('catalog/list', { profile: identity.profile, includeCommunity: true })
       expect(legacyPage.status).toBe(200)
       expect(await legacyPage.json()).toEqual({ items: [], nextCursor: null })
-      for (const communityVersion of [2, 3] as const) {
+      for (const communityVersion of [2, 3, 4] as const) {
         const response = await post('catalog/list', { profile: identity.profile, communityVersion })
         expect(response.status).toBe(200)
         const page = (await response.json()) as PackageCatalogPage
@@ -233,6 +235,7 @@ it.each([false, true])(
           expect(page).not.toHaveProperty('communityIndex')
           continue
         }
+        expect(page.communityIndex?.featured).toEqual(communityVersion === 4 ? ['acme/plugin'] : undefined)
         const versions = page.communityIndex?.items[0]?.versions
         if (communityVersion === 2) {
           expect(versions).toEqual([first, second])
@@ -246,6 +249,7 @@ it.each([false, true])(
               compatibility: { kind: 'declared-compatible', range: '>=2.2.0-rc.1 <3.0.0' },
             },
           ])
+          if (communityVersion === 3) continue
           const selected = versions?.find((version) => version.version === '2.0.0')
           if (!selected) throw new Error('missing selected package version')
           expect(inspectedGit).toEqual([])
@@ -262,13 +266,14 @@ it.each([false, true])(
       }
       const refreshResponse = await post('catalog/refresh', {
         profile: identity.profile,
-        communityVersion: 3,
+        communityVersion: 4,
       })
       if (!communityEnabled) {
         expect(refreshResponse.status).toBe(403)
       } else {
         expect(refreshResponse.status).toBe(200)
         const refreshedPage = (await refreshResponse.json()) as PackageCatalogPage
+        expect(refreshedPage.communityIndex?.featured).toEqual(['acme/plugin'])
         expect(refreshedPage.communityIndex?.items.map((item) => item.id)).toEqual([
           'acme/plugin',
           'acme/fresh',

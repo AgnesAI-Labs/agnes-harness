@@ -2051,6 +2051,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "showcases": {
+              "description": "Optional editorial examples or reviewed WebP digests for indexed packages. Only for communityVersion 4.",
+              "type": "array",
+              "items": { "$ref": "#/$defs/PackageMarketShowcase" }
+            },
+            "featured": {
+              "description": "Ordered indexed package names or official: prefixed host package names. Only for communityVersion 4. Does not grant trust.",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 223 }
+            },
             "state": {
               "enum": ["disabled", "pending", "syncing", "ready", "failed"]
             },
@@ -2541,8 +2551,8 @@
           "maximum": 100
         },
         "communityVersion": {
-          "enum": [2, 3],
-          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata."
+          "enum": [2, 3, 4],
+          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata. Version 4 adds editorial ordering."
         }
       },
       "required": ["profile"],
@@ -2562,8 +2572,8 @@
           "pattern": "^[a-z][a-z0-9.-]{0,63}$"
         },
         "communityVersion": {
-          "enum": [2, 3],
-          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata."
+          "enum": [2, 3, 4],
+          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata. Version 4 adds editorial ordering."
         }
       },
       "required": ["profile"]
@@ -6291,6 +6301,63 @@
               "desired": { "enum": ["enabled", "disabled"] },
               "trust": { "enum": ["trusted", "untrusted", "rejected"] },
               "actual": { "type": "string", "maxLength": 64 }
+            }
+          }
+        }
+      }
+    },
+    "PackageMarketShowcase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "icon", "en", "zh"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 214
+        },
+        "icon": {
+          "enum": ["code", "file-text", "globe", "message-square", "send", "sparkles"]
+        },
+        "en": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "zh": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "gallery": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["thumb", "src"],
+            "properties": {
+              "thumb": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "maxLength": 64
+              },
+              "src": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "maxLength": 64
+              }
             }
           }
         }

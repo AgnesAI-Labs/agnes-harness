@@ -495,16 +495,23 @@ it('keeps the large index response budget scoped to catalogs and accepts only su
     }).ok,
   ).toBe(true)
   for (const invalid of [
-    { profile: 'local-dev', communityVersion: 4 },
+    { profile: 'local-dev', communityVersion: 5 },
     { profile: 'local-dev', communityVersion: 3, includeCommunity: false },
   ]) {
     expect(validatePackageAdminCall('_agnes/v1/packages.catalog.list', 'params', invalid).ok).toBe(false)
     expect(validateMethod('_agnes/v1/packages.catalog.list', 'params', invalid).ok).toBe(false)
   }
+  const v4 = { profile: 'local-dev', communityVersion: 4 }
+  expect(validateMethod('_agnes/v1/packages.catalog.list', 'params', v4).ok).toBe(true)
   const v3 = { profile: 'local-dev', communityVersion: 3 }
   expect(validatePackageAdminCall('_agnes/v1/packages.catalog.list', 'params', v3).ok).toBe(true)
   expect(validateMethod('_agnes/v1/packages.catalog.list', 'params', v3).ok).toBe(true)
-  for (const validRefresh of [{ profile: 'local-dev' }, { profile: 'local-dev', communityVersion: 2 }, v3]) {
+  for (const validRefresh of [
+    { profile: 'local-dev' },
+    { profile: 'local-dev', communityVersion: 2 },
+    v3,
+    v4,
+  ]) {
     expect(validatePackageAdminCall('_agnes/v1/packages.catalog.refresh', 'params', validRefresh).ok).toBe(
       true,
     )
@@ -512,7 +519,7 @@ it('keeps the large index response budget scoped to catalogs and accepts only su
   }
   for (const invalidRefresh of [
     {},
-    { profile: 'local-dev', communityVersion: 4 },
+    { profile: 'local-dev', communityVersion: 5 },
     { profile: 'local-dev', includeCommunity: true },
     { profile: 'local-dev', unknown: true },
   ]) {

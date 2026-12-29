@@ -26,10 +26,17 @@ for (const model of piChatModels) {
 for (const id of ['qwen3.8', 'qwen3.8-vl']) catalogue.set(id, capacities(1_000_000, 131_072, vision))
 for (const id of ['kimi-k2', 'kimi-k2-instruct', 'kimi-k2-thinking'])
   catalogue.set(id, capacities(131_072, 32_768, text))
+catalogue.set('kimi-k2.5', capacities(262_144, 98_304, vision))
 for (const id of ['qwen3', 'qwen3-32b', 'qwen3-235b-a22b'])
   catalogue.set(id, capacities(131_072, 32_768, text))
+for (const id of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-pro'])
+  catalogue.set(id, capacities(400_000, 128_000, vision))
 catalogue.set('gpt-6', capacities(272_000, 128_000, vision))
 catalogue.set('gpt-6.2', capacities(272_000, 128_000, vision))
+catalogue.set('glm-5', capacities(202_752, 16_384, text))
+catalogue.set('glm-5-turbo', capacities(202_752, 131_072, text))
+for (const id of ['glm-5.2-highspeed', 'glm-5.3-highspeed'])
+  catalogue.set(id, capacities(1_000_000, 131_072, text))
 
 export function knownModel(id: string): KnownModel | undefined {
   const name = id

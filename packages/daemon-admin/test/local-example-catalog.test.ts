@@ -108,6 +108,7 @@ it('serves real local examples through daemon catalog and source inspection', as
     'packages.docs.v1',
     'packages.community-discovery.v2',
     'packages.community-discovery.v3',
+    'packages.community-discovery.v4',
   ])
   await expect(
     service.call(
@@ -196,4 +197,12 @@ it('serves real local examples through daemon catalog and source inspection', as
     },
   })
   expect(operation.preview?.integrity).toBe(page.items[1]?.integrity)
+})
+
+it('excludes workspace fixtures from distributed catalogs while retaining bundled entries', async () => {
+  const catalog = await discoverLocalExamples(workspace, false)
+  const result = await catalog.read()
+  expect(result.sources.map((s) => s.sourceId)).toEqual(['builtin-plugins', 'official-examples'])
+  expect(result.entries.some((item) => item.sourceId === 'builtin-plugins')).toBe(true)
+  expect(result.entries.some((item) => item.source.ref.startsWith('file:./examples/packages/'))).toBe(false)
 })

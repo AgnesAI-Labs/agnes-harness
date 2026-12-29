@@ -98,6 +98,14 @@ const agnesMarkPaths = [
 ]
 
 const projectIcons = {
+  bookmark: [
+    [
+      'path',
+      {
+        d: 'M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z',
+      },
+    ],
+  ],
   // Centerlines of web/public/settings-add.svg, scaled to the shared 24-unit view box.
   'composer-attachment-add': [['path', { d: 'M3.055 12.241H20.946M12 3.295V21.186' }]],
   'report-problem': [

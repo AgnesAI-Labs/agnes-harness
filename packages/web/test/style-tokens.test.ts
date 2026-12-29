@@ -744,6 +744,17 @@ describe('style.css token 门禁', () => {
   it('组件规则引用的每个 token 都有定义（悬空的 var() 声明失效，background 会静默变全透明）', () => {
     const source = rules.map((rule) => rule.body).join('\n')
     const scopedTokens = checkScopedTokens()
+    // Only base declarations supply the market controls. Touch overrides cannot replace them.
+    for (const rule of rules) {
+      if (rule.atContext || rule.selector !== '.plugins-page-panel[data-plugin-tab="market"]') continue
+      for (const { property } of declarationsOf(rule)) {
+        if (property.startsWith('--market-')) scopedTokens.add(property)
+      }
+    }
+    for (const name of ['--market-header-inset', '--market-inset', '--market-icon']) {
+      expect(source).toContain(name + ':')
+      scopedTokens.add(name)
+    }
     expect(lightTokens.has('--agnes-text-select-min-width')).toBe(true)
     expect(
       declarationsOf(findRule(rules, /^:is\(\s*\.agnes-ui-text-select\.ant-select-dropdown,/)),

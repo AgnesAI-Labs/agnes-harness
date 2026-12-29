@@ -488,6 +488,20 @@ it('advertises exactly the frozen hot-update features and forwards catalog reads
       })),
     },
   }
+  const featuredPage = {
+    ...currentPage,
+    communityIndex: { ...snapshot, ...currentPage.communityIndex, featured: ['example/plugin'] },
+  }
+  for (const [features, expected, page] of [
+    [[v2, v3, 'packages.community-discovery.v4'], 4, featuredPage],
+    [[v2, v3], 3, currentPage],
+    [[v2], 2, legacyPage],
+  ] as const) {
+    mocks.initialize.mockResolvedValueOnce({ features: [...features] })
+    mocks.catalogList.mockResolvedValueOnce(page)
+    await expect(options?.invoke('catalog/list', { ...request, communityVersion: 4 })).resolves.toEqual(page)
+    expect(mocks.catalogList).toHaveBeenLastCalledWith({ ...request, communityVersion: expected })
+  }
   mocks.initialize.mockResolvedValueOnce({ features: [v2, v3] })
   mocks.catalogList.mockResolvedValueOnce(currentPage)
   await expect(options?.invoke('catalog/list', { ...request, communityVersion: 3 })).resolves.toEqual(

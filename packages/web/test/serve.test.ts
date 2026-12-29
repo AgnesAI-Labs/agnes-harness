@@ -413,6 +413,8 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     await writeFile(join(root, 'schedules-empty.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(join(root, 'favicon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
     await writeFile(join(root, 'welcome-brand-mark.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await writeFile(join(root, 'market-demo-ABCDEF12.webp'), 'test')
+    await writeFile(join(root, 'market-demo.webp'), 'unhashed')
     await writeFile(join(root, 'secret.png'), 'not an allowlisted asset\n')
     // Code splitting emits hashed chunks that every lazy pane imports at runtime; a 404 here would
     // break the admin panels only once the user opened them, so pin the route.
@@ -478,6 +480,10 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     expect((await fetch(`${server.url}/secret.svg`)).status).toBe(404)
     // 白名单仍逐文件生效：同样后缀但未登记的文件不放行。
     expect((await fetch(`${server.url}/secret.png`)).status).toBe(404)
+    const screenshot = await fetch(`${server.url}/market-demo-ABCDEF12.webp`)
+    expect(screenshot.headers.get('content-type')).toMatch(/^image\/webp/)
+    expect(await screenshot.text()).toBe('test')
+    expect((await fetch(`${server.url}/market-demo.webp`)).status).toBe(404)
     // URL separators must stay portable even when disk paths use Windows backslashes.
     await mkdir(join(root, 'vendor'))
     for (const name of [
