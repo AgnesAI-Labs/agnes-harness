@@ -79,25 +79,8 @@
     flex: 0 0 min(24%, 120px);
   }
 
-  .agh-viewer-tools {
-    display: flex;
-    align-items: center;
-    gap: var(--s8);
-    padding: var(--s4) var(--s8);
-    border-radius: var(--radius-lg);
-    background: var(--agnes-bg-surface);
-    border: 1px solid var(--agnes-line-primary);
-  }
-  .agh-viewer-tools .agh-btn {
-    min-height: 2.25rem;
-    min-width: 2.25rem;
-    font-variant-numeric: tabular-nums;
-  }
   .market-results .market-usage-link:is(:focus-visible, :hover) {
     border-color: var(--agnes-brand-mark);
-  }
-  .dark .market-shot img {
-    filter: brightness(0.88);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 .plugins-page-card-title {
     text-wrap: balance;
