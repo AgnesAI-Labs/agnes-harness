@@ -73,6 +73,7 @@ export type {
   PackageInstallParams,
   PackageListParams,
   PackageListResult,
+  PackageMarketShowcase,
   PackageMcpId,
   PackageMcpRequirement,
   PackageModelUsageResult,
