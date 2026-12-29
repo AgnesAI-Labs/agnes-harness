@@ -303,6 +303,9 @@ async function runShellCall(
       ...(failed ? { isError: true } : {}),
     }
   } catch (e) {
+    const availability = ctx.tools?.availability
+    const offers = (...names: string[]) =>
+      !availability || names.every((name) => availability(name).status === 'offered')
     if (id && ctx.signal.aborted) await jobs.kill(ctx, id)
     // Once the job has an id the command is running or has run, so whatever failed after that was
     // reading its result. Saying it could not start would invite running it a second time.
@@ -310,7 +313,10 @@ async function runShellCall(
       return shellFailure(
         ctx,
         'SHELL_JOB_UNREAD',
-        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. Check job_output for ${id} or job_list before running it again.`,
+        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. ` +
+          (offers('job_output', 'job_list')
+            ? `Check job_output for ${id} or job_list before running it again.`
+            : 'Check the current state before running it again.'),
       )
     if (!id && (e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
       return shellFailure(
@@ -325,7 +331,9 @@ async function runShellCall(
       message.startsWith('SHELL_BUSY:') || message === 'shell is busy'
         ? [
             'SHELL_BUSY',
-            'persistent shell is busy; wait for its running job with job_output before submitting another command',
+            offers('job_output')
+              ? 'persistent shell is busy; wait for its running job with job_output before submitting another command'
+              : 'persistent shell is busy; wait for its running job before submitting another command',
           ]
         : message === 'unsupported shell; choose bash, zsh or pwsh'
           ? ['SHELL_INVALID_INTERPRETER', 'unsupported interpreter; choose bash, zsh or pwsh']
@@ -338,13 +346,22 @@ async function runShellCall(
             : message.startsWith('session job limit reached')
               ? [
                   'SHELL_JOB_LIMIT',
-                  'session job limit reached; use job_list and stop an unneeded running job with job_kill',
+                  offers('job_list', 'job_kill')
+                    ? 'session job limit reached; use job_list and stop an unneeded running job with job_kill'
+                    : 'session job limit reached; wait for a running job to finish',
                 ]
               : message === 'job cwd must be readable'
-                ? ['SHELL_CWD_UNREADABLE', 'cwd must be readable; use ls to choose an accessible directory']
+                ? [
+                    'SHELL_CWD_UNREADABLE',
+                    offers('ls')
+                      ? 'cwd must be readable; use ls to choose an accessible directory'
+                      : 'cwd must be readable; choose an accessible directory',
+                  ]
                 : [
                     'SHELL_JOB_FAILED',
-                    'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter',
+                    offers('job_list', 'job_output')
+                      ? 'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter'
+                      : 'command could not be started or continued; inspect current state, then choose an accessible cwd and supported interpreter',
                   ]
     return shellFailure(ctx, failureCode(e, reason[0]), reason[1])
   }

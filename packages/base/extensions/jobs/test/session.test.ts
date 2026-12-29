@@ -146,26 +146,33 @@ it('tells the model a background job ended on the very next request, once, and a
 })
 
 it.each([
-  ['asks an unattended turn for one more reply', true, 3],
-  ['lets an attended turn end', false, 2],
-])('%s when a job ended while the model wrote its answer', async (_name, unattended, count) => {
-  const jobs = new ShellJobs()
-  try {
-    const job = await backgroundJob(jobs)
-    // The job ends while the second request, which ends the turn, is being answered.
-    const during = async (call: number) => {
-      if (call === 2) await job.end(3)
+  ['asks an unattended turn for one more reply', true, 3, true],
+  ['reports the exit without recommending an absent job_output', true, 3, false],
+  ['lets an attended turn end', false, 2, true],
+] as const)(
+  '%s when a job ended while the model wrote its answer',
+  async (_name, unattended, count, offered) => {
+    const jobs = new ShellJobs()
+    try {
+      const job = await backgroundJob(jobs)
+      // The job ends while the second request, which ends the turn, is being answered.
+      const during = async (call: number) => {
+        if (call === 2) await job.end(3)
+      }
+      const script = [toolTurn('read', { path: 'a' }), textTurn('answer'), textTurn('answer with the result')]
+      const tools = offered ? [readTool(), ...(createJobTools(jobs) as ToolDef[])] : [readTool()]
+      const { requests } = await runTurn(jobs, script, tools, { unattended, during })
+      expect(requests).toHaveLength(count)
+      const about = requests.map((request) => texts(request).filter((text) => text.includes(job.id)))
+      const advice = offered ? ' Read its output with job_output if your answer depends on it.' : ''
+      const note = `Before you finish: this background job has ended since your last request: ${job.id}: failed (exit 3).${advice}`
+      if (!offered) expect(about.flat().join('')).not.toContain('job_output')
+      expect(about).toEqual([[], [], [expect.stringContaining(note)]].slice(0, count))
+    } finally {
+      await jobs.dispose()
     }
-    const script = [toolTurn('read', { path: 'a' }), textTurn('answer'), textTurn('answer with the result')]
-    const { requests } = await runTurn(jobs, script, [readTool()], { unattended, during })
-    expect(requests).toHaveLength(count)
-    const about = requests.map((request) => texts(request).filter((text) => text.includes(job.id)))
-    const note = `Before you finish: this background job has ended since your last request: ${job.id}: failed (exit 3). Read its output with job_output if your answer depends on it.`
-    expect(about).toEqual([[], [], [expect.stringContaining(note)]].slice(0, count))
-  } finally {
-    await jobs.dispose()
-  }
-})
+  },
+)
 
 it('sends the same requests as a session without the hook while no background job has ended', async () => {
   const run = async (hook: boolean) => {

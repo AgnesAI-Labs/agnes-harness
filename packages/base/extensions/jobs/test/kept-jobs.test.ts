@@ -98,6 +98,11 @@ describe('jobs an unattended turn left running', () => {
     ['stops one that cannot outlive the Host', true, 'close', ['close'], 'bound'],
   ] as const)('%s', async (_name, keepAll, reason, expected, bound?: 'bound') => {
     const { calls, jobs, ctx, hooks, hook } = await backgroundJob(bound ? undefined : letGo)
+    // An attended job must not become another turn's responsibility or be detached by it.
+    const later = { session: { ...ctx.session, turn: 2 }, signal: ctx.signal, unattended: true } as never
+    expect(await hooks.turn_stopping({ turn: 2, step: 1, proposedReason: 'completed' }, later)).toEqual({
+      action: 'stop',
+    })
     jobs.keepAll = keepAll
     await hooks.shutdown({ reason }, hook)
     expect(calls).toEqual(expected)
@@ -115,6 +120,16 @@ describe('jobs an unattended turn left running', () => {
     expect(bound.note).toBe(
       `Before you finish: this background job is still running and will be stopped when this session closes, because it cannot outlive this session: ${other} (serve). Wait for it with job_output if your answer depends on its result.`,
     )
+  })
+
+  it.each([letGo, undefined])('only advises tools the current request offers (%s)', async (release) => {
+    const { jobs, ctx, hooks, hook } = await backgroundJob(release)
+    const context = { session: ctx.session, signal: ctx.signal, offersTool: () => false } as never
+    await hooks.context({} as never, context)
+    const result = await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, hook)
+    expect(result).toMatchObject({ action: 'continue', note: expect.stringContaining(jobs.list(ctx)[0]!.id) })
+    expect((result as { note: string }).note).not.toMatch(/job_output|job_kill/)
+    await hooks.shutdown({ reason: 'close' }, hook)
   })
 
   it('tells the two apart when both kinds are running, and keeps only the first', async () => {
@@ -192,7 +207,7 @@ describe('jobs an unattended turn left running', () => {
         end = done
       }),
     )
-    const server = await run('server', new Promise(() => undefined))
+    const server = await run('password=synthetic\nserver', new Promise(() => undefined))
     end({ code: 2 })
     await new Promise((settled) => setTimeout(settled, 0))
     const stop = () => hooks.turn_stopping({ turn: 1, step: 2, proposedReason: 'completed' }, hook)
@@ -201,7 +216,7 @@ describe('jobs an unattended turn left running', () => {
     expect((both as { note: string }).note.split('\n')).toEqual([
       `Before you finish: this background job has ended since your last request: ${build}: failed (exit 2). Read its output with job_output if your answer depends on it.`,
       expect.stringContaining(
-        `nobody will stop it after your answer: ${server} (server). Stop with job_kill`,
+        `nobody will stop it after your answer: ${server} (password=[REDACTED] server). Stop with job_kill`,
       ),
     ])
     expect(await stop()).toEqual({ action: 'stop' })

@@ -426,6 +426,10 @@ describe('shell', () => {
     expect(JSON.stringify(result)).not.toContain('/private/secret-root')
     expect(JSON.stringify(result)).not.toContain('sk-private')
     expect(ctx.calls.exec).toEqual([])
+    Object.assign(ctx.tools, { availability: () => ({ status: 'unavailable' }) })
+    const restricted = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(restricted.details).toMatchObject({ code })
+    expect(textOf(restricted)).not.toMatch(/job_(?:list|kill|output)|\bls\b/)
   })
 
   it('says a started job ran when its result cannot be read, instead of that it could not start', async () => {
@@ -438,6 +442,11 @@ describe('shell', () => {
     expect(result.details).toMatchObject({ code: 'SHELL_JOB_UNREAD' })
     expect(textOf(result)).toContain('command started as job job-7')
     expect(textOf(result)).not.toContain('could not be started')
+    const ctx = fakeToolContext()
+    Object.assign(ctx.tools, { availability: () => ({ status: 'unavailable' }) })
+    const restricted = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(textOf(restricted)).toContain('command started as job job-7')
+    expect(textOf(restricted)).not.toMatch(/job_output|job_list/)
   })
 
   it.each([
@@ -1140,6 +1149,11 @@ describe('shell near the turn deadline', () => {
     )
     expect(none).toMatch(/; to check on it, load job_output with tool_describe$/)
     expect(none).not.toMatch(/job_list|job_kill/)
+    Object.assign(ctx.tools, {
+      availability: (name: string) => ({ status: name === 'tool_describe' ? 'offered' : 'unavailable' }),
+    })
+    const unavailable = await tool.execute({ command: 'make', background: true }, ctx)
+    expect(textOf(unavailable)).not.toMatch(/job_output|tool_describe/)
   })
 
   it('kills a session job at the cap when it may not continue in the background', async () => {

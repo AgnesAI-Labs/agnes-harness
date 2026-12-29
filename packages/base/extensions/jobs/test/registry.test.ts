@@ -800,6 +800,11 @@ it.each<[string, JobFacts, string]>([
   ],
   ['a multi-line command', facts({ view: { command: 'a\n  b\tc' } }), 'job-1 completed exit=0 a b c'],
   [
+    'a user command with a credential longer than the preview',
+    facts({ view: { owner: 'human', command: 'password=' + 'x'.repeat(150) + ' serve' } }),
+    'job-1 completed exit=0 (opened by the user) password=[REDACTED] serve',
+  ],
+  [
     'a long command',
     facts({ view: { command: 'x'.repeat(121) } }),
     `job-1 completed exit=0 ${'x'.repeat(120)}…`,
@@ -890,6 +895,8 @@ it('lists background jobs and only counts the foreground commands whose results 
     expect((await listed()).split('\n')[0]).toMatch(new RegExp(`^${movedId} running 0m\\d\\ds make slow$`))
     await opened.at(-1)!.end(0)
     expect(await listed()).toBe([...background, `${movedId} completed exit=0 make slow`, counted].join('\n'))
+    Object.assign(tool.tools, { availability: () => ({ status: 'unavailable' }) })
+    expect((await listed()).split('\n').at(-1)).toBe('6 other finished jobs not listed.')
   } finally {
     now.mockRestore()
     await jobs.dispose()

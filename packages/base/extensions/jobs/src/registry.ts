@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { randomUUID } from 'node:crypto'
 import { resolve as resolvePath } from 'node:path'
 import type { ProcessOutput, SandboxProcess, SessionChildJobs, ToolContext } from '@agnes/extension-api'
@@ -108,25 +109,22 @@ export class ShellJobs {
     quiet = false,
     readOnly = false,
   ): Job {
-    let resolve!: (view: ShellJobView) => void
-    let foreground!: () => void
+    const done = Promise.withResolvers<ShellJobView>()
+    const foreground = Promise.withResolvers<void>()
     const job: Job = {
       view,
       stop,
       ...(readOnly ? { readOnly: true } : {}),
+      startedTurn: ctx.session.turn,
       startedAt: Date.now(),
       activeAt: Date.now(),
       capture: new OutputCapture(),
       position: outputPosition(),
-      done: new Promise((r) => {
-        resolve = r
-      }),
-      foreground: new Promise((r) => {
-        foreground = r
-      }),
+      done: done.promise,
+      foreground: foreground.promise,
       endForeground: (code) => {
         if (view.foregroundCode === undefined && view.code === null) view.foregroundCode = code
-        foreground()
+        foreground.resolve()
       },
       finish: (code) => {
         if (job.released || (view.status !== 'running' && view.status !== 'killed')) return
@@ -139,8 +137,8 @@ export class ShellJobs {
           queue.push({ ...view, stdout: '', stderr: '' })
           this.notifications.set(owner(ctx), queue.slice(-128))
         }
-        resolve(copy(job))
-        foreground()
+        done.resolve(copy(job))
+        foreground.resolve()
       },
     }
     return job

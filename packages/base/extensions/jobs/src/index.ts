@@ -1,6 +1,11 @@
 import { cpus, totalmem } from 'node:os'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
+import {
+  type HookContext,
+  type HookPayloadMap,
+  type HookReturnMap,
+  redactSecrets,
+} from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import {
@@ -51,6 +56,12 @@ const LISTED_COMMAND = 120
 /** How many finished jobs the list names; the rest are only counted. */
 const LISTED_FINISHED = 5
 
+/** Mask the whole command before clipping, including credentials that cross the preview boundary. */
+function commandPreview(text: string): string {
+  const command = [...redactSecrets(text).replace(/\s+/g, ' ').trim()]
+  return command.length > LISTED_COMMAND ? `${command.slice(0, LISTED_COMMAND).join('')}…` : command.join('')
+}
+
 /** The directory a job runs in, when it is not the session's own: relative inside it, else absolute. */
 function otherDirectory(dir: string, cwd: string): string | undefined {
   const path = resolve(cwd, dir)
@@ -72,7 +83,6 @@ export function jobLine(job: JobFacts, cwd: string, now: number): string {
   // A child that waits for its next turn has no exit code yet.
   const exit = running || (child && job.alive) ? null : processStatus(view.code, view.signal).exitCode
   const dir = otherDirectory(view.cwd, cwd)
-  const command = [...((child && view.childLabel) || view.command).replace(/\s+/g, ' ').trim()]
   return [
     view.id,
     ...(view.kind === 'shell' ? [] : [view.kind]),
@@ -85,7 +95,7 @@ export function jobLine(job: JobFacts, cwd: string, now: number): string {
     ...(job.readOnly ? ['(view only)'] : []),
     ...(view.owner === 'human' ? ['(opened by the user)'] : []),
     ...(dir === undefined ? [] : [`in ${dir.replace(/[\r\n]+/g, ' ')}`]),
-    command.length > LISTED_COMMAND ? `${command.slice(0, LISTED_COMMAND).join('')}…` : command.join(''),
+    commandPreview((child && view.childLabel) || view.command),
   ].join(' ')
 }
 
@@ -94,7 +104,12 @@ export function jobLine(job: JobFacts, cwd: string, now: number): string {
  * then how many finished jobs are left out. Every shell command is registered as a job, so a finished
  * command whose own call already returned its result is only counted: it would crowd the others out.
  */
-export function jobListText(jobs: readonly JobFacts[], cwd: string, now: number): string {
+export function jobListText(
+  jobs: readonly JobFacts[],
+  cwd: string,
+  now: number,
+  outputOffered = true,
+): string {
   if (!jobs.length) return 'No jobs.'
   const finished = jobs.filter((job) => !job.alive)
   const recent = finished
@@ -103,8 +118,10 @@ export function jobListText(jobs: readonly JobFacts[], cwd: string, now: number)
     .slice(-LISTED_FINISHED)
   const lines = [...jobs.filter((job) => job.alive), ...recent].map((job) => jobLine(job, cwd, now))
   const rest = finished.length - recent.length
-  if (rest === 1) lines.push('1 other finished job not listed; job_output still reads it by id.')
-  if (rest > 1) lines.push(`${rest} other finished jobs not listed; job_output still reads them by id.`)
+  if (rest) {
+    const advice = outputOffered ? `; job_output still reads ${rest === 1 ? 'it' : 'them'} by id` : ''
+    lines.push(`${rest} other finished job${rest === 1 ? '' : 's'} not listed${advice}.`)
+  }
   return lines.join('\n')
 }
 
@@ -130,9 +147,11 @@ export function createJobTools(jobs: ShellJobs) {
       meta,
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
+        const offer = ctx.tools?.availability?.('job_output').status
+        const text = jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now(), !offer || offer === 'offered')
         // A kill at the container's memory limit that no result has reported yet goes after this one.
         return withOomLines(
-          await guardedResult(ctx, jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now()), {
+          await guardedResult(ctx, text, {
             jobs: jobs.list(ctx).map(jobReceipt),
           }),
           [oomFor(jobs, ctx)?.take()],
@@ -257,15 +276,21 @@ const endedJobsNote = (jobs: readonly ShellJobView[], outputOffered: boolean) =>
 }
 
 const namedJobs = (jobs: readonly ShellJobView[]) =>
-  jobs.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+  jobs.map((job) => `${job.id} (${commandPreview(job.command)})`).join(', ')
 
-const keptJobsNote = (jobs: readonly ShellJobView[]) =>
-  `Before you finish: ${jobs.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${jobs.length === 1 ? 'it' : 'them'} after your answer: ${namedJobs(jobs)}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`
+const keptJobsNote = (jobs: readonly ShellJobView[], killOffered: boolean) => {
+  const note = `Before you finish: ${jobs.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${jobs.length === 1 ? 'it' : 'them'} after your answer: ${namedJobs(jobs)}.`
+  return killOffered
+    ? `${note} Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`
+    : note
+}
 
-const boundJobsNote = (jobs: readonly ShellJobView[]) =>
-  jobs.length === 1
-    ? `Before you finish: this background job is still running and will be stopped when this session closes, because it cannot outlive this session: ${namedJobs(jobs)}. Wait for it with job_output if your answer depends on its result.`
-    : `Before you finish: these background jobs are still running and will be stopped when this session closes, because they cannot outlive this session: ${namedJobs(jobs)}. Wait for them with job_output if your answer depends on their results.`
+const boundJobsNote = (jobs: readonly ShellJobView[], outputOffered: boolean) => {
+  const one = jobs.length === 1
+  const note = `Before you finish: ${one ? 'this background job is' : 'these background jobs are'} still running and will be stopped when this session closes, because ${one ? 'it' : 'they'} cannot outlive this session: ${namedJobs(jobs)}.`
+  const advice = ` Wait for ${one ? 'it' : 'them'} with job_output if your answer depends on ${one ? 'its result' : 'their results'}.`
+  return outputOffered ? note + advice : note
+}
 
 /**
  * The session's job hooks.
@@ -290,11 +315,14 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
   const notices = new Map<string, string>()
   // The newest kill at the memory limit that no tool result reported, kept so its text stays put.
   const oomNotices = new Map<string, string>()
-  const listed = new Map<string, Set<string>>()
+  const offered = new Map<string, { output: boolean; kill: boolean }>()
+  const listed = new Map<string, { turn: number; seen: Set<string> }>()
   const keyOf = oomKey
   return {
     async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
       const key = keyOf(ctx)
+      if (ctx.offersTool)
+        offered.set(key, { output: ctx.offersTool('job_output'), kill: ctx.offersTool('job_kill') })
       const ended = jobs.announceCompletions(ownerOf(ctx))
       if (ended.length) notices.set(key, `Jobs completed: ${endedJobs(ended)}`)
       const notice = notices.get(key)
@@ -317,19 +345,24 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       return { refreshOnRequest: true, ...(sections.length ? { sections } : {}) }
     },
     async turn_stopping(
-      _payload: HookPayloadMap['turn_stopping'],
+      { turn }: HookPayloadMap['turn_stopping'],
       ctx: HookContext,
     ): Promise<HookReturnMap['turn_stopping']> {
       if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
-      const seen = listed.get(key) ?? new Set<string>()
+      const previous = listed.get(key)
+      const seen = previous && previous.turn === turn ? previous.seen : new Set<string>()
       const running = jobs
-        .list(ownerOf(ctx))
-        .filter((job) => job.status === 'running' && isModelJob(job) && !seen.has(job.id))
+        .listFacts(ownerOf(ctx))
+        .filter((job) => job.startedTurn === turn && job.view.status === 'running')
+        .map((job) => job.view)
+        .filter((job) => isModelJob(job) && !seen.has(job.id))
       const ended = jobs.announceCompletions(ownerOf(ctx), isModelJob)
       if (!running.length && !ended.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
-      listed.set(key, seen)
+      listed.set(key, { turn, seen })
+      const tools = offered.get(key)
+      const output = tools?.output ?? jobs.outputOffered.get(key) ?? true
       // The note says what becomes of each job once the session closes, and session close does that.
       const kept = jobs.keep(
         ownerOf(ctx),
@@ -340,9 +373,9 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       return {
         action: 'continue',
         note: [
-          ...(ended.length ? [endedJobsNote(ended, jobs.outputOffered.get(key) ?? true)] : []),
-          ...(leaving.length ? [boundJobsNote(leaving)] : []),
-          ...(staying.length ? [keptJobsNote(staying)] : []),
+          ...(ended.length ? [endedJobsNote(ended, output)] : []),
+          ...(leaving.length ? [boundJobsNote(leaving, output)] : []),
+          ...(staying.length ? [keptJobsNote(staying, tools?.kill ?? true)] : []),
         ].join('\n'),
       }
     },
@@ -353,6 +386,7 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ limitsLine?: string |
       oomNotices.delete(keyOf(ctx))
       jobs.oom?.forget(keyOf(ctx))
       listed.delete(keyOf(ctx))
+      offered.delete(keyOf(ctx))
     },
   }
 }

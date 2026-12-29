@@ -771,10 +771,10 @@ it('projects list truncation across UTF-8/UTF-16 boundaries without decoding cap
     const hooks = jobHooks(jobs)
     const jobListRes = await jobListTool.execute({}, tool)
     const ptyListRes = await ptyListTool.execute({}, tool)
-    const stopHook = await hooks.turn_stopping(
-      {} as never,
-      { session: tool.session, unattended: true } as never,
-    )
+    const stopHook = await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, {
+      session: tool.session,
+      unattended: true,
+    } as never)
     expect(previewSpy).not.toHaveBeenCalled()
     const lines = (jobListRes.content[0] as { text: string }).text.split('\n')
     expect(lines).toHaveLength(3)

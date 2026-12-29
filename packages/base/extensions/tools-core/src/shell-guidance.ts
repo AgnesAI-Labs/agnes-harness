@@ -220,7 +220,8 @@ export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): st
   const offered = JOB_ID_TOOLS.filter((name) => availability(name).status === 'offered')
   if (offered.length) return `use ${offered.join(' or ')} with jobId ${jobId}`
   if (availability('job_list').status === 'offered') return 'use job_list to check on it'
-  return availability('tool_describe').status === 'offered'
+  return availability('job_output').status === 'deferred' &&
+    availability('tool_describe').status === 'offered'
     ? 'to check on it, load job_output with tool_describe'
     : 'the job tools are not offered in this request'
 }

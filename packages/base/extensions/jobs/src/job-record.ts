@@ -7,6 +7,7 @@ import type { PtyInteraction } from './pty-interaction.js'
 export interface Job {
   pty?: PtyInteraction
   view: ShellJobView
+  startedTurn: number | undefined
   /** When the registry took the job on; a read of a running job says how long it has run. */
   startedAt: number
   /** When the job ended; set in `finish`. */
@@ -97,6 +98,7 @@ export function outputPage(job: Job, cursors: OutputCursors, owner: string, curs
 
 /** What a job list needs beyond the job's own view, which is also its public shape and stays as it is. */
 export type JobFacts = {
+  startedTurn?: number | undefined
   view: ShellJobView
   /** Running, not fully stopped, or a child agent that can still take another turn. */
   alive: boolean
@@ -106,6 +108,7 @@ export type JobFacts = {
   endedAt?: number
 }
 export const jobFacts = (job: Job): JobFacts => ({
+  startedTurn: job.startedTurn,
   view: copySummary()(job),
   alive:
     job.view.status === 'running' ||
