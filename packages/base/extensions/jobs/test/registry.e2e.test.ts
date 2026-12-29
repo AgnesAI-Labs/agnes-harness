@@ -411,12 +411,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     }
     const pids: number[] = []
     try {
-      // Detached by the command itself in the session shell, and one that keeps writing to both outputs.
+      // Detached by the command itself in the session shell, and one that keeps writing to both outputs,
+      // enough on stderr to fill a pipe nobody reads.
       await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
       Object.assign(ctx.session, { toolUseId: 'b' })
       await shell.execute(
         {
-          command: `(while :; do echo tick; echo tock >&2; sleep 0.1; done) & echo $! > ${dir}/b.pid; wait`,
+          command: `(i=0; while :; do echo tick; printf '%04096d' 1 >&2; i=$((i+1)); echo $i > ${dir}/b.count; sleep 0.01; done) & echo $! > ${dir}/b.pid; wait`,
           background: true,
         },
         ctx,
@@ -449,6 +450,8 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       // Well past the Host letting go of its pipes, the writer has not died of a closed one.
       await new Promise((done) => setTimeout(done, 1500))
       expect([alive(pid('a.pid')), alive(pid('b.pid')), alive(pid('d.pid'))]).toEqual([true, true, true])
+      const written = pid('b.count')
+      await vi.waitFor(() => expect(pid('b.count')).toBeGreaterThan(written))
     } finally {
       for (const value of pids)
         try {
