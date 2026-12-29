@@ -15,7 +15,7 @@
   "dependencies": {
     "@agnes/protocol": "workspace:*",
     "@agnes/extension-api": "workspace:*",
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-ai": "1.12.0",
     "@agnes/system-node": "workspace:*"
   },
   "devDependencies": {
