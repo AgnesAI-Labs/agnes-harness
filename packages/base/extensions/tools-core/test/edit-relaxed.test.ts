@@ -60,6 +60,10 @@ describe('line numbers copied from read', () => {
   })
 
   it.each([
+    ['zero is a data column', '0\tbeta', '0\tBETA'],
+    ['the search has a padded column', '002\tbeta', '002\tBETA'],
+    ['the replacement has a padded column', '2\tbeta', '002\tBETA'],
+    ['the column exceeds the safe integer range', '9007199254740992\tbeta', 'BETA'],
     ['only some lines of the search carry one', '1\talpha\nbeta', 'x'],
     ['the numbers of the search are not a run', '1\talpha\n3\tbeta', 'x'],
     ['only some lines of the replacement carry one', '2\tbeta', '2\tBETA\nnew'],
@@ -170,10 +174,12 @@ describe('typographic quotes, dashes and spaces', () => {
     expect(await once('say(“hi”)\n', 'say(“hi”)', 'say("hi")')).toBe('say("hi")\n')
     // The search has plain quotes already, so this would change nothing and must not look done.
     expect(await once('say(“hi”)\n', 'say("hi")', 'say("hi")')).toBe(NOT_FOUND)
+    expect(await once('say("hi")\n', 'say(“hi”)', 'say("hi")')).toBe(NOT_FOUND)
   })
 
   it('finds the text once or refuses, and prefers the text as sent', async () => {
     expect(await once('a = “x”\nb\na = ”x“\n', 'a = "x"', 'a = 1')).toBe(AMBIGUOUS)
+    expect(await once('a - b\na — b\n', 'a – b', 'a – b – c')).toBe(AMBIGUOUS)
     expect(await once('a = “x”\na = "x"\n', 'a = "x"', 'a = 1')).toBe('a = “x”\na = 1\n')
     // Whole lines that differ in spacing alone come before other characters.
     expect(await once('  a = "x"  \na = “x”\n', 'a = "x"\n', 'a = 1\n')).toBe('  a = 1\na = “x”\n')

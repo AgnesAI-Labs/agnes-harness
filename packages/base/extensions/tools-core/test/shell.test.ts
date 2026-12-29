@@ -586,6 +586,11 @@ describe('shell', () => {
   // Read as a failed command, "no match" sent the model looking for a mistake it had not made.
   it.each([
     ['grep word file', true],
+    ["grep 'w*' 'file[1]'", true],
+    ['grep word *', false],
+    ['grep word ~/file', false],
+    ['rg word src/?.ts', false],
+    ['cmp file[12] other', false],
     ["grep -rnE 'foo(bar|baz)$' src", true],
     ['rg -n "two words" .', true],
     ['  diff a b  ', true],

@@ -6,7 +6,10 @@ const NUMBERED = /^([0-9]+)\t/
 function lineNumbers(text: string): number[] | null | undefined {
   const lines = text.split('\n')
   if (lines.at(-1) === '') lines.pop()
-  const found = lines.flatMap((line) => NUMBERED.exec(line)?.[1] ?? []).map(Number)
+  const columns = lines.flatMap((line) => NUMBERED.exec(line)?.[1] ?? [])
+  // read emits one-based decimal integers. Never strip a zero-padded or rounded data column.
+  if (columns.some((column) => column.startsWith('0') || !Number.isSafeInteger(Number(column)))) return null
+  const found = columns.map(Number)
   return found.length === 0 ? undefined : found.length === lines.length ? found : null
 }
 
@@ -116,6 +119,8 @@ export function matchVariants(text: string, oldText: string, newText: string) {
   const [folded, search] = [fold(text), fold(oldText)]
   const found = matchLocations(folded, search)
   if (!found.count) return
+  // Report ambiguous locations even when there is no safe spelling for the replacement.
+  if (found.count > 1) return { ...found, at: -1, oldText, newText }
   const at = folded.indexOf(search)
   const region = text.slice(at, at + search.length)
   const [from, to] = [pieces(oldText), pieces(newText)]
@@ -135,5 +140,6 @@ export function matchVariants(text: string, oldText: string, newText: string) {
         replacement += own ?? char
       }
   }
+  if (replacement === region) return
   return { ...found, at, oldText: region, newText: replacement }
 }

@@ -40,6 +40,8 @@ export function queryMiss(
   for (let rest = line.slice(head.length); rest; ) {
     const match = ARGUMENT.exec(rest)
     if (!match) return false
+    // An unquoted glob can expand to options, including ones that suppress diagnostics.
+    if (match[3] && (/[*?[]/.test(match[3]) || match[3].startsWith('~'))) return false
     const argument = match[1] ?? match[2] ?? match[3] ?? ''
     if (QUIET[name]?.test(argument)) return false
     rest = rest.slice(match[0].length)
