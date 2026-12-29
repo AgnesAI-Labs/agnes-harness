@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build installers and self-test signed manifest without creating or uploading a GitHub Release'
+        description: 'Build installers, upload QA artifacts, and self-test signed manifest without creating or uploading a GitHub Release'
         required: false
         type: boolean
         default: true
@@ -286,6 +286,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+      - name: Upload macOS arm64 QA installer artifact
+        if: needs.preflight.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-qa-${{ needs.preflight.outputs.version }}-macos-arm64
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
   build-macos-x64:
     needs: preflight
@@ -421,6 +430,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+      - name: Upload macOS x64 QA installer artifact
+        if: needs.preflight.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-qa-${{ needs.preflight.outputs.version }}-macos-x64
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
   build-windows-x64:
     needs: preflight
@@ -470,6 +488,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+      - name: Upload Windows x64 QA installer artifact
+        if: needs.preflight.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-qa-${{ needs.preflight.outputs.version }}-windows-x64
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
   publish-manifest:
     needs: [preflight, build-macos-arm64, build-macos-x64, build-windows-x64]
@@ -529,6 +556,7 @@ jobs:
         run: |
           set -euo pipefail
           WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
           printf '%s\n' "$META_ARM64" > "$WORK_DIR/arm64.json"
           printf '%s\n' "$META_X64" > "$WORK_DIR/x64.json"
           printf '%s\n' "$META_WIN64" > "$WORK_DIR/win64.json"
@@ -557,4 +585,20 @@ jobs:
               "$OUT_DIR/desktop-update.json" \
               "$OUT_DIR/SHA256SUMS.txt" \
               --clobber
+          else
+            QA_OUT="$RUNNER_TEMP/desktop-qa-manifest"
+            rm -rf "$QA_OUT"
+            mkdir -p "$QA_OUT"
+            cp "$OUT_DIR/desktop-update.json" "$OUT_DIR/SHA256SUMS.txt" "$QA_OUT/"
           fi
+      - name: Upload QA update manifest and checksums artifact
+        if: needs.preflight.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-qa-${{ needs.preflight.outputs.version }}-manifest
+          path: |
+            ${{ runner.temp }}/desktop-qa-manifest/desktop-update.json
+            ${{ runner.temp }}/desktop-qa-manifest/SHA256SUMS.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
