@@ -6,6 +6,18 @@
 
 发布基于明确的源码 revision 和经过核对的发行树。源码公开、npm 包发布与预构建安装器分别验收。
 
+## 封板提测与发布流程
+
+每次正式发布前都在独立封板分支完成提测，测完签收后再合入 `main`。使用独立封板分支可避免冻结 `develop`，不阻塞下个版本的日常开发合入。
+
+1. **按版本号切出封板分支。** 封板日（例如周四发版则周三封板）从 CI 绿灯的 `develop` 提交切出 `release/v<X.Y.Z>` 分支。向该分支提交准备 PR，更新 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 与 [release-notes.json](../../packages/desktop/release-notes.json) 的中英文更新说明。
+2. **产出提测安装包并跑全量检查。** 在 `release/v<X.Y.Z>` 手动触发 [Release Desktop](../../.github/workflows/release-desktop.yml)（`dry_run: true`），生成并上传三端签名提测包与清单 Artifact（保留 14 天，不触碰 GitHub Releases）；同时手动触发 [ci](../../.github/workflows/ci.yml) 并勾选 `browsers: true` 跑全量 Web E2E。
+3. **测试期仅在封板分支修 Bug。** `release/v<X.Y.Z>` 禁止合入新需求。QA 测出的问题直接提 PR 合入 `release/v<X.Y.Z>` 并等待 CI 通过；重要修复合入后重新触发 `dry_run: true` 产出新一轮回归安装包。
+4. **QA 签收后合入 `main` 并打 Tag 发版。** 提测通过后，提 `release/v<X.Y.Z> -> main` 的发布 PR，附上提测结论与 CI 链接，沿用 **Squash and merge** 合入 `main` 以保持一版一条发布记录。待 `main` 上 `ci` 全部通过后，推送 `desktop-v<X.Y.Z>` Tag 触发 Draft Release，抽验无误后手动 Publish。
+5. **回流 `develop` 并清理封板分支。** 合入 `main` 后立即执行两步收尾：先把 `release/v<X.Y.Z>` 普通合并回 `develop`（确保测试期 Bug 修复与版本号不会在下版复发），再执行 `chore: sync develop with main (#<PR>)` 对齐共同祖先（消除下次发版假冲突），最后删除已发布的 `release/v<X.Y.Z>` 分支。
+
+建议为 `refs/heads/release/*` 配置 GitHub Ruleset，要求走 PR 审查、禁止强推，确保封板分支上的每次修复都经过 CI 与评审。
+
 ## 源码版本
 
 - 从全新目录安装锁定依赖，构建 CLI/Web/daemon/worker，执行相关测试与本地进程验收。

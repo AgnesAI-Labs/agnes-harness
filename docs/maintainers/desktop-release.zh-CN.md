@@ -4,7 +4,7 @@
 
 [发布检查](release.zh-CN.md) · [版本管理](versioning.zh-CN.md) · [桌面端安装](../guide/install.zh-CN.md#desktop)
 
-将 `develop` 合并到 `main` 只会触发常规 [ci](../../.github/workflows/ci.yml) 检查，不会自动打包或发布桌面端安装包。本文说明开发人员如何准备新版本、触发云端打包、抽检草稿发布以及正式推送更新给用户。
+将封板分支合并到 `main` 只会触发常规 [ci](../../.github/workflows/ci.yml) 检查，不会自动打包或发布桌面端安装包。本文说明开发人员如何切出 `release/v<X.Y.Z>` 封板分支、通过 Dry Run 产出提测包、QA 签收后合入 `main`、触发草稿发布、正式推送更新并回流 `develop`。
 
 ## 前置条件
 
@@ -119,25 +119,43 @@ COPYFILE_DISABLE=1 tar -C "$HOME/.local/share" -cf - agnes-release-signing-v1 | 
 
 严禁将任何签名私钥、`.b64` 载体文件或 `.tar.enc` 备份提交到仓库。
 
-## 在 `main` 上准备新版本
+## 切出封板分支并准备新版本
 
-首版 `0.1.1` 的版本号和更新说明已经写入 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 与 [release-notes.json](../../packages/desktop/release-notes.json)，发布 `0.1.1` 时无需再次修改代码。后续每次发新版本时，先完成以下步骤：
+每次发版均在独立封板分支 `release/v<X.Y.Z>` 上锁范围提测，避免冻结 `develop`。提测前完成以下步骤：
 
-1. 在 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中将 `PUBLIC_PACKAGE_VERSION` 修改为新的严格三位 SemVer 版本号（例如 `'0.1.2'`）。
-2. 在 [release-notes.json](../../packages/desktop/release-notes.json) 中以相同版本号为键，补充面向用户的 `en` 和 `zh-CN` 更新说明列表。
-3. 在本地运行文档与桌面端检查，提交 PR 合入 `develop` 并等待 CI 全部通过。
-4. 将 `develop` 合并到 `main`，等待 `main` 上的 `ci` 流水线全部通过。
+1. 拉取最新 `develop`，从 CI 绿灯的提交切出 `release/v<X.Y.Z>`（例如 `release/v0.1.2`）：
 
-## 先执行一次无害演练（Dry Run）
+```sh
+git fetch origin develop
+git checkout -b release/v0.1.2 origin/develop
+git push -u origin release/v0.1.2
+```
 
-首次发版前，或修改过 [release-desktop.yml](../../.github/workflows/release-desktop.yml) 及打包脚本后，建议先执行一次演练。演练会真实构建三平台安装包并校验签名与公证，但不会创建或修改 GitHub Release。
+2. 向 `release/v<X.Y.Z>` 提交准备 PR：将 [release-version.mjs](../../packages/cli/tools/release-version.mjs) 中的 `PUBLIC_PACKAGE_VERSION` 修改为新的严格三位 SemVer 版本号（例如 `'0.1.2'`），并在 [release-notes.json](../../packages/desktop/release-notes.json) 中以相同版本号为键补充 `en` 和 `zh-CN` 更新说明。
+3. 等待 CI 通过后将该准备 PR 合入 `release/v<X.Y.Z>`。
+
+## 构建提测安装包与演练（Dry Run）
+
+封板分支准备好后，先运行一次 Dry Run 为 QA 产出三端签名提测包；修改过 [release-desktop.yml](../../.github/workflows/release-desktop.yml) 或打包脚本后同样建议先跑演练。Dry Run 会真实构建三平台安装包、完成签名与公证核验，并上传保留 14 天的 Actions Artifact，但不会创建或修改 GitHub Release。
 
 1. 打开仓库的 GitHub **Actions**，选择 **Release Desktop**，点击 **Run workflow**。
-2. 分支选择 `main`，保持 **dry_run** 为 `true`，**version** 留空以默认使用 `PUBLIC_PACKAGE_VERSION`。
-3. 等待五个任务全部通过：`preflight`、`build-macos-arm64`、`build-macos-x64`、`build-windows-x64` 与 `publish-manifest`。
-4. 确认 `preflight` 输出 `macos_signing_mode=release` 及预期的 `teamId` 和 40 位 SHA-1 指纹（使用自签名回退方案时输出 `macos_signing_mode=fixed`）。
-5. 确认 `build-macos-arm64`、`build-macos-x64` 与 `publish-manifest` 校验到一致的 `teamId` 与 SHA-1 指纹，且在 `release` 模式下同时通过 `.app` 与 `.dmg` 的 `codesign`、`stapler validate` 和 `spctl` 校验。
-6. 确认 `publish-manifest` 在 `--require-builtin-key` 模式下通过，这说明仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 与代码内置公钥完全配对。
+2. 分支选择 `release/v<X.Y.Z>`，保持 **dry_run** 为 `true`，**version** 留空以默认使用 `PUBLIC_PACKAGE_VERSION`。
+3. 同时在 `release/v<X.Y.Z>` 手动触发 **ci** 工作流并勾选 **browsers**，覆盖全量 Web E2E 检查。
+4. 等待五个桌面打包任务全部通过：`preflight`、`build-macos-arm64`、`build-macos-x64`、`build-windows-x64` 与 `publish-manifest`。
+5. 确认 `preflight` 输出 `macos_signing_mode=release` 及预期的 `teamId` 和 40 位 SHA-1 指纹（使用自签名回退方案时输出 `macos_signing_mode=fixed`）。
+6. 确认 `build-macos-arm64`、`build-macos-x64` 与 `publish-manifest` 校验到一致的 `teamId` 与 SHA-1 指纹，且在 `release` 模式下同时通过 `.app` 与 `.dmg` 的 `codesign`、`stapler validate` 和 `spctl` 校验。
+7. 确认 `publish-manifest` 在 `--require-builtin-key` 模式下通过，这说明仓库 Secret `AGH_DESKTOP_UPDATE_SIGNING_KEY` 与代码内置公钥完全配对。
+8. 在本次工作流运行页面的 Artifacts 区下载四个提测产物（保留 14 天）交付 QA：
+	- `desktop-qa-<X.Y.Z>-macos-arm64`（`Agnes-Harness-macos-arm64.dmg`）
+	- `desktop-qa-<X.Y.Z>-macos-x64`（`Agnes-Harness-macos-x64.dmg`）
+	- `desktop-qa-<X.Y.Z>-windows-x64`（`Agnes-Harness-windows-x64-setup.exe`）
+	- `desktop-qa-<X.Y.Z>-manifest`（`desktop-update.json` 与 `SHA256SUMS.txt`）
+9. 提测期间发现的 Bug 直接提 PR 合入 `release/v<X.Y.Z>`（不合入新需求），需要回归安装包时重新触发一次 `dry_run: true`。
+
+## QA 签收后合入 `main`
+
+1. 提测通过后，提交 `release/v<X.Y.Z> -> main` 的发布 PR，并在描述中附上提测签收结论、Dry Run 链接与全量 CI 链接。
+2. 审核通过后使用 **Squash and merge** 合入 `main`（保持 `main` 一版一条发布记录），等待 `main` 上的 `ci` 流水线全部通过。
 
 ## 推送 Tag 触发云端打包草稿
 
@@ -177,6 +195,20 @@ git push origin desktop-v0.1.1
 3. 抽检无误后，在 Draft Release 页面核对发布说明，勾选 **Set as the latest release**，点击 **Publish release** 正式对外发布。
 
 发布为 Latest 后，已安装 `0.1.1` 及以上版本的客户端会在启动 15 秒后以及之后每 6 小时检查 `https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/desktop-update.json`，完成内置 Ed25519 公钥验签、后台下载对应平台安装包与 SHA-256 校验，并在侧边栏弹出安装提示。旧版 `0.1.0` 尚未内置自动更新器，用户需手动下载安装一次 `0.1.1`。
+
+## 发布后回流与对齐 `develop`
+
+合入 `main` 并完成发布后，立即执行以下收尾步骤，避免测试期修复在下版复发或下次发版出现假冲突：
+
+1. 先拉取最新远端引用，确保 `origin/main` 指向刚合入的新版本提交：
+
+```sh
+git fetch origin main develop release/v<X.Y.Z>
+```
+
+2. 将 `release/v<X.Y.Z>` 以普通合并合回 `develop`，把测试期 Bug 修复、`PUBLIC_PACKAGE_VERSION` 与 `release-notes.json` 带回 `develop`。
+3. 核对 `git diff origin/release/v<X.Y.Z>..origin/main`：若输出为空，说明 `main` 没有额外热修，执行 `git merge -s ours origin/main -m "chore: sync develop with main (#<PR>)"` 对齐共同祖先；若输出非空，则执行常规 `git merge origin/main` 保留热修。
+4. 删除已发布的 `release/v<X.Y.Z>` 分支（`desktop-v<X.Y.Z>` Tag 会永久保留发布快照）。
 
 ## 本地打包与测试
 
