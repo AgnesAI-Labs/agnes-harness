@@ -766,7 +766,7 @@ it('projects list truncation across UTF-8/UTF-16 boundaries without decoding cap
     }
 
     // job_list, pty_list and unattended turn_stopping also read metadata without decoding captures.
-    const jobListTool = createJobTools(jobs).find((t) => t.name === 'job_list')!
+    const [jobListTool] = createJobTools(jobs)
     const ptyListTool = createPtyTools(jobs).find((t) => t.name === 'pty_list')!
     const hooks = jobHooks(jobs)
     const jobListRes = await jobListTool.execute({}, tool)

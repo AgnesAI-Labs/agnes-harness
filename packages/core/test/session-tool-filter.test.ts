@@ -144,7 +144,7 @@ describe('session tool filter: request and merge', () => {
 
 /** The whole text of each short description, since that text is what the model is given. */
 const SHORT: Record<string, string> = {
-  read: 'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local PNG/JPEG images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
+  read: 'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local single-frame PNG/JPEG/WebP/GIF images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
   write:
     'Create or overwrite a file with content. Read a nonempty existing file before overwriting it, or use edit. Set allowShrink:true only when intentionally shrinking a file by more than half.',
   edit: 'Replace unique text in a file. Pass old_string/new_string for one edit, or edits:[{oldText,newText}] to apply multiple edits in sequence. Each search string must match exactly one location; include surrounding lines if needed.',
@@ -152,7 +152,7 @@ const SHORT: Record<string, string> = {
     'Run a command in the session shell. Long output may be truncated. Set timeoutMs within the deployment limit; foreground timeouts stop the process group (exit 124) unless timeoutToBackground:true. Use background:true or timeoutToBackground:true for long jobs, and job_output/job_list/job_kill to monitor or stop them. Foreground calls can reuse interpreter state; use persistent:false for a fresh command.',
   job_output:
     'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
-  job_list: "List this session's background shell jobs and persistent shells, with their status.",
+  job_list: "List this session's jobs and status. Set includeHistory:true for all retained jobs.",
   job_kill: 'Stop a background shell job and its process group by jobId.',
 }
 const FEW_CONTROLS =

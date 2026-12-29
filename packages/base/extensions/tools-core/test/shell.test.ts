@@ -93,7 +93,7 @@ describe('shell observation window with a live job registry', () => {
         const id = h.jobs.list(h.ctx)[0]!.id
         expect(result.details).toMatchObject({ jobId: id, status: 'running' })
         h.emit({ stream: 'stdout', text: 'request handled\n' })
-        const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+        const [, output] = createJobTools(h.jobs)
         expect(textOf(await output.execute({ jobId: id }, h.ctx))).toContain('request handled')
         const hookCtx: HookContext = { ...h.ctx, replayed: false, unattended: true }
         const hooks = jobHooks(h.jobs)
@@ -199,7 +199,7 @@ describe('shell observation window with a live job registry', () => {
     }
     const jobOutput = async (h: Setup, stdout: string) => {
       const { jobId } = (await moved(h, stdout)).details as { jobId: string }
-      const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+      const [, output] = createJobTools(h.jobs)
       return output.execute({ jobId }, h.ctx)
     }
     const withoutJobs = (h: Setup, stdout: string, timedOut: boolean) => {
@@ -306,7 +306,7 @@ describe('shell observation window with a live job registry', () => {
   it('lets job_output wait up to five minutes, returning as soon as the job ends', async () => {
     const h = setup()
     try {
-      const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+      const [, output] = createJobTools(h.jobs)
       expect(Value.Check(output.parameters, { jobId: 'j', waitMs: 300_000 })).toBe(true)
       expect(Value.Check(output.parameters, { jobId: 'j', waitMs: 300_001 })).toBe(false)
       expect(output.description).toContain('waits up to 5 minutes')
@@ -1152,7 +1152,7 @@ describe('shell near the turn deadline', () => {
     )
     expect(one).toMatch(/; use job_output with jobId job-1$/)
     expect(one).not.toMatch(/job_list|job_kill/)
-    // job_list takes no arguments, so it is never told the job id.
+    // job_list does not take a job id.
     const hint = async (offered: string[]) => {
       offer(offered)
       const args = { command: 'make', timeoutMs: 600_000, timeoutToBackground: true }
@@ -1207,10 +1207,10 @@ describe('shell near the turn deadline', () => {
     const { tool, jobs, view, waits } = jobsFor('running')
     vi.spyOn(jobs, 'syncChildren').mockResolvedValue(undefined as never)
     vi.spyOn(jobs, 'output').mockReturnValue({ ...view, startedAt: NOW, cursor: 'c', gap: false } as never)
-    const output = createJobTools(jobs).find((t) => t.name === 'job_output')
+    const [, output] = createJobTools(jobs)
     const near = { timeLimitMs: 600_000, deadlineAt: NOW + 40_000 }
-    await output?.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext({ turnTimeLimit: near }))
-    await output?.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext())
+    await output.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext({ turnTimeLimit: near }))
+    await output.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext())
     // Half of 40 s left less the 30 s margin; without a time limit the asked wait stands.
     expect(waits).toEqual([5_000, 60_000])
     // 6 minutes of a 30-minute turn left (margin 90 s): a shell wait and a job_output wait both end at 135 s.
@@ -1219,7 +1219,7 @@ describe('shell near the turn deadline', () => {
       turnTimeLimit: { timeLimitMs: 1_800_000, deadlineAt: NOW + 360_000 },
     })
     await tool.execute({ command: 'make world', timeoutMs: 600_000, timeoutToBackground: true }, later)
-    await output?.execute({ jobId: 'job-1', waitMs: 300_000 }, later)
+    await output.execute({ jobId: 'job-1', waitMs: 300_000 }, later)
     expect(waits).toEqual([5_000, 60_000, 135_000, 135_000])
   })
 })

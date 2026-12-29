@@ -863,6 +863,9 @@ it('lists background jobs and only counts the foreground commands whose results 
     expect(await listed()).toBe('No jobs.')
     await foreground('ls 1')
     expect(await listed()).toBe('1 other finished job not listed; job_output still reads it by id.')
+    const expanded = await list!.execute({ includeHistory: true }, tool)
+    expect((expanded.content[0] as { text: string }).text).toContain('completed exit=0 ls 1')
+    expect(await listed()).toBe('1 other finished job not listed; job_output still reads it by id.')
     const build = await jobs.start('make build', tool.cwd, call('build'))
     const tests = await jobs.start('make check', tool.cwd, call('tests'))
     const server = await jobs.start('serve', tool.cwd, call('server'))
@@ -925,7 +928,14 @@ it('keeps every job and field in the structured list', async () => {
     for (let n = 0; n < 7; n++) await opened[n]!.end(n === 3 ? 2 : 0)
     await jobs.kill(tool, started[7]!.id)
     const [list] = createJobTools(jobs)
-    expect((await list!.execute({}, tool)).structured).toEqual({
+    const brief = await list!.execute({}, tool)
+    const expanded = await list!.execute({ includeHistory: true }, tool)
+    const first = started[0]!.id
+    expect((brief.content[0] as { text: string }).text).not.toContain(first)
+    expect((expanded.content[0] as { text: string }).text).toContain(first)
+    expect((expanded.content[0] as { text: string }).text.split('\n')).toHaveLength(started.length)
+    expect(expanded.structured).toEqual(brief.structured)
+    expect(brief.structured).toEqual({
       jobs: started.map((job, n) =>
         receipt(
           job,

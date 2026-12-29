@@ -27,9 +27,12 @@ function codec(): Codec | undefined {
   }
 }
 
-export function localImageMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | undefined {
+export function localImageMime(bytes: Uint8Array) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  const header = String.fromCharCode(...bytes.subarray(0, 12))
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'image/gif'
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'image/webp'
   return undefined
 }
 
@@ -127,7 +130,7 @@ export async function readLocalImage(
   const mimeType = localImageMime(bytes)
   if (!mimeType)
     return fail(
-      'Only PNG and JPEG images are supported; convert a copy to single-frame PNG/JPEG.',
+      'Only single-frame PNG, JPEG, WebP and GIF images are supported; convert a copy to single-frame PNG/JPEG.',
       'FS_IMAGE_FORMAT',
     )
   if (mimeType === 'image/png' && animatedPng(bytes))
@@ -152,13 +155,10 @@ export async function readLocalImage(
       check(ctx.signal, deadline)
       const width = metadata.width ?? 0,
         height = metadata.height ?? 0
-      if (
-        metadata.format !== (mimeType === 'image/png' ? 'png' : 'jpeg') ||
-        width < 1 ||
-        height < 1 ||
-        (metadata.pages ?? 1) !== 1
-      )
-        return fail('The image is invalid or animated; export a valid single-frame PNG/JPEG and retry.')
+      if ((metadata.pages ?? 1) !== 1)
+        return fail('Animated images are unsupported; export one frame as PNG/JPEG.', 'FS_IMAGE_FORMAT')
+      if (metadata.format !== mimeType.slice('image/'.length) || width < 1 || height < 1)
+        return fail('The image is invalid; export a valid single-frame PNG/JPEG and retry.')
       const plan = rasterDecodePlan(width, height, metadata)
       if (!plan)
         return fail('The image sample depth is unsupported; export an 8-bit PNG/JPEG.', 'FS_IMAGE_FORMAT')
@@ -186,13 +186,12 @@ export async function readLocalImage(
           .rotate()
           .resize({ width: targetWidth, height: targetHeight, fit: 'inside', withoutEnlargement: true })
           .timeout({ seconds: Math.max(1, Math.ceil((deadline - performance.now()) / 1000)) })
-        const output = await (mimeType === 'image/png'
-          ? resized.png()
-          : resized.jpeg({ quality: 85 })
-        ).toBuffer()
+        // Normalize GIF and WebP to PNG to preserve transparency and the existing wire formats.
+        const jpeg = mimeType === 'image/jpeg'
+        const output = await (jpeg ? resized.jpeg({ quality: 85 }) : resized.png()).toBuffer()
         check(ctx.signal, deadline)
         if (output.length <= policy.maxBytes)
-          return ctx.session.imageInput!({ bytes: output, mimeType, name })
+          return ctx.session.imageInput!({ bytes: output, mimeType: jpeg ? 'image/jpeg' : 'image/png', name })
         targetWidth = Math.floor(targetWidth * 0.7)
         targetHeight = Math.floor(targetHeight * 0.7)
       }

@@ -102,22 +102,25 @@ export function jobLine(job: JobFacts, cwd: string, now: number): string {
 /**
  * The job list the model reads: every job still in use, then the background jobs that finished last,
  * then how many finished jobs are left out. Every shell command is registered as a job, so a finished
- * command whose own call already returned its result is only counted: it would crowd the others out.
+ * command whose own call already returned its result is only counted unless history is requested.
  */
 export function jobListText(
   jobs: readonly JobFacts[],
   cwd: string,
   now: number,
-  outputOffered = true,
+  {
+    outputOffered = true,
+    includeHistory = false,
+  }: { outputOffered?: boolean; includeHistory?: boolean } = {},
 ): string {
   if (!jobs.length) return 'No jobs.'
   const finished = jobs.filter((job) => !job.alive)
-  const recent = finished
-    .filter((job) => !job.shownInline)
-    .sort((a, b) => (a.endedAt ?? now) - (b.endedAt ?? now))
-    .slice(-LISTED_FINISHED)
-  const lines = [...jobs.filter((job) => job.alive), ...recent].map((job) => jobLine(job, cwd, now))
-  const rest = finished.length - recent.length
+  const ordered = (includeHistory ? finished : finished.filter((job) => !job.shownInline)).sort(
+    (a, b) => (a.endedAt ?? now) - (b.endedAt ?? now),
+  )
+  const shown = includeHistory ? ordered : ordered.slice(-LISTED_FINISHED)
+  const lines = [...jobs.filter((job) => job.alive), ...shown].map((job) => jobLine(job, cwd, now))
+  const rest = finished.length - shown.length
   if (rest) {
     const advice = outputOffered ? `; job_output still reads ${rest === 1 ? 'it' : 'them'} by id` : ''
     lines.push(`${rest} other finished job${rest === 1 ? '' : 's'} not listed${advice}.`)
@@ -142,13 +145,19 @@ export function createJobTools(jobs: ShellJobs) {
     defineTool({
       name: 'job_list',
       description:
-        "List this session and lane's background shell jobs, PTYs, persistent shells and child agents: everything still running, and the five that finished last.",
-      parameters: Type.Object({}, { additionalProperties: false }),
+        "List this session and lane's background shell jobs, PTYs, persistent shells and child agents: everything still running, and the five that finished last. Set includeHistory:true to list all retained jobs, including finished foreground commands.",
+      parameters: Type.Object(
+        { includeHistory: Type.Optional(Type.Boolean()) },
+        { additionalProperties: false },
+      ),
       meta,
-      async execute(_args, ctx) {
+      async execute(args, ctx) {
         await jobs.syncChildren(ctx)
         const offer = ctx.tools?.availability?.('job_output').status
-        const text = jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now(), !offer || offer === 'offered')
+        const text = jobListText(jobs.listFacts(ctx), ctx.cwd, Date.now(), {
+          outputOffered: !offer || offer === 'offered',
+          includeHistory: args.includeHistory === true,
+        })
         // A kill at the container's memory limit that no result has reported yet goes after this one.
         return withOomLines(
           await guardedResult(ctx, text, {
@@ -256,7 +265,7 @@ export function createJobTools(jobs: ShellJobs) {
         }
       },
     }),
-  ]
+  ] as const
 }
 const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },

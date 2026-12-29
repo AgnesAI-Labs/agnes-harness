@@ -160,7 +160,7 @@ it.each([
         if (call === 2) await job.end(3)
       }
       const script = [toolTurn('read', { path: 'a' }), textTurn('answer'), textTurn('answer with the result')]
-      const tools = offered ? [readTool(), ...(createJobTools(jobs) as ToolDef[])] : [readTool()]
+      const tools = offered ? [readTool(), ...createJobTools(jobs)] : [readTool()]
       const { requests } = await runTurn(jobs, script, tools, { unattended, during })
       expect(requests).toHaveLength(count)
       const about = requests.map((request) => texts(request).filter((text) => text.includes(job.id)))
@@ -201,7 +201,7 @@ it('never reminds the model about repeating itself while it polls a running job,
     let now = Date.parse('2026-11-09T08:00:00Z')
     vi.spyOn(Date, 'now').mockImplementation(() => now)
     const job = await backgroundJob(jobs)
-    const [, output] = createJobTools(jobs) as ToolDef[] as [ToolDef, ToolDef]
+    const [, output] = createJobTools(jobs)
     let polls = 0
     const poll = {
       ...output,
