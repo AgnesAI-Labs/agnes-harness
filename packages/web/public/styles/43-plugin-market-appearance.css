@@ -239,6 +239,10 @@
     border-radius: var(--radius-md);
     background: var(--agnes-bg-fill);
   }
+  /* Keep Undo above the startup notice, which spans the bottom of narrow windows. */
+  body:has(.agnes-doctor-notice) .market-pin-feedback {
+    bottom: calc(max(1.25rem, env(safe-area-inset-bottom)) + 6rem);
+  }
   .market-pin-feedback > span:first-child {
     flex: 1;
   }
