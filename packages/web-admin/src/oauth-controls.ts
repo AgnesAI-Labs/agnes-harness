@@ -13,6 +13,71 @@ import { createElement } from 'react'
 
 type UiButton = { button: HTMLButtonElement; host: HTMLElement; dispose?: () => void }
 type UiField = { field: HTMLLabelElement; input: HTMLInputElement; host: HTMLElement; dispose?: () => void }
+type DesktopOpenLink = (href: string) => void
+type BrowserLauncher = { open(url: URL): void; discard(): void }
+
+function desktopOpenLink(): DesktopOpenLink | undefined {
+  if (typeof window === 'undefined') return undefined
+  const bridge = (window as Window & { agnesDesktopOpenLink?: unknown }).agnesDesktopOpenLink
+  return typeof bridge === 'function' ? (bridge as DesktopOpenLink) : undefined
+}
+
+function createBrowserLauncher(loginMethod: 'browser' | 'device_code'): BrowserLauncher {
+  if (loginMethod !== 'browser' || typeof window === 'undefined') return { open() {}, discard() {} }
+  const desktopOpen = desktopOpenLink()
+  let popup: Window | null = null
+  const closeWindow = (handle: Window | null) => {
+    if (!handle) return
+    try {
+      if (!handle.closed) handle.close()
+    } catch {}
+  }
+  if (!desktopOpen && typeof window.open === 'function') {
+    try {
+      popup = window.open('about:blank', '_blank')
+    } catch {
+      popup = null
+    }
+    if (popup) {
+      try {
+        popup.opener = null
+      } catch {
+        closeWindow(popup)
+        popup = null
+      }
+    }
+  }
+  let launched = false
+  return {
+    open(url) {
+      if (launched) return
+      launched = true
+      if (desktopOpen) {
+        try {
+          desktopOpen(url.href)
+        } catch {}
+        return
+      }
+      const target = popup
+      popup = null
+      if (!target) return
+      try {
+        if (!target.closed) {
+          target.opener = null
+          target.location.replace(url.href)
+        }
+      } catch {
+        closeWindow(target)
+      }
+    },
+    discard() {
+      launched = true
+      const pending = popup
+      popup = null
+      closeWindow(pending)
+    },
+  }
+}
 
 /**
  * OAuth keeps its public controller API for the settings state machine, but its visible actions
@@ -103,6 +168,8 @@ export function oauthControls(
   parent.append(panel)
   let controller: AbortController | undefined
   let operationId: string | undefined
+  let launcher: BrowserLauncher | undefined
+  let running = false
   let allowedHosts = new Set<string>()
   const providerHosts: Record<string, string[]> = {
     'openai-codex': ['auth.openai.com'],
@@ -112,9 +179,14 @@ export function oauthControls(
     xai: ['auth.x.ai', 'accounts.x.ai'],
   }
   const clear = () => {
+    const cancelHandledByRun = running
+    running = false
+    launcher?.discard()
+    launcher = undefined
     controller?.abort()
     controller = undefined
-    if (operationId) void client.oauth({ action: 'cancel', operationId }).catch(() => {})
+    if (operationId && !cancelHandledByRun)
+      void client.oauth({ action: 'cancel', operationId }).catch(() => {})
     operationId = undefined
     answer.value = ''
     prompt.hidden = true
@@ -143,6 +215,9 @@ export function oauthControls(
       }
       return
     }
+    const ownLauncher = createBrowserLauncher(loginMethod)
+    launcher = ownLauncher
+    running = true
     try {
       allowedHosts = new Set(providerHosts[provider.id] ?? [])
       callbacks.pending(true)
@@ -171,6 +246,7 @@ export function oauthControls(
             link.target = '_blank'
             link.rel = 'noopener noreferrer'
             link.textContent = tr('settings.oauth.openLoginPage', { provider: provider.label })
+            if (controller === own) ownLauncher.open(url)
           },
           prompt: (value, signal) =>
             new Promise<string>((resolve, reject) => {
@@ -217,7 +293,12 @@ export function oauthControls(
             }),
         },
       )
-      if (controller !== own || own.signal.aborted) return
+      if (controller !== own || own.signal.aborted) {
+        if (result.operationId)
+          void client.oauth({ action: 'cancel', operationId: result.operationId }).catch(() => {})
+        return
+      }
+      running = false
       status.textContent = tr('settings.oauth.completed')
       status.removeAttribute('aria-busy')
       links.replaceChildren()
@@ -235,7 +316,10 @@ export function oauthControls(
         )
       }
     } finally {
+      ownLauncher.discard()
+      if (launcher === ownLauncher) launcher = undefined
       if (controller === own) {
+        running = false
         callbacks.pending(false)
         browser.disabled = false
         device.disabled = false
