@@ -534,7 +534,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await expect
         .poll(() => screenshot.evaluate((image: HTMLImageElement) => image.naturalWidth))
         .toBeGreaterThan(0)
-      await expect(cards.first().locator('img')).toBeVisible()
+      await expect(cards.first().locator('.market-scenario')).toBeVisible()
       // Equal-height rows can pass a column count check. Require the next card to use the shortest column.
       await expect
         .poll(() =>
@@ -563,6 +563,17 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await page.keyboard.press('Escape')
       await expect(fullSize).toHaveCount(0)
       await expect(gallery).toBeVisible()
+      const checkOverview = async (card: typeof official) => {
+        await card.locator('.plugins-page-card-title').click()
+        const detail = page.getByTestId('market-details')
+        await expect(detail).toBeVisible()
+        await expect(page.locator('[data-push-surface]').filter({ has: detail })).toBeVisible()
+        await expect(page.getByRole('dialog')).toHaveCount(0)
+        await page.getByTestId('market-back').click()
+        await expect(gallery).toBeVisible()
+        await expect(detail).toHaveCount(0)
+      }
+      await checkOverview(official)
       const bookmark = official.locator('footer [data-market-pin]')
       const favorites = page.getByTestId('market-favorites')
       await bookmark.click()
@@ -586,6 +597,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await expect(gallery).toBeVisible()
       await selectFilter(sourceFilter, text.local)
       await expect(local).toBeVisible()
+      await checkOverview(local)
       await expect(official).toHaveCount(0)
       await expect(cards).toHaveCount(0)
       await selectFilter(sourceFilter, text.official)
@@ -596,7 +608,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await expect(gallery.getByTestId('market-featured')).toHaveCount(0)
       await expect(names).toHaveText([observerTitle[locale], archiveTitle[locale], stationTitle[locale]])
       await expect(page.getByTestId('market-card')).toHaveCount(0)
-      await cards.first().locator('img').click()
+      await cards.first().locator('.market-scenario').click()
       await expect(
         page
           .getByTestId('community-details')

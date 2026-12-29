@@ -83,6 +83,7 @@ export type PluginPage =
         | 'external-enable'
         | 'external-disable'
         | 'market'
+        | 'market-overview'
         | 'skill-market'
         | 'skill'
         | 'mcp'
@@ -99,6 +100,7 @@ const ITEM_KINDS = [
   'external-enable',
   'external-disable',
   'market',
+  'market-overview',
   'skill-market',
   'skill',
   'mcp',
@@ -142,6 +144,7 @@ export function pluginPageTab(page: PluginPage): PluginTab | undefined {
     case 'external-enable':
     case 'external-disable':
       return 'plugins'
+    case 'market-overview':
     case 'market':
       return 'market'
     case 'skill':

@@ -119,7 +119,7 @@ export function useMarketPins(storageKey: string | undefined, t: Text) {
     pins,
     toggle,
     focusPin,
-    toggleInDrawer: (id: string, name: string) => toggle(id, name, false),
+    toggleInDetail: (id: string, name: string) => toggle(id, name, false),
     feedback: change && (
       <div className="market-pin-feedback" role="status">
         <span>

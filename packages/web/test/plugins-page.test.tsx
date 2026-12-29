@@ -521,7 +521,15 @@ it('groups marketplace releases and opens or installs the selected release', asy
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   try {
-    flushSync(() => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    flushSync(() =>
+      root.render(
+        createElement(
+          PushStack,
+          { rootTitle: 'Market' },
+          createElement(MarketTab, { view, t: (key) => key }),
+        ),
+      ),
+    )
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
     expect(host.textContent).not.toContain('Hidden example')
     expect(host.querySelector('[data-testid="market-card"] footer .agh-meta')?.textContent).toBe('Tools')

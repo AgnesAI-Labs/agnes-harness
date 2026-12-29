@@ -1,5 +1,13 @@
 @layer app {
-  /* Both catalogs share one review surface. The drawer is portalled outside the market panel. */
+  .market-overview {
+    width: min(100%, 46rem);
+    margin-inline: auto;
+    padding: var(--s16);
+    display: grid;
+    gap: var(--s16);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The community drawer is portalled outside the market panel. */
   .agh-drawer-layer .ant-drawer-content-wrapper:has(.market-details) {
     max-width: min(25.3125rem, 100vw);
   }
