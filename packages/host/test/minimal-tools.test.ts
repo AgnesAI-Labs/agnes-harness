@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -191,9 +200,12 @@ it.each(['read-only', 'workspace-write', 'full-access'] as const)(
     const denied = permission === 'read-only'
     // Under workspace-write a command waits for a person, so only the other two run one.
     const command = permission !== 'workspace-write' && process.platform !== 'win32'
-    // Not the data folder of AGH: a sandbox hides that one from the tools.
-    const cwd = mkdtempSync(join(tmpdir(), 'agnes-minimal-work-'))
-    roots.push(cwd)
+    // Not the data folder of AGH: a sandbox hides that one from the tools. A folder below one of our own,
+    // since Windows refuses a workspace whose inherited permissions differ from those of its parent.
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-minimal-work-')))
+    roots.push(base)
+    const cwd = join(base, 'work')
+    mkdirSync(cwd)
     const { host, run } = await open(
       [
         call('write', { path: 'made.txt', content: 'made by write' }),
