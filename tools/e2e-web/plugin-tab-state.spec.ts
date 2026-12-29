@@ -51,14 +51,19 @@ test('plugin tabs align while both catalogs keep sticky controls and the light r
     scrollport.evaluate((element, position) => {
       element.scrollTop = position
     }, top)
-  const tabTop = async () => (await tablist.boundingBox())?.y ?? -1
-  const installedTabTop = await tabTop()
+  const strip = tabs.locator(':scope > .agh-scroll-tabs-viewport')
+  const frame = async () =>
+    strip.evaluate((el) => {
+      const { x, y, width } = el.getBoundingClientRect()
+      return { x, y, width }
+    })
+  const installedFrame = await frame()
   const installedContentTop = (await panel.getByTestId('plugin-browser').boundingBox())?.y ?? -1
   for (const tab of ['market', 'skills', 'mcp', 'review', 'plugins']) {
     const button = page.getByRole('tab').filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
     await button.click()
     await expect(button).toHaveAttribute('aria-selected', 'true')
-    await expect.poll(tabTop).toBeCloseTo(installedTabTop, 0)
+    expect(await frame()).toEqual(installedFrame)
     if (tab === 'skills') {
       const selected = page.getByTestId('skills-segment-toolbar').getByRole('tab', { selected: true })
       const { color, backgroundColor } = await selected.evaluate((element) => {
