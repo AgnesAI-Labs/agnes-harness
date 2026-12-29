@@ -74,9 +74,10 @@ function overlayCatalog(
   snapshot: CommunitySnapshot,
   overrides: ReturnType<typeof indexedCommunityCatalog>,
 ): CommunitySnapshot {
-  const { collections: declared, featured, ...official } = snapshot
+  const { collections: declared, featured, showcases, ...official } = snapshot
   // A local override must not inherit an official recommendation for the same package ID.
   const replaced = new Set(overrides.items.map((item) => item.id))
+  const examples = showcases?.filter(({ id }) => !replaced.has(id))
   const retained = featured?.filter((id) => !replaced.has(id))
   const byId = new Map(official.items.map((item) => [item.id, item]))
   for (const item of overrides.items) byId.set(item.id, item)
@@ -87,6 +88,7 @@ function overlayCatalog(
   )
   const merged = {
     ...official,
+    ...(examples?.length ? { showcases: examples } : {}),
     ...(retained?.length ? { featured: retained } : {}),
     items,
     totalReported: items.length,

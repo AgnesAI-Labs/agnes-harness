@@ -928,3 +928,33 @@ it('does not wedge manual refresh on a backward wall-clock jump and aligns in-me
   expect(recovered).toMatchObject({ state: 'ready', error: null })
   expect(network).toHaveBeenCalledTimes(callsAtLimit + 1)
 })
+
+it('projects reviewed showcases only in v4 and ignores invalid, duplicate and unlisted rows', async () => {
+  const example = { id: entry().name, icon: 'code', zh: ['甲', '乙', '丙'], en: ['A', 'B', 'C'] }
+  const showcases = [
+    { ...example, id: 'unlisted' },
+    { ...example, en: ['partial'] },
+    { id: example.id, gallery: [{ thumb: '../etc', src: 'https://example.org' }] },
+    example,
+    { ...example, icon: 'send' },
+  ]
+  const data = { ...index(), metadata: { showcases } }
+  const { owner } = await setup(async () => Response.json(data))
+  const ready = await owner.refresh()
+  expect(projectCommunitySnapshot(ready, 4).showcases).toEqual([example])
+  for (const version of [2, 3] as const)
+    expect(projectCommunitySnapshot(ready, version).showcases).toBeUndefined()
+})
+
+it('retains a gallery and its localized fallback without exposing the publishing marker', async () => {
+  const example = {
+    id: entry().name,
+    icon: 'code',
+    zh: ['甲', '乙', '丙'],
+    en: ['A', 'B', 'C'],
+    gallery: [{ thumb: 'a'.repeat(64), src: 'b'.repeat(64) }],
+  }
+  const showcases = [{ ...example, factoryDigest: 'f'.repeat(64) }]
+  const { owner } = await setup(async () => Response.json({ ...index(), metadata: { showcases } }))
+  expect(projectCommunitySnapshot(await owner.refresh(), 4).showcases).toEqual([example])
+})

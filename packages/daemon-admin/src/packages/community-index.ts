@@ -3,6 +3,7 @@ import {
   PackageCollectionSummary as PackageCollectionSummarySchema,
   PackageCommunityProvides,
   PackageCommunityPublishTimestamp,
+  PackageMarketShowcase,
 } from '@agnes/protocol/gen/package-admin'
 import {
   type CommunityItem,
@@ -79,6 +80,7 @@ function declaredCollections(raw: unknown, knownNames: ReadonlySet<string>): Pac
 export function indexedCommunityCatalog(value: unknown): {
   items: CommunityItem[]
   featured?: string[]
+  showcases?: PackageMarketShowcase[]
   collections?: PackageCollectionSummary[]
 } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid index')
@@ -150,7 +152,21 @@ export function indexedCommunityCatalog(value: unknown): {
     }
   })
   // Only the official index controls placement. Ignore a broken selection without losing the catalog.
-  const selection = (index.metadata as Record<string, unknown> | null)?.featured
+  const metadata = index.metadata as Record<string, unknown> | null
+  const showcases: PackageMarketShowcase[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(metadata?.showcases)) {
+    for (const value of metadata.showcases) {
+      if (!value || typeof value !== 'object') continue
+      // The factory uses this marker to preserve manual edits. It is not client data.
+      const { factoryDigest: _marker, ...presentation } = value
+      const row = validateAgainst<PackageMarketShowcase>(PackageMarketShowcase, presentation)
+      if (!row.ok || !names.has(row.value.id) || seen.has(row.value.id)) continue
+      seen.add(row.value.id)
+      showcases.push(row.value)
+    }
+  }
+  const selection = metadata?.featured
   const featured =
     Array.isArray(selection) &&
     selection.length > 0 &&
@@ -169,6 +185,7 @@ export function indexedCommunityCatalog(value: unknown): {
   const catalog = {
     items,
     ...(featured ? { featured } : {}),
+    ...(showcases.length ? { showcases } : {}),
     ...(collections?.length ? { collections } : {}),
   }
   const snapshot = {

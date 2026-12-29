@@ -115,7 +115,7 @@ export function projectCommunitySnapshot(
   wireVersion: 2 | 3 | 4,
   daemonVersion: Semver | null = null,
 ): WireSnapshot {
-  const { collections: declaredCollections, featured, ...rest } = snapshot
+  const { collections: declaredCollections, featured, showcases, ...rest } = snapshot
   const items = snapshot.items.map((item) => {
     if (!item.versions) return item
     return {
@@ -143,6 +143,7 @@ export function projectCommunitySnapshot(
   return {
     ...rest,
     items,
+    ...(wireVersion === 4 && showcases?.length ? { showcases } : {}),
     ...(wireVersion === 4 && featured?.length ? { featured } : {}),
     ...(collections?.length ? { collections } : {}),
   }

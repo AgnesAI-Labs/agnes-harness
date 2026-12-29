@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Indexed community catalog v4 adds optional `communityIndex.featured` to list and refresh results. Request `communityVersion: 4` only when `packages.community-discovery.v4` is advertised. IDs refer to the ordered editorial selection in the official index. Bare IDs select indexed packages. The `official:` prefix selects a built-in or official catalog entry by exact package name. Clients skip unavailable entries and apply no featured placement when the list is missing or empty. This affects discovery only. Versions 2 and 3 omit this field.
+- Indexed community catalog v4 adds optional `communityIndex.featured` and `communityIndex.showcases` to list and refresh results. Request `communityVersion: 4` only when `packages.community-discovery.v4` is advertised. IDs refer to the ordered editorial selection in the official index. Bare IDs select indexed packages. The `official:` prefix selects a built-in or official catalog entry by exact package name. Clients skip unavailable entries and apply no featured placement when the list is missing or empty. This affects discovery only. Showcases supply localized examples or WebP digests for indexed packages only. Versions 2 and 3 omit both fields.
 
 - Account model editing is opt-in. Clients request `modelEditor: true` on `config.providers` and use `config.test.previewOnly`, `config.save.modelSelection` and `config.save.modelLimitResets` only when advertised. Clients can also request `explicitModelRemovals: true` alongside `modelEditor: true`. Provider rows advertise only requested capabilities supported by the host. On invalid params, the SDK retries discovery with just `modelEditor: true`, then with `{}`. It never retries saves automatically.
 
