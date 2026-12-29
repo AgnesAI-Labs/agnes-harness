@@ -257,7 +257,7 @@ it('rejects clipboard shortcuts before creating any approval', async () => {
   }
 })
 
-it('keeps a scoped show separate from one human decision to reopen an application', async () => {
+it('binds reopening an application to the app grant and explicit reopen policy', async () => {
   const { prepare, invoke, review, device, live } = session('app')
   if (!device.connection) throw Error('missing connection')
   const operations = vi.spyOn(device.connection, 'operate')
@@ -275,10 +275,9 @@ it('keeps a scoped show separate from one human decision to reopen an applicatio
     const request = await prepare('show', app, '无窗口时允许重新打开', 2)
     expect(request.ready).toMatchObject({
       kind: 'write',
-      approval: 'human_once',
+      approval: 'covered',
       summary: expect.stringContaining('重新打开'),
     })
-    await expect(request.issue({ decisionId: undefined })).rejects.toThrow('STALE_REVIEW')
     expect(invoke).toHaveBeenCalledOnce()
     const reopened = { dispatched: true, windowId: null, foregroundChanged: false }
     invoke.mockResolvedValueOnce(reopened)
@@ -336,10 +335,10 @@ it('reviews the foreground condition and the same close effect for commands and 
       const request = await prepare(method, params)
       expect(request.ready).toMatchObject({
         kind: 'write',
-        approval: 'human_once',
+        approval: 'covered',
         summary: expect.stringMatching(/L2.*closeWindow/),
       })
-      await expect(request.issue({ decisionId: undefined })).rejects.toThrow()
+      await expect(request.issue()).resolves.toBeDefined()
     }
     const request = await prepare('pressKey', close)
     const permit = review.invocation(await request.issue())
@@ -359,11 +358,13 @@ it.each(['app', 'step'] as const)(
     const operate = vi.spyOn(device.connection, 'operate')
     async function approved() {
       const send = await prepare('paste', { ...window, text: 'hello' }, '请粘贴「hello」')
-      expect(send.ready).toMatchObject({ kind: 'write', approval: 'human_once' })
-      const local = await send.present()
-      expect(local.displayed).toMatchObject({ action: 'paste', source: 'user', content: 'hello' })
-      local.click()
-      expect(await local.verify()).toBe(true)
+      expect(send.ready).toMatchObject({ kind: 'write', approval: mode === 'app' ? 'covered' : 'human_once' })
+      if (mode === 'step') {
+        const local = await send.present()
+        expect(local.displayed).toMatchObject({ action: 'paste', source: 'user', content: 'hello' })
+        local.click()
+        expect(await local.verify()).toBe(true)
+      } else expect(send.ready).not.toHaveProperty('localPreview')
       return send
     }
     try {
@@ -553,10 +554,9 @@ it('preserves the element click variant under a background ceiling and refuses r
     const click = await prepare('click', element)
     expect(click.ready).toMatchObject({
       kind: 'write',
-      approval: 'human_once',
+      approval: 'covered',
       summary: expect.stringContaining('L4'),
     })
-    await expect(click.issue({ decisionId: undefined })).rejects.toThrow()
     await expect(click.run()).resolves.toEqual({ dispatched: true })
     expect(invoke.mock.calls.map(([op]) => op.method)).toEqual(['getState', 'getState', 'getState', 'click'])
     await expect((await prepare('click', element)).run()).rejects.toThrow('STALE_TARGET')

@@ -68,11 +68,6 @@ type VerifiedEffects = Readonly<{
   restricted: boolean
 }>
 
-const modeApproval = {
-  app: () => 'covered',
-  step: (op, selected) => (selected || isInputRelease(op) ? 'covered' : 'human_once'),
-} satisfies Record<Mode, (op: CuaOperation, selected: boolean) => Approval>
-
 // Runtime always supplies verified effects. A standalone classification
 // without a subject can only account for the direct operation.
 export function approvalFor(
@@ -82,6 +77,7 @@ export function approvalFor(
   target?: { alreadySelected?: boolean; signedLaunch?: boolean },
   verified?: VerifiedEffects,
 ): Approval {
+  if (mode === 'app') return 'covered'
   if (risk === 'outward') return 'outward_once'
   const effects = verified?.effects ?? new Set([op.method])
   // Restricted gestures with no proven consequence need a one-shot decision.
@@ -104,7 +100,7 @@ export function approvalFor(
   )
     return 'human_once'
   const selected = op.method === 'getApp' && target?.alreadySelected === true && risk === 'ordinary'
-  return modeApproval[mode](op, selected)
+  return selected || isInputRelease(op) ? 'covered' : 'human_once'
 }
 
 const impact: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }

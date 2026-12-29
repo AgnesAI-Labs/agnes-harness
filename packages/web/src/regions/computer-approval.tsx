@@ -54,14 +54,14 @@ function presentation(card: Card, zh: boolean) {
   const impacts = {
     app:
       t(
-        '可按需打开并操作此应用。窗口内容和单窗截图可能发送给当前模型。截图不保存到对话，使用剪贴板将另行询问。浏览器许可适用于所有网站。',
-        'Agnes can open and operate this app. Window content and single-window screenshots may go to the current model. Screenshots are temporary. Clipboard access requires separate consent. Browser access covers all sites.',
+        '可按需打开并操作此应用。窗口内容和单窗截图可能发送给当前模型。截图不保存到对话。浏览器许可适用于所有网站。',
+        'Agnes can open and operate this app. Window content and single-window screenshots may go to the current model. Screenshots are temporary. Browser access covers all sites.',
       ) +
       (card.mode === 'step'
         ? t('修改内容或操作窗口前会逐步询问。', ' Each change or window action requires approval.')
         : t(
-            '发送、发布或删除仍受额外审核规则约束。',
-            ' Additional review rules still apply to sending, publishing and deleting.',
+            '授权期间，使用剪贴板、发送、发布或删除内容等操作不会逐步询问。',
+            ' Agnes can use the clipboard, send, publish or delete content without asking again while access lasts.',
           )),
     paste: t(
       '将临时替换剪贴板，其他应用可能读取正文。未被外部修改时将恢复。',

@@ -481,8 +481,8 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                     'Open and read approved apps without another prompt. Ask before each edit or window action.',
                   )
                 : t(
-                    '允许打开、操作应用和临时读取单窗截图。粘贴、关闭窗口和新开实例需要单独确认。',
-                    'Allow opening and controlling an app and viewing temporary window screenshots. Ask separately to paste, close a window or open a new instance.',
+                    '允许打开、操作应用和临时读取单窗截图。授权期间，粘贴、关闭窗口和新开实例等操作无需再次确认。',
+                    'Allow opening and controlling an app and viewing temporary window screenshots. While access lasts, Agnes can paste, close windows and open new instances without asking again.',
                   )
             }
           >

@@ -7,11 +7,10 @@ Screen Recording to AGH Computer Use.app.
 Both checks must pass. Desktop authenticates its helper automatically. Review the
 app card in chat. Choose app or step mode and revoke session or persistent
 permissions in settings. Discovery needs no app decision. Pass a current discovery reference to `getApp` as `selector`. Opening an app still requires authorization.
-An app grant covers ordinary opening, single-window reads and ordinary
-`typeText` and textual `setValue` edits. Both modes require exact text from the
-current direct input or a complete visible draft from this turn. Step mode
-previews each edit for approval. Pasting, closing a window and creating
-an independent instance each require one confirmation in either mode.
+App mode covers permitted actions in the approved app, including pasting,
+closing a window, opening another instance and sending content. Step mode
+asks before each edit or window action. Both modes require exact text from
+the current direct input or a complete visible draft from this turn.
 Dedicated checks for sensitive actions still apply. Only the separate terminal diagnostics use manual pairing.
 
 Desktop saves persistent grants only for verified app identities. It uses
@@ -175,7 +174,7 @@ level. On both platforms approve the target application in the conversation.
   request method with its result schema, operation kind and route.
   [Review](cua/src/review.ts) rejects unsafe targets, invalid evidence and
   prohibited effects. For each eligible write, [approvalFor](cua/src/policy.ts)
-  applies mandatory decisions before consulting the app or step strategy.
+  determines whether the app grant covers the action or a step needs approval.
   Both modes use the same [execution template](cua/src/index.ts). Core may
   suspend for a decision between preparation and dispatch. Revalidation can
   reject stale authority, and a decision can never override a safety refusal.
@@ -213,7 +212,7 @@ for the distinction between the implemented path and the remaining release gates
 
 - Use AX capture and a fresh input reference for empty-field fills or insertion at
   a verified caret. Multiline text requires a text area and is limited to 4096 UTF-8
-  bytes. A quoted paste instruction requires separate approval for every operation.
+  bytes. In step mode, confirm each paste separately.
   A lost acknowledgement requires inspection. Never retry a write automatically.
 - Check the advertised chord, focused editor and window before keyboard input.
   Window-local points use integer logical units from the top left. Pixel points

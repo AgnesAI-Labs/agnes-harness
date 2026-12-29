@@ -232,7 +232,7 @@ function nativePeer(mode: Mode, socket: string) {
 
     await redeem(input, selection.signature)
     await (await pending)()
-    const approval = running ? undefined : once(peer, 'data')
+    const approval = running && mode === 'step' ? undefined : once(peer, 'data')
     const { helper, probe } = syntheticDesktop()
     const surface = { appHandle: 'editor-1', windowId: 'w' }
     const windows = [
@@ -264,6 +264,16 @@ function nativePeer(mode: Mode, socket: string) {
         return { appHandle: surface.appHandle, name: 'Editor', bundleId: record().bundle, running: true }
       }
       expect(params.appHandle).toBe(surface.appHandle)
+      if (method === 'launchApp') {
+        if (!approval) throw Error('Missing instance launch')
+        const signed = JSON.parse(String((await approval)[0]))
+        expect(signed).toMatchObject({ launch: true, operation: hash(op.operationId) })
+        await redeem(
+          `agh-desktop-instance-v1|${selection.signature}|${hash(op.operationId)}`,
+          signed.signature,
+        )
+        return { dispatched: true }
+      }
       if (method === 'listWindows') return windows
       expect(params.windowId).toBe(method === 'sendKeyEvent' ? undefined : surface.windowId)
       if (method === 'getState')
@@ -363,10 +373,9 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
       if (!('reviewId' in ready)) return ready
       expect(await review.recheck(call, ready.reviewId, cancel)).toEqual(ready)
       const needsStep =
-        request.method === 'paste' ||
-        (mode === 'step' &&
-          request.params.direction !== 'up' &&
-          ['typeText', 'sendKeyEvent', 'launchApp'].includes(request.method))
+        mode === 'step' &&
+        request.params.direction !== 'up' &&
+        ['typeText', 'paste', 'sendKeyEvent', 'launchApp'].includes(request.method)
       if (ready.kind === 'write') expect(ready.approval).toBe(needsStep ? 'human_once' : 'covered')
       const decisionId = needsStep ? randomUUID() : undefined
       if (needsStep && (request.method === 'paste' || request.method === 'typeText')) {
@@ -442,7 +451,7 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     expect(peer.changes).toEqual([])
     await ui.switchTo('one')
     const accept = await ui.action('Allow for this session')
-    expect(ui.shadow().textContent).toContain(mode === 'step' ? 'Each change' : 'Additional review')
+    expect(ui.shadow().textContent).toContain(mode === 'step' ? 'Each change' : 'without asking again')
     const [original, other, resumed] = ui.selections
     expect(original).toMatchObject({
       id: first.approvalDecisionId,
@@ -543,32 +552,43 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     expect(await selecting).toMatchObject({ appHandle, running: true })
     expect(ui.access.snapshot().grants).toHaveLength(2)
     const launchPrompt = prompt()
-    const declined = expect(
-      run('two', { method: 'launchApp', params: { appHandle } }, signal, launchPrompt),
-    ).rejects.toThrow('ACCESS_CANCELLED')
-    const reject = await ui.action('Reject')
-    expect(ui.shadow().textContent).toContain('Allow once')
-    reject()
-    await declined
-    expect(waits.at(-1)).toBe(launchPrompt.toolUseId)
-    expect(ui.selections.at(-1)).toMatchObject({
-      id: launchPrompt.approvalDecisionId,
-      revision: launchPrompt.approvalRevision,
-      toolUseId: launchPrompt.toolUseId,
-      deadline: launchPrompt.approvalExpiresAt,
-    })
+    const launch = run('two', { method: 'launchApp', params: { appHandle } }, signal, launchPrompt)
+    if (mode === 'app') {
+      await expect(launch).resolves.toEqual({ dispatched: true })
+      expect(waits).not.toContain(launchPrompt.toolUseId)
+    } else {
+      const declined = expect(launch).rejects.toThrow('ACCESS_CANCELLED')
+      const reject = await ui.action('Reject')
+      expect(ui.shadow().textContent).toContain('Allow once')
+      reject()
+      await declined
+      expect(waits.at(-1)).toBe(launchPrompt.toolUseId)
+      expect(ui.selections.at(-1)).toMatchObject({
+        id: launchPrompt.approvalDecisionId,
+        revision: launchPrompt.approvalRevision,
+        toolUseId: launchPrompt.toolUseId,
+        deadline: launchPrompt.approvalExpiresAt,
+      })
+    }
 
     // Disconnect with both a live grant and an unanswered selection.
     await ui.switchTo('three')
     const c = await discover('three')
     const interrupted = run('three', c)
     const lost = await ui.action('Allow for this session')
-    expect(ui.displayed).toEqual(['one/app', 'two/app', 'one/app', 'two/app', 'two/newInstance', 'three/app'])
+    expect(ui.displayed).toEqual([
+      'one/app',
+      'two/app',
+      'one/app',
+      'two/app',
+      ...(mode === 'step' ? ['two/newInstance'] : []),
+      'three/app',
+    ])
     ui.disconnect()
     expect(await interrupted).toMatchObject({ kind: 'deny', code: 'PAIRING_INCOMPLETE' })
     await vi.waitFor(() => expect(ui.shadow().querySelector('button')).toBeNull())
     lost()
-    expect(ui.answers()).toEqual(['session', 'session', 'cancel'])
+    expect(ui.answers()).toEqual(mode === 'step' ? ['session', 'session', 'cancel'] : ['session', 'session'])
     expect(desktopLocator(home)).toBeUndefined()
     expect(peer.changes).toEqual([a.params.selector])
     await vi.waitFor(() => expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' }))

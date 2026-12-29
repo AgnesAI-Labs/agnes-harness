@@ -266,7 +266,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     if (ready.kind === 'deny' || ready.kind === 'access') return ready
     if (empty && method === 'show')
       expect(ready).toMatchObject({
-        approval: 'human_once',
+        approval: 'covered',
         summary: expect.stringMatching(/L2.*重新打开.*仅本次允许目标应用自行切换到前台/),
       })
     const proof = {
@@ -317,11 +317,8 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     id.session,
     signal,
     async (prompt) => {
-      if (prompt === 'action> ') return JSON.stringify(commands.shift()?.()) ?? 'exit'
-      expect(prompt).toContain(
-        output.length === 10 ? 'https://example.org/#' : '仅本次允许目标应用自行切换到前台',
-      )
-      return output.length === 3 ? 'cancel' : (prompt.split(' ').at(-3) ?? '')
+      expect(prompt).toBe('action> ')
+      return JSON.stringify(commands.shift()?.()) ?? 'exit'
     },
     (line) => {
       output.push(JSON.parse(line))
@@ -331,7 +328,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
   expect(output.slice(1)).toMatchObject([
     { appHandle: 'a' },
     [],
-    { code: 'ACCESS_CANCELLED' },
+    { dispatched: true, foregroundChanged: true },
     { dispatched: true, foregroundChanged: true },
     windows,
     { snapshotId: 'new' },
@@ -341,7 +338,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     { dispatched: true },
     { dispatched: true },
   ])
-  expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(1)
+  expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(2)
   expect(macDevelopmentDial).toHaveBeenCalledTimes(1)
   vi.mocked(macDevelopmentDial).mockClear()
   seen.length = 0

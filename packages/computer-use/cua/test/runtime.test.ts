@@ -114,8 +114,8 @@ it.each(['darwin', 'win32'] as const)(
           const ready = await service.prepare(ctx, request, signal)
           if (ready.kind !== 'write') throw Error(JSON.stringify({ method, ready }))
           if (!expected.length) expect(state.opens).toBe(0)
-          expect(ready.approval).toBe('human_once')
-          const permit = proof(ready, ctx)
+          expect(ready.approval).toBe('covered')
+          const { decisionId: _, ...permit } = proof(ready, ctx)
           const result =
             method === 'mouseMove'
               ? { dispatched: true, hoverRoute: 'system-pointer', systemPointerMoved: true }
@@ -979,7 +979,7 @@ it.each(['readModes', 'destinations', 'persistent', 'invalid lifetime'] as const
 )
 
 it.each([
-  ['closeWindow', 'restore', 'human_once'],
+  ['closeWindow', 'restore', 'covered'],
   ['closeWindow', 'background', 'deny'],
   ['moveWindow', 'background', 'deny'],
   ['resizeWindow', 'background', 'deny'],
@@ -1004,13 +1004,7 @@ it.each([
     } else {
       expect(ready).toMatchObject({ kind: 'write', approval: expected })
       if (ready.kind !== 'write') throw Error('missing alias review')
-      const { decisionId: _, ...withoutDecision } = proof(ready, owner)
-      await expect(service.invokeOnce(owner, withoutDecision, signal)).rejects.toThrow()
-      await expect(service.invokeOnce(owner, proof(ready, owner), signal)).rejects.toThrow()
-      expect(state.operations).toEqual([])
-      const confirmed = await service.prepare(owner, alias, signal)
-      if (confirmed.kind !== 'write') throw Error('missing new review')
-      const commit = proof(confirmed, owner)
+      const { decisionId: _, ...commit } = proof(ready, owner)
       await expect(service.invokeOnce(owner, commit, signal)).resolves.toEqual({ dispatched: true })
       await expect(service.invokeOnce(owner, commit, signal)).rejects.toThrow()
       expect(state.operations).toEqual([alias])
@@ -1789,7 +1783,7 @@ describe.each(['darwin', 'win32'] as const)('operation authority on %s', (platfo
       expect(await runtime.prepare(owner, input, signal)).toMatchObject({ kind: 'deny' })
       deniedEffects.length = 0
       const ready = await runtime.prepare(owner, input, signal)
-      expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+      expect(ready).toMatchObject({ kind: 'write', approval: 'covered' })
       if (ready.kind !== 'write') throw Error('missing approval')
       deniedEffects.push('closeWindow')
       await expect(runtime.recheck(owner, ready.reviewId, signal)).rejects.toThrow()

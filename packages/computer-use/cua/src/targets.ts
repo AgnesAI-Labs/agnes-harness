@@ -278,13 +278,14 @@ export function createObservations(now: () => number) {
         )
       }
       if (op.method === 'show' && facts.platform === 'darwin') {
-        // The Mac helper returns a null ID only for a separately approved reopen.
+        // The Mac helper returns a null ID only for an authorized reopen.
         const reopen =
           !('windowId' in op.params) &&
           facts.allowReopen === true &&
           facts.existingWindowOnly === false &&
           pending.ready.kind === 'write' &&
-          pending.ready.approval === 'human_once'
+          (pending.ready.approval === 'human_once' ||
+            (call.permissionMode === 'app' && pending.ready.approval === 'covered'))
         return (result: CuaResult<CuaMethod>) => {
           const { dispatched, foregroundChanged, windowId } = validateActionResult<'show'>(op, result)
           check(

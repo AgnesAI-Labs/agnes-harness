@@ -46,9 +46,9 @@ const window = { appHandle: 'app', windowId: 'window' }
 
 it.each([
   ['getApp', { selector: 'Editor' }, 'covered', 'human_once'],
-  ['launchApp', { appHandle: 'app' }, 'human_once', 'human_once'],
-  ['closeWindow', window, 'human_once', 'human_once'],
-  ['paste', { ...window, text: 'hello' }, 'human_once', 'human_once'],
+  ['launchApp', { appHandle: 'app' }, 'covered', 'human_once'],
+  ['closeWindow', window, 'covered', 'human_once'],
+  ['paste', { ...window, text: 'hello' }, 'covered', 'human_once'],
   ['toggleMouse', { ...window, direction: 'up', mouseButton: 'left' }, 'covered', 'covered'],
   ['sendKeyEvent', { ...window, direction: 'up', key: 'shift' }, 'covered', 'covered'],
   ['sendKeyEvent', { ...window, direction: 'down', key: 'shift' }, 'covered', 'human_once'],
@@ -58,14 +58,14 @@ it.each([
   expect(operationKind(op.method)).toBe('write')
   expect(approvalFor('app', 'ordinary', op)).toBe(app)
   expect(approvalFor('step', 'ordinary', op)).toBe(step)
-  expect(approvalFor('app', 'outward', op)).toBe('outward_once')
+  expect(approvalFor('app', 'outward', op)).toBe('covered')
   const selected = { alreadySelected: true }
   expect(approvalFor('step', 'ordinary', op, selected)).toBe(method === 'getApp' ? 'covered' : step)
   expect(approvalFor('step', 'critical', op, selected)).toBe(step)
   expect(approvalFor('step', 'outward', op, selected)).toBe('outward_once')
 })
 
-it('requires an independent clipboard decision', () => {
+it('requires clipboard access even for an app-authorized paste', () => {
   const {
     state: { facts },
   } = syntheticDesktop()

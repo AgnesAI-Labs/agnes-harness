@@ -431,7 +431,7 @@ it('requires the same witnessed decision for a private edit in application mode'
   expect(JSON.stringify(r.decisions)).not.toContain(exampleParams.typeText.text)
 })
 
-it('requires a human decision for paste and reports only dispatch', async () => {
+it('requires a human decision for step mode paste and reports only dispatch', async () => {
   const r = await run('human', undefined, { method: 'paste', result: { dispatched: true } })
   expect(r.decisions[0]).toMatchObject({
     request: {
@@ -517,7 +517,7 @@ it.each([
 )
 
 it.each([
-  ['outward', 'covered', false],
+  ['outward', 'covered', true],
   ['outward', 'human_once', false],
   ['outward', 'outward_once', true],
   ['ordinary', 'human_once', true],
@@ -530,8 +530,9 @@ it.each([
     result: { dispatched: true },
   })
   if (accepted) {
-    expect(r.approvals).toEqual([ready.summary])
-    expect(r.proofs).toMatchObject([{ decisionId: expect.any(String) }])
+    expect(r.approvals).toEqual(approval === 'covered' ? [] : [ready.summary])
+    if (approval === 'covered') expect(r.proofs[0]).not.toHaveProperty('decisionId')
+    else expect(r.proofs).toMatchObject([{ decisionId: expect.any(String) }])
     expect(r.sent).toEqual(['private-permit'])
   } else {
     expect(r.result).toMatchObject({ isError: true, code: 'ACTION_REVIEW_DENIED' })
@@ -540,11 +541,16 @@ it.each([
   }
 })
 
-it.each(['paste', 'closeWindow'] as const)('refuses covered approval for %s', async (action) => {
-  const r = await run('covered', undefined, { method: action })
-  expect(r.result).toMatchObject({ isError: true, code: 'ACTION_REVIEW_DENIED' })
-  expect(r.sent).toEqual([])
-})
+it.each(['paste', 'closeWindow'] as const)(
+  'uses the app grant for %s without another decision',
+  async (action) => {
+    const r = await run('covered', undefined, { method: action, result: { dispatched: true } })
+    expect(r.approvals).toEqual([])
+    expect(r.decisions).toEqual([])
+    expect(r.sent).toEqual(['private-permit'])
+    expect(r.projected).toMatchObject({ action, phase: 'settled', outcome: 'sent' })
+  },
+)
 
 it.each([
   ['revoked during execution', 'not_sent'],

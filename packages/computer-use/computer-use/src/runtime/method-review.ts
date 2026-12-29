@@ -338,7 +338,7 @@ export function methodReview(
           limits,
         )
         if (!plan) return { kind: 'deny', code: 'BLOCKED' }
-        if (op.method === 'launchApp') await report?.('waiting', device.label, true)
+        if (mode === 'step' && op.method === 'launchApp') await report?.('waiting', device.label, true)
         const revision = device.revision()
         const enter = platform === 'darwin' && op.method === 'pressKey' && op.params.key === 'Enter'
         const confirmation = enter ? recent : undefined
