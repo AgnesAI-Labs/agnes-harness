@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { constants } from 'node:os'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -181,33 +182,46 @@ export async function openLocalProcess(
   let closing: Promise<void> | undefined
   // The tree keeps running. Closing the Host's read ends would make its next write fail (SIGPIPE,
   // EPIPE), so a detached drain takes over any still-open pipes before the Host lets go of them.
-  const release = async () => {
-    if (ended || released || closing) return
-    released = true
-    clearTimeout(drain)
-    for (const stream of [child.stdout, child.stderr]) {
-      if (!stream || stream.destroyed || stream.readableEnded) continue
-      try {
+  let releasing: Promise<void> | undefined
+  const handoff = async () => {
+    if (ended || exitNotified || closing) return
+    const readers: ChildProcess[] = []
+    try {
+      for (const stream of [child.stdout, child.stderr]) {
+        if (!stream || stream.destroyed || stream.readableEnded) continue
         // One drain for each pipe, as its standard input: Node leaves any later descriptor in
         // non-blocking mode, and on Linux `cat` gives up on that as soon as nothing is there to read.
-        spawn('/bin/sh', ['-c', 'cat >/dev/null'], {
+        const reader = spawn('cat', [], {
           cwd: '/',
           env: baseEnvironment(),
           stdio: [stream, 'ignore', 'ignore'],
           detached: true,
         })
-          .on('error', () => undefined)
-          .unref()
-      } catch {
-        // Without a drain the tree still runs; a write after the Host exits fails as it did before.
+        await once(reader, 'spawn')
+        readers.push(reader)
+        if (ended || exitNotified || closing) return
+      }
+      released = true
+    } finally {
+      // Keep ownership on failure so the normal session shutdown can stop the job.
+      for (const reader of readers) {
+        if (!released) reader.kill('SIGKILL')
+        reader.unref()
       }
     }
+    clearTimeout(drain)
     for (const stream of [child.stdout, child.stderr, child.stdin, control])
       (stream as { destroy?(): void } | null | undefined)?.destroy?.()
     child.unref()
     ended = true
     notifyExit()
     settle({ code: null, released: true })
+  }
+  const release = () => {
+    releasing ??= handoff().finally(() => {
+      releasing = undefined
+    })
+    return releasing
   }
   const handle: SandboxProcess = {
     ...(request.stdin === undefined ? {} : { stdinSealed: true }),
