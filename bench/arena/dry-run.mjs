@@ -59,8 +59,9 @@ function redSquare(side) {
 }
 
 /** The command of a small server that notes its port and answers with its name. */
+// Keeps logging to stderr, as servers do: one whose output nobody takes any more would end at the next line.
 const service = (name) =>
-  `node -e 'require("http").createServer((q,r)=>r.end("${name}")).listen(0,"127.0.0.1",function(){require("fs").writeFileSync("${name}.json",JSON.stringify({port:this.address().port,pid:process.pid}))})'`
+  `node -e 'setInterval(()=>console.error("up"),100);require("http").createServer((q,r)=>r.end("${name}")).listen(0,"127.0.0.1",function(){require("fs").writeFileSync("${name}.json",JSON.stringify({port:this.address().port,pid:process.pid}))})'`
 
 /** An endpoint that answers the n-th step with `calls(n)`, or with text when there is none. */
 async function scriptedModel(calls) {
