@@ -27,7 +27,15 @@ import {
   terminal,
   usePushStack,
 } from '@agnes/web-ui'
-import { type ComponentProps, type ReactNode, useId, useState } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { isBusinessAgent as sharedBusinessAgent } from '../business-agents.js'
 import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
@@ -177,6 +185,30 @@ export function PluginToolbar({
   placeholder?: string
   unknownKind?: { label: string; selected: boolean; setSelected(selected: boolean): void } | undefined
 }) {
+  const [draft, setDraft] = useState(view.queryRaw)
+  const composing = useRef(false)
+  const lastSynced = useRef(view.queryRaw)
+  const disabled = !view.state.context || !view.can('packages.read')
+
+  useLayoutEffect(() => {
+    if (view.queryRaw === lastSynced.current) return
+    lastSynced.current = view.queryRaw
+    composing.current = false
+    setDraft(view.queryRaw)
+  }, [view.queryRaw])
+
+  useEffect(() => {
+    if (disabled) composing.current = false
+  }, [disabled])
+
+  const commitQuery = (next: string) => {
+    if (next === lastSynced.current) return
+    lastSynced.current = next
+    view.queryRaw = next
+    view.query = next.trim()
+    onQuery()
+  }
+
   const filtered = !!view.kind || unknownKind?.selected === true
   const kindOptions = [
     { value: 'all' as const, label: kindLabels?.all ?? view.t('kind.all') },
@@ -189,13 +221,24 @@ export function PluginToolbar({
       data-testid="plugin-toolbar"
       label={view.t('shell.search.aria')}
       placeholder={placeholder ?? view.purposeText('search')}
-      value={view.queryRaw}
+      value={draft}
       onChange={(value) => {
-        view.queryRaw = value
-        view.query = value.trim()
-        onQuery()
+        setDraft(value)
+        if (!composing.current) commitQuery(value)
       }}
-      inputProps={{ id: searchId, disabled: !view.state.context || !view.can('packages.read') }}
+      inputProps={{
+        id: searchId,
+        disabled,
+        onCompositionStart: () => {
+          composing.current = true
+        },
+        onCompositionEnd: (event) => {
+          composing.current = false
+          const next = event.currentTarget.value
+          setDraft(next)
+          commitQuery(next)
+        },
+      }}
       filters={
         <>
           {leading}
