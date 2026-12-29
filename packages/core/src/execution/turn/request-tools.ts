@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
 import { actionReviewFor, type RegistrySnapshot, resolveAutoDeferral } from '../../registry/tools.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import type { PromptSection } from '../../request/contribute.js'
 import { computerFrameRoute } from '../../request/transient-computer-frames.js'
 import {
   modelVisibleTool,
@@ -14,6 +15,18 @@ import { toolFilterRule } from '../../step/tool-filter.js'
 import { currentCatalogSnapshot } from './mcp-catalog.js'
 import { disclosureRestriction } from './tool-availability.js'
 import { loadedToolNames } from './tool-disclosure.js'
+
+/** Embedded Hosts can omit both the prompt operation and the default composer. Filter the built-in
+ * guides before freezing the catalog, using the same fixed-list choice as the tool descriptions. */
+export function presetToolGuides(s: SessionImpl, sections: PromptSection[]): PromptSection[] {
+  if (!s.preset.model.promptSections?.includes('tools-direct')) return sections
+  return sections.filter(
+    ({ source, id }) =>
+      !(source === 'agnes/skills' && id === 'skills') &&
+      !(source === 'agnes/session-query' && id === 'session-query'),
+  )
+}
+
 /** What the core contribution discloses, which is the preset's disclosure policy read as names. */
 export function discloseTools(s: SessionImpl): string[] {
   const snap = s.turn?.snapshot

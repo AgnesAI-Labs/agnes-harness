@@ -1,6 +1,6 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { beginLookupStep, lookupBoundary, resetLookupRepeat } from './lookup-repeat.js'
-import { requestOffers, selectRequestTools } from './request-tools.js'
+import { presetToolGuides, requestOffers, selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
 export { discloseTools } from './request-tools.js'
@@ -387,7 +387,7 @@ export async function assembleRequestPrefix(
           })
       : await hooks.context(merged.sections, offers)
   t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
-  merged.sections = hookContext.sections
+  merged.sections = presetToolGuides(s, hookContext.sections)
   if (!imageInput && t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true)
     merged.sections.push({
       id: 'core:computer-use-model',

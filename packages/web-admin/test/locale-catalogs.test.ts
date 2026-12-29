@@ -101,7 +101,14 @@ it('keeps every exported frontend catalog paired across all frontend packages', 
       'Standard',
       'Files and commands; no web, plugins or subagents',
     ],
-    ['zh-CN', '运行方式', '可修改工作区', '遗留占用', '标准', '读写文件和运行命令，不带联网、插件和子智能体'],
+    [
+      'zh-CN',
+      '运行方式',
+      '可修改工作区',
+      '遗留占用',
+      '标准',
+      '按权限读写文件、运行命令和管理后台任务，不含网页工具、插件和子智能体',
+    ],
   ] as const) {
     expect(settingsCatalog[locale]['provider.loop']).toBe(execution)
     expect(settingsCatalog[locale]['choice.workspace-write']).toBe(edit)

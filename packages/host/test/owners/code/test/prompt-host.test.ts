@@ -266,7 +266,7 @@ it.each(['standard', 'channel', 'minimal-rl'])(
 
 it('drops the Skill and session search guides, and shortens the built-in tools, for a fixed tool list', async () => {
   const core = ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill', 'grep', 'find', 'ls']
-  const send = async (guide: 'tools-available' | 'tools-direct') => {
+  const send = async (guide: 'tools-available' | 'tools-direct', withComposer = true) => {
     const dataDir = scratch()
     const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
     const { host } = await createTestHost({
@@ -305,19 +305,21 @@ it('drops the Skill and session search guides, and shortens the built-in tools, 
               tools: { core, allow: core },
             },
           },
-          plugins: [
-            {
-              declaration: {
-                id: 'system-prompt:default',
-                export: 'systemPromptPlugin',
-                apiRange: '^5.0.0',
-                inject: ['providers'],
-                runtime: 'in-process',
-                default: true,
-              },
-              entry: normalizePluginExport(systemPromptPlugin),
-            },
-          ],
+          plugins: withComposer
+            ? [
+                {
+                  declaration: {
+                    id: 'system-prompt:default',
+                    export: 'systemPromptPlugin',
+                    apiRange: '^5.0.0',
+                    inject: ['providers'],
+                    runtime: 'in-process',
+                    default: true,
+                  },
+                  entry: normalizePluginExport(systemPromptPlugin),
+                },
+              ]
+            : [],
         },
       },
       profileInputs: { user: { name: 'fixed-tools', presets: { default: 'fixed', allowed: ['fixed'] } } },
@@ -340,6 +342,11 @@ it('drops the Skill and session search guides, and shortens the built-in tools, 
   expect(direct.system).toContain(loadPrompt('tools-direct').trim())
   expect(direct.system).not.toContain('release-notes')
   expect(direct.system).not.toMatch(elsewhere)
+  // An embedding Host can use the code operations without the optional prompt composer.
+  const embedded = await send('tools-direct', false)
+  expect(embedded.system).toContain(loadPrompt('tools-direct').trim())
+  expect(embedded.system).not.toContain('release-notes')
+  expect(embedded.system).not.toMatch(elsewhere)
 
   expect(direct.tools.map((tool) => tool.name)).toEqual([...core].sort())
   const changed = direct.tools.filter((tool, i) => tool.description !== standard.tools[i]?.description)

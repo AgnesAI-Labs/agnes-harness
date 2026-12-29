@@ -134,6 +134,9 @@ it('offers the minimal recipe its ten tools and nothing a plugin adds', async ()
     session.currentTools().add(pluginTool('from_plugin', 'ran'), { source: 'test/plugin', trust: 'trusted' })
     expect(await run(session, 'Fetch a page.')).toMatchObject({ reason: 'completed' })
     expect(provider.calls.map(toolNames)).toEqual([TEN, TEN, TEN])
+    expect(toolNames(session.toolCatalog())).toEqual(TEN)
+    for (const request of provider.calls)
+      expect(request.system).not.toMatch(/\b(?:tool_search|tool_describe|ask_user_question|web_search)\b/)
     // A model that asks for a tool it was not shown is told there is none, and nothing runs.
     const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
     expect(results).toContain('unknown tool web_fetch')
@@ -210,6 +213,9 @@ it.each(['read-only', 'workspace-write', 'full-access'] as const)(
       [
         call('write', { path: 'made.txt', content: 'made by write' }),
         ...(command ? [call('shell', { command: 'echo made > by-shell.txt' })] : []),
+        call('ls', { path: '.' }),
+        call('find', { path: '.', pattern: '*.txt' }),
+        call('read', { path: 'hay.txt' }),
         call('grep', { pattern: 'needle', path: '.' }),
         finish,
       ],
@@ -224,7 +230,13 @@ it.each(['read-only', 'workspace-write', 'full-access'] as const)(
       expect(existsSync(join(cwd, 'made.txt'))).toBe(!denied)
       expect(existsSync(join(cwd, 'by-shell.txt'))).toBe(command && !denied)
       if (denied) expect(JSON.stringify(results[0]?.data)).toContain('E_FS_DENIED')
-      expect(JSON.stringify(results.at(-1)?.data)).toContain('one needle here')
+      const searches = results.slice(-4).map((row) => JSON.stringify(row.data))
+      expect(searches).toEqual([
+        expect.stringContaining('hay.txt'),
+        expect.stringContaining('hay.txt'),
+        expect.stringContaining('one needle here'),
+        expect.stringContaining('one needle here'),
+      ])
     } finally {
       await host.close()
     }
@@ -361,15 +373,30 @@ it('asks an unattended minimal run for its result only, and a watched one as bef
       const shell = request.tools.find((tool) => tool.name === 'shell')?.parameters as {
         properties: Record<string, unknown>
       }
+      // Prior live notes stay in history. Only the last revision applies to this turn.
+      const current = request.messages
+        .filter((message) => message.role === 'user')
+        .flatMap((message) => message.content)
+        .findLast((block) => block.type === 'text' && block.text.includes('core:unattended-run\n'))
       return {
         described: 'description' in shell.properties,
-        short: JSON.stringify(request.messages).includes('Do not recount the steps you took'),
+        note: current?.type === 'text' ? current.text : '',
       }
     }
     await run(session, 'Watched.')
-    expect(shown()).toEqual({ described: true, short: false })
+    expect(shown()).toEqual({ described: true, note: '' })
     await run(session, 'Unwatched.', { interaction: 'unattended' })
-    expect(shown()).toEqual({ described: false, short: true })
+    expect(shown()).toEqual({ described: false, note: expect.stringContaining('Do not recount the steps') })
+    await host.setSessionPreset(session.key, 'standard')
+    expect(await run(session, 'Unwatched again.', { interaction: 'unattended' })).toMatchObject({
+      reason: 'completed',
+    })
+    expect(shown()).toEqual({ described: true, note: expect.stringContaining('summarize the actions') })
+    expect(shown().note).not.toContain('Do not recount the steps')
+    expect(toolNames(lastRequest(provider))).not.toContain('ask_user_question')
+    await run(session, 'Watched again.')
+    expect(shown().note).toContain('This context item no longer applies.')
+    expect(toolNames(lastRequest(provider))).toContain('ask_user_question')
   } finally {
     await host.close()
   }
