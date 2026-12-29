@@ -951,7 +951,7 @@ describe('independent-review V1–V7', () => {
     await k.close()
   })
 
-  it('releases a tree reservation when the durable inference intent commit fails', async () => {
+  it.each(['commit', 'scan'])('releases a tree reservation on %s failure', async (failure) => {
     const storage = new MemoryStorage()
     let permitId: string | undefined
     const originalReserve = storage.reserve.bind(storage)
@@ -960,9 +960,15 @@ describe('independent-review V1–V7', () => {
       if (result.ok) permitId = result.permitId
       return result
     }
+    const originalScan = storage.scan.bind(storage)
+    storage.scan = async (key, query) => {
+      if (failure === 'scan' && query.type === 'x/core/request-text')
+        throw new Error('injected request text scan failure')
+      return originalScan(key, query)
+    }
     const originalCommit = storage.commit.bind(storage)
     storage.commit = async (key, transaction) => {
-      if (transaction.events.some((event) => event.type === 'effect/intent'))
+      if (failure === 'commit' && transaction.events.some((event) => event.type === 'effect/intent'))
         throw new Error('injected intent commit failure')
       return originalCommit(key, transaction)
     }

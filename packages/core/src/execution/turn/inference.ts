@@ -984,12 +984,12 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const admitted = await admitInferenceRequest(s, out, false, frames)
   if ('phase' in admitted) return admitted
   out = admitted.output
-  out.notes.push(...(await requestTextRows(s, out.request, out.media, frames.length)))
   const wire = admitted.wire
   const cal = admitted.calibration
-  await releaseTreeReservationOnError(s, wire, () =>
-    recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
-  )
+  await releaseTreeReservationOnError(s, wire, async () => {
+    out.notes.push(...(await requestTextRows(s, out.request, out.media, frames.length)))
+    await recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput))
+  })
   const retained = primaryRecount(s)
   const offered = new Set(wire.tools.map((tool) => tool.name))
   const started = await releaseTreeReservationOnError(s, wire, () =>
