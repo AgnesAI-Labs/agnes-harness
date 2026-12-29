@@ -21,7 +21,7 @@ import type { InferenceEvent, JsonValue } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
-import { createTestHost } from '../testkit/index.js'
+import { baseSeamFactories, createTestHost } from '../testkit/index.js'
 
 const dirs = ['../../base/presets/', '../../code/presets/'].map((p) => new URL(p, import.meta.url))
 const docs: Record<string, PresetDoc> = Object.fromEntries(
@@ -72,6 +72,8 @@ async function open(scripts: Script, more: Record<string, PresetDoc> = {}, works
       '@agnes/code': { presets: product, runtimes },
     },
     sandboxSeam: createSandboxSeam(),
+    // Folded output must produce a valid artifact locator that read can reopen.
+    seamFactories: { artifacts: baseSeamFactories.artifacts },
     disableSessionTitle: true,
     // A recipe names no model, so switching to one needs the deployment's own list to resolve it.
     profileInputs: {
@@ -336,18 +338,18 @@ it('gives each session the edit text of its own recipe, not that of the recipe t
   }
 })
 
-it('shows the changed lines in an edit result while the recipe of the session asks for it', async () => {
+it.each(['standard', 'minimal'] as const)('shows changed lines only when enabled over %s', async (base) => {
   const replace = (from: string, to: string) =>
     call('edit', { path: 'a.txt', old_string: from, new_string: to })
   const { host, dataDir, run } = await open(
     [replace('one', 'two'), finish, replace('two', 'three'), finish, replace('three', 'four'), finish],
-    { echoing: { name: 'echoing', extends: 'minimal', tools: { edit_echo: true } } },
+    { echoing: { name: 'echoing', extends: base, tools: { edit_echo: true } } },
   )
   try {
     writeFileSync(join(dataDir, 'a.txt'), 'one\nlast\n')
-    const session = await host.createSession({ cwd: dataDir, preset: 'minimal', permission: 'full-access' })
+    const session = await host.createSession({ cwd: dataDir, preset: base, permission: 'full-access' })
     const texts: unknown[] = []
-    for (const preset of ['minimal', 'echoing', 'minimal']) {
+    for (const preset of [base, 'echoing', base]) {
       await host.setSessionPreset(session.key, preset)
       expect(await run(session, 'Edit.')).toMatchObject({ reason: 'completed' })
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
@@ -363,6 +365,73 @@ it('shows the changed lines in an edit result while the recipe of the session as
     await host.close()
   }
 })
+
+it.skipIf(process.platform === 'win32')(
+  'folds recoverable logs only for presets that request it and expands job history on demand',
+  async () => {
+    let original = ''
+    const shell = () => call('shell', { command: 'cat progress.txt', persistent: false })
+    const { host, dataDir, provider, run } = await open(
+      [
+        shell(),
+        finish,
+        shell(),
+        finish,
+        shell(),
+        finish,
+        shell(),
+        finish,
+        call('job_list', {}),
+        call('job_list', { includeHistory: true }),
+        finish,
+        () => call('read', { path: original }),
+        finish,
+      ],
+      { folded: { name: 'folded', extends: 'standard', tools: { collapse_repeated_output: true } } },
+    )
+    try {
+      const log =
+        Array.from({ length: 160 }, (_, i) => `building module ${i}\n`).join('') + 'error: final diagnostic\n'
+      writeFileSync(join(dataDir, 'progress.txt'), log)
+      const session = await host.createSession({
+        cwd: dataDir,
+        preset: 'standard',
+        permission: 'full-access',
+      })
+      const results = async () =>
+        (await session.scan({ type: 'tool/result', toSeq: session.lastSeq })).map(({ data }) =>
+          (data as { content: { text: string }[] }).content.map((block) => block.text).join(''),
+        )
+      for (const preset of ['standard', 'folded', 'minimal', 'standard']) {
+        await host.setSessionPreset(session.key, preset)
+        expect(await run(session, 'Show the output.')).toMatchObject({ reason: 'completed' })
+        const latest = (await results()).at(-1)!
+        expect(latest, preset).toContain('error: final diagnostic')
+        if (preset === 'standard') {
+          expect(latest).toContain(log.trimEnd())
+          expect(latest).not.toContain('repeated output collapsed')
+        } else {
+          expect(latest).toContain('repeated output collapsed')
+          original = latest.match(/artifact:\/\/[0-9a-f]{64}\?size=\d+/)?.[0] ?? ''
+          expect(original).not.toBe('')
+          expect(latest).not.toContain('building module 60\n')
+          expect(latest).toContain('building module 159')
+        }
+      }
+      expect(await run(session, 'Inspect the completed jobs.')).toMatchObject({ reason: 'completed' })
+      const [brief, history] = (await results()).slice(-2)
+      expect(brief).not.toContain('cat progress.txt')
+      expect(history?.match(/cat progress\.txt/g)).toHaveLength(4)
+      expect(lastRequest(provider).tools.find((t) => t.name === 'job_list')?.parameters).toMatchObject({
+        properties: { includeHistory: { type: 'boolean' } },
+      })
+      expect(await run(session, 'Read the original.')).toMatchObject({ reason: 'completed' })
+      expect((await results()).at(-1)).toContain('building module 60\n')
+    } finally {
+      await host.close()
+    }
+  },
+)
 
 it('asks an unattended minimal run for its result only, and a watched one as before', async () => {
   const { host, dataDir, provider, run } = await open([finish])
