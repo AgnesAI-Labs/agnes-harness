@@ -44,6 +44,11 @@ async function setup(
 ) {
   window = new Window()
   window.document.write('<!doctype html><html><head></head><body><dialog id="config"></dialog></body></html>')
+  Object.defineProperty(window, 'open', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => null),
+  })
   vi.stubGlobal('document', window.document)
   vi.stubGlobal('window', window)
   vi.stubGlobal('getComputedStyle', window.getComputedStyle.bind(window))
@@ -317,6 +322,9 @@ it('closing the account dialog cancels login and stale replies cannot enable sav
   await vi.waitFor(() => expect(h.oauth).toHaveBeenCalledWith({ action: 'cancel', operationId: 'op' }))
   h.ready()
   await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+    [{ action: 'cancel', operationId: 'op' }],
+  ])
   expect((h.doc.getElementById('config-save') as unknown as HTMLButtonElement).disabled).toBe(true)
   expect(h.onSaved).not.toHaveBeenCalled()
   h.controller.close()
@@ -429,6 +437,215 @@ it('resets failed login controls and clears the error before retrying', async ()
   expect(h.panel.textContent).not.toContain('等待授权')
   h.button('浏览器登录').click()
   await vi.waitFor(() => expect(h.panel.querySelector('a')).not.toBeNull())
+  expect(h.doc.getElementById('config-error')?.textContent).toBe('')
+  h.controller.close()
+})
+
+it('opens browser login in a detached popup while keeping the fallback link and leaves device-code manual', async () => {
+  const h = await setup()
+  const replace = vi.fn()
+  const close = vi.fn()
+  const popup = {
+    opener: window as unknown,
+    closed: false,
+    location: { replace },
+    close,
+  }
+  const open = vi.fn(() => popup as unknown as Window)
+  Object.defineProperty(must(window), 'open', { configurable: true, writable: true, value: open })
+  h.button('浏览器登录').click()
+  expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank')
+  expect(popup.opener).toBeNull()
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('https://auth.openai.com/oauth/authorize'))
+  expect(replace).toHaveBeenCalledTimes(1)
+  expect(close).not.toHaveBeenCalled()
+  expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize')
+  h.button('取消登录').click()
+  await vi.waitFor(() =>
+    expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+      [{ action: 'cancel', operationId: 'op' }],
+    ]),
+  )
+  expect(close).not.toHaveBeenCalled()
+  h.ready()
+  h.button('浏览器登录').click()
+  await vi.waitFor(() => expect(h.panel.textContent).toContain('授权完成'))
+  h.button('取消登录').click()
+  await vi.waitFor(() =>
+    expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+      [{ action: 'cancel', operationId: 'op' }],
+      [{ action: 'cancel', operationId: 'op' }],
+    ]),
+  )
+  h.button('设备码登录').click()
+  await vi.waitFor(() => expect(h.panel.textContent).toContain('授权完成'))
+  expect(open).toHaveBeenCalledTimes(2)
+  h.controller.close()
+})
+
+it('closes an unused browser popup on early cancel, opener failure or closed tab and keeps polling when blocked', async () => {
+  const h = await setup()
+  const popups: Array<{
+    opener: unknown
+    closed: boolean
+    location: { replace: ReturnType<typeof vi.fn> }
+    close: ReturnType<typeof vi.fn>
+  }> = []
+  const open = vi.fn(() => {
+    const popup = {
+      opener: window as unknown,
+      closed: false,
+      location: { replace: vi.fn() },
+      close: vi.fn(function (this: { closed: boolean }) {
+        this.closed = true
+      }),
+    }
+    popups.push(popup)
+    return popup as unknown as Window
+  })
+  Object.defineProperty(must(window), 'open', { configurable: true, writable: true, value: open })
+  const original = must(h.oauth.getMockImplementation())
+  let resolveStart!: (value: Awaited<ReturnType<typeof original>>) => void
+  h.oauth.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveStart = resolve
+      }),
+  )
+  h.button('浏览器登录').click()
+  expect(popups).toHaveLength(1)
+  h.button('取消登录').click()
+  expect(popups[0]?.close).toHaveBeenCalledTimes(1)
+  resolveStart({
+    operationId: 'op-pending-start',
+    state: 'running',
+    notices: [{ message: 'late', url: 'https://auth.openai.com/oauth/authorize' }],
+    prompt: { id: 'prompt', message: 'code', type: 'manual_code' },
+  })
+  await vi.waitFor(() =>
+    expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+      [{ action: 'cancel', operationId: 'op-pending-start' }],
+    ]),
+  )
+  expect(popups[0]?.location.replace).not.toHaveBeenCalled()
+
+  h.oauth.mockImplementation(async (input) => {
+    if (input.action === 'start') {
+      return {
+        operationId: 'op-multi',
+        state: 'running',
+        notices: [
+          { message: 'untrusted', url: 'https://evil.example/oauth/authorize' },
+          { message: 'first', url: 'https://auth.openai.com/oauth/authorize?step=1' },
+          { message: 'second', url: 'https://auth.openai.com/oauth/authorize?step=2' },
+        ],
+        prompt: { id: 'prompt', message: 'code', type: 'manual_code' },
+      }
+    }
+    return original(input)
+  })
+  h.button('浏览器登录').click()
+  await vi.waitFor(() =>
+    expect(popups[1]?.location.replace).toHaveBeenCalledExactlyOnceWith(
+      'https://auth.openai.com/oauth/authorize?step=1',
+    ),
+  )
+  h.button('取消登录').click()
+  await vi.waitFor(() =>
+    expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toHaveLength(2),
+  )
+
+  h.oauth.mockImplementation(async (input) => {
+    if (input.action === 'start') {
+      return {
+        operationId: 'op-failed',
+        state: 'failed',
+        notices: [],
+        prompt: { id: 'prompt', message: 'code', type: 'manual_code' },
+      }
+    }
+    return original(input)
+  })
+  h.button('浏览器登录').click()
+  await vi.waitFor(() => expect(h.doc.getElementById('config-error')?.textContent).toContain('登录失败'))
+  expect(popups[2]?.close).toHaveBeenCalledTimes(1)
+  expect(h.oauth.mock.calls.filter(([input]) => input.action === 'cancel')).toEqual([
+    [{ action: 'cancel', operationId: 'op-pending-start' }],
+    [{ action: 'cancel', operationId: 'op-multi' }],
+    [{ action: 'cancel', operationId: 'op-failed' }],
+  ])
+
+  h.oauth.mockImplementation(original)
+  const readonlyOpenerClose = vi.fn()
+  open.mockReturnValueOnce({
+    get opener() {
+      return window
+    },
+    closed: false,
+    location: { replace: vi.fn() },
+    close: readonlyOpenerClose,
+  } as unknown as Window)
+  h.button('浏览器登录').click()
+  expect(readonlyOpenerClose).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() =>
+    expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize'),
+  )
+  h.button('取消登录').click()
+  await vi.waitFor(() => expect(h.button('浏览器登录').disabled).toBe(false))
+
+  const preClosed = {
+    opener: window as unknown,
+    closed: true,
+    location: { replace: vi.fn() },
+    close: vi.fn(),
+  }
+  open.mockReturnValueOnce(preClosed as unknown as Window)
+  h.button('浏览器登录').click()
+  await vi.waitFor(() =>
+    expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize'),
+  )
+  expect(preClosed.location.replace).not.toHaveBeenCalled()
+  h.button('取消登录').click()
+  await vi.waitFor(() => expect(h.button('浏览器登录').disabled).toBe(false))
+
+  open.mockReturnValueOnce(null as unknown as Window)
+  h.button('浏览器登录').click()
+  await vi.waitFor(() =>
+    expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize'),
+  )
+  h.controller.close()
+})
+
+it('uses the desktop link bridge instead of window.open for browser login and tolerates bridge errors', async () => {
+  const h = await setup()
+  const desktopOpen = vi.fn()
+  const open = vi.fn()
+  Object.defineProperty(must(window), 'open', { configurable: true, writable: true, value: open })
+  Object.defineProperty(must(window), 'agnesDesktopOpenLink', {
+    configurable: true,
+    writable: true,
+    value: desktopOpen,
+  })
+  h.button('浏览器登录').click()
+  await vi.waitFor(() =>
+    expect(desktopOpen).toHaveBeenCalledExactlyOnceWith('https://auth.openai.com/oauth/authorize'),
+  )
+  expect(open).not.toHaveBeenCalled()
+  expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize')
+  h.button('取消登录').click()
+  await vi.waitFor(() => expect(h.button('设备码登录').disabled).toBe(false))
+  h.button('设备码登录').click()
+  await vi.waitFor(() => expect(h.panel.querySelector('a')).not.toBeNull())
+  expect(desktopOpen).toHaveBeenCalledTimes(1)
+  h.button('取消登录').click()
+  await vi.waitFor(() => expect(h.button('浏览器登录').disabled).toBe(false))
+  desktopOpen.mockImplementationOnce(() => {
+    throw new Error('bridge unavailable')
+  })
+  h.button('浏览器登录').click()
+  await vi.waitFor(() =>
+    expect(h.panel.querySelector('a')?.getAttribute('href')).toBe('https://auth.openai.com/oauth/authorize'),
+  )
   expect(h.doc.getElementById('config-error')?.textContent).toBe('')
   h.controller.close()
 })
