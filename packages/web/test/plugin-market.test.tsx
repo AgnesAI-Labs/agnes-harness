@@ -9,7 +9,7 @@ import type {
 } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PushStack } from '@agnes/web-ui'
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../src/pages/channel-model.js'
@@ -861,6 +861,104 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       window.removeEventListener('agnes:packages-changed', packagesChanged)
       window.removeEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
       window.removeEventListener(CHANNELS_CHANGED, channelsUpdated)
+    }
+  })
+
+  it('preserves IME composition text across microtask-bridged renders and defers catalog search until compositionend', async () => {
+    const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
+    const { view } = createMarketHarness({ catalog: [feishu] })
+    const loadedQueries: string[] = []
+    const flushMicrotask = () => new Promise<void>((resolve) => queueMicrotask(resolve))
+    let notifyAsyncRender: (() => void) | undefined
+    view.render = () => {
+      queueMicrotask(() => notifyAsyncRender?.())
+    }
+    view.loadCatalog = vi.fn(async () => {
+      loadedQueries.push(view.query)
+      Object.assign(view.state, { catalog: view.query ? [] : [feishu] })
+      view.render()
+    })
+
+    function AsyncAdminHost() {
+      const [, setTick] = useState(0)
+      notifyAsyncRender = () => setTick((n) => n + 1)
+      return createElement(
+        PushStack,
+        { rootTitle: 'Market' },
+        createElement(MarketTab, { view, t: (k) => k }),
+      )
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    try {
+      await act(async () => root.render(createElement(AsyncAdminHost)))
+      const search = host.querySelector<HTMLInputElement>('#market-plugin-search')
+      expect(search).not.toBeNull()
+      if (!search) return
+
+      // Start Chinese IME composition and type unfinished pinyin "d's".
+      act(() => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, "d's")
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      // React must NOT revert input.value synchronously via restoreControlledState() before microtasks run.
+      expect(search.value).toBe("d's")
+      await act(async () => {
+        await flushMicrotask()
+      })
+      expect(search.value).toBe("d's")
+      expect(loadedQueries).toEqual([])
+
+      // Commit final Chinese text on compositionend (Chrome order: input -> compositionend).
+      await act(async () => {
+        setValue?.call(search, '颠三倒四')
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '颠三倒四' }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('颠三倒四')
+      expect(view.query).toBe('颠三倒四')
+      expect(loadedQueries).toEqual(['颠三倒四'])
+
+      // Cancelling a follow-up composition back to the committed text must not fire a redundant search.
+      await act(async () => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, "颠三倒四d's")
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        setValue?.call(search, '颠三倒四')
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('颠三倒四')
+      expect(loadedQueries).toEqual(['颠三倒四'])
+
+      // Firefox/Safari order (compositionend -> trailing input) must commit once without double-firing.
+      await act(async () => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, '工具')
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '工具' }))
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('工具')
+      expect(view.query).toBe('工具')
+      expect(loadedQueries).toEqual(['颠三倒四', '工具'])
+
+      // External reset via Clear Filters must still sync the input back to empty.
+      const clearButton = host.querySelector<HTMLButtonElement>('[data-testid="market-clear"]')
+      expect(clearButton).not.toBeNull()
+      await act(async () => {
+        clearButton?.click()
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('')
+      expect(view.query).toBe('')
+      expect(loadedQueries).toEqual(['颠三倒四', '工具', ''])
+    } finally {
+      await act(async () => root.unmount())
     }
   })
 })

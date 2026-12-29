@@ -954,12 +954,16 @@ it('restores nested settings pages from a deep link, reload, back and forward', 
 
 it('ignores retained 0px Ant modal portals on Escape and clears non-empty search inputs before popping a subpage', async () => {
   const { SearchBar } = await import('../src/ui/search-bar.js')
+  let submits = 0
   function SearchSubpage() {
     const [query, setQuery] = useState('')
     return createElement(SearchBar, {
       label: 'Search providers',
       value: query,
       onChange: setQuery,
+      onSubmit: () => {
+        submits += 1
+      },
       'data-testid': 'subpage-search',
     })
   }
@@ -996,6 +1000,27 @@ it('ignores retained 0px Ant modal portals on Escape and clears non-empty search
     search.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(search.value).toBe('deep')
+  // Composing Escape/Enter keys (including Safari keyCode 229) belong to the IME and must neither clear nor submit.
+  await act(async () => {
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }),
+    )
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true }),
+    )
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }),
+    )
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }),
+    )
+  })
+  expect(search.value).toBe('deep')
+  expect(submits).toBe(0)
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(submits).toBe(1)
   // First Escape clears the non-empty search query and keeps the subpage open.
   await act(async () => {
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
