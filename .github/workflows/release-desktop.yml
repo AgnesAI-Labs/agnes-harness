@@ -6,13 +6,17 @@ on:
       - 'desktop-v*.*.*'
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Build installers, upload QA artifacts, and self-test signed manifest without creating or uploading a GitHub Release'
-        required: false
-        type: boolean
-        default: true
+      mode:
+        description: 'Workflow mode: qa uploads signed builds to private QA repo Release, dry-run builds and verifies with zero uploads, release creates or updates the public Draft Release'
+        required: true
+        type: choice
+        default: qa
+        options:
+          - qa
+          - dry-run
+          - release
       version:
-        description: 'Optional SemVer override for workflow_dispatch (defaults to PUBLIC_PACKAGE_VERSION)'
+        description: 'Optional SemVer override for workflow_dispatch (defaults to PUBLIC_PACKAGE_VERSION; must match in release mode)'
         required: false
         type: string
         default: ''
@@ -25,10 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      mode: ${{ steps.meta.outputs.mode }}
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      qa_tag: ${{ steps.meta.outputs.qa_tag }}
       commit: ${{ steps.meta.outputs.commit }}
-      dry_run: ${{ steps.meta.outputs.dry_run }}
       macos_signing_mode: ${{ steps.macos_signing.outputs.mode }}
       macos_signing_fingerprint: ${{ steps.macos_signing.outputs.fingerprint }}
       macos_signing_team_id: ${{ steps.macos_signing.outputs.team_id }}
@@ -46,7 +51,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_MODE: ${{ inputs.mode }}
           INPUT_VERSION: ${{ inputs.version }}
           GITHUB_SHA_VAL: ${{ github.sha }}
         run: |
@@ -54,7 +59,7 @@ jobs:
           PUBLIC_VER="$(node -e "import('./packages/cli/tools/release-version.mjs').then(m => console.log(m.PUBLIC_PACKAGE_VERSION))")"
           SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [ "$EVENT_NAME" = "push" ]; then
-            DRY_RUN="false"
+            MODE="release"
             TAG="$REF_NAME"
             if [[ ! "$TAG" =~ ^desktop-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
               echo "Tag '$TAG' must match desktop-v<X.Y.Z>." >&2
@@ -66,27 +71,40 @@ jobs:
               exit 1
             fi
           else
-            DRY_RUN="${INPUT_DRY_RUN:-true}"
+            MODE="${INPUT_MODE:-qa}"
+            case "$MODE" in
+              qa|dry-run|release) ;;
+              *)
+                echo "Unsupported workflow mode '${MODE}'. Expected one of: qa, dry-run, release." >&2
+                exit 1
+                ;;
+            esac
             VERSION="${INPUT_VERSION:-$PUBLIC_VER}"
             if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
               echo "Version '$VERSION' must be strict 3-part SemVer without leading zeros." >&2
               exit 1
             fi
-            if [ "$DRY_RUN" != "true" ] && [ "$VERSION" != "$PUBLIC_VER" ]; then
-              echo "Non-dry-run version '$VERSION' must match PUBLIC_PACKAGE_VERSION '$PUBLIC_VER'." >&2
+            if [ "$MODE" = "release" ] && [ "$VERSION" != "$PUBLIC_VER" ]; then
+              echo "Release version '$VERSION' must match PUBLIC_PACKAGE_VERSION '$PUBLIC_VER'." >&2
               exit 1
             fi
             TAG="desktop-v${VERSION}"
           fi
+          if [ "$MODE" = "qa" ]; then
+            QA_TAG="qa-v${VERSION}-${GITHUB_SHA_VAL:0:8}"
+          else
+            QA_TAG=""
+          fi
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "qa_tag=${QA_TAG}" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA_VAL}" >> "$GITHUB_OUTPUT"
-          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
       - name: Validate macOS signing bundle
         id: macos_signing
         shell: bash
         env:
-          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          MODE: ${{ steps.meta.outputs.mode }}
           AGH_MACOS_RELEASE_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_RELEASE_SIGNING_BUNDLE }}
           AGH_MACOS_LOCAL_SIGNING_BUNDLE: ${{ secrets.AGH_MACOS_LOCAL_SIGNING_BUNDLE }}
         run: |
@@ -119,17 +137,29 @@ jobs:
             echo "mode=fixed" >> "$GITHUB_OUTPUT"
             echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
             echo "team_id=" >> "$GITHUB_OUTPUT"
-          elif [ "$DRY_RUN" != "true" ]; then
-            echo "Missing AGH_MACOS_RELEASE_SIGNING_BUNDLE or AGH_MACOS_LOCAL_SIGNING_BUNDLE secret for desktop release." >&2
+          elif [ "$MODE" != "dry-run" ]; then
+            echo "Missing AGH_MACOS_RELEASE_SIGNING_BUNDLE or AGH_MACOS_LOCAL_SIGNING_BUNDLE secret for desktop ${MODE} build." >&2
             exit 1
           else
-            echo "::warning::Neither AGH_MACOS_RELEASE_SIGNING_BUNDLE nor AGH_MACOS_LOCAL_SIGNING_BUNDLE is configured; dry run will use ephemeral macOS signing keys."
+            echo "::warning::Neither AGH_MACOS_RELEASE_SIGNING_BUNDLE nor AGH_MACOS_LOCAL_SIGNING_BUNDLE is configured; dry-run will use ephemeral macOS signing keys."
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
             echo "fingerprint=" >> "$GITHUB_OUTPUT"
             echo "team_id=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Validate desktop update signing key
+        if: steps.meta.outputs.mode == 'release' || steps.meta.outputs.mode == 'qa'
+        shell: bash
+        env:
+          MODE: ${{ steps.meta.outputs.mode }}
+          AGH_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.AGH_DESKTOP_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "Missing AGH_DESKTOP_UPDATE_SIGNING_KEY secret for desktop ${MODE} build." >&2
+            exit 1
+          fi
       - name: Ensure Draft Release exists
-        if: steps.meta.outputs.dry_run != 'true'
+        if: steps.meta.outputs.mode == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,6 +180,61 @@ jobs:
               --target "$COMMIT" \
               --title "Agnes Harness v${VERSION}" \
               --notes "Desktop release v${VERSION} (${COMMIT}). Pending maintainer smoke check before publishing."
+          fi
+      - name: Ensure private QA Draft Release exists
+        if: steps.meta.outputs.mode == 'qa'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AGH_QA_RELEASE_TOKEN }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ steps.meta.outputs.qa_tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          MACOS_SIGNING_MODE: ${{ steps.macos_signing.outputs.mode }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_REF: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "Missing AGH_QA_RELEASE_TOKEN secret for private QA release delivery." >&2
+            exit 1
+          fi
+          if [[ ! "${QA_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "AGH_QA_RELEASE_REPO secret must be configured as <owner>/<repo>." >&2
+            exit 1
+          fi
+          IS_PRIVATE="$(gh api "repos/${QA_REPO}" --jq '.private')"
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "Refusing to upload QA installers: target QA repository is not private." >&2
+            exit 1
+          fi
+          SHORT_SHA="${COMMIT:0:8}"
+          NOTES="$(cat <<EOF
+          Private QA candidate build for v${VERSION} (${SHORT_SHA}).
+
+          - Source repository: ${SOURCE_REPO}
+          - Source ref: ${SOURCE_REF}
+          - Commit: ${COMMIT}
+          - Version: ${VERSION}
+          - macOS signing mode: ${MACOS_SIGNING_MODE}
+          - Workflow run: ${RUN_URL}
+          EOF
+          )"
+          if gh release view "$QA_TAG" --repo "$QA_REPO" >/dev/null 2>&1; then
+            gh release edit "$QA_TAG" \
+              --repo "$QA_REPO" \
+              --draft=true \
+              --prerelease \
+              --title "QA v${VERSION} (${SHORT_SHA})" \
+              --notes "$NOTES"
+          else
+            gh release create "$QA_TAG" \
+              --repo "$QA_REPO" \
+              --draft \
+              --prerelease \
+              --title "QA v${VERSION} (${SHORT_SHA})" \
+              --notes "$NOTES"
           fi
 
   build-macos-arm64:
@@ -281,20 +366,20 @@ jobs:
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
           echo "team_id=${TEAM_ID}" >> "$GITHUB_OUTPUT"
       - name: Upload installer to Draft Release
-        if: needs.preflight.outputs.dry_run != 'true'
+        if: needs.preflight.outputs.mode == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
-      - name: Upload macOS arm64 QA installer artifact
-        if: needs.preflight.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-qa-${{ needs.preflight.outputs.version }}-macos-arm64
-          path: ${{ steps.installer.outputs.path }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+      - name: Upload installer to private QA Release
+        if: needs.preflight.outputs.mode == 'qa'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AGH_QA_RELEASE_TOKEN }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ needs.preflight.outputs.qa_tag }}
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+        run: gh release upload "$QA_TAG" "$INSTALLER_PATH" --repo "$QA_REPO" --clobber
 
   build-macos-x64:
     needs: preflight
@@ -425,20 +510,20 @@ jobs:
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
           echo "team_id=${TEAM_ID}" >> "$GITHUB_OUTPUT"
       - name: Upload installer to Draft Release
-        if: needs.preflight.outputs.dry_run != 'true'
+        if: needs.preflight.outputs.mode == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
-      - name: Upload macOS x64 QA installer artifact
-        if: needs.preflight.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-qa-${{ needs.preflight.outputs.version }}-macos-x64
-          path: ${{ steps.installer.outputs.path }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+      - name: Upload installer to private QA Release
+        if: needs.preflight.outputs.mode == 'qa'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AGH_QA_RELEASE_TOKEN }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ needs.preflight.outputs.qa_tag }}
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+        run: gh release upload "$QA_TAG" "$INSTALLER_PATH" --repo "$QA_REPO" --clobber
 
   build-windows-x64:
     needs: preflight
@@ -483,20 +568,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "path=$installerPath" >> $env:GITHUB_OUTPUT
       - name: Upload installer to Draft Release
-        if: needs.preflight.outputs.dry_run != 'true'
+        if: needs.preflight.outputs.mode == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
-      - name: Upload Windows x64 QA installer artifact
-        if: needs.preflight.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-qa-${{ needs.preflight.outputs.version }}-windows-x64
-          path: ${{ steps.installer.outputs.path }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+        run: |
+          gh release upload "${{ needs.preflight.outputs.tag }}" "${{ steps.installer.outputs.path }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installer to private QA Release
+        if: needs.preflight.outputs.mode == 'qa'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AGH_QA_RELEASE_TOKEN }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ needs.preflight.outputs.qa_tag }}
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+        run: |
+          gh release upload "$env:QA_TAG" "$env:INSTALLER_PATH" --repo "$env:QA_REPO" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   publish-manifest:
     needs: [preflight, build-macos-arm64, build-macos-x64, build-windows-x64]
@@ -510,7 +599,7 @@ jobs:
       - name: Verify macOS signing fingerprint parity
         shell: bash
         env:
-          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
+          MODE: ${{ needs.preflight.outputs.mode }}
           MACOS_SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
           EXPECTED_MACOS_FP: ${{ needs.preflight.outputs.macos_signing_fingerprint }}
           EXPECTED_MACOS_TEAM_ID: ${{ needs.preflight.outputs.macos_signing_team_id }}
@@ -536,16 +625,16 @@ jobs:
               exit 1
             fi
             echo "Verified macOS arm64 and x64 signing fingerprint parity: ${EXPECTED_MACOS_FP}"
-          elif [ "$MACOS_SIGNING_MODE" = "ephemeral" ] && [ "$DRY_RUN" = "true" ]; then
+          elif [ "$MACOS_SIGNING_MODE" = "ephemeral" ] && [ "$MODE" = "dry-run" ]; then
             echo "Ephemeral macOS dry-run signing fingerprints: arm64=${ARM64_SIGNING_FP} x64=${X64_SIGNING_FP}"
           else
-            echo "Unsupported macOS signing mode '${MACOS_SIGNING_MODE}' (dry_run='${DRY_RUN}')." >&2
+            echo "Unsupported macOS signing mode '${MACOS_SIGNING_MODE}' (mode='${MODE}')." >&2
             exit 1
           fi
       - name: Generate and self-verify desktop-update.json and SHA256SUMS.txt
         shell: bash
         env:
-          DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
+          MODE: ${{ needs.preflight.outputs.mode }}
           VERSION: ${{ needs.preflight.outputs.version }}
           TAG: ${{ needs.preflight.outputs.tag }}
           COMMIT: ${{ needs.preflight.outputs.commit }}
@@ -562,11 +651,11 @@ jobs:
           printf '%s\n' "$META_WIN64" > "$WORK_DIR/win64.json"
           OUT_DIR="$WORK_DIR/out"
           KEY_ARGS=()
-          if [ "$DRY_RUN" = "true" ] && [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+          if [ "$MODE" = "dry-run" ] && [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
             node -e "import('node:crypto').then(({ generateKeyPairSync }) => { const { privateKey } = generateKeyPairSync('ed25519'); process.stdout.write(privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()); })" > "$WORK_DIR/ephemeral.pem"
             KEY_ARGS=(--private-key-file "$WORK_DIR/ephemeral.pem")
           elif [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
-            echo "Missing AGH_DESKTOP_UPDATE_SIGNING_KEY secret for desktop release." >&2
+            echo "Missing AGH_DESKTOP_UPDATE_SIGNING_KEY secret for desktop ${MODE} build." >&2
             exit 1
           else
             KEY_ARGS=(--require-builtin-key)
@@ -580,25 +669,43 @@ jobs:
             --metadata-json "$WORK_DIR/win64.json" \
             --out-dir "$OUT_DIR" \
             "${KEY_ARGS[@]}"
-          if [ "$DRY_RUN" != "true" ]; then
-            GH_TOKEN="${{ github.token }}" gh release upload "$TAG" \
-              "$OUT_DIR/desktop-update.json" \
-              "$OUT_DIR/SHA256SUMS.txt" \
-              --clobber
-          else
-            QA_OUT="$RUNNER_TEMP/desktop-qa-manifest"
-            rm -rf "$QA_OUT"
-            mkdir -p "$QA_OUT"
-            cp "$OUT_DIR/desktop-update.json" "$OUT_DIR/SHA256SUMS.txt" "$QA_OUT/"
+          if [ "$MODE" = "release" ] || [ "$MODE" = "qa" ]; then
+            STAGE_DIR="$RUNNER_TEMP/desktop-manifest-out"
+            rm -rf "$STAGE_DIR"
+            mkdir -p "$STAGE_DIR"
+            cp "$OUT_DIR/desktop-update.json" "$OUT_DIR/SHA256SUMS.txt" "$STAGE_DIR/"
           fi
-      - name: Upload QA update manifest and checksums artifact
-        if: needs.preflight.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-qa-${{ needs.preflight.outputs.version }}-manifest
-          path: |
-            ${{ runner.temp }}/desktop-qa-manifest/desktop-update.json
-            ${{ runner.temp }}/desktop-qa-manifest/SHA256SUMS.txt
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+      - name: Upload update manifest to Draft Release
+        if: needs.preflight.outputs.mode == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/desktop-manifest-out/desktop-update.json" \
+            "$RUNNER_TEMP/desktop-manifest-out/SHA256SUMS.txt" \
+            --clobber
+      - name: Upload update manifest and publish private QA Release
+        if: needs.preflight.outputs.mode == 'qa'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.AGH_QA_RELEASE_TOKEN }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ needs.preflight.outputs.qa_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$QA_TAG" \
+            "$RUNNER_TEMP/desktop-manifest-out/desktop-update.json" \
+            "$RUNNER_TEMP/desktop-manifest-out/SHA256SUMS.txt" \
+            --repo "$QA_REPO" \
+            --clobber
+          gh release edit "$QA_TAG" \
+            --repo "$QA_REPO" \
+            --draft=false \
+            --prerelease
+      - name: Clean up manifest staging directory
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/desktop-manifest-out"

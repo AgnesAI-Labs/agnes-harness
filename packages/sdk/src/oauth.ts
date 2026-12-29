@@ -20,9 +20,15 @@ export async function loginSubscription(
   interaction: OAuthInteraction,
 ): Promise<ConfigOAuthResult> {
   let id: string | undefined
+  let cancelledSent = false
   let active: { id: string; controller: AbortController } | undefined
   let promptError: { id: string; error: unknown } | undefined
   const seen = new Set<string>()
+  const cancelOnce = (target: string | undefined) => {
+    if (!target || cancelledSent) return
+    cancelledSent = true
+    void client.oauth({ action: 'cancel', operationId: target }).catch(() => {})
+  }
   interaction.signal.throwIfAborted()
   let onAbort: () => void = () => {}
   const cancelled = new Promise<never>((_resolve, reject) => {
@@ -37,7 +43,7 @@ export async function loginSubscription(
     // Start is observed even if cancellation races the reply, so its server operation can be cleaned up.
     const started = client.oauth(input).then((result) => {
       id = result.operationId
-      if (interaction.signal.aborted) void client.oauth({ action: 'cancel', operationId: id }).catch(() => {})
+      if (interaction.signal.aborted) cancelOnce(id)
       else interaction.operation?.(id)
       return result
     })
@@ -80,7 +86,7 @@ export async function loginSubscription(
       result = await call({ action: 'poll', operationId: id as string })
     }
   } catch (error) {
-    if (id) void client.oauth({ action: 'cancel', operationId: id }).catch(() => {})
+    cancelOnce(id)
     throw error
   } finally {
     active?.controller.abort()
