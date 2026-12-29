@@ -26,7 +26,8 @@ import {
   pinnedCommit,
 } from './community-install-state.js'
 import { MarketPin, type PinControl } from './market-pins.js'
-import { MarketArtwork, marketDisplayName, marketVersion } from './market-presentation.js'
+import { MarketArtwork, MarketByline, marketDisplayName, marketVersion } from './market-presentation.js'
+import { MarketScreenshot } from './market-screenshot.js'
 
 type Snapshot = NonNullable<PackageCatalogPage['communityIndex']>
 export type CommunityRepository = Snapshot['items'][number]
@@ -133,6 +134,7 @@ function checkTarget(state: CommunityInstallState, source: PackageSource, versio
 
 export const CommunityCard = memo(function CommunityCard({
   row,
+  featured,
   view,
   checked,
   compatibilityKnown,
@@ -144,6 +146,7 @@ export const CommunityCard = memo(function CommunityCard({
   installState = DEFAULT_INSTALL_STATE,
 }: {
   row: CommunityRepository
+  featured: boolean
   view: PluginView
   checked: string | undefined
   compatibilityKnown: boolean
@@ -167,9 +170,6 @@ export const CommunityCard = memo(function CommunityCard({
   const installed = !update && installState.kind !== 'not-installed'
   const warning = incompatible && t(update ? 'community.updateIncompatible' : 'market.incompatible')
   const available = update && !incompatible
-  const stateLabel =
-    warning || (update && t('market.updateAvailable')) || (installed && t('community.installed'))
-  const status = [stateLabel, version].filter(Boolean).join(' · ')
   const checking = view.inspecting(id)
   const failure = checked && !checking ? view.inspectFailure(id) : undefined
   const failedVersion =
@@ -198,6 +198,7 @@ export const CommunityCard = memo(function CommunityCard({
       : undefined
   return (
     <article className="plugins-page-card community-market-card" data-testid="community-card">
+      <MarketScreenshot id={id} name={name} t={t} onView={(trigger) => onView(row, trigger)} />
       <header>
         <MarketArtwork name={name} id={presentation.id} provides={provides} />
         <div>
@@ -211,38 +212,34 @@ export const CommunityCard = memo(function CommunityCard({
               {name}
             </Button>
           </h3>
-          <MetaText>{pinned && status ? status : author}</MetaText>
+          <MarketByline label={author} badge={featured ? t('market.featured') : undefined} />
+        </div>
+      </header>
+      <p className="community-market-summary">{description}</p>
+      <footer>
+        <div className="plugins-page-card-footer-meta">
+          {warning ? (
+            <Tag tone="warn">{warning}</Tag>
+          ) : available ? (
+            <Tag tone="info">
+              {t('community.updateAvailable', { version: marketVersion(installState.latestVersion) })}
+            </Tag>
+          ) : (
+            <span className="market-card-type">{type}</span>
+          )}
+          {version && !available && <MetaText>{version}</MetaText>}
         </div>
         <MarketPin pin={{ id, pinned, toggle }} name={name} t={t} />
-      </header>
-      {!pinned && (
-        <>
-          <p className="community-market-summary">{description}</p>
-          <footer>
-            <div className="plugins-page-card-footer-meta">
-              {warning ? (
-                <Tag tone="warn">{warning}</Tag>
-              ) : available ? (
-                <Tag tone="info">
-                  {t('community.updateAvailable', { version: marketVersion(installState.latestVersion) })}
-                </Tag>
-              ) : (
-                <span className="market-card-type">{type}</span>
-              )}
-              {version && !available && <MetaText>{version}</MetaText>}
-            </div>
-            <Button
-              size="small"
-              className={installed ? 'plugins-page-installed-label' : 'plugins-page-install-pill'}
-              data-testid="community-view"
-              onClick={(event) => onView(row, event.currentTarget)}
-            >
-              {installed && <Icon name="check" size={16} />}
-              {t(installed ? 'community.installed' : available ? 'community.update' : 'community.view')}
-            </Button>
-          </footer>
-        </>
-      )}
+        <Button
+          size="small"
+          className={installed ? 'plugins-page-installed-label' : 'plugins-page-install-pill'}
+          data-testid="community-view"
+          onClick={(event) => onView(row, event.currentTarget)}
+        >
+          {installed && <Icon name="check" size={16} />}
+          {t(installed ? 'community.installed' : available ? 'community.update' : 'community.view')}
+        </Button>
+      </footer>
       {checking && <div role="status">{view.t('review.checking')}</div>}
       {failure && retry && retrySource && (
         <div className="plugins-page-card-error" role="alert" data-testid="market-install-error">
@@ -481,6 +478,7 @@ export function CommunityDetails({
             {pin && <MarketPin pin={pin} name={presentation.name} t={t} />}
           </div>
           <p className="community-market-description">{presentation.description}</p>
+          {pin && <MarketScreenshot key={pin.id} id={pin.id} name={presentation.name} t={t} detail />}
           <FactList rows={facts} />
           <div className="community-market-links">
             <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
@@ -606,6 +604,7 @@ export function MarketOverview({
           <MarketPin pin={pin} name={name} t={t} />
         </div>
         <p className="community-market-description">{summary}</p>
+        <MarketScreenshot key={pin.id} id={pin.id} name={name} t={t} detail />
         <FactList
           rows={[
             { key: 'id', label: t('market.pluginId'), value: item.id, mono: true },

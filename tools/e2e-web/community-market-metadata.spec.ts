@@ -50,7 +50,7 @@ const stationTitle = { en: 'Station Data', 'zh-CN': '气象站数据' }
 const observerTitle = { en: 'Aurora Observer', 'zh-CN': '极光观测' }
 const cachedItems = {
   4: [item(missing, archiveTitle, [missingVersion])],
-  5: [
+  6: [
     item(observed, observerTitle, [
       {
         ...defaultVersion,
@@ -90,11 +90,11 @@ type DaemonProxy = {
 }
 
 const test = base.extend<{
-  cacheVersion: 4 | 5
+  cacheVersion: 4 | 6
   daemonProxy: DaemonProxy
   browserTraffic: BrowserTraffic
 }>({
-  cacheVersion: [5, { option: true }],
+  cacheVersion: [6, { option: true }],
   // biome-ignore lint/correctness/noEmptyPattern: Playwright inspects the fixture dependencies.
   daemonProxy: async ({}, use, info) => {
     const beforeMarketplace: string[] = []
@@ -136,7 +136,7 @@ const test = base.extend<{
   },
   runtimeSetup: async ({ cacheVersion, daemonProxy }, use) => {
     await use({
-      localExamples: cacheVersion === 5,
+      localExamples: cacheVersion === 6,
       extraEnv: {
         HTTP_PROXY: daemonProxy.url,
         HTTPS_PROXY: daemonProxy.url,
@@ -158,6 +158,7 @@ const test = base.extend<{
               nextAttemptAt: new Date(now + 6 * 60 * 60 * 1000).toISOString(),
               error: null,
               totalReported: items.length,
+              ...(cacheVersion === 6 ? { featured: [undeclared, missing] } : {}),
               items,
             },
           }),
@@ -490,7 +491,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
   test.describe(`community market ${locale}`, () => {
     test.use({ locale, timezoneId: timeZone })
 
-    test('v5 filters card versions and reviews the selected pinned commit', async ({
+    test('v6 filters card versions and reviews the selected pinned commit', async ({
       page,
       runtime,
       daemonProxy,
@@ -507,14 +508,78 @@ for (const locale of ['en', 'zh-CN'] as const) {
       const local = page
         .getByTestId('market-card')
         .and(page.locator('[data-plugin-id="@agnes-examples/client-multi-panel"]'))
-      await expect(official).toBeVisible()
-      const pin = official.locator('[data-market-pin]')
-      await pin.click()
-      await expect(page.getByTestId('market-pinned').locator('[data-market-pin]')).toHaveCount(1)
-      await expect(pin).toHaveAttribute('aria-pressed', 'true')
+      const gallery = page.getByTestId('market-list')
+      // The isolated workspace includes local examples ahead of the built-ins. Taller cards
+      // can put Browser in a later batch, so reach it through the real scroll boundary.
+      await expect(gallery.locator('article').first()).toBeVisible()
+      await expect(gallery.getByTestId('market-featured')).toHaveCount(2)
+      await expect(gallery.locator('article').first().getByRole('heading')).toHaveText(stationTitle[locale])
+      await expect(gallery.locator('article').nth(1).getByRole('heading')).toHaveText(archiveTitle[locale])
+      const saved = gallery.locator('article').first().locator('footer [data-market-pin]')
+      await saved.click()
+      await expect(gallery.locator('article').first().getByRole('heading')).toHaveText(stationTitle[locale])
+      await page.getByTestId('market-favorites').click()
+      await expect(gallery.locator('article')).toHaveCount(1)
+      await expect(gallery.getByTestId('market-featured')).toHaveCount(0)
+      await saved.click()
+      await page.getByTestId('market-discover').click()
+      await expect(gallery.getByTestId('market-featured')).toHaveCount(2)
+      await expect(async () => {
+        if (!(await official.count())) await gallery.locator('article').last().scrollIntoViewIfNeeded()
+        await expect(official).toBeVisible({ timeout: 1000 })
+      }).toPass({ timeout: 15_000 })
+      const screenshot = official.locator('img')
+      await screenshot.scrollIntoViewIfNeeded()
+      await expect(screenshot).toHaveJSProperty('complete', true)
+      await expect
+        .poll(() => screenshot.evaluate((image: HTMLImageElement) => image.naturalWidth))
+        .toBeGreaterThan(0)
+      await expect(cards.first().locator('img')).toBeVisible()
+      // Equal-height rows can pass a column count check. Require the next card to use the shortest column.
+      await expect
+        .poll(() =>
+          gallery.evaluate((grid) => {
+            const boxes = Array.from(grid.children, (child) => child.getBoundingClientRect())
+            if (boxes.length < 6) return false
+            const gap = Number.parseFloat(getComputedStyle(grid).rowGap)
+            const ends = new Map(boxes.map((box) => [box.left, boxes[0]?.top ?? 0]))
+            if (ends.size < 2 || ends.size > 3) return false
+            for (const box of boxes) {
+              const next = Math.min(...ends.values())
+              if (Math.abs(next - box.top) > 1 || Math.abs((ends.get(box.left) ?? 0) - box.top) > 1)
+                return false
+              ends.set(box.left, box.bottom + gap)
+            }
+            return new Set(boxes.slice(0, 6).map((box) => Math.round(box.height))).size > 1
+          }),
+        )
+        .toBe(true)
+      await screenshot.click()
+      const fullSize = page.locator('img[src*="market-agnes-browser-full-"]')
+      await expect(fullSize).toBeVisible()
+      await expect
+        .poll(() => fullSize.evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBeGreaterThanOrEqual(1800)
+      await page.keyboard.press('Escape')
+      await expect(fullSize).toHaveCount(0)
+      await expect(gallery).toBeVisible()
+      const bookmark = official.locator('footer [data-market-pin]')
+      const favorites = page.getByTestId('market-favorites')
+      await bookmark.click()
+      await expect(bookmark).toHaveAttribute('aria-pressed', 'true')
+      await expect(official.getByTestId('plugin-summary')).toBeVisible()
+      await expect(favorites).toContainText('(1)')
+      await favorites.click()
+      await expect(gallery.locator('article')).toHaveCount(1)
+      await expect(screenshot).toBeVisible()
+      await bookmark.click()
+      await expect(favorites).toContainText('(0)')
+      await expect(gallery).toHaveCount(0)
       await page.getByTestId('market-undo').click()
-      await expect(page.getByTestId('market-pinned')).toHaveCount(0)
-      await expect(pin).toHaveAttribute('aria-pressed', 'false')
+      await expect(bookmark).toHaveAttribute('aria-pressed', 'true')
+      await bookmark.click()
+      await page.getByTestId('market-discover').click()
+      await expect(gallery).toBeVisible()
       await selectFilter(sourceFilter, text.local)
       await expect(local).toBeVisible()
       await expect(official).toHaveCount(0)
@@ -524,8 +589,17 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await expect(local).toHaveCount(0)
       await expect(cards).toHaveCount(0)
       await selectFilter(sourceFilter, text.community)
+      await expect(gallery.getByTestId('market-featured')).toHaveCount(0)
       await expect(names).toHaveText([observerTitle[locale], archiveTitle[locale], stationTitle[locale]])
       await expect(page.getByTestId('market-card')).toHaveCount(0)
+      await cards.first().locator('img').click()
+      await expect(
+        page
+          .getByTestId('community-details')
+          .getByRole('button', { name: locale === 'en' ? 'Copy example' : '复制示例' }),
+      ).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.getByTestId('community-details')).toHaveCount(0)
       const browseStart = await beginInteraction()
       await selectFilter(pluginFilter(page).getByRole('combobox'), text.tool)
       await expect(names).toHaveText([observerTitle[locale], stationTitle[locale]])

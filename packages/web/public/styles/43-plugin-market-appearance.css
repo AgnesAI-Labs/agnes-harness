@@ -180,17 +180,6 @@
     justify-content: space-between;
     overflow-wrap: anywhere;
   }
-  .market-section-heading h2 {
-    margin: 0;
-    display: flex;
-    align-items: baseline;
-    gap: var(--s8);
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-md);
-    font-weight: 610;
-    line-height: 1.5;
-  }
-  .market-section-heading h2 > span,
   .market-section-heading .agh-btn,
   .market-pin-feedback,
   .market-source-identity {
@@ -199,7 +188,6 @@
     font-weight: var(--font-weight-regular);
     font-variant-numeric: tabular-nums;
   }
-  .market-section-heading h2 > span,
   .market-section-heading .agh-btn {
     font-weight: var(--font-weight-medium);
   }
@@ -214,7 +202,38 @@
     width: 14px;
     height: 14px;
   }
+  .market-views {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+    display: flex;
+    gap: var(--s16);
+  }
+  .market-section-heading .market-views .agh-btn {
+    min-height: var(--market-pin-size);
+    padding-inline: var(--s4);
+    border-radius: 0;
+    font-size: var(--font-size-md);
+  }
+  .market-section-heading .market-views .agh-btn[aria-pressed="true"] {
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
+    box-shadow: inset 0 -2px currentColor;
+  }
+  .market-views .agh-btn > span {
+    font-size: var(--font-size-sm);
+  }
   .market-pin-feedback {
+    position: fixed;
+    z-index: 5;
+    inset-inline: var(--s12);
+    bottom: var(--s16);
+    margin-inline: auto;
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--s12));
+    box-shadow: var(--shadow-elevation-soft);
+    border: 1px solid var(--agnes-line-primary);
     justify-content: flex-start;
     padding: var(--s4) var(--s12);
     border-radius: var(--radius-md);
@@ -222,6 +241,10 @@
   }
   .market-pin-feedback > span:first-child {
     flex: 1;
+  }
+  .market-results .plugins-page-card :is(.market-pin-slot, .market-shot, footer, .plugins-page-card-error) {
+    position: relative;
+    z-index: 1;
   }
   .market-pin-slot {
     flex: none;
@@ -235,11 +258,10 @@
     color: var(--agnes-text-secondary);
   }
   .market-pin-slot .market-pin[aria-pressed="true"] svg {
-    transform: rotate(34deg);
-    fill: color-mix(in srgb, currentColor 18%, transparent);
+    fill: currentColor;
   }
   .market-pin-slot .market-pin[aria-pressed="true"] {
-    color: var(--agnes-brand-mark);
+    color: var(--agnes-text-primary);
   }
   .market-section-heading .market-updates[aria-pressed="true"] {
     color: var(--market-brand);
@@ -256,7 +278,8 @@
     align-items: stretch;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card {
-    grid-template-rows: auto 1fr auto;
+    position: relative;
+    grid-template-rows: auto auto 1fr auto;
     min-width: 0;
     gap: var(--s12);
     padding: var(--s16);
@@ -270,7 +293,7 @@
     box-shadow: none;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > header {
-    position: relative;
+    position: static;
     gap: 11px;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > header > .agh-icon-tile {
@@ -310,6 +333,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .market-featured {
+    display: inline-block;
+    margin-inline-end: 6px;
+    padding-inline: var(--s4);
+    border-radius: var(--s4);
+    font-weight: var(--font-weight-medium);
+    color: var(--agnes-brand-primary);
+    background: color-mix(in srgb, currentColor 9%, transparent);
+  }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 {
     font-size: 0.90625rem;
     font-weight: 610;
@@ -330,12 +362,12 @@
     overflow-wrap: anywhere;
     background: transparent;
 
-    /* One detail button covers the icon, name and author, leaving the pin independent. */
+    /* The title covers the card, below all independent controls. */
     &::after {
       content: "";
       position: absolute;
       inset: 0;
-      inset-inline-end: calc(var(--market-pin-size) + 6px);
+      z-index: 0;
       border-radius: var(--s8);
     }
     &:hover {
@@ -361,7 +393,8 @@
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
     align-self: end;
     gap: var(--s8);
     padding-top: 0;
@@ -474,33 +507,16 @@
     color: inherit;
   }
   .plugins-page-panel[data-plugin-tab="market"] .community-market-card {
+    content-visibility: visible;
     height: auto;
-  }
-  .plugins-page-panel[data-plugin-tab="market"] .market-pinned-gallery {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s10);
-  }
-  .plugins-page-panel[data-plugin-tab="market"] .market-pinned-gallery .plugins-page-card {
-    grid-template-rows: auto;
-    padding: var(--s12) var(--s12) var(--s12) 15px;
-    border-radius: 13px;
-    background: color-mix(in srgb, var(--market-tint) 55%, var(--agnes-bg-surface));
-    border-color: color-mix(in srgb, var(--market-brand) 14%, var(--agnes-bg-surface));
-    contain-intrinsic-block-size: 4.25rem;
-  }
-  .market-pinned-gallery .market-pin-slot {
-    align-self: center;
   }
   /* Three 280px cards and two 12px gutters. Respond to the space left by the sidebar. */
   @container (width < 864px) {
-    .plugins-page-panel[data-plugin-tab="market"] .plugins-page-gallery:not(.market-pinned-gallery) {
+    .plugins-page-panel[data-plugin-tab="market"] .plugins-page-gallery {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
   @container (max-width: 590px) {
-    .plugins-page-panel[data-plugin-tab="market"] .market-pinned-gallery {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card {
       padding: 13px;
     }
@@ -528,10 +544,7 @@
       padding: 15px;
       gap: var(--s10);
     }
-    .plugins-page-panel[data-plugin-tab="market"] .market-pinned-gallery .plugins-page-card {
-      padding: var(--s10);
-    }
-    .plugins-page-panel[data-plugin-tab="market"] .plugins-page-gallery:not(.market-pinned-gallery) {
+    .plugins-page-panel[data-plugin-tab="market"] .plugins-page-gallery {
       grid-template-columns: minmax(0, 1fr);
     }
   }

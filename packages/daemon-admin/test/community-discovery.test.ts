@@ -59,6 +59,54 @@ async function setup(fetcher: typeof fetch = async () => Response.json(index()),
   return { owner, directory, network }
 }
 
+it('uses only the index selection for host and community picks and clears it on omission', async () => {
+  const host = 'official:@agnes/conversation-ui'
+  const extra = `official:@future/${'a'.repeat(206)}`
+  const base = index([entry()])
+  const order = [host, '@example/plugin', extra, 'official:sample']
+  expect(indexedCommunityCatalog(base).featured).toBeUndefined()
+  for (const featured of [[], null, 1, [host, host], ['official:'], ['official:@bad/../x'], [`${extra}x`]])
+    expect(indexedCommunityCatalog({ ...base, metadata: { featured } }).featured).toBeUndefined()
+  fakeTimers()
+  let data: unknown = { ...base, metadata: { sortKeys: {} } }
+  const { owner } = await setup(async () => Response.json(data))
+  expect((await owner.refresh()).featured).toBeUndefined()
+  for (const featured of [order, [], [...order].reverse(), undefined]) {
+    vi.setSystemTime(Date.now() + 11_000)
+    data = featured ? { ...base, metadata: { featured } } : base
+    expect((await owner.refresh()).featured).toEqual(featured?.length ? featured : undefined)
+  }
+})
+
+it('keeps uncapped editorial order across refresh and restart, gated by wire version', async () => {
+  const plugins = Array.from({ length: 101 }, (_, i) =>
+    entry(`https://github.com/example/p-${i}`, `@example/p-${i}`),
+  )
+  const order = plugins.map((row) => row.name).reverse()
+  fakeTimers()
+  let featured: unknown = order
+  const { owner, directory, network } = await setup(async () =>
+    Response.json({ ...index(plugins), metadata: { featured } }),
+  )
+  const first = await owner.refresh()
+  expect(first.featured).toEqual(order)
+  expect(first.items.map((row) => row.id)).toEqual([...order].reverse())
+  for (const version of [2, 3] as const)
+    expect(projectCommunitySnapshot(first, version)).not.toHaveProperty('featured')
+  expect(projectCommunitySnapshot(first, 4).featured).toEqual(order)
+  await owner.close()
+  const reloaded = await openCommunityDiscovery({ directory, fetch: network })
+  owners.push(reloaded)
+  expect(reloaded.read().featured).toEqual(order)
+  for (featured of [[], 'all', [order[0], order[0]], [order[0], 'unknown'], [null]]) {
+    vi.setSystemTime(Date.now() + 11_000)
+    const next = await reloaded.refresh()
+    expect(next.state).toBe('ready')
+    expect(next.featured).toBeUndefined()
+    expect(next.items).toHaveLength(plugins.length)
+  }
+})
+
 it('overlays complete local pins offline and across official refresh and cache reuse', async () => {
   fakeTimers()
   const upstream = {
@@ -79,7 +127,10 @@ it('overlays complete local pins offline and across official refresh and cache r
   }))
   let online = false
   const { owner, directory, network } = await setup(
-    async () => (online ? Response.json(index([other, upstream])) : new Response('', { status: 503 })),
+    async () =>
+      online
+        ? Response.json({ ...index([other, upstream]), metadata: { featured: [upstream.name, other.name] } })
+        : new Response('', { status: 503 }),
     { overrides },
   )
   const localPin = {
@@ -97,6 +148,7 @@ it('overlays complete local pins offline and across official refresh and cache r
   await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
   const reviewed = owner.read()
   expect(reviewed.totalReported).toBe(3)
+  expect(reviewed.featured).toEqual([other.name])
   expect(reviewed.items.map((row) => row.fullName)).toEqual([
     'example/other',
     'fork/plugin',
@@ -197,8 +249,8 @@ it('restores v4 offline, synchronizes once, and keeps facts rather than verdicts
   expect(owner.read().items).toHaveLength(1)
   const recorded = JSON.parse(await readFile(cache, 'utf8'))
   expect(recorded).toEqual({
-    version: 5,
-    fingerprint: `index-v5|${COMMUNITY_INDEX_URL}`,
+    version: 6,
+    fingerprint: `index-v6|${COMMUNITY_INDEX_URL}`,
     snapshot: owner.read(),
   })
   expect(recorded.snapshot.items[0].versions[0]).not.toHaveProperty('compatibility')

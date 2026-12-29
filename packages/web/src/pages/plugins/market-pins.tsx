@@ -4,7 +4,8 @@ import { frontendBackendIdentity } from '../../remote-frontend.js'
 import type { PluginView } from './admin-view.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-type Preferences = { pins: string[]; folded: boolean }
+// Keep the original storage key and IDs so existing pins become favorites.
+type Preferences = { pins: string[] }
 type Change = { key: string; name: string; before: Preferences }
 
 export function marketStorageKey(context: PluginView['state']['context']) {
@@ -20,12 +21,12 @@ function load(key: string | undefined): Preferences {
     const value = key && JSON.parse(localStorage.getItem(key) ?? 'null')
     if (Array.isArray(value?.pins)) {
       const pins = new Set<string>(value.pins.filter((id: unknown) => typeof id === 'string'))
-      return { pins: [...pins], folded: value.folded === true }
+      return { pins: [...pins] }
     }
   } catch {
     // Storage may be disabled or contain a damaged preference.
   }
-  return { pins: [], folded: false }
+  return { pins: [] }
 }
 
 export type PinControl = {
@@ -38,8 +39,8 @@ export function MarketPin({ pin, name, t }: { pin: PinControl; name: string; t: 
   return (
     <span className="market-pin-slot">
       <IconButton
-        name="pin"
-        iconSize={16}
+        name="bookmark"
+        iconSize={18}
         className="market-pin"
         label={t(pin.pinned ? 'market.unpin' : 'market.pin', { name })}
         data-market-pin={pin.id}
@@ -51,7 +52,7 @@ export function MarketPin({ pin, name, t }: { pin: PinControl; name: string; t: 
 }
 
 /** Owned by a keyed market view. Never reconcile stored IDs against a partial or filtered page. */
-export function useMarketPins(storageKey: string | undefined, filterKey: string | undefined, t: Text) {
+export function useMarketPins(storageKey: string | undefined, t: Text) {
   const [preferences, setPreferences] = useState(() => load(storageKey))
   const [change, setChange] = useState<Change>()
   const memoryOnly = useRef(false)
@@ -72,18 +73,16 @@ export function useMarketPins(storageKey: string | undefined, filterKey: string 
     () => (storageKey && !memoryOnly.current ? load(storageKey) : preferences),
     [storageKey, preferences],
   )
-  // Filters temporarily reveal matches. Allow folding them without changing the saved preference.
-  const [foldedFilter, setFoldedFilter] = useState<string>()
-  if (foldedFilter && foldedFilter !== filterKey) setFoldedFilter(undefined)
   const focus = useRef<string>()
   const results = useRef<HTMLDivElement>(null)
-  const { pins, folded } = preferences
+  const { pins } = preferences
   const focusPin = (id: string) => {
     const button = Array.from(
       results.current?.querySelectorAll<HTMLButtonElement>('[data-market-pin]') ?? [],
     ).find((node) => node.dataset.marketPin === id && !node.closest('[hidden]'))
     // A removed pin can fall beyond the current batch or no longer match the filters.
-    const target = button ?? results.current?.querySelector<HTMLButtonElement>('.market-updates')
+    const target =
+      button ?? results.current?.querySelector<HTMLButtonElement>('[data-testid="market-favorites"]')
     target?.focus()
   }
   useLayoutEffect(() => {
@@ -107,14 +106,12 @@ export function useMarketPins(storageKey: string | undefined, filterKey: string 
   const toggle = useCallback(
     (key: string, name: string, restore = true) => {
       if (restore) focus.current = key
-      setFoldedFilter(undefined)
       const before = latest()
       setChange({ key, name, before })
       save({
         pins: pins.includes(key)
           ? before.pins.filter((id) => id !== key)
           : [key, ...before.pins.filter((id) => id !== key)],
-        folded: false,
       })
     },
     [pins, latest, save],
@@ -126,15 +123,6 @@ export function useMarketPins(storageKey: string | undefined, filterKey: string 
     toggle,
     focusPin,
     toggleInDrawer: (id: string, name: string) => toggle(id, name, false),
-    collapsed: filterKey ? foldedFilter === filterKey : folded,
-    toggleFold: () => {
-      if (filterKey) setFoldedFilter(foldedFilter ? undefined : filterKey)
-      else {
-        save({ ...latest(), folded: !folded })
-        // Undo just the pin operation, preserving any subsequent explicit fold.
-        if (change) setChange({ ...change, before: { ...change.before, folded: !folded } })
-      }
-    },
     feedback: change && (
       <div className="market-pin-feedback" role="status">
         <span>

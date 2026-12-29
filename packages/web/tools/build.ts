@@ -83,6 +83,7 @@ export function webBuildGroups(out: string, development = false) {
         format: 'esm',
         // 设置面板用动态 import() 懒加载 admin / resources；不开 splitting 时 esbuild 会把它们内联进
         // app.js（实测主包从 874KB 涨到 1074KB 且没有 chunk 产物）。开启后动态导入才真正变成按需 chunk。
+        loader: { '.webp': 'file' },
         splitting: true,
         platform: 'browser',
         target: ['es2023'],

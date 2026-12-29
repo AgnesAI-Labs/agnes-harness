@@ -108,6 +108,7 @@ it('serves real local examples through daemon catalog and source inspection', as
     'packages.docs.v1',
     'packages.community-discovery.v2',
     'packages.community-discovery.v3',
+    'packages.community-discovery.v4',
   ])
   await expect(
     service.call(

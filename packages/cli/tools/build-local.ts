@@ -202,6 +202,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
     format: 'esm',
     // 与 packages/web/tools/build.ts 保持一致：动态 import() 的 admin / resources 面板必须变成
     // 按需 chunk，否则会被内联进主包（两份配置都要开，否则 dev 与本地发布行为不一致）。
+    loader: { '.webp': 'file' },
     splitting: true,
     target: ['es2023'],
     sourcemap: false,

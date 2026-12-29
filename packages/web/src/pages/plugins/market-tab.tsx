@@ -32,9 +32,11 @@ import {
   marketInstallBlocker,
   useCommunityDiscovery,
 } from './community-market.js'
+import { MarketGallery } from './market-gallery.js'
 import { useMarketPagination } from './market-pagination.js'
 import { MarketPin, marketStorageKey, type PinControl, useMarketPins } from './market-pins.js'
-import { MarketArtwork, marketDisplayName, marketVersion } from './market-presentation.js'
+import { MarketArtwork, MarketByline, marketDisplayName, marketVersion } from './market-presentation.js'
+import { MarketScreenshot } from './market-screenshot.js'
 import { useMarketScrollMotion } from './market-scroll-motion.js'
 import {
   matchesPluginFilters,
@@ -54,6 +56,7 @@ function CatalogItem({
   onView,
   onClose,
   group,
+  featured,
   checked,
   onCheck,
   pin,
@@ -65,6 +68,7 @@ function CatalogItem({
   onView(trigger: HTMLElement): void
   onClose?: (() => void) | undefined
   group: readonly PackageCatalogDescriptor[]
+  featured: boolean
   checked: string | undefined
   onCheck(id: string, target: string): void
   pin: PinControl
@@ -195,13 +199,6 @@ function CatalogItem({
       />
     )
   }
-  const status = unsupported
-    ? t('market.incompatible')
-    : current
-      ? t('market.installed')
-      : upgrade
-        ? t('market.updateAvailable')
-        : ''
   return (
     <article
       className="plugins-page-card"
@@ -209,6 +206,7 @@ function CatalogItem({
       data-plugin-version={item.version}
       data-testid="market-card"
     >
+      <MarketScreenshot id={pin.id} name={name} t={t} onView={onView} />
       <header>
         <MarketArtwork name={name} id={item.id} provides={item.provides} />
         <div>
@@ -223,39 +221,33 @@ function CatalogItem({
               {name}
             </Button>
           </h3>
-          <MetaText>
-            {pin.pinned ? [status, marketVersion(item.version)].filter(Boolean).join(' · ') : origin}
-          </MetaText>
+          <MarketByline label={origin} badge={featured ? t('market.featured') : undefined} />
+        </div>
+      </header>
+      <p data-testid="plugin-summary">{summary}</p>
+      <footer>
+        <div className="plugins-page-card-footer-meta">
+          {unsupported ? (
+            <Tag tone="warn">{t('market.incompatible')}</Tag>
+          ) : (
+            <MetaText className="market-card-type">
+              {capabilities?.[0] ?? t('community.typeUnknown')}
+            </MetaText>
+          )}
+          {versionPicker}
         </div>
         <MarketPin pin={pin} name={name} t={t} />
-      </header>
-      {!pin.pinned && (
-        <>
-          <p data-testid="plugin-summary">{summary}</p>
-          <footer>
-            <div className="plugins-page-card-footer-meta">
-              {unsupported ? (
-                <Tag tone="warn">{t('market.incompatible')}</Tag>
-              ) : (
-                <MetaText className="market-card-type">
-                  {capabilities?.[0] ?? t('community.typeUnknown')}
-                </MetaText>
-              )}
-              {versionPicker}
-            </div>
-            {check || (
-              <Button
-                className={current ? 'plugins-page-installed-label' : 'plugins-page-install-pill'}
-                size="small"
-                onClick={(event) => onView(event.currentTarget)}
-              >
-                {current && <Icon name="check" size={16} />}
-                {t(current ? 'market.installed' : 'community.view')}
-              </Button>
-            )}
-          </footer>
-        </>
-      )}
+        {check || (
+          <Button
+            className={current ? 'plugins-page-installed-label' : 'plugins-page-install-pill'}
+            size="small"
+            onClick={(event) => onView(event.currentTarget)}
+          >
+            {current && <Icon name="check" size={16} />}
+            {t(current ? 'market.installed' : 'community.view')}
+          </Button>
+        )}
+      </footer>
       {failure && !checking && (
         <div className="plugins-page-card-error" role="alert" data-testid="market-install-error">
           <span>
@@ -300,7 +292,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
     setDetailMounted(true)
     setSelectedKey(repositoryKey(row))
   }, [])
-  const canFilterUnknown = view.state.communityVersion === 3
+  const canFilterUnknown = view.state.communityVersion === 3 || view.state.communityVersion === 4
   const [filterUnknown, setFilterUnknown] = useState(false)
   const unknown = canFilterUnknown && filterUnknown
   if (!canFilterUnknown && filterUnknown) setFilterUnknown(false)
@@ -318,8 +310,9 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const recordCheck = (key: string, target: string) =>
     setChecks((previous) => new Map(previous).set(key, target))
   const filtered = !!(source || query || kind || unknown || updatesOnly)
-  const listKey = JSON.stringify([source, query, kind, unknown, updatesOnly])
-  const favorites = useMarketPins(storageKey, filtered ? listKey : undefined, t)
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const listKey = JSON.stringify([source, query, kind, unknown, updatesOnly, favoritesOnly])
+  const favorites = useMarketPins(storageKey, t)
   const { catalog, installed } = view.state
   const installedById = useMemo(() => new Map(installed.map((item) => [item.id, item])), [installed])
   const communityCompatibilityKnown =
@@ -413,20 +406,35 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
     }
     return new Map(ordered.map((entry) => [entry.key, entry]))
   }, [groups, community, communityInstallStates, installedById, filtered])
-  const { pinned, remaining, updateCount } = useMemo(() => {
+  const featured = useMemo(() => {
+    if (filtered || favoritesOnly || !snapshot?.featured?.length) return new Set<string>()
+    // Host picks use the same source-qualified identity as bookmarks. Bare IDs only select indexed cards.
+    return new Set(snapshot.featured.map((id) => (id.startsWith('official:') ? id : `community:${id}`)))
+  }, [filtered, favoritesOnly, snapshot?.featured])
+  const { remaining, favoriteCount, discoverCount, updateCount } = useMemo(() => {
     const all = [...entries.values()]
-    const updates = all.filter((entry) => entry.upgrade)
-    const visible = new Map((updatesOnly ? updates : all).map((entry) => [entry.key, entry]))
-    const pinned = []
-    for (const key of favorites.pins) {
-      const entry = visible.get(key)
-      if (entry) {
-        pinned.push(entry)
-        visible.delete(key)
-      }
+    const saved = favorites.pins.flatMap((key) => {
+      const entry = entries.get(key)
+      return entry ? [entry] : []
+    })
+    // Move only matching cards, preserving the existing order of every other result.
+    const promoted = Array.from(featured).flatMap((key) => {
+      const entry = entries.get(key)
+      return entry ? [entry] : []
+    })
+    const visible = favoritesOnly
+      ? saved
+      : promoted.length
+        ? [...promoted, ...all.filter((entry) => !featured.has(entry.key))]
+        : all
+    const updates = visible.filter((entry) => entry.upgrade)
+    return {
+      remaining: updatesOnly ? updates : visible,
+      favoriteCount: updatesOnly ? saved.filter((entry) => entry.upgrade).length : saved.length,
+      discoverCount: updatesOnly ? all.filter((entry) => entry.upgrade).length : all.length,
+      updateCount: updates.length,
     }
-    return { pinned, remaining: [...visible.values()], updateCount: updates.length }
-  }, [entries, favorites.pins, updatesOnly])
+  }, [entries, favorites.pins, favoritesOnly, updatesOnly, featured])
   const { count, tail, hasMore } = useMarketPagination(view, listKey, remaining.length)
   const communityPending =
     !snapshot?.lastSuccessAt && (snapshot?.state === 'pending' || snapshot?.state === 'syncing')
@@ -437,6 +445,12 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const inventoryFailed = inventoryMissing && view.state.connection !== 'forbidden'
   const catalogFailed =
     !view.state.loading && (inventoryFailed || (view.state.connection === 'offline' && !!view.state.error))
+  // Removing the last local bookmark is conclusive even while inventory or the index is offline.
+  const emptyFavorites = favoritesOnly && !filtered && favorites.pins.length === 0
+  const emptyBlocked = !emptyFavorites && (catalogFailed || (inventoryMissing && !view.state.loading))
+  const emptyPending =
+    !emptyFavorites &&
+    (view.state.loading || hasMore || ((!source || source === 'community') && communityPending))
   const complete =
     !inventoryMissing &&
     !catalogFailed &&
@@ -445,7 +459,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
     !view.state.loading &&
     !view.state.error &&
     !((!source || source === 'community') && communityPending)
-  const showChannelSuites = !updatesOnly && !unknown && (!kind || kind === 'channel')
+  const showChannelSuites = !favoritesOnly && !updatesOnly && !unknown && (!kind || kind === 'channel')
   const channelSuites = showChannelSuites
     ? resolveChannelSuites({
         groups,
@@ -504,6 +518,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
         }}
         onClose={details ? closeDetail : undefined}
         group={candidates}
+        featured={featured.has(entry.key)}
         checked={checks.get(entry.group[0]!.id)}
         onCheck={recordCheck}
         pin={pin}
@@ -521,14 +536,15 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
       />
     )
   }
-  const card = (entry: (typeof remaining)[number], isPinned: boolean) => {
-    const pin = { id: entry.key, pinned: isPinned, toggle: favorites.toggle }
+  const card = (entry: (typeof remaining)[number]) => {
+    const pin = { id: entry.key, pinned: favorites.pins.includes(entry.key), toggle: favorites.toggle }
     return 'group' in entry ? (
       renderCatalog(entry, pin)
     ) : (
       <CommunityCard
         key={entry.key}
         row={entry.row}
+        featured={featured.has(entry.key)}
         view={view}
         checked={checks.get(entry.key)}
         {...pin}
@@ -637,38 +653,31 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
             </Button>
           </Banner>
         )}
-        {unavailable && (remaining.length > 0 || pinned.length > 0) && (
-          <Banner tone="error">{t('community.loadFailed')}</Banner>
-        )}
-        {pinned.length > 0 && (
-          <section className="market-section" data-testid="market-pinned">
-            <header className="market-section-heading">
-              <h2>
-                {t('market.favorites')} <span>{pinned.length}</span>
-              </h2>
-              <Button
-                size="small"
-                appearance="ghost"
-                aria-expanded={!favorites.collapsed}
-                onClick={favorites.toggleFold}
-              >
-                {t(favorites.collapsed ? 'market.expand' : 'market.showLess')}
-                <Icon name={favorites.collapsed ? 'chevron-down' : 'chevron-up'} size={16} />
-              </Button>
-            </header>
-            {!favorites.collapsed && (
-              <div className="plugins-page-gallery market-pinned-gallery">
-                {pinned.map((entry) => card(entry, true))}
-              </div>
-            )}
-          </section>
-        )}
+        {unavailable && remaining.length > 0 && <Banner tone="error">{t('community.loadFailed')}</Banner>}
         <section className="market-section">
           <header className="market-section-heading">
-            <h2>
-              {t(updatesOnly ? 'market.available' : filtered ? 'market.matches' : 'market.discover')}
-              {complete && <span>{remaining.length}</span>}
-            </h2>
+            <fieldset className="market-views" aria-label={t('market.views')}>
+              <Button
+                appearance="ghost"
+                size="small"
+                data-testid="market-discover"
+                aria-pressed={!favoritesOnly}
+                onClick={() => setFavoritesOnly(false)}
+              >
+                {t('market.discover')}
+                {complete && <span>({discoverCount})</span>}
+              </Button>
+              <Button
+                appearance="ghost"
+                size="small"
+                data-testid="market-favorites"
+                aria-pressed={favoritesOnly}
+                onClick={() => setFavoritesOnly(true)}
+              >
+                {t('market.favorites')}
+                <span>({favoriteCount})</span>
+              </Button>
+            </fieldset>
             <Button
               className="market-updates"
               data-testid="market-updates"
@@ -686,27 +695,35 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
             <ChannelSuiteCard key={suite.id} suite={suite} view={view} t={t} />
           ))}
           {remaining.length ? (
-            <div className="plugins-page-gallery" data-testid="market-list">
-              {remaining.slice(0, count).map((entry) => card(entry, false))}
-            </div>
-          ) : catalogFailed || (inventoryMissing && !view.state.loading) ? null : view.state.loading ||
-            hasMore ||
-            ((!source || source === 'community') && communityPending) ? (
+            <MarketGallery>{remaining.slice(0, count).map(card)}</MarketGallery>
+          ) : emptyBlocked ? null : emptyPending ? (
             <SettingsState tone="loading">{t('market.loading')}</SettingsState>
           ) : (
             <EmptyState
               className="plugin-empty"
-              icon={<Icon name={pinned.length ? 'pin' : 'search'} size={20} />}
+              icon={<Icon name={favoritesOnly ? 'bookmark' : 'search'} size={20} />}
               actions={resetFilters}
               title={
-                pinned.length
-                  ? t('market.allPinned')
-                  : unavailable
-                    ? t('community.loadFailed')
-                    : t(updatesOnly ? 'market.noUpdates' : filtered ? 'market.none' : 'market.empty')
+                unavailable && !emptyFavorites
+                  ? t('community.loadFailed')
+                  : t(
+                      updatesOnly
+                        ? 'market.noUpdates'
+                        : filtered
+                          ? 'market.none'
+                          : favoritesOnly
+                            ? 'market.noFavorites'
+                            : 'market.empty',
+                    )
               }
-              {...(!pinned.length && (unavailable || !filtered)
-                ? { description: t('market.emptyHelp') }
+              {...(unavailable || !filtered
+                ? {
+                    description: t(
+                      favoritesOnly && (emptyFavorites || !unavailable)
+                        ? 'market.favoriteHelp'
+                        : 'market.emptyHelp',
+                    ),
+                  }
                 : {})}
             />
           )}

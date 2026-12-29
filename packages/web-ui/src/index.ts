@@ -181,7 +181,7 @@ export {
   isRetiredDecision,
   localizeToolSummary,
 } from './tool-presentation.js'
-export { AttachmentThumbnail, AttachmentThumbnailGroup } from './ui/attachment-thumbnail.js'
+export { AttachmentThumbnail, AttachmentThumbnailGroup, ImageViewer } from './ui/attachment-thumbnail.js'
 export { Badge } from './ui/badge.js'
 export { useBadgePresence } from './ui/badge-presence.js'
 export { Banner, type BannerProps } from './ui/banner.js'

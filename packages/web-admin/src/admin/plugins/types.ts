@@ -70,7 +70,7 @@ export type AdminPageState = {
   catalog: readonly PackageCatalogDescriptor[]
   catalogCollections?: PackageCatalogPage['collections']
   community?: PackageCatalogPage['communityIndex']
-  communityVersion?: 2 | 3 | undefined
+  communityVersion?: 2 | 3 | 4 | undefined
   communityReadFailed?: boolean
   communityRefresh?: CommunityRefreshState
   nextCursor: string | null

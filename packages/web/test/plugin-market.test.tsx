@@ -146,6 +146,11 @@ describe('SkillMarketTab dual-segment market and installed matching', () => {
 })
 
 describe('MarketTab logical Channel Suite collection & policy isolation', () => {
+  function marketButton(host: HTMLElement, selector: string) {
+    const button = host.querySelector<HTMLButtonElement>(selector)
+    if (!button) throw new Error(`Missing market button ${selector}`)
+    return button
+  }
   const channelCatalogEntry = (
     slug: string,
     displayName: string,
@@ -292,7 +297,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     return { view, api, refresh, inspectView }
   }
 
-  it('isolates pins by source, backend, profile and auth scope without pruning absent packages', async () => {
+  it('isolates favorites by source, backend, profile and auth scope without pruning absent packages', async () => {
     const item = channelCatalogEntry('pinned', 'Example', '2')
     const local = {
       ...item,
@@ -312,9 +317,9 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const render = () => act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
-    const pinned = () => host.querySelector('[data-testid="market-pinned"]')
-    const pin = (source: string) =>
-      host.querySelector<HTMLButtonElement>(`[data-market-pin="${source}:${item.id}"]`)!
+    const favorites = () => marketButton(host, '[data-testid="market-favorites"]')
+    const gallery = () => host.querySelector('[data-testid="market-list"]')
+    const pin = (source: string) => marketButton(host, `[data-market-pin="${source}:${item.id}"]`)
     const url = location.href
     try {
       await render()
@@ -326,40 +331,55 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await render()
       expect(host.querySelector('.plugin-source-filter')).not.toBeNull()
       expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(2)
+      expect(host.querySelectorAll('[data-testid="market-card"] img[alt]')).toHaveLength(2)
       await act(async () => pin('official').click())
       expect(pin('official').getAttribute('aria-pressed')).toBe('true')
       expect(pin('local').getAttribute('aria-pressed')).toBe('false')
       expect(document.activeElement).toBe(pin('official'))
+      expect(gallery()?.querySelectorAll('article')).toHaveLength(2)
+      expect(gallery()?.querySelector('article [data-market-pin]')).toBe(pin('official'))
+      expect(favorites().textContent).toContain('(1)')
+      await act(async () => favorites().click())
+      expect(gallery()?.querySelectorAll('article')).toHaveLength(1)
+      expect(gallery()?.querySelector('[data-testid="plugin-summary"]')).not.toBeNull()
       view.state.context = { ...scope, profile: 'other' }
       await render()
-      expect(pinned()).toBeNull()
+      expect(favorites().textContent).toContain('(0)')
       expect(host.querySelector('[data-testid="market-undo"]')).toBeNull()
       view.state.context = { ...scope, authScope: 'another' }
       await render()
-      expect(pinned()).toBeNull()
+      expect(favorites().textContent).toContain('(0)')
       view.state.context = scope
       history.replaceState(null, '', '?remote=https%3A%2F%2Fexample.test')
       await render()
-      expect(pinned()).toBeNull()
+      expect(favorites().textContent).toContain('(0)')
       history.replaceState(null, '', url)
       view.state.catalog = [local]
       await render()
-      expect(pinned()).toBeNull()
+      expect(favorites().textContent).toContain('(0)')
       await act(async () => pin('local').click())
       view.state.catalog = [local, { ...item, version: '2.0.0' }]
       await render()
-      expect(pinned()?.querySelectorAll('article')).toHaveLength(2)
-      expect(pinned()?.textContent).toContain('2.0.0')
+      await act(async () => favorites().click())
+      expect(favorites().textContent).toContain('(2)')
+      expect(gallery()?.querySelectorAll('article')).toHaveLength(2)
+      expect(gallery()?.querySelectorAll('article img[alt]')).toHaveLength(2)
+      expect(gallery()?.textContent).toContain('2.0.0')
       await act(async () => pin('local').click())
       await act(async () => pin('official').click())
-      expect(pinned()).toBeNull()
+      expect(favorites().textContent).toContain('(0)')
+      expect(host.textContent).toContain('market.noFavorites')
+      expect(document.activeElement).toBe(favorites())
+      await act(async () => marketButton(host, '[data-testid="market-undo"]').click())
+      expect(gallery()?.querySelectorAll('article')).toHaveLength(1)
+      expect(document.activeElement).toBe(pin('official'))
     } finally {
       history.replaceState(null, '', url)
       await act(async () => root.unmount())
     }
   })
 
-  it('preserves a later fold on undo and syncs pins without keeping a stale undo across tabs', async () => {
+  it('restores legacy folded pins as favorites and invalidates stale undo across tabs', async () => {
     const one = channelCatalogEntry('sync-first', 'First', '1')
     const two = channelCatalogEntry('sync-second', 'Second', '1')
     const { view } = createMarketHarness({ catalog: [one, two] })
@@ -371,26 +391,28 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     }
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
-    const button = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!
+    const button = (selector: string) => marketButton(host, selector)
     const key = marketStorageKey(view.state.context)!
     const pins = () => JSON.parse(localStorage.getItem(key)!).pins
+    localStorage.setItem(key, JSON.stringify({ pins: [`official:${one.id}`], folded: true }))
     try {
       await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
-      await act(async () => button(`[data-market-pin="official:${one.id}"]`).click())
+      expect(button(`[data-market-pin="official:${one.id}"]`).getAttribute('aria-pressed')).toBe('true')
       await act(async () => button(`[data-market-pin="official:${two.id}"]`).click())
-      const fold = button('[data-testid="market-pinned"] button[aria-expanded]')
-      await act(async () => fold.click())
+      await act(async () => button('[data-testid="market-favorites"]').click())
+      expect(host.querySelector('[data-market-pin]')?.getAttribute('data-market-pin')).toBe(
+        `official:${two.id}`,
+      )
       await act(async () => button('[data-testid="market-undo"]').click())
-      expect(fold.getAttribute('aria-expanded')).toBe('false')
       expect(pins()).toEqual([`official:${one.id}`])
-      await act(async () => fold.click())
+      await act(async () => button('[data-testid="market-discover"]').click())
       await act(async () => button(`[data-market-pin="official:${one.id}"]`).click())
       const external = JSON.stringify({ pins: [`official:${two.id}`], folded: false })
       localStorage.setItem(key, external)
       await act(async () => {
         window.dispatchEvent(new StorageEvent('storage', { key, newValue: external }))
       })
-      expect(button('[data-testid="market-undo"]')).toBeNull()
+      expect(host.querySelector('[data-testid="market-undo"]')).toBeNull()
       expect(button(`[data-market-pin="official:${two.id}"]`).getAttribute('aria-pressed')).toBe('true')
       await act(async () => button(`[data-market-pin="official:${one.id}"]`).click())
       expect(pins()).toEqual([`official:${one.id}`, `official:${two.id}`])
@@ -400,7 +422,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     }
   })
 
-  it('keeps pins in page memory when storage is unavailable, and filters to supported newer releases', async () => {
+  it('keeps favorites in page memory when storage is unavailable, and filters to supported newer releases', async () => {
     const item = channelCatalogEntry('pin-update', 'Plugin', '1')
     const current: PackageInstalledDescriptor = {
       ...item,
@@ -432,7 +454,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     })
     try {
       await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-market-pin]')!.click())
+      await act(async () => marketButton(host, '[data-market-pin]').click())
       await act(async () => host.querySelector<HTMLButtonElement>('.plugins-page-card-title')!.click())
       const combo = document.querySelector('[data-testid="market-version-picker"] [role="combobox"]')!
       await act(async () => combo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
@@ -445,10 +467,10 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="market-updates"]')!.click())
       expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
       expect(
-        host.querySelector('[data-testid="market-pinned"] article')?.getAttribute('data-plugin-version'),
+        host.querySelector('[data-testid="market-list"] article')?.getAttribute('data-plugin-version'),
       ).toBe('1.10.0')
       expect(host.querySelector('[data-testid="channel-suite-card"]')).toBeNull()
-      expect(host.querySelector('.market-section:last-of-type h2 span')?.textContent).toBe('0')
+      expect(host.querySelector('[data-testid="market-favorites"]')?.textContent).toContain('(1)')
       await act(async () => host.querySelector<HTMLButtonElement>('.plugins-page-card-title')!.click())
       const picker = document.querySelector('[data-testid="market-version-picker"] [role="combobox"]')!
       await act(async () => picker.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
@@ -466,10 +488,10 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
         document.querySelector<HTMLButtonElement>('[aria-label="community.close"]')!.click(),
       )
       expect(
-        host.querySelector('[data-testid="market-pinned"] article')?.getAttribute('data-plugin-version'),
+        host.querySelector('[data-testid="market-list"] article')?.getAttribute('data-plugin-version'),
       ).toBe('1.10.0')
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="market-undo"]')!.click())
-      expect(host.querySelector('[data-testid="market-pinned"]')).toBeNull()
+      await act(async () => marketButton(host, '[data-testid="market-undo"]').click())
+      expect(host.querySelector('[data-market-pin]')?.getAttribute('aria-pressed')).toBe('false')
       expect(host.querySelector('[data-testid="market-list"]')?.textContent).toContain('1.10.0')
       view.state.installed = [{ ...current, version: '1.10.0' }]
       await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
@@ -633,6 +655,140 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     }
   })
 
+  it('shows Browser and Computer Use first without promoting a community namesake or reordering favorites', async () => {
+    const browser = 'official:@agnes/browser'
+    const computer = 'official:@agnes/computer-use'
+    const catalog = ['other', 'computer-use', 'browser'].map((slug) => ({
+      ...channelCatalogEntry(slug, slug, '1'),
+      id: `@agnes/${slug}`,
+      provides: ['tool' as const],
+    }))
+    const community = {
+      state: 'ready' as const,
+      error: null,
+      lastSuccessAt: '2026-12-03T00:00:00.000Z',
+      nextAttemptAt: null,
+      totalReported: 1,
+      items: [
+        {
+          id: '@agnes/browser',
+          name: 'Community browser',
+          fullName: 'example/browser',
+          description: 'Community',
+        },
+      ],
+      featured: [browser, computer],
+    }
+    const { view } = createMarketHarness({ catalog, community })
+    view.state.communityVersion = 4
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = () => act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    const keys = () =>
+      Array.from(host.querySelectorAll('footer [data-market-pin]'), (node) =>
+        node.getAttribute('data-market-pin'),
+      )
+    const click = (selector: string) => act(async () => marketButton(host, selector).click())
+    try {
+      await render()
+      expect(keys()).toEqual([browser, computer, 'official:@agnes/other', 'community:@agnes/browser'])
+      expect(host.querySelectorAll('[data-testid="market-card"] .market-featured')).toHaveLength(2)
+      expect(host.querySelector('[data-testid="community-card"] .market-featured')).toBeNull()
+      await click(`[data-market-pin="${browser}"]`)
+      await click(`[data-market-pin="${computer}"]`)
+      await click('[data-testid="market-favorites"]')
+      expect(keys()).toEqual([computer, browser])
+      expect(host.querySelector('.market-featured')).toBeNull()
+      await click('[data-testid="market-discover"]')
+      view.state.community = {
+        ...community,
+        featured: ['official:@future/missing', '@agnes/browser', 'official:@agnes/other'],
+      }
+      await render()
+      expect(keys()).toEqual(['community:@agnes/browser', 'official:@agnes/other', computer, browser])
+      expect(host.querySelectorAll('.market-featured')).toHaveLength(2)
+      view.state.community = { ...community, featured: [] }
+      await render()
+      expect(keys()[0]).toBe('official:@agnes/other')
+      expect(host.querySelector('.market-featured')).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('features indexed packages only on Discover and keeps favorites independent across a reordering', async () => {
+    const items = ['one', 'two', 'three', 'four', 'five'].map((id) => ({
+      id: `@test/${id}`,
+      fullName: `test/${id}`,
+      description: 'test',
+      name: id,
+      versions: [
+        {
+          version: '1.0.0',
+          source: { type: 'git' as const, ref: `git:https://github.com/test/${id}.git#${'a'.repeat(40)}` },
+          compatibility: { kind: 'undeclared' as const },
+          provides: ['tool' as const],
+        },
+      ],
+    }))
+    const featured = ['@test/four', '@test/three', '@test/two', '@test/one']
+    const community = {
+      state: 'ready' as const,
+      error: null,
+      lastSuccessAt: '2026-12-03T00:00:00.000Z',
+      nextAttemptAt: null,
+      totalReported: items.length,
+      items,
+      featured,
+    }
+    const { view } = createMarketHarness({ community })
+    view.state.communityVersion = 4
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = () => act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    const order = () =>
+      Array.from(host.querySelectorAll('footer [data-market-pin]'), (node) =>
+        node.getAttribute('data-market-pin')?.slice('community:'.length),
+      )
+    const click = (selector: string) => act(async () => marketButton(host, selector).click())
+    try {
+      await render()
+      expect(order()).toEqual([...featured, '@test/five'])
+      expect(host.querySelectorAll('[data-testid="market-featured"]')).toHaveLength(4)
+      await click('[data-market-pin="community:@test/four"]')
+      await click('[data-market-pin="community:@test/two"]')
+      expect(order()).toEqual([...featured, '@test/five'])
+      await click('[data-testid="market-favorites"]')
+      expect(order()).toEqual(['@test/two', '@test/four'])
+      view.state.community = { ...community, featured: ['@test/one', '@test/four'] }
+      await render()
+      expect(order()).toEqual(['@test/two', '@test/four'])
+      await click('[data-testid="market-discover"]')
+      expect(order()).toEqual(['@test/one', '@test/four', '@test/two', '@test/three', '@test/five'])
+      view.query = 'test'
+      await render()
+      expect(order()).toEqual(items.map((item) => item.id))
+      expect(host.querySelectorAll('[data-testid="market-featured"]')).toHaveLength(0)
+      view.query = ''
+      view.state.community = { ...community, featured: [] }
+      await render()
+      expect(order()).toEqual(items.map((item) => item.id))
+      view.state.inventoryAuthoritative = false
+      await render()
+      await click('[data-testid="market-favorites"]')
+      await click('[data-market-pin="community:@test/two"]')
+      await click('[data-market-pin="community:@test/four"]')
+      expect(host.textContent).toContain('market.noFavorites')
+      expect(host.textContent).toContain('market.inventoryFailed')
+      await click('[data-testid="market-undo"]')
+      expect(order()).toEqual(['@test/four'])
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
   it('keeps both host and community candidates when third-party package names overlap', async () => {
     const item = channelCatalogEntry('shared', 'Shared', '1', 'third-party')
     const { view } = createMarketHarness({
@@ -667,9 +823,11 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     try {
       await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
       expect(host.querySelectorAll('[data-market-pin]')).toHaveLength(2)
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-market-pin]')!.click())
-      expect(host.querySelector('[data-testid="market-pinned"]')?.textContent).toContain('1.0.0')
+      await act(async () => marketButton(host, '[data-market-pin]').click())
       expect(host.querySelector('[data-testid="market-list"]')?.textContent).toContain('2.0.0')
+      await act(async () => marketButton(host, '[data-testid="market-favorites"]').click())
+      expect(host.querySelector('[data-testid="market-list"]')?.textContent).toContain('1.0.0')
+      expect(host.querySelector('[data-testid="market-list"]')?.textContent).not.toContain('2.0.0')
     } finally {
       await act(async () => root.unmount())
     }
@@ -1053,6 +1211,8 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       // Non-channel community package is filtered out; both community channel packages appear equally.
       const cards = host.querySelectorAll('[data-testid="community-card"]')
       expect(cards).toHaveLength(2)
+      expect(host.querySelectorAll('[data-testid="community-card"] img[alt]')).toHaveLength(2)
+      expect(host.querySelector('[data-testid="channel-suite-card"] img[alt]')).not.toBeNull()
       expect(host.textContent).toContain('Slack Community Connector')
       expect(host.textContent).toContain('Discord Community Connector')
       expect(host.textContent).not.toContain('Notes Tool')

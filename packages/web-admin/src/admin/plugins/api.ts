@@ -54,7 +54,7 @@ export const ADMIN_API_ROOT = '/admin/plugins/api'
 
 export type AdminCatalogPage = Pick<PackageCatalogPage, 'items' | 'nextCursor' | 'collections'> & {
   community?: PackageCatalogPage['communityIndex']
-  communityVersion?: 2 | 3 | undefined
+  communityVersion?: 2 | 3 | 4 | undefined
 }
 
 type FetchLike = typeof fetch
@@ -555,8 +555,9 @@ export class PluginAdminApi {
     return result
   }
 
-  #communityVersion(): 2 | 3 | undefined {
+  #communityVersion(): 2 | 3 | 4 | undefined {
     const features = this.#context.features
+    if (features?.includes('packages.community-discovery.v4')) return 4
     return features?.includes('packages.community-discovery.v3')
       ? 3
       : features?.includes('packages.community-discovery.v2')
@@ -566,16 +567,16 @@ export class PluginAdminApi {
 
   #decodeCatalogPage(
     result: PackageCatalogPage,
-    version: 2 | 3 | undefined,
+    version: 2 | 3 | 4 | undefined,
     legacy: boolean,
   ): AdminCatalogPage {
     const { community, communityIndex, ...page } = result
     if (version !== undefined && communityIndex) {
       // An old overview does not prevent the BFF from downgrading against its live daemon.
-      if (version === 3 && !communityIndex.items.some((item) => item.versions?.length))
+      if (version !== 2 && !communityIndex.items.some((item) => item.versions?.length))
         return { ...page, community: communityIndex }
-      if (version === 3 && validatePackageCatalogSnapshotVersion(result, 3))
-        return { ...page, community: communityIndex, communityVersion: 3 }
+      if (version !== 2 && validatePackageCatalogSnapshotVersion(result, version))
+        return { ...page, community: communityIndex, communityVersion: version }
       if (validatePackageCatalogSnapshotVersion(result, 2))
         return { ...page, community: communityIndex, communityVersion: 2 }
       throw invalidSelection()

@@ -1,4 +1,24 @@
-import { type IconName, IconTile, type IconTileTone, pluginIconName, pluginIconTone } from '@agnes/web-ui'
+import {
+  type IconName,
+  IconTile,
+  type IconTileTone,
+  MetaText,
+  pluginIconName,
+  pluginIconTone,
+} from '@agnes/web-ui'
+
+export function MarketByline({ label, badge }: { label: string | undefined; badge: string | undefined }) {
+  return (
+    <MetaText>
+      {badge && (
+        <span className="market-featured" data-testid="market-featured">
+          {badge}
+        </span>
+      )}
+      {label}
+    </MetaText>
+  )
+}
 
 export function marketVersion(version: string) {
   return /^\d/.test(version) ? `v${version}` : version

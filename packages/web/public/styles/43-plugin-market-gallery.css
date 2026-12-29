@@ -1,0 +1,105 @@
+@layer app {
+  /* Each absolutely positioned child occupies one grid track, without creating a shared row. */
+  .market-results .plugins-page-gallery[data-masonry] {
+    position: relative;
+  }
+  .market-results .plugins-page-gallery[data-masonry] > .plugins-page-card {
+    position: absolute;
+    grid-column: 1 / span 1;
+    inset-inline: 0;
+  }
+  .market-screens {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+    align-items: start;
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .market-shot-note {
+    grid-column: 1 / -1;
+    font-size: var(--font-size-xs);
+    color: var(--agnes-text-secondary);
+  }
+  :is(.market-results, .market-details) .market-shot {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    text-align: start;
+    white-space: normal;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-subtle);
+  }
+  :is(.market-results, .market-details) .market-product-shot {
+    cursor: zoom-in;
+  }
+  .market-shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .market-usage {
+    position: relative;
+  }
+  .market-usage .agh-copy {
+    position: absolute;
+    inset-inline-end: var(--s12);
+    inset-block-start: var(--s12);
+  }
+  .market-results .market-usage-link .market-scenario {
+    padding: var(--s12);
+  }
+  .market-shot-caption {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    inset-inline-end: var(--s8);
+    bottom: var(--s8);
+    padding: 3px var(--s8);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-surface);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+  }
+  .market-shot:hover .market-shot-caption {
+    color: var(--agnes-brand-primary);
+  }
+  .market-results .plugins-market-suite-head .market-shot-caption {
+    display: none;
+  }
+  .market-results .plugins-market-suite-head .market-shot {
+    flex: 0 0 min(24%, 120px);
+  }
+
+  .agh-viewer-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s4) var(--s8);
+    border-radius: var(--radius-lg);
+    background: var(--agnes-bg-surface);
+    border: 1px solid var(--agnes-line-primary);
+  }
+  .agh-viewer-tools .agh-btn {
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .market-results .market-usage-link:is(:focus-visible, :hover) {
+    border-color: var(--agnes-brand-mark);
+  }
+  .dark .market-shot img {
+    filter: brightness(0.88);
+  }
+  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 .plugins-page-card-title {
+    text-wrap: balance;
+  }
+}

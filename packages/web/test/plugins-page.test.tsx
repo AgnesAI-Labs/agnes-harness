@@ -1042,9 +1042,9 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     if (!pinInDetails) throw new Error('Missing pin in community details')
     await act(async () => pinInDetails.click())
     expect(pinInDetails.getAttribute('aria-pressed')).toBe('true')
-    expect(host.querySelectorAll('[data-testid="market-pinned"] article')).toHaveLength(1)
+    expect(host.querySelector('[data-testid="market-favorites"]')?.textContent).toContain('(1)')
     await act(async () => pinInDetails.click())
-    expect(host.querySelector('[data-testid="market-pinned"]')).toBeNull()
+    expect(host.querySelector('[data-testid="market-favorites"]')?.textContent).toContain('(0)')
     expect(details()?.textContent).toContain('community.compatibility.undeclared')
     expect(details()?.textContent).toContain('community.notRecorded')
     expect(details()?.querySelector('time')).toBeNull()
@@ -3062,32 +3062,28 @@ describe('community plugin install and update hints', () => {
         )
       }
 
-      await act(async () => updatableCard.querySelector<HTMLButtonElement>('[data-market-pin]')!.click())
-      const pinned = () => host.querySelector('[data-testid="market-pinned"]')
-      await act(async () => pinned()?.querySelector<HTMLButtonElement>('[aria-expanded]')?.click())
-      expect(pinned()?.querySelector('article')).toBeNull()
-      const updates = host.querySelector<HTMLButtonElement>('[data-testid="market-updates"]')!
+      const button = (selector: string, scope: Element = host) => {
+        const control = scope.querySelector<HTMLButtonElement>(selector)
+        if (!control) throw new Error(`Missing market button ${selector}`)
+        return control
+      }
+      await act(async () => button('[data-market-pin]', updatableCard).click())
+      const favorites = button('[data-testid="market-favorites"]')
+      const updates = button('[data-testid="market-updates"]')
+      await act(async () => favorites.click())
       await act(async () => updates.click())
       expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
-      expect(pinned()?.textContent).toContain('acme/updatable')
-      expect(pinned()?.textContent).toContain('market.updateAvailable')
-      expect(host.querySelector('.market-section:last-of-type h2 span')?.textContent).toBe('0')
-      const collapse = pinned()?.querySelector<HTMLButtonElement>('[aria-expanded]')
-      if (!collapse) throw new Error('Missing collapse control for filtered pins')
-      await act(async () => collapse.click())
-      expect(pinned()?.querySelector('article')).toBeNull()
-      await act(async () => collapse.click())
+      expect(host.textContent).toContain('acme/updatable')
+      expect(host.textContent).toContain('community.updateAvailable')
+      await act(async () => button('[data-market-pin]').click())
       expect(host.querySelector('[data-testid="market-list"]')).toBeNull()
-      expect(host.textContent).toContain('market.allPinned')
-      await act(async () => pinned()?.querySelector<HTMLButtonElement>('[data-market-pin]')?.click())
-      expect(pinned()).toBeNull()
-      expect(host.querySelectorAll('[data-testid="market-list"] article')).toHaveLength(1)
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="market-undo"]')!.click())
-      expect(pinned()?.textContent).toContain('acme/updatable')
-      expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="market-clear"]')?.click())
+      expect(host.textContent).toContain('market.noUpdates')
+      await act(async () => button('[data-testid="market-clear"]').click())
       expect(updates.getAttribute('aria-pressed')).toBe('false')
-      expect(host.querySelector('[data-testid="market-list"]')).not.toBeNull()
+      expect(host.textContent).toContain('market.noFavorites')
+      await act(async () => button('[data-testid="market-undo"]').click())
+      expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
+      expect(host.textContent).toContain('acme/updatable')
       expect(fetcher).not.toHaveBeenCalled()
     } finally {
       flushSync(() => root.unmount())
@@ -3411,7 +3407,8 @@ describe('community plugin install and update hints', () => {
         await choosePluginOption(host.querySelector('[data-testid="plugin-version-picker"]'), 'v1.0.0')
         expect(selectedVersion()).toBe('1.0.0')
 
-        const pinnedCard = () => host.querySelector('[data-testid="market-pinned"] article')
+        const pinnedCard = () =>
+          host.querySelector('[data-market-pin][aria-pressed="true"]')?.closest('article')
         await act(async () =>
           host.querySelector<HTMLButtonElement>('[data-testid="community-card"] [data-market-pin]')?.click(),
         )
@@ -3440,7 +3437,7 @@ describe('community plugin install and update hints', () => {
           expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
         })
         expect(host.textContent).toContain('acme/brand-new')
-        expect(pinnedCard()?.textContent).toContain('market.updateAvailable · v2.0.0')
+        expect(pinnedCard()?.textContent).toContain('community.updateAvailable')
         expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull()
         expect(selectedVersion()).toBe('1.0.0')
 

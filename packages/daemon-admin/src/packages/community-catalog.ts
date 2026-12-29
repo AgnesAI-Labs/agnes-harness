@@ -112,10 +112,10 @@ function compatibility(
 
 export function projectCommunitySnapshot(
   snapshot: CommunitySnapshot,
-  wireVersion: 2 | 3,
+  wireVersion: 2 | 3 | 4,
   daemonVersion: Semver | null = null,
 ): WireSnapshot {
-  const { collections: declaredCollections, ...rest } = snapshot
+  const { collections: declaredCollections, featured, ...rest } = snapshot
   const items = snapshot.items.map((item) => {
     if (!item.versions) return item
     return {
@@ -123,7 +123,7 @@ export function projectCommunitySnapshot(
       versions: item.versions.map(({ version, source, provides, publishTimestamp, aghEngine }) => ({
         version,
         source,
-        ...(wireVersion === 3
+        ...(wireVersion !== 2
           ? {
               ...(provides === undefined ? {} : { provides }),
               ...(publishTimestamp === undefined ? {} : { publishTimestamp }),
@@ -134,7 +134,7 @@ export function projectCommunitySnapshot(
     }
   })
   const collections =
-    wireVersion === 3
+    wireVersion !== 2
       ? projectCatalogCollections(
           snapshot.items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
           declaredCollections,
@@ -143,6 +143,7 @@ export function projectCommunitySnapshot(
   return {
     ...rest,
     items,
+    ...(wireVersion === 4 && featured?.length ? { featured } : {}),
     ...(collections?.length ? { collections } : {}),
   }
 }
@@ -159,10 +160,10 @@ function validAghEngine(value: unknown): boolean {
 }
 
 /** The wire schema also guards cached identity and presentation fields. Engine facts never go on the wire. */
-export function isCommunitySnapshot(value: unknown, cacheVersion: 4 | 5): value is CommunitySnapshot {
+export function isCommunitySnapshot(value: unknown, cacheVersion: 4 | 5 | 6): value is CommunitySnapshot {
   if (!record(value) || !Array.isArray(value.items)) return false
   let projected: unknown = value
-  if (cacheVersion === 5) {
+  if (cacheVersion !== 4) {
     const items: unknown[] = []
     for (const item of value.items) {
       if (!record(item)) return false
@@ -188,6 +189,9 @@ export function isCommunitySnapshot(value: unknown, cacheVersion: 4 | 5): value 
   })
   return (
     checked.ok &&
-    validatePackageCatalogSnapshotVersion(checked.value as PackageCatalogPage, cacheVersion === 4 ? 2 : 3)
+    validatePackageCatalogSnapshotVersion(
+      checked.value as PackageCatalogPage,
+      cacheVersion === 4 ? 2 : cacheVersion === 5 ? 3 : 4,
+    )
   )
 }

@@ -46,6 +46,7 @@ export const MIME: Record<string, string> = {
   '.map': 'application/json',
   '.css': 'text/css',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
 }
 // Skin assets are a separate namespace from the build artifacts above: their extension allowlist is
@@ -122,6 +123,9 @@ export function fileName(requestUrl: string): string {
   const isVendor =
     (vendorEntry !== undefined && VENDOR_ENTRY_NAMES.has(vendorEntry)) ||
     /^vendor\/chunk-[A-Za-z0-9_-]+\.js(\.map)?$/.test(file)
-  if (!(FILES.has(file) || isChunk || isVendor) || file.includes('..')) throw new Error('Web asset not found')
+  // Only the hashed screenshot files emitted by the Web build, never arbitrary paths or URLs.
+  const isMarketShot = /^market-[a-z0-9-]+-[A-Z0-9]{8}\.webp$/.test(file)
+  if (!(FILES.has(file) || isChunk || isVendor || isMarketShot) || file.includes('..'))
+    throw new Error('Web asset not found')
   return file
 }

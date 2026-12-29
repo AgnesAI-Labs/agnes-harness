@@ -2051,6 +2051,11 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "featured": {
+              "description": "Ordered indexed package names or official: prefixed host package names. Only for communityVersion 4. Does not grant trust.",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 223 }
+            },
             "state": {
               "enum": ["disabled", "pending", "syncing", "ready", "failed"]
             },
@@ -2541,8 +2546,8 @@
           "maximum": 100
         },
         "communityVersion": {
-          "enum": [2, 3],
-          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata."
+          "enum": [2, 3, 4],
+          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata. Version 4 adds editorial ordering."
         }
       },
       "required": ["profile"],
@@ -2562,8 +2567,8 @@
           "pattern": "^[a-z][a-z0-9.-]{0,63}$"
         },
         "communityVersion": {
-          "enum": [2, 3],
-          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata."
+          "enum": [2, 3, 4],
+          "description": "Opt in to the negotiated indexed snapshot version. Version 3 adds per-version metadata. Version 4 adds editorial ordering."
         }
       },
       "required": ["profile"]

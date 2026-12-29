@@ -758,7 +758,7 @@
 {"id":"package-catalog-refresh-params-valid","target":"config","name":"PackageCatalogRefreshParams","kind":"valid","payload":{"profile":"test","communityVersion":3}}
 {"id":"package-catalog-refresh-params-invalid-unknown","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{"profile":"test","unknown":true}}
 {"id":"package-catalog-refresh-params-invalid-missing-profile","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{}}
-{"id":"package-catalog-refresh-params-invalid-version","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{"profile":"test","communityVersion":4}}
+{"id":"package-catalog-refresh-params-invalid-version","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{"profile":"test","communityVersion":5}}
 {"id":"package-catalog-refresh-method-params-valid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"valid","payload":{"profile":"test"}}
 {"id":"package-catalog-refresh-method-result-valid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"result","kind":"valid","payload":{"items":[],"nextCursor":null}}
 {"id":"package-catalog-refresh-method-reject-actor","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","actor":true}}

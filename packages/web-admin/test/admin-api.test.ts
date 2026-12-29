@@ -730,6 +730,7 @@ it.each([
   { features: ['packages.community-discovery.v1'], version: undefined },
   { features: ['packages.community-discovery.v1', 'packages.community-discovery.v2'], version: 2 },
   { features: ['packages.community-discovery.v2', 'packages.community-discovery.v3'], version: 3 },
+  { features: ['packages.community-discovery.v3', 'packages.community-discovery.v4'], version: 4 },
 ])(
   'chooses the highest advertised community discovery version for $features',
   async ({ features, version }) => {
@@ -759,7 +760,7 @@ it.each([
     const api = new PluginAdminApi({ ...context, features }, fetcher)
     const page = await api.catalog()
     expect(page.community).toEqual(features.length ? snapshot : undefined)
-    expect(page.communityVersion).toBe(version === 3 ? undefined : version)
+    expect(page.communityVersion).toBe(version === 3 || version === 4 ? undefined : version)
   },
 )
 
