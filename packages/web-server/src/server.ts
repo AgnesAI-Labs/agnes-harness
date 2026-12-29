@@ -6,6 +6,7 @@ import { type AppServerParams, FILE_UPLOAD_PATH } from '@agnes/protocol'
 import { noncanonicalAssetPath, originForm } from './asset-path.js'
 import { serveDeliverablePreview } from './deliverable-preview-frame.js'
 import { HISTORY_SEARCH_PATH, handleHistorySearch } from './history-route.js'
+import { marketImage } from './market-gallery.js'
 import { serveMermaidPreview } from './mermaid-preview-frame.js'
 import { servePdfPreview } from './pdf-preview-frame.js'
 import type { PluginRebuiltEvent, WebServer, WebServerOptions } from './server-types.js'
@@ -456,6 +457,23 @@ void poll();\n`,
           }
         }
         response.writeHead(405, { Allow: 'GET, HEAD' }).end()
+        return
+      }
+      if (assetPath.startsWith('/market-gallery/')) {
+        const localImage =
+          request.method === 'GET' &&
+          request.headers['sec-fetch-site'] === 'same-origin' &&
+          request.headers['sec-fetch-dest'] === 'image' &&
+          request.url === assetPath
+        const bytes = localImage ? await marketImage(assetPath).catch(() => undefined) : undefined
+        if (!bytes) return clientAssetNotFound(response)
+        response
+          .writeHead(200, {
+            'Content-Type': 'image/webp',
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          .end(bytes)
         return
       }
       if (skinAsset) {

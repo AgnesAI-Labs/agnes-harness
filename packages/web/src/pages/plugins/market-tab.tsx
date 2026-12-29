@@ -1,265 +1,146 @@
-import { type PackageCatalogDescriptor, resolvePluginMetadata } from '@agnes/protocol'
 import { ADMIN_FEATURES, hasFeature } from '@agnes/web-admin/admin/plugins/types'
-import { discoverableAgent } from '@agnes/web-admin/agents'
 import {
-  ADMIN_LIST_LOCALE_NAMESPACE,
-  adminListLocaleCatalog,
   Banner,
   Button,
-  canUseVisibleAnimationFrame,
   EmptyState,
   Icon,
   IconButton,
-  IconTile,
-  MetaText,
   PLUGIN_PRESENTATION_NAMESPACE,
-  pluginIconName,
-  pluginIconTone,
+  PushPage,
   pluginPresentationCatalog,
   SettingsState,
-  Tag,
-  TextSelect,
+  usePushStack,
   useUiText,
 } from '@agnes/web-ui'
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ChannelSuiteCard } from './channel-suite-card.js'
 import { resolveChannelSuites } from './channel-suite-model.js'
-import { resolveCommunityInstallState } from './community-install-state.js'
 import {
   CommunityCard,
   CommunityDetails,
   type CommunityRepository,
-  communityText,
   useCommunityDiscovery,
 } from './community-market.js'
+import { CatalogCard, CatalogOverview, type CatalogProps } from './market-catalog.js'
+import { MarketGallery } from './market-gallery.js'
+import { catalogGroups, communityRows, marketEntries, marketResults, repositoryKey } from './market-list.js'
+import { useMarketPagination } from './market-pagination.js'
+import { marketStorageKey, type PinControl, useMarketPins } from './market-pins.js'
+import { MarketShowcases } from './market-screenshot.js'
 import { useMarketScrollMotion } from './market-scroll-motion.js'
-import { matchesPluginFilters, type PluginSource, PluginSourceFilter, PluginToolbar } from './plugins-tab.js'
+import { type PluginSource, PluginSourceFilter, PluginToolbar } from './plugins-tab.js'
+import { pluginPage, pluginPageId } from './route.js'
 import { SkillInstallDialog } from './skill-import.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-const BATCH_SIZE = 6
-const SCROLL_BATCH_SIZE = 6
-const INITIAL_RAMP_STEP = 1
+type MarketProps = { view: PluginView; t: Text }
 
-function MarketCard({
-  group,
-  view,
-  t,
-}: {
-  group: readonly PackageCatalogDescriptor[]
-  view: PluginView
-  t: Text
-}) {
-  const [version, setVersion] = useState<string>()
-  const item = group.find((row) => row.version === version) ?? group[0]!
-  const alternatives = group.filter(
-    (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
-  )
-  const { t: listText } = useUiText(ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog)
-  const versionLabel = (value: string) => `${listText('row.version')} ${value}`
-  const { t: purposeText, locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
-  const capabilities = item.metadata
-    ? item.provides?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`)).join(' · ')
-    : undefined
-  const purpose = resolvePluginMetadata(item.metadata, locale)
-  const name = purpose?.displayName ?? item.id
-  const installed = view.state.installed.find((row) => row.id === item.id)
-  const action = view.primaryAction(item)
-  // The check runs on the card; its result opens as a page, its failure stays under the card.
-  const checking = view.inspecting(item.id)
-  const failure = view.inspectFailure(item.id)
-  const origin =
-    item.presentation?.origin ??
-    (['file', 'local', 'workspace', 'path'].includes(item.source.type) ? 'local-source' : 'third-party')
-  return (
-    <article
-      className="plugins-page-card"
-      data-plugin-id={item.id}
-      data-plugin-version={item.version}
-      data-testid="market-card"
-    >
-      <header>
-        <IconTile name={pluginIconName(item.id, item.provides)} tone={pluginIconTone(item)} />
-        <div>
-          <h3>
-            <Button
-              appearance="ghost"
-              className="plugins-page-card-title"
-              aria-label={t('market.details', { name })}
-              onClick={() => view.selectItem(item)}
-            >
-              {name}
-            </Button>
-          </h3>
-          <MetaText>{purposeText(`origin.${origin}`)}</MetaText>
-        </div>
-      </header>
-      <p data-testid="plugin-summary">{purpose?.summary ?? t('market.noPurpose')}</p>
-      <footer>
-        <div className="plugins-page-card-footer-meta">
-          {item.compatibility === 'unsupported' ? (
-            <Tag tone="bad">{view.t('state.unsupported')}</Tag>
-          ) : capabilities ? (
-            <MetaText>
-              {capabilities}
-              {locale.toLowerCase().startsWith('zh') ? '：' : ':'}
-            </MetaText>
-          ) : null}
-          {alternatives.length > 1 ? (
-            <TextSelect<string>
-              data-testid="plugin-version-picker"
-              className="plugins-page-version-chip"
-              classNames={{
-                root: 'plugins-page-version-control',
-                suffix: 'plugins-page-version-suffix',
-                popup: { root: 'plugins-page-version-menu', listItem: 'plugins-page-version-option' },
-              }}
-              menuItemSelectedIcon={<Icon name="check" size={20} className="plugins-page-version-check" />}
-              variant="borderless"
-              size="small"
-              aria-label={listText('row.version')}
-              value={item.version}
-              options={alternatives.map((entry) => ({
-                value: entry.version,
-                label: versionLabel(entry.version),
-                title: '',
-              }))}
-              onChange={setVersion}
-            />
-          ) : (
-            <span className="plugins-page-card-version">{versionLabel(item.version)}</span>
-          )}
-        </div>
-        {installed && installed.version === item.version ? (
-          <span className="plugins-page-installed-label">{t('market.installed')}</span>
-        ) : (
-          <Button
-            size="small"
-            className="plugins-page-install-pill"
-            data-testid="market-install"
-            loading={checking}
-            disabled={action.disabled || checking}
-            {...(view.canEffect('packages.install') ? {} : { disabledReason: t('add.forbidden') })}
-            onClick={() => void action.run()}
-          >
-            {checking ? view.t('review.checking') : installed ? t('market.update') : t('market.install')}
-          </Button>
-        )}
-      </footer>
-      {failure && !checking && (
-        <div className="plugins-page-card-error" role="alert" data-testid="market-install-error">
-          <span>
-            {view.t('review.check-failed', { reason: failure.message || view.errorMessage(failure) })}
-          </span>
-          <Button
-            appearance="link"
-            size="small"
-            data-testid="market-install-retry"
-            disabled={action.disabled}
-            onClick={() => void action.run()}
-          >
-            {view.t('review.retry')}
-          </Button>
-        </div>
-      )}
-    </article>
-  )
+export function MarketTab(props: MarketProps) {
+  const { context, connection } = props.view.state
+  // The first resolved scope remounts the browser. Don't offer a menu that disappears on its first click.
+  if (!context && connection === 'loading')
+    return <SettingsState tone="loading">{props.t('market.loading')}</SettingsState>
+  const storageKey = marketStorageKey(context)
+  return <MarketBrowser key={storageKey} storageKey={storageKey} {...props} />
 }
 
-/** Today's plugin catalog; a real marketplace later replaces the data source, not the page. */
-export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
+function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: string | undefined }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const [importSource, setImportSource] = useState<string | null>(null)
   const [source, setSource] = useState<PluginSource | ''>('')
   const { snapshot, failed } = useCommunityDiscovery(view)
-  const [selectedId, setSelectedId] = useState<CommunityRepository['id'] | null>(null)
+  const showcases = useMemo(
+    () => new Map(snapshot?.showcases?.map((row) => [`community:${row.id}`, row])),
+    [snapshot?.showcases],
+  )
+  const pages = usePushStack()
+  const segment = pages.stack.find((id) => pluginPage(id)?.kind === 'market-overview')
+  const overview = segment && pluginPage(segment)
+  const [communityKey, setSelectedKey] = useState<string>()
+  const selectedKey = overview && overview.kind === 'market-overview' ? overview.id : communityKey
   const [detailMounted, setDetailMounted] = useState(false)
-  const selected = snapshot?.items.find((row) => row.id === selectedId) ?? null
-  if (selected && !detailMounted) setDetailMounted(true)
+  const detailTrigger = useRef<HTMLElement | null>(null)
   const showRepository = useCallback((row: CommunityRepository, trigger: HTMLElement) => {
     detailTrigger.current = trigger
-    setSelectedId(row.id)
+    setDetailMounted(true)
+    setSelectedKey(repositoryKey(row))
   }, [])
-  const canFilterUnknown = view.state.communityVersion === 3
+  const canFilterUnknown = view.state.communityVersion === 3 || view.state.communityVersion === 4
   const [filterUnknown, setFilterUnknown] = useState(false)
   const unknown = canFilterUnknown && filterUnknown
-  if (!canFilterUnknown && filterUnknown) setFilterUnknown(false)
-  const detailTrigger = useRef<HTMLElement | null>(null)
-  const tail = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!canFilterUnknown) setFilterUnknown(false)
+  }, [canFilterUnknown])
   const marketSurface = useRef<HTMLSpanElement>(null)
   useMarketScrollMotion(marketSurface)
-  const latestView = useRef(view)
-  latestView.current = view
   const filters = useRef({ query: '', kind: '' } as Pick<PluginView, 'query' | 'kind'>)
   if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
   const { query, kind } = filters.current
-  const listKey = JSON.stringify([source, query, kind, unknown])
-  const initialCount = canUseVisibleAnimationFrame() ? 0 : BATCH_SIZE
-  const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
-  const count = display.key === listKey ? display.count : initialCount
-  const target = display.key === listKey ? display.target : BATCH_SIZE
-  useLayoutEffect(() => {
-    // Queue the reset between updates from the old list and the new list's first frame.
-    setDisplay((current) =>
-      current.key === listKey ? current : { key: listKey, count: initialCount, target: BATCH_SIZE },
-    )
-  }, [initialCount, listKey])
+  const [updatesOnly, setUpdatesOnly] = useState(false)
+  const [comparingInstalled, setComparingInstalled] = useState(false)
+  const [versions, setVersions] = useState(
+    new Map<string, { version: string; installed: string | undefined }>(),
+  )
+  const [checks, setChecks] = useState(new Map<string, string>())
+  const recordCheck = (key: string, target: string) =>
+    setChecks((previous) => new Map(previous).set(key, target))
+  const filtered = !!(source || query || kind || unknown || updatesOnly)
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const listKey = JSON.stringify([source, query, kind, unknown, updatesOnly, favoritesOnly])
+  const favorites = useMarketPins(storageKey, t)
   const { catalog, installed } = view.state
   const installedById = useMemo(() => new Map(installed.map((item) => [item.id, item])), [installed])
   const communityCompatibilityKnown =
     !view.state.communityReadFailed &&
     view.state.connection !== 'offline' &&
     view.state.connection !== 'forbidden'
-  const groups = useMemo(() => {
-    const grouped = new Map<string, PackageCatalogDescriptor[]>()
-    if (!unknown)
-      for (const row of catalog) {
-        if (
-          row.metadata?.exampleOf ||
-          !discoverableAgent(row, installed) ||
-          !matchesPluginFilters(row, source, kind)
-        )
-          continue
-        const versions = grouped.get(row.id)
-        if (versions) versions.push(row)
-        else grouped.set(row.id, [row])
-      }
-    return [...grouped.values()]
-  }, [catalog, installed, source, kind, unknown])
-  const community = useMemo(() => {
-    const keyword = query.toLowerCase()
-    return !source || source === 'community'
-      ? (snapshot?.items ?? []).filter((row) => {
-          const version = row.versions?.[0]
-          const provides = version && 'compatibility' in version ? version.provides : undefined
-          if (unknown ? provides !== undefined : kind && !provides?.includes(kind)) return false
-          return `${row.name ?? ''} ${communityText(row.title, locale)} ${communityText(row.summary, locale)} ${row.fullName} ${row.description} ${row.author ?? ''}`
-            .toLowerCase()
-            .includes(keyword)
-        })
-      : []
-  }, [snapshot?.items, source, query, kind, unknown, locale])
-  const communityInstallStates = useMemo(
-    () =>
-      new Map(
-        community.map((row) => [
-          row.id,
-          resolveCommunityInstallState(row, installedById.get(String(row.id)), {
-            compatibilityKnown: communityCompatibilityKnown,
-          }),
-        ]),
-      ),
-    [community, installedById, communityCompatibilityKnown],
+  const groups = useMemo(
+    () => catalogGroups({ catalog, installed, source, kind, unknown }),
+    [catalog, installed, source, kind, unknown],
   )
-  const entries = useMemo(
-    () => [
-      ...groups.map((group) => ({ kind: 'package' as const, group })),
-      ...community.map((row) => ({ kind: 'community' as const, row })),
-    ],
-    [groups, community],
+  const community = useMemo(
+    () => communityRows({ items: snapshot?.items, source, query, kind, unknown, locale }),
+    [snapshot?.items, source, query, kind, unknown, locale],
   )
-  const showChannelSuites = !unknown && (!kind || kind === 'channel')
+  const { entries, communityInstallStates } = useMemo(
+    () => marketEntries(groups, community, installedById, communityCompatibilityKnown, filtered),
+    [groups, community, installedById, communityCompatibilityKnown, filtered],
+  )
+  const featured = useMemo(() => {
+    if (filtered || favoritesOnly || !snapshot?.featured?.length) return new Set<string>()
+    // Host picks use the same source-qualified identity as bookmarks. Bare IDs only select indexed cards.
+    return new Set(snapshot.featured.map((id) => (id.startsWith('official:') ? id : `community:${id}`)))
+  }, [filtered, favoritesOnly, snapshot?.featured])
+  const { remaining, favoriteCount, discoverCount, updateCount } = useMemo(
+    () => marketResults(entries, favorites.pins, favoritesOnly, updatesOnly, featured),
+    [entries, favorites.pins, favoritesOnly, updatesOnly, featured],
+  )
+  const { count, tail, hasMore } = useMarketPagination(view, listKey, remaining.length)
+  const communityPending =
+    !snapshot?.lastSuccessAt && (snapshot?.state === 'pending' || snapshot?.state === 'syncing')
+  const unavailable =
+    (!source || source === 'community') && (failed || !!snapshot?.error || snapshot?.state === 'failed')
+  // A successful catalog read alone cannot verify the installed versions.
+  const inventoryMissing = view.state.inventoryAuthoritative === false
+  const inventoryFailed = inventoryMissing && view.state.connection !== 'forbidden'
+  const catalogFailed =
+    !view.state.loading && (inventoryFailed || (view.state.connection === 'offline' && !!view.state.error))
+  // Removing the last local bookmark is conclusive even while inventory or the index is offline.
+  const emptyFavorites = favoritesOnly && !filtered && favorites.pins.length === 0
+  const emptyBlocked = !emptyFavorites && (catalogFailed || (inventoryMissing && !view.state.loading))
+  const emptyPending =
+    !emptyFavorites &&
+    (view.state.loading || hasMore || ((!source || source === 'community') && communityPending))
+  const complete =
+    !inventoryMissing &&
+    !catalogFailed &&
+    !unavailable &&
+    !view.state.nextCursor &&
+    !view.state.loading &&
+    !view.state.error &&
+    !((!source || source === 'community') && communityPending)
+  const showChannelSuites = !favoritesOnly && !updatesOnly && !unknown && (!kind || kind === 'channel')
   const channelSuites = showChannelSuites
     ? resolveChannelSuites({
         groups,
@@ -269,73 +150,125 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         locale,
       })
     : []
+  const candidate = selectedKey && view.tab === 'discover' ? entries.get(selectedKey) : undefined
+  const selected = updatesOnly && !candidate?.upgrade ? undefined : candidate
+  useEffect(() => {
+    if (communityKey && !selected) setSelectedKey(undefined)
+  }, [communityKey, selected])
   const closeDetail = () => {
-    setSelectedId(null)
+    setSelectedKey(undefined)
+    const trigger = detailTrigger.current
     requestAnimationFrame(() => {
-      if (detailTrigger.current?.isConnected) detailTrigger.current.focus()
-    })
-  }
-  // The controller keeps one list; until it has switched to the catalog there is nothing to show.
-  const moreEntries = count < entries.length
-  const { loading, error, nextCursor } = view.state
-  const cursor = nextCursor && !loading && !error && view.can('packages.read') ? nextCursor : null
-  const hasMore = moreEntries || !!cursor
-  const rampPending = count < Math.min(target, entries.length)
-  useEffect(() => {
-    if (!rampPending) return
-    const nextCount = canUseVisibleAnimationFrame() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
-    if (!canUseVisibleAnimationFrame()) {
-      setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
-      return
-    }
-    const frame = requestAnimationFrame(() => {
-      setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [count, listKey, rampPending, target])
-  useEffect(() => {
-    const targetNode = tail.current
-    if (rampPending || !hasMore || !targetNode || typeof IntersectionObserver !== 'function') return
-    let active = true
-    // Rearm after each batch or cursor change so a short page can fill the pane.
-    const onApproach: IntersectionObserverCallback = (entries) => {
-      const view = latestView.current
       if (
-        !active ||
-        targetNode.closest('[hidden]') ||
-        view.tab !== 'discover' ||
-        !entries.some((entry) => entry.isIntersecting)
+        !trigger ||
+        trigger !== detailTrigger.current ||
+        marketSurface.current?.parentElement?.closest('[hidden]')
       )
         return
-      if (!moreEntries) {
-        // The live controller can start a read before its new state reaches this effect.
-        const { loading, error, nextCursor } = view.state
-        if (!cursor || loading || error || nextCursor !== cursor) return
-      }
-      active = false
-      const nextTarget = target + SCROLL_BATCH_SIZE
-      const nextCount = canUseVisibleAnimationFrame()
-        ? Math.min(nextTarget, count + INITIAL_RAMP_STEP)
-        : nextTarget
-      startTransition(() => {
-        setDisplay((current) =>
-          current.key === listKey ? { ...current, count: nextCount, target: nextTarget } : current,
-        )
-      })
-      if (!moreEntries && cursor) void view.loadCatalog(cursor)
-    }
-    const observer = new IntersectionObserver(onApproach, {
-      root: targetNode.closest('#home-page'),
-      rootMargin: '0px 0px 240px',
+      if (trigger.isConnected) trigger.focus()
+      else if (selectedKey) favorites.focusPin(selectedKey)
     })
-    // Let the first visible rows paint before filling below the viewport.
-    const frame = requestAnimationFrame(() => observer.observe(targetNode))
-    return () => {
-      active = false
-      cancelAnimationFrame(frame)
-      observer.disconnect()
+  }
+  const detailPin = selected && {
+    id: selected.key,
+    pinned: favorites.pins.includes(selected.key),
+    toggle: favorites.toggleInDetail,
+  }
+  const renderCatalog = (
+    entry: Extract<(typeof remaining)[number], { group: unknown }>,
+    pin: PinControl,
+    details = false,
+  ) => {
+    const offers = updatesOnly ? entry.upgrades : entry.group
+    const candidates =
+      updatesOnly && details
+        ? entry.group.filter((row) => row.version === entry.installedVersion || offers.includes(row))
+        : offers
+    const choice = versions.get(entry.key)
+    // A selection made before installing/updating cannot override the new inventory.
+    const preferred = choice?.installed === entry.installedVersion ? choice?.version : undefined
+    const offered =
+      preferred && offers.some((row) => row.version === preferred)
+        ? preferred
+        : (entry.upgrade ?? entry.installedVersion)
+    const props: CatalogProps = {
+      group: candidates,
+      featured: featured.has(entry.key),
+      checked: checks.get(entry.group[0]!.id),
+      onCheck: recordCheck,
+      pin,
+      version: details && updatesOnly && comparingInstalled ? entry.installedVersion : offered,
+      setVersion: (version) => {
+        // Only the installed version is a preview. Keep the chosen update on the card for retries.
+        if (details && updatesOnly) {
+          setComparingInstalled(version === entry.installedVersion)
+          if (version === entry.installedVersion) return
+        }
+        setVersions((prev) => new Map(prev).set(entry.key, { version, installed: entry.installedVersion }))
+      },
+      view,
+      t,
     }
-  }, [count, cursor, hasMore, listKey, moreEntries, rampPending, target])
+    if (details && segment)
+      return (
+        <CatalogOverview
+          key={entry.key}
+          {...props}
+          segment={segment}
+          back={pages.back}
+          finish={pages.finish}
+        />
+      )
+    return (
+      <CatalogCard
+        key={entry.key}
+        {...props}
+        onView={() => {
+          setComparingInstalled(false)
+          pages.open(pluginPageId({ kind: 'market-overview', id: entry.key }))
+        }}
+      />
+    )
+  }
+  const card = (entry: (typeof remaining)[number]) => {
+    const pin = { id: entry.key, pinned: favorites.pins.includes(entry.key), toggle: favorites.toggle }
+    return 'group' in entry ? (
+      renderCatalog(entry, pin)
+    ) : (
+      <CommunityCard
+        key={entry.key}
+        row={entry.row}
+        featured={featured.has(entry.key)}
+        view={view}
+        checked={checks.get(entry.key)}
+        {...pin}
+        t={t}
+        onView={showRepository}
+        compatibilityKnown={communityCompatibilityKnown}
+        installState={communityInstallStates.get(entry.row.id)}
+      />
+    )
+  }
+  const resetFilters = filtered && (
+    <Button
+      className="plugins-page-install-pill"
+      size="small"
+      data-testid="market-clear"
+      onClick={() => {
+        setSource('')
+        setFilterUnknown(false)
+        setUpdatesOnly(false)
+        view.kind = ''
+        view.queryRaw = ''
+        view.query = ''
+        if (query) void view.loadCatalog()
+        else view.render()
+        document.getElementById('market-plugin-search')?.focus()
+      }}
+    >
+      {t('market.clearFilters')}
+    </Button>
+  )
   const canRefreshCommunity =
     hasFeature(view.state.context, ADMIN_FEATURES.communityRefresh) &&
     view.can('packages.read') &&
@@ -343,12 +276,14 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const communityRefresh = view.state.communityRefresh
   const refreshingCommunity = communityRefresh?.kind === 'refreshing' || snapshot?.state === 'syncing'
   return (
-    <>
+    <MarketShowcases.Provider value={showcases}>
       <span ref={marketSurface} hidden aria-hidden="true" />
       <PluginToolbar
         view={view}
         t={t}
         searchId="market-plugin-search"
+        kindLabels={{ all: t('market.type.all'), filter: t('market.type') }}
+        placeholder={t('market.search')}
         onQuery={() => void view.loadCatalog()}
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
         trailing={
@@ -370,7 +305,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
             : undefined
         }
       />
-      {communityRefresh?.kind === 'failed' && (
+      {canRefreshCommunity && communityRefresh?.kind === 'failed' && (
         <Banner tone="error" data-testid="market-refresh-error">
           {communityRefresh.error === 'request-failed'
             ? t('community.loadFailed')
@@ -398,68 +333,130 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           }}
         />
       )}
-      {(view.state.loading && !entries.length) ||
-      (source === 'community' &&
-        !entries.length &&
-        !snapshot?.lastSuccessAt &&
-        (snapshot?.state === 'pending' || snapshot?.state === 'syncing')) ? (
-        <SettingsState tone="loading">{t('market.loading')}</SettingsState>
-      ) : !entries.length ? (
-        <EmptyState
-          className="plugin-empty"
-          icon={<Icon name="puzzle" size={48} />}
-          title={query || kind || unknown || source ? t('market.none') : t('market.empty')}
-          description={t(
-            source === 'community' && (failed || snapshot?.error)
-              ? 'community.loadFailed'
-              : 'market.emptyHelp',
-          )}
-        />
-      ) : (
-        <>
+      <div className="market-results" ref={favorites.results}>
+        {favorites.feedback}
+        {catalogFailed && (
+          <Banner tone="error">
+            {t(inventoryFailed ? 'market.inventoryFailed' : 'market.catalogFailed')}{' '}
+            <Button
+              appearance="link"
+              size="small"
+              data-testid="market-catalog-retry"
+              onClick={() => void (inventoryFailed ? view.refresh() : view.loadCatalog())}
+            >
+              {t('skill.market.retry')}
+            </Button>
+          </Banner>
+        )}
+        {unavailable && remaining.length > 0 && <Banner tone="error">{t('community.loadFailed')}</Banner>}
+        <section className="market-section">
+          <header className="market-section-heading">
+            <fieldset className="market-views" aria-label={t('market.views')}>
+              <Button
+                appearance="ghost"
+                size="small"
+                data-testid="market-discover"
+                aria-pressed={!favoritesOnly}
+                onClick={() => setFavoritesOnly(false)}
+              >
+                {t('market.discover')}
+                {complete && <span>({discoverCount})</span>}
+              </Button>
+              <Button
+                appearance="ghost"
+                size="small"
+                data-testid="market-favorites"
+                aria-pressed={favoritesOnly}
+                onClick={() => setFavoritesOnly(true)}
+              >
+                {t('market.favorites')}
+                <span>({favoriteCount})</span>
+              </Button>
+            </fieldset>
+            <Button
+              className="market-updates"
+              data-testid="market-updates"
+              appearance="ghost"
+              size="small"
+              aria-pressed={updatesOnly}
+              onClick={() => setUpdatesOnly(!updatesOnly)}
+            >
+              <Icon name={updatesOnly ? 'check' : 'arrow-up'} size={16} />
+              {t('market.updatesOnly')}
+              {complete && ` · ${updateCount}`}
+            </Button>
+          </header>
           {channelSuites.map((suite) => (
             <ChannelSuiteCard key={suite.id} suite={suite} view={view} t={t} />
           ))}
-          <div className="plugins-page-gallery" data-testid="market-list">
-            {entries
-              .slice(0, count)
-              .map((entry) =>
-                entry.kind === 'package' ? (
-                  <MarketCard key={`package:${entry.group[0]!.id}`} group={entry.group} view={view} t={t} />
-                ) : (
-                  <CommunityCard
-                    key={`community:${entry.row.id}`}
-                    row={entry.row}
-                    t={t}
-                    onView={showRepository}
-                    installState={communityInstallStates.get(entry.row.id)}
-                  />
-                ),
-              )}
-          </div>
-        </>
-      )}
-      {hasMore && <div ref={tail} className="plugins-page-gallery-tail" aria-hidden="true" />}
+          {remaining.length ? (
+            <MarketGallery>{remaining.slice(0, count).map(card)}</MarketGallery>
+          ) : emptyBlocked ? null : emptyPending ? (
+            <SettingsState tone="loading">{t('market.loading')}</SettingsState>
+          ) : (
+            <EmptyState
+              className="plugin-empty"
+              icon={<Icon name={favoritesOnly ? 'bookmark' : 'search'} size={20} />}
+              actions={resetFilters}
+              title={
+                unavailable && !emptyFavorites
+                  ? t('community.loadFailed')
+                  : t(
+                      updatesOnly
+                        ? 'market.noUpdates'
+                        : filtered
+                          ? 'market.none'
+                          : favoritesOnly
+                            ? 'market.noFavorites'
+                            : 'market.empty',
+                    )
+              }
+              {...(unavailable || !filtered
+                ? {
+                    description: t(
+                      favoritesOnly && (emptyFavorites || !unavailable)
+                        ? 'market.favoriteHelp'
+                        : 'market.emptyHelp',
+                    ),
+                  }
+                : {})}
+            />
+          )}
+        </section>
+        {hasMore && <div ref={tail} className="plugins-page-gallery-tail" aria-hidden="true" />}
+      </div>
+      {segment &&
+        (selected && 'group' in selected && detailPin ? (
+          renderCatalog(selected, detailPin, true)
+        ) : (
+          <PushPage id={segment} title={t('market.overview')}>
+            {emptyPending ? (
+              <SettingsState tone="loading">{t('market.loading')}</SettingsState>
+            ) : (
+              <EmptyState
+                title={t('market.none')}
+                actions={<Button onClick={pages.back}>{t('market.backToMarket')}</Button>}
+              />
+            )}
+          </PushPage>
+        ))}
       {detailMounted && (
         <CommunityDetails
-          row={selected}
+          onCheck={recordCheck}
+          row={selected && 'row' in selected ? selected.row : null}
+          pin={detailPin}
           view={view}
           t={t}
           installState={
-            selected
-              ? (communityInstallStates.get(selected.id) ??
-                resolveCommunityInstallState(selected, installedById.get(String(selected.id)), {
-                  compatibilityKnown: communityCompatibilityKnown,
-                }))
-              : undefined
+            selected && 'row' in selected ? communityInstallStates.get(selected.row.id) : undefined
           }
           onClose={closeDetail}
           onSkillImport={(url) => {
-            setSelectedId(null)
+            setSelectedKey(undefined)
             setImportSource(`git:${url}.git`)
           }}
         />
       )}
-    </>
+    </MarketShowcases.Provider>
   )
 }

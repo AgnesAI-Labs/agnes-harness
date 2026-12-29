@@ -730,6 +730,7 @@ it.each([
   { features: ['packages.community-discovery.v1'], version: undefined },
   { features: ['packages.community-discovery.v1', 'packages.community-discovery.v2'], version: 2 },
   { features: ['packages.community-discovery.v2', 'packages.community-discovery.v3'], version: 3 },
+  { features: ['packages.community-discovery.v3', 'packages.community-discovery.v4'], version: 4 },
 ])(
   'chooses the highest advertised community discovery version for $features',
   async ({ features, version }) => {
@@ -759,7 +760,7 @@ it.each([
     const api = new PluginAdminApi({ ...context, features }, fetcher)
     const page = await api.catalog()
     expect(page.community).toEqual(features.length ? snapshot : undefined)
-    expect(page.communityVersion).toBe(version === 3 ? undefined : version)
+    expect(page.communityVersion).toBe(version === 3 || version === 4 ? undefined : version)
   },
 )
 
@@ -949,6 +950,20 @@ it('refreshes the community catalog through catalog/refresh with v3/v2 negotiati
 
   responseBody = { items: [], nextCursor: null, communityIndex: v3Snapshot }
   await expect(v2Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+
+  const v4Api = new PluginAdminApi(
+    { ...context, features: ['packages.community-discovery.v4', ADMIN_FEATURES.communityRefresh] },
+    fetcher,
+  )
+  for (const items of [[], [row]]) {
+    const snapshot = { ...v3Snapshot, items, featured: ['official:@example/host'] }
+    responseBody = { items: [], nextCursor: null, communityIndex: snapshot }
+    await expect(v3Api.catalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+    await expect(v3Api.refreshCatalog()).rejects.toMatchObject({
+      details: { code: 'ADMIN_RESPONSE_INVALID' },
+    })
+    await expect(v4Api.catalog()).resolves.toMatchObject({ community: snapshot })
+  }
 
   responseBody = { items: [], nextCursor: null, communityIndex: { state: 'ready', unexpected: true } }
   await expect(v3Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })

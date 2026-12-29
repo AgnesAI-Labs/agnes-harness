@@ -67,6 +67,16 @@ import { pluginStreamProxy } from './plugin-stream-proxy.js'
 import { profileServiceRelay } from './profile-service-relay.js'
 import { runtimeVersionAdmin } from './runtime-version-admin.js'
 
+function catalogVersion(
+  requested: PackageCatalogListParams['communityVersion'],
+  features: readonly string[],
+) {
+  if (requested === undefined) return undefined
+  return ([4, 3, 2] as const).find(
+    (version) => version <= requested && features.includes(`packages.community-discovery.v${version}`),
+  )
+}
+
 const CLIENT_SERVICE_PATH = '/api/client-modules/service'
 const CLIENT_EFFECT_PATH = '/api/client-modules/effect'
 
@@ -242,12 +252,7 @@ export function localPackageAdmin(
       case 'catalog/list': {
         const { communityVersion, includeCommunity, ...query } = params as PackageCatalogListParams
         const features = (await client.initialize()).features ?? []
-        const version =
-          communityVersion === 3 && features.includes('packages.community-discovery.v3')
-            ? 3
-            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
-              ? 2
-              : undefined
+        const version = catalogVersion(communityVersion, features)
         const result = await client.packages.catalog.list({
           ...query,
           ...(version !== undefined
@@ -271,12 +276,7 @@ export function localPackageAdmin(
             rpc: denied,
           })
         }
-        const version =
-          communityVersion === 3 && features.includes('packages.community-discovery.v3')
-            ? 3
-            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
-              ? 2
-              : undefined
+        const version = catalogVersion(communityVersion, features)
         const result = await client.packages.catalog.refresh({
           profile,
           ...(version !== undefined ? { communityVersion: version } : {}),

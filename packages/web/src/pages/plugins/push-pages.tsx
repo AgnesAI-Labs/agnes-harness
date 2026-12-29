@@ -62,7 +62,7 @@ export function PluginsPushPages({
   const wanted =
     topPage?.kind === 'plugin'
       ? 'installed'
-      : topPage?.kind === 'market' || route.tab === 'market'
+      : topPage?.kind === 'market-overview' || topPage?.kind === 'market' || route.tab === 'market'
         ? 'discover'
         : 'installed'
   const selectTab = view?.selectTab

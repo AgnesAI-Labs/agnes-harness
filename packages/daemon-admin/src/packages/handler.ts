@@ -440,6 +440,7 @@ class Service implements PackageAdminService {
         ? [
             'packages.community-discovery.v2',
             'packages.community-discovery.v3',
+            'packages.community-discovery.v4',
             ...(this.options.refreshCommunity ? ['packages.community-discovery.refresh.v1'] : []),
           ]
         : []),

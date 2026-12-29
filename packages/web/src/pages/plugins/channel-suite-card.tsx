@@ -27,6 +27,7 @@ import {
   type SuiteMemberReview,
   suiteBaselineMatches,
 } from './channel-suite-model.js'
+import { MarketScreenshot } from './market-screenshot.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Phase = 'select' | 'inspecting' | 'reviewed' | 'installing' | 'done'
@@ -385,7 +386,7 @@ export function ChannelSuiteCard({
       data-collection-id={suite.id}
     >
       <header className="plugins-market-suite-head">
-        <IconTile name="puzzle" />
+        <MarketScreenshot id="channels" name={title} t={t} />
         <div className="plugins-market-suite-copy">
           <div className="plugins-market-suite-title-row">
             <h2>{title}</h2>

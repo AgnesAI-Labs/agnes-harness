@@ -3,6 +3,7 @@ import {
   PackageCollectionSummary as PackageCollectionSummarySchema,
   PackageCommunityProvides,
   PackageCommunityPublishTimestamp,
+  PackageMarketShowcase,
 } from '@agnes/protocol/gen/package-admin'
 import {
   type CommunityItem,
@@ -16,6 +17,9 @@ import {
 
 /** Listing permits discovery only; it does not identify a publisher as official or authorize installation. */
 export const COMMUNITY_INDEX_URL = 'https://agnesai-labs.github.io/agh-plugin-market/index.json'
+
+// A host key can only match an existing official/built-in card in this client's catalog.
+const officialKey = /^official:(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 
 function githubRepository(value: unknown): string {
   if (typeof value !== 'string') throw new Error('invalid repository URL')
@@ -75,6 +79,8 @@ function declaredCollections(raw: unknown, knownNames: ReadonlySet<string>): Pac
 /** Project the complete format-1 index, including optional/synthesized collections without truncation. */
 export function indexedCommunityCatalog(value: unknown): {
   items: CommunityItem[]
+  featured?: string[]
+  showcases?: PackageMarketShowcase[]
   collections?: PackageCollectionSummary[]
 } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid index')
@@ -145,18 +151,50 @@ export function indexedCommunityCatalog(value: unknown): {
       versions: sources,
     }
   })
+  // Only the official index controls placement. Ignore a broken selection without losing the catalog.
+  const metadata = index.metadata as Record<string, unknown> | null
+  const showcases: PackageMarketShowcase[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(metadata?.showcases)) {
+    for (const value of metadata.showcases) {
+      if (!value || typeof value !== 'object') continue
+      // The factory uses this marker to preserve manual edits. It is not client data.
+      const { factoryDigest: _marker, ...presentation } = value
+      const row = validateAgainst<PackageMarketShowcase>(PackageMarketShowcase, presentation)
+      if (!row.ok || !names.has(row.value.id) || seen.has(row.value.id)) continue
+      seen.add(row.value.id)
+      showcases.push(row.value)
+    }
+  }
+  const selection = metadata?.featured
+  const featured =
+    Array.isArray(selection) &&
+    selection.length > 0 &&
+    selection.every(
+      (id) =>
+        typeof id === 'string' &&
+        (id.startsWith('official:') ? id.length <= 223 && officialKey.test(id) : names.has(id)),
+    ) &&
+    new Set(selection).size === selection.length
+      ? ([...selection] as string[])
+      : undefined
   const collections = projectCatalogCollections(
     items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
     declaredCollections(index.collections, names),
   )
+  const catalog = {
+    items,
+    ...(featured ? { featured } : {}),
+    ...(showcases.length ? { showcases } : {}),
+    ...(collections?.length ? { collections } : {}),
+  }
   const snapshot = {
     state: 'ready' as const,
     lastSuccessAt: null,
     nextAttemptAt: null,
     error: null,
     totalReported: items.length,
-    items,
-    ...(collections?.length ? { collections } : {}),
+    ...catalog,
   }
   if (
     !validatePackageAdminData('PackageCatalogPage', {
@@ -167,11 +205,11 @@ export function indexedCommunityCatalog(value: unknown): {
     !validatePackageAdminData('PackageCatalogPage', {
       items: [],
       nextCursor: null,
-      communityIndex: projectCommunitySnapshot(snapshot, 3),
+      communityIndex: projectCommunitySnapshot(snapshot, 4),
     }).ok
   )
     throw new Error('invalid index projection')
-  return { items, ...(collections?.length ? { collections } : {}) }
+  return catalog
 }
 
 /** Project the complete format-1 index, without topic searches or entry-count truncation. */

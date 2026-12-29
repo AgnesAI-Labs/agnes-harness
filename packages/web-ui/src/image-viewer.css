@@ -1,0 +1,16 @@
+@layer ui {
+  .agh-viewer-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s4) var(--s8);
+    border-radius: var(--radius-lg);
+    background: var(--agnes-bg-surface);
+    border: 1px solid var(--agnes-line-primary);
+  }
+  .agh-viewer-tools .agh-btn {
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+    font-variant-numeric: tabular-nums;
+  }
+}

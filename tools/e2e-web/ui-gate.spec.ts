@@ -371,9 +371,7 @@ for (const locale of ['en', 'zh-CN'])
             expect(await packageRow.boundingBox()).toEqual(cardBefore)
             await expect(packageRow.getByRole('listbox')).toHaveCount(0)
             await screen(page, info, `discover-version-picker-${locale}-${theme}`)
-            await list
-              .getByRole('option', { name: locale === 'en' ? 'Version 2.0.0' : '版本 2.0.0', exact: true })
-              .click()
+            await list.getByRole('option', { name: 'v2.0.0', exact: true }).click()
             await expect(packageRow).toHaveAttribute('data-plugin-version', '2.0.0')
             await expect(combo).toHaveAttribute('aria-expanded', 'false')
             await page

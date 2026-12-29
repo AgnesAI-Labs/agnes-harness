@@ -17,11 +17,12 @@ export function validCatalogProjection(
 ): boolean {
   if (page.community !== undefined && params.includeCommunity !== true) return false
   if (page.communityIndex === undefined) return true
-  if (params.communityVersion === 2) return validatePackageCatalogSnapshotVersion(page, 2)
-  // The launcher may have negotiated v2 after the browser sent its request with a stale v3 context.
+  // The launcher may downgrade to match a live daemon after the browser read its capabilities.
+  const version = params.communityVersion
   return (
-    params.communityVersion === 3 &&
-    (validatePackageCatalogSnapshotVersion(page, 3) || validatePackageCatalogSnapshotVersion(page, 2))
+    version !== undefined &&
+    (validatePackageCatalogSnapshotVersion(page, version) ||
+      (version !== 2 && validatePackageCatalogSnapshotVersion(page, 2)))
   )
 }
 
@@ -85,7 +86,7 @@ export function buildCatalogListPage(
 
 export function buildCatalogRefreshPage(
   community: CommunitySnapshot | undefined,
-  version: 2 | 3 | undefined,
+  version: PackageCatalogListParams['communityVersion'],
   daemonVersion: Semver | null,
 ): PackageCatalogPage {
   return {

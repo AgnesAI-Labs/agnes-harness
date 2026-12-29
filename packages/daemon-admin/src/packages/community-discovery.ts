@@ -20,7 +20,6 @@ export type CommunityDiscoveryHandle = {
   close(): Promise<void>
 }
 
-type Repository = CommunitySnapshot['items'][number]
 const PERIOD = 6 * 60 * 60 * 1000
 const MANUAL_REFRESH_COOLDOWN_MS = 10_000
 const MAX_BYTES = 2 * 1024 * 1024
@@ -75,7 +74,11 @@ function overlayCatalog(
   snapshot: CommunitySnapshot,
   overrides: ReturnType<typeof indexedCommunityCatalog>,
 ): CommunitySnapshot {
-  const { collections: declared, ...official } = snapshot
+  const { collections: declared, featured, showcases, ...official } = snapshot
+  // A local override must not inherit an official recommendation for the same package ID.
+  const replaced = new Set(overrides.items.map((item) => item.id))
+  const examples = showcases?.filter(({ id }) => !replaced.has(id))
+  const retained = featured?.filter((id) => !replaced.has(id))
   const byId = new Map(official.items.map((item) => [item.id, item]))
   for (const item of overrides.items) byId.set(item.id, item)
   const items = [...byId.values()]
@@ -85,11 +88,13 @@ function overlayCatalog(
   )
   const merged = {
     ...official,
+    ...(examples?.length ? { showcases: examples } : {}),
+    ...(retained?.length ? { featured: retained } : {}),
     items,
     totalReported: items.length,
     ...(collections ? { collections } : {}),
   }
-  if (isCommunitySnapshot(merged, 5)) return merged
+  if (isCommunitySnapshot(merged, 6)) return merged
   // An oversized combined catalog must still have a readable local catalog, without rewriting the official cache.
   return {
     ...official,
@@ -141,7 +146,7 @@ export async function openCommunityDiscovery(options: {
       configError = true
     }
   }
-  const fingerprint = `index-v5|${COMMUNITY_INDEX_URL}`
+  const fingerprint = `index-v6|${COMMUNITY_INDEX_URL}`
   const path = join(options.directory, 'community-discovery-cache.json')
   let snapshot: CommunitySnapshot = {
     state: enabled ? 'pending' : 'disabled',
@@ -160,7 +165,8 @@ export async function openCommunityDiscovery(options: {
       }
       if (
         ((raw.version === 4 && raw.fingerprint === `index-v4|${COMMUNITY_INDEX_URL}`) ||
-          (raw.version === 5 && raw.fingerprint === fingerprint)) &&
+          (raw.version === 5 && raw.fingerprint === `index-v5|${COMMUNITY_INDEX_URL}`) ||
+          (raw.version === 6 && raw.fingerprint === fingerprint)) &&
         isCommunitySnapshot(raw.snapshot, raw.version) &&
         (!raw.snapshot.lastSuccessAt || Date.parse(raw.snapshot.lastSuccessAt) <= now()) &&
         (!raw.snapshot.nextAttemptAt || Number.isFinite(Date.parse(raw.snapshot.nextAttemptAt)))
@@ -187,7 +193,7 @@ export async function openCommunityDiscovery(options: {
   }
   const controller = new AbortController()
   const persist = async (value: CommunitySnapshot) => {
-    const data = JSON.stringify({ version: 5, fingerprint, snapshot: value })
+    const data = JSON.stringify({ version: 6, fingerprint, snapshot: value })
     if (Buffer.byteLength(data) > MAX_CACHE_BYTES) throw new SyncFailure('storage')
     // The profile directory is already private; cache loss on power failure is recoverable.
     replaceFileAtomicSync(path, data)
@@ -233,15 +239,11 @@ export async function openCommunityDiscovery(options: {
     }
     return boundedJson(response)
   }
-  async function collect(collectOptions?: { bypassHttpCache?: boolean }): Promise<{
-    items: Repository[]
-    totalReported: number
-    collections?: CommunitySnapshot['collections']
-  }> {
+  async function collect(collectOptions?: { bypassHttpCache?: boolean }) {
     const index = await request(COMMUNITY_INDEX_URL, collectOptions)
     try {
-      const { items, collections } = indexedCommunityCatalog(index)
-      return { items, totalReported: items.length, ...(collections?.length ? { collections } : {}) }
+      const catalog = indexedCommunityCatalog(index)
+      return { ...catalog, totalReported: catalog.items.length }
     } catch {
       throw new SyncFailure('invalid-data')
     }
@@ -257,9 +259,7 @@ export async function openCommunityDiscovery(options: {
         const data = await collect(syncOptions)
         if (stopped) return
         const next: CommunitySnapshot = {
-          items: data.items,
-          totalReported: data.totalReported,
-          ...(data.collections?.length ? { collections: data.collections } : {}),
+          ...data,
           state: 'ready',
           error: null,
           lastSuccessAt: new Date(now()).toISOString(),

@@ -521,10 +521,18 @@ it('groups marketplace releases and opens or installs the selected release', asy
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   try {
-    flushSync(() => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    flushSync(() =>
+      root.render(
+        createElement(
+          PushStack,
+          { rootTitle: 'Market' },
+          createElement(MarketTab, { view, t: (key) => key }),
+        ),
+      ),
+    )
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
     expect(host.textContent).not.toContain('Hidden example')
-    expect(host.querySelector('[data-testid="market-card"] footer .agh-meta')?.textContent).toBe('Tools:')
+    expect(host.querySelector('[data-testid="market-card"] footer .agh-meta')?.textContent).toBe('Tools')
     const combo = host.querySelector(
       '[data-testid="market-card"] footer [data-testid="plugin-version-picker"] [role="combobox"]',
     )
@@ -537,7 +545,7 @@ it('groups marketplace releases and opens or installs the selected release', asy
     if (!list) throw new Error('Missing marketplace version list')
     expect(host.contains(list)).toBe(false)
     const choices = [...list.querySelectorAll<HTMLElement>('[role="option"]')]
-    expect(choices.map((entry) => entry.textContent)).toEqual(['Version 1.0.0', 'Version 2.0.0'])
+    expect(choices.map((entry) => entry.textContent)).toEqual(['v1.0.0', 'v2.0.0'])
     expect(choices[0]?.getAttribute('aria-selected')).toBe('true')
     expect(choices.every((choice) => choice.classList.contains('plugins-page-version-option'))).toBe(true)
     expect(choices[0]?.querySelector('.plugins-page-version-check')).toBeTruthy()
@@ -547,7 +555,11 @@ it('groups marketplace releases and opens or installs the selected release', asy
     expect(host.querySelector('[data-testid="market-card"]')?.getAttribute('data-plugin-version')).toBe(
       '2.0.0',
     )
-    host.querySelector<HTMLButtonElement>('.plugins-page-card-title')?.click()
+    await act(async () => host.querySelector<HTMLButtonElement>('.plugins-page-card-title')?.click())
+    const overview = document.querySelector('[data-testid="market-details"]')
+    expect(overview?.textContent).toContain('v2.0.0')
+    expect(chosen).toBeUndefined()
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="market-manage"]')?.click())
     expect(chosen).toBe('2.0.0')
     chosen = undefined
     host.querySelector<HTMLButtonElement>('[data-testid="market-install"]')?.click()
@@ -1020,7 +1032,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     expect(host.textContent).toContain('1.0.0')
     expect(host.textContent).not.toContain('Stars')
     expect(details()?.textContent).toContain('<script>not markup</script>')
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('community.reviewRequired')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('market.inspectHint')
     expect(details()?.textContent).toContain('community.compatibility.declared-compatible')
     expect(details()?.textContent).toContain('kind.tool · kind.mcp')
     expect(details()?.querySelector('time')?.dateTime).toBe('2023-11-14T22:13:20.000Z')
@@ -1034,10 +1046,17 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     await vi.waitFor(() => expect(details()).toBeNull())
     await vi.waitFor(() => expect(document.activeElement).toBe(views[0]))
     await act(async () => views[1]?.click())
+    const pinInDetails = details()?.querySelector<HTMLButtonElement>('[data-market-pin]')
+    if (!pinInDetails) throw new Error('Missing pin in community details')
+    await act(async () => pinInDetails.click())
+    expect(pinInDetails.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('[data-testid="market-favorites"]')?.textContent).toContain('(1)')
+    await act(async () => pinInDetails.click())
+    expect(host.querySelector('[data-testid="market-favorites"]')?.textContent).toContain('(0)')
     expect(details()?.textContent).toContain('community.compatibility.undeclared')
     expect(details()?.textContent).toContain('community.notRecorded')
     expect(details()?.querySelector('time')).toBeNull()
-    await choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), '2.0.0')
+    await choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), 'v2.0.0')
     expect(details()?.textContent).toContain('community.compatibility.incompatible')
     expect(details()?.textContent).toContain('^9.0.0')
     expect(details()?.textContent).toContain('kind.loop')
@@ -1052,8 +1071,8 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     installAllowed = false
     flushSync(renderMarket)
     const checkAction = () =>
-      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
-        (button) => button.textContent === 'community.check',
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) =>
+        button.matches('[data-testid="community-inspect"]'),
       )
     expect(checkAction()?.disabled).toBe(true)
     await act(async () => checkAction()?.click())
@@ -1080,6 +1099,8 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       { type: 'git', ref: `git:https://github.com/author/repo-1.git#${'b'.repeat(40)}` },
       'install',
       check,
+      undefined,
+      'community:author/repo-1',
     )
     await act(async () =>
       document.querySelector<HTMLButtonElement>('[aria-label="community.close"]')?.click(),
@@ -1140,7 +1161,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(0)
     view.query = ''
-    await choosePluginOption(host.querySelector('[data-testid="plugin-filter"]'), 'kind.all')
+    await choosePluginOption(host.querySelector('[data-testid="plugin-filter"]'), 'market.type.all')
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(firstBatch)
     await notify(true)
@@ -2884,7 +2905,7 @@ describe('community plugin install and update hints', () => {
       )!
     const details = () => document.querySelector('[data-testid="community-details"]')
     const drawerActionButton = () =>
-      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .community-market-actions button')][0]
+      document.querySelector<HTMLButtonElement>('[role="dialog"] [data-testid="community-inspect"]')
     const closeDrawer = async () => {
       await act(async () =>
         document.querySelector<HTMLButtonElement>('[aria-label="community.close"]')?.click(),
@@ -2892,7 +2913,7 @@ describe('community plugin install and update hints', () => {
       await vi.waitFor(() => expect(details()).toBeNull())
     }
     const selectDrawerVersion = (version: string) =>
-      choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), version)
+      choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), `v${version}`)
 
     try {
       vi.stubGlobal(
@@ -2933,17 +2954,20 @@ describe('community plugin install and update hints', () => {
       expect(uninstalledAction.disabled).toBe(false)
       await act(async () => uninstalledAction.click())
       expect(inspect).toHaveBeenCalledTimes(1)
-      expect(inspect.mock.calls[0]).toHaveLength(3)
       expect(inspect).toHaveBeenLastCalledWith(
         gitSource('acme/uninstalled', 'a'),
         'install',
         uninstalledAction,
+        undefined,
+        'community:acme/uninstalled',
       )
 
       const sameCard = cardByTitle('acme/same-version')
       expect(sameCard.textContent).toContain('community.installed')
       expect(sameCard.textContent).toContain('1.2.0')
-      expect(sameCard.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+      expect(sameCard.querySelector('[data-testid="community-view"]')?.textContent).toBe(
+        'community.installed',
+      )
       await act(async () =>
         sameCard.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
       )
@@ -2958,7 +2982,7 @@ describe('community plugin install and update hints', () => {
       await closeDrawer()
 
       const updatableCard = cardByTitle('acme/updatable')
-      expect(updatableCard.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
+      expect(updatableCard.textContent).toContain('community.updateAvailable {"version":"v2.0.0"}')
       expect(updatableCard.querySelector('[data-testid="community-view"]')?.textContent).toBe(
         'community.update',
       )
@@ -2986,6 +3010,7 @@ describe('community plugin install and update hints', () => {
         'update',
         downgradeAction,
         'acme/updatable',
+        'community:acme/updatable',
       )
       await act(async () =>
         updatableCard.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
@@ -3001,13 +3026,16 @@ describe('community plugin install and update hints', () => {
         'update',
         upgradeAction,
         'acme/updatable',
+        'community:acme/updatable',
       )
 
       const newerCard = cardByTitle('acme/newer-local')
       expect(newerCard.textContent).toContain('community.installed')
       expect(newerCard.textContent).not.toContain('community.updateAvailable')
       expect(newerCard.textContent).not.toContain('community.updateIncompatible')
-      expect(newerCard.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+      expect(newerCard.querySelector('[data-testid="community-view"]')?.textContent).toBe(
+        'community.installed',
+      )
 
       const incompatCard = cardByTitle('acme/incompatible-update')
       expect(incompatCard.textContent).toContain('community.updateIncompatible')
@@ -3022,7 +3050,7 @@ describe('community plugin install and update hints', () => {
         expect(card.textContent).toContain('community.installed')
         expect(card.textContent).not.toContain('community.updateAvailable')
         expect(card.textContent).not.toContain('community.updateIncompatible')
-        expect(card.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+        expect(card.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.installed')
         await act(async () =>
           card.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
         )
@@ -3033,10 +3061,37 @@ describe('community plugin install and update hints', () => {
         expect(action.textContent).toBe('community.check')
         expect(action.disabled).toBe(false)
         await act(async () => action.click())
-        expect(inspect.mock.calls.at(-1)).toHaveLength(3)
-        expect(inspect).toHaveBeenLastCalledWith(gitSource(id, pinChar), 'install', action)
+        expect(inspect).toHaveBeenLastCalledWith(
+          gitSource(id, pinChar),
+          'install',
+          action,
+          undefined,
+          `community:${id}`,
+        )
       }
 
+      const button = (selector: string, scope: Element = host) => {
+        const control = scope.querySelector<HTMLButtonElement>(selector)
+        if (!control) throw new Error(`Missing market button ${selector}`)
+        return control
+      }
+      await act(async () => button('[data-market-pin]', updatableCard).click())
+      const favorites = button('[data-testid="market-favorites"]')
+      const updates = button('[data-testid="market-updates"]')
+      await act(async () => favorites.click())
+      await act(async () => updates.click())
+      expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
+      expect(host.textContent).toContain('acme/updatable')
+      expect(host.textContent).toContain('community.updateAvailable')
+      await act(async () => button('[data-market-pin]').click())
+      expect(host.querySelector('[data-testid="market-list"]')).toBeNull()
+      expect(host.textContent).toContain('market.noUpdates')
+      await act(async () => button('[data-testid="market-clear"]').click())
+      expect(updates.getAttribute('aria-pressed')).toBe('false')
+      expect(host.textContent).toContain('market.noFavorites')
+      await act(async () => button('[data-testid="market-undo"]').click())
+      expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
+      expect(host.textContent).toContain('acme/updatable')
       expect(fetcher).not.toHaveBeenCalled()
     } finally {
       flushSync(() => root.unmount())
@@ -3166,18 +3221,18 @@ describe('community plugin install and update hints', () => {
         {
           id: 'acme/existing',
           name: 'acme/existing',
-          fullName: 'acme/existing',
+          fullName: 'AgnesAI-Labs/agh-plugins',
           description: 'Existing plugin',
           author: 'Acme',
           versions: [
             {
               version: '2.0.0',
-              source: gitSource('acme/existing', '2'),
+              source: gitSource('AgnesAI-Labs/agh-plugins', '2'),
               compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
             },
             {
               version: '1.0.0',
-              source: gitSource('acme/existing', '1'),
+              source: gitSource('AgnesAI-Labs/agh-plugins', '1'),
               compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
             },
           ],
@@ -3357,9 +3412,15 @@ describe('community plugin install and update hints', () => {
         const selectedVersion = () =>
           host.querySelector('[data-testid="market-card"]')?.getAttribute('data-plugin-version')
         expect(selectedVersion()).toBe('2.0.0')
-        await choosePluginOption(host.querySelector('[data-testid="plugin-version-picker"]'), 'Version 1.0.0')
+        await choosePluginOption(host.querySelector('[data-testid="plugin-version-picker"]'), 'v1.0.0')
         expect(selectedVersion()).toBe('1.0.0')
 
+        const pinnedCard = () =>
+          host.querySelector('[data-market-pin][aria-pressed="true"]')?.closest('article')
+        await act(async () =>
+          host.querySelector<HTMLButtonElement>('[data-testid="community-card"] [data-market-pin]')?.click(),
+        )
+        expect(pinnedCard()?.textContent).toContain('acme/existing')
         const refreshBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')!
         expect(refreshBtn().classList.contains('plugin-market-refresh')).toBe(true)
         const refreshSvg = refreshBtn().querySelector('svg')
@@ -3384,7 +3445,7 @@ describe('community plugin install and update hints', () => {
           expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
         })
         expect(host.textContent).toContain('acme/brand-new')
-        expect(host.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
+        expect(pinnedCard()?.textContent).toContain('community.updateAvailable')
         expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull()
         expect(selectedVersion()).toBe('1.0.0')
 
@@ -3400,6 +3461,7 @@ describe('community plugin install and update hints', () => {
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
         expect(selectedVersion()).toBe('1.0.0')
 
+        expect(pinnedCard()?.textContent).toContain('acme/existing')
         const retryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh-retry"]')!
         await act(async () => {
           retryBtn().click()

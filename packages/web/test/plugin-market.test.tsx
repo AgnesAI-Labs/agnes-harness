@@ -1,13 +1,9 @@
 /** @vitest-environment happy-dom */
 
 import type {
-  PackageActivationRequest,
-  PackageBlocker,
   PackageCatalogDescriptor,
   PackageCatalogPage,
   PackageInstalledDescriptor,
-  PackageOperation,
-  PackagePreview,
   PackageSource,
   SkillDescriptor,
 } from '@agnes/protocol'
@@ -20,6 +16,7 @@ import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../src/pages/channel-mode
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { catalogCategories, groupCatalog } from '../src/pages/plugins/catalog-order.js'
 import { inspectSuiteMember } from '../src/pages/plugins/channel-suite-model.js'
+import { marketDisplayName, marketVersion } from '../src/pages/plugins/market-presentation.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
 import {
   buildInstalledSkillLookup,
@@ -29,7 +26,23 @@ import {
 import { SkillMarketTab } from '../src/pages/plugins/skill-market-view.js'
 import type { useSkillMarket } from '../src/pages/plugins/use-skill-market.js'
 
+import {
+  channelCatalogEntry,
+  createMarketHarness,
+  makePreview,
+  marketButton,
+} from './plugin-market-helpers.js'
+
 afterEach(() => document.body.replaceChildren())
+
+it('keeps the publisher name unless the package ID has an explicit integration title', () => {
+  const summary = '团队会议 CLI 接入：查询会议和录制'
+  expect(marketDisplayName('@acme/video', summary, 'zh-CN')).toBe('团队会议')
+  expect(marketDisplayName('Video Studio', summary, 'zh-CN')).toBe('Video Studio')
+  expect(marketDisplayName('@acme/video', '用途：查询会议', 'zh-CN')).toBe('@acme/video')
+  expect(marketVersion('v1.0.0')).toBe('v1.0.0')
+  expect(marketVersion('1.0.0')).toBe('v1.0.0')
+})
 
 describe('skill market catalog ordering', () => {
   it('orders categories deterministically and groups uncategorized items at the end', () => {
@@ -135,150 +148,49 @@ describe('SkillMarketTab dual-segment market and installed matching', () => {
 })
 
 describe('MarketTab logical Channel Suite collection & policy isolation', () => {
-  const channelCatalogEntry = (
-    slug: string,
-    displayName: string,
-    digit: string,
-    origin: 'official' | 'third-party' = 'official',
-  ): PackageCatalogDescriptor => ({
-    id: `@acme/channel-${slug}`,
-    version: '1.0.0',
-    integrity: `sha256-${digit.repeat(64)}`,
-    source: { type: 'npm', ref: `npm:@acme/channel-${slug}@1.0.0` },
-    license: 'Apache-2.0',
-    provides: ['channel'],
-    contributions: [],
-    compatibility: 'supported',
-    sourceId: 'official-catalog',
-    retrievedAt: '2026-12-03T00:00:00.000Z',
-    metadata: {
-      displayName,
-      summary: `Connect ${displayName} bots`,
-      description: `${displayName} channel connector`,
-    },
-    presentation: { origin, rows: [] },
-  })
-
-  const makePreview = (
-    entry: PackageCatalogDescriptor,
-    capabilityHash: string,
-    network: string,
-    blockers: PackageBlocker[] = [],
-  ): PackagePreview => ({
-    id: entry.id,
-    version: entry.version,
-    source: entry.source,
-    integrity: entry.integrity,
-    license: entry.license,
-    provenance: { source: entry.source, integrity: entry.integrity, signatureVerified: true },
-    contributions: [],
-    capabilityDiff: {
-      added: [],
-      removed: [],
-      runtimeSupportRemoved: [],
-      dependenciesAdded: [],
-      serviceGrantsAdded: [],
-    },
-    dependencies: {},
-    warnings: [],
-    blockers,
-    capabilityHash,
-    declaredCapabilities: { network: [network], secrets: [`secret://${entry.id}/*`] },
-    ...(entry.metadata ? { metadata: entry.metadata } : {}),
-    ...(entry.presentation ? { presentation: entry.presentation } : {}),
-    provides: ['channel'],
-  })
-
-  const makeCompletedOperation = (
-    operationId: string,
-    operation: PackageOperation['operation'],
-    preview?: PackagePreview,
-  ): PackageOperation => ({
-    operationId,
-    profile: 'default',
-    operation,
-    state: 'completed',
-    progress: 100,
-    startedAt: '2026-12-03T00:00:00.000Z',
-    updatedAt: '2026-12-03T00:00:01.000Z',
-    ...(preview ? { preview } : {}),
-  })
-
-  function createMarketHarness(options: {
-    catalog?: PackageCatalogDescriptor[]
-    installed?: PackageInstalledDescriptor[]
-    community?: PackageCatalogPage['communityIndex']
-    kind?: '' | 'channel' | 'tool'
-    previewsBySourceRef?: Record<string, PackagePreview>
-  }) {
-    const ops = new Map<string, PackageOperation>()
-    let seq = 0
-    const nextOp = (operation: PackageOperation['operation'], preview?: PackagePreview) => {
-      const operationId = `op-${++seq}`
-      ops.set(operationId, makeCompletedOperation(operationId, operation, preview))
-      return { operationId, state: 'received' as const }
-    }
-    const api = {
-      catalog: vi.fn(async () => ({ items: options.catalog ?? [], nextCursor: null })),
-      inspect: vi.fn(async (source: PackageSource) => {
-        const preview = options.previewsBySourceRef?.[source.ref]
-        if (!preview) throw new Error(`Missing mock preview for ${source.ref}`)
-        return nextOp('inspect', preview)
-      }),
-      install: vi.fn(async (_source: PackageSource, _expectedIntegrity: string) => nextOp('install')),
-      update: vi.fn(
-        async (
-          _id: string,
-          _source: PackageSource,
-          _expectedIntegrity: string,
-          _activation?: PackageActivationRequest,
-        ) => nextOp('update'),
-      ),
-      trust: vi.fn(async (_id: string, _expectedIntegrity: string, _capabilityHash: string) =>
-        nextOp('trust'),
-      ),
-      enable: vi.fn(async (_id: string) => nextOp('enable')),
-      operation: vi.fn(async (operationId: string) => {
-        const op = ops.get(operationId)
-        if (!op) throw new Error(`Unknown operation ${operationId}`)
-        return op
-      }),
-    }
-    const refresh = vi.fn(async () => undefined)
-    const inspectView = vi.fn(async () => undefined)
-    const view = {
-      state: {
-        catalog: options.catalog ?? [],
-        installed: options.installed ?? [],
-        community: options.community,
-        communityVersion: options.community ? 3 : undefined,
-        communityReadFailed: false,
-        loading: false,
-        nextCursor: null,
-        connection: 'connected',
+  it('keeps both host and community candidates when third-party package names overlap', async () => {
+    const item = channelCatalogEntry('shared', 'Shared', '1', 'third-party')
+    const { view } = createMarketHarness({
+      catalog: [item],
+      community: {
+        state: 'ready',
+        error: null,
+        lastSuccessAt: '2026-12-03T00:00:00.000Z',
+        nextAttemptAt: null,
+        totalReported: 1,
+        items: [
+          {
+            id: item.id,
+            name: item.id,
+            fullName: 'acme/shared',
+            description: 'Community',
+            author: 'acme',
+            versions: [
+              {
+                version: '2.0.0',
+                source: { type: 'git', ref: `git:https://github.com/acme/shared.git#${'a'.repeat(40)}` },
+                compatibility: { kind: 'declared-compatible', range: '^1.0.0' },
+                provides: ['channel'],
+              },
+            ],
+          },
+        ],
       },
-      api,
-      refreshCommunity: vi.fn(async () => undefined),
-      refresh,
-      tab: 'discover',
-      query: '',
-      queryRaw: '',
-      kind: options.kind ?? '',
-      t: (key: string) => key,
-      purposeText: (key: string) => key,
-      render: vi.fn(),
-      can: () => true,
-      canEffect: () => true,
-      reviewedUpdateActivation: () => undefined,
-      inspecting: () => false,
-      inspectFailure: () => undefined,
-      primaryAction: () => ({ disabled: false, run: () => undefined }),
-      loadCatalog: vi.fn(async () => undefined),
-      inspect: inspectView,
-      selectItem: vi.fn(),
-    } as unknown as PluginView
-    return { view, api, refresh, inspectView }
-  }
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+      expect(host.querySelectorAll('[data-market-pin]')).toHaveLength(2)
+      await act(async () => marketButton(host, '[data-market-pin]').click())
+      expect(host.querySelector('[data-testid="market-list"]')?.textContent).toContain('2.0.0')
+      await act(async () => marketButton(host, '[data-testid="market-favorites"]').click())
+      expect(host.querySelector('[data-testid="market-list"]')?.textContent).toContain('1.0.0')
+      expect(host.querySelector('[data-testid="market-list"]')?.textContent).not.toContain('2.0.0')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
 
   it.each([false, true])('updates suite members (stale=%s)', async (stale) => {
     const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
@@ -658,6 +570,8 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       // Non-channel community package is filtered out; both community channel packages appear equally.
       const cards = host.querySelectorAll('[data-testid="community-card"]')
       expect(cards).toHaveLength(2)
+      expect(host.querySelectorAll('[data-testid="community-card"] .market-scenario')).toHaveLength(2)
+      expect(host.querySelector('[data-testid="channel-suite-card"] .market-scenario')).not.toBeNull()
       expect(host.textContent).toContain('Slack Community Connector')
       expect(host.textContent).toContain('Discord Community Connector')
       expect(host.textContent).not.toContain('Notes Tool')
@@ -681,7 +595,13 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await act(async () => {
         checkBtn?.click()
       })
-      expect(inspectView).toHaveBeenCalledWith(slackSource, 'install', expect.anything())
+      expect(inspectView).toHaveBeenCalledWith(
+        slackSource,
+        'install',
+        expect.anything(),
+        undefined,
+        expect.stringMatching(/^community:/),
+      )
     } finally {
       await act(async () => root.unmount())
     }
