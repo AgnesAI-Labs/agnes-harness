@@ -880,6 +880,12 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     expect(cards.slice(before)).toEqual([])
     const resume = request('new')
     resume.offer = JSON.stringify({ ...JSON.parse(resume.offer), resume: true })
+    if (mode === 'app') {
+      const resumed = await access.authorize(resume, signal)
+      resumed.commit()
+      expect(cards.slice(before)).toEqual([])
+      return
+    }
     expect(await access.authorize(resume, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
     expect(await access.authorize(resume, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
     expect(cards.slice(before)).toEqual(['resume'])
@@ -891,7 +897,7 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   const beforeResume = cards.length
   retry.offer = JSON.stringify({ ...JSON.parse(retry.offer), resume: true })
   const fresh = await reopened.authorize({ ...retry, decisionId: preapproved.decisionId }, signal)
-  expect(cards.slice(beforeResume)).toEqual(['resume'])
+  expect(cards.slice(beforeResume)).toEqual([])
   expect(fresh).toHaveProperty('signature')
   const key = createPublicKey({
     format: 'jwk',
@@ -948,12 +954,12 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(await channel.confirm('readPixels')).toBe(true)
   expect(cards).not.toContain('launch')
   offer.challenge = 'e'.repeat(64)
-  const denied = await reopened.authorize({ ...launch, offer: JSON.stringify(offer) }, signal)
-  denied.commit()
+  const focused = await reopened.authorize({ ...launch, offer: JSON.stringify(offer) }, signal)
+  focused.commit()
   const attempt = 'c'.repeat(64)
-  expect(await denied.openOnce(attempt, false, undefined, true)).toEqual({ error: 'ACCESS_CANCELLED' })
-  expect(cards.at(-1)).toBe('launch')
-  await expect(denied.openOnce(attempt)).rejects.toThrow()
+  expect(await focused.openOnce(attempt, false, undefined, true)).toMatchObject({ launch: true })
+  expect(cards).not.toContain('launch')
+  await expect(focused.openOnce(attempt)).rejects.toThrow()
   await expect(channel.confirm('paste')).rejects.toThrow()
   term = 'once'
   expect(await channel.confirm('pixels')).toBe(true)
@@ -986,7 +992,7 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(await open().authorize(request('next'), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
 })
 
-it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
+it.each(['wrong selection', 'cancel', 'abort', 'session change', 'app grant'])(
   'refuses reuse of a new instance request after %s',
   async (reason) => {
     const dir = mkdtempSync(join(tmpdir(), 'agh-instance-'))
@@ -1005,6 +1011,7 @@ it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
       ask,
       () => visible,
     )
+    if (reason !== 'app grant') access.mode('step')
     const selection = await access.authorize(
       {
         actor: principal,
@@ -1025,6 +1032,12 @@ it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
     )
     selection.commit()
     const request = () => selection.openOnce('c'.repeat(64), true)
+    if (reason === 'app grant') {
+      await expect(request()).resolves.toMatchObject({ launch: true, newInstance: true })
+      await expect(request()).rejects.toThrow()
+      expect(ask.mock.calls.map(([card]) => card.reason)).toEqual(['app'])
+      return
+    }
     if (reason === 'abort' || reason === 'session change') await expect(request()).rejects.toThrow()
     else expect(await request()).toEqual({ error: 'ACCESS_CANCELLED' })
     expect(ask.mock.calls[1]?.[0]).toMatchObject({ reason: 'newInstance', newInstance: true })
@@ -1467,6 +1480,7 @@ it.skipIf(process.platform !== 'darwin')(
       },
       () => true,
     )
+    access.mode('step')
     const transport = computerTransport('darwin')
     let accepted = 0
     let queries = 0

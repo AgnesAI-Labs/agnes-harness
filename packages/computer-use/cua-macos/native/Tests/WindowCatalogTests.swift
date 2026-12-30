@@ -28,6 +28,22 @@ final class WindowCatalogTests: XCTestCase {
     }
     XCTAssertEqual(bound.map { $0.0.id }, [2])
 
+    // The remote document stays usable when a floating panel disappears.
+    // A same-frame replacement cannot satisfy show on the original ID.
+    var reviewed = WindowStore()
+    try reviewed.supplement(Array(records.prefix(3)), pid: 22, app: "Lab")
+    let remote = WindowSpace(current: false, orderedIn: true)
+    let local = WindowSpace(current: true, orderedIn: true)
+    func visible(_ live: [WindowLayer], other: WindowSpace = remote) -> CGWindowID? {
+      reviewed.displayedDocument(live.map { ($0, "Same") }, pid: 22) { $0 == 2 ? other : local }
+    }
+    XCTAssertEqual(visible([layers[1], layers[0]]), 1)
+    XCTAssertEqual(visible([layer(9, 0), layers[1]]), 2)
+    XCTAssertNil(visible([layer(9, 0), layers[2]]))
+    XCTAssertNil(visible([layer(2, 0, onScreen: false, owner: 33)]))
+    XCTAssertNil(visible([layers[1]], other: WindowSpace(current: false, orderedIn: nil)))
+    XCTAssertNil(visible([layers[1]], other: WindowSpace(current: false, orderedIn: false)))
+
     // With no AX object, even identical records cannot exclude number reuse.
     let twins = [layer(1, 0), layer(2, 0)].map { ($0, "Same") }
     var first = WindowStore()

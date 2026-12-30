@@ -86,6 +86,8 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       },
       (session: string) => session === id.session,
     )
+    const mode = scenario === 'cancelInstance' ? 'step' : 'app'
+    access.mode(mode)
     const close = access.listen(() => true, computerTransport('darwin'))
     onTestFinished(() => {
       close()
@@ -182,12 +184,12 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       expect(selection.launch).toBe(running ? undefined : false)
       expect(selection).toMatchObject({
         index: 0,
-        mode: 'app',
+        mode,
         term: 'session',
         grantRevision: expect.any(Number),
       })
       expect(selection.grantRevision).toBeGreaterThan(0)
-      const subject = [hash(offer), 0, 'app', 'session', selection.grantRevision].join('|')
+      const subject = [hash(offer), 0, mode, 'session', selection.grantRevision].join('|')
       if (!running) expect(selection.query).toBe(record().bundle)
       const input = running
         ? `agh-desktop-v4|${subject}`
@@ -287,8 +289,8 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       if (request.method === 'getApp' || request.method === 'launchApp') {
         expect(ready).toMatchObject({
           kind: 'write',
-          mode: 'app',
-          approval: 'covered',
+          mode,
+          approval: mode === 'step' && request.method === 'launchApp' ? 'human_once' : 'covered',
           summary: `L4 · ${request.method} · Editor`,
         })
       }
@@ -299,7 +301,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
           ...ready,
           generation: call.generation,
           attempt: 1,
-          decisionId: randomUUID(),
+          ...(ready.kind === 'write' && ready.approval !== 'covered' && { decisionId: randomUUID() }),
           authorizationId: randomUUID(),
           effectId: randomUUID(),
           intentSeq: '1',
@@ -448,10 +450,6 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     }
     expect(front).toBe(scenario === 'foreground' ? 'instance' : 'original')
     expect(existsSync(join(home, 'desktop-history.json'))).toBe(false)
-    expect(cards).toEqual([
-      'app',
-      ...(scenario === 'resume' ? ['resume'] : []),
-      ...(explicit && scenario !== 'unsupported' ? ['newInstance'] : []),
-    ])
+    expect(cards).toEqual(mode === 'step' ? ['app', 'newInstance'] : ['app'])
   },
 )

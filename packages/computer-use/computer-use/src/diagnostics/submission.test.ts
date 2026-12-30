@@ -69,11 +69,12 @@ function fixture(
     gate.close()
     return runtime.close()
   })
-  async function prepare() {
+  async function prepare(override?: 'covered' | 'outward_once') {
     const r = await runtime.prepare(call, request, signal)
     if (r.kind !== 'write') throw Error(r.kind)
-    const summary = gate.summary(call, r)
+    const summary = gate.summary(call, override ? { ...r, approval: override } : r)
     const commit = proof(r, call)
+    if (r.approval === 'covered') delete commit.decisionId
     const decision = { id: 'human', revision: 1, expires: Date.now() + 10000 }
     const ready = { ...r, planRevision: r.subjectRevision, summary }
     const preview = () => gate.preview(call, ready, decision)
@@ -90,6 +91,15 @@ function fixture(
   }
   return { state, host, prepare, call }
 }
+
+it.each([
+  ['app', 'outward_once'],
+  ['step', 'covered'],
+] as const)('rejects mismatched approval in %s mode', async (mode, approval) => {
+  const { prepare, state } = fixture(mode)
+  await expect(prepare(approval)).rejects.toThrow('STALE_REVIEW')
+  expect(state.operations).toHaveLength(0)
+})
 
 it.each(['app', 'step'] as const)('requires fresh independent evidence in %s mode', async (mode) => {
   const { prepare, state } = fixture(mode, '机密正文')

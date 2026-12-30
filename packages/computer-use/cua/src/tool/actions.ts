@@ -311,11 +311,14 @@ export function actionDescription(view: View, options?: ActionOptions) {
     'getCapabilities reports available methods. A busy desktop or failed probe does not indicate missing methods.',
     'getApp takes a listApps or findApps ID as selector and may start the app with permission. Reserve launchApp for an explicitly requested separate instance.',
     'listWindows lists windows. getState reads the app or window. Use current snapshotId and elementId for element actions. invoke performs the default action. listActions lists alternatives. getActionSchema describes parameters only.',
-    'An empty tree grants no input or activation rights.',
+    'An empty tree alone grants no input or activation rights.',
     ...(mac
       ? [
           'activate changes focus only. With a verified empty listWindows, show with appHandle alone can request separate approval to reopen the app, which may create content.',
-          'App-scoped show can restore an off-screen window in the background. Observe again. Explicit windowId needs an exposed AX window.',
+          view === 'vision'
+            ? 'On another Space (onCurrentSpace=false), even with an empty tree, screenshot the same windowId and click verified pixels without show or activate. Verify input focus before app-scoped typeText or pressKey, then recheck.'
+            : 'On another Space (onCurrentSpace=false), try getState with the observed windowId first.',
+          'Use app-scoped show for minimized windows. Explicit show needs an AX window. After show or activate, refresh listWindows and verify the original window.',
         ]
       : []),
     ...(mac && options.expandedState
@@ -343,7 +346,7 @@ export function actionDescription(view: View, options?: ActionOptions) {
       : []),
     ...(systemOnlyScroll ? ['scroll requires useSystemInput=true.'] : []),
     view === 'vision'
-      ? 'Absolute points use pixels from the latest delivered window screenshot. Use its call ID as wait.after for pixel waits. Images are visible only for the next inference. Use observed values immediately or summarize non-sensitive observations in text before another read. Do not alternate screenshots to compare lost images. Refresh stale screenshots. For custom controls, click screenshot pixels, then use app-scoped typeText and reverify.'
+      ? 'Absolute points use pixels from the latest delivered window screenshot. Use its call ID as wait.after for pixel waits. Images are visible only for the next inference. Use observed values immediately or summarize non-sensitive observations before another read. Refresh stale screenshots. For custom controls, click verified pixels and recheck focus.'
       : 'Use structured observations only.',
     'For wait.after use snapshotId for tree, state or focus and the listWindows call ID for windows.',
     'Verify results against the goal. External delivery needs independent evidence of acceptance beyond local echo or dispatch.',

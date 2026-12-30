@@ -7,6 +7,7 @@ import {
   isInputRelease,
   isMode,
   MethodError,
+  macScreenshotReviewMs,
   type NativeChannel,
   type RuntimePorts,
   type SendEvidence,
@@ -338,7 +339,7 @@ export function methodReview(
           limits,
         )
         if (!plan) return { kind: 'deny', code: 'BLOCKED' }
-        if (op.method === 'launchApp') await report?.('waiting', device.label, true)
+        if (mode === 'step' && op.method === 'launchApp') await report?.('waiting', device.label, true)
         const revision = device.revision()
         const enter = platform === 'darwin' && op.method === 'pressKey' && op.params.key === 'Enter'
         const confirmation = enter ? recent : undefined
@@ -364,8 +365,10 @@ export function methodReview(
         const opening = platform === 'darwin' && (op.method === 'getApp' || op.method === 'launchApp')
         // A consumed screenshot is acknowledged at inference completion.
         // Keep its review alive for that receipt, not the image bytes.
-        const longReview = opening || plan.reopen || op.method === 'screenshot'
-        const deadline = performance.now() + (longReview ? 30_000 : 12_000)
+        const screenshot = op.method === 'screenshot'
+        const reviewMs = opening || plan.reopen || screenshot ? 30_000 : 12_000
+        const deadline =
+          performance.now() + (screenshot && platform === 'darwin' ? macScreenshotReviewMs : reviewMs)
         active = {
           id,
           reviewedId,

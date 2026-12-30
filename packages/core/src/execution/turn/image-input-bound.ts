@@ -5,6 +5,7 @@ import type {
   RequestBody as WireBody,
 } from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
+import { isFrameBudgetWire } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
   calibrationFingerprint,
@@ -55,6 +56,16 @@ export function wireImageCount(wire: WireBody): number {
   return count
 }
 
+// Restrict temporary computer frames to options that only change serialization.
+const frameOptions = new Set([
+  'supportsStore',
+  'maxTokensField',
+  'requiresReasoningContentOnAssistantMessages',
+  'thinkingFormat',
+  'supportsStrictMode',
+  'supportsMidConvoSystemMessages',
+])
+
 /** Input of the server's own chat template, which can turn it into any amount of text. */
 const TEMPLATE_INPUT = new Set(['chatTemplateKwargs', 'chatTemplateArgs'])
 
@@ -86,11 +97,12 @@ export async function fallbackImageInputTokens(
   if (!fallback) return null
   const priced = typeof s.d.provider.catalogPricing === 'function'
   const record = s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
+  const compat = Object.keys(record?.compat ?? {})
   if (
     (priced && !record) ||
     wire.contractId !== null ||
     record?.contract_id != null ||
-    Object.keys(record?.compat ?? {}).some((key) => TEMPLATE_INPUT.has(key)) ||
+    compat.some((key) => TEMPLATE_INPUT.has(key)) ||
     Object.entries(record?.samplingParams ?? {}).some(
       ([key, value]) =>
         !Number.isFinite(value) ||
@@ -99,6 +111,13 @@ export async function fallbackImageInputTokens(
   )
     return null
   try {
+    const settings = settingsBound(wire, record, imageCount)
+    if (settings > 0 && isFrameBudgetWire(wire)) {
+      if (!record || !compat.every((key) => frameOptions.has(key))) return null
+      // Require a bounded transport, but count image tokens by pixels, not Base64 bytes.
+      const bytes = s.d.provider.localBounds?.(wire)?.requestBytes
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return null
+    }
     const bound = await withTimeout(
       Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal })),
       5000,
@@ -110,7 +129,7 @@ export async function fallbackImageInputTokens(
       Number.isSafeInteger(bound.imageCount) &&
       Number.isSafeInteger(bound.tokens) &&
       bound.tokens > 0
-      ? bound.tokens + settingsBound(wire, record, imageCount)
+      ? bound.tokens + settings
       : null
   } catch (error) {
     await s.diag('budget-recount', {

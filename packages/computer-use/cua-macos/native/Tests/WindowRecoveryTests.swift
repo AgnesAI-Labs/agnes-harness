@@ -298,6 +298,10 @@ final class WindowRecoveryTests: XCTestCase {
     XCTAssertEqual(WindowSpace.membership([0, 7], displaySpace: 7), true)
     XCTAssertEqual(WindowSpace.membership([9, 0], displaySpace: 7), false)
     XCTAssertNil(WindowSpace.membership([0, 0], displaySpace: 7))
+    XCTAssertEqual(WindowSpace.remoteSpaces([9, 0, 8], displaySpace: 7), [8, 9])
+    XCTAssertNil(WindowSpace.remoteSpaces([9, 7], displaySpace: 7))
+    XCTAssertNil(WindowSpace.remoteSpaces([9, 0.5], displaySpace: 7))
+    XCTAssertNil(WindowSpace.remoteSpaces([9], displaySpace: nil))
     XCTAssertNil(WindowSpace.membership([NSNumber(value: UInt64.max)], displaySpace: 7))
     XCTAssertThrowsError(try WindowOperation.resolve("show", minimized: true,
       active: false, focused: false, onCurrentSpace: false))
@@ -325,6 +329,22 @@ final class WindowRecoveryTests: XCTestCase {
     func allowed(_ binding: WindowLayer.Association, _ space: WindowSpace, stage: Bool = false) -> Bool {
       space.permitsRecovery(binding, id: 7, bounds: rect, stageManager: stage)
     }
+    let remote = WindowSpace(current: false, orderedIn: false)
+    func restore(_ space: WindowSpace, number: CGWindowID? = 7, stage: Bool = false,
+      binding: WindowLayer.Association? = nil) -> WindowOperation? {
+      space.restoreOperation(binding ?? .bound(parked), id: 7, bounds: rect, number: number,
+        stageManager: stage)
+    }
+    XCTAssertEqual(restore(local), .restore)
+    XCTAssertEqual(restore(remote), .restoreElsewhere)
+    XCTAssertNil(restore(remote, number: nil))
+    XCTAssertNil(restore(remote, number: 8))
+    XCTAssertNil(restore(remote, stage: true))
+    XCTAssertNil(restore(remote, binding: .presentation(7)))
+    XCTAssertNil(restore(remote, binding: .bound(own)))
+    XCTAssertNil(restore(WindowSpace(current: nil, orderedIn: false)))
+    XCTAssertNil(restore(WindowSpace(current: false, orderedIn: nil)))
+    XCTAssertNil(restore(WindowSpace(current: false, orderedIn: true)))
     XCTAssertTrue(allowed(.bound(parked), local))
     XCTAssertFalse(allowed(.bound(parked), local, stage: true))
     XCTAssertFalse(allowed(.bound(own), local))

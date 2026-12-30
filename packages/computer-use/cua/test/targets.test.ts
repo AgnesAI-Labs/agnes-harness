@@ -636,6 +636,52 @@ describe('connection window targets', () => {
     expect(() => refs.require('m', 'click')).toThrow('STALE_TARGET')
   })
 
+  it('rechecks only published Mac window numbers after a refused show or an app activation', async () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin' })
+    const other = { ...metadata, windowId: '42', onCurrentSpace: false, isOnScreen: false }
+    const review = { appHandle: 'a', toolUseId: 'review' }
+    refs.begin(list)([other])
+    refs.resolve('show', [other, { ...other, windowId: '43' }], review)
+    refs.begin(appShow, 'review') // The helper refused the restore before dispatch.
+    await refs.refresh('43', async () => {
+      throw Error('private sibling')
+    })
+    expect(refs.has('43')).toBe(false)
+    await refs.refresh('42', async () => [other])
+    refs.require('42', 'screenshot')
+    expect(() => refs.require('42', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    refs.begin({ method: 'screenshot', params: { ...app, windowId: '42' } })({
+      windowId: '42',
+      pixelWidth: 1,
+      pixelHeight: 1,
+      bounds: other.bounds,
+      coordinateSpace: 'screenshot-pixels',
+      mimeType: 'image/png',
+      data: 'AAAA',
+    })
+    for (const method of ['click', 'mouseMove', 'scroll', 'drag'] as const) refs.require('42', method)
+    expect(() => refs.require('42', 'invoke')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.require('43', 'click')).toThrow('STALE_TARGET')
+    const activate = { method: 'activate', params: app } as const
+    refs.begin(activate)({ dispatched: true, foregroundChanged: true, windowId: null })
+    await refs.refresh('42', async () => [row('42'), row('43')])
+    refs.require('42', 'getState')
+    expect(() => refs.require('42', 'show')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(refs.has('43')).toBe(false)
+    refs.begin(activate)({ dispatched: true, foregroundChanged: true, windowId: null })
+    await expect(refs.refresh('42', async () => [row('43')])).rejects.toThrow('STALE_TARGET')
+    expect(refs.has('42')).toBe(false)
+    refs.begin(list)([row('42')])
+    refs.begin(activate)
+    await expect(
+      refs.refresh('42', async () => {
+        refs.clear()
+        return [row('42')]
+      }),
+    ).rejects.toThrow('STALE_TARGET')
+    expect(refs.has('42')).toBe(false)
+  })
+
   it('publishes the verified window returned by a successful activate as a read target', () => {
     const { refs, remembered } = fixture()
     refs.begin(list)([row('w')])

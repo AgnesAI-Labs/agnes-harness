@@ -14,6 +14,7 @@ enum WindowOperation: String {
   case unhide = "NSRunningApplication.unhide"
   case reopen = "kAEReopenApplication"
   case restore = "AXMinimized"
+  case restoreElsewhere = "AXMinimized.otherSpace"
   case move = "AXPosition"
   case resize = "AXSize"
   case zoom = "AXZoomWindow"
@@ -27,7 +28,7 @@ enum WindowOperation: String {
   var way: String {
     switch self {
     case .satisfied: return "background"
-    case .restore, .unhide, .reopen: return "restore"
+    case .restore, .restoreElsewhere, .unhide, .reopen: return "restore"
     case .raise, .activate, .move, .resize, .zoom, .minimize, .restoreSelected, .close: return "focus"
     }
   }
@@ -108,6 +109,7 @@ extension Desktop {
     if multiple {
       guard try activationTarget(deadline: deadline) == target else { throw Refusal.stale }
     }
+    var restore: WindowOperation?
     var onCurrentSpace = false
     if action == "show" && minimized {
       guard listed.state == "minimized", !app.isActive,
@@ -115,8 +117,7 @@ extension Desktop {
       if identity.window.binding.number == nil {
         try WindowRecovery.checkRoots(root, pid: process.pid, expected: identity.window.ax)
       }
-      try identity.checkShowSpace()
-      onCurrentSpace = true
+      restore = try identity.checkShowSpace(minimized: true)
     } else if !minimized, identity.screenID != nil {
       var current = identity
       let activating = action == "activate" && !app.isActive && !multiple
@@ -135,7 +136,7 @@ extension Desktop {
       guard front == NSWorkspace.shared.frontmostApplication else { throw Refusal.stale }
       return layout.mechanism
     }
-    let operation = try WindowOperation.resolve(
+    let operation = try restore ?? WindowOperation.resolve(
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
       onCurrentSpace: onCurrentSpace)
@@ -169,13 +170,16 @@ extension Desktop {
     let app = try process.validate()
     guard let front = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
     let root = AXUIElementCreateApplication(process.pid)
+    let elsewhere = plan.mechanism == .restoreElsewhere
+    let originalSpaces = elsewhere ? identity.catalogID.flatMap(WindowSpace.remoteSpaces(of:)) : nil
+    if elsewhere && originalSpaces == nil { throw BackgroundRestoreUnavailable() }
     var priorFocus: AXUIElement?
     func check() throws {
       try Task.checkCancellation()
       try access.checkDispatch(plan.lease, epoch: plan.epoch, action: actionID, activity: activity)
       guard plan.deadline > .now, desktopAvailable(), Permissions.accessibilityGranted,
         process.isCurrent else { throw Refusal.stale }
-      if plan.mechanism == .restore {
+      if plan.mechanism == .restore || elsewhere {
         try checkShow(attempt)
         guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
         guard current == front, !app.isActive else {
@@ -189,6 +193,9 @@ extension Desktop {
       guard try windowOperation(plan.action, target: plan.target, deadline: plan.deadline) == plan.mechanism,
         front == NSWorkspace.shared.frontmostApplication
       else { throw Refusal.stale }
+      if let originalSpaces, identity.catalogID.flatMap(WindowSpace.remoteSpaces(of:)) != originalSpaces {
+        throw Refusal.stale
+      }
       if plan.mechanism == .raise {
         guard let previous = root.element(kAXFocusedWindowAttribute),
           previous.belongs(to: process.pid), !CFEqual(previous, identity.window.ax)
@@ -210,7 +217,7 @@ extension Desktop {
     // again, including for siblings whose observations may now be stale.
     defer { if attempt.dispatched != false { invalidateWindows() } }
     switch plan.mechanism {
-    case .restore:
+    case .restore, .restoreElsewhere:
       try identity.window.ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
     case .raise:
       try beforeSend()
@@ -223,19 +230,32 @@ extension Desktop {
       throw Refusal.stale
     }
     attempt.dispatched = true
-    if plan.mechanism == .restore {
+    if plan.mechanism == .restore || elsewhere {
       try WindowOperation.awaitRestoration(check: check) {
         try identity.window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
       }
       let result: WindowRecovery.Readback = try WindowRecovery.landing(check: check, read: {
         guard !app.isHidden else { throw Refusal.stale }
+        if elsewhere {
+          guard let id = identity.catalogID, identity.window.binding.number == id,
+            identity.window.numberIsCurrent else { throw Refusal.stale }
+          let space = WindowSpace.read(id)
+          guard space.current == false, WindowSpace.remoteSpaces(of: id) == originalSpaces
+          else { throw Refusal.unconfirmed }
+          // Dock animation may outlive AXMinimized. Poll only the original ID.
+          guard space.orderedIn == true else { return nil }
+          let rebound = try WindowIdentity(identity.window, catalogID: id)
+          guard rebound.sample == identity.sample else { throw Refusal.stale }
+          _ = try rebound.verifyOtherSpace()
+          return WindowRecovery.Readback(window: rebound, receiver: root.same(kAXFocusedWindowAttribute, rebound.window.ax))
+        }
         return try WindowRecovery.Readback.sample(identity.window, root: root,
           previous: identity, single: false)
       })
+      attempt.onCurrentSpace = !elsewhere
       attempt.feedback = result.window
       try check()
       attempt.receiver = result.receiver
-      attempt.onCurrentSpace = true
       attempt.focusChanged = false
       return
     }

@@ -40,6 +40,53 @@ extension KeyStroke {
       down: { down(pair.down) }, release: { release(pair.up) })
   }
 
+  // Resolve both halves before key-down. The public PID path is only for
+  // systems without the SkyLight symbol. Never replay or escalate a refusal.
+  func sendApplicationPair(
+    _ pair: (down: CGEvent, up: CGEvent), to target: ProcessRef, server: WindowServerAPI,
+    system: Bool = false, in fence: SessionFence, owner: KeyGuardian.Owner,
+    marker: ResumeMarker, alive: () -> Bool
+  ) throws -> KeyGuardian.Result {
+    guard fence.pressMarker === marker else { return .refused }
+    let events = [pair.down, pair.up]
+    let prepared: [PreparedPIDEvent]?
+    if system || server.availability.usePublicApplicationInput {
+      prepared = nil
+    } else {
+      guard let handles = server.prepareProcess(events, pid: target.pid,
+        accepted: .applicationInput(host: server.availability.host),
+        postAllowed: CGPreflightPostEventAccess()),
+        handles.count == 2 else { throw Refusal.unavailable }
+      prepared = handles
+    }
+    func post(_ index: Int) -> Bool {
+      guard CGPreflightPostEventAccess(), system || target.isCurrent else { return false }
+      if let prepared { return prepared[index].post(postAllowed: true) }
+      let event = events[index]
+      event.timestamp = DispatchTime.now().uptimeNanoseconds
+      if system {
+        event.post(tap: .cghidEventTap)
+      } else {
+        event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(target.pid))
+        event.postToPid(target.pid)
+      }
+      return true
+    }
+    return fence.keys.press(owner, marker: marker, alive: alive, ready: {
+      desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
+        && CGPreflightPostEventAccess()
+        && (!system || (InputAdmission.system.ready &&
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid))
+        && (try? KeyboardPlan.released(code)) != nil
+    }) { _ in
+      guard post(0) else { return .refused }
+      Thread.sleep(forTimeInterval: 0.008)
+      guard !CGEventSource.keyState(.hidSystemState, key: code), post(1),
+        target.isCurrent, (try? KeyboardPlan.released(code)) != nil else { return .isolated }
+      return .completed
+    }
+  }
+
   // Modifiers are flags on the pair. No separate modifier downs are posted.
   // Keep cleanup bound to the original process even if focus changes.
   func send(to target: ProcessRef, in fence: SessionFence, owner: KeyGuardian.Owner,

@@ -92,6 +92,10 @@ struct WindowIdentity {
 // identity-backed screenshots retain the same observation metadata for the
 // window-directed pointer route.
 struct PixelObservation {
+  // Upper bound for the host's single-inference receipt. The host further
+  // limits coordinate input to 30 seconds after inference completes.
+  static let lifetime: Duration = .seconds(90)
+
   let target: String
   let window: CGWindowID
   let pid: pid_t

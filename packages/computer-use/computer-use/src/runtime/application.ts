@@ -122,6 +122,16 @@ export function applicationMethods(context: Application): MethodDevice {
       } else if ('appHandle' in op.params) check(selectedHandle && op.params.appHandle === selectedHandle)
       if (op.method === 'launchApp') requireLaunch()
       if ('windowId' in op.params && op.params.windowId) {
+        if (op.method === 'screenshot' || (op.method === 'getState' && !('cursor' in op.params))) {
+          const request = { method: 'listWindows', params: { appHandle: op.params.appHandle } } as const
+          await windows.refresh(op.params.windowId, async () => {
+            const before = revision()
+            const rows = await channel.operate(request, randomUUID(), randomUUID(), signal)
+            signal.throwIfAborted()
+            check(readable() && current() && before === revision())
+            return rows
+          })
+        }
         windows.require(op.params.windowId, op.method)
       } else if (op.method === 'show' || (op.method === 'activate' && target.platform !== 'darwin')) {
         // Resolve an app-only target with a signed read before accepting a write.

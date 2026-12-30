@@ -278,13 +278,14 @@ export function createObservations(now: () => number) {
         )
       }
       if (op.method === 'show' && facts.platform === 'darwin') {
-        // The Mac helper returns a null ID only for a separately approved reopen.
+        // The Mac helper returns a null ID only for an authorized reopen.
         const reopen =
           !('windowId' in op.params) &&
           facts.allowReopen === true &&
           facts.existingWindowOnly === false &&
           pending.ready.kind === 'write' &&
-          pending.ready.approval === 'human_once'
+          (pending.ready.approval === 'human_once' ||
+            (call.permissionMode === 'app' && pending.ready.approval === 'covered'))
         return (result: CuaResult<CuaMethod>) => {
           const { dispatched, foregroundChanged, windowId } = validateActionResult<'show'>(op, result)
           check(
@@ -445,6 +446,9 @@ const invalidating: ReadonlySet<CuaMethod> = new Set([
 export function createWindowTargets(remember: (id: string) => void, options?: ActionOptions) {
   // Replacing the map also retires outstanding completions, even if it was already empty.
   let known = new Map<string, WindowScope>()
+  // A layout change retires all authority. Previously public Mac window
+  // numbers are hints for one signed re-enumeration, never targets by themselves.
+  const refreshable = new Set<string>()
   // Keep negative evidence for this connection, even across an empty list,
   // a lost refresh or clear(). A retired CG token can never name an AX window.
   const metadata = new Set<string>()
@@ -457,6 +461,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     | undefined
   function clear() {
     showPreflight = undefined
+    refreshable.clear()
     known = new Map()
   }
 
@@ -482,18 +487,36 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     if (method !== 'getState' && method !== 'screenshot') throw Error('WINDOW_NOT_EXPOSED')
   }
 
-  /** Resolve a signed app-only preflight read without publishing its private references. */
-  function resolve(method: 'show' | 'activate', rows: unknown, review?: ShowReview) {
-    showPreflight = undefined
-    // Even a rejected replacement retires pending completions. Preserve
-    // already published references until the entire new sample validates.
-    known = new Map(known)
+  function inventory(rows: unknown) {
     if (!Check(WindowsResult, rows)) throw Error('INVALID_RESULT')
     const found = new Map<string, WindowScope>()
     for (const row of rows) {
       if (found.has(row.windowId)) throw Error('INVALID_RESULT')
       found.set(row.windowId, windowScope(row, metadata))
     }
+    return { rows, found }
+  }
+
+  async function refresh(id: string, list: () => Promise<unknown>) {
+    if (known.has(id) || !refreshable.delete(id)) return
+    const current = known
+    const { found } = inventory(await list())
+    const scope = found.get(id)
+    check(current === known && scope, 'STALE_TARGET')
+    // The private list cannot publish siblings or authorize a write. A fresh
+    // public state or delivered screenshot is still required for input.
+    known = new Map(current)
+    known.set(id, scope === 'window' ? 'shown' : 'metadata')
+    if (scope !== 'window') metadata.add(digest(id))
+  }
+
+  /** Resolve a signed app-only preflight read without publishing its private references. */
+  function resolve(method: 'show' | 'activate', result: unknown, review?: ShowReview) {
+    showPreflight = undefined
+    // Even a rejected replacement retires pending completions. Preserve
+    // already published references until the entire new sample validates.
+    known = new Map(known)
+    const { rows, found } = inventory(result)
     const scopes = new Set(found.values())
     const displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
     const allMetadata =
@@ -579,7 +602,11 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       check(!('cursor' in op.params), 'STALE_TARGET')
       known = new Map([...prior].filter(([, scope]) => scope === 'window'))
     }
-    if (invalidating.has(op.method)) clear()
+    if (invalidating.has(op.method)) {
+      clear()
+      if (options?.platform === 'darwin' && ['show', 'activate', 'restoreWindow'].includes(op.method))
+        for (const id of prior.keys()) if (/^[1-9]\d*$/u.test(id)) refreshable.add(id)
+    }
     if (op.method === 'activate') {
       const request = structuredClone(op)
       const current = known
@@ -651,7 +678,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
           // The helper restored or disclosed a real window in the background.
           // It becomes a read/screenshot target until a frame authorizes pixels,
           // but an already observed AX window keeps its existing authority.
-          updates.set(windowId, prior.get(windowId) === 'window' ? 'window' : 'shown')
+          updates.set(windowId, !dispatched && prior.get(windowId) === 'window' ? 'window' : 'shown')
         } else if (candidates === 'displayed') {
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.
@@ -662,7 +689,13 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
           return
         } else {
           check(windowId !== null && (!candidates || candidates.has(windowId)), 'STALE_TARGET')
-          if (dispatched) return
+          if (dispatched) {
+            if (options?.platform === 'darwin' && /^[1-9]\d*$/u.test(windowId)) {
+              refreshable.add(windowId)
+              remember(windowId)
+            }
+            return
+          }
           // A newly disclosed ID can be inspected. Only an independent public
           // observation can establish its scope for subsequent writes.
           updates.set(windowId, prior.get(windowId) === 'window' ? 'window' : 'shown')
@@ -706,8 +739,9 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       for (const [id, scope] of updates) {
         if (scope === 'metadata' || scope === 'displayed') metadata.add(digest(id))
       }
+      if (request.method === 'listWindows' || (request.method === 'getState' && !target)) refreshable.clear()
       known = next
     }
   }
-  return { has: (id: string) => known.has(id), clear, require, resolve, begin }
+  return { has: (id: string) => known.has(id), clear, require, refresh, resolve, begin }
 }

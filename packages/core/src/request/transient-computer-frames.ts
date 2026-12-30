@@ -193,7 +193,7 @@ class TransientComputerFrames {
       ...(frame.receiptUntil !== undefined &&
         frame.receiptUntil > until && {
           receipt: {
-            until: Math.min(frame.receiptUntil, performance.now() + 30_000),
+            until: Math.min(frame.receiptUntil, performance.now() + 90_000),
             current,
           },
         }),

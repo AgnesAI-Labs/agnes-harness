@@ -7,7 +7,7 @@ enum InputAdmission: String {
 
   init(_ operation: WindowOperation) {
     switch operation {
-    case .unhide, .reopen, .restore, .restoreSelected: self = .show
+    case .unhide, .reopen, .restore, .restoreElsewhere, .restoreSelected: self = .show
     case .activate, .raise: self = .activate
     case .move, .resize, .zoom, .minimize, .close, .satisfied: self = .background
     }

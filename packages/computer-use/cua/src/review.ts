@@ -64,6 +64,10 @@ export function check(ok: unknown, code = 'STALE_REVIEW'): asserts ok {
 }
 
 export type Profile = { platform: Platform; backends: readonly Backend[] }
+
+// The Mac helper keeps the last screenshot's coordinate mapping for one
+// slow inference. Pixel bytes and authorization for writes expire separately.
+export const macScreenshotReviewMs = 90_000
 export type CatalogOperation = CuaOperation<'getCapabilities' | 'listApps' | 'findApps'>
 export function isCatalog(op: CuaOperation): op is CatalogOperation {
   return routesTo(op, 'summary') || routesTo(op, 'catalog')
@@ -488,7 +492,8 @@ export function createReviewer(
     }
   }
   async function review(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Access | Reviewed> {
-    const limit = now() + 30000
+    const limit =
+      now() + (profile.platform === 'darwin' && op.method === 'screenshot' ? macScreenshotReviewMs : 30_000)
     if (routesTo(op, 'schema')) {
       const schema = resolveSchema(ports, profile.platform, op)
       const ids = issue(limit)

@@ -266,7 +266,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     if (ready.kind === 'deny' || ready.kind === 'access') return ready
     if (empty && method === 'show')
       expect(ready).toMatchObject({
-        approval: 'human_once',
+        approval: 'covered',
         summary: expect.stringMatching(/L2.*重新打开.*仅本次允许目标应用自行切换到前台/),
       })
     const proof = {
@@ -317,11 +317,8 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     id.session,
     signal,
     async (prompt) => {
-      if (prompt === 'action> ') return JSON.stringify(commands.shift()?.()) ?? 'exit'
-      expect(prompt).toContain(
-        output.length === 10 ? 'https://example.org/#' : '仅本次允许目标应用自行切换到前台',
-      )
-      return output.length === 3 ? 'cancel' : (prompt.split(' ').at(-3) ?? '')
+      expect(prompt).toBe('action> ')
+      return JSON.stringify(commands.shift()?.()) ?? 'exit'
     },
     (line) => {
       output.push(JSON.parse(line))
@@ -331,7 +328,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
   expect(output.slice(1)).toMatchObject([
     { appHandle: 'a' },
     [],
-    { code: 'ACCESS_CANCELLED' },
+    { dispatched: true, foregroundChanged: true },
     { dispatched: true, foregroundChanged: true },
     windows,
     { snapshotId: 'new' },
@@ -341,7 +338,7 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     { dispatched: true },
     { dispatched: true },
   ])
-  expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(1)
+  expect(seen.filter((op) => (op as { method: string }).method === 'show')).toHaveLength(2)
   expect(macDevelopmentDial).toHaveBeenCalledTimes(1)
   vi.mocked(macDevelopmentDial).mockClear()
   seen.length = 0
@@ -396,11 +393,18 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     expect(await run('show', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
     expect(await run('getState', { appHandle: 'a', windowId: 'parked' })).toMatchObject({ snapshotId: 'new' })
     remote = true
-    token = 'parked'
-    expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'parked' })
+    token = '42'
+    expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: '42' })
+    // An app activation may return no window. Only the same observed
+    // WindowServer number can be recovered, via a new signed list.
+    expect(await run('activate', { appHandle: 'a' })).toMatchObject({ dispatched: true })
+    expect(await run('screenshot', { appHandle: 'a', windowId: '43' })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
     fake.confirm.mockResolvedValue(true)
-    expect(await run('screenshot', { appHandle: 'a', windowId: 'parked' })).toMatchObject({
-      windowId: 'parked',
+    expect(await run('screenshot', { appHandle: 'a', windowId: '42' })).toMatchObject({
+      windowId: '42',
       pixelWidth: 1,
       pixelHeight: 1,
     })
@@ -568,7 +572,9 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
       { method: 'getState', params: { appHandle: 'a', windowId: 'parked' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
-      { method: 'screenshot', params: { appHandle: 'a', windowId: 'parked' } },
+      { method: 'activate', params: { appHandle: 'a' } },
+      { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'screenshot', params: at('42') },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'getState', params: at('parked-B') },

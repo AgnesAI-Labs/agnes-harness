@@ -12,25 +12,10 @@ it.each(['typeText', 'paste', 'setValue'])(
         : { ...window, text: value }
     try {
       const req = await prepare(method, params, '帮我记录以下内容。', 5)
-      if (method !== 'paste') {
-        expect(req.ready).toMatchObject({ kind: 'write', approval: 'covered' })
-        expect(req.ready).not.toHaveProperty('localPreview', true)
-        await expect(req.run()).resolves.toEqual({ dispatched: true })
-        await expect(req.issue()).rejects.toThrow()
-      } else {
-        expect(req.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
-        await expect(req.issue()).rejects.toThrow()
-        const confirmed = await prepare(method, params, '帮我记录以下内容。', 5)
-        const preview = await confirmed.present()
-        expect(preview.displayed).toMatchObject({
-          source: 'user',
-          action: method,
-          content: value,
-        })
-        preview.click()
-        expect(await preview.verify()).toBe(true)
-        await expect(confirmed.run()).resolves.toEqual({ dispatched: true })
-      }
+      expect(req.ready).toMatchObject({ kind: 'write', approval: 'covered' })
+      expect(req.ready).not.toHaveProperty('localPreview', true)
+      await expect(req.run()).resolves.toEqual({ dispatched: true })
+      await expect(req.issue()).rejects.toThrow()
       expect(invoke.mock.calls.map(([op]) => op)).toEqual([{ method, params }])
     } finally {
       await review.close()
@@ -41,10 +26,12 @@ it.each(['typeText', 'paste', 'setValue'])(
 it.each(['密码', 'secret', 'abc\u0000', 'a\u200bb', '', '界'.repeat(1400)])(
   'rejects unsafe matched bytes at the review boundary (%#)',
   async (text) => {
-    const { prepare, review, invoke } = session()
+    const { prepare, review, invoke } = session('app')
     try {
-      const operation = prepare('typeText', { ...window, text }, 'type it', 5)
-      expect((await operation).ready).toEqual({ kind: 'deny', code: 'INVALID_REQUEST' })
+      for (const method of ['typeText', 'paste']) {
+        const operation = await prepare(method, { ...window, text }, 'type it', 5)
+        expect(operation.ready).toEqual({ kind: 'deny', code: 'INVALID_REQUEST' })
+      }
       expect(invoke).not.toHaveBeenCalled()
     } finally {
       await review.close()

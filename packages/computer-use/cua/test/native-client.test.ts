@@ -325,7 +325,7 @@ describe('private native client', () => {
   })
 
   it.each([
-    ['BACKGROUND_RESTORE_UNAVAILABLE', 'wait_user'],
+    ['BACKGROUND_RESTORE_UNAVAILABLE', 'reobserve'],
     ['WINDOW_CHANGED', 'reobserve'],
     ['WINDOW_UNAVAILABLE', 'reobserve'],
     ['STALE_SNAPSHOT', 'reobserve'],

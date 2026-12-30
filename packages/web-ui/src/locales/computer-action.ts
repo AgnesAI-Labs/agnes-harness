@@ -108,6 +108,8 @@ export const computerActionCatalog: LocaleCatalog = {
     'computer.AMBIGUOUS_APP': 'Several apps match. Narrow the search.',
     'computer.WINDOW_NOT_EXPOSED':
       'The app has not exposed window controls. Refresh the window list after a change.',
+    'computer.BACKGROUND_RESTORE_UNAVAILABLE':
+      'Could not restore the window in the background. Refresh the window list or bring the window to this Space.',
     'computer.NOT_RUNNING': 'The app is not running.',
     'computer.STALE_TARGET': 'Refresh the target and use the latest observation.',
     'computer.CONTROL_LOST': 'The control connection expired. Check the desktop connection.',
@@ -224,6 +226,8 @@ export const computerActionCatalog: LocaleCatalog = {
     'computer.ACCESS_CANCELLED': '已拒绝或取消。',
     'computer.APP_ACCESS_REVOKED': '已撤销应用授权，请检查应用权限。',
     'computer.AMBIGUOUS_APP': '无法唯一确定目标，请缩小范围。',
+    'computer.BACKGROUND_RESTORE_UNAVAILABLE':
+      '无法在后台恢复窗口。请刷新窗口列表，或将目标窗口移到当前桌面。',
     'computer.WINDOW_NOT_EXPOSED': '暂时无法读取窗口控件，窗口变化后可重新获取列表。',
     'computer.NOT_RUNNING': '应用尚未打开。',
     'computer.STALE_TARGET': '请重新读取目标，使用最新的窗口和控件信息。',

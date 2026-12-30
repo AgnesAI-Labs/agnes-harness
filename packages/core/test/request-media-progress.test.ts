@@ -107,8 +107,11 @@ async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) 
     route: 'default',
     id: 'vision',
     input: ['text', 'image'],
+    ...(scenario === 'reasoning' && { thinkingLevelMap: { high: 'high' } }),
     inputLimits: { images: { maxPerRequest: step.cap } },
   })
+  if (scenario === 'reasoning')
+    provider.localBounds = () => ({ inputTokens: Infinity, requestBytes: 1_000_000 })
   const text = fakeModel({ ...vision, input: ['text'] })
   let model = scenario === 'text offer' ? text : vision
   let digest = 'a'.repeat(64)
@@ -173,7 +176,8 @@ async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) 
       for (const frame of frames) received.push(frame.consume())
       if (scenario.startsWith('slow ')) {
         const now = performance.now()
-        const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 12000)
+        const elapsed = scenario === 'slow timeout' ? 91_000 : 34_000
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(now + elapsed)
         restoreClock = () => clock.mockRestore()
         if (scenario === 'slow revoked') active = false
       }
@@ -227,7 +231,7 @@ async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) 
             frame: _id,
             grantRevision: 1,
             until: performance.now() + 9000,
-            ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 29000 }),
+            ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 90_000 }),
             current: () => {
               duringCheck?.()
               return active
@@ -346,21 +350,22 @@ async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) 
 }
 
 it.each([
-  { shots: 1, cap: 8, images: 4 },
-  { shots: 3, cap: 8, images: 4 },
-  { shots: 3, cap: 5, images: 2 },
+  { scenario: 'success', shots: 1, cap: 8, images: 4 },
+  { scenario: 'success', shots: 3, cap: 8, images: 4 },
+  { scenario: 'success', shots: 3, cap: 5, images: 2 },
+  { scenario: 'reasoning', shots: 1, cap: 8, images: 4 },
 ])(
-  'keeps computer screenshots and four images read in one step in the same request ($shots, limit $cap)',
-  async ({ shots, cap, images }) => {
-    const alone = await capture('success', { shots, reads: 0, cap })
-    const beside = await capture('success', { shots, reads: 4, cap })
+  'keeps screenshots and images read in one step in the same request ($scenario, $shots, limit $cap)',
+  async ({ scenario, shots, cap, images }) => {
+    const alone = await capture(scenario, { shots, reads: 0, cap })
+    const beside = await capture(scenario, { shots, reads: 4, cap })
     expect(alone.received).toHaveLength(shots)
     expect(beside.received).toEqual(alone.received)
     expect(beside.images).toBe(images)
   },
 )
 
-it.each(['slow success', 'slow revoked'])(
+it.each(['slow success', 'slow revoked', 'slow timeout'])(
   'settles consumed frames after slow inference (%s)',
   async (scenario) => {
     const { received, delivered } = await capture(scenario)

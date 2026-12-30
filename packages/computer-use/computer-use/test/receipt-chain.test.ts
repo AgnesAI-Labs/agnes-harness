@@ -170,11 +170,8 @@ it('keeps a menu paste pending after clipboard takeover without retrying or send
   try {
     const request = await prepare('paste', { ...window, text: 'hello' }, '请粘贴「hello」')
     if (request.ready.kind !== 'write') throw Error('missing paste review')
-    expect(request.ready.approval).toBe('human_once')
-    const local = await request.present()
-    expect(local.displayed).toMatchObject({ action: 'paste', content: 'hello', source: 'user' })
-    local.click()
-    expect(await local.verify()).toBe(true)
+    expect(request.ready.approval).toBe('covered')
+    expect(request.ready).not.toHaveProperty('localPreview')
     const id = request.ready.operationId
     peer.script.inject(id, { afterDispatch: 'CONTROL_LOST' })
     const error = await request.run().catch((e) => e)

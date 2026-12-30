@@ -42,7 +42,7 @@ it.each(['moveWindow', 'resizeWindow', 'restoreWindow', 'minimizeWindow', 'close
           ? { ...window, width: 500, height: 300 }
           : window
     const op = await prepare(method, params)
-    if (method === 'closeWindow') expect(op.ready).toMatchObject({ approval: 'human_once' })
+    expect(op.ready).toMatchObject({ approval: 'covered' })
     const result = {
       windowId: 'other',
       dispatched: true,

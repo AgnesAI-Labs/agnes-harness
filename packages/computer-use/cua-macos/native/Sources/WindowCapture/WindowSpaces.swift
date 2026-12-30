@@ -22,9 +22,19 @@ struct WindowSpace {
 
   func permitsRecovery(_ association: WindowLayer.Association, id: CGWindowID, bounds: CGRect,
     stageManager: Bool) -> Bool {
-    guard case .bound(let layer) = association, layer.id == id, layer.layer == 0,
-      layer.bounds == bounds, !layer.onScreen else { return false }
-    return !stageManager && current == true && orderedIn == false
+    restoreOperation(association, id: id, bounds: bounds, number: nil, stageManager: stageManager) == .restore
+  }
+
+  // A remote restore requires AX and WindowServer to independently identify
+  // the same minimized window. Never infer a restore from off-screen bounds.
+  func restoreOperation(_ association: WindowLayer.Association, id: CGWindowID, bounds: CGRect,
+    number: CGWindowID?, stageManager: Bool) -> WindowOperation? {
+    guard !stageManager, let current, orderedIn == false, id != kCGNullWindowID,
+      case .bound(let layer) = association, layer.id == id, layer.layer == 0,
+      layer.bounds == bounds, !layer.onScreen else { return nil }
+    if current { return .restore }
+    guard number == id else { return nil }
+    return .restoreElsewhere
   }
 
   static func currentDisplays() throws -> [String: UInt64] {
@@ -50,6 +60,19 @@ struct WindowSpace {
     return known ? found : nil
   }
 
+  // A different non-current Space also reads as current == false. Pin the
+  // actual memberships across a remote restore, ignoring placeholder IDs.
+  static func remoteSpaces(_ spaces: [NSNumber]?, displaySpace: UInt64?) -> Set<UInt64>? {
+    guard let spaces, let displaySpace, membership(spaces, displaySpace: displaySpace) == false
+    else { return nil }
+    return Set(spaces.map { $0.uint64Value }.filter { $0 != 0 })
+  }
+
+  static func remoteSpaces(of id: CGWindowID) -> Set<UInt64>? {
+    let facts = api.facts(id)
+    return remoteSpaces(facts.spaces, displaySpace: facts.current)
+  }
+
   // An unordered surface with no assigned Space is not a parked document.
   // Absence of a query result, a placeholder ID, or ordering alone proves nothing.
   static func detached(_ layer: WindowLayer,
@@ -70,17 +93,25 @@ struct WindowSpace {
 }
 
 extension WindowIdentity {
-  // The background show route can only verify a local landing. A parked
-  // window need not be ordered in, but must still have a live Space binding.
-  func checkShowSpace() throws {
+  // App-wide unhide remains local. Only a selected minimized AX window can
+  // be restored on a different Space.
+  func checkShowSpace(minimized: Bool = false) throws -> WindowOperation {
     let owner = window.owner
     guard let id = catalogID, priorID == nil || priorID == id, window.numberIsCurrent
     else { throw Refusal.stale }
     let records = try WindowLayer.catalog(pid: owner.pid)
     let association = try WindowLayer.associations(records, pid: owner.pid,
       peers: [rect], numbers: [window.binding.number])[0]
-    guard WindowSpace.read(id).permitsRecovery(association, id: id, bounds: rect,
-      stageManager: WindowSpace.stageManager), owner.isCurrent
-    else { throw Refusal.unavailable }
+    let space = WindowSpace.read(id)
+    guard owner.isCurrent else { throw Refusal.stale }
+    if !minimized {
+      guard space.permitsRecovery(association, id: id, bounds: rect, stageManager: WindowSpace.stageManager)
+      else { throw Refusal.unavailable }
+      return .unhide
+    }
+    guard let operation = space.restoreOperation(association, id: id, bounds: rect,
+      number: window.binding.number, stageManager: WindowSpace.stageManager)
+    else { throw BackgroundRestoreUnavailable() }
+    return operation
   }
 }

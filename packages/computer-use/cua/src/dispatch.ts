@@ -42,7 +42,7 @@ const recovery = {
   WINDOW_UNAVAILABLE: 'reobserve',
   WINDOW_CHANGED: 'reobserve',
   STALE_SNAPSHOT: 'reobserve',
-  BACKGROUND_RESTORE_UNAVAILABLE: 'wait_user',
+  BACKGROUND_RESTORE_UNAVAILABLE: 'reobserve',
   CONTROL_LOST: 'handoff',
   SENSITIVE: 'handoff',
   LOGIN_REQUIRED: 'handoff',
@@ -259,20 +259,18 @@ async function executeNative(
     await recheck('send')
     check(active)
     commitObservation = observations(lease, p)
+    const authorizedWrite =
+      ready.kind === 'write' &&
+      (ready.approval === 'human_once' || (call.permissionMode === 'app' && ready.approval === 'covered'))
     const menuPaste = op.method === 'paste' && p.facts.way === 'background'
-    if (menuPaste)
-      check(
-        !destination && ready.kind === 'write' && ready.approval === 'human_once' && p.facts.allowClipboard,
-        'BLOCKED',
-      )
+    if (menuPaste) check(!destination && authorizedWrite && p.facts.allowClipboard, 'BLOCKED')
     const fieldWrite = p.facts.fieldWrite
     if (fieldWrite)
       check(
         !destination &&
           p.facts.platform === 'darwin' &&
           p.facts.way === 'focus' &&
-          ready.kind === 'write' &&
-          ready.approval === 'human_once' &&
+          authorizedWrite &&
           op.method === 'pressKey' &&
           !p.facts.deniedEffects?.includes('outward'),
         'BLOCKED',
@@ -306,8 +304,7 @@ async function executeNative(
         !('windowId' in op.params) &&
         p.facts.allowReopen === true &&
         p.facts.existingWindowOnly === false &&
-        p.ready.kind === 'write' &&
-        p.ready.approval === 'human_once'
+        authorizedWrite
           ? {
               allowReopen: true as const,
               ...(p.facts.platform === 'darwin' &&
