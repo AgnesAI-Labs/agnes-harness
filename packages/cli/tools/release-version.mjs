@@ -1,2 +1,2 @@
 /** Shared distribution identity for public packs and private workspace payload builds. */
-export const PUBLIC_PACKAGE_VERSION = '0.1.1'
+export const PUBLIC_PACKAGE_VERSION = '0.1.2'
