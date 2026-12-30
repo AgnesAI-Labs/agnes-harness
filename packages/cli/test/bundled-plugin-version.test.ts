@@ -128,10 +128,22 @@ it.each([...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES])(
       const file = join(root, 'package.json')
       const preserved = ['0.0.0', '0.1.0-alpha.0', helper.version]
       if (helper.id === '@agnes/computer-use') preserved.push('1.2.3', '1.2.4-alpha.1')
+      const isHigherRelease = (candidate: string, declared: string): boolean => {
+        const left = (candidate.split('-')[0] ?? '').split('.').map(Number)
+        const right = (declared.split('-')[0] ?? '').split('.').map(Number)
+        for (let index = 0; index < 3; index += 1) {
+          const a = left[index] ?? 0
+          const b = right[index] ?? 0
+          if (a !== b) return a > b
+        }
+        return false
+      }
       const expectedVersion = (version: string): string => {
         if (preserved.includes(version)) return helper.version
         if (version === PUBLIC_PACKAGE_VERSION) {
-          return helper.version === '0.1.0' ? PUBLIC_PACKAGE_VERSION : helper.version
+          return isHigherRelease(PUBLIC_PACKAGE_VERSION, helper.version)
+            ? PUBLIC_PACKAGE_VERSION
+            : helper.version
         }
         return version
       }

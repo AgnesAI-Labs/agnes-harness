@@ -1,4 +1,16 @@
 {
+  "0.1.2": {
+    "en": [
+      "Upgrade the plugin marketplace with official recommendations, personal favorites, version comparison, unified relevance-ranked search, and Chinese IME input support.",
+      "Improve macOS Computer Use reliability across Spaces, window restoration, permission authorization, and screenshot capture.",
+      "Expand standard and minimal tool presets with stronger tool guards and job tracking, and open browser sign-in automatically in OAuth flows."
+    ],
+    "zh-CN": [
+      "升级插件市场，新增官方推荐、个人收藏与版本对比，统一目录相关性排序搜索并修复中文输入法组词与图库加载恢复。",
+      "改进 macOS Computer Use 跨桌面空间（Space）操作、窗口恢复、授权机制与截图稳定性。",
+      "扩展标准与精简预设能力、加强工具守卫与任务追踪，并优化 OAuth 登录自动拉起浏览器与取消去重。"
+    ]
+  },
   "0.1.1": {
     "en": [
       "Add signed desktop auto-update with Ed25519 manifest verification and SHA-256 integrity checks.",
